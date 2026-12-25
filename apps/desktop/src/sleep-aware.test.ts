@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   SLEEP_CLOCK_FALLBACK_MS,
+  SLEEP_CANCEL_INPUT_GRACE_MS,
+  SLEEP_INPUT_CONFIRMATION_MS,
   SLEEP_SAMPLE_INTERVAL_MS,
   SLEEP_WAKE_STABLE_MS,
+  SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS,
   createSleepAware,
   installSleepAware,
   observeSleepDecision,
@@ -10,7 +13,7 @@ import {
   type SleepLogFields
 } from "./sleep-aware.js";
 
-function createHarness(platform: NodeJS.Platform = "darwin") {
+function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enforce") {
   let now = 10_000;
   let idleSeconds = 120;
   const listeners = new Map<SleepEvent, Set<() => void>>();
@@ -21,6 +24,7 @@ function createHarness(platform: NodeJS.Platform = "darwin") {
   const published: string[] = [];
   const controller = createSleepAware({
     platform,
+    mode,
     onStateChange: state => { published.push(state); },
     subscribe(event, listener) {
       let set = listeners.get(event);
@@ -130,7 +134,7 @@ describe("sleep-aware tracker", () => {
     h.controller.dispose();
   });
 
-  it("recognizes user-input wake, stable wake after 45s, and asleep clock-fallback after 10m", () => {
+  it("recognizes user input, a stable 20-second resume and a 30-minute missing-resume fallback", () => {
     const h = createHarness("darwin");
 
     // 1. User-input wake: idleSeconds * 1000 + 1000 < elapsed continuous time.
@@ -147,30 +151,86 @@ describe("sleep-aware tracker", () => {
 
     expect(h.published).toEqual(["asleep", "waking", "awake"]);
 
-    // 2. Stable wake after 45s without user input.
+    // Keep counting a continuous resume without idle evidence.
     h.setIdleSeconds(300);
     h.emit("suspend");
     h.emit("resume");
-    for (let elapsed = 0; elapsed < SLEEP_WAKE_STABLE_MS; elapsed += 1_000) {
+    for (let elapsed = 1_000; elapsed < SLEEP_WAKE_STABLE_MS; elapsed += 1_000) {
       h.step(1_000);
     }
+    expect(h.controller.getState()).toBe("waking");
+    h.step(1_000);
     expect(h.controller.getState()).toBe("awake");
     expect(h.logs.at(-1)).toMatchObject({
       message: "state changed",
       fields: { from: "waking", to: "awake", reason: "stable" }
     });
 
-    // 3. Missed resume fallback after 10 minutes continuous sampling while asleep.
+    // A missed resume requires a longer continuous window.
+    h.setIdleSeconds(Number.POSITIVE_INFINITY);
     h.emit("suspend");
-    for (let elapsed = 0; elapsed < SLEEP_CLOCK_FALLBACK_MS; elapsed += 1_000) {
+    for (let elapsed = 1_000; elapsed < SLEEP_CLOCK_FALLBACK_MS; elapsed += 1_000) {
       h.step(1_000);
     }
+    expect(h.controller.getState()).toBe("asleep");
+    h.step(1_000);
     expect(h.controller.getState()).toBe("awake");
     expect(h.logs.at(-1)).toMatchObject({
       message: "state changed",
       fields: { from: "asleep", to: "awake", reason: "clock-fallback" }
     });
     h.controller.dispose();
+  });
+
+  it("reverts an unconfirmed wake after a clock gap and stops sampling after a continuous observation window", () => {
+    const h = createHarness();
+    h.emit("suspend");
+    h.setIdleSeconds(0);
+    for (let elapsed = 0; elapsed <= SLEEP_CANCEL_INPUT_GRACE_MS; elapsed += 1_000) h.step();
+    expect(h.controller.getState()).toBe("asleep");
+    h.step();
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.isSampling()).toBe(true);
+
+    h.step(4_000);
+    expect(h.controller.getState()).toBe("asleep");
+    expect(h.published).toEqual(["asleep", "awake", "asleep"]);
+    expect(h.logs).toContainEqual({ message: "false wake reverted", fields: { reason: "user-input", durationMs: 4_000 } });
+
+    h.step();
+    h.step();
+    expect(h.controller.getState()).toBe("awake");
+    h.setIdleSeconds(300);
+    for (let elapsed = 0; elapsed < SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS; elapsed += 1_000) h.step();
+    expect(h.isSampling()).toBe(false);
+    h.controller.dispose();
+  });
+
+  it("ignores locked-screen input and requires sustained recent input when enforcing", () => {
+    const h = createHarness("darwin", "enforce");
+    h.emit("lock-screen");
+    h.emit("suspend");
+    h.step(5_000);
+    h.setIdleSeconds(0);
+    for (let elapsed = 0; elapsed <= SLEEP_INPUT_CONFIRMATION_MS + 2_000; elapsed += 1_000) h.step();
+    expect(h.controller.getState()).toBe("asleep");
+    expect(h.logs).toContainEqual({
+      message: "wake input observed",
+      fields: { idleSeconds: 0, screenLocked: true, reason: "screen-locked" }
+    });
+    h.emit("unlock-screen");
+    expect(h.controller.getState()).toBe("awake");
+    h.controller.dispose();
+
+    const unlocked = createHarness("darwin", "enforce");
+    unlocked.emit("suspend");
+    unlocked.step(5_000);
+    unlocked.setIdleSeconds(0);
+    for (let elapsed = 0; elapsed <= SLEEP_INPUT_CONFIRMATION_MS; elapsed += 1_000) unlocked.step();
+    expect(unlocked.controller.getState()).toBe("asleep");
+    unlocked.step();
+    expect(unlocked.controller.getState()).toBe("awake");
+    unlocked.controller.dispose();
   });
 
   it("exposes singleton installSleepAware / observeSleepDecision lifecycle", () => {

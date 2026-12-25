@@ -1442,6 +1442,10 @@ if (!app.requestSingleInstanceLock()) {
           powerMonitor.on("resume", listener);
           return () => { powerMonitor.removeListener("resume", listener); };
         }
+        if (event === "lock-screen") {
+          powerMonitor.on("lock-screen", listener);
+          return () => { powerMonitor.removeListener("lock-screen", listener); };
+        }
         powerMonitor.on("unlock-screen", listener);
         return () => { powerMonitor.removeListener("unlock-screen", listener); };
       },

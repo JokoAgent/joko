@@ -1141,6 +1141,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/sleep-aware.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/sleep-aware.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/native-auth-recovery.test.ts -t 'recovers a signed runner without an OS process API'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires|forks, verifies Side Chat history|rechecks the shared member limit'

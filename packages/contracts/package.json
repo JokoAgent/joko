@@ -28,6 +28,10 @@
       "react-native": "./dist/desktop-bootstrap.js",
       "import": "./dist/desktop-bootstrap.js"
     },
+    "./desktop-sleep": {
+      "types": "./dist/desktop-sleep.d.ts",
+      "import": "./dist/desktop-sleep.js"
+    },
     "./managed-outbound-proxy": {
       "types": "./dist/managed-outbound-proxy.d.ts",
       "react-native": "./dist/managed-outbound-proxy.js",
