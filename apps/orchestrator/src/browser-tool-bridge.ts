@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { BrowserTransferState, type BrowserTransfer } from "@joko/contracts";
 import {
+  browserReadFunction,
   BrowserPageGuardError,
   BrowserScreenshotSizeError,
   MAX_BROWSER_SCROLL_PIXELS,
@@ -46,7 +47,7 @@ import { browserInlineImage, BrowserScreenshotError, extensionScreenshotBytes, M
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
 import { BROWSER_RECIPE_AUTHOR_RULES, BROWSER_WORKFLOW_RULES } from "./browser-rules.js";
 import type { BrowserAutomationMode } from "./browser-settings.js";
-import type { UserBrowserBackend, UserBrowserCallRequest } from "./browser-extension/user-browser-backend.js";
+import type { UserBrowserBackend, UserBrowserCallRequest, UserBrowserRecipeTarget } from "./browser-extension/user-browser-backend.js";
 import { hasSecretPages, isSecretPage } from "./input-handoff/secretTaint.js";
 import type { BrowserTransferConnection, BrowserTransferCoordinator } from "./browser-transfers.js";
 import type { BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
@@ -401,7 +402,11 @@ export interface BrowserUserKnowledgeLayer {
 
 interface BrowserRecipeTaskState {
   readonly owner?: Pick<BridgeToolCallContext, "sessionId" | "targetId" | "generation" | "providerGeneration">;
-  readonly verified: Map<string, { readonly site: string; readonly content: string; readonly profile: string; readonly epoch: string }>;
+  readonly verified: Map<string, {
+    readonly site: string; readonly content: string; readonly profile: string; readonly epoch: string;
+    readonly extension?: UserBrowserRecipeTarget; readonly verifyPage?: () => Promise<void>;
+    readonly expectedRecipe: string | null;
+  }>;
   readonly remoteVerified: Map<string, { readonly site: string; readonly digest: string; readonly epoch: string }>;
   readonly failed: Set<string>; readonly repairs: Set<string>; readonly recorder: BrowserExperienceRecorder;
   readonly hints: Set<string>; readonly discovered: Map<string, string>;
@@ -2270,21 +2275,28 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const barrier = data?.["barrier"];
       if (isRecord(barrier) && barrier["kind"] === "page-dialog") return result;
       const page = isRecord(data?.["page"]) ? data["page"] : isRecord(data?.["tab"]) ? data["tab"] : undefined;
-      const pageId = typeof page?.["id"] === "string" ? page["id"] : typeof args["targetId"] === "string" ? args["targetId"]
+      const pageId = typeof page?.["id"] === "string" ? page["id"] : typeof data?.["targetId"] === "string" ? data["targetId"]
+        : typeof args["targetId"] === "string" ? args["targetId"]
         : typeof request?.["targetId"] === "string" ? request["targetId"] : this.#activePageIds.size === 1 ? [...this.#activePageIds][0] : undefined;
       if (pageId === undefined) return result;
-      const profile = this.#browser.targetMode, key = JSON.stringify([profile, pageId]);
+      const extension = this.#extensionRecipeTarget({ ...args, targetId: pageId });
+      const profile = extension?.profile ?? this.#currentMode(), key = JSON.stringify([profile, pageId]);
       const inner = data?.["result"];
       if (result.isError || payload?.["ok"] !== true || action === "extract" && isRecord(inner) && inner["ok"] === false
         || action === "close" || request?.["kind"] === "close") { state.recorder.clear(key); return result; }
       const assertCurrent = () => {
-        signal?.throwIfAborted(); this.#assertSessionContext(); this.#assertPageContext(pageId);
+        signal?.throwIfAborted(); this.#assertSessionContext();
+        if (extension) extension.assertCurrent();
+        else this.#assertPageContext(pageId);
         if (this.#syncResultEpoch() !== epoch) throw new Error("Browser learning source retired.");
       };
-      await this.#assertPageReadable(pageId, true); assertCurrent();
+      if (extension) {
+        if (!this.#userBrowser?.capturePageReader(pageId, extension.clientId)) { state.recorder.clear(key); return result; }
+      } else await this.#assertPageReadable(pageId, true);
+      assertCurrent();
       let extras: Record<string, unknown> | undefined;
       if (action === "open" || action === "navigate") {
-        const url = typeof page?.["url"] === "string" ? page["url"] : optionalString(args, "url", 8_192);
+        const url = typeof page?.["url"] === "string" ? page["url"] : typeof data?.["url"] === "string" ? data["url"] : optionalString(args, "url", 8_192);
         if (url === undefined) return result;
         state.recorder.start(key, url);
         const site = new URL(url).hostname, intent = args["intent"] === undefined ? "" : requiredString(args, "intent", 4_096, true);
@@ -2292,7 +2304,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         if (state.discovered.get(hintKey) !== version) {
           if (state.discovered.size >= 64) state.discovered.delete(state.discovered.keys().next().value!);
           state.discovered.set(hintKey, version);
-          const recipes = suggestBrowserRecipes([...this.#recipes.values()], site, intent, profile);
+          const recipes = this.#recipeSuggestions(site, intent, extension);
           if (recipes.length) extras = { recipeSuggestions: recipes.map(recipe => ({ ...recipeSummary(recipe, recipe.id),
             access: recipe.access ?? "unspecified", state: recipe.validation?.state ?? "active", provenance: this.#recipeProvenance(recipe.id) })) };
         }
@@ -2319,13 +2331,24 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     return result;
   }
 
+  #extensionRecipeTarget(input: Readonly<Record<string, unknown>>, fallbackId?: string): UserBrowserRecipeTarget | undefined {
+    if (this.#currentMode() !== "user-browser") return;
+    if (!this.#userBrowser) throw new Error("The Browser extension is not available.");
+    return this.#userBrowser.bindRecipeTarget(optionalString(input, "targetId", 512) ?? fallbackId, optionalString(input, "profile", 256));
+  }
+
+  #recipeSuggestions(site: string, intent: string, extension?: UserBrowserRecipeTarget) {
+    return suggestBrowserRecipes([...this.#recipes.values()].filter(recipe => !extensionRecipeUnsupported(recipe, extension)),
+      site, intent, extension?.profile ?? this.#currentMode());
+  }
+
   async #runRecipe(input: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined): Promise<McpCallResult> {
     const draft = optionalRecord(input, "recipeDraft"), requestedId = optionalString(input, "recipeId", 256);
     const recipe = draft === undefined ? this.#recipes.get(requiredString(input, "recipeId", 256)) : validateRecipe(draft);
     if (recipe === undefined) throw new Error(`Unknown browser recipe '${requestedId}'.`);
     const id = recipe.id;
     if (requestedId !== undefined && requestedId !== recipe.id) throw new Error("recipeId must match recipeDraft.id.");
-    const epoch = this.#syncResultEpoch(), task = this.#recipeTask(), profile = this.#browser.targetMode;
+    const epoch = this.#syncResultEpoch(), task = this.#recipeTask();
     task.recorder.clear();
     const persisted = this.#recipes.get(recipe.id), verifying = draft !== undefined || recipe.validation?.state === "candidate";
     const site = draft === undefined ? recipe.validation?.site : requiredString(input, "site", 256);
@@ -2335,7 +2358,6 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (draft === undefined && recipe.validation?.state === "candidate") {
       const issue = deferredBrowserRecipeIssue(recipe); if (issue) throw new Error(issue);
     }
-    if (persisted?.validation?.profile !== undefined && persisted.validation.profile !== profile) throw new Error("This recipe belongs to another Browser profile.");
     if (draft !== undefined && persisted?.validation && persisted.validation.site !== site) throw new Error("A revised recipe must retain its original site.");
     const suspended = task.failed.has(recipe.id) || persisted?.validation?.state === "suspended";
     if (draft === undefined && suspended) return browserError("recipe", { recipe: recipe.id, message: "This recipe is suspended. Observe the current page and explicitly validate a corrected draft; never replay an uncertain write." });
@@ -2381,6 +2403,18 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           message: error instanceof Error ? error.message : "The public search failed." });
       }
     }
+    let extension = this.#extensionRecipeTarget(input);
+    const profile = extension?.profile ?? this.#currentMode();
+    if (persisted?.validation?.profile !== undefined && persisted.validation.profile !== profile) throw new Error("This recipe belongs to another Browser profile.");
+    if (extensionRecipeUnsupported(recipe, extension)) {
+      return browserError("recipe", { recipe: id, steps: [], failureKind: "input",
+        message: "Update the selected browser extension before using this recipe's page script or network steps." });
+    }
+    const assertCurrent = () => {
+      signal?.throwIfAborted(); this.#assertSessionContext();
+      if (epoch !== this.#syncResultEpoch()) throw new Error("The Browser source changed during this recipe.");
+      extension?.assertCurrent();
+    };
     for (const [name, spec] of Object.entries(recipe.inputs ?? {})) {
       if (spec.required === true && (vars[name] === undefined || vars[name] === null)) {
         throw new Error(`Browser recipe is missing required input '${name}'.`);
@@ -2396,21 +2430,25 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       vars[name] = String(value);
     }
     const completed: Array<{ action: string; ok: boolean }> = [];
-    let activeTargetId = optionalString(input, "targetId", 512);
+    let activeTargetId = extension?.targetId ?? optionalString(input, "targetId", 512);
     for (let index = 0; index < recipe.steps.length; index += 1) {
-      signal?.throwIfAborted();
+      assertCurrent();
       const step = recipe.steps[index]!;
       let failureKind: "input" | "guard" | "expect" | "action" = "input";
       let dispatched = false;
       try {
-        const routed = activeTargetId === undefined ? input : { ...input, targetId: activeTargetId };
+        const routed = { ...input, ...(activeTargetId ? { targetId: activeTargetId } : {}),
+          ...(extension ? { profile: extension.clientId } : {}) };
         const call = recipeStepInput(step, vars, routed);
+        if (extension && !activeTargetId && step.action !== "navigate") throw new Error("An extension recipe needs targetId or an initial navigation.");
+        const bundled = draft === undefined && this.#recipeProvenance(id) === "builtin";
+        if (!bundled) validateResolvedRecipeStep(step, call, site);
         const guard = step.guard === undefined ? undefined : {
           url: interpolateRecipe(step.guard.url, vars),
           ...(step.guard.selector === undefined ? {} : { selector: interpolateRecipe(step.guard.selector, vars) }),
           ...(step.guard.text === undefined ? {} : { text: interpolateRecipe(step.guard.text, vars) })
         };
-        if (guard !== undefined) agentUrl(guard.url);
+        if (guard !== undefined) assertRecipeUrl(guard.url, site);
         const expectation = step.expect === undefined ? undefined : {
           ...step.expect,
           ...(step.expect.equals === undefined ? {} : { equals: Object.fromEntries(Object.entries(step.expect.equals)
@@ -2418,21 +2456,35 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         };
         if (guard !== undefined && step.action !== "extract") {
           failureKind = "guard";
-          const pageId = this.#unifiedPageId(routed);
-          const matched = await this.#withPageReadLease(pageId, lease => this.#browser.checkPageGuard(pageId, lease, guard, step.timeoutMs));
-          if (!matched) throw new BrowserPageGuardError();
+          if (extension) {
+            if (!await extension.checkGuard(guard, step.timeoutMs, this.#activeContext?.sessionId)) throw new BrowserPageGuardError();
+          } else {
+            const pageId = this.#unifiedPageId(routed);
+            if (!await this.#withPageReadLease(pageId, lease => this.#browser.checkPageGuard(pageId, lease, guard, step.timeoutMs))) {
+              throw new BrowserPageGuardError();
+            }
+          }
         }
-        this.#unifiedPageId(routed);
+        assertCurrent();
+        if (!extension) this.#unifiedPageId(routed);
         failureKind = "action";
         dispatched = true;
         if (draft !== undefined && suspended) task.repairs.add(recipe.id);
         let result: McpCallResult;
-        if (step.action === "extract" && guard !== undefined) {
+        if (extension) {
+          const request = step.action === "evaluate" && !bundled ? requiredRecord(call, "request") : undefined;
+          const args = { ...call, ...(step.timeoutMs === undefined ? {} : { timeoutMs: step.timeoutMs }),
+            ...(request ? { request: { ...request, fn: browserReadFunction(requiredString(request, "fn", 64 * 1024)) } } : {}) };
+          const action = requiredEnum(call, "action", ["navigate", "act", "extract", "requests", "responseBody"] as const);
+          result = await this.#executeUserBrowser(action, args, 1, signal, {
+            assertCurrent, ...(guard && step.action === "extract" ? { guard } : {})
+          });
+        } else if (step.action === "extract" && guard !== undefined) {
           const pageId = this.#unifiedPageId(routed);
           result = await this.#withPageReadLease(pageId, async lease => this.#result("extract", await this.#browser.extract(
             pageId, lease, step.extract!, step.timeoutMs, undefined, guard
           )));
-        } else if (draft === undefined && step.action === "evaluate" && this.#recipeProvenance(id) === "builtin") {
+        } else if (bundled && step.action === "evaluate") {
           if (step.fn === undefined) throw new Error("Browser recipe evaluate step requires fn.");
           const pageId = this.#unifiedPageId(routed);
           const source = interpolateRecipe(step.fn, vars);
@@ -2446,6 +2498,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         } else {
           result = await this.#executeUnified(call, signal);
         }
+        assertCurrent();
         const value = recipeStepValue(step, result);
         const data = result.structuredContent?.["data"];
         const page = isRecord(data) && isRecord(data["page"]) ? data["page"] : undefined;
@@ -2453,6 +2506,16 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         if (result.isError || result.structuredContent?.["ok"] === false
           || step.action === "extract" && typeof value === "object" && value !== null && "ok" in value && value.ok === false) {
           throw new Error(`Browser recipe step '${step.action}' returned an error.`);
+        }
+        if (extension && isRecord(data) && typeof data["targetId"] === "string") {
+          const next = data["targetId"];
+          if (extension.targetId && extension.targetId !== next) throw new Error("The extension changed the original recipe tab.");
+          if (!extension.targetId) {
+            const bound = this.#userBrowser!.bindRecipeTarget(next, extension.clientId);
+            if (bound.profile !== profile) throw new Error("The original Browser profile changed.");
+            extension = bound;
+          }
+          activeTargetId = next;
         }
         failureKind = "expect";
         assertRecipeExpectation(expectation, value);
@@ -2480,8 +2543,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     }
     let verified = false;
     if (verifying && this.#syncResultEpoch() === epoch) {
-      signal?.throwIfAborted(); this.#assertSessionContext();
-      task.verified.set(recipe.id, { site: site!, content: JSON.stringify(authored), profile, epoch }); verified = true;
+      assertCurrent();
+      const verifyPage = extension?.targetId ? this.#userBrowser!.capturePageReader(extension.targetId, extension.clientId) : undefined;
+      if (extension && !verifyPage) throw new Error("The original extension tab is no longer readable.");
+      task.verified.set(recipe.id, { site: site!, content: JSON.stringify(authored), profile, epoch, expectedRecipe: expectedContent,
+        ...(extension && verifyPage ? { extension, verifyPage } : {}) });
+      verified = true;
     }
     const resolvedOutput = recipe.output === undefined ? undefined : resolveRecipeOutput(recipe.output, vars);
     const advisory = resolvedOutput === undefined ? [] : lintBrowserOutput(resolvedOutput);
@@ -2514,7 +2581,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (site !== undefined && input["intent"] !== undefined) {
       if (!browserExperienceSite(site)) throw new Error("Recipe suggestions require a full site hostname.");
       const intent = requiredString(input, "intent", 4_096, true);
-      return this.#result("siteguide", { site, recipes: suggestBrowserRecipes([...this.#recipes.values()], site.toLocaleLowerCase("en-US"), intent, this.#browser.targetMode)
+      let extension: UserBrowserRecipeTarget | undefined;
+      try { extension = this.#extensionRecipeTarget(input); } catch { /* Public suggestions remain available offline. */ }
+      return this.#result("siteguide", { site, recipes: this.#recipeSuggestions(site.toLocaleLowerCase("en-US"), intent, extension)
         .map(recipe => ({ ...recipeSummary(recipe, recipe.id), provenance: this.#recipeProvenance(recipe.id) })) });
     }
     if (site === undefined) {
@@ -2552,9 +2621,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const recipe = validateRecipe(draft);
     validateUserRecipeSafety(recipe);
     validateRecipeDraft(recipe, site);
-    const epoch = this.#syncResultEpoch(), task = this.#recipeTask(), profile = this.#browser.targetMode;
+    const epoch = this.#syncResultEpoch(), task = this.#recipeTask();
     const deferred = input["deferValidation"] === undefined ? false : requiredBoolean(input, "deferValidation");
-    const proof = task.verified.get(recipe.id);
+    const proof = deferred ? undefined : task.verified.get(recipe.id);
+    const extension = this.#extensionRecipeTarget(input, proof?.extension?.targetId);
+    const profile = extension?.profile ?? this.#currentMode();
     const persisted = this.#recipes.get(recipe.id);
     if (persisted?.validation && (persisted.validation.site !== site || persisted.validation.profile !== undefined && persisted.validation.profile !== profile)) {
       throw new Error("A recipe revision must retain its original site and Browser profile.");
@@ -2565,6 +2636,15 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     } else if (!proof || proof.site !== site || proof.content !== JSON.stringify(recipe) || proof.profile !== profile || proof.epoch !== epoch) {
       throw new Error("Validate the unchanged recipeDraft with action=recipe and site in this task before saving it.");
     }
+    const assertCurrent = () => {
+      signal?.throwIfAborted(); this.#assertSessionContext();
+      if (this.#syncResultEpoch() !== epoch) throw new Error("Browser recipe source retired before saving.");
+      extension?.assertCurrent();
+      proof?.extension?.assertCurrent();
+      if (proof?.extension && extension?.targetId !== proof.extension.targetId) throw new Error("The original recipe tab changed.");
+    };
+    assertCurrent();
+    if (proof?.verifyPage) { await proof.verifyPage(); assertCurrent(); }
     const guideValue = optionalRecord(input, "siteGuideDraft");
     const guide = guideValue === undefined ? undefined : validateSiteGuide(guideValue);
     if (guide !== undefined && guide.site !== site) throw new Error("Browser site guide must match the requested site.");
@@ -2572,8 +2652,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     await this.#userKnowledge.save({
       site,
       recipe: saved as unknown as Readonly<Record<string, unknown>>,
-      ...(deferred ? { expectedRecipe: null } : {}),
-      assertCurrent: () => { signal?.throwIfAborted(); this.#assertSessionContext(); if (this.#syncResultEpoch() !== epoch) throw new Error("Browser recipe source retired before saving."); },
+      expectedRecipe: proof?.expectedRecipe ?? null,
+      assertCurrent,
       ...(guide === undefined ? {} : { siteGuide: guide as Readonly<Record<string, unknown>> })
     });
     this.#recipes.set(recipe.id, saved);
@@ -2902,7 +2982,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     action: BrowserAutomationAction,
     input: Readonly<Record<string, unknown>>,
     imageCount: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    recipe?: { readonly assertCurrent: () => void; readonly guard?: BrowserPageGuard }
   ): Promise<BridgeToolCallResult> {
     if (this.#userBrowser === undefined) {
       return browserError(action, {
@@ -2916,6 +2997,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       ...(typeof input["url"] === "string" ? { url: input["url"] } : {}),
       ...(typeof input["timeoutMs"] === "number" ? { timeoutMs: input["timeoutMs"] } : {}),
       ...(action === "extract" ? { extract: requiredRecord(input, "extract") as unknown as BrowserExtractSpec } : {}),
+      ...(recipe?.guard ? { recipeGuard: recipe.guard } : {}),
       ...(typeof input["targetId"] === "string" ? { targetId: input["targetId"] } : {}),
       ...(typeof input["label"] === "string" ? { label: input["label"] } : {}),
       ...(typeof input["limit"] === "number" ? { limit: input["limit"] } : {}),
@@ -2939,11 +3021,13 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       ...(this.#activeContext?.sessionId ? { taskId: this.#activeContext.sessionId } : {}),
       ...(isRecord(input["request"]) ? { request: input["request"] } : {})
     };
-    const assertCurrent = this.#extensionGuard(signal);
+    const extensionGuard = this.#extensionGuard(signal);
+    const assertCurrent = () => { extensionGuard(); recipe?.assertCurrent(); };
     assertCurrent();
     const outcome = await this.#userBrowser.call(callRequest, assertCurrent);
     assertCurrent();
     if (!outcome.ok) {
+      if (recipe?.guard && outcome.errorCode === "BROWSER_PAGE_GUARD_MISMATCH") throw new BrowserPageGuardError();
       return browserError(action, {
         errorCode: outcome.errorCode ?? "BROWSER_RUNTIME_ACTION_FAILED",
         message: outcome.message ?? "User browser action failed.",
@@ -3748,6 +3832,30 @@ function assertRecipeExpectation(expectation: BrowserRecipeExpectation | undefin
   }
 }
 
+function extensionRecipeUnsupported(recipe: BrowserRecipe, extension?: UserBrowserRecipeTarget): boolean {
+  return extension?.supportsPageScripts === false && recipe.steps.some(step => step.guard !== undefined
+    || ["evaluate", "wait", "requests", "responseBody"].includes(step.action));
+}
+
+function assertRecipeUrl(url: string, site?: string): void {
+  const resolved = new URL(agentUrl(url));
+  if (site !== undefined && resolved.hostname !== site.toLocaleLowerCase("en-US")) {
+    throw new Error("Recipe guard and navigation URLs must belong to the original site.");
+  }
+}
+
+const credentialSelector = /(?:password|passwd|secret|token|api[-_]?key|credential)/iu;
+
+function validateResolvedRecipeStep(step: BrowserRecipeStep, call: Readonly<Record<string, unknown>>, site?: string) {
+  if (step.action === "navigate") assertRecipeUrl(requiredString(call, "url", 8_192), site);
+  const request = optionalRecord(call, "request");
+  if (request?.["fn"] !== undefined) validateBrowserEvaluateSource(requiredString(request, "fn", 64 * 1024));
+  if (request?.["selector"] !== undefined && ["type", "click", "select"].includes(step.action)
+    && credentialSelector.test(requiredString(request, "selector", 4_096))) {
+    throw new Error("The resolved Browser recipe targets a credential-shaped field.");
+  }
+}
+
 function validateUserRecipeSafety(recipe: BrowserRecipe): void {
   for (const [index, step] of recipe.steps.entries()) {
     if ((step.action === "evaluate" || step.action === "wait") && step.fn !== undefined) {
@@ -3762,7 +3870,7 @@ function validateUserRecipeSafety(recipe: BrowserRecipe): void {
       }
     }
     if ((step.action === "type" || step.action === "click" || step.action === "select") && step.selector !== undefined) {
-      if (/(?:password|passwd|secret|token|api[-_]?key|credential)/iu.test(step.selector)) {
+      if (credentialSelector.test(step.selector)) {
         throw new Error(`Browser recipe step ${index} targets a credential-shaped field.`);
       }
     }

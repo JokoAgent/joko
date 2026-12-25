@@ -21,6 +21,7 @@ import {
   BrowserExtensionBridge,
   type BrowserLaunchHint
 } from "./bridge.js";
+import { BrowserToolBridgeProvider, type BrowserUserKnowledgeLayer } from "../browser-tool-bridge.js";
 import { UserBrowserBackend } from "./user-browser-backend.js";
 
 const bridges: BrowserExtensionBridge[] = [];
@@ -381,6 +382,88 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     const polled = await fetch(`http://127.0.0.1:${bridge.listeningPort}/poll?nowait=1`, { headers: replacement.headers() });
     expect(await polled.json()).toMatchObject({ job: null });
   });
+
+  it.each(["active", "guard", "extract", "expect", "rebind", "changed", "private", "older"] as const)(
+    "pins recipe trials and their save receipts to the verified extension tab (%s)", async mode => {
+      const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+      const ext = await connectExtension(bridge, { extensionId, nativeToken, installedVersion: mode === "older" ? "0.4.39" : "0.4.65" });
+      const backend = new UserBrowserBackend({ getPageControl });
+      const site = "example.test", url = "https://example.test/work";
+      const recipes: Readonly<Record<string, unknown>>[] = [];
+      const save = vi.fn<BrowserUserKnowledgeLayer["save"]>(async input => {
+        input.assertCurrent?.();
+        recipes.push(input.recipe);
+      });
+      const resolvePageId = vi.fn(() => { throw new Error("The managed browser was accessed."); });
+      const tools = new BrowserToolBridgeProvider({
+        browser: { id: "browser", generation: 1, targetMode: "external", resolvePageId } as never,
+        transfers: {} as never, artifacts: {} as never,
+        activeMode: () => "user-browser", userBrowser: backend, userKnowledge: { recipes, save }
+      });
+      let listingUrl = url;
+      const act = vi.spyOn(bridge, "act").mockImplementation(async action => {
+        if (action === "open") return { ok: true, url, tabId: 7 };
+        if (action === "tabs") return { ok: true, tabs: [{ id: 7, url: listingUrl }] };
+        if (action === "click") return { ok: true, url };
+        if (action === "evaluate") {
+          const result = act.mock.calls.some(([kind]) => kind === "click")
+            ? mode === "extract" ? { ok: false } : { ok: true, records: [{ title: mode === "expect" ? "Wrong" : "Inbox" }] }
+            : mode !== "guard";
+          return { ok: true, url, result };
+        }
+        throw new Error("Unexpected recipe action " + action);
+      });
+      const guard = { url, selector: "h1", text: "Inbox" };
+      const recipeDraft = { id: "inbox-view", access: "read", match: ["inspect inbox"], steps: [
+        { action: "navigate", url },
+        { action: "click", selector: "#next", guard },
+        { action: "extract", guard, extract: { fields: { title: "h1" } }, expect: { equals: { title: "Inbox" } }, as: "items" }
+      ], output: "{{items}}" };
+      const call = (options: Record<string, unknown>) => tools.callTool("browser", { site, ...options });
+      if (mode === "private") markSecretEntered(url);
+      const run = await call({ action: "recipe", recipeDraft, profile: ext.clientId });
+      expect(resolvePageId).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      if (mode === "older") {
+        expect(run.structuredContent).toMatchObject({ ok: false, failureKind: "input", message: expect.stringMatching(/extension/iu) });
+        expect(act).not.toHaveBeenCalled();
+        return;
+      }
+      const steps = act.mock.calls.filter(([kind]) => kind !== "tabs");
+      if (mode === "guard" || mode === "private") {
+        expect(run.structuredContent).toMatchObject({ ok: false, failureKind: "guard", failedStep: 1 });
+        expect(steps.map(([kind]) => kind)).toEqual(mode === "private" ? ["open"] : ["open", "evaluate"]);
+        return;
+      }
+      expect(steps.map(([kind]) => kind)).toEqual(["open", "evaluate", "click", "evaluate"]);
+      for (const [, payload] of steps.slice(1)) expect(payload).toMatchObject({ browser: ext.clientId, tabId: 7 });
+      if (mode === "extract" || mode === "expect") {
+        expect(run.structuredContent).toMatchObject({ ok: false, failureKind: mode === "extract" ? "guard" : "expect", failedStep: 2 });
+        await expect(call({ action: "saveRecipe", recipeDraft })).rejects.toThrow(/validate/iu);
+        return;
+      }
+      expect(run.structuredContent).toMatchObject({ ok: true, data: { verified: true, output: { records: [{ title: "Inbox" }] } } });
+      if (mode === "changed") listingUrl = "https://example.test/other";
+      if (mode === "rebind") await connectExtension(bridge, { extensionId, nativeToken, clientId: ext.clientId, bootId: ext.bootId });
+      if (mode !== "active") {
+        await expect(call({ action: "saveRecipe", recipeDraft })).rejects.toThrow(/original|changed|target|profile/iu);
+        expect(save).not.toHaveBeenCalled();
+        return;
+      }
+      expect((await call({ action: "saveRecipe", recipeDraft })).structuredContent).toMatchObject({ ok: true, data: { saved: true } });
+      expect(save).toHaveBeenCalledOnce();
+      expect(recipes[0]).toMatchObject({ validation: { profile: expect.stringMatching(/^user-browser:/u), state: "active" } });
+      const guide = (profile: string) => call({ action: "siteguide", intent: "inbox", profile });
+      expect((await guide(ext.clientId)).structuredContent).toMatchObject({ data: { recipes: [{ id: recipeDraft.id }] } });
+      const visit = await call({ action: "navigate", url, profile: ext.clientId });
+      expect(visit.structuredContent).toMatchObject({ data: { recipeSuggestions: [{ id: recipeDraft.id }] } });
+      const second = await connectExtension(bridge, { extensionId, nativeToken });
+      expect((await guide(second.clientId)).structuredContent).toMatchObject({ data: { recipes: [] } });
+      act.mockClear();
+      await expect(call({ action: "recipe", recipeId: recipeDraft.id, profile: second.clientId })).rejects.toThrow(/profile/iu);
+      expect(act).not.toHaveBeenCalled();
+    }
+  );
 
   it("waits for all page conditions before evaluating a bounded predicate in the original tab", async () => {
     const { getPageControl, bridge, extensionId, nativeToken } = testControl();

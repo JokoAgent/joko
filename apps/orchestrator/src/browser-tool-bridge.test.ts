@@ -1359,7 +1359,10 @@ describe("BrowserToolBridgeProvider", () => {
     vi.mocked(trial.browser.extract).mockImplementationOnce(async () => {
       await knowledge.save({ site: "example.test", recipe: newer }); return { ok: true, count: 1, records: [{ title: "Example" }] };
     });
-    await trial.bridge.callTool("browser", { action: "recipe", recipeId: recipeDraft.id, targetId: "page-1" });
+    const candidateResult = await trial.bridge.callTool("browser", { action: "recipe", recipeId: recipeDraft.id, targetId: "page-1" });
+    expect(candidateResult.structuredContent).toMatchObject({ ok: true, data: { verified: true } });
+    await expect(trial.bridge.callTool("browser", { action: "saveRecipe", recipeDraft, site: "example.test" }))
+      .rejects.toThrow(/changed/iu);
     expect(knowledge.recipes).toEqual([newer]);
     expect((await trial.bridge.callTool("browser", { action: "siteguide", site: "example.test", intent: "" })).structuredContent)
       .toMatchObject({ data: { recipes: [expect.objectContaining({ description: "Saved concurrently" })] } });

@@ -4269,7 +4269,7 @@ export function validateBrowserEvaluateSource(value: string): string {
   return source;
 }
 
-function validatePageGuard(value: BrowserPageGuard): BrowserPageGuard {
+export function validatePageGuard(value: BrowserPageGuard): BrowserPageGuard {
   validateWebUrl(value.url);
   return {
     url: value.url,

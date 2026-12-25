@@ -6,6 +6,7 @@ import { BrowserProvider, browserReadFunction } from "@joko/tool-browser";
 import { BrowserTransferState, TransferDirection } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { expect, it } from "vitest";
+import { UserBrowserBackend } from "./browser-extension/user-browser-backend.js";
 import { BrowserToolBridgeProvider } from "./browser-tool-bridge.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -72,6 +73,54 @@ it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("requires visible text and the o
     await native.close();
     await rm(root, { force: true, recursive: true });
   }
+});
+
+it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("runs extension recipe guards and extraction against one real document without a second read", async () => {
+  const native = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const url = "https://recipe.example.test/inbox";
+  try {
+    const page = await native.newPage();
+    await page.route(url, route => route.fulfill({ contentType: "text/html",
+      body: '<h1>Inbox</h1><h1 hidden>Inbox</h1><button id="next">Next</button><article>Record</article>' }));
+    await page.goto(url);
+    const calls: string[] = [];
+    const client = { id: "original-browser", version: "0.4.76", connected: true, trusted: true, boot: "initial-boot" };
+    const transport = {
+      connectedClients: () => [client],
+      act: async (kind: string, payload: { tabId?: number; selector?: string; fn?: string }) => {
+        calls.push(kind);
+        if (kind === "open") return { ok: true, url, tabId: 7 };
+        expect(payload.tabId).toBe(7);
+        if (kind === "click") { await page.locator(payload.selector!).click(); return { ok: true, url }; }
+        expect(kind).toBe("evaluate");
+        return { ok: true, url, result: await page.evaluate(`(${payload.fn})()`) };
+      }
+    };
+    const userBrowser = new UserBrowserBackend({ getPageControl: () => ({ bridge: transport as never, pluginId: "test", pluginName: "Test" }) });
+    const bridge = new BrowserToolBridgeProvider({ browser: { id: "managed", generation: 1 } as BrowserProvider,
+      transfers: {} as BrowserTransferCoordinator, artifacts: {} as ArtifactStore, userBrowser, activeMode: () => "user-browser" });
+    const opened = await userBrowser.call({ action: "open", url });
+    const targetId = opened.data!.targetId;
+    const guard = { url, selector: "h1", text: "Inbox" };
+    const run = (id: string, title: string) => bridge.callTool("browser", { action: "recipe", targetId,
+      site: "recipe.example.test", recipeDraft: { id, steps: [
+        { action: "click", selector: "#next", guard },
+        { action: "extract", guard: { ...guard, text: title }, extract: { fields: { label: "article" } },
+          as: "items", expect: { equals: { label: "Record" } } }
+      ], output: "{{items}}" } });
+    expect((await run("correct-title", "Inbox")).structuredContent).toMatchObject({
+      ok: true, data: { verified: true, output: { records: [{ label: "Record" }] } }
+    });
+    expect(calls.splice(0)).toEqual(["open", "evaluate", "click", "evaluate"]);
+    const changed = await run("changed-title", "Other");
+    expect(changed.structuredContent).toMatchObject({ ok: false, failedStep: 1, failureKind: "guard" });
+    expect(JSON.stringify(changed)).not.toContain("Record");
+    expect(calls.splice(0)).toEqual(["evaluate", "click", "evaluate"]);
+    await page.locator("h1[hidden]").evaluate(element => element.removeAttribute("hidden"));
+    expect((await run("duplicate-title", "Inbox")).structuredContent).toMatchObject({ ok: false, failedStep: 0, failureKind: "guard" });
+    expect(calls).toEqual(["evaluate"]);
+    await userBrowser.dispose();
+  } finally { await native.close(); }
 });
 
 it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("reads a real page's complete large extract in segments without re-extracting or dispatching an action", async () => {

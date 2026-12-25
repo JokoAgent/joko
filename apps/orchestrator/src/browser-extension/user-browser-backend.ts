@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { isWithin } from "@joko/core/policy";
 import { browserReadFunction, browserScrollReceipt, DEFAULT_BROWSER_SCROLL_PIXELS, resolveBrowserScroll, readBrowserDocumentText, extractBrowserDocument,
-  validateExtractSpec, type BrowserPageTextSpec, type BrowserExtractResult, type BrowserExtractSpec } from "@joko/tool-browser";
+  validateExtractSpec, validatePageGuard, type BrowserPageGuard, type BrowserPageTextSpec, type BrowserExtractResult, type BrowserExtractSpec } from "@joko/tool-browser";
 import { isSecretPage } from "../input-handoff/secretTaint.js";
 
 import type {
@@ -66,9 +66,24 @@ export interface UserBrowserCallRequest {
   readonly timeoutMs?: number;
   readonly pageText?: BrowserPageTextSpec;
   readonly extract?: BrowserExtractSpec;
+  readonly recipeGuard?: BrowserPageGuard;
   readonly loginProbe?: boolean;
   readonly passive?: boolean;
   readonly temporary?: symbol;
+}
+
+export interface UserBrowserRecipeTarget {
+  readonly supportsPageScripts: boolean;
+  readonly profile: string;
+  readonly clientId: string;
+  readonly targetId?: string;
+  readonly assertCurrent: () => void;
+  readonly checkGuard: (guard: BrowserPageGuard, timeoutMs?: number, taskId?: string) => Promise<boolean>;
+}
+
+function documentExtractionSource(input: object): string {
+  const data = JSON.stringify(JSON.stringify(input));
+  return `(${extractBrowserDocument.toString()})(document.documentElement, JSON.parse(${data}))`;
 }
 
 export interface UserBrowserCallResult {
@@ -217,6 +232,52 @@ export class UserBrowserBackend {
 
   constructor(options: UserBrowserBackendOptions) {
     this.#options = options;
+  }
+
+  /** A saved recipe follows an installation. A trial follows one connection and tab. */
+  bindRecipeTarget(id?: string, profile?: string): UserBrowserRecipeTarget {
+    const control = this.#options.getPageControl();
+    const unavailable = () => new Error("The original extension profile or target is no longer available.");
+    if (!control || this.#disposed) throw unavailable();
+    if (this.#activeBridge !== control.bridge) {
+      this.#resetTargets();
+      this.#activeBridge = control.bridge;
+    }
+    const record = this.#resolveTarget(id);
+    if (id && (!record || record.temporary)) throw unavailable();
+    const picked = this.#pickClient("recipe", control, profile ?? record?.clientId);
+    if (!picked.ok) throw new Error(picked.result.message ?? unavailable().message);
+    const clientId = picked.clientId;
+    const client = this.#clientIdentities.get(clientId);
+    if (!client || record && record.clientId !== clientId) throw unavailable();
+    const identity = crypto.createHash("sha256").update(JSON.stringify([
+      control.pluginId, clientId, client.origin, client.publicKey
+    ])).digest("hex");
+    const assertCurrent = () => {
+      const current = this.#options.getPageControl();
+      if (this.#disposed || current?.bridge !== control.bridge || current.pluginId !== control.pluginId
+        || this.#activeBridge !== control.bridge) throw unavailable();
+      const clients = this.#connectedClients(control);
+      const matches = matchProfile(clients, profile ?? clientId);
+      const active = matches.length === 1 ? matches[0] : undefined;
+      if (!active || active.id !== clientId || active.boot !== client.boot || active.origin !== client.origin
+        || active.publicKey !== client.publicKey || active.version !== client.version
+        || record && this.#targets.get(record.targetId) !== record) throw unavailable();
+    };
+    return {
+      clientId, profile: "user-browser:" + identity, assertCurrent, supportsPageScripts: extensionSupportsParity(client.version),
+      ...(record ? { targetId: record.targetId } : {}),
+      checkGuard: async (guard, timeoutMs = 10_000, taskId) => {
+        assertCurrent();
+        if (!record || !this.#parity(control, clientId)) return false;
+        // The same exact URL, unique visible selector and text check as guarded
+        // extraction, with no fields and no records returned to the caller.
+        const probe = documentExtractionSource({ guard: validatePageGuard(guard), fields: {}, limit: 0 });
+        const job = await this.#pageJob(control, record, "evaluate", { fn: `() => ${probe}.ok` }, taskId, timeoutMs);
+        assertCurrent();
+        return job.ok && job.result === true && record.url === guard.url;
+      }
+    };
   }
 
   /** Revalidate a cached read without launching a browser or evaluating the page again. */
@@ -996,13 +1057,16 @@ export class UserBrowserBackend {
     }
     if (!req.extract) return actionFailed(req.action, "Provide extract fields.", "BROWSER_RUNTIME_INVALID_REQUEST");
     const spec = validateExtractSpec(req.extract);
-    if (Object.values(spec.fields).some(field => field.type === "html")) {
-      if (!parity) return actionFailed(req.action, "HTML extraction requires a newer extension.", "BROWSER_RUNTIME_INVALID_REQUEST");
-      const source = JSON.stringify(JSON.stringify(spec));
-      const job = await run("evaluate", { fn: `() => (${extractBrowserDocument.toString()})(document.documentElement, JSON.parse(${source}))` });
+    if (req.recipeGuard || Object.values(spec.fields).some(field => field.type === "html")) {
+      if (!parity) return actionFailed(req.action, "Guarded or HTML extraction requires a newer extension.", "BROWSER_RUNTIME_INVALID_REQUEST");
+      const guard = req.recipeGuard === undefined ? undefined : validatePageGuard(req.recipeGuard);
+      const job = await run("evaluate", { fn: `() => ${documentExtractionSource({ ...spec, guard })}` });
       if (!job.ok) return this.#failureResult(req.action, job);
       const result = job.result as Partial<BrowserExtractResult> | undefined;
-      if (!result?.ok || !Array.isArray(result.records)) return actionFailed(req.action, "Invalid HTML extraction response.");
+      if (guard && (result?.ok !== true || record.url !== guard.url)) {
+        return actionFailed(req.action, "The original page no longer matches.", "BROWSER_PAGE_GUARD_MISMATCH");
+      }
+      if (!result?.ok || !Array.isArray(result.records)) return actionFailed(req.action, "Invalid document extraction response.");
       return done({ count: result.records.length, records: result.records });
     }
     const fields = Object.fromEntries(Object.entries(spec.fields).map(([name, field]) => {
