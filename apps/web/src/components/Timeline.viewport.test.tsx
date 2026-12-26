@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act, useState, type ComponentProps, type JSX } from "react";
+import { create } from "@bufbuild/protobuf";
+import { SharedTaskAuthorSchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -185,6 +187,25 @@ describe("Timeline viewport journeys", () => {
     await act(async () => open().click());
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(preview);
+  });
+
+  it("displays the Host participant separately from the accepted input and never labels it as the owner", async () => {
+    const guest = { ...item("guest", 1, "user"), userInputAccepted: true as const, text: "Read this." };
+    const author = { sessionId: "task", memberId: "private-member", shareId: "private-share",
+      memberGeneration: 2n, shareGeneration: 1n, displayName: "  M\u202eina\n王 " };
+    for (const [source, expected] of [[author, "Mina 王"], [{ ...author, sessionId: "other" }, "共享任务参与者"],
+      [{ ...author, displayName: "private-\u200bmember" }, "共享任务参与者"]] as const) {
+      await render({ t: (key, values) => translate("zh-CN", key, values), items: [
+        { ...guest, sharedTaskAuthor: create(SharedTaskAuthorSchema, source) }, item("local", 2, "user")
+      ] });
+      await flushFrames();
+      const message = host.querySelector<HTMLElement>('[data-user-msg-id="guest"]')!;
+      expect(message.getAttribute("aria-label")).toBe(expected);
+      expect(message.querySelector(".message-user__participant")?.textContent).toBe(expected);
+      expect(message.querySelector(".message-user__content")?.textContent).toBe(guest.text);
+      expect(message.textContent).not.toContain("private-");
+      expect(host.querySelector('[data-user-msg-id="local"]')?.getAttribute("aria-label")).toBe("你");
+    }
   });
 
   it("copies the ordinary user message and the filename displayed on its attachment card", async () => {

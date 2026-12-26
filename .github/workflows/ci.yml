@@ -490,7 +490,9 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-host.test.ts -t 'confirms only the original paired native run|previously denied open|inference receipts|carries native admission rejection|keeps an uncertain startup'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-source-native.test.ts -t 'tries another authorized group computer|routes an approved local application'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts src/task-sharing-home.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskSharingSession.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskSharingSession.test.tsx src/gateway.task-sharing.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/QueueStrip.test.tsx src/components/Timeline.viewport.test.tsx -t 'the Host participant'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts src/App.runtime-resource-command.test.tsx -t 'the Host participant'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'guest memory approval label|fails closed on old Interaction JSON|keeps the cleared draft revision|expires an old composer draft'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'imports portable media only after receiving bytes are readable|uses both memory scopes on ordinary turns|rejects a late guest memory approval|retires the original private index'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-network-runtime.test.ts -t 'keeps private memory tools out of native guest turns|pauses guest inference|counts a native guest turn|keeps two live Threads|keeps occupied topics queued'

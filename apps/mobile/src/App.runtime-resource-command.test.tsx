@@ -119,6 +119,7 @@ const cancelOutbox = vi.fn(async (_id: string) => undefined);
 const shareFilesItem = vi.fn<MobileClient["shareFilesItem"]>();
 const openFilesPreviewPager = vi.fn<MobileClient["openFilesPreviewPager"]>();
 let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
+let sharedQueue: readonly import("@joko/contracts").QueueItem[] = [];
 let retainedDraftEditable = false;
 const returnToLatest = vi.fn(() => {
   renderedState = { ...renderedState, window: undefined, windowHasNewer: false, before: undefined, historyEnd: false };
@@ -152,7 +153,9 @@ const client = new Proxy({
   taskRuntimeCommandControls: () => current ? runtime : undefined,
   listTaskRuntimeCommands: vi.fn(async () => catalog),
   resolveTaskRuntimeCommandResource: resolveResource,
-  taskQueueItems: () => empty, taskRetryableQueueItems: () => empty, taskQueueCapabilities: () => ({}),
+  taskQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.ACCEPTED),
+  taskRetryableQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.FAILED),
+  taskQueueImagePages: () => empty, taskQueueCapabilities: () => ({}),
   taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox, cancelTaskOutbox: cancelOutbox,
   canEditRetainedTaskDraft: () => retainedDraftEditable,
   filesAuthorityKey: () => renderedState.files?.authorityKey,
@@ -313,7 +316,7 @@ beforeEach(async () => {
   returnToLatest.mockClear();
   loadEarlier.mockReset().mockResolvedValue(undefined);
   loadNewer.mockReset().mockResolvedValue(undefined);
-  retainedOutbox = []; retryOutbox.mockClear(); cancelOutbox.mockClear(); showAlert.mockClear();
+  sharedQueue = []; retainedOutbox = []; retryOutbox.mockClear(); cancelOutbox.mockClear(); showAlert.mockClear();
   retainedDraftEditable = false;
   shareFilesItem.mockReset().mockResolvedValue(undefined);
   openFilesPreviewPager.mockReset().mockResolvedValue(undefined);
@@ -460,6 +463,24 @@ it("shows the original file share failure in the open preview and retires it whe
   await renderFiles();
   await act(async () => rejectShare(new Error("Previous file revision could not be shared")));
   expect(host.textContent).not.toContain("Previous file revision could not be shared");
+});
+
+it("renders the Host participant on pending and retryable inputs without exposing private identifiers", async () => {
+  const author = { sessionId: session.sessionId, memberId: "private-member", shareId: "private-share",
+    memberGeneration: 2n, shareGeneration: 1n, displayName: "  Ana\n👩‍💻 " };
+  sharedQueue = [
+    create(QueueItemSchema, { queueItemId: "pending", sessionId: session.sessionId, state: QueueItemState.ACCEPTED,
+      sharedTaskAuthor: author, input: { parts: [{ content: { case: "text", value: "Queued from guest" } }] } }),
+    create(QueueItemSchema, { queueItemId: "retry", sessionId: session.sessionId, state: QueueItemState.FAILED,
+      sharedTaskAuthor: { ...author, displayName: "private-\u200bmember" },
+      input: { parts: [{ content: { case: "text", value: "Retry original" } }] } })
+  ];
+  await act(async () => root.render(taskScreen()));
+  expect(host.textContent).toContain("Ana 👩‍💻");
+  expect(host.textContent).toContain("Queued from guest");
+  expect(host.textContent).toContain(mobileMessage("en", "task.sharedParticipant"));
+  expect(host.textContent).toContain("Retry original");
+  expect(host.textContent).not.toContain("private-");
 });
 
 it("positions a restored accepted row before its exact assistant on the mounted task, not in an older window", async () => {

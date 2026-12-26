@@ -343,6 +343,7 @@ const mobileTaskMessageRows = [
   ["task.moreFor", "More actions for {name}", "{name} 的更多操作", "{name} 的更多操作", "{name} のその他の操作", "{name} 추가 동작"],
   ["task.queue", "Queue", "队列", "佇列", "キュー", "대기열"],
   ["task.resumeQueue", "Resume queue", "继续发送队列", "繼續傳送佇列", "キューを再開", "대기열 재개"],
+  ["task.sharedParticipant", "Shared participant", "共享任务参与者", "共享任務參與者", "共有タスクの参加者", "공유 작업 참여자"],
   ["task.queued", "Queued", "已排队", "已排入佇列", "キュー済み", "대기 중"],
   ["task.queueState.accepted", "Queued", "已排队", "已排入佇列", "キュー済み", "대기 중"],
   ["task.queueState.dispatching", "Dispatching", "正在分发", "正在分派", "送信中", "전달 중"],

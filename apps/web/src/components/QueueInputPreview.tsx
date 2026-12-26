@@ -1,5 +1,6 @@
 import { Braces, FileText, Folder, Image as ImageIcon, MessageSquare, Paperclip } from "lucide-react";
 import type { JSX, ReactNode } from "react";
+import { taskParticipantDisplayName } from "@joko/contracts";
 import type { QueueItemView, TimelineInputMentionRangeView, TimelineInputMentionView } from "../model.js";
 import { parseSelectionQuoteMessage, selectionQuoteTextSourceSegments } from "../selection-quote.js";
 import { SelectionQuoteChip } from "./SelectionQuoteChip.js";
@@ -13,6 +14,8 @@ import type { Translator } from "./types.js";
  * only interaction surface.
  */
 export function QueueInputPreview({
+  sessionId,
+  sharedTaskAuthor,
   text,
   quotesEncoded = false,
   pastedTextRanges = [],
@@ -31,6 +34,9 @@ export function QueueInputPreview({
   let textSegmentIndex = 0;
 
   return <span className="queue-strip__text queue-input-preview">
+    {sharedTaskAuthor && <bdi className="queue-input-preview__chip" dir="auto">
+      <span>{taskParticipantDisplayName(sharedTaskAuthor, sessionId) ?? t("timeline.sharedParticipant")}</span>
+    </bdi>}
     {todoQuote && <span className="queue-input-preview__chip"><MessageSquare aria-hidden="true" /><span>{todoQuote.title || t('timeline.inputReferences')}</span></span>}
     {replyQuote && <span className="queue-input-preview__chip" title={replyQuote.excerpt}><MessageSquare aria-hidden="true" /><span>{replyQuote.excerpt || t('timeline.inputReferences')}</span></span>}
     <span className="queue-input-preview__content">

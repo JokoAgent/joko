@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef } from "react";
+import { create } from "@bufbuild/protobuf";
+import { SharedTaskAuthorSchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController, ControllerState } from "../controller.js";
@@ -44,6 +46,27 @@ async function fixture() {
   const button = (label: string, id = "first") => [...row(id).querySelectorAll<HTMLButtonElement>("button")].find((value) => value.getAttribute("aria-label") === label || value.textContent === label)!;
   return { host, controller, failures, render, row, button, actions };
 }
+it("keeps the Host participant visible in a queue preview while withholding identifiers and foreign names", async () => {
+  const f = await fixture();
+  const author = create(SharedTaskAuthorSchema, { sessionId: "task", memberId: "private-member", shareId: "private-share",
+    memberGeneration: 2n, shareGeneration: 1n, displayName: "  Ana\n👩‍💻 " });
+  await f.render([{ ...initial[0]!, sharedTaskAuthor: author }, initial[1]!]);
+  expect(f.row().querySelector(".queue-input-preview bdi")?.textContent).toBe("Ana 👩‍💻");
+  expect(f.row("second").querySelector(".queue-input-preview bdi")).toBeNull();
+  for (const fields of [{ sessionId: "other" }, { memberGeneration: 0n }, { shareGeneration: 0n }, { displayName: "\u200b" },
+    { displayName: "private-\u00admember" }, { displayName: "private-share" }]) {
+    const sharedTaskAuthor = create(SharedTaskAuthorSchema, { ...author, ...fields });
+    await f.render([{ ...initial[0]!, sharedTaskAuthor, state: "failed" }]);
+    expect(f.row().querySelector(".queue-input-preview bdi")?.textContent).toBe("timeline.sharedParticipant");
+    expect(f.row().textContent).toContain("Queued first");
+    expect(f.row().textContent).not.toMatch(/Ana|private-/u);
+    expect(sharedTaskAuthor).toMatchObject(fields);
+  }
+  await f.render([{ ...initial[0]!, sharedTaskAuthor: create(SharedTaskAuthorSchema,
+    { ...author, displayName: "a".repeat(78) + "🙌 and more" }) }]);
+  expect(f.row().querySelector("bdi")?.textContent).toBe("a".repeat(78) + "…");
+});
+
 it("shows a real failed queue state even without retry authority, never creating a recovery action for it", async () => {
   const f = await fixture();
   const failed = { ...initial[0]!, state: "failed" as const };

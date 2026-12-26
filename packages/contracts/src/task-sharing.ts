@@ -1,7 +1,29 @@
 import { create, fromBinary, toBinary, type DescMessage, type MessageInitShape, type MessageShape } from "@bufbuild/protobuf";
 import { ArtifactService, BackendService, InteractionService, OperationService, QueueService, RunService, SessionService, SubagentService } from "./gen/joko/v1/service_pb.js";
 import { TaskSharingService, TaskShareRuntimeService } from "./gen/joko/v1/task_sharing_pb.js";
-import { TaskShareMethod, type TaskShare, type TaskShareScope, type JoinedTaskShare } from "./gen/joko/v1/task_sharing_types_pb.js";
+import { TaskShareMethod, type SharedTaskAuthor, type TaskShare, type TaskShareScope, type JoinedTaskShare } from "./gen/joko/v1/task_sharing_types_pb.js";
+
+// Compare visible text separately so legitimate emoji joiners and variation
+// selectors survive display, but cannot disguise an identifier as a name.
+const invisibleNameCharacters = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u{e0000}-\u{e0fff}]/gu;
+
+function participantLabel(value: string): string {
+  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ")
+    .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/gu, "")
+    .replace(/[「」]/gu, '"').replace(/\s+/gu, " ").trim();
+  return clean.length <= 80 ? clean : clean.slice(0, 79).replace(/[\ud800-\udbff]$/u, "") + "…";
+}
+
+/** Display only. Membership and edit rights always use the original Host identity. */
+export function taskParticipantDisplayName(author: SharedTaskAuthor, sessionId: string | undefined): string | undefined {
+  if (!sessionId || author.sessionId !== sessionId || typeof author.shareId !== "string" || !author.shareId
+    || typeof author.memberId !== "string" || !author.memberId || typeof author.displayName !== "string"
+    || !(author.shareGeneration > 0n && author.memberGeneration > 0n)) return undefined;
+  const key = (text: string) => participantLabel(text.replace(invisibleNameCharacters, "").replace(/[\u0080-\u009f]/gu, ""));
+  const ids = [author.memberId, author.shareId, sessionId].map(key);
+  const display = participantLabel(author.displayName);
+  return [key(author.displayName), key(display)].every(name => name && !ids.includes(name)) ? display : undefined;
+}
 
 export interface TaskShareInvitation {
   readonly hostOrigin: string;

@@ -5,7 +5,7 @@ import { projectPartnerSessionTaskReceipt, type PartnerSessionTaskReceiptView } 
 import { assistantStreamAttempt, codexSamplingInterruptedMessageId, isAssistantStreamBlock } from "@joko/contracts";
 import { codexRetryProgressKind, type RetryChangedEvent } from "@joko/contracts";
 import { mobileInputSummary, mobileVisibleSelectionQuoteText } from "./mobile-composer-document";
-import { sessionHistoryDisplayInput } from "@joko/contracts";
+import { sessionHistoryDisplayInput, taskParticipantDisplayName } from "@joko/contracts";
 import { normalizeMobileReplyQuote, type MobilePartnerReplyQuote, normalizeMobileTodoQuote, type MobilePartnerTodoQuote } from './mobile-composer-document';
 import { mobileTimelineContent, mobileTimelineContentSourceKey, mobileTimelineToolMediaEvents } from "./mobile-timeline-content";
 import { projectMobileToolCall, mobileToolCallScopeKey, mobileToolCallCompleted, type MobileToolCallView } from "./mobile-tool-call";
@@ -166,7 +166,8 @@ export function mobileCodexReconnect(events: readonly Event[], sessionId: string
   return progress;
 }
 
-export function timelineRows(events: readonly Event[], sessionStreaming = false, runs: readonly Run[] = []): TimelineRow[] {
+export function timelineRows(events: readonly Event[], sessionStreaming = false, runs: readonly Run[] = [],
+  sharedParticipantLabel = "Shared participant"): TimelineRow[] {
   const byId = new Map<string, TimelineRow>();
   const toolStarts = new Map<string, Event[]>();
   const acceptedUserInputs = new Set<string>();
@@ -227,8 +228,7 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
         const copyBody = inputText === undefined ? undefined : message.userInput?.quotesEncoded
           ? mobileVisibleSelectionQuoteText(inputText, []) ?? inputText : inputText;
         byId.set(message.messageId, { id: message.messageId, label: message.role === MessageRole.USER && message.sharedTaskAuthor
-          && message.sharedTaskAuthor?.sessionId === event.identity?.sessionId && message.sharedTaskAuthor.displayName
-          ? message.sharedTaskAuthor.displayName : roleLabel(message.role),
+          ? taskParticipantDisplayName(message.sharedTaskAuthor, event.identity?.sessionId) ?? sharedParticipantLabel : roleLabel(message.role),
           text: collaboration?.body || mobileInputSummary(sessionHistoryDisplayInput(message), message.userInputAccepted) || "…", sequence, eventId: event.eventId,
           kind: roleKind(message.role), completed: message.role === MessageRole.USER && message.userInputAccepted,
           ...(message.role !== MessageRole.USER ? {} : { internalInput }),
@@ -322,8 +322,7 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
           ? mobileObjectiveDisplayText(message.blocks.map((block) => block.content.case === "text" ? block.content.value : "").join("\n"))
           : undefined;
         byId.set(message.messageId, { id: message.messageId, label: message.role === MessageRole.USER && message.sharedTaskAuthor
-          && message.sharedTaskAuthor?.sessionId === event.identity?.sessionId && message.sharedTaskAuthor.displayName
-          ? message.sharedTaskAuthor.displayName : previous?.label || roleLabel(message.role),
+          ? taskParticipantDisplayName(message.sharedTaskAuthor, event.identity?.sessionId) ?? sharedParticipantLabel : previous?.label || roleLabel(message.role),
           text: acceptedInput || blocks.join("\n") || previous?.text || "Completed", sequence: previous?.sequence ?? sequence,
           eventId: event.eventId, kind: roleKind(message.role), completed: true,
           completionCursor: sequence,

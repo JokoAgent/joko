@@ -3,7 +3,7 @@ import type { ComponentProps, CSSProperties, JSX, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type PartnerSessionTaskReceiptView } from "@joko/contracts";
-import { richAnswerText, splitRichAnswer } from "@joko/contracts";
+import { richAnswerText, splitRichAnswer, taskParticipantDisplayName } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
 import { MemoryReadsFooter, useMemoryReads } from "./MemoryReadsFooter.js";
 import { WorkerDispatchFooter, useWorkerDispatches } from "./WorkerDispatchFooter.js";
@@ -1966,7 +1966,9 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     ? partnerReplyQuoteExcerpt(originalQuote.kind === 'assistant' ? richAnswerText(originalQuote.text ?? '') : originalQuote.text ?? '')
       || originalQuote.attachments?.[0]?.fileName || originalQuote.attachments?.[0]?.title || ''
     : quoted.excerpt : '';
-  const roleLabel = role === "user" ? item.sharedTaskAuthor?.displayName || t("timeline.you") : partner?.displayName ?? t("timeline.agent");
+  const participant = role === "user" && item.sharedTaskAuthor
+    ? taskParticipantDisplayName(item.sharedTaskAuthor, sessionId) ?? t("timeline.sharedParticipant") : undefined;
+  const roleLabel = role === "user" ? participant ?? t("timeline.you") : partner?.displayName ?? t("timeline.agent");
   const selectionActive = shareSelection !== undefined;
   const quoteBody = !searchOnly && !item.streaming && !item.samplingInterrupted && item.sourceEventId !== undefined
     && item.partnerPrivateOrigin === undefined ? "" : undefined;
@@ -2017,6 +2019,7 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
       <article className={cx("message-user", selectionActive && "is-share-selecting")} data-user-msg-id={item.id} data-message-client-id={item.id} {...(shareable ? { [RENDERED_SHARE_MESSAGE_ATTRIBUTE]: item.id } : {})} data-selection-quote-message-id={item.id} data-selection-quote-source-event-id={item.sourceEventId} data-selection-quote-role="user" aria-label={roleLabel}>
         {selectionControl}
         <div className="message-user__stack">
+          {participant && <bdi className="message-user__participant" dir="auto">{participant}</bdi>}
           {item.automationOrigin !== undefined && <AutomationOriginBadge automationOrigin={item.automationOrigin} t={t} />}
           {attachments}
           {item.userInputAccepted && item.todoQuote && <div className="partner-reply-quote"><strong>{locale === 'zh-CN' ? '待办' : 'Affair'}</strong><span>{item.todoQuote.title}</span></div>}

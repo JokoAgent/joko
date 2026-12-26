@@ -413,7 +413,7 @@ import { MobileDeviceTerminalScreen } from "./MobileDeviceTerminalScreen";
 import { MobileAndroidUpdateSheet } from "./MobileAndroidUpdateSheet";
 import { MobileTaskSharingScreen, mobileTaskSharingCopy, MobileSharedTaskEntries } from "./MobileTaskSharingScreen";
 import { MobileTaskPullRequestStrip } from "./MobileTaskPullRequestStrip";
-import { parseTaskShareInvitation } from "@joko/contracts";
+import { parseTaskShareInvitation, taskParticipantDisplayName } from "@joko/contracts";
 import { parseDeviceLink, type DeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
 import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationReview';
 import { DevicePeerWakeStatus, QueueDeliveryMode } from "@joko/contracts";
@@ -5484,12 +5484,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     nativeGeneration: session?.nativeBinding?.runtimeGeneration ?? 0n
   }, actualSessionStreaming && state.window === undefined),
   [actualSessionStreaming, session?.nativeBinding?.runtimeGeneration, state.detail?.generation, state.selectedId, state.window, taskTimelineEvents]);
-  const latestObservedRows = useMemo(() => timelineRows(taskTimelineEvents, actualSessionStreaming, state.detail?.runs),
-    [actualSessionStreaming, state.detail?.runs, taskTimelineEvents]);
+  const sharedParticipantLabel = mobileMessage(locale, "task.sharedParticipant");
+  const latestObservedRows = useMemo(() => timelineRows(taskTimelineEvents, actualSessionStreaming, state.detail?.runs, sharedParticipantLabel),
+    [actualSessionStreaming, sharedParticipantLabel, state.detail?.runs, taskTimelineEvents]);
   const observedRows = useMemo(() => state.window === undefined
     ? latestObservedRows
-    : timelineRows([...state.window, ...taskTimelineEvents.filter(event => event.payload?.kind.case === "runChanged")], false, state.detail?.runs),
-  [latestObservedRows, state.detail?.runs, state.window, taskTimelineEvents]);
+    : timelineRows([...state.window, ...taskTimelineEvents.filter(event => event.payload?.kind.case === "runChanged")], false, state.detail?.runs, sharedParticipantLabel),
+  [latestObservedRows, sharedParticipantLabel, state.detail?.runs, state.window, taskTimelineEvents]);
   const localOutbox = client.taskOutboxItems?.() ?? [];
   const unsentOutbox = localOutbox.filter(record => record.state !== "accepted");
   const optimisticOwnerKey = state.status === "connected" || state.status === "offline" ? client.taskPresentationOwnerKey(state.status === "offline") : undefined;
@@ -9213,7 +9214,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           {quotaRetryAt !== undefined && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queueQuotaWait", {
             time: new Date(quotaRetryAt).toLocaleString(locale)
           })}</Text>}
-          {item.sharedTaskAuthor?.displayName && <Text style={[styles.caption, { color: colors.muted }]}>{item.sharedTaskAuthor.displayName}</Text>}
+          {item.sharedTaskAuthor && <Text style={[styles.caption, { color: colors.muted }]}>
+            {taskParticipantDisplayName(item.sharedTaskAuthor, item.sessionId) ?? sharedParticipantLabel}
+          </Text>}
           <Text selectable style={[styles.body, { color: colors.ink }]}>{queueItemSummary(item, locale)}</Text>
           <View style={styles.actionRow}>{client.taskQueueImagePages(item.queueItemId).map((image, imageIndex, images) =>
             <MobileTimelineImage key={image.pageId} client={client} page={image} eventId="" queueItemId={item.queueItemId}
@@ -9246,6 +9249,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       })}
       {retryableQueueItems.map(item => <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <Text style={[styles.caption, { color: colors.negative }]}>{queueState(item.state, locale)}</Text>
+        {item.sharedTaskAuthor && <Text style={[styles.caption, { color: colors.muted }]}>
+          {taskParticipantDisplayName(item.sharedTaskAuthor, item.sessionId) ?? sharedParticipantLabel}
+        </Text>}
         <Text selectable style={[styles.body, { color: colors.ink }]}>{queueItemSummary(item, locale)}</Text>
         <View style={styles.queueActions}><Action label={mobileMessage(locale, "common.retry")} colors={colors} compact
           disabled={state.busy || voice.busy || queueMutationPending || interactions.length > 0 || queueEdit !== undefined}

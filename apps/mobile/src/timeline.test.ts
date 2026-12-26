@@ -212,8 +212,20 @@ describe("mobile Timeline metadata events", () => {
     end.payload.kind.value.sharedTaskAuthor = create(SharedTaskAuthorSchema, author); end.cursor!.sequence = 2n;
     expect(timelineRows([end, start])[0]).toMatchObject({ label: "Participant", text: "A shared input", completed: true });
     expect(timelineRows([end])[0]?.label).toBe("Participant");
-    end.payload.kind.value.sharedTaskAuthor.sessionId = "another-session";
+    const source = end.payload.kind.value.sharedTaskAuthor;
+    source.sessionId = "another-session";
     expect(timelineRows([end])[0]?.label).not.toBe("Participant");
+    expect(timelineRows([end], false, [], "共享任务参与者")[0]?.label).toBe("共享任务参与者");
+    source.sessionId = author.sessionId;
+    for (const hidden of ["\u2067\u{E0100}\u200D", "\u034fmember", "me\u0085mber", "sh\u200bare", "session"]) {
+      source.displayName = hidden;
+      expect(timelineRows([end])[0]?.label).toBe("Shared participant");
+    }
+    source.displayName = "  「Mina」\u202e\n👩‍💻  ";
+    expect(timelineRows([end])[0]?.label).toBe('"Mina" 👩‍💻');
+    expect(source.displayName).toBe("  「Mina」\u202e\n👩‍💻  ");
+    source.memberGeneration = 0n;
+    expect(timelineRows([end])[0]?.label).toBe("Shared participant");
   });
   it("replays public scheduler input and its exact source without exposing objective or recovery prompts", () => {
     const text = "Read the report\n".repeat(18);
