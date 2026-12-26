@@ -25,6 +25,28 @@ const remoteWorkspace: WorkspaceView = { ...workspace,
   remoteWorkspace: { kind: "ssh", hostId: "ssh-host", hostTargetId: "ssh-target", workspaceRoot: "/project" } };
 
 describe("Inspector Git push destinations", () => {
+  it("confirms the whole file, retires the old grant and explains a blocked discard without claiming success", async () => {
+    const view = await mount({ ...diff, files: [{ path: "locked.txt", oldPath: "", source: "unstaged",
+      status: "added", binary: false, text: "content", hunks: [] }] }, false, false, [], false, true);
+    const discard = () => act(async () => button(view.host, "workspace.reviewRevertFile").click());
+    await discard();
+    expect(document.body.textContent).toContain("workspace.reviewDiscardFileDescription");
+    expect(document.body.textContent).not.toContain("workspace.reviewRevertDescription");
+    expect(view.api.applyWorkspaceDiffHunk).not.toHaveBeenCalled();
+    await view.render(workspace, false);
+    expect(document.querySelector(".review-revert-confirm")).toBeNull();
+    await view.render(workspace, true);
+    await discard();
+    view.api.applyWorkspaceDiffHunk.mockRejectedValueOnce(new Error("Cannot discard this file. It is in use, read-only, or you do not have permission to delete it."));
+    await act(async () => button(document.body, "workspace.reviewRevert").click());
+    await view.flush();
+    expect(view.api.applyWorkspaceDiffHunk).toHaveBeenCalledExactlyOnceWith("workspace", expect.objectContaining({
+      path: "locked.txt", expectedRepositoryRevision: "repository-1", action: "revert", target: "file", confirmRevert: true
+    }));
+    expect(view.host.querySelector('[role="alert"]')?.textContent).toContain("workspace.reviewDiscardBlocked");
+    expect(view.host.textContent).not.toContain("workspace.reviewMutationComplete");
+  });
+
   it("keeps Markdown and image previews with their original Review commit", async () => {
     const commitA = "a".repeat(40), commitB = "b".repeat(40);
     const comparison = (commit: string): WorkspaceDiffView => ({ ...diff, source: "commit", sourceRevision: commit,
@@ -279,10 +301,11 @@ describe("Inspector Git push destinations", () => {
   });
 });
 
-async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview = false, changeSets: readonly WorkspaceChangeSetView[] = [], canRewind = false) {
+async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview = false, changeSets: readonly WorkspaceChangeSetView[] = [], canRewind = false, canRevert = false) {
   const api = {
     state: { effectiveLocale: "en", connectionGeneration: 1 },
     getWorkspaceDiff: vi.fn<AppController["getWorkspaceDiff"]>(async () => initial),
+    applyWorkspaceDiffHunk: vi.fn<AppController["applyWorkspaceDiffHunk"]>(),
     listWorkspaceChangeSets: vi.fn(async () => changeSets),
     previewWorkspaceRewind: vi.fn<AppController["previewWorkspaceRewind"]>(),
     readWorkspaceDiffFile: vi.fn<AppController["readWorkspaceDiffFile"]>(),
@@ -295,8 +318,8 @@ async function mount(initial = diff, canCommitDiff = false, canDiffImagePreview 
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host); roots.push(root);
   const pending: Promise<void>[] = [];
-  const render = (selectedWorkspace = workspace) => act(async () => root.render(<ChangesPanel controller={api as unknown as AppController} session={session} workspace={selectedWorkspace}
-    canDiff canPushDiff canCommitDiff={canCommitDiff} canDiffImagePreview={canDiffImagePreview} canStageDiff={false} canUnstageDiff={false} canRevertDiff={false} canRewind={canRewind}
+  const render = (selectedWorkspace = workspace, canRevertDiff = canRevert) => act(async () => root.render(<ChangesPanel controller={api as unknown as AppController} session={session} workspace={selectedWorkspace}
+    canDiff canPushDiff canCommitDiff={canCommitDiff} canDiffImagePreview={canDiffImagePreview} canStageDiff={false} canUnstageDiff={false} canRevertDiff={canRevertDiff} canRewind={canRewind}
     t={(key) => key} runAction={(_key, action) => { pending.push(action().catch(() => undefined)); }} />));
   await render();
   const flush = () => act(async () => { await Promise.all(pending); });

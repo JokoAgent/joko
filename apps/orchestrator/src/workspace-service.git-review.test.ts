@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, open, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { makeTestDirectory, mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
+import { discardReviewedFile } from "./workspace-review-discard.js";
 import {
   WORKSPACE_GIT_COMMIT_MESSAGE_MAXIMUM_BYTES,
   WORKSPACE_GIT_IMAGE_MAXIMUM_BYTES,
@@ -556,6 +557,87 @@ describe("WorkspaceService Git Review backend", () => {
     expect(outcomes.filter((item) => item.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((item) => item.status === "rejected")[0]).toMatchObject({ reason: { kind: "stale" } });
   }, 20_000);
+
+  it.each(["file", "hard link"] as const)("discards the confirmed read-only untracked %s without changing its sibling", async kind => {
+    const root = await initializedRepository("joko-review-readonly-");
+    const service = new WorkspaceService();
+    const file = join(root, "sub dir", "review's [draft].txt");
+    const sibling = join(root, "keep.txt");
+    try {
+      await git(root, "commit", "--allow-empty", "-m", "base");
+      await mkdir(join(root, "sub dir"));
+      await writeFile(file, "review\n");
+      if (kind === "hard link") await link(file, sibling);
+      else await writeFile(sibling, "unrelated\n");
+      await chmod(file, 0o444);
+      await service.register({ id: "readonly", root, displayName: "Read-only", trusted: true });
+      const current = await service.gitReviewDiff("readonly", { source: "unstaged" });
+      const input = { action: "revert", target: "file", source: "unstaged", path: "sub dir/review's [draft].txt",
+        expectedRepositoryRevision: current.repositoryRevision } as const;
+      await expect(service.applyGitDiff("readonly", input)).rejects.toMatchObject({ kind: "invalid" });
+      expect(await readFile(file, "utf8")).toBe("review\n");
+      const revision = await service.applyGitDiff("readonly", { ...input, confirmRevert: true });
+      expect(revision).not.toBe(current.repositoryRevision);
+      await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(sibling, "utf8")).toBe(kind === "hard link" ? "review\n" : "unrelated\n");
+      if (kind === "hard link") expect((await lstat(sibling)).mode & 0o222).toBe(0);
+    } finally {
+      await service.close();
+      for (const item of [file, sibling]) await chmod(item, 0o666).catch(() => undefined);
+      await rm(root, { force: true, recursive: true, maxRetries: 5 });
+    }
+  }, 60_000);
+
+  it.runIf(process.platform === "win32")("identifies a Windows writer blocking untracked discard and retries only after release", async () => {
+    const root = await initializedRepository("joko-review-locked-");
+    const service = new WorkspaceService();
+    const file = join(root, "locked.txt");
+    try {
+      await git(root, "commit", "--allow-empty", "-m", "base");
+      await writeFile(file, "held\n");
+      await service.register({ id: "locked", root, displayName: "Locked", trusted: true });
+      const current = await service.gitReviewDiff("locked", { source: "unstaged" });
+      const input = { action: "revert", target: "file", source: "unstaged", path: "locked.txt",
+        expectedRepositoryRevision: current.repositoryRevision, confirmRevert: true } as const;
+      const held = await open(file, "r+");
+      try {
+        await expect(service.applyGitDiff("locked", input)).rejects.toMatchObject({ kind: "apply_failed",
+          message: "Cannot discard this file. It is in use, read-only, or you do not have permission to delete it." });
+        expect(await readFile(file, "utf8")).toBe("held\n");
+      } finally { await held.close(); }
+      await service.applyGitDiff("locked", input);
+      await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await service.close();
+      await rm(root, { force: true, recursive: true, maxRetries: 5 });
+    }
+  }, 60_000);
+
+  it("refuses an untracked discard through a replaced parent or a different leaf after confirmation", async () => {
+    const root = await makeTestDirectory(join(tmpdir(), "joko-review-replaced-"));
+    const parent = join(root, "parent"), moved = join(root, "moved");
+    const file = join(parent, "choice.txt");
+    try {
+      await mkdir(parent);
+      await writeFile(file, "same\n");
+      const original = await lstat(file);
+      await rename(parent, moved);
+      await symlink(moved, parent, process.platform === "win32" ? "junction" : "dir");
+      const confirm = vi.fn(async () => {});
+      await expect(discardReviewedFile(file, original, confirm)).resolves.toBe("changed");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(await readFile(join(moved, "choice.txt"), "utf8")).toBe("same\n");
+      await rm(parent);
+      await rename(moved, parent);
+      const outcome = await discardReviewedFile(file, original, async () => {
+        await rename(file, join(parent, "saved.txt"));
+        await writeFile(file, "same\n");
+      });
+      expect(outcome).toBe("changed");
+      expect(await readFile(file, "utf8")).toBe("same\n");
+      expect(await readFile(join(parent, "saved.txt"), "utf8")).toBe("same\n");
+    } finally { await rm(root, { force: true, recursive: true, maxRetries: 5 }); }
+  }, 60_000);
 
   it.each(["stage", "revert"] as const)("applies the displayed untracked local hunk for %s", async action => {
     const root = await initializedRepository("joko-review-untracked-hunk-");

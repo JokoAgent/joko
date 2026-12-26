@@ -2255,11 +2255,11 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     setOmittedFileErrors({});
     setIndividuallyTooLargeKeys(new Set());
   }, [diff?.repositoryRevision, hideWhitespace, sourceDescriptor]);
+  useLayoutEffect(() => { setRevertConfirmation(undefined); }, [review, diff?.repositoryRevision, canRevertDiff]);
   useLayoutEffect(() => {
     previewSequence.current += 1;
     setPreview(undefined);
     setLoading(false);
-    setRevertConfirmation(undefined);
     setForceConfirmation(undefined);
     setOperationNotice(undefined);
   }, [review]);
@@ -2348,7 +2348,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     } finally { if (current()) setDiffLoading(false); }
   };
   const mutateDiff = (file: WorkspaceFileDiffView, target: "file" | "hunk", hunkIndex: number | undefined, action: "stage" | "unstage" | "revert", confirmed = false): void => {
-    if (!isCurrentReview() || gitWriteDisabledReason !== undefined) return;
+    if (!isCurrentReview() || gitWriteDisabledReason !== undefined || (action === "revert" && !canRevertDiff)) return;
     const source = file.source;
     if (diff === undefined || (source !== "staged" && source !== "unstaged")) return;
     if (action === "revert" && !confirmed) {
@@ -2376,7 +2376,11 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
         await reloadCurrentDiff();
         if (isCurrentReview()) setOperationNotice(t("workspace.reviewMutationComplete"));
       } catch (cause) {
-        if (isCurrentReview()) setError(messageOf(cause));
+        if (isCurrentReview()) {
+          const message = messageOf(cause);
+          setError(action === "revert" && target === "file" && message.includes("Cannot discard this file. It is in use, read-only,")
+            ? t("workspace.reviewDiscardBlocked") : message);
+        }
         throw cause;
       } finally {
         if (isCurrentSource()) setPendingHunkKey((current) => current === key ? undefined : current);
@@ -2702,7 +2706,10 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
           }}>{dialogueOnly ? t("workspace.rewindDialogue") : t("workspace.restoreFiles")}</Button></div>
         </div>}
       </Modal>
-      <Modal open={revertConfirmation !== undefined} title={t("workspace.reviewRevertTitle")} description={t("workspace.reviewRevertDescription")} closeLabel={t("common.close")} onClose={() => setRevertConfirmation(undefined)}>
+      <Modal open={revertConfirmation !== undefined}
+        title={t(revertConfirmation?.target === "file" ? "workspace.reviewDiscardFileTitle" : "workspace.reviewRevertTitle")}
+        description={t(revertConfirmation?.target === "file" ? "workspace.reviewDiscardFileDescription" : "workspace.reviewRevertDescription")}
+        closeLabel={t("common.close")} onClose={() => setRevertConfirmation(undefined)}>
         {revertConfirmation !== undefined && <div className="review-revert-confirm"><p><strong>{revertConfirmation.file.path}</strong></p><p>{t("workspace.reviewRevertWarning")}</p><div className="modal__actions"><Button onClick={() => setRevertConfirmation(undefined)}>{t("common.cancel")}</Button><Button tone="danger" disabled={gitWriteDisabledReason !== undefined} onClick={() => { const selected = revertConfirmation; setRevertConfirmation(undefined); mutateDiff(selected.file, selected.target, selected.hunkIndex, "revert", true); }}>{t("workspace.reviewRevert")}</Button></div></div>}
       </Modal>
       <Modal open={forceConfirmation !== undefined} title={t("workspace.reviewPushForceTitle")} description={t("workspace.reviewPushForceDescription")} closeLabel={t("common.close")} onClose={() => setForceConfirmation(undefined)}>

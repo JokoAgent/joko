@@ -6,6 +6,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, workspaceEntryAbsentRevision, workspaceFileMetadataRevision as metadataFileRevision } from "@joko/contracts";
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
+import { discardReviewedFile } from "./workspace-review-discard.js";
 import { gitTypeChangePath, readReviewPatch } from "./git-patch-paths.js";
 import { isWithin } from "@joko/core/policy";
 import createIgnore from "ignore";
@@ -2165,7 +2166,7 @@ export class WorkspaceService {
       const ignoreWhitespace = input.target === "hunk" && input.ignoreWhitespace === true;
       let raw = await this.#readLayerDiff(workspace, layer, uniquePaths(oldPath, path), { ignoreWhitespace, binaryPatch: true, mutation: true });
       if (raw === "" && input.target === "file") {
-        await this.#applyUntrackedFileMutation(workspace, input.action, path);
+        await this.#applyUntrackedFileMutation(workspace, input.action, path, input.expectedRepositoryRevision);
         return (await this.#readGitDiff(workspaceId, [], {})).repositoryRevision;
       }
       if (raw === "" && input.source === "unstaged") {
@@ -2787,7 +2788,8 @@ export class WorkspaceService {
   async #applyUntrackedFileMutation(
     workspace: WorkspaceRegistration,
     action: WorkspaceGitDiffAction,
-    path: string
+    path: string,
+    expectedRevision: string
   ): Promise<void> {
     if (action === "unstage") {
       throw new WorkspaceGitReviewError("The selected staged file diff is stale.", "stale");
@@ -2823,9 +2825,24 @@ export class WorkspaceService {
       if (action === "stage") {
         await runProcess(this.#gitExecutable, ["add", "--", literalGitPathspec(path)], workspace.root, 20_000, 4 * 1024 * 1024);
       } else {
-        await unlink(resolved.absolute);
+        const discarded = await discardReviewedFile(resolved.absolute, resolved.info, async () => {
+          await this.#assertGitReviewWriteAllowed(workspace);
+          const current = await this.#readGitDiff(workspace.id, [], {});
+          const file = await this.#resolveGitWorktreeFile(workspace, path);
+          if (current.repositoryRevision !== expectedRevision || !file || !sameFileState(file.info, resolved.info)) {
+            throw new WorkspaceGitReviewError("The selected file changed before discard. Refresh Review and retry.", "stale");
+          }
+        });
+        if (discarded === "changed") {
+          throw new WorkspaceGitReviewError("The selected file or its directory changed before discard. Refresh Review and retry.", "stale");
+        }
+        if (discarded === "blocked") {
+          throw new WorkspaceGitReviewError("Cannot discard this file. It is in use, read-only, or you do not have permission to delete it.", "apply_failed");
+        }
+        if (discarded !== "discarded") throw new Error("Discard failed.");
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof WorkspaceGitReviewError) throw error;
       throw new WorkspaceGitReviewError("Git could not apply the confirmed Review file change.", "apply_failed");
     }
   }
