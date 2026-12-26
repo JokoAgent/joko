@@ -846,7 +846,7 @@ describe("RemoteHostService", () => {
       targetId: "target-a",
       hostId: "build-box",
       state: contract.RemoteBackendRuntimeState.NOT_INSTALLED,
-      expectedVersion: "0.166.0"
+      expectedVersion: "0.177.0"
     });
 
     const installSignal = new AbortController().signal;
@@ -1096,8 +1096,8 @@ function runtimeSnapshot(
     targetId: "target-a",
     hostId: "build-box",
     displayName: "Codex",
-    expectedVersion: "0.166.0",
-    ...(ready ? { installedVersion: "0.166.0" } : {}),
+    expectedVersion: "0.177.0",
+    ...(ready ? { installedVersion: "0.177.0" } : {}),
     state,
     canInstall: !ready,
     canReinstall: ready,

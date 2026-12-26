@@ -344,7 +344,7 @@ describe("Remote Host gateway", () => {
       requests.push({ method, input });
       if (method === "probeRemoteBackendRuntime") return create(ProbeRemoteBackendRuntimeResponseSchema, { runtime: runtime() });
       if (method === "uninstallRemoteBackendRuntime") return create(UninstallRemoteBackendRuntimeResponseSchema, {
-        runtime: runtime({ state: RemoteBackendRuntimeState.NOT_INSTALLED, installedVersion: "0.166.0", canInstall: true, canReinstall: false, canUninstall: false })
+        runtime: runtime({ state: RemoteBackendRuntimeState.NOT_INSTALLED, installedVersion: "0.177.0", canInstall: true, canReinstall: false, canUninstall: false })
       });
       throw new Error(`Unexpected method: ${method}`);
     });
@@ -373,7 +373,7 @@ describe("Remote Host gateway", () => {
     await gateway.connect();
 
     await expect(gateway.probeRemoteBackendRuntime("target-one", "build-box", 7n, 4n)).resolves.toMatchObject({
-      displayName: "Codex", expectedVersion: "0.166.0", installedVersion: "0.166.0", state: "ready",
+      displayName: "Codex", expectedVersion: "0.177.0", installedVersion: "0.177.0", state: "ready",
       targetRevision: 7n, hostRevision: 4n
     });
     const progress = [];
@@ -761,8 +761,8 @@ function runtime(patch: Record<string, unknown> = {}): any {
     targetId: "target-one",
     hostId: "build-box",
     displayName: "Codex",
-    expectedVersion: "0.166.0",
-    installedVersion: "0.166.0",
+    expectedVersion: "0.177.0",
+    installedVersion: "0.177.0",
     state: RemoteBackendRuntimeState.READY,
     canInstall: false,
     canReinstall: true,

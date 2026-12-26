@@ -17,12 +17,12 @@ interface RuntimeAsset {
 
 // Fixed official complete packages, including the code-mode host and resources.
 export const LOCAL_CODEX_RUNTIME_ASSETS: Readonly<Record<string, RuntimeAsset>> = Object.freeze({
-  "darwin-arm64": { target: "aarch64-apple-darwin", sha256: "55a440cb579f970abe7c79ab181e54b0ea4c419be99f333bbd868eebac9c21f0", size: 165951869, entrypoint: "bin/codex" },
-  "darwin-x64": { target: "x86_64-apple-darwin", sha256: "1cb65690230be5982c654ba2655e3a3b594dce9c55b780e78bfdfeff829d7ad9", size: 180076524, entrypoint: "bin/codex" },
-  "linux-x64": { target: "x86_64-unknown-linux-musl", sha256: "1d44b28bc4ac9937d7d3532264baa68a507ce364956a0d4ebb856f331cdee254", size: 199694962, entrypoint: "bin/codex" },
-  "linux-arm64": { target: "aarch64-unknown-linux-musl", sha256: "7821b77dda2e6283fb1f63f3165177a271da8833e857cf673c6ca1c9db3bfcc6", size: 187370368, entrypoint: "bin/codex" },
-  "win32-x64": { target: "x86_64-pc-windows-msvc", sha256: "d559bb88e74d471265857b93b7f19bc250dae527673b9191b33534478093f6bc", size: 202589789, entrypoint: "bin/codex.exe" },
-  "win32-arm64": { target: "aarch64-pc-windows-msvc", sha256: "9383152a72f97bb5dd148493c8214e4fed38d805aa2c3297cb3739f7f130becf", size: 187024318, entrypoint: "bin/codex.exe" }
+  "darwin-arm64": { target: "aarch64-apple-darwin", sha256: "6b3b461bb5f22ed40491b25ff20c5b46c7b9d51d78e53f018efcf235cdc193a1", size: 170600887, entrypoint: "bin/codex" },
+  "darwin-x64": { target: "x86_64-apple-darwin", sha256: "9004701f47007574f09eafc9cb1fc042c060a8d5dd4af2f951ac1dd5e0088cb2", size: 184748191, entrypoint: "bin/codex" },
+  "linux-x64": { target: "x86_64-unknown-linux-musl", sha256: "7bf8e24fce34ac461b4b4feb99030831ed083ee39c3a326faadf57b75eefae14", size: 192036383, entrypoint: "bin/codex" },
+  "linux-arm64": { target: "aarch64-unknown-linux-musl", sha256: "470157800043d61edb7f411a006143ac0950c8bc3cae2204e727df8e5b65deed", size: 193781692, entrypoint: "bin/codex" },
+  "win32-x64": { target: "x86_64-pc-windows-msvc", sha256: "3df6357fd386ac8426ae8ada2e4749b0fea33f0ef23b0ea56dcd8af949f82f08", size: 201689264, entrypoint: "bin/codex.exe" },
+  "win32-arm64": { target: "aarch64-pc-windows-msvc", sha256: "6221f390eb9971d33b9c6ce54c0bea022285419cc04ae74bc50b03aaf822491f", size: 186379833, entrypoint: "bin/codex.exe" }
 });
 
 export function codexPackageDownloadUrl(asset: RuntimeAsset): string {

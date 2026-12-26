@@ -519,7 +519,7 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
     this.#daemonReady = options.daemonInitiallyReady ?? true;
     this.#daemonVersionBeforeOpen = options.daemonVersionBeforeOpen === true;
     this.#holdDaemonBootstrap = options.holdDaemonBootstrap;
-    this.#probeVersion = options.probeVersion ?? "codex-cli 0.166.0";
+    this.#probeVersion = options.probeVersion ?? "codex-cli 0.177.0";
     this.#stderr = options.stderr ?? "";
     this.#disconnectOnMethod = options.disconnectOnMethod;
     this.#peerWin32 = options.peerWin32 === true;
@@ -547,7 +547,7 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
           "/home/test/.joko/runtime/v1/codex-home",
           "/home/test/.joko/runtime/v1/codex-home/packages/standalone/current/bin/codex",
           this.#probeVersion,
-          this.#runtimeAdmitted && this.#probeVersion === "codex-cli 0.166.0" ? "ready" : "not_installed",
+          this.#runtimeAdmitted && this.#probeVersion === "codex-cli 0.177.0" ? "ready" : "not_installed",
           ""
         ].join("\0"), "utf8"));
         processHandle.finish(0);
@@ -627,7 +627,7 @@ class FakeRemoteProcesses implements RemoteProcessTransportPort {
     }
     const result = message.method === "initialize"
       ? {
-          userAgent: "codex-cli/0.166.0 (linux; x86_64) joko/0.1.0",
+          userAgent: "codex-cli/0.177.0 (linux; x86_64) joko/0.1.0",
           codexHome: "/home/test/.joko/runtime/v1/codex-home",
           platformFamily: "unix",
           platformOs: "linux"
