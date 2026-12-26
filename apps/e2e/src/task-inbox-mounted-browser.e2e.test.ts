@@ -485,10 +485,14 @@ mountedIt("retains the empty project filter after reconnecting and shows the ori
     await openFilters();
     expect(await hide.getAttribute("aria-checked")).toBe("true");
     expect(await header.count()).toBe(0);
+    // Focusing the first task can scroll the sidebar, dismissing the open menu.
+    await page.locator(".sidebar-list-settings > button[aria-haspopup=menu]").click();
+    await hide.waitFor({ state: "detached" });
     const id = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
       createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: target, displayName: "First task in project" })));
     await header.waitFor();
     await page.locator('.sidebar-main-view [data-session-id="' + id + '"]').waitFor();
+    await openFilters();
     expect(await hide.getAttribute("aria-checked")).toBe("true");
   } finally {
     await browser?.close();
