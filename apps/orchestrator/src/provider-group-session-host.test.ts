@@ -407,8 +407,13 @@ it("binds an explicit handoff to its local Backend and refuses stale model choic
   expect(f.store.getTarget("target").descriptor.backendId).toBe(f.first.id);
   taskModels.save(config.revision, []);
   expect(grouped).toThrow(/group changed/u);
-  await expect(f.host.createServiceSession({ ...base, operationId: randomUUID(), savedModelGroupId: groupId, assertServiceScope: () => {} }))
-    .rejects.toThrow(/group is unavailable/u);
+  const missing = { ...base, operationId: randomUUID(), savedModelGroupId: groupId, assertServiceScope: () => {} };
+  const unavailable = { message: "The requested handoff model group is unavailable for this project." };
+  await expect(f.host.createServiceSession(missing)).rejects.toMatchObject({
+    name: "OperationPreviouslyFailedError", operationId: missing.operationId, storedError: unavailable
+  });
+  expect(f.store.getOperation(missing.operationId)).toMatchObject({ status: "failed", error: unavailable });
+  await expect(f.host.createServiceSession(missing)).rejects.toMatchObject({ operationId: missing.operationId, storedError: unavailable });
   writeBackendModelAccess(f.store, f.second.id,
     message(contract.BackendModelAccessUpdateSchema, { providerId: "test", modelId: "text", enabled: false }));
   expect(read().choices).not.toContainEqual(expect.objectContaining({ select }));

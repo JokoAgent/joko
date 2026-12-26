@@ -848,8 +848,7 @@ describe("SessionHelperToolBridgeProvider", () => {
   });
 
   it("lists available models from the current input with paged groups, safe quotas, defaults and only visible metered replies", async () => {
-    const { store, hostState } = fixture();
-    store.upsertBackend({ ...store.getBackend("backend-a").descriptor, adapterKind: "pi" });
+    const { store, hostState } = fixture(undefined, undefined, "pi");
     store.upsertTarget({ ...store.getTarget("target-b").descriptor, managed: true });
     const route = { backendId: "backend-a", providerId: "provider-a", modelId: "model-a" };
     const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(),
@@ -1279,7 +1278,8 @@ describe("SessionHelperToolBridgeProvider", () => {
 
 function fixture(
   taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined,
-  isPartnerCanonicalTask?: (sessionId: string) => boolean
+  isPartnerCanonicalTask?: (sessionId: string) => boolean,
+  adapterKind: "fixture" | "pi" = "fixture"
 ) {
   const store = new OperationalStore(":memory:");
   openStores.push(store);
@@ -1302,7 +1302,7 @@ function fixture(
     displayName: "Backend A",
     version: "test",
     health: "healthy",
-    adapterKind: "fixture",
+    adapterKind,
     instanceGeneration: 0,
     installationState: "installed",
     authenticationState: "authenticated",
