@@ -5,6 +5,7 @@ export * from './trust.js';
 export * from './provider-account-resets.js';
 export * from './failed-voice-audio.js';
 export * from './task-shortcuts.js';
+export * from './history-fork.js';
 
 export function createConnectionFetch(input: EndpointTrust, options: { readonly isolateFailures?: boolean } = {}): typeof globalThis.fetch {
   const origin = endpointOrigin(input.origin);

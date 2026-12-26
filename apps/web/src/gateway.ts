@@ -10,7 +10,7 @@ import { PiReleaseService, PiReleaseStateSchema, type CheckPiReleasesResponse, t
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
   acknowledgeViewedPartnerPrivateThread, acknowledgeViewedPartnerRoom, PartnerConversationReadSender, replayScheduleRunViews, replayViewedPartnerConversations,
-  replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
+  replayViewedPartnerReplies, streamLiveEvents, readHistoryForkSource, type HistoryForkLocation } from "@joko/connection-transport";
 import { ScheduleRunViewJournal, ViewedPartnerConversationJournal, ViewedPartnerReplyJournal, type ViewedPartnerConversation, type ViewedPartnerReply } from "@joko/contracts";
 import { withLocalReceiptLock } from "./local-state.js";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
@@ -4280,6 +4280,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   getSessionRuntimeControl(sessionId: string): Promise<TaskShareRuntimeControl> {
     if (this.#taskSharing !== undefined) return this.getSharedTaskRuntimeControl(sessionId);
     return this.sessionRuntimeGateway().getSessionRuntimeControl(sessionId);
+  }
+
+  async readHistoryForkSource(location: HistoryForkLocation, signal: AbortSignal) {
+    if (this.#taskSharing) return undefined;
+    const scope = this.captureActionScope(signal);
+    const current = () => this.#transport === scope.transport && !this.#taskSharing
+      && this.#snapshot?.sessions.some(item => item.id === location.sessionId && item.generation === location.expectedGeneration
+        && item.historyForkSourceAllowed === true && !item.archived);
+    if (!current()) return undefined;
+    const result = await readHistoryForkSource(scope.transport, location, scope.signal);
+    if (!current() || !result) return undefined;
+    const { effortId, ...route } = result;
+    return { ...route, ...(effortId ? { effort: effortId } : {}) };
   }
 
   async readRuntimeHandoff(sessionId: string, generation: bigint, eventId: string, signal: AbortSignal) {

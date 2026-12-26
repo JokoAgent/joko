@@ -5787,6 +5787,7 @@ export function useAppController(): AppController {
     getSessionContextBudget: (sessionId, generation, signal, options) => gateway().getSessionContextBudget(sessionId, generation, signal, options),
     setSessionContextBudget: (observed, tokens, signal) => gateway().setSessionContextBudget(observed, tokens, signal),
     readTaskProviderGroupUsage,
+    readHistoryForkSource: (location, signal) => gateway().readHistoryForkSource?.(location, signal) ?? Promise.resolve(undefined),
     readRuntimeHandoff: (sessionId, generation, eventId, signal) =>
       gateway().readRuntimeHandoff?.(sessionId, generation, eventId, signal) ?? Promise.resolve(undefined),
     readTaskProviderGroupRebalance: (sessionId, generation, signal) => gateway().readTaskProviderGroupRebalance?.(sessionId, generation, signal) ?? Promise.resolve(undefined),

@@ -207,6 +207,7 @@ interface ActiveMessageFork {
   readonly eventId: string;
   readonly nativeEntryId?: string;
   readonly historyAvailable: boolean;
+  readonly retainedGeneration: boolean;
   readonly isCurrent: () => boolean;
   readonly readingReceipt: boolean;
   readonly original?: PendingMessageFork;
@@ -778,7 +779,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const canForkHistory = session.historyForkSourceAllowed === true && !guest && !reviewReadOnly && !session.archived && session.derivationOrigin?.sideChat !== true
     && controller.state.taskSource?.kind !== "joined" && (partnerConversation === undefined || partnerConversation.kind === "task")
     && session.remoteWorkspace === undefined && target?.remoteWorkspace === undefined && workspace?.remoteWorkspace === undefined;
-  const canForkTimelineItem = (item: TimelineItemView): boolean => canForkMessage && resolveMessageForkTarget(item) !== undefined
+  const nativeForkTarget = (item: TimelineItemView) => canForkMessage
+    && (item.sourceSessionGeneration === undefined || item.sourceSessionGeneration === session.generation)
+    ? resolveMessageForkTarget(item) : undefined;
+  const canForkTimelineItem = (item: TimelineItemView): boolean => nativeForkTarget(item) !== undefined
     || canForkHistory && resolveHistoryForkMessage(item) !== undefined;
   const canOpenSideChat = session.sideChatSourceAllowed === true && !guest && !reviewReadOnly && !session.archived && session.derivationOrigin?.sideChat !== true
     && (partnerConversation === undefined || partnerConversation.kind === "task")
@@ -2059,7 +2063,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   };
 
   const forkFromMessage = (item: TimelineItemView): void => {
-    const target = canForkMessage ? resolveMessageForkTarget(item) : undefined;
+    const target = nativeForkTarget(item);
     if (!canForkTimelineItem(item) || forkingMessageId !== undefined) return;
     if (messageForkBlocked(visibleTimeline, item, running)) {
       reportMessageForkFailure(item.id, t("timeline.forkBusy"));
@@ -2076,6 +2080,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       eventId: item.sourceEventId,
       nativeEntryId: target?.entryId,
       historyAvailable: resolveHistoryForkMessage(item) !== undefined,
+      retainedGeneration: item.sourceSessionGeneration !== undefined && item.sourceSessionGeneration < session.generation,
       readingReceipt: true,
       isCurrent: onSplitMessageForkOpened === undefined ? captureTaskActionSource() : capturePaneMessageAction(true)
     };
@@ -3467,6 +3472,14 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         historyAvailable={canForkHistory && currentMessageFork?.historyAvailable === true}
         routes={currentMessageFork ? messageHistoryForkRoutes(controller.state.snapshot) : undefined}
         ownerId={modelPreferenceOwnerId(controller.state.activeProfile?.serverId)}
+        readSourceModel={currentMessageFork?.retainedGeneration && controller.readHistoryForkSource
+          ? async signal => {
+            if (!currentMessageFork.isCurrent()) return undefined;
+            const source = await controller.readHistoryForkSource?.({ sessionId: session.id, expectedGeneration: session.generation,
+              eventId: currentMessageFork.eventId, messageId: currentMessageFork.messageId }, signal);
+            return source && !signal.aborted && currentMessageFork.isCurrent()
+              && currentHistoryForkTarget(controllerRef.current.state.snapshot, source) ? source : undefined;
+          } : undefined}
         originalTarget={currentMessageFork?.original?.historyTarget}
         t={t}
         onClose={() => setMessageFork(undefined)}

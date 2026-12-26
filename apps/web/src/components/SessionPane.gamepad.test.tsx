@@ -40,10 +40,12 @@ const learningRun = { id: "learning", revision: 1n, state: "distilling" as const
   summary: "", createdAt: 1, updatedAt: 1, expiresAt: 100 };
 
 describe("session gamepad actions", () => {
-  it("hands a user message without a native boundary to the chosen computer, Provider and model", async () => {
+  it.each(["manual", "retained", "late"])("hands the selected user message to the chosen history route (%s)", async mode => {
     const view = await mount();
-    const source = { ...session, historyForkSourceAllowed: true };
-    const prompt = { ...message, kind: "user" as const, text: "Resume this prompt", nativeEntryId: undefined };
+    const retained = mode !== "manual";
+    const source = { ...session, generation: retained ? 2n : 1n, historyForkSourceAllowed: true };
+    const prompt = { ...message, kind: "user" as const, text: "Resume this prompt", sourceSessionGeneration: 1n,
+      nativeEntryId: retained ? message.nativeEntryId : undefined };
     const destination = { ...backend, id: "hosted-approved", name: "Pi · Design Computer",
       capabilities: new Map(["input.text", "model.switch", "model.remote_execution"].map(name => [name, { name, supported: true, options: [] }])) };
     const selectedModel = { ...model, backendId: destination.id, providerId: "studio", providerName: "Studio", modelId: "m2", name: "Studio Model",
@@ -53,24 +55,39 @@ describe("session gamepad actions", () => {
         compatibility: "native" as const, endpoint: "", ownerManaged: true, supportsLogin: false, supportsLogout: false, supportsRefresh: false,
         loginMethods: [], credentialSurfaces: [], capabilities: new Set<string>() }],
       models: [selectedModel], timelineBySession: new Map([[source.id, [prompt]]]) };
-    const sourceBackend = { ...backend, health: "unavailable" as const, capabilities: new Map() };
+    const sourceBackend = retained ? backend : { ...backend, health: "unavailable" as const, capabilities: new Map() };
+    const hint = { backendId: destination.id, providerId: "studio", modelId: "m2", fastMode: false };
+    let resolve!: (target: typeof hint) => void;
+    if (mode === "retained") view.api.readHistoryForkSource.mockResolvedValueOnce(hint);
+    if (mode === "late") view.api.readHistoryForkSource.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
     await view.render(source, sourceBackend, false, { snapshot: available }, [prompt]);
     await act(async () => view.host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click());
     const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
     const confirm = dialog.querySelector<HTMLButtonElement>('[data-message-fork-confirm]')!;
-    expect(confirm.disabled).toBe(true);
     expect(dialog.querySelector('[aria-label="timeline.forkMethod"]')?.textContent).toContain("timeline.forkHistory");
-    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="timeline.forkBackend"]')!.click());
-    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent === destination.name)!.click());
-    await act(async () => dialog.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
-    const row = [...document.querySelectorAll<HTMLElement>(".model-picker__row")].find(candidate => candidate.textContent?.includes("Studio Model"));
-    expect(row).toBeDefined();
-    await act(async () => row!.click());
+    expect(view.api.forkMessage).not.toHaveBeenCalled();
+    if (retained) expect(view.api.readHistoryForkSource).toHaveBeenCalledExactlyOnceWith({ sessionId: source.id,
+      expectedGeneration: 2n, messageId: prompt.id, eventId: prompt.sourceEventId }, expect.any(AbortSignal));
+    else expect(view.api.readHistoryForkSource).not.toHaveBeenCalled();
+    if (mode !== "retained") {
+      expect(confirm.disabled).toBe(true);
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="timeline.forkBackend"]')!.click());
+      await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent === destination.name)!.click());
+      if (mode === "late") {
+        expect(view.api.readHistoryForkSource.mock.calls[0]![1].aborted).toBe(true);
+        await act(async () => resolve(hint));
+        expect(confirm.disabled).toBe(true);
+      }
+      await act(async () => dialog.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+      const row = [...document.querySelectorAll<HTMLElement>(".model-picker__row")].find(candidate => candidate.textContent?.includes("Studio Model"));
+      expect(row).toBeDefined();
+      await act(async () => row!.click());
+    }
     expect(confirm.disabled).toBe(false);
     await act(async () => confirm.click());
     await view.flush();
     expect(view.api.forkMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceSessionId: source.id,
-      sourceGeneration: "1", backendId: source.backendId, targetId: source.targetId, nativeEntryId: "", eventId: prompt.sourceEventId,
+      sourceGeneration: source.generation.toString(), backendId: source.backendId, targetId: source.targetId, nativeEntryId: "", eventId: prompt.sourceEventId,
       messageId: prompt.id, historyTarget: expect.objectContaining({ backendId: destination.id, providerId: "studio", modelId: "m2", fastMode: false }),
       draft: expect.objectContaining({ text: "Resume this prompt" }) }), expect.any(Function), false);
     await view.render({ ...source, historyForkSourceAllowed: undefined }, sourceBackend, false, { snapshot: available }, [prompt]);
@@ -529,6 +546,7 @@ async function mount(overrides: AppShortcutOverrides = {}) {
     listPartners: vi.fn(async () => ({ partners: [], directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [], avatarPresets: [] } })),
     pinSession: vi.fn(async () => undefined), abort: vi.fn(async () => undefined), forkMessage: vi.fn<AppController["forkMessage"]>(async () => "forked"),
     readPendingMessageFork: vi.fn<AppController["readPendingMessageFork"]>(async () => undefined),
+    readHistoryForkSource: vi.fn<NonNullable<AppController["readHistoryForkSource"]>>(async () => undefined),
     openSideChat: vi.fn<AppController["openSideChat"]>(async () => "unexpected-child"),
     readPendingSideChat: vi.fn<NonNullable<AppController["readPendingSideChat"]>>(async () => undefined),
     savePendingSideChat: vi.fn<NonNullable<AppController["savePendingSideChat"]>>(async () => true),

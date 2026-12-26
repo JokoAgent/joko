@@ -16911,7 +16911,9 @@ export class MobileClient {
       .includes(context.runtime.session.state) || this.#state.detail?.runs.some((run) => run.sessionId === context.runtime.session.sessionId
         && [RunState.ACCEPTED, RunState.QUEUED, RunState.DISPATCHING, RunState.DISPATCH_UNKNOWN, RunState.RUNNING, RunState.WAITING, RunState.RETRYING].includes(run.state)) === true;
     const owner = this.#state.owner!, session = context.runtime.session;
-    const native = resolveMobileMessageForkSource(events, session.sessionId, eventId, owner.generation, active);
+    const generation = events.find(event => event.eventId === eventId)?.identity?.generation;
+    const native = generation && generation !== session.nativeBinding?.runtimeGeneration ? undefined
+      : resolveMobileMessageForkSource(events, session.sessionId, eventId, owner.generation, active);
     const historySource = !this.#joinedTask && session.historyForkSourceAllowed === true
       && owner.sessions.find(row => row.sessionId === session.sessionId)?.historyForkSourceAllowed === true
       ? resolveMobileMessageForkSource(events, session.sessionId, eventId, owner.generation, active, true) : undefined;
@@ -16924,6 +16926,26 @@ export class MobileClient {
     return { ...context.controls, source, historySource, historyModels, canNativeFork, canFork: canNativeFork || context.available && historyModels.length > 0,
       authorityKey: JSON.stringify([context.controls.authorityKey, source.sourceKey, historySource?.sourceKey]),
       surfaceOwnerKey: JSON.stringify([context.controls.surfaceOwnerKey, source.sourceKey, historySource?.sourceKey, destinations]) };
+  }
+
+  async readMessageForkSource(authorityKey: string, eventId: string, signal: AbortSignal): Promise<MobileNewTaskSourceSelection | undefined> {
+    const controls = this.taskMessageForkControls(eventId);
+    const session = this.taskRuntimeControls()?.session;
+    const expectedGeneration = session?.nativeBinding?.runtimeGeneration;
+    const original = this.#timelineEvents().find(event => event.eventId === eventId)?.identity?.generation;
+    if (!controls?.canFork || controls.authorityKey !== authorityKey || !controls.historySource || !session
+      || !expectedGeneration || !original || original >= expectedGeneration || !this.network.readHistoryForkSource
+      || this.#joinedTask || !this.#foreground || !this.#abort || signal.aborted) return undefined;
+    const credential = this.#ready(), epoch = this.#epoch;
+    const combined = AbortSignal.any([signal, this.#abort.signal]);
+    const target = await this.network.readHistoryForkSource(credential, { sessionId: session.sessionId, expectedGeneration,
+      messageId: controls.historySource.messageId, eventId }, combined);
+    if (!target || combined.aborted || !this.#current(epoch) || !this.#foreground || this.#joinedTask
+      || this.#credential !== credential) return undefined;
+    const latest = this.taskMessageForkControls(eventId);
+    if (!latest?.canFork || latest.authorityKey !== authorityKey || latest.surfaceOwnerKey !== controls.surfaceOwnerKey
+      || !latest.historySource || !this.#historyForkModelKey(latest, target)) return undefined;
+    return target;
   }
 
   async forkTaskMessage(authorityKey: string, eventId: string, name: string, signal?: AbortSignal, historyTarget?: MobileNewTaskSourceSelection): Promise<MobileMessageForkResult> {

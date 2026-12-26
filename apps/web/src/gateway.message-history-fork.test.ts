@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import type { Transport } from "@connectrpc/connect";
-import { AuthenticationState, BackendHealth, CapabilitySupport, EntityKind, GetOperationResponseSchema, GetSnapshotResponseSchema, ModelOutputModality, ModelSourceKind,
+import { AuthenticationState, BackendHealth, CapabilitySupport, EntityKind, GetOperationResponseSchema, GetSessionResponseSchema, GetSnapshotResponseSchema, ModelOutputModality, ModelSourceKind,
   OperationSchema, OperationState, SessionDerivationKind, SessionState, SnapshotSchema, SubmitOperationResponseSchema } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
@@ -37,6 +37,14 @@ it.each(["valid", "old-host", "provider-share", "wrong-operation-model", "wrong-
           models: [{ backendId: "paired", key: selection.model, available: true, outputModalities: [ModelOutputModality.TEXT],
             source: { kind: mode === "provider-share" ? ModelSourceKind.SHARE : ModelSourceKind.DEVICE, nodeId: "paired-node", nodeName: "Computer", displayName: "Computer", nativeAdapterKind: "pi" } }]
         }) });
+        else if (method.localName === "getSession") {
+          expect(mode).toBe("valid");
+          expect(input).toMatchObject({ sessionId: "source", historyForkAnchor: { messageId: "message", eventId: "event", expectedGeneration: 3n } });
+          message = create(GetSessionResponseSchema, {
+            session: { sessionId: "source", historyForkSourceAllowed: true, nativeBinding: { runtimeGeneration: 3n } },
+            historyForkAnchor: input.historyForkAnchor, historyForkSource: { backendId: "paired", model: { ...selection, effortId: "low" } }
+          });
+        }
         else if (method.localName === "submitOperation") { submissions.push(input); message = create(SubmitOperationResponseSchema, { operation }); }
         else if (method.localName === "getOperation") { expect(input.operationId).toBe(record.operationId); message = create(GetOperationResponseSchema, { operation }); }
         else throw new Error(`Unexpected method: ${method.localName}`);
@@ -47,6 +55,12 @@ it.each(["valid", "old-host", "provider-share", "wrong-operation-model", "wrong-
       "token", {}, () => transport);
     try {
       await gateway.connect();
+      const hint = (expectedGeneration: bigint) => gateway.readHistoryForkSource!({ sessionId: "source",
+        eventId: "event", messageId: "message", expectedGeneration }, new AbortController().signal);
+      await expect(hint(2n)).resolves.toBeUndefined();
+      if (mode === "old-host") await expect(hint(3n)).resolves.toBeUndefined();
+      if (mode === "valid") await expect(hint(3n)).resolves.toEqual({ ...record.historyTarget, effort: "low" });
+      expect(submissions).toEqual([]);
       if (mode === "old-host" || mode === "provider-share") {
         await expect(gateway.submitMessageFork(record, () => undefined)).rejects.toThrow();
         expect(submissions).toEqual([]);

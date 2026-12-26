@@ -116,23 +116,39 @@ describe("native task derivation confirmation", () => {
     expect(submit).toHaveBeenCalledOnce();
   });
 
-  it("requires an explicit computer and model before creating a history branch", async () => {
+  it.each(["manual", "retained", "late"])("confirms the computer and model before creating a history branch (%s)", async mode => {
+    const hint = { backendId: "paired", providerId: "provider", modelId: "chat", fastMode: false };
+    let resolve!: (target: typeof hint) => void;
+    const readSourceModel = vi.fn((_key: string, _signal: AbortSignal) =>
+      mode === "retained" ? Promise.resolve(hint) : new Promise<typeof hint>(done => { resolve = done; }));
     const submit = vi.fn(async () => ({ kind: "forked" as const, sessionId: "new", draftRestored: true }));
     await act(async () => root.render(createElement(MobileTaskDerivationSheet, { visible: true, kind: "fork",
-      controls: { ...controls, canDerive: true, canNativeFork: true, historyModels: [{
+      readSourceModel, controls: { ...controls, canDerive: true, canNativeFork: mode === "manual", historyModels: [{
         key: "paired/model", backendId: "paired", backendName: "Workstation", providerId: "provider", providerName: "Provider",
         modelId: "chat", displayName: "Chat", family: "chat", efforts: [], supportsFastMode: false,
         contextWindowTokens: 10n, maximumOutputTokens: 5n
       }, { key: "local/model", backendId: "local", backendName: "Project computer", providerId: "other", providerName: "Other",
         modelId: "answer", displayName: "Answer", family: "chat", efforts: [], supportsFastMode: false,
         contextWindowTokens: 10n, maximumOutputTokens: 5n }] }, busy: false, colors, locale: "en", onClose: close, onOpen: open, onError: error, onSubmit: submit })));
-    await click("Choose a computer and model for this history");
-    expect(button("Create branch").disabled).toBe(true);
-    await click("Workstation");
-    await click("Model");
-    await click("Chat, Workstation · Provider");
-    const apply = Array.from(host.querySelectorAll("button")).find(node => node.textContent === "Apply model settings")!;
-    await act(async () => apply.click());
+    expect(submit).not.toHaveBeenCalled();
+    if (mode === "manual") {
+      expect(readSourceModel).not.toHaveBeenCalled();
+      await click("Choose a computer and model for this history");
+    } else expect(readSourceModel).toHaveBeenCalledExactlyOnceWith(controls.authorityKey, expect.any(AbortSignal));
+    if (mode !== "retained") {
+      expect(button("Create branch").disabled).toBe(true);
+      await click("Workstation");
+      if (mode === "late") {
+        expect(readSourceModel.mock.calls[0]![1].aborted).toBe(true);
+        await act(async () => resolve(hint));
+        expect(button("Create branch").disabled).toBe(true);
+      }
+      await click("Model");
+      await click("Chat, Workstation · Provider");
+      const apply = Array.from(host.querySelectorAll("button")).find(node => node.textContent === "Apply model settings")!;
+      await act(async () => apply.click());
+    }
+    expect(button("Create branch").disabled).toBe(false);
     await click("Create branch");
     expect(submit).toHaveBeenCalledExactlyOnceWith(controls.authorityKey, "Plan (branch)", expect.any(AbortSignal),
       { backendId: "paired", providerId: "provider", modelId: "chat", fastMode: false });

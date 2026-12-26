@@ -118,6 +118,18 @@ mountedIt("confirms dialogue-only rewind of a retained real Pi row without alter
     const before = binding();
     expect(before.generation).toBeGreaterThan(original.generation);
     expect((await manager.clients.session.getSession({ sessionId })).session?.historyRewindAllowed).toBe(true);
+    const historical = (row: typeof cut, generation = before.generation) => manager.clients.session.getSession({
+      sessionId, historyForkAnchor: { messageId: row.messageId, eventId: row.eventId, expectedGeneration: BigInt(generation) }
+    });
+    const firstModel = { backendId: "pi", model: { model: { providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID },
+      effortId: "off", fastMode: false, ultrafastMode: false } };
+    expect(await historical(cut)).toMatchObject({ historyForkAnchor: { ...cut, expectedGeneration: BigInt(before.generation) },
+      historyForkSource: firstModel });
+    for (const result of [await historical(temporary), await historical(cut, original.generation),
+      await historical({ ...keep, messageId: cut.messageId }), await manager.clients.session.getSession({ sessionId })]) {
+      expect(result.historyForkAnchor).toBeUndefined();
+      expect(result.historyForkSource).toBeUndefined();
+    }
     const marker = join(fixture.workspaceDirectory, "retain-file.txt");
     await writeFile(marker, "Original file state\n");
     const originalRequestCount = fixture.providerRequests.length;
@@ -182,6 +194,8 @@ mountedIt("confirms dialogue-only rewind of a retained real Pi row without alter
       state: OperationState.SUCCEEDED, connectionId: auth.connection?.connectionId
     });
     expect(fixture.providerRequests).toHaveLength(originalRequestCount);
+    expect((await historical(cut, binding().generation)).historyForkSource).toBeUndefined();
+    expect((await historical(keep, binding().generation)).historyForkSource).toMatchObject(firstModel);
     expect(await readFile(marker, "utf8")).toBe("Original file state\n");
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
 });

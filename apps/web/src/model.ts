@@ -6933,6 +6933,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   providerAccountResets?(): import("@joko/contracts").ProviderAccountResetApi | undefined;
   pluginEngineAccounts?(): import("@joko/contracts").PluginEngineAccountsApi | undefined;
   readTaskProviderGroupUsage?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("./provider-group-task-usage.js").TaskProviderGroupUsageView | undefined>;
+  readHistoryForkSource?(location: import("@joko/connection-transport").HistoryForkLocation, signal: AbortSignal): Promise<MessageHistoryForkTarget | undefined>;
   readRuntimeHandoff?(sessionId: string, generation: bigint, eventId: string, signal: AbortSignal): Promise<import("@joko/contracts").RuntimeHandoffInspection | undefined>;
   readFailedInputModel?(sessionId: string, generation: bigint, input: FailedInputIdentity): Promise<import("./usage-limit-recovery.js").FailedInputModelRead | undefined>;
   readTaskProviderGroupRebalance?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").ProviderGroupRebalanceView | undefined>;

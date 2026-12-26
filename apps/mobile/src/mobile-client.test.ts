@@ -17053,6 +17053,30 @@ describe("native message forks", () => {
     return { state, network, backend, child, operation, inputDraft };
   }
 
+  it("restricts a retained fork suggestion to the original message, usable routes and current paired owner", async () => {
+    const f = fixture(true), saved = memoryStorage(credential);
+    for (const event of f.state.events) event.identity!.generation = 6n;
+    const selected = { backendId: "paired", providerId: "alpha", modelId: "a", effortId: "low", fastMode: false };
+    const read = vi.fn<NonNullable<MobileNetwork["readHistoryForkSource"]>>(async () => selected);
+    f.network.readHistoryForkSource = read;
+    const c = client(f.network, saved.storage);
+    await c.start();
+    const controls = c.taskMessageForkControls("fork-complete")!;
+    expect(controls.canNativeFork).toBe(false);
+    const signal = new AbortController().signal;
+    const suggest = () => c.readMessageForkSource(controls.authorityKey, "fork-complete", signal);
+    await expect(c.readMessageForkSource("old-owner", "fork-complete", signal)).resolves.toBeUndefined();
+    await expect(suggest()).resolves.toEqual(selected);
+    expect(read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ profileId: credential.profileId }),
+      { sessionId: "session", expectedGeneration: 8n, eventId: "fork-complete", messageId: "fork-user" }, expect.any(AbortSignal));
+    read.mockResolvedValueOnce({ ...selected, modelId: "shared" });
+    await expect(suggest()).resolves.toBeUndefined();
+    const late = suggest();
+    c.dispose();
+    await expect(late).resolves.toBeUndefined();
+    expect(f.network.submit).not.toHaveBeenCalled();
+  });
+
   it("recovers a selected computer and model from the original history receipt using only the visible row", async () => {
     const f = fixture(true), saved = memoryStorage(credential), drafts = memoryDraftStores();
     for (const event of f.state.events) {

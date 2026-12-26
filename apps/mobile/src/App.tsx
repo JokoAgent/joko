@@ -9688,6 +9688,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileTaskDerivationSheet kind="fork" visible={forkEventId !== undefined}
       controls={forkControls ? { ...forkControls, canDerive: forkControls.canFork, restoreInput: forkControls.source.restoreInput } : undefined}
       locale={locale} colors={colors} busy={state.busy || attachmentBusy || voice.busy} onClose={() => setForkEventId(undefined)}
+      readSourceModel={(key, signal) => client.readMessageForkSource(key, forkEventId!, signal)}
       onSubmit={(key, name, signal, destination) => client.forkTaskMessage(key, forkEventId!, name, signal, destination)}
       onOpen={(id) => { setForkEventId(undefined); void client.select(id).catch((error) => {
         if (taskMountedRef.current) setLocalError(errorText(error));

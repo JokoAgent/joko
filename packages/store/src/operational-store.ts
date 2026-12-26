@@ -9996,7 +9996,7 @@ export class OperationalStore {
       handoffs.settle(sessionId, generation, pending.binding);
       this.appendEvent({ backendId: updated.descriptor.backendId, targetId: updated.descriptor.targetId, sessionId,
         generation: pending.binding.generation, emittedAt: at, traceId: `runtime-handoff:${sessionId}:${generation}`,
-        metadata: runtimeHandoffEventMetadata(nativeBindingFingerprint(pending.binding.opaqueRef)),
+        metadata: runtimeHandoffEventMetadata(nativeBindingFingerprint(pending.binding.opaqueRef), current.descriptor),
         payload: { type: "runtime_handoff", fromBackendId: source.backendId, toBackendId: pending.profile.backendId,
           modelId: pending.profile.modelId, resumed: pending.resumed === true,
           ...(pending.handoff && pending.handoffMetrics ? { metrics: pending.handoffMetrics } : {}) } });
@@ -13472,6 +13472,39 @@ export class OperationalStore {
     return this.findSessionMessageOrigin(input);
   }
 
+  /** Only the first replacement after this visible message can describe
+   * its original route. Never infer one from a later handoff or a new model. */
+  findHistoryForkSource(input: { sessionId: string; eventId: string; messageId: string; expectedGeneration: bigint }) {
+    const session = this.getSession(input.sessionId).descriptor;
+    if (session.archived || session.deletedAt !== undefined || session.hidden
+      || BigInt(session.binding.generation) !== input.expectedGeneration) return undefined;
+    const origin = this.findVisibleSessionMessageOrigin({ sessionId: session.id, eventId: input.eventId });
+    if (origin?.messageId !== input.messageId) return undefined;
+    const event = this.findEvent(input.eventId);
+    if (!event || event.generation < 1 || event.generation >= session.binding.generation
+      || event.sessionId !== session.id || event.targetId !== session.targetId
+      || event.payload.type !== "message_complete" || event.payload.partnerPrivateOrigin
+      || event.payload.inputDelivery === "steer") return undefined;
+    const row = this.database.prepare(`
+      SELECT * FROM events WHERE session_id = ? AND global_cursor > ? AND generation > ?
+        AND json_extract(payload_json, '$.payload.type') IN ('native_session_changed','runtime_handoff')
+      ORDER BY global_cursor LIMIT 1
+    `).get(session.id, event.globalCursor, event.generation) as Row | undefined;
+    if (!row) return undefined;
+    const boundary = eventFromRow(row);
+    const handoff = boundary.payload.type === "runtime_handoff";
+    const source = boundary.metadata?.fields;
+    if (!source || boundary.targetId !== event.targetId || boundary.generation > session.binding.generation
+      || boundary.metadata?.namespace !== (handoff ? "joko.runtime_handoff" : "joko.context_replacement")
+      || (boundary.payload.type === "runtime_handoff" ? boundary.payload.fromBackendId : boundary.backendId) !== event.backendId
+      || source["sourceGeneration"] !== event.generation || source["sourceBackendId"] !== event.backendId) return undefined;
+    const providerId = source["sourceProviderId"], modelId = source["sourceModelId"];
+    const effort = source["sourceEffort"], fastMode = source["sourceFastMode"];
+    if (typeof providerId !== "string" || !providerId.trim() || typeof modelId !== "string" || !modelId.trim()
+      || typeof effort !== "string" || (typeof fastMode !== "boolean" && fastMode !== "ultrafast")) return undefined;
+    return { backendId: event.backendId, providerId, modelId, effort: effort || undefined, fastMode } as const;
+  }
+
   /** Resolve the exact user node for a Pi tree fork through its current native binding. */
   findPiTreeForkMessageOrigin(sessionId: string, entryId: string, eventId?: string): { readonly messageId: string; readonly eventId: string } | undefined {
     const source = this.getSession(sessionId).descriptor;
@@ -14117,6 +14150,7 @@ export class OperationalStore {
         generation: updated.descriptor.binding.generation,
         emittedAt: at,
         traceId: input.traceId,
+        metadata: { namespace: "joko.context_replacement", fields: historicalRuntimeFields(current.descriptor) },
         payload: {
           type: "native_session_changed",
           opaqueRef: updated.descriptor.binding.opaqueRef,
@@ -26039,8 +26073,15 @@ function eventFromRow(row: Row): PersistedEvent {
   return publicStoredEvent(event);
 }
 
-function runtimeHandoffEventMetadata(bindingFingerprint: string): NonNullable<PersistedEvent["metadata"]> {
-  return { namespace: "joko.runtime_handoff", fields: { [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: bindingFingerprint } };
+function historicalRuntimeFields(source: SessionDescriptor) {
+  return { sourceBackendId: source.backendId, sourceGeneration: source.binding.generation,
+    sourceProviderId: source.providerId ?? "", sourceModelId: source.modelId ?? "",
+    sourceEffort: source.effort ?? "", sourceFastMode: source.fastMode };
+}
+
+function runtimeHandoffEventMetadata(bindingFingerprint: string, source?: SessionDescriptor): NonNullable<PersistedEvent["metadata"]> {
+  return { namespace: "joko.runtime_handoff", fields: { [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: bindingFingerprint,
+    ...(source ? historicalRuntimeFields(source) : {}) } };
 }
 
 function legacyRuntimeHandoffBinding(event: string): string {

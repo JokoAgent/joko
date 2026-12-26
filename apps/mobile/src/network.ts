@@ -4,7 +4,7 @@ import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contr
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
-import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi } from "@joko/connection-transport";
+import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi, readHistoryForkSource, type HistoryForkLocation } from "@joko/connection-transport";
 import { streamLiveEvents, streamTaskActivity, taskArchivePort, type ArchiveProtection, type TaskArchivePort } from "@joko/connection-transport";
 import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
@@ -239,6 +239,7 @@ export interface MobileNetwork {
   listModelSourceDevicePeers?(credential: PairedCredential, signal?: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   getSessionRuntimeControl?(credential: PairedCredential, sessionId: string,
     signal?: AbortSignal): Promise<import("@joko/contracts").TaskShareRuntimeControl>;
+  readHistoryForkSource?(credential: PairedCredential, location: HistoryForkLocation, signal: AbortSignal): ReturnType<typeof readHistoryForkSource>;
   readRuntimeHandoff?(credential: PairedCredential, sessionId: string, eventId: string,
     signal: AbortSignal): Promise<import("@joko/contracts").RuntimeHandoffInspection | undefined>;
   inputHandoffApi?(credential: PairedCredential, scope: MobileInputHandoffScope): MobileInputHandoffApi;
@@ -3388,6 +3389,7 @@ export const mobileNetwork: MobileNetwork = {
     if (!result.control) throw new Error("The task runtime selection is unavailable.");
     return result.control;
   },
+  readHistoryForkSource: (credential, location, signal) => readHistoryForkSource(credentialTransport(credential), location, signal),
   async readRuntimeHandoff(credential, sessionId, eventId, signal) {
     const result = await createClient(SessionService, credentialTransport(credential))
       .getSessionRuntimeControl({ sessionId, handoffEventId: eventId }, options(signal));

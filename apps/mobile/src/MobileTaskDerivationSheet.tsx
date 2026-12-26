@@ -11,13 +11,14 @@ import type { MobileModelRoute } from "./mobile-runtime-controls";
 import type { MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
-export function MobileTaskDerivationSheet({ visible, kind, controls, busy, colors, locale, onClose, onSubmit, onOpen, onError }: {
+export function MobileTaskDerivationSheet({ visible, kind, controls, busy, colors, locale, onClose, onSubmit, onOpen, onError, readSourceModel }: {
   readonly visible: boolean; readonly kind: "clone" | "fork";
   readonly controls?: Omit<MobileTaskCloneControls, "canClone"> & { readonly canDerive: boolean; readonly restoreInput?: boolean;
     readonly canNativeFork?: boolean; readonly historyModels?: readonly MobileModelRoute[] };
   readonly busy: boolean;
   readonly colors: MobileInteractionSheetColors; readonly locale: MobileSupportedLocale;
   readonly onClose: () => void;
+  readonly readSourceModel?: (authorityKey: string, signal: AbortSignal) => Promise<MobileNewTaskSourceSelection | undefined>;
   readonly onSubmit: (authorityKey: string, name: string, signal: AbortSignal, historyTarget?: MobileNewTaskSourceSelection) => Promise<MobileTaskCloneResult | MobileMessageForkResult>;
   readonly onOpen: (sessionId: string) => void; readonly onError: (message: string) => void;
 }) {
@@ -29,6 +30,7 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
   const [history, setHistory] = useState(false);
   const [computer, setComputer] = useState<string>();
   const [selection, setSelection] = useState<MobileNewTaskSourceSelection>();
+  const suggestion = useRef<AbortController | undefined>(undefined);
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const request = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
@@ -37,7 +39,7 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
   const active = visible && foreground && owner !== undefined && owner === controls?.surfaceOwnerKey;
   const activeRef = useRef(active);
   activeRef.current = active;
-  const close = (): void => { request.current?.abort(); closeRef.current(); };
+  const close = (): void => { suggestion.current?.abort(); request.current?.abort(); closeRef.current(); };
 
   useEffect(() => {
     if (visible && controls) {
@@ -45,9 +47,22 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
       setHistory(kind === "fork" && controls.canNativeFork === false);
       setComputer(undefined);
       setSelection(undefined);
+      if (kind === "fork" && controls.canNativeFork === false && controls.historyModels?.length && readSourceModel) {
+        const lookup = new AbortController();
+        suggestion.current = lookup;
+        void readSourceModel(controls.authorityKey, lookup.signal).then(source => {
+          if (!source || lookup.signal.aborted || request.current) return;
+          const route = controls.historyModels?.find(row => row.backendId === source.backendId
+            && row.providerId === source.providerId && row.modelId === source.modelId);
+          if (!route) return;
+          setComputer(route.source?.nodeId || route.backendId);
+          setSelection(source);
+        }).catch(() => { /* An explicit destination remains available. */ });
+      }
       setName(mobileMessage(locale, `${kind}.defaultName`, { name: controls.sourceName.slice(0, 105) }));
       setNotice(undefined); setCreated(undefined); setSettling(false);
     } else { request.current?.abort(); setOwner(undefined); }
+    return () => { suggestion.current?.abort(); };
   }, [visible]);
   useEffect(() => {
     if (visible && owner && owner !== controls?.surfaceOwnerKey) close();
@@ -56,7 +71,7 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
     mounted.current = true;
     const listener = AppState.addEventListener("change", (state) => {
       setForeground(state === "active");
-      if (state !== "active") { request.current?.abort(); closeRef.current(); }
+      if (state !== "active") close();
     });
     return () => { mounted.current = false; request.current?.abort(); listener.remove(); };
   }, []);
@@ -113,11 +128,13 @@ export function MobileTaskDerivationSheet({ visible, kind, controls, busy, color
           {history && computers.size > 1 && [...computers].map(([id, destination]) => <Pressable key={id}
             accessibilityRole="radio" accessibilityLabel={destination.name} accessibilityState={{ checked: activeComputer === id, disabled: locked }}
             disabled={locked} style={[styles.input, { borderColor: activeComputer === id ? colors.accent : colors.border }]}
-            onPress={() => { if (computer !== id) { setComputer(id); setSelection(undefined); } }}>
+            onPress={() => { suggestion.current?.abort(); if (computer !== id) { setComputer(id); setSelection(undefined); } }}>
             <Text style={{ color: colors.ink }}>{destination.name}</Text>
           </Pressable>)}
-          {history && routes && <MobileNewTaskModelSelector key={activeComputer} models={routes} value={selection} favorites={undefined}
-            colors={colors} locale={locale} disabled={locked} onSelect={async value => { setSelection(value); }} />}
+          {history && routes && <View onTouchStart={() => suggestion.current?.abort()}>
+            <MobileNewTaskModelSelector key={activeComputer} models={routes} value={selection} favorites={undefined}
+              colors={colors} locale={locale} disabled={locked} onSelect={async value => { suggestion.current?.abort(); setSelection(value); }} />
+          </View>}
         </View>}
         {kind === "fork" && controls?.restoreInput && <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, history ? "fork.historyDraft" : "fork.restoreInput")}</Text>}
         <TextInput accessibilityLabel={mobileMessage(locale, `${kind}.name`)} value={name} maxLength={120}

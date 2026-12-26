@@ -343,6 +343,7 @@ import {
   toProtoInteraction,
   toProtoInputContent,
   toProtoModelDescriptor,
+  toProtoModelSelection,
   toProtoOperation as toProtoStoredOperation,
   toProtoProviderDescriptor,
   toProtoQueueItem,
@@ -3295,7 +3296,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const generation = request.messageRewindOperationId === undefined ? undefined : dependencies.store.findMessageRewindContinuation(
         stored, connection.id, strictDerivationIdentity(request.messageRewindOperationId, "message_rewind_operation_id")
       );
-      return { session: mapSession(dependencies, stored),
+      const session = mapSession(dependencies, stored);
+      const anchor = request.historyForkAnchor;
+      const source = anchor && session.historyForkSourceAllowed && request.messageRewindOperationId === undefined
+        ? dependencies.store.findHistoryForkSource({ sessionId: request.sessionId, expectedGeneration: anchor.expectedGeneration,
+          messageId: strictDerivationIdentity(anchor.messageId, "history_fork_anchor.message_id"),
+          eventId: strictDerivationIdentity(anchor.eventId, "history_fork_anchor.event_id") })
+        : undefined;
+      return { session,
+        ...(source ? { historyForkAnchor: anchor, historyForkSource: { backendId: source.backendId,
+          model: toProtoModelSelection(source.providerId, source.modelId, source.effort, source.fastMode) } } : {}),
         ...(generation === undefined ? {} : { messageRewindContinuationGeneration: BigInt(generation) }) };
     },
     getSessionCodeHostLogin: async (request, context) => {

@@ -1568,16 +1568,29 @@ message ReconcileNativeCatalogAdoptionResponse {
   NativeCatalogAdoptionInspection inspection = 2;
 }
 
+// A visible message in a retained prefix. The generation fences the live
+// product Session, not the old native context which produced the message.
+message HistoryForkAnchor {
+  string message_id = 1;
+  string event_id = 2;
+  uint64 expected_generation = 3;
+}
+
 message GetSessionRequest {
   string session_id = 1;
   // The original completed message rewind whose replacement may still own this task.
   optional string message_rewind_operation_id = 2;
+  HistoryForkAnchor history_fork_anchor = 3;
 }
 
 message GetSessionResponse {
   Session session = 1;
   // Current generation of the original rewind's continuous replacement binding.
   optional uint64 message_rewind_continuation_generation = 2;
+  // A suggestion, never a grant. A fork still needs an explicit target and
+  // is authorized against the current catalog and source at adoption time.
+  HistoryForkTarget history_fork_source = 3;
+  HistoryForkAnchor history_fork_anchor = 4;
 }
 
 message ListTaskTagsRequest {}

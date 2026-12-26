@@ -1572,6 +1572,14 @@ describe("SessionHost", () => {
     await f.host.currentQueueDrain(sessionId);
     const before = f.store.getSession(sessionId).descriptor.binding;
     expect(before.generation).toBeGreaterThan(original.generation);
+    const source = (store: OperationalStore, binding = before, eventId = "history-keep", messageId = eventId) =>
+      store.findHistoryForkSource({ sessionId, eventId, messageId, expectedGeneration: BigInt(binding.generation) });
+    const firstModel = { backendId: first.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false };
+    expect(source(f.store)).toEqual(firstModel);
+    expect(source(f.store, before, "history-cut")).toEqual(firstModel);
+    expect(source(f.store, original)).toBeUndefined();
+    expect(source(f.store, before, "history-cut", "history-keep")).toBeUndefined();
+    expect(source(f.store, before, "history-private")).toBeUndefined();
     const marker = join(f.directory, "workspace-marker.txt");
     writeFileSync(marker, "File state after the selected turn");
     const rebuild = vi.spyOn(second, "rebuildContext"), send = vi.spyOn(second, "send"), navigate = vi.spyOn(second, "navigateTree");
@@ -1654,6 +1662,9 @@ describe("SessionHost", () => {
     const reopened = new OperationalStore(join(f.directory, "store.db"));
     try {
       expect(visible(reopened)).toEqual(["history-keep", "history-answer"]);
+      expect(source(reopened, adopted)).toEqual(firstModel);
+      expect(source(reopened, adopted, "history-cut")).toBeUndefined();
+      expect(source(reopened, before)).toBeUndefined();
       expect(reopened.getSession(sessionId).descriptor.binding).toEqual(adopted);
       expect(reopened.getOperation(operationId)).toMatchObject({ kind: "navigateSessionBranch", status: "completed", response: receipt.value });
     } finally { reopened.close(); }
