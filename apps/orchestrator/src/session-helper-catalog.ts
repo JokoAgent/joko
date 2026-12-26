@@ -183,6 +183,7 @@ interface Discovery {
   readonly allowed: (tool: Tool) => boolean;
   readonly scope: readonly unknown[];
   readonly secret: Uint8Array;
+  readonly taskOptions: () => object;
 }
 
 function fail(code: string, message: string): never {
@@ -213,6 +214,7 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
       if (!tool) return [];
       return [{
         name, description: operation ? tool.description : tool.description.slice(0, 180),
+        ...(name === "send_to_session" ? discovery.taskOptions() : {}),
         call: { server, tool: "call_tool", args: { name } },
         ...(operation ? { inputSchema: tool.inputSchema, schemaComplete: true, read_only: tool.readOnly } : {
           describe: { server, tool: "call_tool", args: { name: "get_capabilities", args: { scope: "control", key, operation: name } } }
@@ -240,6 +242,7 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
   }
   const items = matches.slice(start, start + 5).map(row => ({
     key: row.key, title: row.title, summary: row.summary,
+    ...(row.names.includes("send_to_session") && visible.has("send_to_session") ? discovery.taskOptions() : {}),
     availability: row.names.some(name => visible.has(name)) ? "available" : "unavailable_in_context",
     next: { server, tool: "list_tools", args: { key: row.key } }
   }));

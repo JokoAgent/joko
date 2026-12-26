@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema, PermissionMode, parseTaskShareInvitation } from "@joko/contracts";
+import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema,
+  PermissionMode, RunState, TaskModelGroupSchema, TaskModelGroupStrategy, parseTaskShareInvitation } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { startServiceDevicePeerAgent } from "@joko/orchestrator";
@@ -306,6 +307,65 @@ it("follows a real Pi helper search to the exact operation schema without perfor
       inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }
     }] } } });
     expect((await owner.clients.session.getSession({ sessionId: id })).session?.pinned).toBe(false);
+  } finally { await fixture.close(); }
+});
+
+it.each(["direct", "group"] as const)("creates one real Pi task from a discovered %s option and binds its first input", { timeout: 120_000 }, async mode => {
+  const replies: { ok: boolean; data?: {
+    tool?: { create_options?: { choices: { select: Record<string, string> }[] } };
+    target_session_id?: string; queued_message_id?: string;
+  } }[] = [];
+  const groupId = "review-routes";
+  let selected: Record<string, string> | undefined;
+  const fixture = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      else if (replies.length) return { kind: "text", text: "The selected source answered the delegated task." };
+      if (!replies.length) return { kind: "tool", name: "mcp__joko_session_helper__list_tools",
+        arguments: { name: "send_to_session" }, callId: `options-${randomUUID()}` };
+      if (replies.length === 1) {
+        selected = replies[0]?.data?.tool?.create_options?.choices.find(({ select }) => mode === "group"
+          ? select["model_group"] === groupId : select["provider_id"] === REAL_PI_PROVIDER_ID && select["model"] === REAL_PI_MODEL_ID)?.select;
+        if (selected) return tool("send_to_session", { ...selected, message: "Verify my delegated work.", title: "Delegated work" });
+      }
+      return { kind: "text", text: "Discovery is complete." };
+    }
+  });
+  try {
+    const owner = authorizeDesktop(fixture, "Model selection owner");
+    const id = await createTask(owner, "Select a task model");
+    const { providerGroups, store } = fixture.application;
+    const groups = providerGroups!.taskModels;
+    const options = groups.list();
+    const source = options.sources.find(item => item.available && item.source?.backendId === "pi"
+      && item.source.providerId === REAL_PI_PROVIDER_ID && item.source.modelId === REAL_PI_MODEL_ID)?.source;
+    if (!source) throw new Error("Missing Pi group source.");
+    groups.save(options.config?.revision ?? 0n, [create(TaskModelGroupSchema, {
+      groupId, name: "Review", strategy: TaskModelGroupStrategy.ORDERED, candidates: [{ source }]
+    })]);
+    const generation = (await owner.clients.session.getSession({ sessionId: id })).session?.nativeBinding?.runtimeGeneration;
+    if (generation === undefined) throw new Error("Missing Pi runtime generation.");
+    expect((await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(id, generation, "Start a delegated task using a listed creation option."))).state).toBe(OperationState.SUCCEEDED);
+    await waitFor(async () => replies.length, count => count > 0, "the current real model options", 30_000);
+    expect(replies[0]).toMatchObject({ ok: true, data: { tool: { create_options: { device: "local", provider_device_id: "local" } } } });
+    expect(selected).toEqual(mode === "group" ? { model_group: groupId }
+      : { agent_kind: "pi", provider_device_id: "local", provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID });
+    await waitFor(async () => replies.length, count => count === 2, "the admitted task receipt", 30_000);
+    expect(replies[1]).toMatchObject({ ok: true, data: { agent_kind: "pi", model: REAL_PI_MODEL_ID, provider_id: REAL_PI_PROVIDER_ID,
+      wake_kind: "created", ...(mode === "group" ? { model_group: groupId } : {}) } });
+    const child = replies[1]!.data!.target_session_id!;
+    expect(child).not.toBe(id);
+    const queued = store.getQueueItem(replies[1]!.data!.queued_message_id!);
+    expect(queued.sessionId).toBe(child);
+    await waitFor(() => owner.clients.run.getRun({ runId: queued.runId }), result => result.run?.state === RunState.SUCCEEDED,
+      "the selected source's first task reply", 30_000);
+    expect(store.getSession(child).descriptor).toMatchObject({ targetId: "workspace-real-pi", backendId: "pi",
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, title: "Delegated work" });
+    expect(store.listRuns({ sessionId: child })).toHaveLength(1);
+    expect(groups.binding(child)?.groupId).toBe(mode === "group" ? groupId : undefined);
   } finally { await fixture.close(); }
 });
 

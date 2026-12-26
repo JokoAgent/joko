@@ -846,6 +846,54 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(store.getSession(String(created["target_session_id"])).descriptor.effort).toBe("persistent");
   });
 
+  it("keeps local creation choices bounded, scoped and identical from category, exact name, intent and key", async () => {
+    const { store, hostState } = fixture();
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn() };
+    const choice = { select: { agent_kind: "backend-a", model: "model-b", provider_id: "provider-b", provider_device_id: "local" as const },
+      source: "Alternate", name: "B" };
+    const options = { choices: [choice, { select: { model_group: "work" }, source: "Group", name: "Work" },
+      ...Array.from({ length: 60 }, (_, i) => ({ ...choice, select: { ...choice.select, model: `model-${i}` }, name: "来源".repeat(26) }))],
+      captureDirect: vi.fn(() => vi.fn()), captureGroup: vi.fn(() => vi.fn()) };
+    const localModels = vi.fn(() => options);
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost, localModels });
+    const list = async (args: Record<string, unknown>, caller = owner) => resultData(await provider.callTool("list_tools", args, undefined, caller));
+    const exact = await list({ name: "send_to_session" }) as { tool: { create_options: typeof options & { more: boolean } } };
+    const create_options = exact.tool.create_options;
+    expect(create_options.choices.slice(0, 2)).toEqual(options.choices.slice(0, 2));
+    expect(create_options.more).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(create_options.choices))).toBeLessThanOrEqual(3_000);
+    expect(await list({ category: "handoff", device: "local" })).toMatchObject({ tools: [{ create_options }] });
+    expect(await list({ query: "创建普通任务" })).toMatchObject({ items: [{ create_options }] });
+    expect(await list({ key: "native.send_to_session" })).toMatchObject({ control: { operations: [{ create_options }] } });
+    localModels.mockClear();
+    for (const fields of [{ device: "offline" }, { provider_device_id: "other" }]) {
+      expect(await list({ name: "send_to_session", ...fields })).not.toHaveProperty("tool.create_options");
+    }
+    expect(resultData(await provider.callTool("list_tools", { name: "send_to_session" }, undefined, context())))
+      .not.toHaveProperty("tool.create_options");
+    expect(errorData(await provider.callTool("list_tools", { query: "task", device: "local" }, undefined, owner)))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(localModels).not.toHaveBeenCalled();
+    const send = (args: Record<string, unknown>) => callNested(provider, "send_to_session", { message: "Check routes", ...args }, owner);
+    for (const fields of [{ provider_id: "provider-b" }, { ...choice.select, model: "invalid" }, { ...choice.select, device: "away" },
+      { ...choice.select, target_session_id: "session-b" }, { ...choice.select, model_group: "work" },
+      { model_group: "work", fast: true }, { model_group: "missing" }]) expect((await send(fields)).isError).toBe(true);
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    expect(resultData(await send(choice.select))).toMatchObject({ model: "model-b", provider_id: "provider-b", fast_mode: false });
+    expect(options.captureDirect).toHaveBeenCalledExactlyOnceWith("backend-a", "provider-b", "model-b");
+    const first = hostState.createServiceSession.mock.calls[0]![0];
+    expect(first).not.toHaveProperty("effort");
+    expect(first).toMatchObject({ permissionMode: "auto", planMode: true });
+    const originalGuard = (first as { assertServiceScope?: () => void }).assertServiceScope!;
+    originalGuard();
+    vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(true);
+    expect(originalGuard).toThrow(/original task/u);
+    expect(await list({ name: "send_to_session" })).not.toHaveProperty("tool.create_options");
+    expect(errorData(await send({ model_group: "work" }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(hostState.createServiceSession).toHaveBeenCalledOnce();
+    expect(hostState.enqueueServiceInput).toHaveBeenCalledOnce();
+  });
+
   it("creates a visible Backend task with inherited execution settings and fails closed for mismatched Backends, unknown roots, or Worktree errors", async () => {
     const { store, provider, hostState, roots } = fixture();
     const created = resultData(await callNested(provider, "send_to_session", {

@@ -267,6 +267,7 @@ import { PiReleaseManager } from "./pi-release-manager.js";
 import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
+import { localHelperModels } from "./session-helper-models.js";
 import { DeferredBackendRestartCoordinator } from "./deferred-backend-restart.js";
 import { VisionBridgeToolProvider } from "./vision-bridge-tool-provider.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
@@ -1508,6 +1509,10 @@ export async function createOrchestratorApplication(
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
     taskControl: createTaskControlCapture(devicePeers),
+    localModels: () => sessionHostForHelperTools && localHelperModels({
+      store, providers, localModelCatalogSettings,
+      ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
+    }, sessionHostForHelperTools, providerGroups?.taskModels),
     refreshPinnedSummary: id => navigationForHelperTools?.refreshSummary(id, true),
     artifacts,
     sharedProgress: taskSharingHome,

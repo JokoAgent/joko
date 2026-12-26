@@ -793,7 +793,7 @@ export interface CreateServiceSessionInput {
   readonly workerModelGroup?: { readonly groupId: string; readonly hasImages: boolean };
   readonly workerPartnerIdentity?: string;
   readonly targetId: string;
-  /** Private Partner primary route; the home Target keeps its workspace identity. */
+  /** Private Partner primary or selected local handoff route. The Target stays with its project. */
   readonly runtimeBackendId?: string;
   readonly title: string;
   readonly providerId?: string;
@@ -2798,6 +2798,13 @@ export class SessionHost {
     if (input.serviceKind === "session_handoff" && input.appendSystemPrompt !== undefined) {
       throw new StoreError("A handed-off task cannot supply a private system prompt.");
     }
+    if (input.serviceKind === "session_handoff" && (input.runtimeBackendId !== undefined || input.savedModelGroupId !== undefined)) {
+      if (!input.assertServiceScope || input.nativeStart || input.catalogImport || (input.savedModelGroupId !== undefined
+        ? !input.savedModelGroupId || input.providerId || input.modelId || input.runtimeBackendId || input.effort || input.fastMode
+        : !input.providerId || !input.modelId || !input.runtimeBackendId)) {
+        throw new StoreError("A selected handoff route requires one explicit model source and its original owner.");
+      }
+    }
     if (input.serviceKind === "group_assistant") {
       if (!input.assertServiceScope || !input.onAdmitted || input.onPreparing || input.beforeNativeCreation || input.worktree
         || input.nativeStart || input.appendSystemPrompt || input.permissionMode !== "ask" || input.planMode) {
@@ -2817,7 +2824,7 @@ export class SessionHost {
     const target = this.#store.getTarget(input.targetId);
     if (input.workerModelGroup === undefined) {
       this.validateFastSelection(
-        target.descriptor.backendId,
+        input.serviceKind === "session_handoff" && input.runtimeBackendId ? input.runtimeBackendId : target.descriptor.backendId,
         input.providerId,
         input.modelId,
         input.fastMode,
@@ -3059,6 +3066,15 @@ export class SessionHost {
     this.#assertOpen();
     this.#store.getSession(sessionId);
     return this.#active.has(sessionId) || this.#activating.has(sessionId);
+  }
+
+  ownsLocalTaskRuntime(session: SessionDescriptor): boolean {
+    const active = this.#active.get(session.id);
+    if (!active || active.adapter.id !== session.backendId || active.targetId !== session.targetId
+      || this.#store.getBackend(session.backendId).descriptor.instanceGeneration !== active.backendInstanceGeneration) return false;
+    const stored = this.#store.getSession(session.id);
+    return this.isOwnerInboxToolTask(stored) && stored.descriptor.backendId === session.backendId
+      && sameNativeBinding(stored.descriptor.binding, session.binding);
   }
 
   async readLiveTurnRunning(sessionId: string, signal: AbortSignal): Promise<boolean | undefined> {
@@ -16265,19 +16281,22 @@ export class SessionHost {
           { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
       }
       const registeredTarget = this.assertTargetAcceptsSessionCreation(this.#store, input.targetId);
+      const selectedHandoff = "serviceKind" in input && input.serviceKind === "session_handoff" && !!input.assertServiceScope;
+      const handoffGroup = selectedHandoff && input.savedModelGroupId !== undefined;
       const runtimeBackendId = historyFork?.backendId ?? ("runtimeBackendId" in input ? input.runtimeBackendId : undefined);
-      if (runtimeBackendId !== undefined && (!historyFork && (!("serviceKind" in input) || input.serviceKind !== "partner")
+      if (runtimeBackendId !== undefined && (!historyFork && !selectedHandoff && (!("serviceKind" in input) || input.serviceKind !== "partner")
         || !registeredTarget.descriptor.trusted || registeredTarget.descriptor.remoteWorkspace !== undefined)) {
-        throw new StoreError("A private Partner runtime selection requires a trusted local home.");
+        throw new StoreError("An explicit runtime selection requires a trusted local project.");
       }
       let target = runtimeBackendId === undefined ? registeredTarget : { ...registeredTarget,
         descriptor: { ...registeredTarget.descriptor, backendId: runtimeBackendId } };
       const savedGroupId = !authorized && ("automationOrigin" in input && !input.frozenOccurrenceRouting && input.assertServiceScope
-        || "serviceKind" in input && input.serviceKind === "partner") ? input.savedModelGroupId : undefined;
+        || "serviceKind" in input && input.serviceKind === "partner" || handoffGroup) ? input.savedModelGroupId : undefined;
       const groupId = workerGroup?.groupId ?? savedGroupId;
       const taskModelGroup = authorized ? input.taskModelGroup : groupId && registeredTarget.descriptor.trusted
         && !registeredTarget.descriptor.remoteWorkspace ? this.#providerGroups?.taskModels.savedSelection(groupId) : undefined;
       if (workerGroup && !taskModelGroup) throw new StoreError("The requested Worker model group is unavailable for this project.");
+      if (handoffGroup && !taskModelGroup) throw new StoreError("The requested handoff model group is unavailable for this project.");
       if (taskModelGroup !== undefined) {
         if (!registeredTarget.descriptor.trusted || registeredTarget.descriptor.remoteWorkspace !== undefined || !this.#providerGroups) {
           throw new StoreError("Model groups require a trusted local task workspace.");
@@ -16285,7 +16304,7 @@ export class SessionHost {
         const selection = workerGroup ? { ...taskModelGroup, hasImages: workerGroup.hasImages } : taskModelGroup;
         taskModelAssignment = await this.#providerGroups.taskModels.resolve(selection, {
           signal: workerGroup ? this.#lifetime.signal : new AbortController().signal,
-          requireReady: workerGroup !== undefined,
+          requireReady: workerGroup !== undefined || handoffGroup,
           accepts: (source, model) => {
             if (!authorized && source.kind !== "local") return false;
             const backend = this.#store.getBackend(source.backendId).descriptor;
@@ -16311,6 +16330,8 @@ export class SessionHost {
           target = { ...registeredTarget, descriptor: { ...registeredTarget.descriptor, backendId: taskModelAssignment.profile.backendId } };
         } else if (workerGroup) {
           throw new StoreError("The Worker model group has no eligible model on the selected project Backend.");
+        } else if (handoffGroup) {
+          throw new StoreError("The handoff model group has no eligible local model.");
         } else {
           this.validateFastSelection(target.descriptor.backendId, input.providerId, input.modelId, input.fastMode, "Creating a Fast Mode task");
         }
@@ -16564,7 +16585,7 @@ export class SessionHost {
         this.#store.setSetting("service", sessionId, PRIVATE_CREATION_RECEIPT_KEY, { version: 1, operationId: claim.operation.id, phase: "prepared" } satisfies PrivateCreationReceipt);
         input.assertServiceScope(); await input.beforeNativeCreation(sessionId, runtimeTarget); input.assertServiceScope();
       }
-      const creationAuthority = (authorized && runtimeTarget.remoteWorkspace?.kind === "ssh") || taskModelAssignment !== undefined ? {
+      const creationAuthority = (authorized && runtimeTarget.remoteWorkspace?.kind === "ssh") || taskModelAssignment !== undefined || selectedHandoff ? {
         assertNativeCreationCurrent: () => {
           this.#assertOpen();
           if (authorized) this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);

@@ -43,6 +43,7 @@ import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-languag
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
+import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
@@ -102,6 +103,10 @@ const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] a
 const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal"] as const;
 const CONTROL_KEY = { type: "string", minLength: 1, maxLength: 160 } as const;
 const CONTROL_QUERY = { type: "string", minLength: 1, maxLength: 200 } as const;
+const MODEL_LOCATION = {
+  device: { type: "string", minLength: 1, maxLength: 128, description: "Task computer. Defaults to local." },
+  provider_device_id: { type: "string", minLength: 1, maxLength: 128, description: "Provider location relative to the task computer. Defaults to local." }
+} as const;
 type HelperCategory = typeof HELPER_CATEGORIES[number];
 type HistoryRole = typeof HISTORY_ROLES[number];
 
@@ -761,8 +766,11 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "send_to_session",
     "handoff",
-    "Send to an exact existing task or create a normal visible task. Existing tasks queue while busy; isolated workspace creation fails closed.",
+    "Send to an exact existing task or create a visible task. Existing tasks queue while busy. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
+      ...MODEL_LOCATION,
+      provider_id: { type: "string", minLength: 1, maxLength: 256 },
+      model_group: { type: "string", minLength: 1, maxLength: 256 },
       target_session_id: ID_SCHEMA,
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH },
       title: { type: "string", minLength: 1, maxLength: 120 },
@@ -790,10 +798,10 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: LIST_TOOLS_NAME,
-    description: "List categories, search for a task control with query, inspect a result by key, list tools in a category or read the exact input schema by name. Choose one filter.",
+    description: "List categories, search with query, inspect a result by key, list a category or read the exact schema by name. Choose one filter. Use name=send_to_session for create_options.",
     inputSchema: objectSchema({
       category: { type: "string", enum: HELPER_CATEGORIES },
-      name: CONTROL_KEY, key: CONTROL_KEY, query: CONTROL_QUERY
+      name: CONTROL_KEY, key: CONTROL_KEY, query: CONTROL_QUERY, ...MODEL_LOCATION
     }),
     requiresPermission: false
   },
@@ -801,7 +809,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
     nativeRootActions: ["hibernate_task_worktree"],
-    description: "Invoke one nested task helper tool after discovering its exact schema with list_tools.",
+    description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },
       args: { type: "object", additionalProperties: {} }
@@ -890,7 +898,7 @@ type HelperHost = Pick<
 > & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
-  | "prepareHelperTaskArchive" | "captureOwnerInputConnection">>;
+  | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -904,6 +912,7 @@ export interface SessionHelperToolProviderOptions {
   readonly taskHistory?: TaskHistoryContext;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly taskControl?: CaptureTaskControl;
+  readonly localModels?: () => HelperModelCatalog | undefined;
   readonly refreshPinnedSummary?: (id: string) => void;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
@@ -988,6 +997,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #taskHistory: TaskHistoryContext;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #taskControl: CaptureTaskControl | undefined;
+  readonly #localModels: SessionHelperToolProviderOptions["localModels"];
   readonly #refreshPinnedSummary: SessionHelperToolProviderOptions["refreshPinnedSummary"];
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
@@ -1013,6 +1023,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#taskHistory = options.taskHistory ?? {};
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#taskControl = options.taskControl;
+    this.#localModels = options.localModels;
     this.#refreshPinnedSummary = options.refreshPinnedSummary;
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
@@ -1331,10 +1342,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const session = this.#store.getSession(context.sessionId).descriptor;
     const target = this.#store.getTarget(context.targetId).descriptor;
     if (!target.trusted) throw new SessionHelperError("UNTRUSTED_TARGET", "Task helpers require a trusted workspace.");
+    if (session.backendId !== target.backendId) context.assertCurrent?.();
     if (
       session.id !== context.sessionId ||
       session.targetId !== context.targetId ||
-      session.backendId !== target.backendId ||
+      (session.backendId !== target.backendId && (!context.localProductScope || !context.assertCurrent
+        || !this.#host()?.ownsLocalTaskRuntime?.(session))) ||
       session.binding.generation !== context.generation ||
       session.archived ||
       session.deletedAt !== undefined
@@ -1475,7 +1488,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   #listTools(arguments_: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): McpCallResult {
     const filters = ["category", "name", "query", "key"];
-    assertKeys(arguments_, filters);
+    assertKeys(arguments_, [...filters, "device", "provider_device_id"]);
+    const location = modelLocation(arguments_);
+    if (location && arguments_["name"] !== "send_to_session" && arguments_["category"] !== "handoff") {
+      throw new SessionHelperError("INVALID_ARGS", "Choose send_to_session or the handoff category before specifying a computer.");
+    }
     if (filters.filter(key => arguments_[key] !== undefined).length > 1) {
       throw new SessionHelperError("INVALID_ARGS", "Choose one of query, key, name or category.");
     }
@@ -1487,7 +1504,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const name = requiredText(arguments_, "name", 160);
       const tool = SESSION_HELPER_NESTED_TOOLS.find(candidate => candidate.name === name);
       if (!tool) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That task helper is unavailable.");
-      return toolResult({ tool: { name, description: tool.description, inputSchema: tool.inputSchema, read_only: tool.readOnly } });
+      return toolResult({ tool: { name, description: tool.description, inputSchema: tool.inputSchema, read_only: tool.readOnly,
+        ...(name === "send_to_session" ? this.#taskOptions(caller, context, location) : {}) } });
     }
     if (categoryValue === undefined) {
       const categories = HELPER_CATEGORIES.map((category) => ({
@@ -1511,7 +1529,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           category: tool.category,
           description: tool.description,
           read_only: tool.readOnly,
-          input_schema: tool.inputSchema
+          input_schema: tool.inputSchema,
+          ...(tool.name === "send_to_session" ? this.#taskOptions(caller, context, location) : {})
         }))
     });
   }
@@ -2020,6 +2039,20 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return { scope: "local", ...summarizeSessionImportJob(job) };
   }
 
+  #canSelectModels(caller: SessionDescriptor, context: BridgeToolCallContext): boolean {
+    return !!context.localProductScope && !!context.assertCurrent && !!this.#localModels
+      && this.#host()?.isOwnerInboxToolTask?.(this.#store.getSession(caller.id)) === true
+      && !this.#taskHistory.partnerLink?.(caller.id) && !this.#isPartnerCanonicalTask(caller.id)
+      && !this.#store.hasAdmittedTaskGuestInput(caller.id) && this.#canSendTaskMessage(caller, undefined);
+  }
+
+  #taskOptions(caller: SessionDescriptor, context: BridgeToolCallContext, location?: ModelLocation) {
+    if (!this.#canSelectModels(caller, context) || location && !location.local) return {};
+    context.assertCurrent!();
+    const catalog = this.#localModels?.();
+    return catalog ? helperCreateOptions(catalog) : {};
+  }
+
   #readControls(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
     assertKeys(input, ["scope", "category", "key", "toolQuery", "operation", "cursor"]);
     context.assertCurrent?.();
@@ -2037,6 +2070,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       scope: [caller.id, caller.targetId, caller.binding.generation, caller.permissionMode, caller.planMode,
         context.providerGeneration, localOwner, guest],
       secret: this.#confirmationSecret,
+      taskOptions: () => this.#taskOptions(caller, context),
       allowed: tool => {
         if (guest) return tool.category === "product";
         if (tool.category === "terminal") return localOwner && !!this.#terminals() && (tool.readOnly || !caller.planMode);
@@ -3936,6 +3970,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   ): Promise<unknown> {
     assertKeys(input, [
       "target_session_id",
+      "device", "provider_device_id", "provider_id", "model_group",
       "message",
       "title",
       "use_worktree",
@@ -3953,7 +3988,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     const agentKind = optionalAgentKind(input["agent_kind"]);
     const host = this.#requireHost();
+    const location = modelLocation(input);
+    if (location && !location.local) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a model route to that computer.");
+    const providerId = optionalText(input["provider_id"], "provider_id", 256);
+    const modelGroup = optionalText(input["model_group"], "model_group", 256);
+    if (modelGroup && ["agent_kind", "provider_id", "model", "effort", "fast", "provider_device_id"].some(key => input[key] !== undefined)) {
+      throw new SessionHelperError("INVALID_ARGS", "Choose either a model group or a direct model configuration.");
+    }
     if (targetSessionId !== undefined) {
+      if (providerId || modelGroup || location) throw new SessionHelperError("INVALID_ARGS", "Creation choices do not change an existing task.");
       const target = this.#requireMutableTarget(targetSessionId);
       assertAgentKindMatches(agentKind, target.descriptor.backendId);
       if (target.descriptor.worktree?.state === "preserved") {
@@ -4000,34 +4043,70 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
 
     const workingDir = optionalText(input["working_dir"], "working_dir", 4_096);
+    const selectedModel = optionalText(input["model"], "model", 256);
+    if (providerId && (!agentKind || !selectedModel)) {
+      throw new SessionHelperError("INVALID_ARGS", "Select an exact Backend and model when choosing a provider.");
+    }
     const target = workingDir === undefined
       ? this.#store.getTarget(caller.targetId).descriptor
-      : resolveTargetForWorkingDir(this.#store, caller, workingDir, agentKind);
-    assertAgentKindMatches(agentKind, target.backendId);
+      : resolveTargetForWorkingDir(this.#store, caller, workingDir, providerId ? undefined : agentKind);
+    if (!providerId) assertAgentKindMatches(agentKind, target.backendId);
     if (!target.trusted) throw new SessionHelperError("UNTRUSTED_TARGET", "The destination workspace is not trusted.");
     const title = normalizeTitle(optionalText(input["title"], "title", 120) ?? titleFromMessage(message));
-    const sameBackend = target.backendId === caller.backendId;
-    const modelId = optionalText(input["model"], "model", 256) ?? (sameBackend ? caller.modelId : undefined);
-    const effort = optionalEffort(input["effort"]) ?? (sameBackend ? caller.effort : undefined);
-    const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast") ?? (sameBackend ? caller.fastMode : false);
+    const selectedBackend = providerId && agentKind ? agentKind : target.backendId;
+    const sameBackend = !modelGroup && selectedBackend === caller.backendId;
+    const inherit = sameBackend && !providerId;
+    const modelId = selectedModel ?? (inherit ? caller.modelId : undefined);
+    const effort = optionalEffort(input["effort"]) ?? (inherit ? caller.effort : undefined);
+    const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast") ?? (inherit ? caller.fastMode : false);
     const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
     const assistant = context.inputQueueItem && this.#captureAssistantHandoff?.(caller.id, context.inputQueueItem.runId);
+    let assertServiceScope = assistant?.assertCurrent;
+    if (providerId || modelGroup) {
+      if (!this.#canSelectModels(caller, context) || target.remoteWorkspace) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Select a model only from an authorized local owner task.");
+      }
+      const ownerRevision = this.#store.getTarget(target.id).revision;
+      const catalog = this.#localModels?.();
+      const choice = catalog?.choices.find(({ select }) => "model_group" in select
+        ? modelGroup === select.model_group
+        : providerId === select.provider_id && modelId === select.model && selectedBackend === select.agent_kind);
+      if (!choice || !catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Refresh the available creation choices and select an enabled source.");
+      const { select } = choice;
+      const assertSelection = "model_group" in select ? catalog.captureGroup?.(select.model_group)
+        : catalog.captureDirect(select.agent_kind, select.provider_id, select.model);
+      if (!assertSelection) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Model group selection is unavailable.");
+      assertServiceScope = () => {
+        signal?.throwIfAborted();
+        context.assertCurrent!();
+        assistant?.assertCurrent();
+        const latest = this.#requireCaller(context);
+        if (host !== this.#host() || latest.permissionMode !== caller.permissionMode || latest.planMode !== caller.planMode
+          || !this.#canSelectModels(latest, context) || this.#store.getTarget(target.id).revision !== ownerRevision) {
+          throw new SessionHelperError("PERMISSION_DENIED", "The original task or project changed while selecting its model.");
+        }
+        assertSelection();
+      };
+      assertServiceScope();
+    }
     const created = await host.createServiceSession({
       operationId: randomUUID(),
       serviceKind: "session_handoff",
-      ...(assistant ? { assertServiceScope: assistant.assertCurrent } : {}),
+      ...(assertServiceScope ? { assertServiceScope } : {}),
       targetId: target.id,
       title,
-      ...(sameBackend && caller.providerId !== undefined ? { providerId: caller.providerId } : {}),
+      ...(modelGroup ? { savedModelGroupId: modelGroup } : {}),
+      ...(providerId ? { runtimeBackendId: selectedBackend } : {}),
+      ...(providerId ? { providerId } : inherit && caller.providerId !== undefined ? { providerId: caller.providerId } : {}),
       ...(modelId === undefined ? {} : { modelId }),
       ...(effort === undefined ? {} : { effort }),
       fastMode,
       permissionMode: sameBackend ? caller.permissionMode : "ask",
-      planMode: sameBackend ? caller.planMode : false,
+      planMode: sameBackend || providerId || modelGroup ? caller.planMode : false,
       ...(useWorktree ? { worktree: { refreshRemote: false } } : {})
     });
     const session = this.#store.getSession(created.value.sessionId).descriptor;
-    assistant?.assertCurrent();
+    assertServiceScope?.();
     const queued = host.enqueueServiceInput({
       onAdmitted: store => {
         if (assistant) assistant.admitted(store, session.id);
@@ -4044,6 +4123,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       target_session_id: session.id,
       agent_kind: session.backendId,
       wake_kind: "created",
+      ...(modelGroup ? { model_group: modelGroup } : {}),
       target_title: session.title,
       target_last_user_send_at: null,
       queued_message_id: queued.value.queueItemId,
@@ -4305,6 +4385,19 @@ function assertTimeRange(from: number | undefined, to: number | undefined): void
   if (from !== undefined && to !== undefined && from >= to) {
     throw new SessionHelperError("INVALID_ARGS", "from must be earlier than to.");
   }
+}
+
+interface ModelLocation {
+  readonly device: string;
+  readonly provider: string;
+  readonly local: boolean;
+}
+
+function modelLocation(input: Readonly<Record<string, unknown>>): ModelLocation | undefined {
+  if (input["device"] === undefined && input["provider_device_id"] === undefined) return;
+  const device = optionalText(input["device"], "device", 128)?.trim() ?? "local";
+  const provider = optionalText(input["provider_device_id"], "provider_device_id", 128)?.trim() ?? "local";
+  return { device, provider, local: device === "local" && provider === "local" };
 }
 
 function optionalAgentKind(value: unknown): string | undefined {

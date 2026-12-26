@@ -34,13 +34,14 @@ import { isOfficialOpenAiKeyModel, localOpenAiPoolKey, type LocalOpenAiAccountId
 import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { toProtoModelDescriptor, toProtoQueueItem } from "./proto-mapper.js";
 import { modelSourceFavoriteUnavailableReason, projectModelSource } from "./model-source-catalog.js";
+import { localHelperModels } from "./session-helper-models.js";
 import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
 import { mkdtemp } from "./test-paths.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
-async function fixture(taskModels = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
+async function fixture(taskModels: boolean | "enforceModelAccess" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
   extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined,
   sessionRuntimeRecoveryDelayMs?: (attempt: number) => number) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
@@ -53,6 +54,8 @@ async function fixture(taskModels = false, openAiAccount?: (backend: string, pro
     instanceId: adapter.id, adapterKind: taskModels ? index === 0 ? "codex" : "pi" : "fake", displayName: adapter.id, create: () => adapter
   })));
   const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true,
+    ...(taskModels === "enforceModelAccess" ? { modelRoutingEnabled: (backendId: string, providerId: string, modelId: string) =>
+      modelRoutingEnabled(store, backendId, providerId, modelId) } : {}),
     ...(sessionRuntimeRecoveryDelayMs === undefined ? {} : { sessionRuntimeRecoveryDelayMs }) }); await host.initialize();
   const sources = { groupCatalog: () => [], installGroupSwitch: () => {}, installGroupStore: () => {}, sourceKind: () => undefined } as unknown as HostedAgentSources;
   const groups = new ProviderGroupRuntime({ store, registry, sources, nodeId: "group-node", nodeName: () => "This node", ownerGeneration: () => "owner-1",
@@ -355,6 +358,48 @@ function taskModelGroup(f: Awaited<ReturnType<typeof fixture>>, strategy: contra
   });
   return { text, image, group, config, selection, preview, create };
 }
+
+it("binds an explicit handoff to its local Backend and refuses stale model choices without falling back", async () => {
+  const f = await fixture("enforceModelAccess");
+  const taskModels = f.groups.taskModels;
+  const source = taskModels.list().sources.find(row => row.source?.backendId === f.second.id && row.source.modelId === "text")!.source!;
+  const groupId = "review-routes";
+  const config = taskModels.save(0n, [message(contract.TaskModelGroupSchema, {
+    groupId, name: "Review <team> user@example.com", strategy: contract.TaskModelGroupStrategy.ORDERED, candidates: [{ source }]
+  })]);
+  const read = () => localHelperModels({ store: f.store, providerGroups: f.groups }, f.host, taskModels);
+  const options = read();
+  const select = { provider_id: "test", agent_kind: f.second.id, model: "text", provider_device_id: "local" };
+  expect(options.choices).toContainEqual(expect.objectContaining({ select }));
+  expect(options.choices).toContainEqual(expect.objectContaining({ select: { model_group: groupId }, sources: 1, group_models: ["text"] }));
+  expect(JSON.stringify(options.choices)).not.toMatch(/<team>|user@example/u);
+  const direct = options.captureDirect(f.second.id, "test", "text"), grouped = options.captureGroup!(groupId);
+  const base = { serviceKind: "session_handoff" as const, targetId: "target", title: "Delegated task",
+    fastMode: false, planMode: false, permissionMode: "ask" as const };
+  const model = { runtimeBackendId: f.second.id, providerId: "test", modelId: "text" };
+  const start = vi.spyOn(f.first, "createSession"), selected = vi.spyOn(f.second, "createSession");
+  for (const route of [{ ...model, assertServiceScope: direct }, { savedModelGroupId: groupId, assertServiceScope: grouped }]) {
+    const { value } = await f.host.createServiceSession({ ...base, ...route, operationId: randomUUID() });
+    const task = f.store.getSession(value.sessionId).descriptor;
+    expect(task).toMatchObject({ targetId: "target", backendId: f.second.id, providerId: "test", modelId: "text", permissionMode: "ask" });
+    expect(f.host.ownsLocalTaskRuntime(task)).toBe(true);
+    expect(f.host.ownsLocalTaskRuntime({ ...task, binding: { ...task.binding, generation: task.binding.generation + 1 } })).toBe(false);
+    expect(taskModels.binding(value.sessionId)?.groupId).toBe("savedModelGroupId" in route ? groupId : undefined);
+  }
+  expect(f.store.getTarget("target").descriptor.backendId).toBe(f.first.id);
+  taskModels.save(config.revision, []);
+  expect(grouped).toThrow(/group changed/u);
+  await expect(f.host.createServiceSession({ ...base, operationId: randomUUID(), savedModelGroupId: groupId, assertServiceScope: () => {} }))
+    .rejects.toThrow(/group is unavailable/u);
+  writeBackendModelAccess(f.store, f.second.id,
+    message(contract.BackendModelAccessUpdateSchema, { providerId: "test", modelId: "text", enabled: false }));
+  expect(read().choices).not.toContainEqual(expect.objectContaining({ select }));
+  await expect(f.host.createServiceSession({ ...base, ...model, operationId: randomUUID(), assertServiceScope: direct }))
+    .rejects.toThrow(/no longer available/u);
+  await expect(f.host.createServiceSession({ ...base, ...model, operationId: randomUUID() })).rejects.toThrow(/original owner/u);
+  expect(start).not.toHaveBeenCalled();
+  expect(selected).toHaveBeenCalledTimes(2);
+});
 
 it("binds the selected Worker route before its first assignment through RPC and the Lead tool", async () => {
   const f = await fixture(true);
