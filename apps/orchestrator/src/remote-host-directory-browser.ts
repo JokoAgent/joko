@@ -18,16 +18,22 @@ export async function inspectRemoteHostDirectory(
   files: RemoteFileTransportPort,
   requestedPath: string,
   signal: AbortSignal,
-  assertCurrent: () => void
+  assertCurrent: () => void,
+  requireCanonical = false
 ): Promise<RemoteHostDirectoryInspection> {
   if (requestedPath === "") throw new ConnectError("A remote project directory is required.", Code.InvalidArgument);
   validateRemoteHostDirectoryPath(requestedPath);
   const suffix = projectHomeDirectorySuffix(requestedPath);
+  if (requireCanonical && suffix !== undefined) {
+    throw new ConnectError("An inspected SSH project requires an absolute path.", Code.InvalidArgument);
+  }
+  const changed = () => new ConnectError("The selected SSH project directory changed. Inspect it again.", Code.Aborted);
   const components = (suffix ?? requestedPath).split("/").filter(Boolean);
   if (components.length > MAX_PATH_COMPONENTS) throw new ConnectError("The SSH Host path is too deep.", Code.InvalidArgument);
   signal.throwIfAborted(); assertCurrent();
   let parent = await files.realpath(suffix === undefined ? "/" : ".", signal);
   signal.throwIfAborted(); assertCurrent();
+  if (requireCanonical && parent !== "/") throw changed();
   if (!validRemotePath(parent) || (await files.stat(parent, signal)).kind !== "directory") {
     throw new ConnectError("The SSH Host root is unavailable.", Code.FailedPrecondition);
   }
@@ -42,11 +48,14 @@ export async function inspectRemoteHostDirectory(
       return { kind: "missing", path: canonical };
     }
     const last = index === components.length - 1;
+    if (requireCanonical && entry.kind === "symbolic_link") throw changed();
     if (entry.kind !== "directory" && entry.kind !== "symbolic_link" && !(last && entry.kind === "file")) {
       throw new ConnectError("The SSH Host path contains a non-directory entry.", Code.FailedPrecondition);
     }
-    const resolved = await files.realpath(posix.join(parent, name), signal);
+    const child = posix.join(parent, name);
+    const resolved = await files.realpath(child, signal);
     signal.throwIfAborted(); assertCurrent();
+    if (requireCanonical && resolved !== child) throw changed();
     const kind = validRemotePath(resolved) ? (await files.stat(resolved, signal)).kind : undefined;
     signal.throwIfAborted(); assertCurrent();
     if (last && kind === "file") return { kind: "file", path: resolved };

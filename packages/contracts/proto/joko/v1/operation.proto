@@ -628,6 +628,9 @@ message CreateRemoteTargetMutation {
   string workspace_path = 6;
   // True only after the user explicitly confirms creating an absent directory.
   bool create_if_missing = 7;
+  // The client has already selected a resolved SSH path. Refuse a new alias
+  // or redirect before creating the directory or registering the project.
+  bool require_canonical_workspace_path = 8;
 }
 
 // Creates a project through one exact, currently authorized Device peer

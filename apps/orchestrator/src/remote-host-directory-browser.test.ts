@@ -99,6 +99,10 @@ it("classifies only an absent SSH entry as missing and keeps existing directorie
     .resolves.toEqual({ kind: "directory", path: "/home/maker" });
   await expect(inspectRemoteHostDirectory(files, "/home/maker/link", signal, () => undefined))
     .resolves.toEqual({ kind: "directory", path: "/srv/shared" });
+  await expect(inspectRemoteHostDirectory(files, "/home/maker/link/new", signal, () => undefined, true))
+    .rejects.toMatchObject({ code: Code.Aborted });
+  await expect(inspectRemoteHostDirectory(files, "~/link", signal, () => undefined, true))
+    .rejects.toMatchObject({ code: Code.InvalidArgument });
   await expect(inspectRemoteHostDirectory(files, "/home/maker/new/sub", signal, () => undefined))
     .resolves.toEqual({ kind: "missing", path: "/home/maker/new/sub" });
   await expect(inspectRemoteHostDirectory(files, "~/link/new/sub", signal, () => undefined))

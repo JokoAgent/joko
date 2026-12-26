@@ -81,7 +81,7 @@ it.each(["/srv/new-project", "/home/fixture/server/new-project"])("browses and c
       targetId, hostId: host.id, targetRevision: { value: targetRevision }, hostRevision: { value: host.revision },
       exists: false, path: "/srv/new-project"
     });
-    const createRemoteProject = (createIfMissing: boolean, workspacePath = inspection.path) => create(OperationMutationSchema, {
+    const createRemoteProject = (createIfMissing: boolean, workspacePath = inspection.path, requireCanonicalWorkspacePath = false) => create(OperationMutationSchema, {
       preconditions: [{
         entity: { kind: EntityKind.TARGET, id: targetId }, expectedRevision: { value: targetRevision }
       }],
@@ -92,6 +92,7 @@ it.each(["/srv/new-project", "/home/fixture/server/new-project"])("browses and c
         hostId: host.id,
         expectedHostRevision: { value: host.revision },
         workspacePath,
+        requireCanonicalWorkspacePath,
         createIfMissing
       } }
     });
@@ -103,8 +104,15 @@ it.each(["/srv/new-project", "/home/fixture/server/new-project"])("browses and c
       error: { code: "EFFECT_FAILED", message: expect.stringContaining("The SSH project directory does not exist.") }
     });
     expect(createdRemoteDirectory).toBe(false);
+    const redirected = await submit(paired.clients.operation, paired.connectionId,
+      createRemoteProject(true, "/home/fixture/server/new-project", true));
+    expect(redirected).toMatchObject({
+      state: OperationState.FAILED,
+      error: { code: "EFFECT_FAILED", message: expect.stringContaining("The selected SSH project directory changed.") }
+    });
+    expect(files.mkdir).not.toHaveBeenCalled();
     const createdOperation = await submit(
-      paired.clients.operation, paired.connectionId, createRemoteProject(true, requestedPath)
+      paired.clients.operation, paired.connectionId, createRemoteProject(true, requestedPath, requestedPath === inspection.path)
     );
     expect(createdOperation.state).toBe(OperationState.SUCCEEDED);
     if (createdOperation.result?.payload.case !== "target") throw new Error("Remote project creation returned no Target.");

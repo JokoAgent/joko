@@ -3742,7 +3742,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         backendId: draft.backendId, displayName: draft.name.trim(),
         hostTargetId: draft.hostTargetId, hostId: draft.hostId,
         expectedHostRevision: { value: draft.expectedHostRevision },
-        workspacePath: draft.workspacePath, createIfMissing: draft.createIfMissing
+        workspacePath: draft.workspacePath, createIfMissing: draft.createIfMissing,
+        requireCanonicalWorkspacePath: true
       }
     }, true, [{ entity: { kind: EntityKind.TARGET, id: draft.hostTargetId },
       expectedRevision: { value: draft.expectedHostTargetRevision } }]);

@@ -19967,7 +19967,8 @@ async function dispatchMutation(
             }
             const assertCurrent = (): void => { dependencies.connections.fence(connection); authority.assertCurrent(); };
             const signal = new AbortController().signal;
-            const inspection = await inspectRemoteHostDirectory(authority.lease.files, input.workspacePath, signal, assertCurrent);
+            const inspection = await inspectRemoteHostDirectory(authority.lease.files, input.workspacePath, signal, assertCurrent,
+              input.requireCanonicalWorkspacePath);
             const canonical = inspection.path;
             if (inspection.kind === "file") throw new ConnectError("The SSH project path is a file.", Code.FailedPrecondition);
             if (inspection.kind === "missing") {
@@ -19975,7 +19976,8 @@ async function dispatchMutation(
               assertCurrent();
               await authority.lease.files.mkdir(canonical, { recursive: true, mode: 0o700, signal });
               assertCurrent();
-              const created = await inspectRemoteHostDirectory(authority.lease.files, canonical, signal, assertCurrent);
+              const created = await inspectRemoteHostDirectory(authority.lease.files, canonical, signal, assertCurrent,
+                input.requireCanonicalWorkspacePath);
               if (created.kind !== "directory" || created.path !== canonical) {
                 throw new ConnectError("The SSH project directory could not be verified after creation.", Code.FailedPrecondition);
               }
@@ -19993,6 +19995,13 @@ async function dispatchMutation(
             };
             await host.validateTarget(descriptor, assertCurrent);
             assertCurrent();
+            if (input.requireCanonicalWorkspacePath) {
+              const verified = await inspectRemoteHostDirectory(authority.lease.files, canonical, signal, assertCurrent, true);
+              if (verified.kind !== "directory" || verified.path !== canonical) {
+                throw new ConnectError("The selected SSH project directory changed. Inspect it again.", Code.Aborted);
+              }
+              assertCurrent();
+            }
             await dependencies.workspaceService.register({
               id: workspaceId, root: canonical, displayName: descriptor.displayName, trusted: false,
               remote: { targetId: id, binding: descriptor.remoteWorkspace! }

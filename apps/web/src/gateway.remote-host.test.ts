@@ -162,7 +162,7 @@ describe("Remote Host gateway", () => {
       value: {
         backendId: "pi", displayName: "New remote project", hostTargetId: "source-target",
         hostId: "build-box", expectedHostRevision: { value: 4n },
-        workspacePath: "/srv/new-project", createIfMissing: true
+        workspacePath: "/srv/new-project", createIfMissing: true, requireCanonicalWorkspacePath: true
       }
     });
     expect(submitted?.preconditions).toMatchObject([{

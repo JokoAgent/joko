@@ -3301,8 +3301,9 @@ describe("Connect security and protocol audit", () => {
     };
     let directoryCreated = false;
     let revokeOnParentRead = false, revoked = false;
+    let replaced = false;
     const files = {
-      realpath: vi.fn(async (path: string) => path),
+      realpath: vi.fn(async (path: string) => replaced && path === "/srv" ? "/elsewhere" : path),
       stat: vi.fn(async () => ({ kind: "directory" as const, size: 0, modifiedAt: 0, mode: 0o755 })),
       list: vi.fn(async (path: string) => {
         if (path === "/srv" && revokeOnParentRead) revoked = true;
@@ -3351,7 +3352,7 @@ describe("Connect security and protocol audit", () => {
         payload: { case: "createRemoteTarget", value: create(contract.CreateRemoteTargetMutationSchema, {
           backendId: "pi", displayName: "New remote project", hostTargetId: sourceDescriptor.id,
           hostId: "build-box", expectedHostRevision: { value: hostRevision },
-          workspacePath: "/srv/new", createIfMissing
+          workspacePath: "/srv/new", createIfMissing, requireCanonicalWorkspacePath: true
         }) }
       })
     }, context());
@@ -3366,6 +3367,19 @@ describe("Connect security and protocol audit", () => {
     revokeOnParentRead = false; revoked = false;
     await expect(submit(true, 8n)).rejects.toMatchObject({ code: Code.Aborted });
     expect(files.mkdir).not.toHaveBeenCalled();
+    replaced = true;
+    await expect(submit(true, 9n, "-redirected")).rejects.toMatchObject({ code: Code.Aborted });
+    expect(files.mkdir).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(upsertTarget).not.toHaveBeenCalled();
+    replaced = false;
+    directoryCreated = true;
+    validateTarget.mockImplementationOnce(async () => { replaced = true; return undefined; });
+    await expect(submit(false, 9n, "-redirected-late")).rejects.toMatchObject({ code: Code.Aborted });
+    expect(register).not.toHaveBeenCalled();
+    expect(upsertTarget).not.toHaveBeenCalled();
+    replaced = false;
+    directoryCreated = false;
     await submit(true);
     expect(files.mkdir).toHaveBeenCalledOnce();
     expect(validateTarget).toHaveBeenCalledWith(expect.objectContaining({ remoteWorkspace: {
