@@ -1041,6 +1041,30 @@ describe("incremental event projection", () => {
     }]);
   });
 
+  it("projects only complete imported Codex replies without changing canonical input or upgrading delivery", () => {
+    const wrap = (text: string) => "<send_user_message_question_reply>\n" + text + "\n</send_user_message_question_reply>";
+    const reply = wrap(JSON.stringify([{ question: "First\npart", answer: "Yes" }, { question: "Second", answer: "" }]));
+    const display = "> First\n> part\n\nYes\n\n> Second";
+    const project = (value: string, externalCodexImport: boolean, userInputAccepted = false) => {
+      const event = create(EventSchema, { eventId: "imported", identity: { sessionId: "task" }, cursor: { generation: 1n, sequence: 1n },
+        payload: { kind: { case: "messageStarted", value: { messageId: "request", role: MessageRole.USER,
+          externalCodexImport, userInputAccepted, userInput: { parts: [{ content: { case: "text", value } }] } } } } });
+      const raw = create(SnapshotSchema, { generation: 1n, timeline: [event] });
+      const before = toBinary(SnapshotSchema, raw);
+      const row = mapSnapshot(raw).timelineBySession.get("task")![0]!;
+      expect(toBinary(SnapshotSchema, raw)).toEqual(before);
+      return row;
+    };
+    const projected = project(reply, true);
+    expect(projected).toMatchObject({ kind: "user", text: display });
+    expect(projected).not.toHaveProperty("userInputAccepted");
+    expect(project(reply, false)).toMatchObject({ text: reply });
+    expect(project(reply, true, true)).toMatchObject({ text: reply, userInputAccepted: true });
+    for (const raw of [wrap("[]"), wrap("bad-json"), wrap('[{"question":"Q","answer":"A"},null]'), reply + " more", "ordinary"]) {
+      expect(project(raw, true)).toMatchObject({ text: raw });
+    }
+  });
+
   it("keeps both history-import markers around the transcript during a live timeline update", () => {
     const identity = { sessionId: "imported-session" };
     const boundary = (finished: boolean, sequence: bigint) => create(EventSchema, {

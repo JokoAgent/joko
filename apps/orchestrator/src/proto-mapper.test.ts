@@ -122,6 +122,24 @@ describe("proto mapper", () => {
     expect(() => fromProtoInputContent(wire, 'prompt')).toThrow('private reply quote');
   });
 
+  it("marks only host-written Codex imports without promoting history to canonical user input", () => {
+    const raw = '<send_user_message_question_reply>\n[{"question":"Q","answer":"A"}]\n</send_user_message_question_reply>';
+    const event: PersistedEvent = { id: "imp-task-0", sequence: 2n, globalCursor: 2n, revision: 2n, emittedAt: 1_000,
+      backendId: "pi", targetId: "target", sessionId: "task", generation: 1, traceId: "external-import:req:0",
+      metadata: { namespace: "joko.external_import", fields: { source: "codex", sourceSessionId: "source", mode: "handoff", messageIndex: 0 } },
+      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: raw }] } };
+    const wire = fromBinary(EventSchema, toBinary(EventSchema, toProtoEvent(event)));
+    if (wire.payload?.kind.case !== "messageStarted") throw new Error("Missing historical user message");
+    expect(wire.payload.kind.value).toMatchObject({ externalCodexImport: true, userInputAccepted: false });
+    expect(fromProtoEvent(wire).payload).toMatchObject(event.payload);
+    for (const other of [{ ...event, id: "other" }, { ...event, traceId: "other" },
+      { ...event, metadata: { namespace: "joko.external_import", fields: { source: "pi", messageIndex: 0 } } }]) {
+      expect(toProtoEvent(other).payload?.kind).toMatchObject({ case: "messageStarted", value: { externalCodexImport: undefined } });
+    }
+    wire.payload.kind.value.userInputAccepted = true;
+    expect(() => fromProtoEvent(wire)).toThrow(ProtoMappingError);
+  });
+
   it("preserves unknown Run money and exact completion ownership through current-v1 wire data", () => {
     const summary: RunUsageSummary = { tokensComplete: true, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
       totalTokens: 15, costMicros: 0, estimated: true, costComplete: false, completionEventId: "reply", messageId: "native-reply" };

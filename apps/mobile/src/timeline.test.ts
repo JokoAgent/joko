@@ -23,6 +23,23 @@ function completed(blocks: any[], role = MessageRole.ASSISTANT) {
     } } }
   });
 }
+it("keeps imported Codex question replies readable alongside media and leaves typed prompts literal", () => {
+  const raw = '<send_user_message_question_reply>\n[{"question":"继续？","answer":"继续"}]\n</send_user_message_question_reply>';
+  const project = (externalCodexImport: boolean) => {
+    const event = create(EventSchema, {
+      eventId: "original", identity: { sessionId: "session" }, cursor: { generation: 1n, sequence: 1n },
+      payload: { kind: { case: "messageStarted", value: { messageId: "msg", role: MessageRole.USER, externalCodexImport,
+        userInput: { parts: [{ content: { case: "text", value: raw } }, { content: { case: "image", value: { blob: { fileName: "photo.png" } } } }] } } } }
+    });
+    const [row] = timelineRows([event]);
+    expect(row?.copySource).toBeUndefined();
+    expect(row?.sourceText).toBeUndefined();
+    return row?.text;
+  };
+  expect(project(true)).toBe("> 继续？\n\n继续\n[Image]");
+  expect(project(false)).toBe(raw + "\n[Image]");
+});
+
 it("keeps both history-import markers around the original message and out of message sharing", () => {
   const boundary = (finished: boolean, sequence: bigint) => create(EventSchema, {
     eventId: finished ? "import-end" : "import-start", identity: { sessionId: "session" }, cursor: { generation: 1n, sequence },

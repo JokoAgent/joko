@@ -5,6 +5,7 @@ import { projectPartnerSessionTaskReceipt, type PartnerSessionTaskReceiptView } 
 import { assistantStreamAttempt, codexSamplingInterruptedMessageId, isAssistantStreamBlock } from "@joko/contracts";
 import { codexRetryProgressKind, type RetryChangedEvent } from "@joko/contracts";
 import { mobileInputSummary, mobileVisibleSelectionQuoteText } from "./mobile-composer-document";
+import { sessionHistoryDisplayInput } from "@joko/contracts";
 import { normalizeMobileReplyQuote, type MobilePartnerReplyQuote, normalizeMobileTodoQuote, type MobilePartnerTodoQuote } from './mobile-composer-document';
 import { mobileTimelineContent, mobileTimelineContentSourceKey, mobileTimelineToolMediaEvents } from "./mobile-timeline-content";
 import { projectMobileToolCall, mobileToolCallScopeKey, mobileToolCallCompleted, type MobileToolCallView } from "./mobile-tool-call";
@@ -228,7 +229,7 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
         byId.set(message.messageId, { id: message.messageId, label: message.role === MessageRole.USER && message.sharedTaskAuthor
           && message.sharedTaskAuthor?.sessionId === event.identity?.sessionId && message.sharedTaskAuthor.displayName
           ? message.sharedTaskAuthor.displayName : roleLabel(message.role),
-          text: collaboration?.body || mobileInputSummary(message.userInput, message.userInputAccepted) || "…", sequence, eventId: event.eventId,
+          text: collaboration?.body || mobileInputSummary(sessionHistoryDisplayInput(message), message.userInputAccepted) || "…", sequence, eventId: event.eventId,
           kind: roleKind(message.role), completed: message.role === MessageRole.USER && message.userInputAccepted,
           ...(message.role !== MessageRole.USER ? {} : { internalInput }),
           ...(inputText === undefined ? {} : { sourceText: message.userInput?.quotesEncoded

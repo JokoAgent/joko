@@ -3275,6 +3275,9 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
           role: MessageRole.USER,
           userInput: toProtoInputContent(payload.acceptedInput ?? promptInputFromMessageBlocks(payload.blocks)),
           userInputAccepted: payload.acceptedInput !== undefined,
+          externalCodexImport: payload.acceptedInput === undefined && event.metadata?.namespace === "joko.external_import"
+            && event.metadata.fields.source === "codex" && event.id === `imp-${event.sessionId}-${event.metadata.fields.messageIndex}`
+            && event.traceId.startsWith("external-import:") ? true : undefined,
           sharedTaskAuthor: context.sharedTaskAuthor === undefined ? undefined : toProtoSharedTaskAuthor(context.sharedTaskAuthor),
           inputDelivery: toProtoMessageInputDelivery(payload.inputDelivery ?? payload.acceptedInput?.disposition),
           automationOrigin: payload.automationOrigin === undefined
@@ -3781,6 +3784,9 @@ function fromProtoEventPayload(
     }
     case "messageStarted": {
       const origin = payload.kind.value.automationOrigin;
+      if (payload.kind.value.externalCodexImport && (payload.kind.value.userInputAccepted || payload.kind.value.role !== MessageRole.USER)) {
+        throw new ProtoMappingError("invalid_argument", "event.payload.external_codex_import", "Only historical user input may carry an import source.");
+      }
       const inputDelivery = fromProtoMessageInputDelivery(payload.kind.value.inputDelivery);
       const input = fromProtoInputContent(payload.kind.value.userInput,
         inputDelivery === "steer" || inputDelivery === "follow_up" ? inputDelivery : "prompt");

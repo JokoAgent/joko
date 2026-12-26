@@ -293,6 +293,9 @@ message MessageStartedEvent {
   // The project Host resumed this task after one of its background commands exited.
   // The hidden service input is never supplied by a client or a native history row.
   bool background_command_continuation = 18;
+  // Host-verified source for rendering foreign question replies. user_input
+  // remains the original history and does not gain accepted-input authority.
+  optional bool external_codex_import = 19;
 }
 
 message InputHandoffContinuation { string request_id = 1; }

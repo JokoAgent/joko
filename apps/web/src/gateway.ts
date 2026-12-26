@@ -1,4 +1,5 @@
 import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
+import { sessionHistoryDisplayInput } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
@@ -15632,7 +15633,7 @@ function projectTimelineEvent(
   switch (kind.case) {
     case "messageStarted": {
       const existing = items.find((item) => item.id === kind.value.messageId);
-      const userInput = kind.value.role === 1 ? kind.value.userInput : undefined;
+      const userInput = kind.value.role === 1 ? sessionHistoryDisplayInput(kind.value) : undefined;
       const userText = kind.value.role === 1 ? messageInputText(userInput) : undefined;
       const userInputAccepted = kind.value.role === 1 && kind.value.userInputAccepted === true;
       const inputMentions = messageInputMentions(userInput);

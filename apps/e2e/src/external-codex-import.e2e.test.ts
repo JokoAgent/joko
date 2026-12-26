@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { AppServerHost, useCodexHistoryHome } from "@joko/adapter-codex";
-import { DeviceKind, MessageRole, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderConfigurationSchema, ProviderKind, RunState } from "@joko/contracts";
+import { DeviceKind, MessageRole, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderConfigurationSchema, ProviderKind, RunState, sessionHistoryDisplayInput } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 
 import { waitFor } from "./fixture.js";
@@ -16,6 +16,7 @@ import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./re
 const codexExecutable = process.env.JOKO_CODEX_HOSTED_TEST_BINARY;
 const originalPrompt = "Preserve the checklist from the original Codex project.";
 const originalAnswer = "The original Codex checklist uses the blue folder.";
+const originalReply = '<send_user_message_question_reply>\n[{"questionItemId":"folder","question":"Which folder?","answer":"Blue"}]\n</send_user_message_question_reply>';
 const nextPrompt = "Continue working from my original checklist.";
 
 it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on the published Codex App Server", { timeout: 150_000 }, async () => {
@@ -90,6 +91,8 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
     const request = JSON.stringify(fixture.providerRequests[0]?.body);
     expect(request).toContain(originalPrompt);
     expect(request).toContain(originalAnswer);
+    expect(request).toContain(JSON.stringify(originalReply).slice(1, -1));
+    expect(request).not.toContain("> Which folder?");
     expect(request).toContain(nextPrompt);
     expect(request).not.toContain("Session handoff · internal context");
     const timeline = await clients.session.listSessionTimeline({ sessionId, limit: 120 });
@@ -97,6 +100,14 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
       .toMatchObject([{ finished: false }, { finished: true, nativeSession: true }]);
     expect(timeline.events.filter(event => event.payload?.kind.case === "messageStarted"
       && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === originalPrompt))).toHaveLength(1);
+    const replies = timeline.events.flatMap(event => event.payload?.kind.case === "messageStarted"
+      && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === originalReply)
+      ? [event.payload.kind.value] : []);
+    expect(replies).toMatchObject([{ externalCodexImport: true, userInputAccepted: false }]);
+    expect(sessionHistoryDisplayInput(replies[0]!)).toMatchObject({ parts: [{ content: { case: "text", value: "> Which folder?\n\nBlue" } }] });
+    expect(replies[0]!.userInput?.parts[0]?.content.value).toBe(originalReply);
+    expect(timeline.events.some(event => event.payload?.kind.case === "messageStarted" && event.payload.kind.value.userInputAccepted
+      && !event.payload.kind.value.externalCodexImport && event.payload.kind.value.userInput?.parts.some(part => part.content.value === nextPrompt))).toBe(true);
     expect(timeline.events.filter(event => event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
       && event.payload.kind.value.blocks.some(block => block.content.case === "text" && block.content.value === originalAnswer))).toHaveLength(1);
     expect(await readFile(source.path)).toEqual(sourceBytes);
@@ -107,14 +118,15 @@ it.skipIf(!codexExecutable)("cold-resumes an ordinary external history import on
 });
 
 async function createExternalCodexHistory(profile: string, workspace: string): Promise<{ id: string; path: string }> {
+  let turn = 0;
   const server = createServer((request, response) => {
     request.resume();
     if (request.method !== "POST" || !request.url?.endsWith("/responses")) { response.writeHead(404).end(); return; }
-    const id = "external-codex-fixture-response";
+    const id = "external-codex-fixture-response-" + ++turn;
     const events = [
       { type: "response.created", response: { id } },
-      { type: "response.output_item.done", item: { id: "original-codex-answer", type: "message", role: "assistant",
-        content: [{ type: "output_text", text: originalAnswer, annotations: [] }] } },
+      { type: "response.output_item.done", item: { id: "original-codex-answer-" + turn, type: "message", role: "assistant",
+        content: [{ type: "output_text", text: turn === 1 ? originalAnswer : "Blue folder confirmed.", annotations: [] }] } },
       { type: "response.completed", response: { id, usage: { input_tokens: 7, output_tokens: 4, total_tokens: 11 } } }
     ];
     response.writeHead(200, { "content-type": "text/event-stream" }).end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
@@ -139,11 +151,13 @@ async function createExternalCodexHistory(profile: string, workspace: string): P
     const completed = new EventEmitter();
     const subscription = await host.subscribe(id, host.generation, { onRequest: async () => undefined, onDisconnect: () => undefined,
       onNotification: (method, params) => { if (method === "turn/completed") completed.emit("turn", params); } });
-    const terminal = once(completed, "turn", { signal: AbortSignal.timeout(25_000) });
-    void terminal.catch(() => undefined);
     try {
-      await host.request("turn/start", { threadId: id, input: [{ type: "text", text: originalPrompt }] });
-      expect((await terminal)[0]).toMatchObject({ turn: { status: "completed" } });
+      for (const text of [originalPrompt, originalReply]) {
+        const terminal = once(completed, "turn", { signal: AbortSignal.timeout(25_000) });
+        void terminal.catch(() => undefined);
+        await host.request("turn/start", { threadId: id, input: [{ type: "text", text }] });
+        expect((await terminal)[0]).toMatchObject({ turn: { status: "completed" } });
+      }
     } finally { await subscription.release({ unsubscribe: false }); }
     return { id, path };
   } finally {
