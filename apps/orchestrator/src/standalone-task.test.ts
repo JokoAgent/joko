@@ -168,6 +168,24 @@ it("generates and validates standalone effort against each managed native Backen
     expect((await read(generate("codex", "low"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "low", contextWindowTokens: 16384n });
     expect((await read(generate("codex", "xhigh"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "xhigh" });
     await expect(read(generate("codex", "ultra"))).rejects.toThrow("codex runtime");
+    await expect(read(generate("codex", "persistent"))).rejects.toThrow("codex runtime");
+    for (const effort of ["max", "ultra", "persistent"]) {
+      const generated = generateFromPackage(manifest, { backend: "codex", provider: "custom", model: "custom-model", effort,
+        "base-url": "https://example.invalid", api: "openai-responses", "api-key-env-var": "STANDALONE_FIXTURE_KEY" });
+      const selected = await read(generated);
+      expect(selected.profile.runtimes[0]?.models[0]).toMatchObject({
+        reasoning: true, defaultEffort: effort, thinkingLevels: [{ effortId: effort, nativeLevel: effort }]
+      });
+      const model = generated.provider.runtimes[0]!.models[0]!;
+      Object.assign(model, { reasoning: false });
+      await expect(read(generated)).rejects.toThrow("codex runtime");
+      Object.assign(model, { reasoning: true, thinkingLevels: [] });
+      await expect(read(generated)).rejects.toThrow("codex runtime");
+      Object.assign(model, { thinkingLevels: [{ effortId: effort, nativeLevel: null }] });
+      await expect(read(generated)).rejects.toThrow("codex runtime");
+    }
+    await expect(read(generate("pi", "persistent"))).rejects.toThrow("pi runtime");
+    await expect(read(generate("claude-code", "persistent"))).rejects.toThrow("claude-code runtime");
     expect(() => generateFromPackage(manifest, { backend: "codex", provider: "custom", model: "custom-model",
       "base-url": "https://example.invalid", api: "openai-responses", "api-key-env-var": "STANDALONE_FIXTURE_KEY",
       "context-limit": "16384", "max-output-tokens": "1024" })).toThrow("--max-output-tokens is not supported by the codex Backend");

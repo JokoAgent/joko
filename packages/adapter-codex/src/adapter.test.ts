@@ -25,6 +25,7 @@ import { CAPABILITIES, modelTokenPricesAt } from "@joko/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CodexBackendAdapter,
+  codexManagedThinkingLevels,
   CODEX_MANAGED_PROVIDER_SUPPORT,
   CODEX_PROJECT_SKILL_ROOTS,
   type CodexAdapterOptions,
@@ -6561,6 +6562,18 @@ describe("CodexBackendAdapter", () => {
     await setup.adapter.listModels();
     expect((await setup.adapter.describe()).models[0]?.supportsUltrafastMode).toBe(false);
     await expect(setup.adapter.setFastMode("ultrafast", active)).rejects.toMatchObject({ publicError: { code: "CODEX_FAST_MODE_UNAVAILABLE" } });
+  });
+
+  it("uses persistent effort for declared managed models only on the verified app-server", () => {
+    const levels = ["low", "max", "ultra", "persistent"];
+    const declared = { max: "max", ultra: "ultra", persistent: "persistent" };
+    expect(codexManagedThinkingLevels(levels, declared)).toEqual(levels);
+    for (const version of ["unknown", "0.166.0", "0.177.0-alpha.1", "0.177.0+private"]) {
+      expect(codexManagedThinkingLevels(levels, declared, version)).toEqual(["low"]);
+    }
+    expect(codexManagedThinkingLevels(levels, {})).toEqual(["low"]);
+    expect(codexManagedThinkingLevels(levels, { ...declared, persistent: null })).toEqual(["low", "max", "ultra"]);
+    expect(() => codexManagedThinkingLevels(levels, { low: "persistent" })).toThrow("Unsupported Codex");
   });
 
   it("uses persistent effort only while the native Codex model advertises it", async () => {

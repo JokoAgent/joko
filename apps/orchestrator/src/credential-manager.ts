@@ -4,6 +4,7 @@ import { validateHeaderValue } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
+import { codexModelEfforts } from "./codex-model-effort.js";
 
 import {
   copilotClientHeaders,
@@ -1438,7 +1439,7 @@ export class ProviderCatalogManager {
       }
       for (const item of stored.value.configurations.flatMap(providerConfigurationFromStorage)) {
         const entry = providerFromStorage(item);
-        validateProviderEntry(entry);
+        validateProviderEntry(entry, this.#catalogBackendKind(entry.backendId));
         const key = managedProviderKey(entry.backendId, entry.provider.id);
         if (this.#entries.has(key)) throw new Error("Provider catalog contains duplicate runtime identities.");
         this.#entries.set(key, entry);
@@ -1722,7 +1723,7 @@ export class ProviderCatalogManager {
   }, options: { readonly stillActive?: () => boolean; readonly createOnly?: boolean; readonly commitCatalog?: (persist: () => void) => void;
     readonly importedCredentialReferences?: readonly string[] } = {}): Promise<void> {
     this.#assertInitialized();
-    validateProviderConfiguration(input, this.#now());
+    validateProviderConfiguration(input, this.#now(), id => this.#catalogBackendKind(id));
     await this.#mutate(async () => {
       if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
       const existing = [...this.#entries].filter(([, entry]) => entry.provider.id === input.providerId);
@@ -2183,7 +2184,7 @@ export class ProviderCatalogManager {
     options: { readonly stillActive?: () => boolean } = {}
   ): Promise<ProviderDescriptor> {
     this.#assertInitialized();
-    validateProviderEntry({ ...input, version: 1n, updatedAt: this.#now() });
+    validateProviderEntry({ ...input, version: 1n, updatedAt: this.#now() }, this.#catalogBackendKind(input.backendId));
     return this.#mutate(async () => {
       if (options.stillActive?.() === false) throw new Error("Provider mutation owner changed.");
       const key = managedProviderKey(input.backendId, input.provider.id);
@@ -2296,7 +2297,7 @@ export class ProviderCatalogManager {
         if (changed) {
           const next: ManagedProviderEntry = { ...current, provider: { ...current.provider, models },
             upstreamListing, glmRealtimeSource, version: current.version + 1n, updatedAt: this.#now() };
-          validateProviderEntry(next);
+          validateProviderEntry(next, this.#catalogBackendKind(next.backendId));
           this.#entries.set(normalized, next);
           await this.#bumpAndPersist(() => this.#entries.set(normalized, current));
         }
@@ -2342,7 +2343,7 @@ export class ProviderCatalogManager {
       const next: ManagedProviderEntry = { ...current,
         upstreamListing: modelIds.length ? { source: held.source, modelIds } : undefined,
         provider: { ...current.provider, models }, version: current.version + 1n, updatedAt: this.#now() };
-      validateProviderEntry(next);
+      validateProviderEntry(next, this.#catalogBackendKind(next.backendId));
       this.#entries.set(key, next);
       await this.#bumpAndPersist(() => this.#entries.set(key, current));
       if (this.#modelDiscoveries.get(key)?.review === held) this.#modelDiscoveries.delete(key);
@@ -3793,14 +3794,15 @@ function automaticOpenCodeGoResponsesModel(entry: ManagedProviderEntry): PiManag
   return provider.models.find(model => model.id === "gpt-5.6-luna" && model.api === undefined);
 }
 
-export function validateProviderConfiguration(input: Parameters<ProviderCatalogManager["upsertConfiguration"]>[0], updatedAt = Date.now()): void {
+export function validateProviderConfiguration(input: Parameters<ProviderCatalogManager["upsertConfiguration"]>[0], updatedAt = Date.now(),
+  backendKind: (backendId: string) => string = id => id): void {
   if (input.runtimes.length === 0 || new Set(input.runtimes.map((runtime) => runtime.backendId)).size !== input.runtimes.length) {
     throw new Error("Provider configuration requires unique runtime identities.");
   }
   for (const runtime of input.runtimes) {
     if (runtime.provider.id !== input.providerId) throw new Error("Provider runtime identity differs from its configuration.");
     validateProviderEntry({ ...runtime, displayName: input.displayName, kind: input.kind, enabled: input.enabled,
-      version: 1n, updatedAt, supportsLogin: false, supportsLogout: false, supportsRefresh: false });
+      version: 1n, updatedAt, supportsLogin: false, supportsLogout: false, supportsRefresh: false }, backendKind(runtime.backendId));
   }
 }
 
@@ -3896,7 +3898,7 @@ function usesSingleMessagesRoute(provider: PiManagedProvider): boolean {
   });
 }
 
-function validateProviderEntry(entry: ManagedProviderEntry): void {
+function validateProviderEntry(entry: ManagedProviderEntry, backendKind: string): void {
   nonBlank(entry.backendId, "Provider Backend ID");
   if (typeof entry.enabled !== "boolean" || typeof entry.version !== "bigint" || entry.version < 1n
     || !Number.isSafeInteger(entry.updatedAt) || entry.updatedAt < 0) throw new Error("Provider configuration metadata is malformed.");
@@ -3929,8 +3931,12 @@ function validateProviderEntry(entry: ManagedProviderEntry): void {
       throw new Error("Provider model catalog interface is invalid.");
     }
     if (model.baseUrl !== undefined && !isSameOriginModelEndpoint(entry.provider.baseUrl, model.baseUrl)) throw new Error("Provider model endpoint must use the configured origin.");
-    if (model.defaultEffort !== undefined && !supportedPiThinkingLevels(model.reasoning, model.thinkingLevelMap).includes(model.defaultEffort)) {
-      throw new Error("Provider model default effort is unavailable for its reasoning configuration.");
+    if (model.defaultEffort !== undefined) {
+      const levels = supportedPiThinkingLevels(model.reasoning, model.thinkingLevelMap);
+      const offered = backendKind === "codex" ? codexModelEfforts(model, entry.provider.api, levels) : levels;
+      if (!offered.includes(model.defaultEffort)) {
+        throw new Error("Provider model default effort is unavailable for its reasoning configuration.");
+      }
     }
   }
   if (typeof entry.credentialOrigin !== "string") throw new Error("Provider credential origin is required.");

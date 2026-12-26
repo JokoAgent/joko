@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, realpath, rm, stat } from "node:fs/promises
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, normalize, posix as posixPath, relative, resolve, sep, win32 as win32Path } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { CODEX_APP_SERVER_VERSION } from "./cli-version.js";
+import { CODEX_APP_SERVER_VERSION, CODEX_RESPONSES_EFFORTS } from "./cli-version.js";
 import { createChildRuntimeEnvironment } from "@joko/runtime-governance";
 import {
   CAPABILITIES,
@@ -311,16 +311,20 @@ const CODEX_NATIVE_EFFORT_LEVELS = new Set(["minimal", "low", "medium", "high", 
 
 export function codexManagedThinkingLevels(
   levels: readonly string[],
-  mapping: Readonly<Record<string, string | null>> = {}
+  mapping: Readonly<Record<string, string | null>> = {},
+  version = CODEX_APP_SERVER_VERSION
 ): string[] {
-  for (const mapped of Object.values(mapping)) {
-    if (mapped !== null && !CODEX_NATIVE_EFFORT_LEVELS.has(mapped)) {
+  for (const [level, mapped] of Object.entries(mapping)) {
+    if (mapped === null) continue;
+    if (level === mapped && CODEX_RESPONSES_EFFORTS.includes(level)) continue;
+    if (!CODEX_NATIVE_EFFORT_LEVELS.has(mapped)) {
       throw new Error(`Unsupported Codex native reasoning effort: ${mapped}`);
     }
   }
   return levels.filter((level) => {
     const mapped = mapping[level];
     if (mapped === null) return false;
+    if (CODEX_RESPONSES_EFFORTS.includes(level) && level === mapped) return version === CODEX_APP_SERVER_VERSION;
     return CODEX_NATIVE_EFFORT_LEVELS.has(mapped ?? level);
   });
 }
@@ -4354,10 +4358,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           return {};
         }
       })();
-      return {
-        ...model,
-        thinkingLevels: codexManagedThinkingLevels(model.thinkingLevels, mapping)
-      };
+      const thinkingLevels = codexManagedThinkingLevels(model.thinkingLevels, mapping,
+        versionFromUserAgent(this.#host.initializeResult?.userAgent));
+      const { defaultEffort, ...rest } = model;
+      return { ...rest, thinkingLevels, ...(defaultEffort && thinkingLevels.includes(defaultEffort) ? { defaultEffort } : {}) };
     });
     if (managed.some((model) => model.providerId === this.#providerId)) throw managedRouteUnavailable();
     const available = [...models.filter((model) => model.providerId === this.#providerId), ...managed];
@@ -4470,7 +4474,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
               } catch {
                 return {};
               }
-            })()
+            })(),
+            versionFromUserAgent(this.#host.initializeResult?.userAgent)
           )
         };
     const workingContext = resolveWorkingContext(context, providerId, modelId);

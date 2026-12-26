@@ -5532,7 +5532,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     validate(configuration) {
       const entry = providerEntryFromProto(configuration);
       assertProviderRuntimeSupport(dependencies, entry);
-      validateProviderConfiguration(entry);
+      validateProviderConfiguration(entry, Date.now(), id => dependencies.store.getBackend(id).descriptor.adapterKind);
       return entry;
     },
     async refresh(id, backends) {

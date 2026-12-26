@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -404,7 +404,7 @@ taskIt.each(standaloneMcpBackends)("selects a standalone MCP service in the inst
   }
 });
 
-async function installedPreflightFixture() {
+async function installedPreflightFixture(codexExecutable?: string) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-profile-")));
   const profile = join(root, "profile.json"), output = join(root, "result");
   const staged = process.env.JOKO_STANDALONE_ORCHESTRATOR_ENTRY?.trim();
@@ -413,7 +413,9 @@ async function installedPreflightFixture() {
   const execute = async (args: string[], authenticated = false) => {
     const result = await promisify(execFile)(staged || process.execPath, [...loader, ...args], {
       cwd: root, timeout: 45_000, encoding: "utf8", maxBuffer: 128 * 1024,
-      env: { PATH: process.env.PATH, JOKO_DATA_DIR: join(root, "service"), ...(authenticated ? { JOKO_STANDALONE_FIXTURE_KEY: secret } : {}) }
+      env: { PATH: process.env.PATH, JOKO_DATA_DIR: join(root, "service"),
+        ...(codexExecutable ? { JOKO_CODEX_EXECUTABLE: codexExecutable, HOME: root, CODEX_HOME: join(root, "isolated-codex") } : {}),
+        ...(authenticated ? { JOKO_STANDALONE_FIXTURE_KEY: secret } : {}) }
     });
     expect(result.stdout + result.stderr).not.toContain(secret);
     return result;
@@ -431,6 +433,68 @@ async function installedPreflightFixture() {
     "--api-key-env-var", "JOKO_STANDALONE_FIXTURE_KEY", "--model", "custom", "--context-limit", "16384", "--max-output-tokens", "1024"];
   return { root, profile, output, input, packageManifest, hostDigest, route, execute, invoke, packageCommand };
 }
+
+const codexTaskIt = verifiedCodex ? taskIt : it.skip;
+codexTaskIt("selects a standalone persistent effort on the exact native Responses route", { timeout: 120_000 }, async () => {
+  const { root, profile, output, packageManifest, packageCommand, invoke } = await installedPreflightFixture(verifiedCodex);
+  const workspace = join(root, "work");
+  const observed: { model: string; effort?: string; authorized: boolean }[] = [];
+  const server = createServer((request, response) => {
+    if (request.method !== "POST" || request.url !== "/v1/responses") {
+      request.resume();
+      response.writeHead(404).end();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      observed.push({ model: body.model, effort: body.reasoning?.effort,
+        authorized: request.headers.authorization === "Bearer standalone-preflight-private-value" });
+      const id = "persistent-local-reply";
+      const events = [
+        { type: "response.created", response: { id } },
+        { type: "response.output_item.done", item: { id: "original-native-answer", type: "message", role: "assistant",
+          content: [{ type: "output_text", text: "Persistent route confirmed.", annotations: [] }] } },
+        { type: "response.completed", response: { id, usage: { input_tokens: 7, output_tokens: 4, total_tokens: 11 } } }
+      ];
+      response.writeHead(200, { "content-type": "text/event-stream" }).end(
+        events.map(event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join(""));
+    });
+  });
+  try {
+    await mkdir(workspace);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+    const flags = ["--backend", "codex", "--provider", "standalone-responses", "--model", "declared-model",
+      "--base-url", origin + "/v1", "--api", "openai-responses", "--api-key-env-var", "JOKO_STANDALONE_FIXTURE_KEY"];
+    const base = join(root, "unconfigured.json");
+    await packageCommand("profile", "generate", "--manifest", packageManifest, ...flags, "--output", base);
+    await expect(packageCommand("profile", "generate", "--manifest", base, "--backend", "codex", "--effort", "persistent",
+      "--output", join(root, "undeclared.json"))).rejects.toMatchObject({ code: 1 });
+    expect(observed).toHaveLength(0);
+    const declared = join(root, "native.json");
+    await packageCommand("profile", "generate", "--manifest", packageManifest, ...flags, "--effort", "persistent", "--output", declared);
+    await packageCommand("profile", "generate", "--manifest", declared, "--backend", "codex", "--model", "declared-model",
+      "--effort", "persistent", "--output", profile);
+    expect(await invoke(["capabilities"])).toMatchObject({ backendId: "codex", defaultEffort: "persistent",
+      providerProtocol: "openai-responses", selectedModelId: "declared-model" });
+    const result = await invoke(["run-task"], ["--task", "Confirm the reasoning route.", "--working-dir", workspace,
+      "--timeout-ms", "30000", "--trust-workspace", "--output-dir", output], true);
+    expect(observed).toEqual([{ model: "declared-model", effort: "persistent", authorized: true }]);
+    expect(result).toMatchObject({ backendId: "codex", modelId: "declared-model", effortId: "persistent", status: "completed",
+      turns: [{ state: "completed", text: "Persistent route confirmed." }] });
+    expect(JSON.parse(await readFile(join(output, "result.json"), "utf8"))).toEqual(result);
+    expect(await readFile(join(output, "trace.jsonl"), "utf8")).not.toContain("standalone-preflight-private-value");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+});
 
 taskIt("checks installed standalone profiles, command identities and frozen inputs", { timeout: 180_000 }, async () => {
   const { root, profile, input, packageManifest, hostDigest, execute, invoke, packageCommand } = await installedPreflightFixture();

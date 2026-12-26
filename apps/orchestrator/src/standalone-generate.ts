@@ -1,3 +1,4 @@
+import { CODEX_RESPONSES_EFFORTS } from "@joko/adapter-codex/cli-version";
 import { discoverStandaloneCatalog } from "./standalone-catalog.js";
 import { defaultInputPolicy, selectStandaloneFeatures } from "./standalone-deployment.js";
 import { standaloneMemorySelection } from "./standalone-memory.js";
@@ -63,8 +64,8 @@ export function generateFromPackage(manifest: unknown, options: StandaloneRouteO
       ...(options.effort === undefined ? {} : {
         reasoning: true,
         defaultEffort: options.effort,
-        ...(harness.backend === "codex" && options.effort === "xhigh"
-          ? { thinkingLevels: [{ effortId: "xhigh", nativeLevel: "xhigh" }] }
+        ...(harness.backend === "codex" && (options.effort === "xhigh" || CODEX_RESPONSES_EFFORTS.includes(options.effort))
+          ? { thinkingLevels: [{ effortId: options.effort, nativeLevel: options.effort }] }
           : {})
       }),
       ...(options["context-limit"] ? { contextWindowTokens: options["context-limit"] } : {}),

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
+import { codexModelEfforts } from "./codex-model-effort.js";
 import type {
   BackendProviderDescriptor, ManagedProviderOperationLease, ManagedProviderRouteBinding,
   ManagedProviderRouteOwner, ManagedProviderRuntimePort, ManagedProviderSmartRoutingBinding,
@@ -197,7 +198,12 @@ export class ManagedProviderProxy {
     const projectModel = (entry: ProviderDescriptor, model: PiManagedModel) => {
       const row = piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses");
       const speed = input.clientProtocol === undefined ? codexApiSpeed(entry, model) : undefined;
-      return { ...row, ...speed, contextWindow: model.contextWindow ?? 0, maxOutputTokens: model.maxTokens ?? 0 };
+      const thinkingLevels = input.clientProtocol === undefined
+        ? codexModelEfforts(model, entry.provider.api, row.thinkingLevels) : row.thinkingLevels;
+      const { defaultEffort: _default, ...base } = row;
+      return { ...base, ...speed, thinkingLevels,
+        ...(model.defaultEffort && thinkingLevels.includes(model.defaultEffort) ? { defaultEffort: model.defaultEffort } : {}),
+        contextWindow: model.contextWindow ?? 0, maxOutputTokens: model.maxTokens ?? 0 };
     };
     const hasProvider = (providerId: string) => this.#providers.hasManagedProvider(input.backendId, providerId);
     const supported = (protocol: string | undefined): protocol is ProviderRuntimeProtocol =>
