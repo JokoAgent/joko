@@ -98,7 +98,8 @@ const SEARCH_HISTORY_ROLES = [
 const HISTORY_ROLES = [...SEARCH_HISTORY_ROLES, "error"] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
-type HelperCategory = "product" | "control" | "history" | "handoff" | "github" | "terminal";
+const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal"] as const;
+type HelperCategory = typeof HELPER_CATEGORIES[number];
 type HistoryRole = typeof HISTORY_ROLES[number];
 
 interface NestedToolDescriptor {
@@ -781,9 +782,10 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: LIST_TOOLS_NAME,
-    description: "Discover owner-scoped product, task control, history, handoff, and GitHub tools by category.",
+    description: "List available categories, inspect product, control, history, handoff, GitHub or task terminal tools by category, or read the exact input schema by name.",
     inputSchema: objectSchema({
-      category: { type: "string", enum: ["product", "control", "history", "handoff", "github"] }
+      category: { type: "string", enum: HELPER_CATEGORIES },
+      name: { type: "string", minLength: 1, maxLength: 160 }
     }),
     requiresPermission: false
   },
@@ -1464,10 +1466,17 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   #listTools(arguments_: Readonly<Record<string, unknown>>): McpCallResult {
-    assertKeys(arguments_, ["category"]);
+    assertKeys(arguments_, ["category", "name"]);
     const categoryValue = arguments_["category"];
+    if (arguments_["name"] !== undefined) {
+      if (categoryValue !== undefined) throw new SessionHelperError("INVALID_ARGS", "Choose either a category or a tool name.");
+      const name = requiredText(arguments_, "name", 160);
+      const tool = SESSION_HELPER_NESTED_TOOLS.find(candidate => candidate.name === name);
+      if (!tool) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That task helper is unavailable.");
+      return toolResult({ tool: { name, description: tool.description, inputSchema: tool.inputSchema, read_only: tool.readOnly } });
+    }
     if (categoryValue === undefined) {
-      const categories = (["product", "control", "history", "handoff", "github", "terminal"] as const).map((category) => ({
+      const categories = HELPER_CATEGORIES.map((category) => ({
         name: category,
         tool_count: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).length
       }));
@@ -2029,7 +2038,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         return {
           capability: {
             ...index[1],
-            detail: (["product", "control", "history", "handoff", "github", "terminal"] as const).map((category) => ({
+            detail: HELPER_CATEGORIES.map((category) => ({
               category,
               tools: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).map((tool) => tool.name)
             }))
@@ -4325,7 +4334,7 @@ function coerceRecord(value: unknown): Readonly<Record<string, unknown>> | undef
 }
 
 function isHelperCategory(value: unknown): value is HelperCategory {
-  return value === "product" || value === "control" || value === "history" || value === "handoff" || value === "github" || value === "terminal";
+  return HELPER_CATEGORIES.some(category => category === value);
 }
 
 function projectHelperTerminalJob(job: TerminalDescriptor): Readonly<Record<string, unknown>> {

@@ -240,6 +240,21 @@ describe("SessionHelperToolBridgeProvider terminal_* tools", () => {
 
   it("supports the full start/list/write/read/resize/stop/forget PTY lifecycle with session isolation", async () => {
     const f = await createFixture({ permissionMode: "auto" });
+    const list = f.helper.tools.find(item => item.name === "list_tools");
+    expect(list?.inputSchema).toMatchObject({ properties: {
+      category: { enum: expect.arrayContaining(["terminal"]) }, name: { type: "string" }
+    } });
+    const inspect = async (args: Record<string, unknown>) => parseStructured(await f.helper.callTool("list_tools", args, undefined, f.ctx()));
+    const catalog = (await inspect({ category: "terminal" }))["data"] as { tools: { name: string; input_schema: unknown }[] };
+    expect(catalog.tools.map(tool => tool.name)).toEqual([
+      "terminal_start", "terminal_list", "terminal_read", "terminal_write", "terminal_resize", "terminal_stop", "terminal_forget"
+    ]);
+    for (const tool of catalog.tools) expect(await inspect({ name: tool.name })).toMatchObject({
+      ok: true, data: { tool: { name: tool.name, inputSchema: tool.input_schema } }
+    });
+    expect(await inspect({ name: "terminal_start", category: "terminal" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(await inspect({ name: "missing" })).toMatchObject({ errorCode: "CAPABILITY_NOT_AVAILABLE" });
+    expect(f.spawn).not.toHaveBeenCalled();
 
     // Start a direct program inside workspace subdir without shell interpolation
     const started = parseStructured(await f.call("terminal_start", {
