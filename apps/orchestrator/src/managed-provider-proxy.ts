@@ -766,7 +766,8 @@ export class ManagedProviderProxy {
       const smartNormalized = !selected.native && path === "/responses"
         ? normalizeAgnesResponsesSearch(parsed as Record<string, unknown>, base.origin)
         : parsed as Record<string, unknown>;
-      const smartBody = smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
+      const removedAudioPaths = stripLocalAudioPaths(smartNormalized);
+      const smartBody = !removedAudioPaths && smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
       if (smartBody.byteLength > bodyLimit) { fail(response, 413); return; }
       if (!selected.native && path === "/responses" && singleHeader(request, "thread-id") === state.rootThreadId) {
         attempt = operation.responses.begin(request, selected.route!);
@@ -920,7 +921,8 @@ export class ManagedProviderProxy {
         && route.api === "openai-responses" && suffix === ""
         ? normalizeAgnesResponsesSearch(messagesRequest, base.origin)
         : messagesRequest;
-      const upstreamBody = appliedOutputTokens !== undefined || toolIds?.changed === true || agnesNormalized !== messagesRequest
+      const removedAudioPaths = route.api === "openai-responses" && stripLocalAudioPaths(agnesNormalized);
+      const upstreamBody = removedAudioPaths || appliedOutputTokens !== undefined || toolIds?.changed === true || agnesNormalized !== messagesRequest
         ? Buffer.from(JSON.stringify(agnesNormalized)) : body;
       if (upstreamBody.byteLength > bodyLimit) { fail(response, 413); return; }
       const fetchUpstream = this.#fetchForRoute?.(route) ?? this.#fetch;
@@ -1271,6 +1273,31 @@ function managedOutputLimit(value: number | undefined): number | undefined {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// The app-server wraps each recording with its absolute local path. Keep the
+// ordinal and the recording, including when replaying an older turn on a new
+// route. Only touch the native wrapper in this request's parsed JSON.
+function stripLocalAudioPaths(body: Record<string, unknown>): boolean {
+  if (!Array.isArray(body["input"])) return false;
+  let changed = false;
+  for (const message of body["input"]) {
+    if (!isPlainRecord(message) || message["role"] !== "user" || !Array.isArray(message["content"])) continue;
+    const parts = message["content"];
+    for (let index = 1; index < parts.length - 1; index++) {
+      const audio = parts[index];
+      if (!isPlainRecord(audio) || audio["type"] !== "input_audio") continue;
+      const start = parts[index - 1];
+      const end = parts[index + 1];
+      if (!isPlainRecord(start) || start["type"] !== "input_text" || typeof start["text"] !== "string"
+        || !isPlainRecord(end) || end["type"] !== "input_text" || end["text"] !== "</audio>") continue;
+      const marker = /^(<audio name=\[Audio #\d+\]) path="[\s\S]*">$/u.exec(start["text"]);
+      if (!marker) continue;
+      start["text"] = marker[1] + ">";
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Extra bytes belong only to inline user recordings. Keep the existing JSON

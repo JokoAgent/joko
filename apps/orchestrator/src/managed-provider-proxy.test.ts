@@ -1304,19 +1304,20 @@ describe("Managed Provider native proxy", () => {
       const activate = (operationId: string, audio: boolean) => binding.activate({
         operationId, signal: new AbortController().signal, assertCurrent: () => undefined, ...(audio ? { allowPromptAudio: true as const } : {})
       });
-      const post = async (role: string, type: string, bytes: number) => {
-        const recording = "data:audio/wav;base64," + Buffer.alloc(bytes).toString("base64");
+      const request = async (input: unknown[]) => {
         const response = await fetch(binding.baseUrl + "/responses", {
           method: "POST",
           headers: {
             [route === "smart" ? "x-joko-provider-proxy-token" : "authorization"]: route === "smart" ? f.token : "Bearer " + f.token,
             "thread-id": "thread", "content-type": "application/json"
           },
-          body: JSON.stringify({ model: f.owner.modelId, input: [{ role, content: [{ type, audio_url: recording }] }] })
+          body: JSON.stringify({ model: f.owner.modelId, input })
         });
         await response.text();
         return response.status;
       };
+      const post = (role: string, type: string, bytes: number) =>
+        request([{ role, content: [{ type, audio_url: "data:audio/wav;base64," + Buffer.alloc(bytes).toString("base64") }] }]);
       const ordinaryLimit = 24 * 1024 * 1024; // Base64 alone consumes the 32 MiB request budget.
       const prior = await activate("text", false);
       expect(await post("user", "input_audio", ordinaryLimit)).toBe(413);
@@ -1331,6 +1332,23 @@ describe("Managed Provider native proxy", () => {
       const body = f.receivedBodies[0] as { input: { content: { audio_url: string }[] }[] };
       expect(body.input[0]!.content[0]!.audio_url.length).toBe("data:audio/wav;base64,".length + Math.ceil(size / 3) * 4);
       lease.release();
+      const replay = await activate("replay", false);
+      const text = (value: string) => ({ type: "input_text", text: value });
+      const opening = text('<audio name=[Audio #1] path="/home/private/silence.wav">');
+      const audio = { type: "input_audio", audio_url: "data:audio/wav;base64,AA==" };
+      const end = text("</audio>");
+      const literal = text('Quoted <audio name=[Audio #1] path="literal.wav">');
+      const transcript = [
+        { role: "user", content: [literal, opening, audio, end, text('<audio name=[Audio #2] path="C:\\voice\\2.wav">'), audio, end] },
+        { role: "user", content: [opening, text("example"), end] },
+        { role: "user", content: [text("Continue")] }
+      ];
+      expect(await request(transcript)).toBe(200);
+      expect(f.receivedBodies[1]).toEqual({ model: f.owner.modelId, input: [
+        { role: "user", content: [literal, text("<audio name=[Audio #1]>"), audio, end, text("<audio name=[Audio #2]>"), audio, end] },
+        ...transcript.slice(1)
+      ] });
+      replay.release();
       binding.dispose();
     } finally { await f.dispose(); }
   }, 60_000);
@@ -1384,7 +1402,9 @@ describe("Managed Provider native proxy", () => {
           type: "input_audio", audio_url: `data:audio/wav;base64,${bytes.toString("base64")}`
         })])
       })]) });
-      expect(JSON.stringify(f.receivedBodies)).not.toContain(fileName);
+      const serialized = JSON.stringify(f.receivedBodies);
+      expect(serialized).not.toContain(fileName);
+      expect(serialized).toContain("<audio name=[Audio #1]>");
     } finally { await adapter.dispose(); await f.dispose(); }
   }, 60_000);
 
