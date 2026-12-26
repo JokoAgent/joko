@@ -12140,25 +12140,41 @@ export class MobileClient {
     return selectedTarget;
   }
 
-  async addNewTaskModelFavorite(targetId: string, selection: MobileNewTaskSourceSelection): Promise<void> {
+  newTaskModelFavoriteOwner(targetId: string): string | undefined {
+    return this.#newTaskAuthorityKey(targetId);
+  }
+
+  async mutateNewTaskModelFavorite(targetId: string, authority: string | undefined, expectedRevision: bigint,
+    selection: MobileNewTaskSourceSelection, removeId?: string): Promise<void> {
+    this.#ready();
     const owner = this.#state.owner;
-    if (!this.#newTaskAuthorityKey(targetId) || !resolveMobileExplicitNewTaskModelAuthority(owner, selection.backendId, selection)) {
+    if (!authority || this.#newTaskAuthorityKey(targetId) !== authority
+      || !resolveMobileExplicitNewTaskModelAuthority(owner, selection.backendId, selection)) {
       throw new Error("The model source is no longer available.");
     }
-    if (owner?.models.find(model => model.backendId === selection.backendId && model.key?.providerId === selection.providerId
-      && model.key.modelId === selection.modelId)?.source?.kind === ModelSourceKind.SHARE) throw new Error("Shared model favorites are unavailable on mobile.");
+    const route = this.newTaskModels(targetId).find(model => model.backendId === selection.backendId
+      && model.providerId === selection.providerId && model.modelId === selection.modelId);
+    if (!route || route.source?.kind === ModelSourceKind.SHARE || route.source?.grouped) throw new Error("This model source cannot be saved on mobile.");
     const settings = owner?.settings?.modelFavorites;
-    if (!settings?.revision) throw new Error("Model favorites are unavailable.");
-    if (settings.favorites.some(favorite => favorite.backendId === selection.backendId && favorite.selection?.model?.providerId === selection.providerId
-      && favorite.selection.model.modelId === selection.modelId && (favorite.selection.effortId || "") === (selection.effortId ?? "")
-        && decodeModelSpeed(favorite.selection) === selection.fastMode)) throw new Error("The same model favorite configuration is already saved.");
+    if (settings?.revision?.value !== expectedRevision) throw new Error("Model favorites changed. Reopen this menu.");
+    const defaultEffort = route.canSetEffort ? route.efforts.find(item => item.default)?.id ?? route.efforts[0]?.id : undefined;
+    const matches = settings.favorites.filter(favorite => favorite.backendId === selection.backendId && favorite.selection?.model?.providerId === selection.providerId
+      && favorite.selection.model.modelId === selection.modelId && (favorite.selection.effortId || defaultEffort) === (selection.effortId ?? defaultEffort)
+      && decodeModelSpeed(favorite.selection) === selection.fastMode);
+    if (removeId === undefined ? matches.length > 0 : !matches.some(favorite => favorite.favoriteId === removeId)) {
+      throw new Error("The selected favorite no longer matches this configuration.");
+    }
     if (this.#state.pending.some(row => row.kind === "model-favorite")) throw new Error("The previous favorite change is still pending.");
-    const result = await this.#submitTerminal(create(OperationMutationSchema, { payload: { case: "updateModelFavorites", value: create(UpdateModelFavoritesMutationSchema, {
-      expectedRevision: settings.revision, change: { case: "add", value: create(ModelFavoriteConfigurationSchema, {
-        favoriteId: this.newModelFavoriteId(), backendId: selection.backendId, selection: create(ModelSelectionSchema, {
-          model: create(ModelKeySchema, { providerId: selection.providerId, modelId: selection.modelId }),
-          effortId: selection.effortId ?? "", ...encodeModelSpeed(selection.fastMode) }) }) } }) } }), { kind: "model-favorite" });
-    if (!result.accepted || !result.definitive) throw new Error("The model favorite result is unconfirmed. It was not resent.");
+    const action = this.#claimMutation();
+    try {
+      const result = await this.#submitTerminal(create(OperationMutationSchema, { payload: { case: "updateModelFavorites", value: create(UpdateModelFavoritesMutationSchema, {
+        expectedRevision: settings.revision, change: removeId !== undefined ? { case: "removeFavoriteId", value: removeId }
+          : { case: "add", value: create(ModelFavoriteConfigurationSchema, {
+            favoriteId: this.newModelFavoriteId(), backendId: selection.backendId, selection: create(ModelSelectionSchema, {
+              model: create(ModelKeySchema, { providerId: selection.providerId, modelId: selection.modelId }),
+              effortId: selection.effortId ?? "", ...encodeModelSpeed(selection.fastMode) }) }) } }) } }), { kind: "model-favorite" });
+      if (!result.accepted || !result.definitive) throw new Error("The model favorite result is unconfirmed. It was not resent.");
+    } finally { this.#releaseMutation(action); }
   }
 
   // Only the live caller can prove that it has not entered #submitTerminal.

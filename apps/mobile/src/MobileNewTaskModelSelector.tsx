@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { ModelSourceKind, decodeModelSpeed, foldDuplicateSubscriptionModels, type Snapshot } from "@joko/contracts";
 import { resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
+import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
 import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -24,7 +25,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   readonly locale: MobileSupportedLocale;
   readonly disabled: boolean;
   readonly onSelect: (selection: MobileNewTaskSourceSelection) => Promise<void>;
-  readonly onFavorite?: (selection: MobileNewTaskSourceSelection) => Promise<void>;
+  readonly onFavorite?: (selection: MobileNewTaskSourceSelection, expectedRevision: bigint, removeId?: string) => Promise<void>;
   readonly providerUsageTransport?: MobileProviderUsageTransport;
 }) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState("");
@@ -34,23 +35,34 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   const route = models.find(model => model.backendId === choice?.backendId && model.providerId === choice.providerId && model.modelId === choice.modelId);
   const selected = models.find(model => model.backendId === value?.backendId && model.providerId === value.providerId && model.modelId === value.modelId);
   useEffect(() => { setChoice(undefined); setQuery(""); setSource("all"); setError(""); setBusy(false); }, [value?.backendId]);
+  useEffect(() => {
+    if (open && Platform.OS === "ios") {
+      Keyboard.dismiss();
+      return () => Keyboard.dismiss();
+    }
+    return undefined;
+  }, [open]);
   const label = (model: MobileModelRoute) => model.source
     ? [model.source.displayName, model.source.nodeName, model.source.nativeAdapterKind,
       model.source.groupMemberCount ? `×${model.source.groupMemberCount}` : undefined].filter(Boolean).join(" · ")
     : [model.backendName, model.providerName].filter(Boolean).join(" · ");
   const quotaFor = (model: MobileModelRoute) => mobileModelAccountQuota(accountUsage.snapshots[mobileUsageProviderKey(model)], model,
     accountUsage.now, locale, accountUsage.failed);
-  const choose = (model: MobileModelRoute, saved?: MobileNewTaskSourceSelection): void => {
-    setError("");
+  const configurationFor = (model: MobileModelRoute, saved?: MobileNewTaskSourceSelection): MobileNewTaskSourceSelection => {
     const configuration = saved ?? (value?.backendId === model.backendId && value.providerId === model.providerId && value.modelId === model.modelId ? value : undefined);
     const configuredEffort = model.efforts.some(effort => effort.id === configuration?.effortId) ? configuration?.effortId : undefined;
     const effort = model.canSetEffort ? configuredEffort ?? model.efforts.find(item => item.default)?.id ?? model.efforts[0]?.id : undefined;
-    setChoice({ backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
-      ...(effort ? { effortId: effort } : {}), fastMode: resolveMobileModelSpeed(model, configuration?.fastMode, model.canSetFastMode === true) });
+    return { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
+      ...(effort ? { effortId: effort } : {}), fastMode: resolveMobileModelSpeed(model, configuration?.fastMode, model.canSetFastMode === true) };
   };
-  const run = async (action: (value: MobileNewTaskSourceSelection) => Promise<void>, close: boolean): Promise<void> => {
-    if (!choice || busy || disabled) return; setBusy(true); setError("");
-    try { await action(choice); if (close) setOpen(false); }
+  const choose = (model: MobileModelRoute, saved?: MobileNewTaskSourceSelection): void => {
+    if (Platform.OS === "ios") Keyboard.dismiss();
+    setError("");
+    setChoice(configurationFor(model, saved));
+  };
+  const run = async (action: (value: MobileNewTaskSourceSelection) => Promise<void>, close: boolean, selected = choice): Promise<void> => {
+    if (!selected || busy || disabled) return; setBusy(true); setError("");
+    try { await action(selected); if (close) setOpen(false); }
     catch (cause) { setError(cause instanceof Error ? cause.message : mobileMessage(locale, "controls.changeError")); }
     finally { setBusy(false); }
   };
@@ -65,6 +77,15 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   const matching = models.filter(model => filter.includes(model) && (!needle
     || [model.displayName, model.modelId, label(model)].some(part => part.toLocaleLowerCase().includes(needle))));
   const saved = availableFavorites.filter(({ entry }) => matching.includes(entry));
+  const menu = (model: MobileModelRoute, configuration: MobileNewTaskSourceSelection, favoriteId?: string) => {
+    const revision = favorites?.revision?.value;
+    if (!onFavorite || revision === undefined || model.source?.kind === ModelSourceKind.SHARE || model.source?.grouped) return;
+    const current = favoriteId ?? availableFavorites.find(({ entry, selection }) => entry.key === model.key
+      && selection.fastMode === configuration.fastMode && (selection.effortId ?? configurationFor(model, selection).effortId) === configuration.effortId)?.favorite.favoriteId;
+    return { identity: JSON.stringify([String(revision), model.key, configuration, current]), saved: !!current,
+      toggle: () => { void run(selected => onFavorite(selected, revision, current), false, configuration); } };
+  };
+  const activeFavorite = route && choice && menu(route, choice);
   return <View style={styles.stack}>
     <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.model")} accessibilityState={{ expanded: open, disabled }}
       disabled={disabled || busy} onPress={() => setOpen(current => !current)} style={[styles.row, { borderColor: colors.border }]}>
@@ -87,24 +108,26 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
         {saved.map(({ entry, favorite, selection }) => {
           const quota = quotaFor(entry);
           const configuration = mobileModelFavoriteLabel(entry, selection, locale);
-          return <Pressable key={favorite.favoriteId} disabled={busy || disabled} accessibilityRole="button"
+          return <MobileFavoriteModelRow key={favorite.favoriteId} locale={locale} menu={menu(entry, selection, favorite.favoriteId)}
+            disabled={busy || disabled} accessibilityRole="button"
             accessibilityLabel={[entry.displayName, label(entry), mobileMessage(locale, "controls.savedFavorite"),
               configuration, quota?.weekly && quota.label].filter(Boolean).join(", ")}
             onPress={() => choose(entry, selection)} style={styles.model}><Text style={{ color: colors.ink }}>★ {entry.displayName}</Text>
             <Text style={{ color: colors.muted }}>{label(entry)}</Text>
             {!!configuration && <Text style={{ color: colors.muted }}>{configuration}</Text>}
             {quota?.weekly && <MobileModelAccountQuota quota={quota} colors={colors} />}
-          </Pressable>;
+          </MobileFavoriteModelRow>;
         })}
         {!filter.favoritesOnly && foldDuplicateSubscriptionModels(matching, value).map(model => {
           const quota = quotaFor(model);
-          return <Pressable key={model.key} disabled={busy || disabled} accessibilityRole="radio"
+          return <MobileFavoriteModelRow key={model.key} locale={locale} menu={menu(model, configurationFor(model))}
+            disabled={busy || disabled} accessibilityRole="radio"
             accessibilityState={{ selected: route?.key === model.key }}
             accessibilityLabel={[model.displayName, label(model), quota?.weekly && quota.label].filter(Boolean).join(", ")}
             onPress={() => choose(model)} style={styles.model}><Text style={{ color: colors.ink }}>{model.displayName}</Text>
             <Text style={{ color: colors.muted }}>{label(model)}</Text>
             <MobileModelAccountQuota quota={quota} colors={colors} showLabel={quota?.weekly === true} />
-          </Pressable>;
+          </MobileFavoriteModelRow>;
         })}
         {!matching.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.noModelMatch")}</Text>}
       </ScrollView>
@@ -121,8 +144,8 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
           colors={colors} locale={locale} disabled={busy || disabled} onChange={fastMode => setChoice({ ...choice, fastMode })} />}
         <View style={styles.options}><Pressable disabled={busy || disabled} accessibilityRole="button" onPress={() => { void run(onSelect, true); }} style={[styles.option, { borderColor: colors.accent }]}>
           <Text style={{ color: colors.accent }}>{mobileMessage(locale, "controls.applyModel")}</Text></Pressable>
-          {onFavorite && route.source?.kind !== ModelSourceKind.SHARE && <Pressable disabled={busy || disabled} accessibilityRole="button" onPress={() => { void run(onFavorite, false); }} style={[styles.option, { borderColor: colors.border }]}>
-            <Text style={{ color: colors.ink }}>{mobileMessage(locale, "controls.addFavorite")}</Text></Pressable>}</View>
+          {activeFavorite && <Pressable disabled={busy || disabled} accessibilityRole="button" onPress={activeFavorite.toggle} style={[styles.option, { borderColor: colors.border }]}>
+            <Text style={{ color: colors.ink }}>{mobileMessage(locale, activeFavorite.saved ? "controls.removeFavorite" : "controls.addFavorite")}</Text></Pressable>}</View>
       </>}
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
     </View>}

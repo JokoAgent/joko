@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
+import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
 import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
 import { mobileModelSupportsSpeed, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import {
+  Keyboard,
   Modal,
   Platform,
   Pressable,
@@ -90,6 +92,7 @@ export function MobileRuntimeControlsSheet({
   const [selection, setSelection] = useState<MobileModelControlSelection>();
   const [settling, setSettling] = useState(false);
   const mountedRef = useRef(true);
+  const surfaceEpoch = useRef(0);
   const scrollRef = useRef<ScrollView>(null);
   const rootScrollOffsetRef = useRef(0);
   const surfaceOwnerRef = useRef(controls?.surfaceOwnerKey);
@@ -106,7 +109,7 @@ export function MobileRuntimeControlsSheet({
   const activeFavorite = view.kind === "model" && view.favoriteId !== undefined
     ? controls?.favorites.find((favorite) => favorite.favoriteId === view.favoriteId)
     : undefined;
-  const disabled = busy || settling;
+  const disabled = !visible || busy || settling;
   const accountUsage = useMobileAccountUsage(providerUsageTransport, visible, controls?.models.map(route => route.providerId) ?? []);
 
   useEffect(() => {
@@ -114,13 +117,19 @@ export function MobileRuntimeControlsSheet({
     return () => { mountedRef.current = false; };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    surfaceEpoch.current++;
+    if (visible && Platform.OS === "ios") Keyboard.dismiss();
     setView({ kind: "root" });
     setQuery("");
     setSource("all");
     setSelection(undefined);
     setSettling(false);
     rootScrollOffsetRef.current = 0;
+    return () => {
+      surfaceEpoch.current++;
+      if (visible && Platform.OS === "ios") Keyboard.dismiss();
+    };
   }, [controls?.surfaceOwnerKey, visible]);
 
   useEffect(() => {
@@ -149,6 +158,7 @@ export function MobileRuntimeControlsSheet({
 
   const openModel = (route: MobileModelRoute, favorite?: MobileModelFavoriteConfiguration): void => {
     if (disabled) return;
+    if (Platform.OS === "ios") Keyboard.dismiss();
     setSelection(favorite === undefined
       ? defaultMobileModelSelection(controls, route)
       : favoriteModelSelection(controls, route, favorite));
@@ -160,15 +170,16 @@ export function MobileRuntimeControlsSheet({
     if (disabled) return;
     const authorityKey = controls.authorityKey;
     const surfaceOwnerKey = controls.surfaceOwnerKey;
+    const epoch = surfaceEpoch.current;
     setSettling(true);
     onError("");
     try {
       const completed = await action(authorityKey);
-      if (completed && mountedRef.current && surfaceOwnerRef.current === surfaceOwnerKey) onClose();
+      if (completed && mountedRef.current && surfaceEpoch.current === epoch && surfaceOwnerRef.current === surfaceOwnerKey) onClose();
     } catch (error) {
-      if (mountedRef.current && surfaceOwnerRef.current === surfaceOwnerKey) onError(errorText(error, locale));
+      if (mountedRef.current && surfaceEpoch.current === epoch && surfaceOwnerRef.current === surfaceOwnerKey) onError(errorText(error, locale));
     } finally {
-      if (mountedRef.current) setSettling(false);
+      if (mountedRef.current && surfaceEpoch.current === epoch) setSettling(false);
     }
   };
 
@@ -189,15 +200,16 @@ export function MobileRuntimeControlsSheet({
     catch { onError(mobileMessage(locale, "controls.favoriteInvalid")); return; }
     const surfaceOwnerKey = controls.surfaceOwnerKey;
     const expectedRevision = controls.favoriteRevision;
+    const epoch = surfaceEpoch.current;
     setSettling(true);
     onError("");
     void onMutateFavorite(surfaceOwnerKey, expectedRevision, validated).then((completed) => {
-      if (!completed || !mountedRef.current || surfaceOwnerRef.current !== surfaceOwnerKey) return;
+      if (!completed || !mountedRef.current || surfaceEpoch.current !== epoch || surfaceOwnerRef.current !== surfaceOwnerKey) return;
       setView({ kind: "root" });
       setSelection(undefined);
     }).catch((error) => {
-      if (mountedRef.current && surfaceOwnerRef.current === surfaceOwnerKey) onError(errorText(error, locale));
-    }).finally(() => { if (mountedRef.current) setSettling(false); });
+      if (mountedRef.current && surfaceEpoch.current === epoch && surfaceOwnerRef.current === surfaceOwnerKey) onError(errorText(error, locale));
+    }).finally(() => { if (mountedRef.current && surfaceEpoch.current === epoch) setSettling(false); });
   };
 
   const choosePermission = (mode: PermissionMode): void => {
@@ -249,6 +261,7 @@ export function MobileRuntimeControlsSheet({
           {view.kind === "root" && <RootControls controls={controls} routes={routes} query={query}
             source={source} onSource={key => { setSource(key); setQuery(""); }}
             providerUsageTransport={providerUsageTransport} accountUsage={accountUsage}
+            newFavoriteId={newFavoriteId} onFavorite={mutateFavorite}
             disabled={disabled} colors={colors} locale={locale} onQuery={setQuery} onOpenModel={openModel}
             onOpenPermission={() => setView({ kind: "permission" })}
             onSetPlanMode={(enabled) => void settle((authorityKey) => onSetPlanMode(authorityKey, enabled))} />}
@@ -261,7 +274,7 @@ export function MobileRuntimeControlsSheet({
             onAddFavorite={() => mutateFavorite({ kind: "add", item: {
               favoriteId: newFavoriteId(), backendId: activeRoute.backendId, ...selection
             } })}
-            onRemoveFavorite={() => activeFavorite && mutateFavorite({ kind: "remove", favoriteId: activeFavorite.favoriteId })} />}
+            onRemoveFavorite={favoriteId => mutateFavorite({ kind: "remove", favoriteId })} />}
           {view.kind === "model" && activeRoute && providerUsageTransport?.providers.some(provider => provider.backendId === activeRoute.backendId && provider.providerId === activeRoute.providerId)
             && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(activeRoute)]}
               reset={mobileAccountResetControls(providerUsageTransport, activeRoute.backendId, activeRoute.providerId, activeRoute.source?.kind)}
@@ -279,7 +292,9 @@ export function MobileRuntimeControlsSheet({
 }
 
 function RootControls({ controls, routes, query, source, onSource, disabled, colors, locale, onQuery, onOpenModel, onOpenPermission, onSetPlanMode,
-  providerUsageTransport, accountUsage }: {
+  providerUsageTransport, accountUsage, newFavoriteId, onFavorite }: {
+  readonly newFavoriteId: () => string;
+  readonly onFavorite: (change: MobileModelFavoriteMutation) => void;
   readonly controls: MobileRuntimeControls;
   readonly routes: readonly MobileModelRoute[];
   readonly query: string;
@@ -308,6 +323,15 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
   const filter = mobileModelSourceFilter(controls.models, source, query, availableFavorites.length > 0, locale);
   const filteredRoutes = routes.filter(filter.includes);
   const favoriteRows = availableFavorites.filter(({ route }) => filter.includes(route) && mobileModelRouteMatchesQuery(route, query));
+  const menu = (route: MobileModelRoute, saved?: MobileModelFavoriteConfiguration) => {
+    if (controls.favoritesAvailable === false || route.source?.kind === ModelSourceKind.SHARE || route.source?.grouped) return;
+    const config = { ...defaultMobileModelSelection(controls, route), backendId: route.backendId };
+    const current = saved ?? controls.favorites.find(item => matchesFavorite(controls, route, item, config));
+    return { identity: JSON.stringify([controls.surfaceOwnerKey, controls.authorityKey, String(controls.favoriteRevision),
+      route.key, config, current?.favoriteId]), saved: !!current, toggle: () => onFavorite(current
+      ? { kind: "remove", favoriteId: current.favoriteId }
+      : { kind: "add", item: { ...config, favoriteId: newFavoriteId() } }) };
+  };
   let previousProvider = "";
   return <View style={styles.stack}>
     <SectionTitle label={mobileMessage(locale, "common.model")} colors={colors} />
@@ -344,7 +368,8 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
           const selected = sameModelConfiguration(current ? { ...current, backendId: controls.backend.backendId } : undefined, favorite);
           const quota = quotaFor(route);
           const configuration = mobileModelFavoriteLabel(route, favorite, locale, controls);
-          return <Pressable key={favorite.favoriteId} accessibilityRole="radio" accessibilityState={{ selected, disabled }}
+          return <MobileFavoriteModelRow key={favorite.favoriteId} locale={locale} menu={menu(route, favorite)}
+            accessibilityRole="radio" accessibilityState={{ selected, disabled }}
             disabled={disabled} accessibilityLabel={[route.displayName, route.source && mobileModelSourceLabel(route),
               mobileMessage(locale, "controls.savedFavorite"), configuration, quota?.weekly && quota.label].filter(Boolean).join(", ")}
             onPress={() => onOpenModel(route, favorite)}
@@ -356,7 +381,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
               {quota?.weekly && <MobileModelAccountQuota quota={quota} colors={colors} />}
             </View>
             <Text style={[styles.disclosure, { color: selected ? colors.accent : colors.muted }]}>{selected ? "✓" : "›"}</Text>
-          </Pressable>;
+          </MobileFavoriteModelRow>;
         })}
       </>}
       {!filter.favoritesOnly && foldDuplicateSubscriptionModels(filteredRoutes, controls.currentModel && { backendId: controls.backend.backendId, ...controls.currentModel }).map((route) => {
@@ -371,7 +396,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
             && <MobileAccountUsageSummary snapshot={accountUsage.snapshots[mobileUsageProviderKey(route)]} providerName={route.providerName}
               reset={mobileAccountResetControls(providerUsageTransport, route.backendId, route.providerId, route.source?.kind)}
               loading={accountUsage.loading} failed={accountUsage.failed} now={accountUsage.now} colors={colors} locale={locale} />}
-          <Pressable accessibilityRole="radio" accessibilityState={{ selected, disabled }} disabled={disabled}
+          <MobileFavoriteModelRow locale={locale} menu={menu(route)} accessibilityRole="radio" accessibilityState={{ selected, disabled }} disabled={disabled}
             accessibilityLabel={[route.displayName, route.providerName, quota?.weekly && quota.label].filter(Boolean).join(", ")}
             onPress={() => onOpenModel(route)}
             style={[styles.routeRow, { borderColor: selected ? colors.accent : colors.border }, disabled && styles.disabled]}>
@@ -382,7 +407,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
               <MobileModelAccountQuota quota={quota} colors={colors} />
             </View>
             <Text style={[styles.disclosure, { color: selected ? colors.accent : colors.muted }]}>{selected ? "✓" : "›"}</Text>
-          </Pressable>
+          </MobileFavoriteModelRow>
         </View>;
       })}
       {filteredRoutes.length === 0 && favoriteRows.length === 0 && <Text style={[styles.body, { color: colors.muted }]}>
@@ -444,7 +469,7 @@ function ModelOptions({ route, controls, selection, favorite, disabled, colors, 
   readonly onApply: () => void;
   readonly onSaveFavorite: () => void;
   readonly onAddFavorite: () => void;
-  readonly onRemoveFavorite: () => void;
+  readonly onRemoveFavorite: (favoriteId: string) => void;
 }) {
   let selectionValid = true;
   let validationError: string | undefined;
@@ -463,8 +488,9 @@ function ModelOptions({ route, controls, selection, favorite, disabled, colors, 
     backendId: route.backendId,
     ...selection
   } satisfies MobileModelFavoriteConfiguration;
-  const duplicateFavorite = controls.favorites.some((candidate) => candidate.favoriteId !== favorite?.favoriteId
-    && sameModelConfiguration(candidate, favoriteConfiguration));
+  const matchingFavorite = controls.favorites.find(candidate => candidate.favoriteId !== favorite?.favoriteId
+    && matchesFavorite(controls, route, candidate, favoriteConfiguration));
+  const duplicateFavorite = matchingFavorite !== undefined;
   const favoriteUnchanged = favorite !== undefined && sameModelConfiguration(favorite, favoriteConfiguration);
   const favoriteSelectionValid = route.providerId === selection.providerId && route.modelId === selection.modelId
     && (selection.effortId === undefined || (route.canSetEffort ?? controls.canSetEffort)
@@ -504,14 +530,17 @@ function ModelOptions({ route, controls, selection, favorite, disabled, colors, 
       <SheetButton label={mobileMessage(locale, "controls.applyModel")} disabled={disabled || !selectionValid}
         colors={colors} onPress={onApply} />
       {controls.favoritesAvailable !== false && route.source?.kind !== ModelSourceKind.SHARE && route.source?.grouped !== true && (favorite === undefined
-        ? <SheetButton label={mobileMessage(locale, "controls.addFavorite")}
-            disabled={disabled || !favoriteSelectionValid || duplicateFavorite} colors={colors} onPress={onAddFavorite} />
+        ? matchingFavorite
+          ? <SheetButton label={mobileMessage(locale, "controls.removeFavorite")} quiet disabled={disabled}
+              colors={colors} onPress={() => onRemoveFavorite(matchingFavorite.favoriteId)} />
+          : <SheetButton label={mobileMessage(locale, "controls.addFavorite")}
+              disabled={disabled || !favoriteSelectionValid} colors={colors} onPress={onAddFavorite} />
         : <>
             <SheetButton label={mobileMessage(locale, "controls.saveFavorite")}
               disabled={disabled || !favoriteSelectionValid || favoriteUnchanged || duplicateFavorite}
               colors={colors} onPress={onSaveFavorite} />
             <SheetButton label={mobileMessage(locale, "controls.removeFavorite")} quiet disabled={disabled}
-              colors={colors} onPress={onRemoveFavorite} />
+              colors={colors} onPress={() => onRemoveFavorite(favorite.favoriteId)} />
           </>)}
     </View>
   </View>;
@@ -643,6 +672,14 @@ function mobileModelSourceLabel(route: MobileModelRoute): string {
   return route.source ? [route.source.displayName, route.source.nodeName, route.source.nativeAdapterKind,
     route.source.groupMemberCount > 0 ? `×${route.source.groupMemberCount}` : undefined].filter(Boolean).join(" · ")
     : route.providerName;
+}
+
+function matchesFavorite(controls: MobileRuntimeControls, route: MobileModelRoute, favorite: MobileModelFavoriteConfiguration,
+  configuration: MobileModelControlSelection): boolean {
+  if (favorite.backendId !== route.backendId || favorite.providerId !== route.providerId || favorite.modelId !== route.modelId) return false;
+  const defaultEffort = (route.canSetEffort ?? controls.canSetEffort)
+    ? route.efforts.find(item => item.default)?.id ?? route.efforts[0]?.id : undefined;
+  return sameModelConfiguration(!favorite.effortId && defaultEffort ? { ...favorite, effortId: defaultEffort } : favorite, configuration);
 }
 
 function sameModelConfiguration(

@@ -8,6 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileRuntimeControls } from "./mobile-runtime-controls";
 import type { MobileProviderUsageTransport } from "./mobile-account-usage";
 
+type MenuItem = { readonly text: string; readonly onPress: () => void };
+const { modelAlert, dismiss, platform } = vi.hoisted(() => ({
+  modelAlert: vi.fn<(_title: string, _message: unknown, buttons: MenuItem[]) => void>(),
+  dismiss: vi.fn(), platform: { OS: "web" }
+}));
+
 vi.mock("react-native", async () => {
   const React = await import("react");
   const element = React.createElement;
@@ -23,20 +29,23 @@ vi.mock("react-native", async () => {
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
     Modal: ({ visible, children }: { readonly visible: boolean; readonly children?: ReactNode }) =>
       visible ? element("div", { role: "dialog" }, children) : null,
-    Platform: { OS: "web" },
-    Pressable: ({ accessibilityLabel, accessibilityRole, accessibilityState, disabled, onPress, children }: {
+    Platform: platform, Alert: { alert: modelAlert }, Keyboard: { dismiss },
+    Pressable: ({ accessibilityLabel, accessibilityRole, accessibilityState, disabled, onPress, onLongPress, onAccessibilityAction, children }: {
       readonly accessibilityLabel?: string;
       readonly accessibilityRole?: string;
       readonly accessibilityState?: { readonly selected?: boolean };
       readonly disabled?: boolean;
       readonly onPress?: () => void;
+      readonly onLongPress?: () => void;
+      readonly onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
       readonly children?: ReactNode;
     }) => element("button", {
       "aria-label": accessibilityLabel,
       "aria-checked": accessibilityState?.selected,
       role: accessibilityRole,
       disabled,
-      onClick: onPress
+      onClick: onPress, onContextMenu: onLongPress,
+      onDoubleClick: () => onAccessibilityAction?.({ nativeEvent: { actionName: "favorite" } })
     }, children),
     ScrollView,
     StyleSheet: { create: (styles: unknown) => styles },
@@ -157,6 +166,9 @@ beforeEach(() => {
   close.mockReset();
   setModel.mockClear();
   mutateFavorite.mockClear();
+  modelAlert.mockClear();
+  dismiss.mockClear();
+  platform.OS = "web";
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -206,6 +218,73 @@ async function clickText(text: string): Promise<void> {
 }
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it.each(["new task", "existing task"] as const)("toggles the exact row favorite on %s and retires a stale menu without applying the model", async surface => {
+    platform.OS = "ios";
+    const model = { ...controls.models[0]!, canSetEffort: true, canSetFastMode: true };
+    const select = vi.fn(async () => undefined), change = vi.fn(async () => undefined);
+    const show = async (revision: bigint, effortId: string) => {
+      if (surface === "new task") {
+        await act(async () => root.render(createElement(MobileNewTaskModelSelector, {
+          models: [model], colors, locale: "en", disabled: false, onSelect: select, onFavorite: change,
+          favorites: create(ModelFavoriteSettingsSchema, { revision: { value: revision }, favorites: [
+            { favoriteId: "favorite-alpha", backendId: "backend", selection: { model: { providerId: "alpha", modelId: "a" }, effortId } }
+          ] })
+        })));
+      } else {
+        await render({ ...controls, models: [model], favoriteRevision: revision, favorites: [{ ...controls.favorites[0]!, effortId }] });
+      }
+    };
+    const open = async (type: "contextmenu" | "dblclick", label: string) => {
+      const target = button("Alpha Model, Alpha Provider");
+      await act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+      const actions = modelAlert.mock.lastCall?.[2];
+      expect(actions?.map(item => item.text)).toEqual(["Cancel", label]);
+      return actions![1]!.onPress;
+    };
+    await show(4n, "low");
+    if (surface === "new task") await click("Model");
+    expect(dismiss).toHaveBeenCalledOnce();
+    const stale = await open("contextmenu", "Remove favorite");
+    await show(5n, "high");
+    await act(async () => { stale(); });
+    expect([change.mock.calls, mutateFavorite.mock.calls]).toEqual([[], []]);
+    const add = await open("dblclick", "Add favorite");
+    await act(async () => { add(); add(); });
+    const item = { backendId: "backend", providerId: "alpha", modelId: "a", effortId: "low", fastMode: false };
+    if (surface === "new task") expect(change).toHaveBeenCalledExactlyOnceWith(item, 5n, undefined);
+    else expect(mutateFavorite).toHaveBeenCalledExactlyOnceWith("owner-one", 5n,
+      { kind: "add", item: { ...item, favoriteId: "favorite-new" } });
+    await show(6n, "low");
+    const remove = await open("contextmenu", "Remove favorite");
+    await act(async () => { remove(); });
+    if (surface === "new task") expect(change).toHaveBeenLastCalledWith(item, 6n, "favorite-alpha");
+    else expect(mutateFavorite).toHaveBeenLastCalledWith("owner-one", 6n, { kind: "remove", favoriteId: "favorite-alpha" });
+    expect(setModel).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    if (surface === "new task") {
+      await click("Alpha Model, Alpha Provider");
+      await clickText("Remove favorite");
+      expect(change).toHaveBeenCalledTimes(3);
+      expect(change).toHaveBeenLastCalledWith(item, 6n, "favorite-alpha");
+    } else {
+      await click("Alpha Model, Alpha Provider");
+      await click("Remove favorite");
+      expect(mutateFavorite).toHaveBeenCalledTimes(3);
+      expect(mutateFavorite).toHaveBeenLastCalledWith("owner-one", 6n, { kind: "remove", favoriteId: "favorite-alpha" });
+    }
+  });
+
+  it("does not offer quick favorites for shared models or disabled settings", async () => {
+    const shared = { ...controls.models[0]!, source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.SHARE, displayName: "Shared" }) };
+    for (const value of [{ ...controls, models: [shared] }, { ...controls, favoritesAvailable: false }]) {
+      await render(value);
+      await act(async () => { button("Alpha Model, Alpha Provider").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    }
+    expect(modelAlert).not.toHaveBeenCalled();
+    expect(mutateFavorite).not.toHaveBeenCalled();
+  });
+
   it.each(["new task", "existing task"] as const)("identifies usable saved settings before selecting a same-route favorite on %s", async surface => {
     const route = { ...controls.models[0]!, canSetEffort: true, canSetFastMode: true, supportsUltrafastMode: true };
     const identity = { backendId: route.backendId, providerId: route.providerId, modelId: route.modelId };

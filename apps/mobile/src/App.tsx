@@ -3192,6 +3192,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     closeImageEditor();
   }, [closeImageEditor, draft.targetId, profileId, state.status]);
   const ownerReady = identity !== undefined && loadedProfileId === profileId && draftReady;
+  const favoriteOwner = ownerReady && targetAvailable ? client.newTaskModelFavoriteOwner?.(draft.targetId) : undefined;
   const collaborationForm = client.newTaskCollaborationDraft?.(draft.collaboration);
   const incomingShareBatch = incomingShareState.batch;
   const existingShareDestination = incomingShareBatch?.status === "ready"
@@ -4926,7 +4927,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       value={draft.taskModelGroup?.groupId} colors={colors} locale={locale}
       disabled={state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onSelect={choice => { if (state.node?.serverId) patchDraft({ taskModelGroup: choice && { ...choice, targetId: draft.targetId, serverId: state.node.serverId } }); }} />}
-    {ownerReady && targetAvailable && client.newTaskModels && <MobileNewTaskModelSelector models={client.newTaskModels(draft.targetId)}
+    {ownerReady && targetAvailable && client.newTaskModels && <MobileNewTaskModelSelector key={favoriteOwner ?? draft.targetId}
+      models={client.newTaskModels(draft.targetId)}
       providerUsageTransport={client.newTaskProviderUsageTransport?.(draft.targetId)}
       value={client.newTaskModelSelection(draft.targetId)} favorites={state.owner?.settings?.modelFavorites}
       colors={colors} locale={locale} disabled={state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
@@ -4937,7 +4939,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         if (!mountedRef.current || profileIdRef.current !== ownerProfileId || draftRef.current !== source) throw new Error(mobileMessage(locale, "newTask.returnActive"));
         patchDraft({ targetId, taskModelGroup: undefined });
       }}
-      onFavorite={selection => client.addNewTaskModelFavorite(draftRef.current.targetId, selection)} />}
+      onFavorite={(selection, revision, removeId) => client.mutateNewTaskModelFavorite(
+        draft.targetId, favoriteOwner, revision, selection, removeId)} />}
     {retained && <View accessibilityLiveRegion="polite" style={[styles.card, { backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
       <Text style={[styles.label, { color: colors.ink }]}>{mobileMessage(locale,
         retained.phase === "creating" ? "newTask.creationRetained" : "newTask.messageRetained")}</Text>

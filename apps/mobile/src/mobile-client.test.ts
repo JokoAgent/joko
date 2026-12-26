@@ -15746,6 +15746,37 @@ describe("native current-task runtime controls", () => {
     expect(network.waitOperation).toHaveBeenCalledTimes(1);
   });
 
+  it("removes a new-task model favorite only for the original owner, source configuration and revision", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const base = runtimeControlProjection();
+    const source = create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.LOCAL, displayName: "Account", nativeAdapterKind: "native" });
+    const owner = create(SnapshotSchema, { ...base,
+      targets: [create(TargetSchema, { ...base.targets[0]!, workspaceId: "source-workspace",
+        location: create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } }) })],
+      workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "source-workspace", targetId: "target", displayName: "Project",
+        kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "D:\\project", location: { kind: { case: "serviceNode", value: {} } } })],
+      models: runtimeModels.map(model => create(ModelDescriptorSchema, { ...model, source })) });
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    network.readSession = vi.fn(async () => runtimeControlProjection(runtimeSession, true));
+    const app = client(network, saved.storage, undefined, undefined, ids());
+    await app.start();
+    const key = app.newTaskModelFavoriteOwner("target")!;
+    const item = { backendId: "backend", providerId: "alpha", modelId: "a", effortId: "low", fastMode: false };
+    const remove = (scope: string, revision: bigint, selection = item, id = "favorite-alpha") =>
+      app.mutateNewTaskModelFavorite("target", scope, revision, selection, id);
+    await expect(remove(key + "-old", 7n)).rejects.toThrow();
+    await expect(remove(key, 6n)).rejects.toThrow();
+    await expect(remove(key, 7n, { ...item, fastMode: true })).rejects.toThrow();
+    await expect(remove(key, 7n, item, "wrong-id")).rejects.toThrow();
+    expect(network.submit).not.toHaveBeenCalled();
+    await remove(key, 7n);
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({
+      case: "updateModelFavorites", value: { expectedRevision: { value: 7n }, change: { case: "removeFavoriteId", value: "favorite-alpha" } }
+    });
+    expect(saved.pending()).toEqual([]);
+  });
+
   it("submits a shared model favorite with the exact settings revision and a body-free receipt", async () => {
     const network = fakeNetwork();
     const saved = memoryStorage(credential);
