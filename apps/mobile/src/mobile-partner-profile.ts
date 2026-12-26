@@ -1,4 +1,4 @@
-import type { PartnerDirectory, UpdatePartnerResponse } from "@joko/contracts";
+import { partnerAvatarAvailable, type PartnerDirectory, type UpdatePartnerResponse } from "@joko/contracts";
 import { mobilePartnerPhotoValid, type MobilePartnerAvatarDraft } from "./mobile-partner-avatar";
 import { projectMobilePartnerCapabilities, projectMobilePartnerProfile,
   type MobilePartnerCapabilities, type MobilePartnerDirectoryProfile, type MobilePartnerModelRoute } from "./mobile-partner-directory";
@@ -9,6 +9,7 @@ export interface MobilePartnerProfileOptions {
   readonly modelGroups?: import("./mobile-task-model-groups").MobileTaskModelGroupCatalog;
   readonly revision: bigint;
   readonly avatarPresets: readonly string[];
+  readonly avatarPortraitVersion?: number;
   readonly defaultCapabilities?: MobilePartnerCapabilities;
 }
 export interface MobilePartnerProfileDraft {
@@ -25,7 +26,7 @@ export interface MobilePartnerProfileSnapshot {
   readonly ownerKey: string;
   readonly partner: MobilePartnerDirectoryProfile;
   readonly options: MobilePartnerProfileOptions;
-  readonly names: readonly { readonly partnerId: string; readonly displayName: string }[];
+  readonly names: readonly { readonly partnerId: string; readonly displayName: string; readonly avatarPreset?: string }[];
   readonly models: readonly MobileModelRoute[];
   readonly taskModels?: readonly MobilePartnerTaskModel[];
   readonly canSwitchModel: boolean;
@@ -67,6 +68,7 @@ export function projectMobilePartnerProfileOptions(value: PartnerDirectory | und
     throw new Error("The Joko node returned invalid Partner profile options.");
   }
   return { revision: value.revision.value, avatarPresets: [...value.avatarPresets],
+    ...(value.avatarPortraitVersion === undefined ? {} : { avatarPortraitVersion: value.avatarPortraitVersion }),
     ...(value.defaultCapabilities === undefined ? {} : {
       defaultCapabilities: projectMobilePartnerCapabilities(value.defaultCapabilities)
     }) };
@@ -111,7 +113,7 @@ export function validateMobilePartnerDraftFields(snapshot: MobilePartnerDraftFie
   if (identitySource.length < 1 || identitySource.length > 8_000 || !TEXT.test(identitySource)) {
     throw new MobilePartnerProfileValidationError("identity", "Enter a Partner identity of 1–8,000 characters without control characters.");
   }
-  if (typeof draft.avatar === "string" ? !snapshot.options.avatarPresets.includes(draft.avatar)
+  if (typeof draft.avatar === "string" ? !partnerAvatarAvailable(draft.avatar, snapshot.options)
     : "base64" in draft.avatar ? !mobilePartnerPhotoValid(draft.avatar.base64)
       : !original || JSON.stringify(draft.avatar) !== JSON.stringify(original.avatar)) {
     throw new MobilePartnerProfileValidationError("avatar", "Select a current Partner avatar.");

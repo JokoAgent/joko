@@ -34,17 +34,12 @@
 .partner-card h2, .partner-card > header p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .partner-card h2 { font-size: var(--text-15); }
 .partner-card > header p { margin-top: 2px; color: var(--text-faint); font-size: var(--text-10); }
-.partner-avatar { width: 42px; height: 42px; display: grid; place-items: center; flex: 0 0 auto; overflow: hidden; border: 1px solid color-mix(in srgb, currentColor 24%, var(--line)); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--accent); }
-.partner-avatar > span { width: 17px; height: 17px; border: 4px solid currentColor; border-radius: var(--radius-full); box-shadow: 9px 7px 0 -5px currentColor; transform: rotate(-12deg); }
-.partner-avatar--spark { color: var(--amber); }.partner-avatar--spark > span { border-radius: var(--radius-sm); transform: rotate(45deg); box-shadow: 8px 8px 0 -5px currentColor; }
-.partner-avatar--leaf { color: var(--green); }.partner-avatar--leaf > span { border-radius: var(--radius) var(--radius-sm) var(--radius) var(--radius-sm); transform: rotate(-32deg); box-shadow: none; }
-.partner-avatar--wave { color: var(--blue); }.partner-avatar--wave > span { height: 11px; border-width: 0 0 4px; border-radius: var(--radius-full); box-shadow: 7px -4px 0 -4px currentColor; transform: rotate(-8deg); }
+.partner-avatar { width: 42px; height: 42px; display: grid; place-items: center; flex: 0 0 auto; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--accent); }
 .partner-conversation-identity { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; border: 0; border-radius: var(--radius-sm); color: var(--text); background: transparent; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 @media (any-hover: hover) { .partner-conversation-identity:hover:not(:disabled) { background: var(--surface-hover); } }
 .partner-conversation-identity:disabled { cursor: default; }
 .partner-conversation-identity > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.partner-conversation-identity .partner-avatar { width: 28px; height: 28px; border-radius: var(--radius-full); }
-.partner-conversation-identity .partner-avatar > span { transform: scale(.65) rotate(-12deg); }
+.partner-conversation-identity .partner-avatar { width: 28px; height: 28px; border-radius: var(--radius-sm); }
 .partner-conversation-placeholder { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
 .partner-conversation-error { max-width: 32ch; color: var(--text-muted); font-size: var(--text-12); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .partner-reply-quote { display: grid; gap: 4px; max-width: min(52ch, 100%); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 10px; background: var(--surface-sunken); color: var(--text-soft); font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
@@ -72,13 +67,15 @@
 .partner-template-grid > button { min-width: 0; min-height: 92px; display: grid; align-content: start; gap: 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; background: var(--surface); color: var(--text); text-align: left; }
 @media (any-hover: hover) { .partner-template-grid > button:hover { background: var(--surface-hover); } }.partner-template-grid > button.is-selected { border-color: var(--accent); background: var(--accent-soft); }
 .partner-template-grid strong { font-size: var(--text-11); }.partner-template-grid span { color: var(--text-soft); font-size: var(--text-10); line-height: 1.45; }
-.partner-avatar-picker { width: max-content; }
+.partner-avatar-picker { width: max-content; max-width: 100%; }
+.partner-avatar-picker .partner-avatar-edit { display: flex; align-items: center; gap: 6px; padding-inline: 6px; font-size: var(--text-12); color: var(--text); border-color: var(--line); }
+.partner-avatar-edit > svg { width: 16px; height: 16px; }
 .partner-avatar-picker > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .partner-avatar > img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .partner-avatar-upload { width: 36px; height: 36px; display: grid; place-items: center; font-size: var(--text-24); color: var(--text-soft); }
 .partner-avatar-picker button { border: 2px solid transparent; border-radius: var(--radius-sm); padding: 2px; background: transparent; }
 @media (any-hover: hover) { .partner-avatar-picker button:hover { background: var(--surface-hover); } }.partner-avatar-picker button.is-selected { border-color: var(--accent); background: var(--accent-soft); }
-.partner-avatar-picker .partner-avatar { width: 36px; height: 36px; border-radius: var(--radius-full); }.partner-avatar-picker .partner-avatar > span { transform: scale(.82) rotate(-12deg); }
+.partner-avatar-picker .partner-avatar { width: 36px; height: 36px; border-radius: var(--radius-sm); }
 .partner-capabilities { display: grid; gap: 12px; }
 .partner-model-chain { display: grid; gap: 8px; }
 .partner-model-route { min-width: 0; display: grid; grid-template-columns: 28px minmax(190px, 1fr) minmax(110px, .45fr) auto auto; align-items: end; gap: 8px; border-radius: var(--radius-sm); padding: 9px; background: var(--surface-sunken); }
@@ -151,8 +148,7 @@
 .partner-collaboration-card__result p { margin: 0; color: var(--text-soft); font-size: var(--text-10); line-height: 1.5; white-space: pre-wrap; }
 .timeline-shell--partner .message-assistant--partner { flex-direction: row; gap: 12px; }
 .partner-message-avatar { flex: 0 0 32px; padding-top: 2px; }
-.partner-message-avatar .partner-avatar { width: 32px; height: 32px; border-radius: var(--radius-full); }
-.partner-message-avatar .partner-avatar > span { width: 24px; height: 24px; }
+.partner-message-avatar .partner-avatar { width: 32px; height: 32px; border-radius: var(--radius-sm); }
 .partner-message-content { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .timeline-shell--partner .message-actions { opacity: 1; }
 .partner-time-group { display: flex; justify-content: center; margin: 12px 0 18px; color: var(--text-faint); font-size: var(--text-10); }

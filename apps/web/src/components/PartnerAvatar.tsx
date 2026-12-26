@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
+import { partnerPortraitSvg } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { PartnerProfileView } from "../model.js";
 import type { PartnerAvatarDraft } from "../partner-avatar.js";
@@ -38,7 +39,15 @@ export function PartnerAvatarProvider({ controller, ownerKey, sourceKey, childre
   return <AvatarOwner.Provider value={{ ownerKey, read }}>{children}</AvatarOwner.Provider>;
 }
 
-export function PartnerAvatar({ preset, partner }: { readonly preset: PartnerAvatarDraft; readonly partner?: AvatarPartner }): JSX.Element {
+export function portraitUri(svg: string): string {
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+export function PartnerAvatar({ preset, partner, closeUp = false }: {
+  readonly preset: PartnerAvatarDraft;
+  readonly partner?: AvatarPartner;
+  readonly closeUp?: boolean;
+}): JSX.Element {
   const owner = useContext(AvatarOwner);
   const read = owner?.ownerKey ? owner.read : undefined;
   const readRef = useRef(read); readRef.current = read;
@@ -57,10 +66,12 @@ export function PartnerAvatar({ preset, partner }: { readonly preset: PartnerAva
     }
     return () => { current = false; observer?.disconnect(); };
   }, [key, partner, read !== undefined]);
-  const uri = typeof preset !== "string" && "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
+  const portrait = useMemo(() => typeof preset === "string" ? portraitUri(partnerPortraitSvg(preset, closeUp)) : undefined,
+    [preset, closeUp]);
+  const uri = typeof preset === "string" ? portrait : "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
     : loaded?.key === key && read ? loaded.uri : undefined;
   const token = typeof preset === "string" && /^[a-z][a-z0-9-]{0,31}$/u.test(preset) ? preset : "photo";
   return <span ref={ref} className={`partner-avatar partner-avatar--${token}`} aria-hidden="true">
-    {uri ? <img src={uri} alt="" /> : <span />}
+    {uri && <img src={uri} alt="" data-portrait={portrait ? closeUp ? "close" : "portrait" : undefined} />}
   </span>;
 }

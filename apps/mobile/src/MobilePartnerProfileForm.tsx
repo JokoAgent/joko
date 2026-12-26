@@ -52,6 +52,7 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
               style={[styles.input, { borderColor: colors.border, color: colors.ink, backgroundColor: colors.surface }]} />
             {caption("avatar")}
             <MobilePartnerPhotoPicker key={avatarKey} value={draft.avatar} presets={snapshot.options.avatarPresets} partner={original}
+              portraitVersion={snapshot.options.avatarPortraitVersion}
               colors={colors} locale={locale} disabled={!editable} onPreparing={onPreparing}
               onChange={(avatar) => change({ ...draft, avatar })} />
             {caption("description")}

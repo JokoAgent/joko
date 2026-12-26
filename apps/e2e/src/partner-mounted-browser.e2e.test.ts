@@ -6,6 +6,8 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { isExtensionUiRequest, PiAdapterError, PiRpcTransport } from "@joko/adapter-pi";
 import {
   CreatePartnerRequestSchema,
+  decodePartnerPortrait,
+  partnerPortraitSvg,
   PartnerCapabilitiesSchema,
   PartnerDelegationStatus,
   PartnerDraftSchema,
@@ -95,6 +97,76 @@ describe("mounted Partner collaboration product chain", () => {
     browser = undefined;
     await fixture?.close({ removeRoot: true });
     fixture = undefined;
+  });
+
+  mountedIt("applies a shuffled Partner portrait in both poses and restores the selected frame after dollar lenses", { timeout: 90_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR") });
+    const manager = await node.pair("Portrait owner");
+    const { partnerId } = await createPartner(node, manager, "Skye", "leaf");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await pairPartnerBrowser(page, node, "Portrait Web");
+    await page.locator(partnerCard(partnerId)).getByRole("button", { name: "Edit", exact: true }).click();
+    await page.getByRole("tab", { name: "Profile settings", exact: true }).click();
+    const customize = page.getByRole("button", { name: "Customize avatar", exact: true });
+    await customize.click();
+    const studio = page.getByRole("dialog", { name: "Avatar Studio", exact: true });
+    const click = (name: string) => studio.getByRole("button", { name, exact: true }).click();
+    const choice = (group: string, name: string) => studio.getByRole("group", { name: group, exact: true })
+      .getByRole("button", { name, exact: true });
+    const capture = async (label: string) => {
+      await studio.locator("img").evaluateAll(images => Promise.all(images.map(image => (image as HTMLImageElement).decode())));
+      expect(await studio.locator(".portrait-studio").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      expect(await studio.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+      expect(await studio.evaluate(el => {
+        const bounds = el.querySelector(".portrait-studio")!.getBoundingClientRect();
+        return [...el.querySelectorAll(".portrait-studio__pair img")].every(image => {
+          const rect = image.getBoundingClientRect();
+          return rect.width >= 100 && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+        });
+      })).toBe(true);
+      if (process.env.RUNNER_TEMP) {
+        const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "partners");
+        await mkdir(directory, { recursive: true });
+        await page.screenshot({ path: join(directory, "portrait-" + label + ".png"), animations: "disabled" });
+      }
+    };
+    await click("Berry Pop");
+    await choice("Frame color", "Jade").click();
+    await click("Dollars");
+    expect(await studio.getByRole("group", { name: "Frame color" }).count()).toBe(0);
+    await click("Clear");
+    expect(await choice("Frame color", "Jade").getAttribute("aria-pressed")).toBe("true");
+    await capture("wide");
+    await click("Lock Eyewear");
+    await click("Lock Frame color");
+    await click("Lock Lenses");
+    await click("Shuffle");
+    await click("Close-up");
+    await page.getByRole("dialog", { name: "Close-up", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await studio.waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await choice("Frame color", "Jade").scrollIntoViewIfNeeded();
+    expect(await studio.evaluate(el => el.contains(document.activeElement))).toBe(true);
+    await capture("narrow");
+    const pair = await studio.locator(".portrait-studio__pair img").evaluateAll(images => images.map(image => (image as HTMLImageElement).src));
+    expect(pair).toHaveLength(2);
+    await click("Use avatar");
+    const saved = await waitFor(async () => (await manager.clients.partner.listPartners({})).partners
+      .find(row => row.partnerId === partnerId)?.avatar?.value, value => value?.case === "presetId" && value.value !== "leaf", "saved portrait");
+    if (saved?.case !== "presetId") throw new Error("Missing saved portrait");
+    expect(decodePartnerPortrait(saved.value)).toMatchObject({ glasses: "candy", frameColor: "jade", effect: "none" });
+    expect(pair.map(uri => decodeURIComponent(uri.slice(uri.indexOf(",") + 1)))).toEqual([
+      partnerPortraitSvg(saved.value), partnerPortraitSvg(saved.value, true)
+    ]);
+    await customize.click();
+    await click("Payday");
+    await studio.locator(".modal__actions").getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await customize.locator("img").getAttribute("src")).toBe(pair[0]);
+    expect(errors).toEqual([]);
   });
 
   mountedIt("chooses the original companion failure on narrow production Web", { timeout: 90_000 }, async () => {

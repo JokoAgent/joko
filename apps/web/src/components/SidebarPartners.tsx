@@ -174,7 +174,7 @@ export function SidebarPartners({ controller, navigation, t, onClose, renderTask
         <div className="partner-group-pin-row">
           {row ? <button type="button" className={`partner-group-directory-row${local && controller.state.route.kind === "session" && controller.state.route.partnerId === row.id ? " is-active" : ""}`}
             {...partnerConversationDragProps(profile, "private", row.id, row.displayName, t("session.openNewWindow"))}
-            onClick={() => void openPartner(source.key, row.id, key)}><PartnerAvatar preset={row.avatar} partner={row} />
+            onClick={() => void openPartner(source.key, row.id, key)}><PartnerAvatar closeUp preset={row.avatar} partner={row} />
             <span><strong>{row.displayName}</strong>{!local && <small>{source.name}</small>}</span></button>
             : <button type="button" className="partner-group-directory-row" aria-expanded={selected?.key === key}
               disabled={local && !localAvailable} onClick={() => navigation.toggle(key)}>

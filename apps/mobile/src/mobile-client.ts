@@ -1384,7 +1384,8 @@ export class MobileClient {
       this.#assertOwner(context.credential, observed, this.#state.node!);
       if (this.#partnerPrivateAuthorityKey({ ...this.#state, owner: observed.snapshot }) !== ownerKey
         || options.revision !== catalog.directory.revision) throw new Error("The Partner creation options changed. Refresh this form.");
-      return { ownerKey, options, names: catalog.partners.map(({ partnerId, displayName }) => ({ partnerId, displayName })),
+      return { ownerKey, options, names: catalog.partners.map(({ partnerId, displayName, avatar }) =>
+        ({ partnerId, displayName, ...(typeof avatar === "string" ? { avatarPreset: avatar } : {}) })),
         backends: mobilePartnerCreationBackends(observed.snapshot) };
     };
     const action = async <T,>(signal: AbortSignal, perform: () => Promise<T>): Promise<T> => {

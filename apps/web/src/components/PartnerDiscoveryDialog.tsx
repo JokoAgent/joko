@@ -99,7 +99,7 @@ export function PartnerDiscoveryDialog({ controller, ownerKey, foreground, onClo
     {error && <p role="alert">{error}<Button disabled={pending !== undefined} onClick={() => refresh(value => value + 1)}>{zh ? "重新加载" : "Reload"}</Button></p>}
     {!entries ? <p role="status"><Spinner />{zh ? "正在读取伙伴…" : "Loading partners…"}</p> : entry ? <>
       <div className="partner-discovery__back"><Button onClick={() => setSelected(undefined)}><ArrowLeft aria-hidden="true" />{zh ? "返回列表" : "Back to list"}</Button>
-        {compact && <div className="partner-discovery__compact"><PartnerAvatar preset={entry.avatar} /><strong>{entry.name}</strong>{action(entry)}</div>}</div>
+        {compact && <div className="partner-discovery__compact"><PartnerAvatar closeUp preset={entry.avatar} /><strong>{entry.name}</strong>{action(entry)}</div>}</div>
       <div className="partner-discovery__identity" ref={heading}><PartnerAvatar preset={entry.avatar} /><h2>{entry.name}</h2>{action(entry, true)}</div>
       <button type="button" className="partner-discovery__bubble" disabled={!foreground || pending !== undefined}
         onClick={() => { if (entry.installation?.saved) onCreated(entry.installation); else void invite(entry); }}>{entry.bubble}<span aria-hidden="true">↗</span></button>

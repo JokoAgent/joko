@@ -1,5 +1,8 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, StyleSheet, View } from "react-native";
+import { SvgXml } from "react-native-svg";
+import { partnerPortraitSvg } from "@joko/contracts";
+import { mobileRadius } from "./mobile-surface-style";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobilePartnerAvatarDraft, MobilePartnerAvatarIdentity, MobilePartnerAvatarTransport } from "./mobile-partner-avatar";
 
@@ -36,11 +39,12 @@ export function MobilePartnerAvatarProvider({ transport, children }: { readonly 
   return <AvatarOwner.Provider value={ownerKey ? { ownerKey, read } : undefined}>{children}</AvatarOwner.Provider>;
 }
 
-export function MobilePartnerAvatar({ preset, partner, colors, size = 44 }: {
+export function MobilePartnerAvatar({ preset, partner, colors, size = 44, closeUp = false }: {
   readonly preset: MobilePartnerAvatarDraft;
   readonly partner?: MobilePartnerAvatarIdentity;
   readonly colors: MobilePartnersColors;
   readonly size?: number;
+  readonly closeUp?: boolean;
 }) {
   const transport = useContext(AvatarOwner);
   const source = useRef(transport); source.current = transport;
@@ -56,28 +60,19 @@ export function MobilePartnerAvatar({ preset, partner, colors, size = 44 }: {
   }, [key, partner]);
   const uri = typeof preset !== "string" && "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
     : loaded?.key === key && transport ? loaded.uri : undefined;
-  if (typeof preset !== "string") return <View accessible={false} testID="partner.avatar.photo"
-    style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
-    {uri && <Image source={{ uri }} style={{ width: size, height: size }} resizeMode="cover" />}
-  </View>;
-  const shape = preset === "spark" ? styles.spark : preset === "leaf" ? styles.leaf
-    : preset === "wave" ? styles.wave : styles.orbit;
-  return <View accessible={false} testID={`partner.avatar.${preset}`}
-    style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.brandBackground,
-      borderColor: colors.border }]}>
-    <View style={[styles.shape, { borderColor: colors.accent }, shape]} />
-    {(preset === "orbit" || !["spark", "leaf", "wave"].includes(preset))
-      && <View style={[styles.satellite, { backgroundColor: colors.accent }]} />}
+  return <View accessible={false} testID={typeof preset === "string" ? `partner.avatar.${preset}` : "partner.avatar.photo"}
+    style={[styles.avatar, { width: size, height: size, backgroundColor: colors.brandBackground }]}>
+    {typeof preset === "string" ? <Portrait preset={preset} closeUp={closeUp} size={size} />
+      : uri && <Image source={{ uri }} style={{ width: size, height: size }} resizeMode="cover" />}
   </View>;
 }
 
+const Portrait = memo(function Portrait({ preset, closeUp, size }: {
+  readonly preset: string; readonly closeUp: boolean; readonly size: number;
+}) {
+  return <SvgXml xml={partnerPortraitSvg(preset, closeUp)} width={size} height={size} />;
+});
+
 const styles = StyleSheet.create({
-  avatar: { borderWidth: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  shape: { width: 17, height: 17, borderWidth: 4 },
-  orbit: { borderRadius: 9, transform: [{ rotate: "-12deg" }] },
-  satellite: { position: "absolute", width: 7, height: 7, borderRadius: 4, right: 9, bottom: 9 },
-  spark: { borderRadius: 4, transform: [{ rotate: "45deg" }] },
-  leaf: { borderTopLeftRadius: 13, borderTopRightRadius: 2, borderBottomLeftRadius: 2,
-    borderBottomRightRadius: 13, transform: [{ rotate: "-32deg" }] },
-  wave: { height: 11, borderWidth: 0, borderBottomWidth: 4, borderRadius: 9, transform: [{ rotate: "-8deg" }] }
+  avatar: { borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center", overflow: "hidden" }
 });

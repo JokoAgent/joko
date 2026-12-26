@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, mkdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
+import { decodePartnerPortrait, partnerAvatarPresets, partnerPortraitSvg } from "@joko/contracts";
 import type { PromptInput, SessionDescriptor, TargetDescriptor } from "@joko/core";
 import {
   NotFoundError,
@@ -93,7 +94,7 @@ export const PARTNER_TEMPLATES = [
   }
 ] as const satisfies readonly PartnerTemplateDefinition[];
 
-export const PARTNER_AVATAR_PRESETS = ["orbit", "spark", "leaf", "wave"] as const;
+export const PARTNER_AVATAR_PRESETS = partnerAvatarPresets;
 
 export type PartnerAvatarPreset = (typeof PARTNER_AVATAR_PRESETS)[number];
 
@@ -256,7 +257,7 @@ export class PartnerManager {
       const file = typeof partner.avatar === "string" ? "AVATAR.svg"
         : partner.avatar.mimeType === "image/jpeg" ? "AVATAR.jpg"
           : partner.avatar.mimeType === "image/png" ? "AVATAR.png" : "AVATAR.webp";
-      const content = typeof partner.avatar === "string" ? avatarSvg(partner.avatar as PartnerAvatarPreset)
+      const content = typeof partner.avatar === "string" ? partnerPortraitSvg(partner.avatar)
         : this.#store.readPartnerAvatar(partner.id, partner.revision, partner.avatar.sha256).content;
       await atomicWrite(join(homePath, file), content);
       for (const other of ["AVATAR.svg", "AVATAR.jpg", "AVATAR.png", "AVATAR.webp"]) {
@@ -1987,7 +1988,7 @@ export class PartnerManager {
 
 async function assertAvatar(avatar: PartnerAvatarInput): Promise<void> {
   if (typeof avatar === "string") {
-    if (!(PARTNER_AVATAR_PRESETS as readonly string[]).includes(avatar)) {
+    if (!decodePartnerPortrait(avatar)) {
       throw new PartnerManagerError("PARTNER_AVATAR_INVALID", "The selected partner avatar is unavailable.");
     }
     return;
@@ -2065,24 +2066,4 @@ function sameSessionAxes(left: SessionDescriptor, right: SessionDescriptor): boo
     && left.fastMode === right.fastMode
     && left.permissionMode === right.permissionMode
     && left.planMode === right.planMode;
-}
-
-function avatarSvg(preset: PartnerAvatarPreset): string {
-  const palette: Record<PartnerAvatarPreset, readonly [string, string]> = {
-    orbit: ["#F2A65A", "#334155"],
-    spark: ["#F59E0B", "#7C2D12"],
-    leaf: ["#65A30D", "#14532D"],
-    wave: ["#38BDF8", "#164E63"]
-  };
-  const [primary, secondary] = palette[preset];
-  return [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img">',
-    `<title>${preset} partner avatar</title>`,
-    `<rect width="96" height="96" rx="28" fill="${secondary}"/>`,
-    `<circle cx="48" cy="42" r="25" fill="${primary}"/>`,
-    `<path d="M19 88c4-20 17-30 29-30s25 10 29 30" fill="${primary}"/>`,
-    '<circle cx="39" cy="41" r="3" fill="#fff"/>',
-    '<circle cx="57" cy="41" r="3" fill="#fff"/>',
-    '</svg>\n'
-  ].join("");
 }

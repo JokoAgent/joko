@@ -49,6 +49,7 @@ const native = vi.hoisted(() => ({
   viewable: undefined as undefined | ((items: unknown) => void), composer: undefined as MobileComposerRichInputProps | undefined,
   groupList: undefined as GroupListEvents | undefined, scrollToEnd: vi.fn()
 }));
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("./MobileComposerRichInput", async () => {
   const React = await import("react");
   return { MobileComposerRichInput: React.forwardRef((props: MobileComposerRichInputProps, ref) => {

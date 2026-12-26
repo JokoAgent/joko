@@ -15,6 +15,7 @@ const native = vi.hoisted(() => ({
   back: undefined as undefined | (() => boolean)
 }));
 
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("react-native", async () => {
   const React = await import("react");
   const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState,

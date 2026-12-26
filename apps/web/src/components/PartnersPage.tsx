@@ -27,7 +27,7 @@ import { PartnerCreationReceipts } from "../partner-creation-receipts.js";
 import { PartnerDeletionPanel } from "./PartnerDeletionPanel.js";
 import { PartnerRestartPanel } from "./PartnerRestartPanel.js";
 import { PartnerHomeDialog } from "./PartnerHomeDialog.js";
-import { partnerHomeMessages } from "@joko/contracts";
+import { partnerAvatarAvailable, suggestPartnerAvatar, partnerHomeMessages } from "@joko/contracts";
 import { PartnerResumeDialog } from "./PartnerResumeDialog.js";
 import { PartnerRoutineDialog } from "./PartnerRoutineDialog.js";
 import { PartnerNetworkSection } from "./PartnerNetwork.js";
@@ -351,6 +351,7 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
     {catalog !== undefined && creationCatalogCurrent && <PartnerInviteDialog
       key={ownerKey}
       open={creating}
+      nearby={catalog.partners.flatMap(p => typeof p.avatar === "string" ? [p.avatar] : [])}
       directory={catalog.directory}
       snapshot={snapshot}
       controller={controller}
@@ -460,7 +461,7 @@ function retainCurrentCatalog(current: PartnerCatalogState | undefined, incoming
   }) };
 }
 
-function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, t, onClose, onCreated }: {
+function PartnerInviteDialog({ open, nearby, directory, snapshot, controller, ownerKey, t, onClose, onCreated }: {
   readonly open: boolean;
   readonly directory: PartnerDirectoryView;
   readonly snapshot: AppSnapshot;
@@ -468,9 +469,10 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
   readonly ownerKey: string;
   readonly t: Translator;
   readonly onClose: () => void;
+  readonly nearby: readonly string[];
   readonly onCreated: (result: PartnerMutationView) => void;
 }): JSX.Element {
-  const initial = (): PartnerDraftView => inviteDraft(directory, snapshot);
+  const initial = (): PartnerDraftView => inviteDraft(directory, snapshot, nearby);
   const [draft, setDraft] = useState<PartnerDraftView>(initial);
   const [formDirectory, setFormDirectory] = useState(directory);
   const [submitting, setSubmitting] = useState(false);
@@ -486,8 +488,8 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
   const epochRef = useRef(0);
   const abortRef = useRef<AbortController | undefined>(undefined);
   const receiptStoreRef = useRef<PartnerCreationReceipts | undefined>(undefined);
-  const inputRef = useRef({ directory, snapshot });
-  inputRef.current = { directory, snapshot };
+  const inputRef = useRef({ directory, snapshot, nearby });
+  inputRef.current = { directory, snapshot, nearby };
   const ownerRef = useRef(ownerKey);
   ownerRef.current = ownerKey;
   useEffect(() => {
@@ -508,7 +510,7 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
         receiptStoreRef.current = store;
         setReceipts(pending);
         setReceiptUnavailable(false);
-        if (pending.length === 0) setDraft(inviteDraft(inputRef.current.directory, inputRef.current.snapshot));
+        if (pending.length === 0) setDraft(inviteDraft(inputRef.current.directory, inputRef.current.snapshot, inputRef.current.nearby));
       } catch {
         receiptStoreRef.current = undefined;
         setReceiptUnavailable(true);
@@ -534,7 +536,8 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
     if (directory.revision > formDirectory.revision) setFormDirectory(directory);
   }, [directory, formDirectory.revision]);
   const modelsAvailable = partnerModels(snapshot).length > 0;
-  const valid = validPartnerDraft(draft) && modelsAvailable;
+  const valid = validPartnerDraft(draft) && modelsAvailable
+    && (typeof draft.avatar !== "string" || partnerAvatarAvailable(draft.avatar, formDirectory));
   const locked = submitting || receiptUnavailable || receipts.length > 0;
   const effectiveCapabilities = draft.usesDirectoryDefaults ? formDirectory.defaultCapabilities : draft.capabilities;
   const permissionCatalog = useMemo(() => partnerPermissionCatalogKey(snapshot), [snapshot.backends, snapshot.models, snapshot.generation]);
@@ -638,7 +641,7 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
       setResolution(undefined);
       setFormDirectory(fresh);
       if (pending.length === 0 && (!fresh.templates.some((template) => template.id === draft.templateId)
-        || typeof draft.avatar === "string" && !fresh.avatarPresets.includes(draft.avatar))) setDraft(inviteDraft(fresh, snapshot));
+        || typeof draft.avatar === "string" && !partnerAvatarAvailable(draft.avatar, fresh))) setDraft(inviteDraft(fresh, snapshot, nearby));
     } catch {
       if (action.current()) setError(t("partners.creationLookupFailed"));
     } finally { finish(action); }
@@ -653,7 +656,8 @@ function PartnerInviteDialog({ open, directory, snapshot, controller, ownerKey, 
     {permissionConfirmation.dialog}
     <form ref={(node) => { formRef.current = node; permissionConfirmation.rootRef.current = node; }} className="partner-editor" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <fieldset disabled={locked}><legend>{t("partners.template")}</legend><div className="partner-template-grid">{formDirectory.templates.map((template) => <button type="button" key={template.id} className={cx(draft.templateId === template.id && "is-selected")} aria-pressed={draft.templateId === template.id} onClick={() => selectTemplate(template)}><strong>{template.displayName}</strong><span>{template.description}</span></button>)}</div></fieldset>
-      <div className="partner-editor__identity-row"><label className="field"><span>{t("partners.name")}</span><input required disabled={locked} maxLength={200} value={draft.displayName} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} /></label><AvatarPicker ownerKey={ownerKey} value={draft.avatar} options={formDirectory.avatarPresets} disabled={locked} t={t} onPreparing={preparingAvatar} onChange={(avatar) => setDraft((current) => ({ ...current, avatar }))} /></div>
+      <div className="partner-editor__identity-row"><label className="field"><span>{t("partners.name")}</span><input required disabled={locked} maxLength={200} value={draft.displayName} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} /></label><AvatarPicker ownerKey={ownerKey} value={draft.avatar} options={formDirectory.avatarPresets}
+        portraitVersion={formDirectory.avatarPortraitVersion} locale={controller.state.effectiveLocale} disabled={locked} t={t} onPreparing={preparingAvatar} onChange={(avatar) => setDraft((current) => ({ ...current, avatar }))} /></div>
       <label className="field"><span>{t("partners.description")}</span><textarea disabled={locked} rows={2} maxLength={12_000} value={draft.description ?? ""} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} /></label>
       <label className="field"><span>{t("partners.identity")}</span><textarea required disabled={locked} rows={8} maxLength={8_000} value={draft.identitySource} onChange={(event) => setDraft((current) => ({ ...current, identitySource: event.target.value }))} /><small>{t("partners.identityHelp")}</small></label>
       {formDirectory.defaultCapabilities !== undefined && <label className="check-row"><CheckboxControl disabled={locked} checked={draft.usesDirectoryDefaults} onChange={(event) => setDraft((current) => ({ ...current, usesDirectoryDefaults: event.target.checked, capabilities: event.target.checked ? undefined : current.capabilities ?? formDirectory.defaultCapabilities }))} /><span><strong>{t("partners.useDefaults")}</strong><small>{t("partners.useDefaultsHelp")}</small></span></label>}
@@ -921,7 +925,9 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
       <div className="partner-editor__status"><Pill tone={conflict || saveError !== undefined ? "danger" : saving || dirty ? "warning" : "success"}>{status}</Pill><span>{t("partners.profileVersionValue", { version: baseline.profileVersion.toString() })}</span></div>
       {(conflict || saveError !== undefined) && <div className="partner-conflict" role="alert"><CircleAlert aria-hidden="true" /><div><strong>{conflict ? t("partners.conflictTitle") : t("partners.saveFailed")}</strong><p>{conflict ? t("partners.conflictBody") : saveError}</p></div><div><Button onClick={() => void reconcile(false)}>{t("partners.reload")}</Button><Button tone="primary" onClick={() => void reconcile(true)}>{t("common.retry")}</Button></div></div>}
       {!valid && <p className="partner-editor__validation" role="alert">{t("partners.invalidDraft")}</p>}
-      <div className="partner-editor__identity-row"><label className="field"><span>{t("partners.name")}</span><input required maxLength={200} value={draft.displayName} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} /></label><AvatarPicker ownerKey={ownerKey} value={draft.avatar} options={directory.avatarPresets} t={t} onPreparing={setAvatarPreparing} partner={baseline} disabled={saving || conflict} onChange={(avatar) => setDraft((current) => ({ ...current, avatar }))} /></div>
+      <div className="partner-editor__identity-row"><label className="field"><span>{t("partners.name")}</span><input required maxLength={200} value={draft.displayName} onChange={(event) => setDraft((current) => ({ ...current, displayName: event.target.value }))} /></label><AvatarPicker ownerKey={ownerKey} value={draft.avatar} options={directory.avatarPresets}
+        portraitVersion={directory.avatarPortraitVersion} locale={controller.state.effectiveLocale}
+        t={t} onPreparing={setAvatarPreparing} partner={baseline} disabled={saving || conflict} onChange={(avatar) => setDraft((current) => ({ ...current, avatar }))} /></div>
       <label className="field"><span>{t("partners.description")}</span><textarea rows={3} maxLength={12_000} value={draft.description} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} /></label>
       <label className="field"><span>{t("partners.identity")}</span><textarea required rows={9} maxLength={8_000} value={draft.identitySource} onChange={(event) => setDraft((current) => ({ ...current, identitySource: event.target.value }))} /><small>{t("partners.autosaveHelp")}</small></label>
       <label className="check-row"><CheckboxControl checked={draft.usesDirectoryDefaults} disabled={!draft.usesDirectoryDefaults && directory.defaultCapabilities === undefined} onChange={(event) => setDraft((current) => ({ ...current, usesDirectoryDefaults: event.target.checked, capabilities: event.target.checked ? directory.defaultCapabilities ?? current.capabilities : current.capabilities }))} /><span><strong>{t("partners.useDefaults")}</strong><small>{directory.defaultCapabilities === undefined ? t("partners.defaultsMissing") : t("partners.useDefaultsHelp")}</small></span></label>
@@ -1426,12 +1432,12 @@ function CapabilitiesEditor({ controller, value, snapshot, disabled = false, t, 
 }
 
 
-function inviteDraft(directory: PartnerDirectoryView, snapshot: AppSnapshot): PartnerDraftView {
+function inviteDraft(directory: PartnerDirectoryView, snapshot: AppSnapshot, nearby: readonly string[]): PartnerDraftView {
   const template = directory.templates[0];
   const usesDirectoryDefaults = directory.defaultCapabilities !== undefined;
   return {
     displayName: "",
-    avatar: directory.avatarPresets[0] ?? "orbit",
+    avatar: suggestPartnerAvatar(directory, nearby) ?? "orbit",
     identitySource: template?.identitySource ?? "",
     description: template?.description ?? "",
     templateId: template?.id ?? "general",
@@ -1531,6 +1537,7 @@ function editorDraft(partner: PartnerProfileView): PartnerEditorDraft {
 function validEditorDraft(draft: PartnerEditorDraft, directory: PartnerDirectoryView): boolean {
   return draft.displayName.trim().length > 0 && draft.displayName.trim().length <= 200
     && draft.description.length <= 12_000 && !draft.description.includes("\0")
+    && (typeof draft.avatar !== "string" || partnerAvatarAvailable(draft.avatar, directory))
     && (partnerAvatarInput(draft.avatar) || typeof draft.avatar !== "string" && "sha256" in draft.avatar)
     && draft.identitySource.trim().length > 0 && draft.identitySource.length <= 8_000
     && (!draft.usesDirectoryDefaults || directory.defaultCapabilities !== undefined)

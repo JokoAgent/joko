@@ -45,7 +45,7 @@ export function PartnerWorkingStatus({ controller, session, backgroundTaskIds, s
   const background = { sessionId: session.id, targetId: session.targetId, backendId: session.backendId, generation: session.generation,
     runId: "", attemptId: "", phase: "processing" as const };
   return <div className="partner-working-status" role="status" aria-live="polite">
-    <PartnerAvatar preset={partner.avatar} partner={partner} /><LoaderCircle className="partner-working-spinner" aria-hidden="true" />
+    <PartnerAvatar closeUp preset={partner.avatar} partner={partner} /><LoaderCircle className="partner-working-spinner" aria-hidden="true" />
     {waiting || session.state === "waiting" ? <PartnerWorkingStatusText key={`${scope}:waiting`} text={t("session.waiting")} />
       : <PartnerWorkingLabel controller={controller} partner={partner} status={backgroundOnly ? background : status!} ownerKey={ownerKey} t={t} />}
   </div>;

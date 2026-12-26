@@ -47,7 +47,7 @@ export function MobilePartnerConversationRow({ row, ownerKey, preset, partner, t
       ...(user ? [{ scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }] : [])
     ] }}>
       <View style={user ? styles.user : reply ? styles.reply : styles.inset}>
-        {reply && <View style={styles.portrait}><MobilePartnerAvatar preset={preset} partner={partner} colors={colors} size={28} /></View>}
+        {reply && <View style={styles.portrait}><MobilePartnerAvatar closeUp preset={preset} partner={partner} colors={colors} size={28} /></View>}
         <View style={styles.content}>{children}</View>
       </View>
     </Animated.View>

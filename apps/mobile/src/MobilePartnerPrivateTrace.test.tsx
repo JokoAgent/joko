@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerPrivateTrace, type MobilePartnerPrivateTraceProps } from "./MobilePartnerPrivateTrace";
 
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {

@@ -721,6 +721,7 @@ export interface PartnerDirectoryView {
   readonly updatedAt: number;
   readonly templates: readonly PartnerTemplateView[];
   readonly avatarPresets: readonly string[];
+  readonly avatarPortraitVersion?: number;
   readonly defaultCapabilities?: PartnerCapabilitiesView;
 }
 

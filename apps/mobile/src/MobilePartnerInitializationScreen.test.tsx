@@ -8,6 +8,7 @@ import type { MobilePartnerInitializationTransport } from "./mobile-partner-init
 import { profilePartner } from "./test/mobile-partner-profile";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("react-native", async () => {
   const React = await import("react");
   const element = (tag: string) => ({ children, accessibilityLabel, accessibilityRole, disabled, onPress }: {

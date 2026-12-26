@@ -31,7 +31,7 @@ export function WorkerIdentityPicker({ partners, selected, disabled, deviceName,
       {choices.map(({ partner, hint, id }) => <label key={partner.id}>
         <input type="radio" name={name} checked={isSelected(partner)} onChange={() => onChange(partner)}
           aria-describedby={hint ? id : undefined} />
-        <PartnerAvatar preset={partner.avatar ?? "orbit"} partner={partner.avatar && partner.avatarRevision !== undefined
+        <PartnerAvatar closeUp preset={partner.avatar ?? "orbit"} partner={partner.avatar && partner.avatarRevision !== undefined
           ? { id: partner.id, avatar: partner.avatar, revision: partner.avatarRevision } : undefined} />
         <span>{partner.displayName}</span>
       </label>)}

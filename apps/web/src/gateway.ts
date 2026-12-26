@@ -26497,6 +26497,7 @@ function mapPartnerDirectory(value: ProtoPartnerDirectory | undefined): PartnerD
     updatedAt: requiredContactTimestamp(value.updatedAt, "Partner directory update"),
     templates,
     avatarPresets: avatars,
+    ...(value.avatarPortraitVersion === undefined ? {} : { avatarPortraitVersion: value.avatarPortraitVersion }),
     ...(value.defaultCapabilities === undefined
       ? {} : { defaultCapabilities: mapPartnerCapabilities(value.defaultCapabilities) })
   };

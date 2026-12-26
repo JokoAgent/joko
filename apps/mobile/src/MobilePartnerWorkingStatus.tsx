@@ -45,7 +45,7 @@ export function MobilePartnerWorkingStatus({ status, partner, locale, colors, tr
   const label = useMobilePartnerWorkingCaption(partner, status, locale, transport) ?? mobileMessage(locale, `partnerWorking.${status.phase}`);
   return <View style={styles.row} accessibilityLiveRegion="polite" testID="partner.workingStatus">
     <View style={styles.avatar}>
-      <MobilePartnerAvatar preset={partner.avatar} partner={partner} colors={colors} size={AVATAR_SIZE} />
+      <MobilePartnerAvatar closeUp preset={partner.avatar} partner={partner} colors={colors} size={AVATAR_SIZE} />
       <MobilePartnerPresenceRing active color={colors.accent} size={AVATAR_SIZE} width={1.5} />
     </View>
     <View style={styles.dots} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"

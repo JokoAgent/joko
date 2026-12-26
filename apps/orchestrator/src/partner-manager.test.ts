@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
+import { partnerPortraitSvg, portraitLooks } from "@joko/contracts";
 import type { AdapterContext, NativeSessionBinding, PromptInput, BackendAdapter, DurableNativeDispatchPreparation } from "@joko/core";
 import {
   OperationalStore,
@@ -681,6 +682,27 @@ describe("PartnerManager", () => {
       profileVersion: 2,
       usesDirectoryDefaults: false
     });
+  });
+
+  it("validates a portrait before persisting it and projects the same SVG into the Partner home", async () => {
+    const fixture = await createFixture();
+    const input = createInput(fixture.partnerStore, "Mica");
+    const avatar = portraitLooks[2]!.id;
+    const invalid = avatar.slice(0, -1) + "z";
+    await expect(fixture.manager.createPartner({ ...input, avatar: invalid })).rejects.toMatchObject({ code: "PARTNER_AVATAR_INVALID" });
+    expect(fixture.partnerStore.directoryState().revision).toBe(input.expectedDirectoryRevision);
+    const created = await fixture.manager.createPartner({ ...input, avatar });
+    expect(created.avatar).toBe(avatar);
+    const file = join(fixture.homesRoot, readdirSync(fixture.homesRoot)[0]!, "AVATAR.svg");
+    expect(readFileSync(file, "utf8")).toBe(partnerPortraitSvg(avatar));
+    await expect(fixture.manager.updatePartner(created.id, created.revision, { avatar: invalid }))
+      .rejects.toMatchObject({ code: "PARTNER_AVATAR_INVALID" });
+    expect(readFileSync(file, "utf8")).toBe(partnerPortraitSvg(avatar));
+    const next = portraitLooks[4]!.id;
+    const edited = await fixture.manager.updatePartner(created.id, created.revision, { avatar: next });
+    expect(edited.avatar).toBe(next);
+    expect(readFileSync(file, "utf8")).toBe(partnerPortraitSvg(next));
+    expect(edited.canonicalSessionId).toBe(created.canonicalSessionId);
   });
 
   it("accepts a disabled-effort native sentinel for a model without an effort axis", async () => {

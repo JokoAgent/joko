@@ -32,7 +32,7 @@ export function MobilePartnerPrivateTrace({ preview, direction, peer, colors, lo
       {({ pressed }) => <View style={[styles.action,
         { borderColor: colors.border, backgroundColor: colors.surface },
         (disabled || pressed) && styles.dimmed]}>
-        {currentPeer && <MobilePartnerAvatar preset={currentPeer.avatar} partner={currentPeer} size={20} colors={colors} />}
+        {currentPeer && <MobilePartnerAvatar closeUp preset={currentPeer.avatar} partner={currentPeer} size={20} colors={colors} />}
         <Text numberOfLines={1} style={[styles.label, { color: colors.muted }]}>{label}</Text>
         <Text accessible={false} style={[styles.arrow, { color: colors.muted }]}>›</Text>
       </View>}

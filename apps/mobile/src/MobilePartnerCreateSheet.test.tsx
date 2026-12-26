@@ -13,6 +13,7 @@ const photo = vi.hoisted(() => ({ pick: vi.fn() }));
 const native = vi.hoisted(() => ({ os: "ios" as "ios" | "android", reduced: false, timing: vi.fn(),
   state: "active", listeners: new Set<(state: string) => void>(),
   dismiss: undefined as undefined | (() => void), systemClose: undefined as undefined | (() => void) }));
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("./mobile-partner-avatar", async (original) => ({ ...await original<typeof import("./mobile-partner-avatar")>(), pickMobilePartnerPhoto: photo.pick }));
 vi.mock("react-native", async () => {
   const React = await import("react");

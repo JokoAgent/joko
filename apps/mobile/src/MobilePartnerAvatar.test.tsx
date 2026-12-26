@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerAvatar, MobilePartnerAvatarProvider } from "./MobilePartnerAvatar";
 import type { MobilePartnerAvatarIdentity, MobilePartnerAvatarTransport } from "./mobile-partner-avatar";
 
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("react-native", async () => {
   const React = await import("react");
   return { View: ({ children }: { children: ReactNode }) => React.createElement("div", {}, children),

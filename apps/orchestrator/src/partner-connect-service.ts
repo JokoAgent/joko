@@ -508,6 +508,7 @@ function toProtoDirectory(view: PartnerDirectoryView): contract.PartnerDirectory
     updatedAt: toProtoTimestamp(view.state.updatedAt),
     templates: view.templates.map((template) => create(contract.PartnerTemplateSchema, template)),
     avatarPresets: [...view.avatarPresets],
+    avatarPortraitVersion: contract.PARTNER_PORTRAIT_VERSION,
     ...(view.state.defaultCapabilities === undefined
       ? {}
       : { defaultCapabilities: toProtoCapabilities(view.state.defaultCapabilities) })

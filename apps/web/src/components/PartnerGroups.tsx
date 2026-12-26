@@ -193,7 +193,7 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
           {!(detail.canContinue && message.id === detail.messages.at(-1)?.id && message.kind === groupWire.PartnerGroupMessageKind.ROUND_END) && <GroupMessage message={message} plans={detail.plans} group={group!} partners={partners} view={view} controller={controller} m={m} t={t} />}
         </Fragment>)}
         {group!.speakers.map(speaker => { const partner = partners.find(item => item.id === speaker.partnerId); return <article className="partner-group-message is-partner" key={`speaking:${speaker.partnerId}`} role="status">
-          <PartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{group!.members.find(member => member.partnerId === speaker.partnerId)?.name}</strong></header>
+          <PartnerAvatar closeUp preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{group!.members.find(member => member.partnerId === speaker.partnerId)?.name}</strong></header>
             <div className="partner-group-speaking"><Sparkles aria-hidden="true" />{speaker.activity === groupWire.PartnerGroupSpeakerActivity.PLANNING ? m.planning : speaker.activity === groupWire.PartnerGroupSpeakerActivity.STEP ? m.running : m.replying}</div>
           </div></article>; })}
         {detail.plans.filter(plan => plan.status === groupWire.PartnerGroupPlanStatus.WAITING && plan.id === (group!.openPlan?.id ?? detail.plans.at(-1)?.id)).map(plan => <GroupPlanFollowUp key={plan.id} plan={plan} group={group!} partners={partners} view={view} m={m} />)}
@@ -219,7 +219,7 @@ function GroupMessage({ message, plans, group, partners, view, controller, m, t 
     {message.content && <div className="partner-group-user-bubble">{groupWire.splitPartnerGroupMentionSegments(message.content, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <span key={index} className="partner-group-mention">{segment.text}</span> : segment.text)}</div>}
   </div></article>;
   return <article className="partner-group-message is-partner">
-    <PartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
+    <PartnerAvatar closeUp preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
       {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <StreamingMarkdown text={message.content} streaming={false} t={t} />}
       {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
       {message.files.length > 0 && <div className="partner-group-handoffs" aria-label={m.handoff}>{message.files.map(path => <ArtifactDownloadButton key={path} ownerKey={`${view.api.ownerKey}:${message.id}:${path}`} connectionOwner={controller.state.activeProfile} label={path} errorLabel={m.unavailable}

@@ -204,7 +204,7 @@ function MessageRow({ message, viewerPartnerId, partners, colors, locale }: {
 }) {
   const ownSide = message.senderPartnerId === viewerPartnerId;
   const sender = partners.find(partner => partner.partnerId === message.senderPartnerId);
-  const avatar = <MobilePartnerAvatar preset={sender?.avatar ?? "orbit"} partner={sender} colors={colors} size={28} />;
+  const avatar = <MobilePartnerAvatar closeUp preset={sender?.avatar ?? "orbit"} partner={sender} colors={colors} size={28} />;
   return <View testID={`partner.privateMessage.${ownSide ? "own" : "peer"}`}
     style={[styles.messageRow, ownSide ? styles.messageRowOwn : styles.messageRowPeer]}>
     {!ownSide && avatar}

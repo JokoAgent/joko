@@ -8,6 +8,7 @@ import type { TimelineRow } from "./timeline";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const { environment, animations } = vi.hoisted(() => ({ environment: { reduced: false }, animations: [] as Record<string, unknown>[] }));
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("react-native", async () => {
   const { createElement: element } = await import("react");
   const primitive = (tag: "span" | "div") => ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: unknown }) =>

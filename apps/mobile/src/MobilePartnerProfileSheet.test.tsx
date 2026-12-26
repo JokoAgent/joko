@@ -7,6 +7,7 @@ import type { MobilePartnerProfileSnapshot, MobilePartnerProfileTransport } from
 import { profilePartner, profileSnapshot } from "./test/mobile-partner-profile";
 import { type PartnerResumeEditor, PartnerMemoryEditor, type PartnerMemoryApi, type MemoryCatalog, type MemoryDetail } from "@joko/contracts";
 import { create } from "@bufbuild/protobuf";
+import { decodePartnerPortrait, partnerPortraitSvg } from "@joko/contracts";
 import { PartnerConnectionsEditor, type PartnerConnectionsApi, type ConnectionsDetail } from "@joko/contracts";
 import { PartnerSkillsEditor, type PartnerSkillsApi, type PersonalSkillDetail } from "@joko/contracts";
 import { GetPartnerNightlyLearningResponseSchema, NightlyLearningFrequency, PartnerNightlyLearningEditor, type PartnerNightlyLearningApi } from "@joko/contracts";
@@ -18,6 +19,7 @@ const alerts = vi.hoisted(() => ({ alert: vi.fn() }));
 const photo = vi.hoisted(() => ({ pick: vi.fn() }));
 const native = vi.hoisted(() => ({ state: "active", platform: "android", dismiss: undefined as (() => void) | undefined,
   requestClose: undefined as (() => void) | undefined, listeners: new Set<(state: string) => void>() }));
+vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
 vi.mock("./mobile-partner-avatar", async (original) => ({ ...await original<typeof import("./mobile-partner-avatar")>(), pickMobilePartnerPhoto: photo.pick }));
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -30,6 +32,7 @@ vi.mock("react-native", async () => {
   return { Platform: { get OS() { return native.platform; } }, Alert: { alert: alerts.alert }, AppState: { get currentState() { return native.state; },
     addEventListener: (_event: string, listener: (state: string) => void) => { native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) }; } },
     ActivityIndicator: () => null, Image: () => React.createElement("img"),
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
     FlatList: ({ data, renderItem, ListHeaderComponent, ListFooterComponent, ListEmptyComponent }: { data: readonly unknown[]; renderItem: (value: { item: unknown }) => ReactNode; ListHeaderComponent: ReactNode; ListFooterComponent?: ReactNode; ListEmptyComponent?: ReactNode }) => React.createElement("div", {}, ListHeaderComponent,
       ...data.map((item, index) => React.createElement("div", { key: index }, renderItem({ item }))), data.length === 0 ? ListEmptyComponent : null, ListFooterComponent),
     Modal: ({ visible, children, onDismiss, onRequestClose }: { visible: boolean; children: ReactNode; onDismiss?: () => void; onRequestClose?: () => void }) => {
@@ -303,6 +306,45 @@ describe("MobilePartnerProfileSheet", () => {
     await draw(true); await press("Search conversation"); await draw(false, transport("new-owner")); if (platform === "ios") await act(() => native.dismiss?.()); expect(search).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
   });
+  it("applies both poses to a profile draft, respects locks and sends only the selected preset ID", async () => {
+    const active = transport();
+    vi.mocked(active.load).mockResolvedValue({ ...profileSnapshot, options: { ...profileSnapshot.options, avatarPortraitVersion: 1 } });
+    await render(active);
+    await press("Customize avatar");
+    await press("Berry Pop");
+    await press("Eyewear · Wire frames");
+    await press("Frame color · Jade");
+    await press("Lenses · Dollars");
+    expect(container.querySelector('[aria-label="Lock Frame color"]')).toBeNull();
+    await press("Lenses · Clear");
+    await press("Lock Eyewear");
+    await press("Lock Lenses");
+    await press("Lock Frame color");
+    await press("Shuffle");
+    const pose = (name: string) => container.querySelector(`[aria-label="${name}"] svg`)?.getAttribute("data-portrait-xml");
+    const pair = [pose("Portrait"), pose("Close-up")];
+    await press("Use avatar");
+    expect(active.save).not.toHaveBeenCalled();
+    await press("Save Partner");
+    const id = vi.mocked(active.save).mock.calls[0]?.[1].avatar;
+    if (typeof id !== "string") throw new Error("Missing portrait preset");
+    expect(decodePartnerPortrait(id)).toMatchObject({ glasses: "gold", effect: "none", frameColor: "jade" });
+    expect(pair).toEqual([partnerPortraitSvg(id), partnerPortraitSvg(id, true)]);
+  });
+
+  it("retires an open portrait editor on owner change and hides it on older nodes", async () => {
+    const active = transport();
+    vi.mocked(active.load).mockResolvedValue({ ...profileSnapshot, options: { ...profileSnapshot.options, avatarPortraitVersion: 1 } });
+    await render(active);
+    await press("Customize avatar");
+    await press("Shuffle");
+    const next = transport("next");
+    await render(next);
+    expect(container.querySelector('[aria-label="Customize avatar"], [aria-label="Use avatar"]')).toBeNull();
+    expect(active.save).not.toHaveBeenCalled();
+    expect(next.save).not.toHaveBeenCalled();
+  });
+
   it("edits an introduction independently in the actual profile and saves its current owner", async () => {
     const active = transport(); await render(active);
     const input = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Introduction"]')!;

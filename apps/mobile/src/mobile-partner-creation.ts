@@ -1,4 +1,4 @@
-import { CapabilitySupport, PartnerLifecycle, PermissionMode, type PartnerDirectory, type PartnerProfile, type Snapshot } from "@joko/contracts";
+import { CapabilitySupport, PartnerLifecycle, PermissionMode, suggestPartnerAvatar, type PartnerDirectory, type PartnerProfile, type Snapshot } from "@joko/contracts";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import { projectMobilePartnerProfile } from "./mobile-partner-directory";
 import { defaultMobileModelEffort, resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
@@ -65,7 +65,8 @@ export function mobilePartnerCreationBackends(owner: Snapshot | undefined): read
 
 export function mobilePartnerCreationDraft(snapshot: MobilePartnerCreationSnapshot, selectedBackendId?: string): MobilePartnerCreationDraft | undefined {
   const backend = snapshot.backends.find((item) => item.backendId === selectedBackendId) ?? snapshot.backends[0];
-  const template = snapshot.options.templates[0]; const model = backend?.models[0]; const avatar = snapshot.options.avatarPresets[0];
+  const template = snapshot.options.templates[0]; const model = backend?.models[0];
+  const avatar = suggestPartnerAvatar(snapshot.options, snapshot.names.flatMap(item => item.avatarPreset ? [item.avatarPreset] : []));
   if (!backend || !template || !model || !avatar) return undefined;
   const defaults = snapshot.options.defaultCapabilities;
   const inherited = defaults?.modelChain[0]?.backendId === backend.backendId;

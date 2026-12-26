@@ -213,6 +213,7 @@ message PartnerAvatarImage {
 
 message PartnerAvatar {
   oneof value {
+    // Opaque built-in id, including a versioned portrait id when supported.
     string preset_id = 1;
     PartnerAvatarImage image = 2;
   }
@@ -389,6 +390,8 @@ message PartnerDirectory {
   repeated PartnerTemplate templates = 6;
   repeated string avatar_presets = 7;
   optional PartnerCapabilities default_capabilities = 8;
+  // Absent on nodes that only accept the advertised fixed presets and photos.
+  optional uint32 avatar_portrait_version = 9;
 }
 
 message PartnerDraft {

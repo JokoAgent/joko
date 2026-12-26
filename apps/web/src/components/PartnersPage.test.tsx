@@ -26,7 +26,7 @@ import {
 } from "../model.js";
 import { PartnersPage, PartnerSettingsDialog } from "./PartnersPage.js";
 import { translate } from "../i18n.js";
-import { ListPartnerGroupsResponseSchema, type PartnerGroupApi } from "@joko/contracts";
+import { decodePartnerPortrait, ListPartnerGroupsResponseSchema, type PartnerGroupApi } from "@joko/contracts";
 import type { ConnectionsDetail, PartnerConnectionsApi, PartnerSkillsApi, PersonalSkillDetail } from "@joko/contracts";
 import { requestPartnerNavigationLeave } from "../partner-navigation-leave.js";
 import { observePrivateThreadHeaders } from "./partner-private-thread.test-support.js";
@@ -667,6 +667,32 @@ describe("PartnersPage", () => {
     expect(view.host.querySelector(".partner-card__working")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it("offers a different invitation preset and saves a customized frame only after applying it", async () => {
+    const roster = [partner({ avatar: "orbit" })];
+    const catalog = { partners: roster, directory: { ...directory(), avatarPortraitVersion: 1 } };
+    const createPartner = vi.fn<NonNullable<AppController["createPartner"]>>(async () => ({ partner: partner({ id: "two" }), directory: catalog.directory }));
+    await mount({ partners: roster, createPartner, controllerOverrides: { listPartners: vi.fn(async () => catalog) } });
+    await act(async () => button(document.body, "partners.invite").click());
+    const invite = required(document.body.querySelector<HTMLElement>("[role='dialog']"));
+    expect(invite.querySelector(".partner-avatar-picker .is-selected .partner-avatar--spark")).toBeTruthy();
+    await act(async () => button(invite, "Customize avatar").click());
+    const studio = required(document.body.querySelector<HTMLElement>(".portrait-dialog"));
+    await act(async () => button(studio, "Berry Pop").click());
+    await act(async () => required(studio.querySelector<HTMLButtonElement>('[aria-label="Frame color"] [aria-label="Jade"]')).click());
+    expect(createPartner).not.toHaveBeenCalled();
+    await act(async () => button(studio, "Use avatar").click());
+    const name = required(invite.querySelector<HTMLInputElement>("input[required]"));
+    await act(async () => {
+      setNativeValue(name, "Nova");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { button(invite, "partners.invite").click(); await settle(); });
+    expect(createPartner).toHaveBeenCalledOnce();
+    const avatar = createPartner.mock.calls[0]![1].avatar;
+    if (typeof avatar !== "string") throw new Error("Missing invited portrait");
+    expect(decodePartnerPortrait(avatar)).toMatchObject({ glasses: "candy", frameColor: "jade" });
+  });
+
   it("invites from a template and archives then restores the same durable profile", async () => {
     const first = partner();
     let directoryValue = directory();
@@ -684,6 +710,7 @@ describe("PartnersPage", () => {
 
     await act(async () => button(document.body, "partners.invite").click());
     const invite = required(document.body.querySelector<HTMLElement>("[role='dialog']"));
+    expect(invite.querySelector(".partner-avatar-edit")).toBeNull();
     const name = required(invite.querySelector<HTMLInputElement>("input[required]"));
     await act(async () => {
       setNativeValue(name, "Nova");
