@@ -111,11 +111,11 @@ describe("ExternalSessionImportPanel", () => {
     localStorage.removeItem(dismissal);
   });
 
-  it("offers a verified folder selection without treating an unconfirmed folder as missing", async () => {
-    const scan = async () => create(ScanExternalSessionsResponseSchema, {
+  it.each([false, true])("offers a verified folder selection without treating an unconfirmed folder as missing (rescan=%s)", async rescan => {
+    const scan: ExternalSessionImportClient["scan"] = async options => create(ScanExternalSessionsResponseSchema, {
       candidates: [
         { key: "claude:ok", title: "Available" },
-        { key: "claude:slow", title: "Slow", directoryUnconfirmed: true },
+        { key: "claude:slow", title: "Slow", directoryUnconfirmed: !options?.force },
         { key: "claude:gone", title: "Gone", missingDir: true }
       ]
     });
@@ -132,8 +132,17 @@ describe("ExternalSessionImportPanel", () => {
       Array.from(container.querySelectorAll("button")).find(item => item.textContent === label)!.click();
     });
     await click("Select tasks with verified folders");
-    await click("Import selected (1)");
-    expect(start).toHaveBeenCalledWith(["claude:ok"]);
+    expect(container.textContent).toContain("Import selected (1)");
+    if (rescan) {
+      await click("Scan external tools");
+      expect(container.textContent).not.toContain("Folder not verified");
+      expect(container.textContent?.match(/Folder missing/gu)).toHaveLength(1);
+      expect(container.textContent).toContain("Import selected (1)");
+      await click("Select tasks with verified folders");
+    }
+    await click(rescan ? "Import selected (2)" : "Import selected (1)");
+    expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(rescan ? ["claude:ok", "claude:slow"] : ["claude:ok"]);
   });
 
   it("keeps the project scan and quick selection tied to its visible 7- and 30-day history", async () => {
