@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import type {
   AdapterContext,
@@ -179,11 +180,15 @@ describe("scheduled isolated workspaces", () => {
     const fixture = await createFixture(adapter);
     const scheduler = new ScheduleCoordinator(fixture.store, fixture.host);
     fixture.store.upsertSchedule(worktreeSchedule("fresh-attention"));
+    const send = vi.spyOn(adapter, "send");
     const result = await scheduler.runNowWithResult("fresh-attention", "attention");
     await adapter.entered;
     const sessionId = result.sessionId!;
     const session = fixture.store.getSession(sessionId);
     try {
+      expect(send.mock.calls[0]?.[1]).toMatchObject({
+        activeLocalWorktree: true, target: { workspaceRoot: session.descriptor.worktree!.path }
+      });
       if (outcome === "notify") {
         const queue = fixture.store.findQueueItemByRunId(sessionId, result.runId)!;
         expect(fixture.store.getRun(result.runId).descriptor).toMatchObject({ state: "queued", activeAttemptId: queue.attemptId });
@@ -948,7 +953,7 @@ async function createFixture(
   return { directory, store, artifacts, adapter, worktrees, host, notifications };
 }
 
-class FakeSessionWorktrees {
+class FakeSessionWorktrees implements Pick<SessionWorktreeCoordinator, "activeWorkspacePath"> {
   readonly acquisitions: AcquireSessionWorktreeInput[] = [];
   readonly releases: string[] = [];
   readonly parked: string[] = [];
@@ -980,6 +985,12 @@ class FakeSessionWorktrees {
       acquiredAt: now,
       updatedAt: now
     };
+  }
+
+  activeWorkspacePath(sessionId: string, expected: SessionWorktreeBinding): string | undefined {
+    const current = this.#store.findSessionWorktree(sessionId);
+    return current?.state === "active" && !current.remote && !current.checkoutPending && isDeepStrictEqual(current, expected)
+      ? current.path : undefined;
   }
 
   effectiveTarget(session: StoredSession): TargetDescriptor {
