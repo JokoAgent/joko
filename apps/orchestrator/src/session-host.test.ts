@@ -114,6 +114,7 @@ import { isSilentTaskRun } from "./session-task-activity.js";
 import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCapture, type PartnerLearningHostPort } from "./session-host.js";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { OperationalWorkspaceSnapshotRepository } from "./operational-workspace-snapshots.js";
 import { WorkspaceChangeSetService } from "./workspace-change-set.js";
 import { DurableWorkspaceRunCapture } from "./workspace-run-capture.js";
@@ -15158,6 +15159,82 @@ describe("SessionHost", () => {
     await expect(f.host.forkVisibleHistory(changed)).rejects.toThrow();
     expect(f.store.getOperation(changed.operationId).error).toMatchObject({ message: expect.stringContaining("prefix changed") });
     expect(f.store.listSessions({ includeArchived: true })).toHaveLength(count);
+  });
+
+  it.each(["native", "handoff"] as const)("adopts only the original paired history fork (%s) with both receipts and no borrowed connection", async mode => {
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability =>
+      capability.key === "permission.modes" ? { ...capability, options: ["ask"] } : capability) });
+    vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
+    const { store, host, connection } = await createFixture(adapter);
+    const id = (await host.createSession({ operationId: "peer-source", connection, targetId: "target-one", title: "Original",
+      providerId: "test", modelId: "text", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const source = store.getSession(id).descriptor;
+    for (const [index, role] of (["assistant", "user"] as const).entries()) {
+      store.appendEvent({ id: "event-" + role, backendId: source.backendId, targetId: source.targetId, sessionId: id,
+        generation: source.binding.generation, emittedAt: 100 + index, traceId: "history:" + role,
+        payload: { type: "message_complete", role, blocks: [{ kind: "text", text: "Visible " + role }],
+          nativeHistory: { identity: { entryId: "native-" + role, ...(index && { parentEntryId: "native-assistant" }) } } },
+        metadata: { namespace: "joko.native_history", fields: {
+          [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: nativeBindingFingerprint(source.binding.opaqueRef)
+        } }
+      });
+    }
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host });
+    const action = create(contract.TaskControlPeerForkSchema, { ownerScope: "b".repeat(64), forkId: randomUUID(), eventId: "event-user",
+      ...(mode === "handoff" && { target: { agentKind: "pi", model: "text", providerId: "test" } }) });
+    const route = { serverId: "owner-computer", controllerDeviceId: "owner-device", signal: new AbortController().signal };
+    const check = vi.fn();
+    const call = (overrides = {}, origin = route) => provider.executeRemoteTaskChange(id, { case: "fork",
+      value: create(contract.TaskControlPeerForkSchema, { ...action, ...overrides }) }, check, origin);
+    const missing = { case: "failure", value: contract.TaskControlPeerFailure.NOT_FOUND };
+    expect(await call({ checkResult: true })).toEqual(missing);
+    expect(await provider.executeRemoteTaskChange(id, { case: "fork", value: action }, check)).toEqual({
+      case: "failure", value: contract.TaskControlPeerFailure.PERMISSION_DENIED
+    });
+    const receipt = await call();
+    const failures = store.listOperations({ status: "failed" }).map(row => [row.kind, row.error]);
+    expect(receipt, JSON.stringify(failures)).toMatchObject({ case: "forked", value: { historyHandoff: mode === "handoff" } });
+    if (receipt.case !== "forked") throw new Error("Missing fork result.");
+    expect(await call({ checkResult: true })).toEqual(receipt);
+    expect(await call()).toEqual(receipt);
+    for (const origin of [{ ...route, serverId: "other" }, { ...route, controllerDeviceId: "other" }]) {
+      expect(await call({ checkResult: true }, origin)).toEqual(missing);
+    }
+    for (const change of [{ ownerScope: "c".repeat(64) }, { eventId: "event-assistant" }]) {
+      expect(await call(change)).toEqual({ case: "failure", value: contract.TaskControlPeerFailure.REQUEST_CONFLICT });
+    }
+    const child = receipt.value.sessionId;
+    expect(store.getSession(child).descriptor.derivationOrigin).toMatchObject({ kind: "fork", sourceSessionId: id, sourceEventId: "event-user" });
+    expect(store.listRuns({ sessionId: child })).toEqual([]);
+    expect(store.listSessions({ includeArchived: true })).toHaveLength(2);
+    const [parent] = store.listOperations({ kind: "forkSession" });
+    expect(parent?.connectionId).toBeUndefined();
+    expect(parent).toMatchObject({ status: "completed", response: { entityId: child }, body: { childOperationId: expect.any(String) } });
+    const nested = store.getOperation((parent!.body as { childOperationId: string }).childOperationId);
+    expect(nested.connectionId).toBeUndefined();
+    expect(nested).toMatchObject({ status: "completed", response: { sessionId: child }, body: { peerHistoryRequest: parent!.id } });
+    expect(check).toHaveBeenCalled();
+    const revoked = new AbortController();
+    const during = { ...route, signal: revoked.signal };
+    if (mode === "handoff") {
+      const createTask = adapter.createSession.bind(adapter);
+      vi.spyOn(adapter, "createSession").mockImplementationOnce(async (...args) => {
+        const result = await createTask(...args);
+        revoked.abort();
+        return result;
+      });
+    } else {
+      const createBranch = adapter.fork.bind(adapter);
+      vi.spyOn(adapter, "fork").mockImplementationOnce(async (...args) => {
+        const result = await createBranch(...args);
+        revoked.abort();
+        return result;
+      });
+    }
+    expect(await call({ forkId: randomUUID() }, during)).toMatchObject({ case: "failure" });
+    expect(revoked.signal.aborted).toBe(true);
+    expect(store.listSessions({ includeArchived: true })).toHaveLength(2);
+    expect(await call({ checkResult: true })).toEqual(receipt);
   });
 
   it("passes the exact formal Pi source row without changing legacy derivations", async () => {

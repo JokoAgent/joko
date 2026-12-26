@@ -53,7 +53,7 @@ export async function startServiceDevicePeerAgent(application: OrchestratorAppli
           ? withHistoryReadPeerPort(grouped, { execute: (tool, args, signal) => application.executeRemoteHistoryQuery!(tool, args, signal) })
           : grouped;
         return application.executeRemoteTaskChange
-          ? withTaskControlPeerPort(history, application.executeRemoteTaskChange) : history;
+          ? withTaskControlPeerPort(history, application.executeRemoteTaskChange, undefined, config.controllerServerId) : history;
       }
     }),
     runtimeExecutables: await createServiceDevicePeerRuntimeExecutables(application.config)

@@ -122,7 +122,7 @@ export class HostedAgentDesktopDelegates {
                 throw new ConnectError("The Desktop control route changed.", Code.PermissionDenied);
               }
             };
-          }) : history;
+          }, this.options.serverId) : history;
           let captured!: Delegate;
           const unsubscribe = this.options.connections.onRevoked(authority.connection.id, () => {
             void this.#retire(captured).catch(() => {});

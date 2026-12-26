@@ -3,7 +3,7 @@ import { create, equals, fromBinary, isMessage, toBinary } from "@bufbuild/proto
 import {
   DevicePeerCapabilityKind, DevicePeerCommandSchema, DevicePeerEffectKind, DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod,
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
-  type TaskControlPeerChange, type TaskControlPeerReceipt, type TaskControlPeerRequest
+  type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
@@ -11,13 +11,21 @@ import type { DevicePeerOwner } from "./device-peer-owner.js";
 
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
-export type TaskChange = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
+export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" }>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
-export type ExecutePeerTaskChange = (sessionId: string, change: TaskChange, assertCurrent: () => void) => Promise<TaskChangeResult>;
+export interface PeerTaskOrigin {
+  readonly serverId: string;
+  readonly controllerDeviceId: string;
+  readonly signal: AbortSignal;
+}
+export type ExecutePeerTaskChange = (sessionId: string, change: PeerTaskCommand, assertCurrent: () => void,
+  origin?: PeerTaskOrigin) => Promise<TaskChangeResult>;
 export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string) => {
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
+  fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
 };
 
 const errors = {
@@ -26,6 +34,10 @@ const errors = {
   REMOTE_DEVICE_OFFLINE: "That computer is offline.",
   REMOTE_ACCESS_REVOKED: "The original control authorization or device route changed before dispatch.",
   REMOTE_RESULT_UNKNOWN: "The task may have changed. Check its current state before deciding whether to retry.",
+  REQUEST_CONFLICT: "This UUID belongs to a different fork request.",
+  FORK_FAILED: "The original fork failed.",
+  MODEL_UNAVAILABLE: "The selected model is unavailable on the task computer.",
+  FORK_UNSUPPORTED_HISTORY: "Choose a settled native message or an explicit handoff model.",
   INVALID_ARGS: "The remote computer rejected the task parameters.",
   PERMISSION_DENIED: "The task is not available for remote control.",
   NOT_FOUND: "The remote task was not found.",
@@ -43,17 +55,43 @@ function failure(code: Failure) {
     case Failure.PRECONDITION_FAILED: return new TaskControlError("PRECONDITION_FAILED");
     case Failure.HOST_NOT_READY: return new TaskControlError("HOST_NOT_READY");
     case Failure.INVALID_ARGS: return new TaskControlError("INVALID_ARGS");
+    case Failure.REQUEST_CONFLICT: return new TaskControlError("REQUEST_CONFLICT");
+    case Failure.FORK_FAILED: return new TaskControlError("FORK_FAILED");
+    case Failure.MODEL_UNAVAILABLE: return new TaskControlError("MODEL_UNAVAILABLE");
+    case Failure.FORK_UNSUPPORTED_HISTORY: return new TaskControlError("FORK_UNSUPPORTED_HISTORY");
     default: return new TaskControlError("REMOTE_RESULT_UNKNOWN");
   }
 }
 
-function validRequest(request: TaskControlPeerRequest): request is TaskControlPeerRequest & { change: TaskChange } {
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const identifier = (s: string, max: number) => s.length > 0 && s.length <= max && s.trim() === s && !/[\u0000-\u001f\u007f]/u.test(s);
+const localTask = (id: string) => identifier(id, 256) && !id.includes("::");
+
+function validFork(input: TaskControlPeerFork): boolean {
+  const { target } = input;
+  return !input.$unknown?.length && uuid.test(input.forkId) && /^[a-f0-9]{64}$/u.test(input.ownerScope)
+    && identifier(input.eventId, 512) && (!target || !target.$unknown?.length
+      && ["pi", "codex", "claude-code", "acp"].includes(target.agentKind) && identifier(target.model, 512)
+      && (target.providerId === undefined || identifier(target.providerId, 512))
+      && (target.effort === undefined || identifier(target.effort, 64))
+      && (target.speed.case !== "ultrafast" || target.speed.value));
+}
+
+function validRequest(request: TaskControlPeerRequest): request is TaskControlPeerRequest & { change: PeerTaskCommand } {
   const { sessionId, change } = request;
-  return !request.$unknown?.length && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(request.requestId)
-    && sessionId.length > 0 && sessionId.length <= 256 && sessionId.trim() === sessionId && !/::|[\u0000-\u001f\u007f]/u.test(sessionId)
+  return !request.$unknown?.length && uuid.test(request.requestId) && localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
+      || change.case === "fork" && validFork(change.value)
       || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
       || change.case === "snoozedUntilMs" && change.value > 0n && change.value <= 8_640_000_000_000_000n);
+}
+
+function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand }, result: TaskChangeResult): boolean {
+  if (result.case === "failure") return true;
+  if (request.change.case === "fork") return result.case === "forked" && !result.value.$unknown?.length
+    && localTask(result.value.sessionId) && result.value.sessionId !== request.sessionId
+    && result.value.historyHandoff === !!request.change.value.target;
+  return result.case === "changed" && confirmed(request.change, result.value);
 }
 
 function confirmed(request: TaskChange, result: TaskControlPeerChange): boolean {
@@ -80,40 +118,50 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       throw new TaskControlError("REMOTE_UNSUPPORTED");
     }
     const authority = peers.capture(connection, target, required);
+    const send = async (id: string, change: PeerTaskCommand, signal?: AbortSignal) => {
+      const request = create(TaskControlPeerRequestSchema, { requestId: randomUUID(), sessionId: id, change });
+      if (!validRequest(request)) throw new TaskControlError("INVALID_ARGS");
+      const requestBytes = toBinary(TaskControlPeerRequestSchema, request);
+      const timeout = AbortSignal.timeout(30_000);
+      const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      try { authority.assertCurrent(required); active.throwIfAborted(); }
+      catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
+      try {
+        const response = await peers.dispatch(authority, {
+          requestId: request.requestId, capability: "task_control", effectKind: "side_effect", action: "invokeHostedAgent", signal: active,
+          payload: create(DevicePeerCommandSchema, {
+            capability: DevicePeerCapabilityKind.TASK_CONTROL, effect: DevicePeerEffectKind.SIDE_EFFECT,
+            action: { case: "invokeHostedAgent", value: { method: HostedAgentPeerMethod.TASK_CONTROL, requestBytes } }
+          })
+        });
+        active.throwIfAborted();
+        authority.assertCurrent(required);
+        if (response.outcome !== "completed" || response.requestId !== request.requestId) throw failure(Failure.RESULT_UNKNOWN);
+        const payload = response.value as { case?: unknown; value?: unknown } | undefined;
+        if (payload?.case !== "hostedAgent" || !isMessage(payload.value, DevicePeerHostedAgentResultSchema)
+          || payload.value.responseBytes.byteLength > responseLimit) throw failure(Failure.RESULT_UNKNOWN);
+        const receipt = fromBinary(TaskControlPeerReceiptSchema, payload.value.responseBytes);
+        if (receipt.$unknown?.length || !receipt.original || !validRequest(receipt.original)
+          || !equals(TaskControlPeerRequestSchema, request, receipt.original)) throw failure(Failure.RESULT_UNKNOWN);
+        if (receipt.result.case === "failure") throw failure(receipt.result.value);
+        if (!validResult(request, receipt.result)) throw failure(Failure.RESULT_UNKNOWN);
+        return receipt.result;
+      } catch (error) {
+        if (error instanceof TaskControlError) throw error;
+        // After dispatch neither disconnect nor a malformed receipt proves rejection.
+        throw failure(Failure.RESULT_UNKNOWN);
+      }
+    };
     return {
       async apply(id, change, signal) {
-        const request = create(TaskControlPeerRequestSchema, { requestId: randomUUID(), sessionId: id, change });
-        if (!validRequest(request)) throw new TaskControlError("INVALID_ARGS");
-        const requestBytes = toBinary(TaskControlPeerRequestSchema, request);
-        const timeout = AbortSignal.timeout(30_000);
-        const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
-        try { authority.assertCurrent(required); active.throwIfAborted(); }
-        catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
-        try {
-          const response = await peers.dispatch(authority, {
-            requestId: request.requestId, capability: "task_control", effectKind: "side_effect", action: "invokeHostedAgent", signal: active,
-            payload: create(DevicePeerCommandSchema, {
-              capability: DevicePeerCapabilityKind.TASK_CONTROL, effect: DevicePeerEffectKind.SIDE_EFFECT,
-              action: { case: "invokeHostedAgent", value: { method: HostedAgentPeerMethod.TASK_CONTROL, requestBytes } }
-            })
-          });
-          active.throwIfAborted();
-          authority.assertCurrent(required);
-          if (response.outcome !== "completed" || response.requestId !== request.requestId) throw failure(Failure.RESULT_UNKNOWN);
-          const payload = response.value as { case?: unknown; value?: unknown } | undefined;
-          if (payload?.case !== "hostedAgent" || !isMessage(payload.value, DevicePeerHostedAgentResultSchema)
-            || payload.value.responseBytes.byteLength > responseLimit) throw failure(Failure.RESULT_UNKNOWN);
-          const receipt = fromBinary(TaskControlPeerReceiptSchema, payload.value.responseBytes);
-          if (receipt.$unknown?.length || !receipt.original || !validRequest(receipt.original)
-            || !equals(TaskControlPeerRequestSchema, request, receipt.original)) throw failure(Failure.RESULT_UNKNOWN);
-          if (receipt.result.case === "failure") throw failure(receipt.result.value);
-          if (receipt.result.case !== "changed" || !confirmed(change, receipt.result.value)) throw failure(Failure.RESULT_UNKNOWN);
-          return receipt.result.value;
-        } catch (error) {
-          if (error instanceof TaskControlError) throw error;
-          // After dispatch neither disconnect nor a malformed receipt proves rejection.
-          throw failure(Failure.RESULT_UNKNOWN);
-        }
+        const result = await send(id, change, signal);
+        if (result.case !== "changed") throw failure(Failure.RESULT_UNKNOWN);
+        return result.value;
+      },
+      async fork(id, value, signal) {
+        const result = await send(id, { case: "fork", value }, signal);
+        if (result.case !== "forked") throw failure(Failure.RESULT_UNKNOWN);
+        return result.value;
       }
     };
   };
@@ -122,7 +170,7 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
 /** Only installed by the task owner. Generic native-agent and history ports
  * cannot interpret this command. The device identity comes from the route. */
 export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute: ExecutePeerTaskChange,
-  capture?: (controllerDeviceId: string) => () => void): DevicePeerNativeAgentPort {
+  capture?: (controllerDeviceId: string) => () => void, controllerServerId?: string): DevicePeerNativeAgentPort {
   const lifetime = new AbortController();
   return {
     supportsHistoryRead: base.supportsHistoryRead, supportsExtensionSync: base.supportsExtensionSync,
@@ -136,9 +184,11 @@ export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute
       assertCurrent();
       const original = fromBinary(TaskControlPeerRequestSchema, bytes);
       if (!validRequest(original)) throw new TaskControlError("INVALID_ARGS");
-      const result = await execute(original.sessionId, original.change, assertCurrent);
+      const result = await execute(original.sessionId, original.change, assertCurrent, controllerServerId ? {
+        serverId: controllerServerId, controllerDeviceId: principal.controllerDeviceId, signal: AbortSignal.any([signal, lifetime.signal])
+      } : undefined);
       assertCurrent();
-      if (result.case === "changed" && !confirmed(original.change, result.value)) throw failure(Failure.RESULT_UNKNOWN);
+      if (!validResult(original, result)) throw failure(Failure.RESULT_UNKNOWN);
       const receipt = toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original, result }));
       if (receipt.byteLength > responseLimit) throw failure(Failure.RESULT_UNKNOWN);
       return receipt;

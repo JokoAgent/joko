@@ -129,6 +129,7 @@ import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoffTokens, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
+import { assertHistoryAuthority, claimHistoryEffect, completeHistoryEffect, PeerHistoryAuthority, type HistoryAuthority } from "./history-operation-authority.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { historyRunCapture, workspaceIdFor } from "./workspace-run-capture.js";
 import type { HistoryRewindScope, WorkspaceChangeSetService } from "./workspace-change-set.js";
@@ -828,7 +829,16 @@ export interface CreateServiceSessionInput {
   readonly onMessagingAdmitted?: (store: OperationalStore, session: StoredSession) => void;
 }
 
-type SessionCreationInput = CreateSessionInput | CreateScheduledSessionInput | CreateServiceSessionInput;
+interface PeerHistoryCreation extends CreateServiceSessionInput {
+  readonly serviceKind: "session_handoff";
+  readonly historyFork: NonNullable<CreateSessionInput["historyFork"]>;
+  readonly peerHistory: PeerHistoryAuthority;
+  readonly requestOperationId: string;
+  readonly signal?: AbortSignal;
+  readonly assertServiceScope: () => void;
+}
+
+type SessionCreationInput = CreateSessionInput | CreateScheduledSessionInput | CreateServiceSessionInput | PeerHistoryCreation;
 
 interface ServiceCreationRuntimePromptInput {
   readonly sessionId: string;
@@ -864,7 +874,7 @@ export interface DeriveSessionInput {
   readonly requestOperationId?: string;
   readonly assertCurrent?: () => void;
   readonly signal?: AbortSignal;
-  readonly connection: ConnectionRecord;
+  readonly connection: HistoryAuthority;
   readonly sourceSessionId: string;
   readonly title: string;
   readonly entryId?: string;
@@ -5618,7 +5628,7 @@ export class SessionHost {
 
   async mutate<T>(input: {
     readonly operationId: string;
-    readonly connection: ConnectionRecord;
+    readonly connection: HistoryAuthority;
     readonly kind: string;
     readonly body: unknown;
     readonly commit: (store: OperationalStore) => T;
@@ -5652,6 +5662,7 @@ export class SessionHost {
       await this.adoptPendingNativeSessionDerivationForSession(input.sessionLifecycleFenceId);
     }
     if (input.effect === undefined && input.complete === undefined) {
+      if (input.connection instanceof PeerHistoryAuthority) throw new AuthorizationError("Paired history requires a deferred effect.");
       const execution = this.#store.runAuthorizedOperation(
         input.connection.id,
         input.connection.authKeyDigest,
@@ -5661,9 +5672,7 @@ export class SessionHost {
       try { input.afterCommit?.(execution); } catch { /* Durable truth remains authoritative. */ }
       return execution;
     }
-    const claim = this.#store.claimAuthorizedDeferredEffectOperation<T>(
-      input.connection.id,
-      input.connection.authKeyDigest,
+    const claim = claimHistoryEffect<T>(this.#store, input.connection,
       { id: input.operationId, kind: input.kind, body: input.body },
       input.precondition === undefined ? undefined : (store) => input.precondition!(store)
     );
@@ -5696,9 +5705,7 @@ export class SessionHost {
       }
       if (input.effect !== undefined) await input.effect();
       const commit = (finalize?: (store: OperationalStore) => void): OperationExecution<T> =>
-        this.#store.completeAuthorizedDeferredEffectOperation<T>(
-          input.connection.id,
-          input.connection.authKeyDigest,
+        completeHistoryEffect<T>(this.#store, input.connection,
           claim.operation.id,
           claim.operation.bodyHash,
           (store) => {
@@ -7403,16 +7410,16 @@ export class SessionHost {
   async forkVisibleHistory(input: {
     readonly signal?: AbortSignal;
     readonly assertCurrent?: () => void;
-    readonly operationId: string; readonly requestOperationId?: string; readonly connection: ConnectionRecord; readonly source: HistoryForkSource;
+    readonly operationId: string; readonly requestOperationId?: string; readonly connection: HistoryAuthority; readonly source: HistoryForkSource;
     readonly title: string; readonly backendId: string; readonly providerId: string; readonly modelId: string;
     readonly effort?: string; readonly fastMode: boolean | "ultrafast";
   }): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
-    this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+    assertHistoryAuthority(this.#store, input.connection);
     input.assertCurrent?.();
     const source = this.historyForkSource(input.source);
     const remote = this.#store.getBackend(input.backendId).descriptor.adapterKind === "hosted";
-    const paired = remote ? this.#captureHistoryForkTarget?.(input.backendId, input.providerId, input.modelId, input.connection.deviceId) : undefined;
+    const paired = remote && !(input.connection instanceof PeerHistoryAuthority) ? this.#captureHistoryForkTarget?.(input.backendId, input.providerId, input.modelId, input.connection.deviceId) : undefined;
     if (remote && !paired) throw new StoreError("The history fork requires an authorized execution device.");
     const assertTarget = () => {
       input.assertCurrent?.();
@@ -7428,11 +7435,21 @@ export class SessionHost {
     };
     assertTarget();
     const prefix = readHistoryForkPrefix(this.#store, input.source, this.hasDurableSessionWork(source.id));
-    return this.createSession({ operationId: input.operationId, requestOperationId: input.requestOperationId, connection: input.connection, targetId: source.targetId,
-      signal: input.signal,
+    const creation = { operationId: input.operationId, targetId: source.targetId, signal: input.signal,
       title: input.title, historyFork: { source: input.source, backendId: input.backendId, sourceScope: historyForkSourceScope(source), prefixDigest: prefix.digest, assertTarget },
       providerId: input.providerId, modelId: input.modelId, effort: input.effort, fastMode: input.fastMode,
-      permissionMode: source.permissionMode, planMode: source.planMode });
+      permissionMode: source.permissionMode, planMode: source.planMode };
+    if (input.connection instanceof PeerHistoryAuthority) {
+      const peerHistory = input.connection;
+      if (!input.requestOperationId || input.operationId !== historyForkOperationId(input.requestOperationId)
+        || isPersonalDevelopmentTarget(this.#store.getTarget(source.targetId))) {
+        throw new AuthorizationError("An original paired history fork is required.");
+      }
+      return this.createSessionOnce({ ...creation, peerHistory, requestOperationId: input.requestOperationId,
+        serviceKind: "session_handoff", assertServiceScope: () => { peerHistory.assertCurrent(); assertTarget(); }
+      } satisfies PeerHistoryCreation);
+    }
+    return this.createSession({ ...creation, requestOperationId: input.requestOperationId, connection: input.connection });
   }
 
   historyForkSourceAllowed(stored: StoredSession): boolean {
@@ -7485,7 +7502,13 @@ export class SessionHost {
       if (source.descriptor.binding.generation !== input.expectedGeneration) throw new StoreError("The message fork source generation changed.");
       assertSourceMessage(store);
     };
+    const peerHistory = input.connection instanceof PeerHistoryAuthority ? input.connection : undefined;
+    if (peerHistory && (input.kind !== "fork" || !input.messageFork || input.sideChat || !input.requestOperationId
+      || input.operationId !== historyForkOperationId(input.requestOperationId) || !input.sourceMessage || !fencedMessageFork)) {
+      throw new AuthorizationError("An original paired message fork is required.");
+    }
     const logicalBody = {
+      ...(peerHistory && { peerHistoryOwner: peerHistory.id, peerHistoryRequest: input.requestOperationId }),
       sourceSessionId: input.sourceSessionId,
       title: input.title,
       kind: input.kind,
@@ -7496,9 +7519,7 @@ export class SessionHost {
         sourceEventId: sourceMessage.eventId
       })
     };
-    const claim = this.#store.claimAuthorizedDeferredEffectOperation<{ readonly sessionId: string }>(
-      input.connection.id,
-      input.connection.authKeyDigest,
+    const claim = claimHistoryEffect<{ readonly sessionId: string }>(this.#store, input.connection,
       { id: input.operationId, kind: `${input.kind}_session`, body: logicalBody },
       (store) => {
         const source = store.getSession(input.sourceSessionId);
@@ -7571,7 +7592,7 @@ export class SessionHost {
       this.assertSessionDerivationTarget(admittedTarget, source, sourceContext);
       let usedPiMessageFork = false;
       const assertPiForkCurrent = (): StoredSession => {
-        this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+        assertHistoryAuthority(this.#store, input.connection);
         const current = this.assertActiveBackendSideEffectLease(sideEffectLease!);
         assertBindingFence(admittedSource, current);
         assertSourceMessage(this.#store);
@@ -7597,7 +7618,7 @@ export class SessionHost {
       const assertCurrent = () => {
         signal.throwIfAborted();
         input.assertCurrent?.();
-        this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+        assertHistoryAuthority(this.#store, input.connection);
         const current = this.assertActiveBackendSideEffectLease(sideEffectLease!);
         this.assertSessionDerivationTarget(admittedTarget, current, sourceContext);
       };
@@ -7697,7 +7718,7 @@ export class SessionHost {
         }
       };
       if (fencedMessageFork) {
-        this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+        assertHistoryAuthority(this.#store, input.connection);
         assertMessageForkSource(this.#store, this.assertActiveBackendSideEffectLease(sideEffectLease));
       }
       if (treeSourceMessage !== undefined) assertPiForkCurrent();
@@ -7718,9 +7739,7 @@ export class SessionHost {
         : redactSecrets(forkResult.editorText);
       this.#freezeToolPolicies?.(sessionId, source.descriptor.targetId);
       const now = Date.now();
-      const execution = this.#store.completeAuthorizedDeferredEffectOperation(
-        input.connection.id,
-        input.connection.authKeyDigest,
+      const execution = completeHistoryEffect(this.#store, input.connection,
         claim.operation.id,
         claim.operation.bodyHash,
         (store) => {
@@ -16305,10 +16324,10 @@ export class SessionHost {
     if ("assertServiceScope" in input) input.assertServiceScope?.();
     const logicalBody = createSessionOperationBody(input);
     const authorized = "connection" in input;
-    const historyFork = authorized ? input.historyFork : undefined;
+    const historyFork = "historyFork" in input ? input.historyFork : undefined;
     const provisionalReadiness = authorized && input.provisionalDraftId !== undefined ? this.assertProvisionalCreationReady(input) : undefined;
-    const operationKind = authorized
-      ? historyFork ? "fork_history_session" : "create_session"
+    const operationKind = historyFork ? "fork_history_session" : authorized
+      ? "create_session"
       : "serviceKind" in input
         ? input.serviceKind === "dedicated_schedule" ? "create_dedicated_schedule_session" : input.serviceKind === "partner"
           ? "create_partner_session"
@@ -16342,9 +16361,9 @@ export class SessionHost {
     let createdBinding: NativeSessionBinding | undefined;
     const assertCreationAdoption = (): "active" | "cancelled" => {
       this.#assertOpen();
-      if (authorized) input.signal?.throwIfAborted();
-      if (historyFork && authorized) {
-        this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+      if (authorized || "peerHistory" in input) input.signal?.throwIfAborted();
+      if (historyFork) {
+        if (authorized) this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
         historyFork.assertTarget();
         const source = this.historyForkSource(historyFork.source);
         if (historyForkSourceScope(source) !== historyFork.sourceScope) {
@@ -16594,7 +16613,7 @@ export class SessionHost {
       }
       const forkWorktree = historyFork && this.historyForkSource(historyFork.source).worktree;
       const worktreeControl = {
-        signal: this.worktreeSignal(authorized ? input.signal : undefined),
+        signal: this.worktreeSignal(authorized || "peerHistory" in input ? input.signal : undefined),
         assertCurrent: () => {
           if (authorized) this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
           if ("assertServiceScope" in input) input.assertServiceScope?.();
@@ -17079,11 +17098,13 @@ export class SessionHost {
             input.commitCreationReceipt?.(store, execution);
             return execution;
           })
-          : this.#store.completeDeferredEffectOperation(
-            claim.operation.id,
-            claim.operation.bodyHash,
-            complete
-          );
+          : "peerHistory" in input
+            ? completeHistoryEffect(this.#store, input.peerHistory, claim.operation.id, claim.operation.bodyHash, store => {
+              const created = complete(store);
+              completeHistoryForkRequest(store, input.peerHistory, input.requestOperationId, input.operationId, sessionId);
+              return created;
+            })
+            : this.#store.completeDeferredEffectOperation(claim.operation.id, claim.operation.bodyHash, complete);
         if (catalogBinding === undefined) {
           if (resolvedCreationPrompt) {
             if (creationMemory) this.#ordinaryMemory.set(sessionId, creationMemory);
@@ -25136,13 +25157,13 @@ export function historyForkOperationId(requestOperationId: string): string {
 }
 
 // A process exit after adoption must leave the original receipt and the child in the same state.
-function completeHistoryForkRequest(store: OperationalStore, connection: ConnectionRecord, requestOperationId: string,
+function completeHistoryForkRequest(store: OperationalStore, connection: HistoryAuthority, requestOperationId: string,
   operationId: string, sessionId: string): void {
   const parent = store.getOperation(requestOperationId);
   if (parent.kind !== "forkSession" || operationId !== historyForkOperationId(parent.id) || stableId("session", operationId) !== sessionId) {
     throw new StoreError("The history fork does not belong to its original request.");
   }
-  store.completeAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest, parent.id, parent.bodyHash,
+  completeHistoryEffect(store, connection, parent.id, parent.bodyHash,
     () => ({ accepted: true, resultCase: "session", entityId: sessionId }));
 }
 
@@ -26121,6 +26142,7 @@ function createSessionOperationBody(input: SessionCreationInput): unknown {
   const appendSystemPrompt = input.nativeStart?.kind === "attach" ? undefined : input.appendSystemPrompt;
   return {
     targetId: input.targetId,
+    ...("peerHistory" in input && { peerHistoryOwner: input.peerHistory.id, peerHistoryRequest: input.requestOperationId }),
     ...("historyFork" in input && input.historyFork ? { historyFork: {
       source: input.historyFork.source, backendId: input.historyFork.backendId, sourceScope: input.historyFork.sourceScope, prefixDigest: input.historyFork.prefixDigest
     } } : {}),

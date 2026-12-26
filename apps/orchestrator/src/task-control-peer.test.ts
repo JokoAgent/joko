@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
-  TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
+  TaskControlPeerForkSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
 import { expect, it, vi } from "vitest";
@@ -84,6 +84,38 @@ it.each(["request", "task", "effect", "intent", "revoke", "lost", "trailing", "r
     });
     expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
   });
+
+it("binds a fork and its lookup to the original message, request, model, route and authenticated controller", async () => {
+  const peer = route();
+  const value = create(TaskControlPeerForkSchema, { forkId: randomUUID(), eventId: "user", ownerScope: "a".repeat(64),
+    target: { agentKind: "pi", model: "selected", speed: { case: "fastMode", value: false } } });
+  const fork = peer.open().fork!;
+  const receipt = (original: TaskControlPeerRequest, sessionId = "child", historyHandoff = true) =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "forked", value: { sessionId, historyHandoff } }
+    }));
+  peer.response.mockImplementation(original => receipt(original));
+  await expect(fork("source", value)).resolves.toMatchObject({ sessionId: "child", historyHandoff: true });
+  const lookup = create(TaskControlPeerForkSchema, { ...value, checkResult: true });
+  await expect(fork("source", lookup)).resolves.toMatchObject({ sessionId: "child" });
+  const [first, second] = peer.response.mock.calls;
+  expect(first![0].requestId).not.toBe(second![0].requestId);
+  expect(second![0].change).toEqual({ case: "fork", value: lookup });
+  for (const altered of [
+    (original: TaskControlPeerRequest) => receipt(original, "source"),
+    (original: TaskControlPeerRequest) => receipt(original, "other::child"),
+    (original: TaskControlPeerRequest) => receipt(original, "child", false),
+    (original: TaskControlPeerRequest) => receipt(create(TaskControlPeerRequestSchema, { ...original, change: first![0].change }))
+  ]) {
+    peer.response.mockImplementationOnce(altered);
+    await expect(fork("source", lookup)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  await expect(fork("other::source", value)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(fork("source", create(TaskControlPeerForkSchema, { ...value, eventId: "" }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(peer.methods.dispatch).toHaveBeenCalledTimes(6);
+  peer.revoke();
+  await expect(fork("source", value)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+});
 
 it("binds the write to the authenticated controller and retires a delayed result with the receiving port", async () => {
   const base = { invoke: vi.fn(), retire: vi.fn() };

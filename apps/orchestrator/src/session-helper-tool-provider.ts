@@ -46,7 +46,7 @@ import { readSessionControls } from "./session-helper-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import { SessionHelperError } from "./session-helper-error.js";
-import { forkHistoryTask, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
+import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
 import { rewindHistoryTask, type HelperRewindServices } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
@@ -66,7 +66,7 @@ import {
   type SessionHelperHistoryRemote
 } from "./history-peer.js";
 import {
-  appliedTaskChange, TaskControlError, type CaptureTaskControl, type OrganizerChange, type SnoozeChange, type TaskChange, type TaskChangeResult
+  appliedTaskChange, TaskControlError, type CaptureTaskControl, type OrganizerChange, type PeerTaskCommand, type PeerTaskOrigin, type SnoozeChange, type TaskChange, type TaskChangeResult
 } from "./task-control-peer.js";
 
 export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
@@ -571,7 +571,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "fork_session",
     "control",
-    "Fork an explicit task at a message from get_chat_history. A user message starts the branch before that prompt. An assistant message includes the reply up to the next user prompt. No input is sent. Pass a UUID request_id for an explicit handoff target or a read-only check_result. Reuse the same UUID and arguments after uncertainty.",
+    "Fork an explicit task at a message from get_chat_history. For deviceId::sessionId use the task computer and no second device hop. A user message starts the branch before that prompt. An assistant message includes the reply up to the next user prompt. No input is sent. Pass a UUID request_id for an explicit handoff target or a read-only check_result. Reuse the same UUID and arguments after uncertainty.",
     forkSessionSchema,
     false
   ),
@@ -2745,7 +2745,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   /** Receives one request from a control-authorized route. No nested remote
    * ID, caller identity or fallback route is accepted at this boundary. */
-  async executeRemoteTaskChange(id: string, change: TaskChange, assertCurrent: () => void): Promise<TaskChangeResult> {
+  async executeRemoteTaskChange(id: string, change: PeerTaskCommand, assertCurrent: () => void, origin?: PeerTaskOrigin): Promise<TaskChangeResult> {
     const reject = (value: PeerFailure): TaskChangeResult => ({ case: "failure", value });
     const host = this.#host();
     if (!host?.isOwnerInboxToolTask) return reject(PeerFailure.HOST_NOT_READY);
@@ -2758,6 +2758,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       check();
       if (!host.isOwnerInboxToolTask(this.#store.getSession(id), change.case === "complete")
         || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) return reject(PeerFailure.PERMISSION_DENIED);
+      if (change.case === "fork") {
+        if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
+        return await receivePeerFork(this.#store, host, this.#taskHistory, id, change.value, origin, () => {
+          check(); this.#assertHistoryTarget(host, id);
+        });
+      }
       if (change.case === "complete") {
         const [item] = (await this.#completeLocalInboxTasks([id], host, check)).changed;
         if (!item) return reject(PeerFailure.RESULT_UNKNOWN);
@@ -2776,6 +2782,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (error instanceof RevisionConflictError) return reject(PeerFailure.PRECONDITION_FAILED);
       if (error instanceof SessionHelperError) {
         switch (error.code) {
+          case "REQUEST_CONFLICT": return reject(PeerFailure.REQUEST_CONFLICT);
+          case "FORK_FAILED": return reject(PeerFailure.FORK_FAILED);
+          case "MODEL_UNAVAILABLE": return reject(PeerFailure.MODEL_UNAVAILABLE);
+          case "FORK_UNSUPPORTED_HISTORY": return reject(PeerFailure.FORK_UNSUPPORTED_HISTORY);
           case "NOT_FOUND": return reject(PeerFailure.NOT_FOUND);
           case "INVALID_ARGS": return reject(PeerFailure.INVALID_ARGS);
           case "PERMISSION_DENIED": return reject(PeerFailure.PERMISSION_DENIED);
@@ -2879,7 +2889,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const { ids, device } = inboxBatchIds([parsed.data.session_id], true);
     const id = ids[0]!;
     const { host, connection, assertCurrent } = this.#historyControlOwner(caller, context, signal);
-    if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote history controls are unavailable.");
+    if (device !== "local") return forkPeerHistoryTask(this.#taskControl, device, { ...parsed.data, session_id: id },
+      caller.id, connection, assertCurrent, signal);
     return forkHistoryTask(this.#store, host, this.#taskHistory, { ...parsed.data, session_id: id }, caller.id,
       connection, () => { assertCurrent(); this.#assertHistoryTarget(host, id); }, signal);
   }

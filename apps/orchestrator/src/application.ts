@@ -4739,7 +4739,7 @@ export async function createOrchestratorApplication(
     sessionHost,
     externalSessionImport,
     executeRemoteHistoryQuery: (tool, args, signal) => sessionHelperProvider.executeRemoteHistoryQuery(tool, args, signal),
-    executeRemoteTaskChange: (id, change, assertCurrent) => sessionHelperProvider.executeRemoteTaskChange(id, change, assertCurrent),
+    executeRemoteTaskChange: (id, change, assertCurrent, origin) => sessionHelperProvider.executeRemoteTaskChange(id, change, assertCurrent, origin),
     sessionWorktrees,
     runtimeActivity,
     runtimeGovernance,

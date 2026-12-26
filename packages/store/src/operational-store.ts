@@ -13674,6 +13674,40 @@ export class OperationalStore {
     }
   }
 
+  /** A service-controlled history change has no local client credential.
+   * Only this typed claim may participate in native history adoption. Other
+   * service work (including schedules) never enters the adoption stack. */
+  completePeerHistoryOperation<T>(operationId: string, expectedBodyHash: string, owner: string,
+    assertCurrent: () => void, callback: (store: this) => T): OperationExecution<T> {
+    return this.transaction(() => {
+      assertCurrent();
+      const { kind, body } = this.getOperation(operationId);
+      if (!/^[a-f0-9]{64}$/u.test(owner) || !isRecord(body) || body["peerHistoryOwner"] !== owner
+        || !["forkSession", "fork_session", "fork_history_session"].includes(kind)) {
+        throw new AuthorizationError("The original task controller is required.");
+      }
+      if (kind === "fork_session" || kind === "fork_history_session") {
+        const requestId = body["peerHistoryRequest"];
+        const request = typeof requestId === "string" ? this.findOperation(requestId) : undefined;
+        const fork = body["historyFork"];
+        const source = isRecord(fork) ? fork["source"] : undefined;
+        const id = isRecord(source) ? source["sessionId"] : body["sourceSessionId"];
+        const event = isRecord(source) ? source["eventId"] : body["sourceEventId"];
+        if (!request || request.connectionId !== undefined || request.kind !== "forkSession"
+          || request.status !== "started" || !isRecord(request.body) || request.body["peerHistoryOwner"] !== owner
+          || request.body["childOperationId"] !== operationId || request.body["sessionId"] !== id || request.body["eventId"] !== event
+          || typeof id !== "string" || typeof event !== "string" || body["sideChat"] !== undefined) {
+          throw new AuthorizationError("The original task fork request is required.");
+        }
+      }
+      return this.completeDeferredEffectOperation(operationId, expectedBodyHash, store => {
+        this.deferredEffectCompletions.push(operationId);
+        try { return callback(store); }
+        finally { this.deferredEffectCompletions.pop(); }
+      });
+    });
+  }
+
   completeDeferredEffectOperation<T>(
     operationId: string,
     expectedBodyHash: string,

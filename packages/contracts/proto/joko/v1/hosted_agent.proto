@@ -71,6 +71,7 @@ message TaskControlPeerRequest {
     uint64 snoozed_until_ms = 6;
     bool snoozed_indefinitely = 7;
     bool wake = 8;
+    TaskControlPeerFork fork = 9;
   }
 }
 
@@ -79,7 +80,34 @@ message TaskControlPeerReceipt {
   oneof result {
     TaskControlPeerChange changed = 2;
     TaskControlPeerFailure failure = 3;
+    TaskControlPeerForkReceipt forked = 4;
   }
+}
+
+// The transport request ID is fresh for each lookup. The fork ID and the
+// originating owner scope stay fixed across a lost response and reconnection.
+message TaskControlPeerFork {
+  string fork_id = 1;
+  string owner_scope = 2;
+  string event_id = 3;
+  bool check_result = 4;
+  optional TaskControlPeerForkTarget target = 5;
+}
+
+message TaskControlPeerForkTarget {
+  string agent_kind = 1;
+  string model = 2;
+  optional string provider_id = 3;
+  optional string effort = 4;
+  oneof speed {
+    bool fast_mode = 5;
+    bool ultrafast = 6;
+  }
+}
+
+message TaskControlPeerForkReceipt {
+  string session_id = 1;
+  bool history_handoff = 2;
 }
 
 message TaskControlPeerChange {
@@ -103,6 +131,10 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_PRECONDITION_FAILED = 4;
   TASK_CONTROL_PEER_FAILURE_HOST_NOT_READY = 5;
   TASK_CONTROL_PEER_FAILURE_RESULT_UNKNOWN = 6;
+  TASK_CONTROL_PEER_FAILURE_REQUEST_CONFLICT = 7;
+  TASK_CONTROL_PEER_FAILURE_FORK_FAILED = 8;
+  TASK_CONTROL_PEER_FAILURE_MODEL_UNAVAILABLE = 9;
+  TASK_CONTROL_PEER_FAILURE_FORK_UNSUPPORTED_HISTORY = 10;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

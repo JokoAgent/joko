@@ -326,6 +326,111 @@ it("forks the exact visible Pi prompt from another owner task and looks up the o
   } finally { await fixture.close(); }
 });
 
+async function withPairedHistory(local: RealPiSystemFixture, remote: RealPiSystemFixture,
+  run: (here: PairedClient, there: PairedClient, peer: PairedClient) => Promise<void>) {
+  const routes = new AbortController();
+  let agent: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined, route: Promise<void> | undefined;
+  try {
+    const here = authorizeDesktop(local, "History controller"), there = authorizeDesktop(remote, "History owner");
+    const peer = await local.pair("Task computer", DeviceKind.SERVICE);
+    await authorizePeer(here, peer);
+    const directory = join(await realpath(remote.rootDirectory), "history-control");
+    await mkdir(directory, { mode: 0o700 });
+    if (process.platform === "win32") await makeWindowsDirectoryPrivate(directory);
+    const credentialPath = join(directory, "credential");
+    await writePrivateFixture(credentialPath, peer.authKey);
+    agent = await startServiceDevicePeerAgent(remote.application, { controllerOrigin: local.baseUrl, controllerServerId: local.application.serverId,
+      connectionId: peer.connectionId, deviceId: peer.deviceId, stateDirectory: directory, credentialPath });
+    route = startRoute(local, here, DeviceKind.DESKTOP, routes.signal);
+    void route.catch(() => undefined);
+    const peers = local.application.devicePeers!;
+    const original = local.application.store.getConnection(here.connectionId);
+    await waitFor(async () => peers.listForCapabilities(original, ["task_control", "history_read"]).some(row => row.targetDeviceId === peer.deviceId)
+      && peers.captureLocalDesktopController()?.connection.id === here.connectionId, Boolean, "the owner history and control grants", 30_000);
+    await run(here, there, peer);
+  } finally {
+    vi.restoreAllMocks();
+    routes.abort();
+    await Promise.all([route, agent?.close()]);
+  }
+}
+
+async function runHistoryPrompt(owner: PairedClient, sessionId: string, text: string) {
+  const task = await owner.clients.session.getSession({ sessionId });
+  const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+    sendInputMutation(sessionId, task.session!.nativeBinding!.runtimeGeneration, text)));
+  await waitFor(() => owner.clients.run.getRun({ runId }), reply => reply.run?.state === RunState.SUCCEEDED, text, 45_000);
+}
+
+it("recovers a lost paired native fork and hands off a visible prefix only on the task computer", { timeout: 150_000 }, async () => {
+  const replies: { ok: boolean; data?: { messages?: { id: string }[]; session_id?: string; request_id?: string } }[] = [];
+  const nativeId = randomUUID(), handoffId = randomUUID();
+  let source = "";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      if (!replies.length) return tool("get_chat_history", { session_ids: [source], roles: ["user"], order: "desc" });
+      const args = { session_id: source, message_client_id: replies[0]?.data?.messages?.[0]?.id, request_id: nativeId };
+      if (replies.length === 1) return tool("fork_session", args);
+      if (replies.length === 2) return tool("fork_session", { ...args, check_result: true });
+      if (replies.length === 3) return tool("fork_session", { ...args, message_client_id: replies[0]?.data?.messages?.[1]?.id });
+      if (replies.length === 4) return tool("fork_session", { ...args, request_id: handoffId, target: {
+        agentKind: "pi", providerId: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID, agentDeviceId: null
+      } });
+      return { kind: "text", text: "Finished the two remote branches." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true });
+    await withPairedHistory(local, target, async (here, there, peer) => {
+      const store = target.application.store;
+      const id = await createTask(there, "Paired original");
+      await runHistoryPrompt(there, id, "Keep this remote prompt.");
+      const prior = store.findCompletedSessionAssistantOrigin(id)!;
+      await runHistoryPrompt(there, id, "Omit this remote prompt.");
+      const anchor = store.findVisibleSessionMessageOrigin({ sessionId: id, role: "user", includeRetainedContext: false })!;
+      const leaf = (await there.clients.session.getNativeSessionTree({ sessionId: id })).tree!.activeEntryId;
+      source = peer.deviceId + "::" + id;
+      const peers = local.application.devicePeers!, dispatch = peers.dispatch.bind(peers);
+      let issued = 0;
+      vi.spyOn(peers, "dispatch").mockImplementation(async (authority, input) => {
+        const reply = await dispatch(authority, input);
+        if (input.capability === "task_control" && ++issued === 1) throw new Error("Lost paired fork receipt.");
+        return reply;
+      });
+      const caller = await createTask(here, "Request a paired branch");
+      await runHistoryPrompt(here, caller, "Branch before the last prompt on the other computer.");
+      expect(replies[0]?.data?.messages?.[0]?.id).toBe(anchor.eventId);
+      expect(replies[1]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: { request_id: nativeId } });
+      expect(replies[2]).toMatchObject({ ok: true, data: { fork_outcome: "native", request_id: nativeId } });
+      expect(replies[3]).toMatchObject({ ok: false, errorCode: "REQUEST_CONFLICT" });
+      expect(replies[4]).toMatchObject({ ok: true, data: { fork_outcome: "history-handoff", request_id: handoffId } });
+      expect(issued).toBe(4);
+      const children = [replies[2], replies[4]].map(reply => {
+        const qualified = reply!.data!.session_id!;
+        expect(qualified.startsWith(peer.deviceId + "::")).toBe(true);
+        const child = qualified.slice(peer.deviceId.length + 2);
+        expect(local.application.store.findSession(child)).toBeUndefined();
+        expect(store.getSession(child).descriptor.derivationOrigin).toMatchObject({
+          kind: "fork", sourceSessionId: id, sourceMessageId: anchor.messageId, sourceEventId: anchor.eventId
+        });
+        expect(store.listRuns({ sessionId: child })).toEqual([]);
+        return child;
+      });
+      expect(new Set(children).size).toBe(2);
+      const tree = (await there.clients.session.getNativeSessionTree({ sessionId: children[0]! })).tree!.flatNodes.map(node => node.entryId);
+      expect(tree).toContain(prior.nativeEntryId);
+      expect(tree).not.toContain(leaf);
+      const prefix = JSON.stringify(store.listEvents({ sessionId: children[1]!, messageCompleteOnly: true }).map(event => event.payload));
+      expect(prefix).toContain("Keep this remote prompt.");
+      expect(prefix).not.toContain("Omit this remote prompt.");
+      expect(store.listSessions({ includeArchived: true }).map(row => row.descriptor.id).sort()).toEqual([id, ...children].sort());
+      expect((await there.clients.session.getNativeSessionTree({ sessionId: id })).tree!.activeEntryId).toBe(leaf);
+    });
+  } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
 it("requires the original device every time before a real Pi rewind restores its checkpoint even in bypass mode", { timeout: 150_000 }, async () => {
   let writeChanges: (() => Promise<void>) | undefined;
   let args: { session_id: string; message_client_id: string } | undefined;

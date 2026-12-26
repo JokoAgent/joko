@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 
+import { create } from "@bufbuild/protobuf";
+import { TaskControlPeerForkSchema, TaskControlPeerForkReceiptSchema, type TaskControlPeerFork } from "@joko/contracts";
 import { isInternalContinuation } from "@joko/core";
 import { operationBodyHash, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import { z } from "zod";
 
 import { SessionHelperError } from "./session-helper-error.js";
+import { historyScopeDigest, PeerHistoryAuthority, type HistoryAuthority } from "./history-operation-authority.js";
+import { TaskControlError, type CaptureTaskControl, type PeerTaskOrigin } from "./task-control-peer.js";
 import { historyForkOperationId, serviceSessionIdForOperation, type SessionHost } from "./session-host.js";
 import type { TaskHistoryContext } from "./task-history-list.js";
 
 const key = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000-\u001f\u007f]+$/u);
 const anchor = {
-  session_id: key(514).describe("Use an explicit task ID."),
+  session_id: key(514).describe("Use an explicit task ID or deviceId::sessionId from an authorized computer."),
   message_client_id: key(512).describe("Use the id of a visible message returned by get_chat_history.")
 };
 export const rewindSessionInput = z.strictObject({
@@ -67,21 +71,74 @@ function resolveTarget(store: OperationalStore, history: TaskHistoryContext, cho
   return route;
 }
 
+export async function forkPeerHistoryTask(control: CaptureTaskControl | undefined, deviceId: string, args: ForkInput,
+  callerId: string, connection: ConnectionRecord, check: () => void, signal?: AbortSignal) {
+  const requestId = args.request_id?.toLowerCase() ?? randomUUID();
+  const target = args.target;
+  if (target && target.agentDeviceId !== null) {
+    throw new SessionHelperError("MODEL_UNAVAILABLE", "Choose a model on the task computer. A second device hop is unavailable.");
+  }
+  check();
+  try {
+    const peer = control?.(connection, deviceId);
+    if (!peer?.fork) throw new TaskControlError("REMOTE_UNSUPPORTED");
+    const input = create(TaskControlPeerForkSchema, {
+      eventId: args.message_client_id, forkId: requestId, checkResult: args.check_result,
+      ownerScope: historyScopeDigest([connection.id, callerId, deviceId]),
+      ...(target && { target: {
+        agentKind: target.agentKind, model: target.model, providerId: target.providerId ?? undefined, effort: target.effort,
+        ...(target.fastMode === "ultrafast" ? { speed: { case: "ultrafast" as const, value: true } }
+          : target.fastMode !== undefined ? { speed: { case: "fastMode" as const, value: target.fastMode } } : {})
+      } })
+    });
+    check();
+    const receipt = await peer.fork(args.session_id, input, signal);
+    check();
+    return { request_id: requestId, session_id: deviceId + "::" + receipt.sessionId,
+      fork_outcome: receipt.historyHandoff ? "history-handoff" : "native" };
+  } catch (error) {
+    check();
+    const failure = error instanceof TaskControlError ? error : new TaskControlError("REMOTE_RESULT_UNKNOWN");
+    throw new SessionHelperError(failure.code, failure.message, { request_id: requestId });
+  }
+}
+
+export async function receivePeerFork(store: OperationalStore, host: Partial<ForkHost>, history: TaskHistoryContext,
+  sessionId: string, input: TaskControlPeerFork, origin: PeerTaskOrigin, check: () => void) {
+  const target = input.target;
+  const parsed = forkSessionInput.safeParse({ session_id: sessionId, message_client_id: input.eventId,
+    request_id: input.forkId, check_result: input.checkResult,
+    ...(target && { target: {
+      agentKind: target.agentKind, model: target.model, providerId: target.providerId ?? null, agentDeviceId: null,
+      ...(target.effort !== undefined && { effort: target.effort }),
+      ...(target.speed.case && { fastMode: target.speed.case === "ultrafast" ? "ultrafast" : target.speed.value })
+    } })
+  });
+  if (!parsed.success) throw new SessionHelperError("INVALID_ARGS", "Choose one original task and message.");
+  const authority = new PeerHistoryAuthority(origin, input.ownerScope, check);
+  const result = await forkHistoryTask(store, host, history, parsed.data, input.ownerScope, authority, check, origin.signal);
+  return { case: "forked" as const, value: create(TaskControlPeerForkReceiptSchema, {
+    sessionId: result.session_id, historyHandoff: result.fork_outcome === "history-handoff"
+  }) };
+}
+
 export async function forkHistoryTask(store: OperationalStore, host: Partial<ForkHost>, history: TaskHistoryContext,
-  args: ForkInput, callerId: string, connection: ConnectionRecord, check: () => void, signal?: AbortSignal) {
+  args: ForkInput, callerId: string, connection: HistoryAuthority, check: () => void, signal?: AbortSignal) {
   if (!host.mutate || !host.deriveSession || !host.forkVisibleHistory) throw new SessionHelperError("HOST_NOT_READY", "History controls are unavailable.");
   const { deriveSession, forkVisibleHistory } = host;
   const requestId = args.request_id?.toLowerCase() ?? randomUUID();
-  const operationId = "helper-fork-" + requestId, nestedId = historyForkOperationId(operationId);
+  const peer = connection instanceof PeerHistoryAuthority ? connection : undefined;
+  const operationId = peer ? peer.forkId(requestId) : "helper-fork-" + requestId, nestedId = historyForkOperationId(operationId);
   const sessionId = serviceSessionIdForOperation(nestedId);
-  const body = { callerId, sessionId: args.session_id, eventId: args.message_client_id, target: args.target ?? null };
+  const body = { callerId, sessionId: args.session_id, eventId: args.message_client_id, target: args.target ?? null,
+    ...(peer && { peerHistoryOwner: peer.id, childOperationId: nestedId }) };
   const details = { request_id: requestId };
   const result = () => ({ ...details, session_id: sessionId, fork_outcome: args.target ? "history-handoff" : "native" });
   check();
   // Never resolve the current model catalog or reconstruct the source for an existing request.
   const prior = store.findOperation<Receipt>(operationId);
   if (prior) {
-    if (prior.connectionId !== connection.id) throw new SessionHelperError("PERMISSION_DENIED", "Use the original owner connection.");
+    if (prior.connectionId !== (peer ? undefined : connection.id)) throw new SessionHelperError("PERMISSION_DENIED", "Use the original owner connection.");
     if (prior.kind !== "forkSession" || prior.bodyHash !== operationBodyHash(body)) {
       throw new SessionHelperError("REQUEST_CONFLICT", "The UUID belongs to a different fork request.", details);
     }
