@@ -8,10 +8,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MobileExtensionCardApi } from "./mobile-extension-card-api";
 import { mobileMessage } from "./mobile-messages";
 
-const native = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>(), documents: new Map<string, Record<string, any>>(), state: "active" }));
+const native = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>(), documents: new Map<string, Record<string, any>>(),
+  state: "active", platform: { OS: "ios" }, dismiss: vi.fn() }));
 vi.mock("react-native", () => {
   const surface = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: surface, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
+    Platform: native.platform, Keyboard: { dismiss: native.dismiss },
     ScrollView: surface, ActivityIndicator: () => createElement("span", { role: "progressbar" }),
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => visible ? surface({ children }) : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress?(): void; disabled?: boolean; accessibilityLabel?: string }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, children),
@@ -38,7 +40,9 @@ function apiFixture(value = card()) {
     dispatch: vi.fn(async () => ({ accepted: true })), readMedia: vi.fn(async () => ({ dataUrl: "" })) };
   return api;
 }
-it("lets the task owner select or clear the declared card model without disclosing form fields", async () => {
+it.each(["android", "ios"])("lets the task owner select or clear the declared card model without disclosing form fields on %s", async platform => {
+  native.platform.OS = platform;
+  native.dismiss.mockReset();
   const value = card("private field", '<button data-joko-action="choose" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Use project setting">Model</button>');
   const grouped = { backendId: "pi", providerId: "group-member", modelId: "group-runtime", effortId: "medium", supportsImages: false };
   const preview = vi.fn(async () => grouped);
@@ -58,6 +62,8 @@ it("lets the task owner select or clear the declared card model without disclosi
   await click("Model");
   await click("Selected runtime, My account");
   await click(mobileMessage("en", "controls.applyModel"));
+  if (platform === "ios") expect(native.dismiss).toHaveBeenCalled();
+  else expect(native.dismiss).not.toHaveBeenCalled();
   expect(api.dispatch).toHaveBeenLastCalledWith({ sessionId: "task", cardId: "one", actionId: "choose", modelSelection: {
     backendId: "pi", providerId: "my-account", modelId: "runtime", effort: "high", fastMode: false, ultrafastMode: false
   } }, expect.anything());
