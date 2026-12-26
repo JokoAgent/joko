@@ -95,13 +95,38 @@ it("keeps the original Operation when the network drops before the host receives
   const replay = (local: LocalState) => replayOfflineTaskInputs(local, profile, signal, { current: () => true, send, read, restored });
   expect(await replay(first)).toBe(true);
   const cold = await LocalState.open();
+  expect((await cold.listOfflineTaskInputs(profile))[0]?.record.offline?.requireOrdinaryTask).toBe(true);
   delivered = true;
   expect(await replay(cold)).toBe(false);
+  expect(send.mock.calls.map(([, , admission]) => admission.original.requireOrdinaryTask)).toEqual([true, true]);
   expect(send.mock.calls.map(([, input, admission]) => [input.text, admission.original.operationId])).toEqual([
     ["Send after restart", original.operationId], ["Send after restart", original.operationId]
   ]);
   expect(await cold.listOfflineTaskInputs(profile)).toEqual([]);
   expect(restored).not.toHaveBeenCalled();
+});
+
+it("keeps a foreign pending input out of the replacement composer and guards discard against a concurrent delivery", async () => {
+  const first = await LocalState.open(), other = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const restored = vi.fn(), send = vi.fn(), read = vi.fn();
+  let ordinary = true;
+  const binding = bindTaskInputRecovery(profile, first, { surface: async () => "application", send, read, restored, current() {} },
+    { local: first, sessionKey: () => ordinary ? "ordinary" : undefined, ownsDraft: () => ordinary });
+  const revision = await binding.queue!("task", draft("Earlier draft"), 7n, 0);
+  await binding.queue!("task", draft("Original draft"), 7n, revision);
+  const [unissued, claimed] = await binding.list("task");
+  ordinary = false;
+  expect(binding.canQueue!("task", 7n)).toBe(false);
+  await binding.cancelQueued!(unissued!);
+  expect(restored).not.toHaveBeenCalled();
+  expect(await binding.list("task")).toHaveLength(2);
+  await binding.discardQueued!(unissued!);
+  await other.markTaskInputIssued(profile, "application", claimed!, "b".repeat(64));
+  await binding.discardQueued!(claimed!);
+  expect(await binding.list("task")).toEqual([{ ...claimed, mutationDigest: "b".repeat(64) }]);
+  expect(restored).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("protects drafts in other task windows and unresolved offline admission on the original node only", async () => {

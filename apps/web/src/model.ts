@@ -1626,6 +1626,8 @@ export interface TaskTagDeletePreviewView {
 }
 
 export interface SessionView {
+  /** Only the host can authorize replay of an offline ordinary task input. */
+  readonly ordinaryInputRecovery?: boolean;
   readonly ordinaryViewedAttention?: boolean;
   readonly manualUnreadSupported?: boolean;
   /** Empty ids identify ordinary tasks; absence means the node did not disclose a source. */

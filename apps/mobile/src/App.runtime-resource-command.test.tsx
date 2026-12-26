@@ -119,6 +119,7 @@ const cancelOutbox = vi.fn(async (_id: string) => undefined);
 const shareFilesItem = vi.fn<MobileClient["shareFilesItem"]>();
 const openFilesPreviewPager = vi.fn<MobileClient["openFilesPreviewPager"]>();
 let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
+let outboxOwnerCurrent = true;
 let sharedQueue: readonly import("@joko/contracts").QueueItem[] = [];
 let retainedDraftEditable = false;
 const returnToLatest = vi.fn(() => {
@@ -157,6 +158,7 @@ const client = new Proxy({
   taskRetryableQueueItems: () => sharedQueue.filter(item => item.state === QueueItemState.FAILED),
   taskQueueImagePages: () => empty, taskQueueCapabilities: () => ({}),
   taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox, cancelTaskOutbox: cancelOutbox,
+  taskOutboxOwnerCurrent: () => outboxOwnerCurrent,
   canEditRetainedTaskDraft: () => retainedDraftEditable,
   filesAuthorityKey: () => renderedState.files?.authorityKey,
   openFilesPreviewPager,
@@ -317,6 +319,7 @@ beforeEach(async () => {
   loadEarlier.mockReset().mockResolvedValue(undefined);
   loadNewer.mockReset().mockResolvedValue(undefined);
   sharedQueue = []; retainedOutbox = []; retryOutbox.mockClear(); cancelOutbox.mockClear(); showAlert.mockClear();
+  outboxOwnerCurrent = true;
   retainedDraftEditable = false;
   shareFilesItem.mockReset().mockResolvedValue(undefined);
   openFilesPreviewPager.mockReset().mockResolvedValue(undefined);
@@ -520,6 +523,14 @@ it("offers the original retained input retry in the latest timeline only after n
   expect(button("common.retry")).toBeUndefined();
 
   retainedOutbox = [{ ...original, state: "failed", failureKind: "not-admitted" }];
+  outboxOwnerCurrent = false;
+  await act(async () => root.render(taskScreen()));
+  expect(host.textContent).not.toContain(original.input.text);
+  expect(host.textContent).toContain(mobileMessage("en", "task.outboxOwnerUnverified"));
+  expect(button("receipt.check")).toBeDefined();
+  expect(button("common.retry")).toBeUndefined();
+  expect(retryOutbox).not.toHaveBeenCalled();
+  outboxOwnerCurrent = true;
   await act(async () => root.render(taskScreen()));
   expect(button("receipt.check")).toBeDefined();
   const retry = button("common.retry")!;

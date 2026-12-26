@@ -3041,7 +3041,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           }
         }}
       >
-      {!guest && !readOnly && controller.inputRecovery && <TaskInputDelivery recovery={controller.inputRecovery} sessionId={session.id} t={t} />}
+      {!guest && !readOnly && controller.inputRecovery && <TaskInputDelivery recovery={controller.inputRecovery} sessionId={session.id}
+        ordinary={!partnerPresentation && session.ordinaryInputRecovery === true} t={t} />}
       {showQueue && <QueueStrip sessionId={session.id} items={sessionQueue} control={queueControl} supportedDispositions={queueDispositions}
         steerSupported={supportedModes.includes("steer")} attachmentPolicy={attachmentPolicy} controller={controller} runAction={runAction} t={t}
         directoryWorkspace={trustedLocalWorkspace && !partnerPresentation && session.automationOrigin === undefined

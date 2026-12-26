@@ -530,7 +530,7 @@ jobs:
         run: |
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/task-activity.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/MobileTaskActivity.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-input.test.ts src/components/TaskActivity.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-input.test.ts src/components/TaskActivity.test.tsx src/components/TaskInputDelivery.test.tsx
       - name: Exercise automatic task archive settings and undo across two owner connections
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
@@ -625,6 +625,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-file-share.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/new-task-draft-store.test.ts 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client-outbox.test.ts 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.runtime-resource-command.test.tsx -t 'original retained input retry'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'releases new-task draft replay|queues the offline first message|rechecks a closed draft at the node upgrade deadline' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/interaction-draft-store.test.ts src/MobileInteractionSheet.test.tsx

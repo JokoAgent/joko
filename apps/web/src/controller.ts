@@ -363,7 +363,7 @@ export function extensionBackgroundTaskForRoute(state: ControllerState): Extensi
 
 function offlineOrdinaryInputKey(snapshot: AppSnapshot, id: string, generation: bigint): string | undefined {
   const session = snapshot.sessions.find(item => item.id === id);
-  if (!session || generation < 1n || session.generation !== generation || session.archived || session.hidden
+  if (session?.ordinaryInputRecovery !== true || generation < 1n || session.generation !== generation || session.archived || session.hidden
     || session.state === "closed" || session.collaborationWorker || session.derivationOrigin?.sideChat) return;
   const target = snapshot.targets.find(item => item.id === session.targetId && !item.archived);
   const backend = snapshot.backends.find(item => item.id === session.backendId);
@@ -4993,7 +4993,11 @@ export function useAppController(): AppController {
       read: (record, signal) => client?.readTaskInput?.(record, signal) ?? Promise.resolve("unconfirmed" as const),
       send: (id, draft, admission) => taskGateway().send(id, draft, admission),
       restored: publishRecoveredDraft
-    }, { local: draftStore, sessionKey: (id, generation) => {
+    }, { local: draftStore, ownsDraft: id => {
+      const active = activeProfileRef.current;
+      return !!active && extensionSettingsProfileKey(active) === extensionSettingsProfileKey(profile)
+        && !partnerWindowOwnerRef.current && snapshotRef.current.sessions.find(item => item.id === id)?.ordinaryInputRecovery === true;
+    }, sessionKey: (id, generation) => {
       const active = activeProfileRef.current, route = routeRef.current;
       if (!active || connectionStateRef.current !== "offline" || extensionSettingsProfileKey(active) !== extensionSettingsProfileKey(profile)
         || partnerWindowOwnerRef.current || (route.kind !== "session" && route.kind !== "files") || route.sessionId !== id

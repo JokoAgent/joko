@@ -131,6 +131,10 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
     if (await connect.isVisible()) await connect.click();
     await expect.poll(() => fixture.application.store.listQueueItems({ sessionId }).map(item => [item.operationId, item.body.text]), { timeout: 25_000 })
       .toEqual(queuedText.map((text, index) => [operations[index], text]));
+    for (const operationId of operations) {
+      const { operation } = await manager.clients.operation.getOperation({ operationId });
+      expect(operation?.mutation?.payload).toMatchObject({ case: "sendInput", value: { sessionId, requireOrdinaryTask: true } });
+    }
     await expect.poll(() => inputDraft(reopened, sessionId), { timeout: 15_000 }).toEqual({ current: "Untouched newer local draft" });
     expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
   } finally { release?.(); await context?.close(); await fixture.close(); }

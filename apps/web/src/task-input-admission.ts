@@ -10,6 +10,8 @@ export interface PendingTaskInput {
   readonly generation: bigint;
   readonly mutationDigest?: string;
   readonly offline?: {
+    /** Persist the wire format with the first dispatch, including across reloads. */
+    readonly requireOrdinaryTask?: true;
     readonly surface: SessionDraftSurface;
     readonly sessionKey: string;
     readonly enqueuedAt: number;
@@ -32,6 +34,7 @@ export function pendingInputError(error: unknown): boolean {
 
 export interface TaskInputSubmission {
   readonly operationId: string;
+  readonly requireOrdinaryTask?: true;
   readonly beforeDispatch: (mutationDigest: string) => Promise<void>;
 }
 
@@ -43,6 +46,7 @@ export function validTaskInput(value: unknown): PendingTaskInput {
     || record.mutationDigest !== undefined && !/^[0-9a-f]{64}$/u.test(record.mutationDigest)
     || Object.keys(record).some(key => !["operationId", "sessionId", "generation", "mutationDigest", "offline"].includes(key))) throw new Error("The original input receipt is invalid.");
   if (record.offline !== undefined && (!record.offline || typeof record.offline.surface !== "string"
+    || record.offline.requireOrdinaryTask !== undefined && record.offline.requireOrdinaryTask !== true
     || typeof record.offline.sessionKey !== "string" || record.offline.sessionKey.length > 4096
     || typeof record.offline.preview !== "string" || record.offline.preview.length > 120
     || !Number.isSafeInteger(record.offline.enqueuedAt) || record.offline.enqueuedAt < 0)) throw new Error("The offline task input is invalid.");
@@ -87,6 +91,7 @@ export interface TaskInputRecoveryApi {
   canQueue?(id: string, generation: bigint): boolean;
   queue?(id: string, draft: ComposerDraft, expectedGeneration: bigint, expectedRevision: number): Promise<number>;
   cancelQueued?(original: PendingTaskInput): Promise<void>;
+  discardQueued?(original: PendingTaskInput): Promise<void>;
 }
 
 type TaskInputAccess = {
@@ -98,7 +103,7 @@ type TaskInputAccess = {
 };
 
 export function bindTaskInputRecovery(profile: ConnectionProfile, local: TaskInputStorage, access: TaskInputAccess,
-  offline?: { local: OfflineTaskInputStorage; sessionKey(id: string, generation: bigint): string | undefined }
+  offline?: { local: OfflineTaskInputStorage; sessionKey(id: string, generation: bigint): string | undefined; ownsDraft?(id: string): boolean }
 ): TaskInputRecoveryApi & Pick<OperationApi, "send"> {
   const listeners = new Set<(id: string) => void>(), preparing = new Set<string>();
   const changed = (id: string) => { for (const listener of listeners) listener(id); };
@@ -155,6 +160,7 @@ export function bindTaskInputRecovery(profile: ConnectionProfile, local: TaskInp
         : restorePreparation && !saved.offline && !preparing.has(saved.operationId) ? "rejected" : "unconfirmed";
       signal?.throwIfAborted(); access.current();
       const outcome = observed === "missing" ? "unconfirmed" : observed;
+      if (outcome === "rejected" && saved.offline && offline?.ownsDraft?.(saved.sessionId) === false) return "unconfirmed";
       if (outcome !== "unconfirmed") {
         const restored = await local.finishTaskInput(profile, surface, saved, outcome === "rejected", outcome === "accepted");
         if (restored) access.restored(saved.sessionId, restored);
@@ -176,11 +182,16 @@ export function bindTaskInputRecovery(profile: ConnectionProfile, local: TaskInp
       },
       cancelQueued: async original => {
         const surface = await access.surface(original.sessionId);
-        if (!original.offline || original.offline.surface !== surface || original.mutationDigest) return;
+        if (!original.offline || original.offline.surface !== surface || original.mutationDigest || offline.ownsDraft?.(original.sessionId) === false) return;
         const restored = await local.finishTaskInput(profile, surface, original, true);
         if (restored) access.restored(original.sessionId, restored);
+      },
+      discardQueued: async original => {
+        const surface = await access.surface(original.sessionId);
+        if (!original.offline || original.offline.surface !== surface || original.mutationDigest) return;
+        await local.finishTaskInput(profile, surface, original, false);
       }
-    } satisfies Pick<TaskInputRecoveryApi, "canQueue" | "queue" | "cancelQueued"> : {})
+    } satisfies Pick<TaskInputRecoveryApi, "canQueue" | "queue" | "cancelQueued" | "discardQueued"> : {})
   };
 }
 
@@ -210,13 +221,18 @@ export async function replayOfflineTaskInputs(
         if (outcome === "unconfirmed") { blocked.add(record.sessionId); retry = true; continue; }
         if (outcome !== "missing") { await finish(issued, outcome === "rejected"); continue; }
       }
+      // Older attempts must keep the original body hash. A never-issued input
+      // can acquire the stronger admission guard on its first submission.
+      const candidate = issued ?? { ...record, offline: { ...record.offline!, requireOrdinaryTask: true as const } };
       await access.send(record.sessionId, draft, { expectedGeneration: record.generation, original: {
-        operationId: record.operationId, beforeDispatch: async digest => {
+        operationId: record.operationId, requireOrdinaryTask: candidate.offline!.requireOrdinaryTask,
+        beforeDispatch: async digest => {
           signal.throwIfAborted();
           if (!access.current(record)) throw new Error("The original queued input changed.");
-          await local.markTaskInputIssued(profile, surface, issued ?? record, digest);
-          issued ??= { ...record, mutationDigest: digest };
+          await local.markTaskInputIssued(profile, surface, issued ?? candidate, digest);
+          issued ??= { ...candidate, mutationDigest: digest };
           signal.throwIfAborted();
+          if (!access.current(record)) throw new Error("The original queued input changed.");
         }
       } });
       if (issued) await finish(issued, false);
@@ -225,7 +241,7 @@ export async function replayOfflineTaskInputs(
       if (signal.aborted || !access.current(record)) continue;
       if (issued) {
         const outcome = await access.read(issued, signal).catch(() => "unconfirmed" as const);
-        if (!signal.aborted && (outcome === "accepted" || outcome === "rejected")) await finish(issued, outcome === "rejected");
+        if (!signal.aborted && access.current(record) && (outcome === "accepted" || outcome === "rejected")) await finish(issued, outcome === "rejected");
         else if (!signal.aborted) retry = true;
       } else if (error instanceof ConnectError && [Code.Unavailable, Code.DeadlineExceeded, Code.Canceled].includes(error.code)) retry = true;
       else if (!pendingInputError(error)) await finish(record, true);

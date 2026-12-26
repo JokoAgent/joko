@@ -21567,6 +21567,18 @@ async function dispatchMutation(
       const disposition = deliveryMode(payload.value.deliveryMode);
       const prompt = fromProtoInputContent(payload.value.input, disposition);
       assertPersonalOwner();
+      const { sessionId, requireOrdinaryTask } = payload.value;
+      if (requireOrdinaryTask && (payload.value.messageEdit || payload.value.partnerStarterEventId !== undefined)) {
+        throw invalidArgument("A retained task input cannot edit history or select a Partner opening.");
+      }
+      const assertInputOwner = (store: OperationalStore) => {
+        if (requireOrdinaryTask && !host.canRecoverOrdinaryInput(store.getSession(sessionId))) {
+          throw new ConnectError("The original task no longer accepts retained ordinary inputs.", Code.FailedPrecondition);
+        }
+      };
+      // Check before taking over a runtime or disclosing the input to a hook.
+      // Existing operations already returned their original receipt above.
+      assertInputOwner(dependencies.store);
       let effectivePrompt = prompt;
       let assertRewriteAuthorized: (() => void) | undefined;
       let assertHookSourceCurrent: (() => void) | undefined;
@@ -21633,8 +21645,8 @@ async function dispatchMutation(
       const needsWorkspaceRestore = waking || sendingSession.archived && (worktree?.state === "preserved" || interruptedSsh !== undefined);
       if (starterEventId !== undefined && needsWorkspaceRestore) throw new ConnectError("The original Partner opening is no longer available.", Code.FailedPrecondition);
       const messageHooks = dependencies.extensionMessageHooks;
-      const sessionId = payload.value.sessionId;
       const assertRestorable = (store: OperationalStore) => {
+        assertInputOwner(store);
         host.assertArchivedSessionSendRestorable(sessionId);
         if (waking) {
           const current = store.getSession(sessionId).descriptor;
@@ -21662,6 +21674,7 @@ async function dispatchMutation(
       const assertSendCurrent = () => {
         dependencies.connections.fence(connection);
         validatePreconditions(dependencies.store, mutation);
+        assertInputOwner(dependencies.store);
         if (interruptedSsh !== undefined) assertRestorable(dependencies.store);
       };
       const hookTarget = messageHooks !== undefined && starterEventId === undefined && prompt.text.trim() !== ""
@@ -21723,7 +21736,7 @@ async function dispatchMutation(
               assertCurrent: () => { dependencies.connections.fence(connection); }
             });
           }
-        } : screen === undefined ? {} : { effect: screen }),
+        } : { precondition: assertInputOwner, ...(screen === undefined ? {} : { effect: screen }) }),
         commit: (store) => {
           assertPersonalOwner();
           assertHookSourceCurrent?.();

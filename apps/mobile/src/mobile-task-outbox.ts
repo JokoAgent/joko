@@ -34,6 +34,8 @@ export interface MobileTaskOutboxRecord {
   readonly timelineAnchor?: MobileTaskOutboxTimelineAnchor;
   readonly state: "staging" | "queued" | "confirming" | "failed" | "restoring" | "accepted" | "settled";
   readonly attempted: boolean;
+  /** Presence is part of the original Operation body once sent. */
+  readonly requireOrdinaryTask?: true;
   /** The node owns delivery. Keep the local input until its exact history is saved. */
   readonly queueReceipt?: {
     readonly queueItemId: string;
@@ -114,7 +116,7 @@ export class MobileTaskOutboxStore {
   }
 
   update(record: MobileTaskOutboxRecord, patch: Partial<Pick<MobileTaskOutboxRecord,
-    "operationId" | "input" | "sourceDraft" | "timelineAnchor" | "state" | "attempted" | "queueReceipt" | "failureKind" | "error" | "uploadAttachmentId">>): Promise<MobileTaskOutboxRecord> {
+    "operationId" | "input" | "sourceDraft" | "timelineAnchor" | "state" | "attempted" | "requireOrdinaryTask" | "queueReceipt" | "failureKind" | "error" | "uploadAttachmentId">>): Promise<MobileTaskOutboxRecord> {
     return this.#mutate((records) => {
       if (!records.includes(record)) throw new Error("The retained task input changed.");
       const next = readRecord({ ...record, ...patch });
@@ -329,6 +331,7 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     || ![QueueDeliveryMode.PROMPT, QueueDeliveryMode.STEER, QueueDeliveryMode.FOLLOW_UP].includes(record.deliveryMode)
     || !Number.isSafeInteger(record.permissionMode) || !Object.values(PermissionMode).includes(record.permissionMode)
     || typeof record.planMode !== "boolean" || typeof record.attempted !== "boolean"
+    || record.requireOrdinaryTask !== undefined && record.requireOrdinaryTask !== true
     || !["staging", "queued", "confirming", "failed", "restoring", "accepted", "settled"].includes(record.state)
     || !Array.isArray(record.storageIds) || record.storageIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/u.test(id))
     || new Set(record.storageIds).size !== record.storageIds.length
@@ -374,6 +377,7 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     ...(record.sourceDraft === undefined ? {} : { sourceDraft: normalizeMobileComposerDraft(record.sourceDraft) }),
     ...(timelineAnchor ? { timelineAnchor } : {}),
     state: record.state, attempted: record.attempted,
+    ...(record.requireOrdinaryTask ? { requireOrdinaryTask: true } : {}),
     ...(receipt === undefined ? {} : { queueReceipt: { queueItemId: receipt.queueItemId, runId: receipt.runId,
       ...(receipt.inputKey === undefined ? {} : { inputKey: receipt.inputKey }),
       ...(receipt.historyEventId === undefined ? {} : { historyEventId: receipt.historyEventId }),

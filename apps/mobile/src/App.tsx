@@ -5493,6 +5493,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   [latestObservedRows, sharedParticipantLabel, state.detail?.runs, state.window, taskTimelineEvents]);
   const localOutbox = client.taskOutboxItems?.() ?? [];
   const unsentOutbox = localOutbox.filter(record => record.state !== "accepted");
+  const outboxOwnerCurrent = localOutbox.length === 0 || client.taskOutboxOwnerCurrent();
   const optimisticOwnerKey = state.status === "connected" || state.status === "offline" ? client.taskPresentationOwnerKey(state.status === "offline") : undefined;
   const ownerOptimisticRows = useMemo(() => state.status === "connecting"
     ? optimisticUserRows
@@ -5509,8 +5510,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         ownerOptimisticRows,
         optimisticOwnerKey ?? ownerOptimisticRows[0]?.ownerKey ?? "",
         state.selectedId ?? ""
-      ), localOutbox, state.status === "connected", taskTimelineEvents),
-  [localOutbox, observedRows, optimisticOwnerKey, ownerOptimisticRows, state.selectedId, state.status, state.window, taskTimelineEvents]);
+      ), outboxOwnerCurrent ? localOutbox : [], state.status === "connected", taskTimelineEvents),
+  [localOutbox, observedRows, optimisticOwnerKey, ownerOptimisticRows, outboxOwnerCurrent, state.selectedId, state.status, state.window, taskTimelineEvents]);
   const rows = useMemo(() => {
     const rawRows = mobilePublicConversationInputs(messageRows, partnerIdentity.partner?.partnerId).flatMap((row) => {
       const attached = delegatedAffinity.byEventId.get(row.eventId);
@@ -9157,7 +9158,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       metadata={{ appVersion: Constants.expoConfig?.version || "unknown",
         platform: Platform.OS === "android" || Platform.OS === "ios" ? Platform.OS : "unknown" }} />}
     <View testID="task.controls-viewport" pointerEvents="box-none" style={controlsRegion}>
-    {state.window !== undefined && unsentOutbox.length > 0 && <View style={styles.queueRegion} testID="task.local-outbox">
+    {(state.window !== undefined || !outboxOwnerCurrent) && unsentOutbox.length > 0 && <View style={styles.queueRegion} testID="task.local-outbox">
       <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "task.outbox")}</Text>
       <ScrollView nestedScrollEnabled style={styles.queueScroll} contentContainerStyle={styles.queueList} keyboardShouldPersistTaps="handled">
         {unsentOutbox.map((item, index) => <View key={item.id}
@@ -9167,19 +9168,19 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
               : item.state === "confirming" ? "task.operationUnknown" : item.state === "restoring"
                 ? "task.outboxRestoring" : item.state === "staging" ? "common.saving" : "task.outboxQueued")}
           </Text>
-          <Text selectable style={[styles.body, { color: colors.ink }]}>{item.input.text}</Text>
-          {item.input.attachments.map((attachment) => <Text key={attachment.attachmentId} style={[styles.caption, { color: colors.muted }]}>{attachment.fileName}</Text>)}
-          <Text style={[styles.caption, { color: colors.muted }]}>{item.error || mobileMessage(locale,
+          {outboxOwnerCurrent && <Text selectable style={[styles.body, { color: colors.ink }]}>{item.input.text}</Text>}
+          {outboxOwnerCurrent && item.input.attachments.map((attachment) => <Text key={attachment.attachmentId} style={[styles.caption, { color: colors.muted }]}>{attachment.fileName}</Text>)}
+          <Text style={[styles.caption, { color: colors.muted }]}>{!outboxOwnerCurrent ? mobileMessage(locale, "task.outboxOwnerUnverified") : item.error || mobileMessage(locale,
             item.state === "confirming" ? "task.outboxUnknownHint" : "task.outboxHint")}</Text>
           <View style={styles.queueActions}>
             {item.state === "confirming" ? <Action label={mobileMessage(locale, "receipt.check")} colors={colors} compact
               disabled={state.status !== "connected" || state.busy} onPress={() => void client.reconcile()} /> : <>
-              {item.state === "failed" && <Action label={mobileMessage(locale, "common.retry")} colors={colors} compact
+              {outboxOwnerCurrent && item.state === "failed" && <Action label={mobileMessage(locale, "common.retry")} colors={colors} compact
                 disabled={state.busy || voice.busy || attachmentBusy || queueEdit !== undefined}
                 onPress={() => void client.retryTaskOutbox(item.id).catch((error) => setLocalError(errorText(error)))} />}
               {item.attempted && item.failureKind !== "rejected" && <Action label={mobileMessage(locale, "receipt.check")} colors={colors} compact
                 disabled={state.status !== "connected" || state.busy} onPress={() => void client.checkTaskOutbox(item.id).catch((error) => setLocalError(errorText(error)))} />}
-              {(item.state === "queued" || item.state === "failed") && (!item.attempted || item.failureKind === "rejected") && <Action label={mobileMessage(locale, "common.edit")} colors={colors} compact
+              {outboxOwnerCurrent && (item.state === "queued" || item.state === "failed") && (!item.attempted || item.failureKind === "rejected") && <Action label={mobileMessage(locale, "common.edit")} colors={colors} compact
                 disabled={state.busy || voice.busy || attachmentBusy || queueEdit !== undefined}
                 onPress={() => void client.editTaskOutbox(item.id).catch((error) => setLocalError(errorText(error)))} />}
               {item.state !== "restoring" && (!item.attempted || item.failureKind === "rejected") && <Action label={mobileMessage(locale, "common.remove")} colors={colors} compact

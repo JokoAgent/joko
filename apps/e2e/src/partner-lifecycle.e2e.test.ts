@@ -25,7 +25,15 @@ it("snoozes the original Partner conversation online and wakes it on the next pu
   const sessionId = partner!.canonicalSessionId!, scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
   const read = async () => (await phone.clients.event.getSnapshot({ scope })).snapshot!.sessions.find(task => task.sessionId === sessionId)!;
   const original = await read();
-  expect(original).toMatchObject({ partnerSnoozeAllowed: true, inboxSnoozeAllowed: false });
+  expect(original).toMatchObject({ partnerSnoozeAllowed: true, inboxSnoozeAllowed: false, ordinaryInputRecovery: false });
+  const retained = sendInputMutation(sessionId, original.nativeBinding!.runtimeGeneration, "Stale offline task input");
+  if (retained.payload.case !== "sendInput") throw new Error("Missing original task input.");
+  retained.payload.value.requireOrdinaryTask = true;
+  await expect(submit(phone.clients.operation, phone.connectionId, retained)).rejects.toMatchObject({
+    code: Code.FailedPrecondition, rawMessage: "The original task no longer accepts retained ordinary inputs."
+  });
+  expect(system.application.store.listQueueItems({ sessionId })).toEqual([]);
+  expect(system.providerRequests).toHaveLength(0);
   const runId = queueRunIdFrom(await submit(desktop.clients.operation, desktop.connectionId,
     sendInputMutation(sessionId, original.nativeBinding!.runtimeGeneration, "Tell me when the review is complete.")));
   await waitFor(async () => system.providerRequests.length, count => count > 0, "the Partner's pending reply", 45_000);

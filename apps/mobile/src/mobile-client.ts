@@ -892,6 +892,7 @@ function retainedTaskInputMutation(record: MobileTaskOutboxRecord): OperationMut
       expectedGeneration: BigInt(record.runtimeGeneration) })],
     payload: { case: "sendInput", value: create(SendInputMutationSchema, { sessionId: record.sessionId,
       input: mobileComposerInput(record.input), deliveryMode: record.deliveryMode,
+      ...(record.requireOrdinaryTask ? { requireOrdinaryTask: true } : {}),
       ...(record.providerGroupRebalance ? { providerGroupRebalance: record.providerGroupRebalance } : {}),
       overrides: create(PerTurnOverridesSchema, { planMode: record.planMode,
         ...([PermissionMode.ASK, PermissionMode.AUTO, PermissionMode.BYPASS_PERMISSIONS].includes(record.permissionMode)
@@ -5788,7 +5789,17 @@ export class MobileClient {
       ]);
       await this.#taskOutbox?.load();
       for (const record of [...(this.#taskOutbox?.records ?? [])]) {
-        if (!index.profiles.some((profile) => mobileTaskOutboxOwnerMatches(record.owner, profile))) continue;
+        if (record.state !== "staging" && record.state !== "restoring") continue;
+        const profile = index.profiles.find(candidate => mobileTaskOutboxOwnerMatches(record.owner, candidate));
+        if (!profile) continue;
+        // A missing projection defers the handoff until the authenticated
+        // drain. Never restore an old ordinary draft into a Partner composer.
+        const cached = await this.offlineCache?.load(profile, record.sessionId).catch(() => undefined);
+        if (!this.#current(epoch, true)) return;
+        if (![cached?.owner, cached?.detail].every(snapshot => {
+          const task = uniqueValue(snapshot?.sessions ?? [], item => item.sessionId === record.sessionId);
+          return task?.ordinaryInputRecovery === true && task.backendId === record.backendId && task.targetId === record.targetId;
+        })) continue;
         if (record.state === "staging") await this.#finishTaskOutboxHandoff(record);
         else if (record.state === "restoring") await this.#restoreTaskOutboxDraft(record);
       }
@@ -13383,7 +13394,7 @@ export class MobileClient {
   }
 
   canQueueTaskInput(): boolean {
-    return !this.#joinedTask && this.#taskOutbox !== undefined && this.#state.status === "offline"
+    return this.taskOutboxOwnerCurrent() && this.#taskOutbox !== undefined && this.#state.status === "offline"
       && this.#taskAuthorityKey(true) !== undefined;
   }
 
@@ -13447,10 +13458,15 @@ export class MobileClient {
     return !item || !retiredTaskOutboxQueue(record, item) || hasHistory;
   }
 
+  taskOutboxOwnerCurrent(): boolean {
+    return !this.#joinedTask && !!this.#state.selectedId && this.#ordinaryInputRecovery(this.#state.selectedId) === true;
+  }
+
   async retryTaskOutbox(id: string): Promise<void> {
     const store = this.#taskOutbox;
     const record = this.taskOutboxItems().find((item) => item.id === id);
     if (!store || record?.state !== "failed") throw new Error("Only a failed task input can be retried.");
+    if (!this.taskOutboxOwnerCurrent()) throw new Error("The original task's input owner could not be verified.");
     if (this.#state.busy) throw new Error("Finish the current operation before retrying this input.");
     const operationId = record.failureKind === "rejected" ? this.newId() : record.operationId;
     if (record.failureKind === "rejected" && operationId === record.operationId) throw new Error("A new operation identity is required to retry a rejected input.");
@@ -13486,7 +13502,7 @@ export class MobileClient {
   async editTaskOutbox(id: string): Promise<void> {
     const store = this.#taskOutbox, record = this.taskOutboxItems().find((item) => item.id === id);
     const profile = this.#profiles.find((item) => item.profileId === this.#activeProfileId);
-    if (!store || !record || !profile || !mobileTaskOutboxOwnerMatches(record.owner, profile)
+    if (!store || !record || !profile || !this.taskOutboxOwnerCurrent() || !mobileTaskOutboxOwnerMatches(record.owner, profile)
       || !["queued", "failed"].includes(record.state) || record.attempted && record.failureKind !== "rejected" || this.#state.busy) {
       throw new Error("Only an unsent or rejected input from this connection can return to its composer.");
     }
@@ -13529,6 +13545,7 @@ export class MobileClient {
     const generation = session?.nativeBinding?.runtimeGeneration;
     const input = normalizeMobileComposerDraft(draft);
     const backend = this.#selectedBackend(session);
+    if (!this.taskOutboxOwnerCurrent()) throw new Error("The original task's input owner could not be verified.");
     if (!authority || !profile || !session || !generation || generation < 1n || !backend || !supportsText(backend)
       || session.archived || [SessionState.CLOSED, SessionState.ARCHIVED].includes(session.state)
       || !input.text.trim() && input.attachments.length === 0) throw new Error("A current task and a message or attachment are required for the outbox.");
@@ -13541,7 +13558,7 @@ export class MobileClient {
       const identity = { profileId: profile.profileId, sessionId: session.sessionId };
       drafts.save(identity, input); await drafts.flush(identity);
       const assert = () => {
-        if (!this.#current(epoch) || this.#activeProfileId !== profile.profileId || this.#state.selectedId !== session.sessionId || this.#joinedTask
+        if (!this.#current(epoch) || this.#activeProfileId !== profile.profileId || this.#state.selectedId !== session.sessionId || !this.taskOutboxOwnerCurrent()
           || this.#selectedSession()?.nativeBinding?.runtimeGeneration !== generation
           || !this.#profiles.some((current) => mobileTaskOutboxOwnerMatches(current, profile))) {
           throw new Error("The task owner changed before its input could be retained.");
@@ -13779,6 +13796,9 @@ export class MobileClient {
         try {
           if (record.state === "settled") { await this.#cleanupTaskOutbox(record); continue; }
           if (record.state === "failed") { blocked.add(record.sessionId); continue; }
+          if (record.state === "restoring" || record.state === "staging") {
+            await this.#readTaskOutboxOwner(record, credential, signal, assert);
+          }
           if (record.state === "restoring") { await this.#restoreTaskOutboxDraft(record); continue; }
           if (record.state === "staging") {
             record = await this.#finishTaskOutboxHandoff(record);
@@ -13800,8 +13820,7 @@ export class MobileClient {
             }
             // An uncertain earlier request can still arrive. A retry must keep
             // its exact mutation, including Blob identities and preconditions.
-            const prepared = record.attempted ? { input: record.input, acceptedSequence: undefined }
-              : await this.#prepareTaskOutbox(record, credential, signal, assert, async (input, uploadAttachmentId) => {
+            const prepared = await this.#prepareTaskOutbox(record, credential, signal, assert, async (input, uploadAttachmentId) => {
                 assert(); record = await store.update(record, { input, uploadAttachmentId }); this.#publishTaskOutbox(); assert();
               });
             const input = prepared.input;
@@ -13813,7 +13832,8 @@ export class MobileClient {
             record = await store.update(record, { input });
             assert();
             preparingDispatch = true;
-            record = await store.update(record, { state: "confirming", attempted: true, uploadAttachmentId: undefined });
+            record = await store.update(record, { state: "confirming", attempted: true, uploadAttachmentId: undefined,
+              requireOrdinaryTask: record.attempted ? record.requireOrdinaryTask : true });
             this.#publishTaskOutbox();
             assert();
             submitInvoked = true;
@@ -13874,6 +13894,26 @@ export class MobileClient {
     } finally { this.#releaseMutation(action); }
   }
 
+  async #readTaskOutboxOwner(record: MobileTaskOutboxRecord, credential: PairedCredential, signal: AbortSignal, assertCurrent: () => void) {
+    assertCurrent();
+    const observed = await this.network.readOwner(credential, this.deviceNameSource(), signal);
+    assertCurrent();
+    this.#assertOwner(credential, observed, this.#state.node!);
+    const owner = observed.snapshot;
+    const detail = await this.network.readSession(credential, record.sessionId, signal);
+    assertCurrent();
+    const session = uniqueValue(detail.sessions, item => item.sessionId === record.sessionId);
+    const ownerSession = uniqueValue(owner.sessions, item => item.sessionId === record.sessionId);
+    if (!mobileTaskOutboxOwnerMatches(record.owner, credential) || detail.server?.serverId !== credential.serverId
+      || owner.generation < 1n || detail.generation !== owner.generation || !observed.device.connectionIds.includes(credential.connectionId)
+      || session?.ordinaryInputRecovery !== true || ownerSession?.ordinaryInputRecovery !== true
+      || session.backendId !== record.backendId || session.targetId !== record.targetId
+      || ownerSession.backendId !== record.backendId || ownerSession.targetId !== record.targetId) {
+      throw new Error("The original task's input owner could not be verified.");
+    }
+    return { owner, detail, session, ownerSession };
+  }
+
   async #prepareTaskOutbox(
     record: MobileTaskOutboxRecord,
     credential: PairedCredential,
@@ -13881,25 +13921,19 @@ export class MobileClient {
     assertCurrent: () => void,
     uploaded: (input: MobileComposerDraft, attachmentId: string | undefined) => Promise<void>
   ): Promise<{ readonly input: MobileComposerDraft; readonly acceptedSequence: bigint | undefined }> {
+    if (record.attempted) {
+      // Recheck ownership without rebuilding an uncertain request against a
+      // newer runtime. Its original generation precondition still applies.
+      await this.#readTaskOutboxOwner(record, credential, signal, assertCurrent);
+      return { input: record.input, acceptedSequence: undefined };
+    }
     const read = async () => {
-      assertCurrent();
-      const observed = await this.network.readOwner(credential, this.deviceNameSource(), signal);
-      assertCurrent();
-      this.#assertOwner(credential, observed, this.#state.node!);
-      const owner = observed.snapshot;
-      const detail = await this.network.readSession(credential, record.sessionId, signal);
-      assertCurrent();
-      const session = uniqueValue(detail.sessions, (item) => item.sessionId === record.sessionId);
-      const ownerSession = uniqueValue(owner.sessions, (item) => item.sessionId === record.sessionId);
+      const { owner, detail, session, ownerSession } = await this.#readTaskOutboxOwner(record, credential, signal, assertCurrent);
       const target = uniqueValue(owner.targets, (item) => item.targetId === record.targetId);
       const detailTarget = uniqueValue(detail.targets, (item) => item.targetId === record.targetId);
       const backend = uniqueValue(owner.backends, (item) => item.backendId === record.backendId);
       const detailBackend = uniqueValue(detail.backends, (item) => item.backendId === record.backendId);
-      if (!mobileTaskOutboxOwnerMatches(record.owner, credential) || !session || !ownerSession || !target || !detailTarget
-        || !backend || !detailBackend || !supportsText(backend) || detail.server?.serverId !== credential.serverId
-        || owner.generation < 1n || detail.generation !== owner.generation || !observed.device.connectionIds.includes(credential.connectionId)
-        || session.backendId !== record.backendId || session.targetId !== record.targetId
-        || ownerSession.backendId !== record.backendId || ownerSession.targetId !== record.targetId
+      if (!target || !detailTarget || !backend || !detailBackend || !supportsText(backend)
         || session.nativeBinding?.runtimeGeneration?.toString() !== record.runtimeGeneration
         || ownerSession.nativeBinding?.runtimeGeneration?.toString() !== record.runtimeGeneration
         || session.archived || ownerSession.archived || [SessionState.CLOSED, SessionState.ARCHIVED].includes(session.state)

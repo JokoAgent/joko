@@ -95,7 +95,7 @@ async function fixture(savedCredential = credential) {
       version: { revision: { value: 3n } } }], workspaces: [{ workspaceId: "workspace", targetId: "target",
       kind: WorkspaceKind.USER_PROJECT }], sessions: [{ sessionId: "session", backendId: "backend", targetId: "target",
       state: SessionState.IDLE, permissionMode: PermissionMode.ASK, nativeBinding: { runtimeGeneration: nativeGeneration },
-      inboxSnoozeAllowed: true, lastActivityAt: { seconds: 1n, nanos: 0 },
+      ordinaryInputRecovery: true, inboxSnoozeAllowed: true, lastActivityAt: { seconds: 1n, nanos: 0 },
       version: { revision: { value: 9n } } }] });
   const detail = clone(SnapshotSchema, owner);
   detail.snapshotId = "session-snapshot";
@@ -367,7 +367,7 @@ describe("durable ordinary mobile task inputs", () => {
         }
         expect([first!.operationId, second!.operationId, rebound!.operationId]).toContain(operationId);
         const session = create(SnapshotSchema, { sessions: [{ sessionId: `task-${operationId}`, backendId: "backend", targetId: "target",
-          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, nativeBinding: {
+          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, ordinaryInputRecovery: true, nativeBinding: {
             runtimeGeneration: operationId === rebound!.operationId ? nativeGeneration + 1n : nativeGeneration
           } }] }).sessions[0]!;
         f.owner.sessions.push(session);
@@ -1180,11 +1180,60 @@ describe("durable ordinary mobile task inputs", () => {
     await client.send(plainTextMobileComposerDraft("Original context"), { operationId: "uncertain-original" });
     f.network.submit.mockRejectedValueOnce(new Error("Response lost")); f.online(); await client.refresh();
     const original = toBinary(OperationMutationSchema, f.network.submit.mock.calls[0]![2]);
+    expect(f.network.submit.mock.calls[0]![2].payload).toMatchObject({ case: "sendInput", value: { requireOrdinaryTask: true } });
     await client.reconcile(); expect(client.taskOutboxItems()[0]?.failureKind).toBe("not-admitted");
     f.owner.sessions[0]!.nativeBinding!.runtimeGeneration = 9n; f.detail.sessions[0]!.nativeBinding!.runtimeGeneration = 9n;
     await client.retryTaskOutbox("uncertain-original");
     expect(f.network.submit.mock.calls.map(call => call[1])).toEqual(["uncertain-original", "uncertain-original"]);
     expect(toBinary(OperationMutationSchema, f.network.submit.mock.calls[1]![2])).toEqual(original);
+  });
+
+  it.each(["owner", "detail", "missing"] as const)("isolates old pending inputs when the ordinary role changes on %s", async source => {
+    const f = await fixture(), { client } = f.makeClient();
+    await client.start();
+    const input = plainTextMobileComposerDraft("Private unsent message"), operationId = "retained-role";
+    await client.send(input, { operationId });
+    if (source === "owner") f.owner.sessions[0]!.ordinaryInputRecovery = false;
+    else f.detail.sessions[0]!.ordinaryInputRecovery = source === "missing" ? undefined : false;
+    f.online();
+    await client.refresh();
+    expect(f.network.submit).not.toHaveBeenCalled();
+    expect(client.taskOutboxItems()).toMatchObject([{ operationId, input, state: "failed", attempted: false }]);
+    expect(client.taskOutboxOwnerCurrent()).toBe(false);
+    await expect(client.retryTaskOutbox(operationId)).rejects.toThrow("input owner");
+    await expect(client.editTaskOutbox(operationId)).rejects.toThrow("Only an unsent");
+    await client.cancelTaskOutbox(operationId);
+    expect(client.taskOutboxItems()).toEqual([]);
+    expect(f.network.submit).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the remote role before retrying an uncertain operation and still accepts a late original receipt", async () => {
+    const f = await fixture(), { client } = f.makeClient();
+    await client.start();
+    const operationId = "uncertain-owner";
+    await client.send(plainTextMobileComposerDraft("Do not transfer this input"), { operationId });
+    f.network.submit.mockRejectedValueOnce(new Error("Response lost"));
+    f.online();
+    await client.refresh();
+    await client.reconcile();
+    expect(client.taskOutboxItems()[0]?.failureKind).toBe("not-admitted");
+    const original = f.network.submit.mock.calls[0]![2];
+    if (original.payload.case !== "sendInput") throw new Error("Missing original input.");
+    const read = f.network.readSession.getMockImplementation()!;
+    f.network.readSession.mockImplementation(async (...args) => {
+      const observed = await read(...args);
+      observed.sessions[0]!.ordinaryInputRecovery = false;
+      return observed;
+    });
+    await client.retryTaskOutbox(operationId);
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(client.taskOutboxItems()[0]).toMatchObject({ operationId, attempted: true, failureKind: "not-admitted" });
+    const accepted = receipt(operationId, OperationState.SUCCEEDED, original.payload.value.input);
+    accepted.mutation = original;
+    f.network.getOperation.mockResolvedValue(accepted);
+    await client.checkTaskOutbox(operationId);
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(client.state.taskOutbox?.some(record => record.state === "failed" || record.state === "confirming")).toBe(false);
   });
 
   it("requires the exact retained origin, server, connection, device and profile before resuming", async () => {

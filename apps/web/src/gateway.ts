@@ -2911,6 +2911,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ...(draft.voiceDictation === true && text.trim() !== "" ? { voiceDictation: true } : {})
         },
         deliveryMode: deliveryMode(draft.deliveryMode),
+        ...(admission.original?.requireOrdinaryTask ? { requireOrdinaryTask: true } : {}),
         ...(admission.providerGroupRebalance === undefined ? {} : { providerGroupRebalance: admission.providerGroupRebalance }),
         ...(draft.extraDirectoryIds === undefined
           ? {}
@@ -18081,6 +18082,7 @@ function mapSession(
     ...(session.pairedWorkerOrigin && { pairedWorkerOrigin: { deviceName: session.pairedWorkerOrigin.source?.deviceName ?? "",
       leadTitle: session.pairedWorkerOrigin.source?.leadTitle ?? "", released: session.pairedWorkerOrigin.released } }),
     ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
+    ...(session.ordinaryInputRecovery === undefined ? {} : { ordinaryInputRecovery: session.ordinaryInputRecovery }),
     ...(session.ordinaryViewedAttention === undefined ? {} : { ordinaryViewedAttention: session.ordinaryViewedAttention }),
     ...(session.manualUnreadSupported ? { manualUnreadSupported: true } : {}),
     ...(session.taskSummary === "" ? {} : { summary: session.taskSummary }),

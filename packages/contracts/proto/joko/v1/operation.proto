@@ -1039,6 +1039,10 @@ message SendInputMutation {
   MessageEdit message_edit = 6;
   // An explicit selection from this task's service-authored Partner opening.
   optional string partner_starter_event_id = 7;
+  // A queued offline prompt may be admitted only while the host still identifies
+  // the source as an ordinary task (Session.ordinary_input_recovery). Omit on
+  // other sends and when looking up or retrying pre-existing operation bodies.
+  optional bool require_ordinary_task = 8;
 
   message MessageEdit {
     string source_message_id = 1;
