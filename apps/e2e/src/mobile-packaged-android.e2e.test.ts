@@ -474,7 +474,9 @@ async function runNativeScenario(): Promise<void> {
     if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== nativeTerminal.output) {
       const count = /^INSTRUMENTATION_RESULT: nodeCount=(\d+)/mu.exec(report)?.[1];
       const webView = /^INSTRUMENTATION_RESULT: webView=true\r?$/mu.test(report);
-      throw new Error(`Missing the exact original device PTY row (node count ${count ?? "unknown"}, WebView ${webView}).`);
+      const children = /^INSTRUMENTATION_RESULT: webChildren=(\d+)\r?$/mu.exec(report)?.[1];
+      const focused = /^INSTRUMENTATION_RESULT: focused=true\r?$/mu.test(report);
+      throw new Error(`Missing the exact original device PTY row (node count ${count ?? "unknown"}, WebView ${webView}, children ${children ?? "unknown"}, focused ${focused}).`);
     }
     evidence!.terminalReader!.exactRow = true;
   } else await waitFor(async () => {

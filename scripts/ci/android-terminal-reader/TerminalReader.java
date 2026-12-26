@@ -23,11 +23,28 @@ public final class TerminalReader extends Instrumentation {
         start();
     }
 
+    private boolean readReply(AccessibilityNodeInfo node, Bundle result) {
+        if (node == null || node.isPassword() || !node.isVisibleToUser()
+                || !"app.joko.mobile".equals(String.valueOf(node.getPackageName()))) return false;
+        for (CharSequence label : new CharSequence[]{node.getText(), node.getContentDescription()}) {
+            if (label != null && REPLY.matcher(label).matches()) {
+                result.putString("row", label.toString());
+                finish(Activity.RESULT_OK, result);
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override public void onStart() {
         UiAutomation automation = getUiAutomation();
         AccessibilityServiceInfo info = automation.getServiceInfo();
         info.flags |= AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        // Ask the WebView for its screen reader tree. The rendered terminal
+        // has virtual rows, which may be missing from the first child cache.
+        if ("terminal".equals(mode)) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
+        boolean requestedFocus = false;
         long deadline = SystemClock.elapsedRealtime() + 25000;
         Bundle result = new Bundle();
         boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
@@ -61,13 +78,19 @@ public final class TerminalReader extends Instrumentation {
                                 buttons++;
                                 node.getBoundsInScreen(button);
                             }
-                        } else if (!node.isPassword()) {
-                            for (CharSequence label : new CharSequence[]{node.getText(), node.getContentDescription()}) {
-                                if (label != null && REPLY.matcher(label).matches()) {
-                                    result.putString("row", label.toString());
-                                    finish(Activity.RESULT_OK, result);
-                                    return;
-                                }
+                        } else if (readReply(node, result)) {
+                            return;
+                        } else if ("android.webkit.WebView".equals(String.valueOf(node.getClassName()))) {
+                            if (!requestedFocus) {
+                                requestedFocus = true;
+                                result.putBoolean("focused", node.isAccessibilityFocused()
+                                        || node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS));
+                            }
+                            // Query the live virtual provider as well as walking
+                            // the tree. Never accept a substring or send input.
+                            result.putInt("webChildren", node.getChildCount());
+                            for (AccessibilityNodeInfo candidate : node.findAccessibilityNodeInfosByText("Original PTY reply")) {
+                                if (readReply(candidate, result)) return;
                             }
                         }
                     }
