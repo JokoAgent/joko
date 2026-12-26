@@ -1100,19 +1100,39 @@ final class JokoConnectionUITests: XCTestCase {
         // A visible SwiftUI header can still be covered by a retiring sheet or
         // a timeline gesture. Require its own hit target before a single tap.
         dismissDevelopmentNotice(overlapping: frame, beforeConnectionInput: false)
-        let candidates = activeBackButtons()
-        guard candidates.count == 1, let original = candidates.first else {
-            XCTFail("The original task Back button changed before tapping \(title).")
+        // A task read can replace the header while the keyboard or sheet is
+        // leaving. Re-query the title and its uniquely aligned button on both
+        // observations. An index from the previous hierarchy can be stale.
+        let settleUntil = ProcessInfo.processInfo.systemUptime + 10
+        var previous: CGRect?
+        var verified: XCUIElement?
+        var matchCount = 0
+        var hittable = false
+        var frameMatched = false
+        repeat {
+            let candidates = activeBackButtons()
+            matchCount = candidates.count
+            hittable = false
+            frameMatched = false
+            if candidates.count == 1, let hit = candidates.first, hit.button.exists {
+                frameMatched = hit.frame == hit.button.frame
+                hittable = hit.button.isEnabled && hit.button.isHittable
+                if frameMatched && hittable && previous == hit.frame {
+                    verified = hit.button
+                    break
+                }
+                previous = frameMatched && hittable ? hit.frame : nil
+            } else {
+                previous = nil
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while ProcessInfo.processInfo.systemUptime < settleUntil
+        guard let hit = verified else {
+            let matched = header.exists && header.label == title
+            XCTFail("The original task must still own its active Back button. titleMatched=\(matched), candidates=\(matchCount), frameMatched=\(frameMatched), hittable=\(hittable).")
             return
         }
-        waitForStableLayout(original.button, requireButton: true)
-        let verified = activeBackButtons()
-        guard verified.count == 1, let hit = verified.first,
-              hit.frame == original.button.frame, hit.button.isHittable else {
-            XCTFail("The original task must still own its active Back button.")
-            return
-        }
-        hit.button.tap()
+        hit.tap()
         let menu = app.buttons["Open menu"].firstMatch
         let restored = NSPredicate { _, _ in
             !header.exists && back.count == 0 && menu.exists && menu.isEnabled && menu.isHittable
