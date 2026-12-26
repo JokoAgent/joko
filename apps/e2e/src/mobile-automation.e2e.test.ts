@@ -393,6 +393,93 @@ describe("Mobile Automation product chain", () => {
     expect((await scheduler.getSchedule({ scheduleId })).schedule?.unreadRunCount).toBe(1);
   });
 
+  it("replays a passive Automation run view backlog through the paired host across mixed losses and revocation", async () => {
+    const host = fixture = await OrchestratorE2eFixture.start();
+    const mobile = await host.pair("paired Automation backlog reader");
+    const { connectionId, clients: { operation, scheduler } } = mobile;
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const scheduleId = scheduleIdFrom(await submit(operation, connectionId,
+      createManualScheduleMutation({ backendId, targetId, sessionId, text: "Run history backlog" })));
+    const store = host.application.store, baseTime = Date.now() - 120_000;
+    const saved = new Map<string, string>();
+    const reopen = () => new ScheduleRunViewJournal({
+      getItem: key => saved.get(key) ?? null, setItem: (key, value) => { saved.set(key, value); }
+    }, [connectionId], async (_key, update) => { await update(); });
+    const journal = reopen();
+    const record = (index: number) => {
+      const firedAt = baseTime + index * 1_000;
+      const run = store.recordScheduleOccurrence({ scheduleId, sessionId, runId: `passive-${index}`,
+        status: "failed", firedAt, finishedAt: firedAt + 500 });
+      return { operationId: randomUUID(), scheduleId, triggerId: run.id.toString(), viewedAt: firedAt + 750 };
+    };
+    const views = Array.from({ length: 21 }, (_, i) => record(i));
+    for (const row of views) await journal.queue(row);
+    const later = record(21);
+    const run = (triggerId: string) => store.getScheduleRun(BigInt(triggerId));
+    expect((await scheduler.getSchedule({ scheduleId })).schedule?.unreadRunCount).toBe(22);
+    const delivered: string[] = [];
+    const submitView = async (id: string, mutation: OperationMutation) => {
+      const result = await submit(operation, connectionId, mutation, id);
+      delivered.push(id);
+      return result;
+    };
+    const read = async (id: string) => (await operation.getOperation({ operationId: id })).operation;
+    const before = views[2]!, after = views[11]!, unreachable = views[19]!;
+    expect(await replayScheduleRunViews({ connectionId, current: () => true, journal,
+      read: async id => {
+        if (id === unreachable.operationId) throw new ConnectError("Lookup failed", Code.Unavailable);
+        return read(id);
+      },
+      submit: async (id, mutation) => {
+        if (id === before.operationId) throw new ConnectError("Before admission", Code.Unavailable);
+        const result = await submitView(id, mutation);
+        if (id === after.operationId) throw new ConnectError("After admission", Code.Unavailable);
+        return result;
+      }
+    })).toBe(true);
+    expect(await reopen().list()).toEqual([before, after, unreachable]);
+    expect(run(before.triggerId).readAt).toBeUndefined();
+    expect(run(after.triggerId).readAt).toBeDefined();
+    expect(run(unreachable.triggerId).readAt).toBeUndefined();
+    expect((await scheduler.getSchedule({ scheduleId })).schedule?.unreadRunCount).toBe(3);
+    expect(await replayScheduleRunViews({ connectionId, current: () => true, journal: reopen(), read, submit: submitView })).toBe(true);
+    expect(await journal.list()).toEqual([]);
+    expect(delivered.sort()).toEqual(views.map(view => view.operationId).sort());
+    for (const { operationId, triggerId } of views) {
+      expect(store.getOperation(operationId)).toMatchObject({ kind: "markScheduleRunRead", status: "completed", response: { accepted: true } });
+      expect(run(triggerId).readAt).toBeDefined();
+      expect(run(triggerId).failureDismissedAt).toBeUndefined();
+    }
+    expect(run(later.triggerId).readAt).toBeUndefined();
+    expect((await scheduler.getSchedule({ scheduleId })).schedule?.unreadRunCount).toBe(1);
+
+    const waiting = Array.from({ length: 17 }, (_, i) => record(i + 22));
+    for (const row of waiting) await journal.queue(row);
+    const checked: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const pending = replayScheduleRunViews({ connectionId, journal, current: () => store.getConnection(connectionId).state !== "revoked",
+      read: async id => {
+        checked.push(id);
+        const result = await read(id).catch(error => {
+          if (ConnectError.from(error).code !== Code.NotFound) throw error;
+          return undefined;
+        });
+        await gate;
+        return result;
+      }, submit: submitView });
+    try {
+      await waitFor(async () => checked.length, size => size === 8, "one bounded Automation view batch");
+      host.application.connections.revoke(connectionId);
+    } finally { release(); }
+    expect(await pending).toBe(false);
+    expect(checked).toEqual(waiting.slice(0, 8).map(row => row.operationId));
+    expect(delivered).toHaveLength(views.length);
+    expect(await reopen().list()).toEqual(waiting);
+    for (const row of waiting) expect(run(row.triggerId).readAt).toBeUndefined();
+  });
+
   it("requires the owner to approve the exact project file and revokes only its projection", async () => {
     const host = fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
     const targetId = host.targetId();

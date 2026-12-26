@@ -6926,6 +6926,62 @@ describe("native mobile Automation ownership and recovery", () => {
     expect(reopened.state.automations.open).toBe(false);
   });
 
+  it("cold-recovers a passive Automation run view backlog after closing the phone during an eight-run lookup", async () => {
+    const network = automationNetwork();
+    const plain = memoryOfflineCache().driver;
+    const secure = { ...memoryOfflineCache().driver, isAvailable: async () => true };
+    const storage = createMobileStorage(plain, secure);
+    await storage.saveConnection(credential);
+    await storage.saveAutomaticProfile(credential.profileId);
+    const entries = Array.from({ length: 19 }, (_, i) => ({
+      operationId: `311bf6bd-3ad0-44ab-bda2-${String(i + 1).padStart(12, "0")}`,
+      scheduleId: automationSchedule.scheduleId, triggerId: String(100 + i), viewedAt: 1_000 + i
+    }));
+    const journal = storage.scheduleRunViews!(profileFromCredential(credential), () => true);
+    for (const entry of entries) await journal.queue(entry);
+    const pending = Promise.withResolvers<void>();
+    const retiredReads: string[] = [];
+    vi.mocked(network.getOperation).mockImplementation(async (_owner, id) => {
+      retiredReads.push(id);
+      await pending.promise;
+      return undefined;
+    });
+    const first = client(network, storage);
+    try {
+      await first.start();
+      await vi.waitFor(() => expect(retiredReads).toEqual(entries.slice(0, 8).map(row => row.operationId)));
+      await first.reconcile();
+      expect(retiredReads).toHaveLength(8);
+    } finally { first.dispose(); pending.resolve(); }
+    const saved = createMobileStorage(plain, secure);
+    const reopened = saved.scheduleRunViews!(profileFromCredential(credential), () => true);
+    expect(await reopened.list()).toEqual(entries);
+    expect(network.submit).not.toHaveBeenCalled();
+    const committed = new Map<string, Operation>();
+    vi.mocked(network.getOperation).mockImplementation(async (_owner, id) => committed.get(id));
+    vi.mocked(network.submit).mockImplementation(async (_owner, id, mutation) => {
+      const result = create(OperationSchema, { operationId: id, connectionId: credential.connectionId, mutation,
+        state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: { accepted: true } } } });
+      committed.set(id, result);
+      if (id === entries[6]!.operationId) throw new ConnectError("Lost original receipt", Code.Unavailable);
+      return result;
+    });
+    const second = client(network, saved);
+    try {
+      await second.start();
+      await vi.waitFor(() => expect(committed.size).toBe(entries.length));
+      await second.reconcile();
+      await vi.waitFor(async () => expect(await reopened.list()).toEqual([]));
+      expect(retiredReads).toHaveLength(8);
+      expect(network.submit).toHaveBeenCalledTimes(entries.length);
+      expect(second.state.automations.open).toBe(false);
+      for (const row of entries) {
+        expect(committed.get(row.operationId)?.mutation?.payload).toMatchObject({ case: "markScheduleRunRead",
+          value: { scheduleId: row.scheduleId, triggerId: row.triggerId, dismissFailure: false } });
+      }
+    } finally { second.dispose(); }
+  });
+
   it("fails closed when later Automation history cursors cycle", async () => {
     const network = automationNetwork();
     const third = create(ScheduleRunHistorySchema, {

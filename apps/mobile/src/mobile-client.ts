@@ -8543,21 +8543,23 @@ export class MobileClient {
 
   async #replayScheduleRunViews(credential: PairedCredential, epoch: number): Promise<void> {
     const context = this.#pairedViewContext(credential, epoch);
-    if (!context || !this.storage.scheduleRunViews) return;
+    const authority = this.#automationOwnerKey();
+    if (!context || !authority || !this.storage.scheduleRunViews) return;
     const existing = this.#scheduleRunViewFlights.get(epoch);
     if (existing) { existing.requested = true; return; }
     const flight = { requested: false };
     this.#scheduleRunViewFlights.set(epoch, flight);
     const { profile, signal, current } = context;
     const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    const active = () => current() && !request.aborted && this.#automationOwnerKey() === authority;
     try {
       const changed = await replayScheduleRunViews({
-        journal: this.storage.scheduleRunViews(profile, current), current: () => current() && !request.aborted,
+        journal: this.storage.scheduleRunViews(profile, active), current: active,
         connectionId: credential.connectionId,
         read: id => this.ownerNetwork.getOperation(credential, id, request),
         submit: (id, mutation) => this.ownerNetwork.submit(credential, id, mutation, request)
       });
-      if (changed && current() && this.#state.automations.open) await this.refreshAutomations();
+      if (changed && current() && this.#automationOwnerKey() === authority && this.#state.automations.open) await this.refreshAutomations();
     } catch { /* The same read can be checked after the next authenticated reconnect. */ }
     finally {
       this.#scheduleRunViewFlights.delete(epoch);

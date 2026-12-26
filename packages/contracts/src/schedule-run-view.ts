@@ -62,11 +62,26 @@ export class ScheduleRunViewJournal {
   }
 
   async remove(row: ScheduleRunViewReceipt): Promise<void> {
+    await this.removeSettled([row], () => true);
+  }
+
+  /** Re-read under the owner lock. Another window may have recorded the same
+   * trigger again, or added views while this chunk was in flight. */
+  async removeSettled(settled: readonly ScheduleRunViewReceipt[], current: () => boolean): Promise<boolean> {
+    if (!settled.length || !current()) return false;
+    const expected = new Map(settled.map(row => [row.operationId, row]));
+    let changed = false;
     await this.lock(this.key, async () => {
+      if (!current()) return;
       const rows = await this.list();
-      const current = rows.find(candidate => candidate.operationId === row.operationId);
-      if (current?.triggerId !== row.triggerId || current.scheduleId !== row.scheduleId || current.viewedAt !== row.viewedAt) return;
-      await this.storage.setItem(this.key, JSON.stringify(rows.filter(candidate => candidate !== current)));
+      const remaining = rows.filter(row => {
+        const match = expected.get(row.operationId);
+        return !match || match.triggerId !== row.triggerId || match.scheduleId !== row.scheduleId || match.viewedAt !== row.viewedAt;
+      });
+      if (remaining.length === rows.length || !current()) return;
+      await this.storage.setItem(this.key, JSON.stringify(remaining));
+      changed = true;
     });
+    return changed;
   }
 }
