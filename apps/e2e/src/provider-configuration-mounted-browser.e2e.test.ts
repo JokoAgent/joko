@@ -414,10 +414,30 @@ describe("mounted Provider configuration", () => {
     expect(details).toContain("Codex: 256,000 · Effective budget");
     expect(details).toContain("Pi: 128,000");
 
+    // Distinct saved budgets can have the same abbreviated label.
+    for (const [index, target] of targets.entries()) {
+      const observed = await readBudget(target);
+      await backend.setModelWorkingContext({ operationId: "exact-budget-" + target.backendId, target,
+        contextWindowTokens: 192_123n + BigInt(index), expectedRevision: observed.revision,
+        expectedSourceRevision: observed.sourceRevision });
+    }
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture!.baseUrl);
+    await showRow();
+    expect(await budget.textContent()).toBe("—");
+    expect(await budget.getAttribute("title")).toContain("Codex: 192,123 · Effective budget");
+    expect(await budget.getAttribute("title")).toContain("Pi: 192,124 · Effective budget");
+
     const open = row.getByRole("button", { name: "Advanced settings for Shared model" });
     const drawer = page.locator(".model-advanced-drawer");
     const context = drawer.getByLabel("Context budget (tokens)");
     await open.click();
+    const effectiveFacts = drawer.locator(".model-working-context .model-advanced-fact");
+    await expect.poll(() => effectiveFacts.allTextContents()).toEqual(expect.arrayContaining([
+      expect.stringMatching(/Codex.*Effective budget · 192,123/u), expect.stringMatching(/Pi.*Effective budget · 192,124/u)
+    ]));
+    expect(await drawer.locator("[data-context-limit-preset][aria-pressed=true]").count()).toBe(0);
+    expect(await Promise.all(targets.map(async target => (await readBudget(target)).limitTokens))).toEqual([192_123n, 192_124n]);
     await context.fill("192K");
     await context.press("Enter");
     await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).limitTokens)), { timeout: 10_000 }).toEqual([192_000n, 192_000n]);
