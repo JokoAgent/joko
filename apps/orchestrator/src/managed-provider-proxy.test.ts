@@ -54,6 +54,15 @@ async function fixture(
   let nativeResponseBody = "data: native fixture\n\n";
   let toolOutcome: "absent" | "present" | "denied" | undefined;
   const upstream = createServer(async (request, response) => {
+    if (nativeProbe === "audio" && request.method === "GET") {
+      if (!request.url?.split("?")[0]?.endsWith("/models")) { response.writeHead(404); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ data: [
+        { id: owner.modelId, input_modalities: ["text", "audio"] },
+        { id: "child-model", input_modalities: ["text"] }
+      ] }));
+      return;
+    }
     const bytes: Buffer[] = []; for await (const chunk of request) bytes.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(bytes).toString());
     receivedBodies.push(body);
@@ -161,8 +170,8 @@ async function fixture(
   const baseUrl = officialRoute?.baseUrl ?? (configuredPath === null ? `${endpoint}/v1` : endpoint);
   const catalogModels = [
     { id: owner.modelId, ...(officialRoute?.supportsFastMode === undefined ? {} : { supportsFastMode: officialRoute.supportsFastMode }),
-      ...(nativeProbe === "audio" ? { declaredInputModalities: ["text", "audio"] } : {}),
-      input: nativeProbe === "image" ? ["text", "image"] as const : ["text"] as const, contextWindow: 64_000, maxTokens: 4_000 },
+      ...(nativeProbe === "audio" ? {} : { input: nativeProbe === "image" ? ["text", "image"] as const : ["text"] as const }),
+      contextWindow: 64_000, maxTokens: 4_000 },
     { id: "child-model", input: ["text"] as const, contextWindow: 128_000, maxTokens: 8_000 }
   ];
   const write = async (revision: bigint, secret: string, modelEndpoint?: string) => {
@@ -1311,8 +1320,14 @@ describe("Managed Provider native proxy", () => {
       await writeFile(join(target.workspaceRoot, fileName), bytes, { flag: "wx" });
       const blob = { id: "original-wave", fileName, mimeType: "audio/wav", byteLength: bytes.length,
         sha256: createHash("sha256").update(bytes).digest("hex") };
+      const selected = (model: { providerId: string; modelId: string }) =>
+        model.providerId === selection.providerId && model.modelId === selection.modelId;
+      expect((await adapter.listModels()).find(selected)?.supportsAudio).toBeUndefined();
+      const discovery = await f.providers.discoverProviderModels(f.owner.backendId, selection.providerId);
+      expect(discovery.updatedModelIds).toContain(selection.modelId);
+      expect(f.port.listModels().find(selected)?.declaredInputModalities).toEqual(["text", "audio"]);
       const models = await adapter.listModels();
-      expect(models.find(model => model.providerId === selection.providerId && model.modelId === selection.modelId)?.supportsAudio).toBe(true);
+      expect(models.find(selected)?.supportsAudio).toBe(true);
       expect(models.find(model => model.providerId === selection.providerId && model.modelId === "child-model")?.supportsAudio).toBeUndefined();
       const binding = await adapter.createSession({ target, ...selection, permissionMode: "auto", fastMode: false }, context);
       await adapter.send({ disposition: "prompt", text: "Describe this recording.", images: [], files: [{ blob, workspacePath: fileName }],
