@@ -1770,20 +1770,40 @@ final class JokoConnectionUITests: XCTestCase {
         let timeline = activeTaskTimeline("Original mobile handoff task")
         let toggle = app.buttons.matching(identifier: "task.runtimeHandoff.toggle")
         let view = toggle.matching(NSPredicate(format: "label == %@", "View handoff")).firstMatch
+        let hide = toggle.matching(NSPredicate(format: "label == %@", "Hide handoff")).firstMatch
+        let status = app.staticTexts["Sent to the runtime"].firstMatch
+        let summary = app.staticTexts.matching(NSPredicate(format: "label == %@", metrics)).firstMatch
+        let loading = app.staticTexts["Loading handoff"].firstMatch
+        let failed = app.staticTexts["Handoff preview is unavailable"].firstMatch
+        let pending = app.staticTexts["Waiting to send"].firstMatch
+        let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
+        // Let the list finish decelerating. A tap during a swipe can just stop
+        // scrolling. A second tap is safe only while the same row is collapsed.
         for _ in 0..<4 where !view.isHittable { timeline.swipeDown() }
         wait(view, "exists == true AND enabled == true AND hittable == true")
-        XCTAssertTrue(app.staticTexts[metrics].firstMatch.exists)
+        XCTAssertTrue(summary.waitForExistence(timeout: 15), "The displayed coverage, work items and token count must match the service receipt.")
         XCTAssertFalse(previewText.exists)
-        tapModelControl(view, "View handoff on the original timeline")
-        let status = app.staticTexts["Sent to the runtime"].firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 20))
+        reportCheckpoint("handoff-metrics-matched")
+        tapPresentedButton(view)
+        reportCheckpoint("handoff-view-tapped")
+        if !hide.waitForExistence(timeout: 5), header.exists, header.label == "Original mobile handoff task",
+           view.exists, view.isHittable, summary.exists, !previewText.exists, !status.exists,
+           !loading.exists, !failed.exists, !pending.exists, !hide.exists {
+            waitForStableLayout(view, requireButton: true)
+            if view.exists && view.label == "View handoff" && !hide.exists && !status.exists && summary.exists {
+                view.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                reportCheckpoint("handoff-view-retapped")
+            }
+        }
+        XCTAssertTrue(status.waitForExistence(timeout: 20),
+                      "The original handoff did not show consumed status. collapsed=\(view.exists), expanded=\(hide.exists), loading=\(loading.exists), failed=\(failed.exists), pending=\(pending.exists)")
+        reportCheckpoint("handoff-consumed")
         for _ in 0..<4 where !previewText.isHittable { timeline.swipeUp() }
         wait(previewText, "exists == true AND hittable == true")
         screenshot("original-runtime-handoff")
-        let hide = toggle.matching(NSPredicate(format: "label == %@", "Hide handoff")).firstMatch
         for _ in 0..<4 where !hide.isHittable { timeline.swipeDown() }
         wait(hide, "exists == true AND enabled == true AND hittable == true")
-        tapModelControl(hide, "Hide handoff on the original timeline")
+        tapPresentedButton(hide)
         wait(view, "exists == true AND hittable == true")
         XCTAssertFalse(previewText.exists)
         screenshot("original-runtime-handoff-closed")

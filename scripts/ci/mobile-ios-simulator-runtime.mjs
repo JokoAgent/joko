@@ -775,6 +775,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-tapped", "11-pdf-find-opened", "11-pdf-find-submitted",
     "17-cross-project-result-tapped", "17-cross-project-header-visible",
+    "handoff-metrics-matched", "handoff-view-tapped", "handoff-view-retapped", "handoff-consumed",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",
     "11-pdf-task-opened", "11-pdf-task-link-visible", "11-pdf-task-link-tapped", "12-native-pdf-copy-tapped",
     "12-native-pdf-back-to-files", "12-native-pdf-back-to-task", "12-native-pdf-task-ready", "12-native-pdf-editor-tapped"]);
