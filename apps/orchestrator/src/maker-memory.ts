@@ -887,6 +887,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
   }
 
   get generation(): number { return this.#memory.generation; }
+  enabledForBackend(backendId: string): boolean { return this.#memory.enabledForBackend(backendId); }
   includeForTarget(targetId: string): boolean { return this.#memory.enabledForTarget(targetId); }
   includeForSession(sessionId: string, targetId: string): boolean {
     if (!this.sessionMemoryAllowed(sessionId)) return false;

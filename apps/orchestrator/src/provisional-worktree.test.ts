@@ -3,13 +3,20 @@ import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { AdapterContext, CreateNativeSessionInput, DurableNativeDispatchPreparation, PromptInput } from "@joko/core";
-import { OperationalStore } from "@joko/store";
+import { invokeProjectSnapshotTool, type AdapterContext, type CreateNativeSessionInput, type DurableNativeDispatchPreparation, type PromptInput } from "@joko/core";
+import { ContactStore, OperationalStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { DOCUMENT_TOOL_POLICY_ID } from "./document-tool-provider.js";
+import { BROWSER_BRIDGE_PROVIDER_ID, BROWSER_TOOLS } from "./browser-tool-bridge.js";
+import { ContactManager } from "./contact-manager.js";
+import { CONTACT_TOOL_POLICY_ID, ContactToolBridgeProvider } from "./contact-tool-provider.js";
+import { CredentialManager } from "./credential-manager.js";
+import { CredentialVault } from "./credential-vault.js";
+import { MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
+import { McpRouter, type BridgeToolProvider } from "./mcp-router.js";
 import { SessionHost } from "./session-host.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { readProvisionalSession } from "./session-prewarm.js";
@@ -93,9 +100,12 @@ async function createWorktreePrewarmFixture(kind = "pi") {
   const adapter = new PrewarmWorktreeAdapter(PI_LIKE_PROFILE);
   adapter.kind = kind;
   const documentPolicy = { enabled: true };
+  const projectTools: { router?: McpRouter; contactsEnabled: boolean } = { contactsEnabled: true };
   const host = new SessionHost(store, artifacts, [adapter], {
     worktrees,
-    includeToolPolicy: (_sessionId, targetId, id) => targetId === "target-git" && id === DOCUMENT_TOOL_POLICY_ID && documentPolicy.enabled,
+    includeToolPolicy: (_sessionId, targetId, id) => targetId === "target-git" &&
+      (id === DOCUMENT_TOOL_POLICY_ID && documentPolicy.enabled || id === CONTACT_TOOL_POLICY_ID && projectTools.contactsEnabled),
+    projectRead: input => projectTools.router!.readForProject(input),
     assertPrewarmResources: () => "approved"
   });
   await host.initialize();
@@ -121,10 +131,129 @@ async function createWorktreePrewarmFixture(kind = "pi") {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  return { root, repo, store, host, worktrees, adapter, connection, artifacts, documentPolicy, model: PI_LIKE_PROFILE.models[0]! };
+  return { root, repo, store, host, worktrees, adapter, connection, artifacts, documentPolicy, projectTools, model: PI_LIKE_PROFILE.models[0]! };
+}
+
+async function createProjectReadFixture() {
+  const f = await createWorktreePrewarmFixture();
+  const { root, store, host, connection, model } = f;
+  const vault = await CredentialVault.open(join(root, "vault.key"));
+  const credentials = new CredentialManager({ vault, storagePath: join(root, "credentials.json") });
+  await credentials.initialize();
+  const router = new McpRouter({ store, credentials });
+  await router.initialize();
+  f.projectTools.router = router;
+  const directory = new ContactStore(join(root, "contacts.db"));
+  const contacts = new ContactManager(directory);
+  contacts.setEnabled(contacts.directory().revision, true);
+  const person = contacts.create({ expectedDirectoryRevision: contacts.directory().revision, kind: "person",
+    displayName: "Project Tester", source: "manual" }).contact!;
+  router.registerBridgeToolProvider(new ContactToolBridgeProvider({ store, contacts }));
+  const memory = new MakerMemoryController({ store });
+  await memory.update({ makerEnabled: true });
+  const entry = store.putMakerMemoryEntry({ targetId: "target-git", kind: "project", slug: "note",
+    title: "Known project", description: "For pinned tasks", body: "project-marker-327", mode: "create" });
+  router.registerBridgeToolProvider(new MakerMemoryBridgeProvider(memory));
+  cleanups.push(async () => { await router.dispose(); directory.close(); memory.dispose(); });
+  const sessionId = (await host.createSession({ operationId: "create-reader", connection, targetId: "target-git", title: "Research",
+    providerId: model.providerId, modelId: model.modelId, permissionMode: "ask", planMode: false, fastMode: false,
+    worktree: { sourceRef: "main", refreshRemote: false, onDemand: true } })).value.sessionId;
+  const send = () => host.enqueueInput({ sessionId, connection, operationId: "research",
+    prompt: { text: "Read a note", images: [], files: [], mentions: [], disposition: "prompt" } }).value.runId;
+  return { ...f, router, contacts, person, entry, memory, sessionId, send };
 }
 
 describe("Provisional worktree precreation and discard reclamation", () => {
+  it("allows on-demand reads of enabled original contacts and memory without exposing the MCP bridge", { timeout: 45_000 }, async () => {
+    const f = await createProjectReadFixture();
+    const { sessionId, store } = f;
+    const replies: (string | undefined)[] = [];
+    vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
+      const read = async (operation: string, args: object) => {
+        replies.push(await invokeProjectSnapshotTool(context, "joko_project_query", "read-" + replies.length,
+          { operation, arguments_json: JSON.stringify(args) }));
+      };
+      await read("contacts_find", { query: "Tester" });
+      await read("contacts_get", { id: f.person.id });
+      await read("contacts_list", { kind: "person" });
+      await read("contacts_stats", {});
+      await read("contacts_find_duplicates", { limit: 3 });
+      await read("memory_search", { query: "Known project" });
+      await read("memory_read", { entry_id: f.entry.id });
+      await read("contacts_delete", { id: f.person.id });
+      await read("memory_read", { entry_id: f.entry.id, project: "elsewhere" });
+      await read("memory_search", { query: "Known project", scope: "arbitrary" });
+      await read("memory_write", { title: "new" });
+      f.projectTools.contactsEnabled = false;
+      await read("contacts_stats", {});
+      await f.memory.update({ backendId: f.adapter.id, backendEnabled: false });
+      await read("memory_read", { entry_id: f.entry.id });
+      await context.emit({ type: "done", outcome: "completed" });
+    });
+    const runId = f.send();
+    await vi.waitFor(() => expect(store.getRun(runId).descriptor.endedAt).toBeDefined(), { timeout: 20_000 });
+    expect(store.getRun(runId).descriptor.state).toBe("completed");
+    expect(replies).toEqual([expect.stringContaining("Project Tester"), expect.stringContaining(f.person.id),
+      expect.stringContaining(f.person.id), expect.stringContaining("people"), expect.stringContaining("ok"),
+      expect.stringContaining("Known project"), expect.stringContaining("project-marker-327"),
+      undefined, undefined, undefined, undefined, undefined, undefined]);
+    expect(f.contacts.get(f.person.id).displayName).toBe("Project Tester");
+    expect(store.listArtifacts({ sessionId })).toEqual([]);
+    expect(store.findSessionWorktree(sessionId)?.checkoutPending).toBe(true);
+    expect(store.listInteractions({ sessionId })).toEqual([]);
+  });
+
+  it("confines on-demand documentation reads to approved URLs and discards a retired provider result", { timeout: 45_000 }, async () => {
+    const f = await createProjectReadFixture(), { sessionId, store } = f;
+    const calls: unknown[] = [];
+    const browser: BridgeToolProvider = { id: BROWSER_BRIDGE_PROVIDER_ID, available: true, generation: 1, tools: BROWSER_TOOLS,
+      async callTool(name, args, _signal, context) {
+        calls.push({ name, args });
+        context.assertCurrent!();
+        if (calls.length === 2) unregister();
+        return { isError: false, content: [{ type: "text", text: calls.length === 1 ? "page from docs" : "stale status" }] };
+      } };
+    const unregister = f.router.registerBridgeToolProvider(browser);
+    const replies: (string | undefined)[] = [];
+    const url = "https://docs.python.org/3/library/";
+    vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
+      const read = async (operation: string, args: object) => {
+        replies.push(await invokeProjectSnapshotTool(context, "joko_project_query", "call-" + replies.length,
+          { operation, arguments_json: JSON.stringify(args) }));
+      };
+      for (const address of [url + "?query", url + "#x", url + "../path", "https://docs.python.org.attacker.invalid/",
+        "https://docs.python.org@localhost/", "https://127.0.0.1/", "http://docs.python.org/"]) {
+        await read("browser_read", { url: address });
+      }
+      await read("browser_read", { url, maxChars: 12_001 });
+      await read("browser_read", { url, outPath: "local.txt" });
+      await read("browser_status", { action: "navigate" });
+      await read("browser_read", { url, maxChars: 42, offset: 3 });
+      await read("browser_status", {});
+      await context.emit({ type: "done", outcome: "completed" });
+    });
+    const runId = f.send();
+    for (const action of ["read", "status"]) {
+      const opened = await vi.waitFor(() => {
+        const row = store.listInteractions({ sessionId, status: "open" })[0];
+        if (!row) throw new Error("Missing browser permission");
+        return row;
+      }, { timeout: 10_000 });
+      expect(opened.payload).toMatchObject({ kind: "permission", toolName: "browser_" + action });
+      f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision: "allow_once" },
+        "approve-" + action, undefined, f.connection.id);
+    }
+    await vi.waitFor(() => expect(store.getRun(runId).descriptor.endedAt).toBeDefined(), { timeout: 15_000 });
+    expect(store.getRun(runId).descriptor.state).toBe("completed");
+    expect(calls).toEqual([
+      { name: "call_tool", args: { name: "browser", args: { action: "read", url, maxChars: 42, offset: 3 } } },
+      { name: "call_tool", args: { name: "browser", args: { action: "status" } } }
+    ]);
+    expect(replies.slice(0, 7)).toEqual(Array(7).fill(expect.stringContaining("No website request")));
+    expect(replies.slice(7)).toEqual([undefined, undefined, undefined, "page from docs", undefined]);
+    expect(store.findSessionWorktree(sessionId)?.checkoutPending).toBe(true);
+  });
+
   it("runs an on-demand query and continues the same input once at the original commit after prewarm", { timeout: 45_000 }, async () => {
     const f = await createWorktreePrewarmFixture();
     const input = {

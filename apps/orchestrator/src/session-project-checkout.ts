@@ -3,6 +3,8 @@ import type { ProjectSnapshotAccess, ProjectSnapshotRequest, TargetDescriptor } 
 import { StoreError, type OperationalStore, type QueueItemRecord, type StoredSession } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { attachProjectDocument } from "./project-task-attachment.js";
+import { readProjectBusiness, type ProjectReadCall, type ProjectReadAdmission, type ProjectReadInvocation } from "./project-business.js";
+import type { McpRouter, NativeBridgeToolAdmission } from "./mcp-router.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { persistedLocale } from "./service-locale.js";
 
@@ -14,6 +16,10 @@ export interface ProjectTurnAuthority {
   readonly store: OperationalStore;
   readonly artifacts: ArtifactStore;
   readonly includeToolPolicy: (policyId: string) => boolean;
+  readonly business?: {
+    readonly read: (input: ProjectReadInvocation) => ReturnType<McpRouter["readForProject"]>;
+    readonly authorize: (call: ProjectReadCall, signal: AbortSignal, approval: ProjectReadAdmission) => Promise<NativeBridgeToolAdmission>;
+  };
   readonly worktrees: SessionWorktreeCoordinator;
   readonly session: StoredSession;
   readonly item: QueueItemRecord;
@@ -36,7 +42,7 @@ export class ProjectCheckoutTurn {
   readonly #ended = new AbortController();
   #requested = false;
   #asked = false;
-  #attaching = false;
+  #acting = false;
 
   constructor(owner: ProjectTurnAuthority) { this.#owner = owner; }
   get requested(): boolean { return this.#requested; }
@@ -68,13 +74,22 @@ export class ProjectCheckoutTurn {
       assertCurrent();
       return JSON.stringify(result);
     }
-    if (request.kind === "document") {
-      if (this.#attaching || this.#asked) throw new StoreError("A project action is already pending.");
-      this.#attaching = true;
-      try { return await attachProjectDocument(owner, request, signal, assertCurrent); }
-      finally { this.#attaching = false; }
+    if (this.#acting) throw new StoreError("A project action is already pending.");
+    this.#acting = true;
+    try {
+      if (request.kind === "document") return await attachProjectDocument(owner, request, signal, assertCurrent);
+      if (request.kind === "business") return await readProjectBusiness(owner, request, signal, assertCurrent);
+      if (request.kind !== "checkout") throw new StoreError("Unknown project operation.");
+      return await this.#requestCheckout(request, signal, assertCurrent);
+    } finally {
+      this.#acting = false;
     }
-    if (this.#attaching || this.#asked || owner.requiresConsent !== (request.confirmation !== undefined)) {
+  }
+
+  async #requestCheckout(request: Extract<ProjectSnapshotRequest, { kind: "checkout" }>, signal: AbortSignal,
+    assertCurrent: () => void): Promise<string> {
+    const owner = this.#owner;
+    if (this.#asked || owner.requiresConsent !== (request.confirmation !== undefined)) {
       throw new StoreError("This turn cannot request a checkout again.");
     }
     this.#asked = true;

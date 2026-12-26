@@ -2,10 +2,24 @@ import type { AdapterContext } from "./adapter.js";
 
 const reads = ["snapshot_list", "snapshot_read", "snapshot_search", "snapshot_log", "snapshot_show", "snapshot_branches"] as const;
 export type SnapshotReadOperation = typeof reads[number];
+const businessReads = [
+  "browser_status", "browser_read", "memory_search", "memory_read", "contacts_find",
+  "contacts_get", "contacts_list", "contacts_stats", "contacts_find_duplicates"
+] as const;
+export type ProjectBusinessOperation = typeof businessReads[number];
+
+const documentationHosts = ["docs.github.com", "developer.mozilla.org", "docs.python.org", "react.dev", "nodejs.org", "git-scm.com"];
+export function projectDocumentationUrl(value: unknown): boolean {
+  if (typeof value !== "string" || value.length > 2048 || !/^https:\/\/[a-z0-9.-]+\/[a-zA-Z0-9._/-]*$/u.test(value)) return false;
+  const parsed = URL.parse(value);
+  return parsed?.href === value && documentationHosts.includes(parsed.hostname);
+}
 
 export type ProjectSnapshotRequest =
   | { readonly kind: "checkout"; readonly callId: string; readonly confirmation?: "task" | "external_read" }
   | { readonly kind: "document"; readonly callId: string; readonly args: Readonly<Record<string, unknown>> }
+  | { readonly kind: "business"; readonly callId: string; readonly operation: ProjectBusinessOperation;
+      readonly args: Readonly<Record<string, unknown>> }
   | { readonly kind: "query"; readonly callId: string; readonly operation: SnapshotReadOperation;
       readonly args: Readonly<Record<string, unknown>> };
 
@@ -53,10 +67,16 @@ export function projectSnapshotTools(): {
         + "an optional sha (full lowercase hash of the pin or an ancestor). Use limit and offset to page through results. "
         + "snapshot_document requests explicit approval to attach a document to this task without checking out files. "
         + "Pass format (docx, md or txt), content (plain text or Markdown without links, images or HTML) and optional title. "
-        + "The attachment appears in the conversation. Refer to it by file name.",
+        + "The attachment appears in the conversation. Refer to it by file name. "
+        + "When enabled, browser_status uses {}, browser_read takes url, optional offset and maxChars. Only HTTPS documentation "
+        + "pages on docs.github.com, developer.mozilla.org, docs.python.org, react.dev, nodejs.org and git-scm.com without query or fragment. "
+        + "memory_search uses query and optional limit, memory_read uses entry_id. Set scope to project or user. "
+        + "contacts_find takes query, contacts_get takes id, contacts_list accepts group_id, status and kind. "
+        + "contacts_stats uses {}, contacts_find_duplicates accepts limit. No file downloads or changes.",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["operation", "arguments_json"],
-        properties: { operation: { type: "string", enum: [...reads, "snapshot_document"] }, arguments_json: { type: "string", maxLength: 16_384 } }
+        properties: { operation: { type: "string", enum: [...reads, "snapshot_document", ...businessReads] },
+          arguments_json: { type: "string", maxLength: 16_384 } }
       }
     },
     {
@@ -91,6 +111,8 @@ function decode(name: unknown, callId: unknown, input: unknown, confirmCheckout:
   if (!record(args)) return undefined;
   if (input["operation"] === "snapshot_document") return { kind: "document", callId, args };
   if (operation) return { kind: "query", callId, operation, args };
+  const business = businessReads.find(item => item === input["operation"]);
+  if (business) return { kind: "business", callId, operation: business, args };
   return undefined;
 }
 

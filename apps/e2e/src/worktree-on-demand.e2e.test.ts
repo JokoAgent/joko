@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { OperationState, PermissionMode, RunState } from "@joko/contracts";
+import { ContactKind, ContactSource, ContactStatus, OperationState, PermissionMode, RunState } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -124,5 +124,48 @@ it("publishes the approved real Pi on-demand attachment to its original task wit
     expect(store.getSession(sessionId).descriptor.worktree).toEqual(before.worktree);
     expect(await git("status", "--porcelain")).toBe("");
     for (const dir of [root, isolated]) await expect(readFile(join(dir, "document.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { await fixture.close(); }
+});
+
+it("keeps real Pi contact and memory reads on the originating project without a checkout", { timeout: 125_000 }, async () => {
+  const calls: { tools: string[]; last: string }[] = [];
+  const queries = [
+    { operation: "contacts_find", args: { query: "Tester" } },
+    { operation: "memory_search", args: { query: "Known project" } },
+    { operation: "browser_read", args: { url: "https://docs.python.org.attacker.invalid/" } }
+  ];
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {
+    const tools = (request.body["tools"] as { function: { name: string } }[] ?? []).map(row => row.function.name).sort();
+    const query = queries[calls.length];
+    calls.push({ tools, last: JSON.stringify((request.body["messages"] as unknown[]).at(-1)) });
+    if (query) return { kind: "tool", name: "joko_project_query", callId: randomUUID(),
+      arguments: { operation: query.operation, arguments_json: JSON.stringify(query.args) } };
+    return { kind: "text", text: "I found your project note and contact." };
+  } });
+  try {
+    await fixture.application.makerMemory!.update({ makerEnabled: true });
+    const { owner, sessionId, store, before, git, isolated } = await createPinnedTask(fixture);
+    const contact = owner.clients.contact;
+    const initial = (await contact.getContactDirectory({})).directory!;
+    const enabled = (await contact.setContactDirectoryEnabled({ expectedDirectoryRevision: initial.revision, enabled: true })).directory!;
+    const person = (await contact.createContact({ expectedDirectoryRevision: enabled.revision, contact: {
+      kind: ContactKind.PERSON, displayName: "Project Tester", status: ContactStatus.CONFIRMED, source: ContactSource.MANUAL
+    } })).contact!;
+    store.putMakerMemoryEntry({ targetId: before.targetId, kind: "project", slug: "note",
+      title: "Known project", description: "For pinned tasks", body: "project-marker-327", mode: "create" });
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(sessionId, BigInt(before.binding.generation), "Look up my contact and my project note.")));
+    await waitFor(async () => store.getRun(runId).descriptor, run => run.endedAt !== undefined, "Read project data", 60_000);
+    expect((await owner.clients.run.getRun({ runId })).run?.state, JSON.stringify(calls)).toBe(RunState.SUCCEEDED);
+    expect(calls).toHaveLength(4);
+    for (const call of calls) expect(call.tools).toEqual(["joko_project_query", "joko_request_worktree"]);
+    expect(calls[1]!.last).toContain(person.summary!.contactId);
+    expect(calls[1]!.last).toContain("Project Tester");
+    expect(calls[2]!.last).toContain("Known project");
+    expect(calls[3]!.last).toContain("No website request");
+    expect(store.getSession(sessionId).descriptor.worktree).toEqual(before.worktree);
+    expect(store.listArtifacts({ sessionId })).toEqual([]);
+    expect(await git("status", "--porcelain")).toBe("");
+    await expect(readFile(join(isolated, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await fixture.close(); }
 });

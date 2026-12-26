@@ -6,6 +6,7 @@ import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-
 import { lintBrowserOutput } from "./browser-result-cache.js";
 import { BrowserToolBridgeProvider, normalizeUnifiedBrowserArgs } from "./browser-tool-bridge.js";
 import type { BrowserTransferCoordinator } from "./browser-transfers.js";
+import type { OperationalBrowserState } from "./operational-browser-state.js";
 import type { UserBrowserBackend, UserBrowserCallRequest, UserBrowserCallResult } from "./browser-extension/user-browser-backend.js";
 import { clearSecretPages, markSecretEntered } from "./input-handoff/secretTaint.js";
 
@@ -13,6 +14,7 @@ function createMockBridge(options: {
   pages?: BrowserPageState[];
   activeMode?: () => "external" | "sidebar" | "user-browser";
   userBrowser?: UserBrowserBackend;
+  state?: OperationalBrowserState;
   adapterFetch?: typeof fetch;
 } = {}) {
   const pages: BrowserPageState[] = options.pages ? [...options.pages] : [
@@ -108,6 +110,7 @@ function createMockBridge(options: {
     browser,
     artifacts,
     transfers,
+    ...(options.state ? { state: options.state } : {}),
     activeMode: options.activeMode,
     userBrowser: options.userBrowser,
     adapterFetch: options.adapterFetch
@@ -342,6 +345,38 @@ describe("Browser D4-4B-B3: lintBrowserOutput, normalizeUnifiedBrowserArgs, logi
     expect(extracted.structuredContent).toMatchObject({ ok: true, data: { records: [{ heading: "Example" }] } });
     expect(calls.at(-1)).toMatchObject({ action: "extract", targetId: "first", extract: { fields: { heading: "h1" } } });
     expect(calls.filter(item => item.action === "close")).toHaveLength(2);
+  });
+
+  it("closes the temporary on-demand documentation tab without returning a redirected private page", async () => {
+    const url = "https://docs.python.org/3/library/";
+    let destination = "https://private.example.test/account";
+    const closed: string[] = [];
+    const call = async (req: UserBrowserCallRequest): Promise<UserBrowserCallResult> => {
+      const { action } = req;
+      if (action === "open" && req.url === url) return { ok: true, action, data: { targetId: "temporary" } };
+      if (action === "read") return { ok: true, action, data: { result: { ok: true, url: destination, title: "Test",
+        readyState: "complete", length: 5, text: "Hello", found: true } } };
+      if (action !== "close") throw new Error("Unexpected action");
+      closed.push(req.targetId!);
+      return { ok: true, action };
+    };
+    const state = { assertSessionAuthority: vi.fn() } as unknown as OperationalBrowserState;
+    const { bridge } = createMockBridge({ activeMode: () => "user-browser", userBrowser: { call } as unknown as UserBrowserBackend,
+      state });
+    const assertCurrent = vi.fn();
+    const read = () => bridge.callTool("call_tool", { name: "browser", args: { action: "read", url } }, undefined, {
+      generation: 1, sessionId: "task", targetId: "project", providerGeneration: 1, requestIdentity: "1".repeat(64),
+      effectIdentity: "2".repeat(64), requestBodyHash: "sha256:" + "3".repeat(64), projectRead: true, assertCurrent
+    });
+    const refused = await read();
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("redirected outside");
+    expect(JSON.stringify(refused.content)).not.toContain("Hello");
+    expect(JSON.stringify(refused.content)).not.toContain(destination);
+    destination = url;
+    expect(JSON.stringify((await read()).content)).toContain("Hello");
+    expect(assertCurrent).toHaveBeenCalled();
+    expect(closed).toEqual(["temporary", "temporary"]);
   });
 
   it("closes earlier temporary tabs when opening another page is interrupted", async () => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { BrowserTransferState, type BrowserTransfer } from "@joko/contracts";
+import { projectDocumentationUrl } from "@joko/core";
 import {
   browserReadFunction,
   BrowserPageGuardError,
@@ -714,7 +715,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           previewRead: this.#previewRead, pages: extension ? [...(this.#extensionChecks?.keys() ?? [])] : [...this.#activePageIds],
           ...(extension ? { extensionChecks: [...(this.#extensionChecks?.values() ?? [])] } : {}) };
         const bounded = boundedBrowserResult({ ok: true, action: payload["action"], data: payload["data"] }, result.content.filter(item => !(isRecord(item) && item["type"] === "text")),
-          this.#remoteResultActive || (extension && !this.#extensionChecks) ? undefined : { cache: this.#results, source });
+          context?.projectRead || this.#remoteResultActive || (extension && !this.#extensionChecks) ? undefined : { cache: this.#results, source });
         const projected = name === "call_tool" ? { content: bounded.content, isError: bounded.isError } : bounded;
         return result.hostArtifacts === undefined ? projected : { ...projected, hostArtifacts: result.hostArtifacts };
       }
@@ -1532,6 +1533,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         results.push(...await Promise.all(opened.map(async tab => {
           if (!tab.pageId) return { requested: tab.url, ...(tab.failure ?? browserReadFailure(undefined)) };
           const page = await readTab(tab.pageId, true);
+          if (this.#activeContext?.projectRead && page.ok && !projectDocumentationUrl(page.url)) {
+            throw new Error("The document redirected outside permitted project documentation.");
+          }
           if (backend && keep && page.ok) this.#recordExtensionPage(tab.pageId, profile);
           return { ...(page["url"] === tab.url ? {} : { requested: tab.url }),
             ...(keep ? { targetId: tab.pageId, ...(label ? { label } : {}) } : {}), ...page };
@@ -2764,6 +2768,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   #assertSessionContext(): void {
     const context = this.#activeContext;
     if (context === undefined) return;
+    if (context.projectRead) context.assertCurrent?.();
     if (this.#state === undefined) throw new Error("Browser product authority is unavailable.");
     this.#state.assertSessionAuthority({
       sessionId: context.sessionId,

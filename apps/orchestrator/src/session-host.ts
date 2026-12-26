@@ -3,6 +3,7 @@ import { imageAnnotationNote } from "./image-annotation-note.js";
 import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { ProjectCheckoutTurn, supportsProjectCheckout } from "./session-project-checkout.js";
+import type { ProjectReadAdmission } from "./project-business.js";
 import { persistedLocale } from "./service-locale.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, supportsConversationOutput, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
@@ -1358,6 +1359,7 @@ export class SessionHost {
   readonly #prepareProjectGit: ((input: { readonly workspaceRoot: string; readonly assertCurrent: () => void }) => Promise<void>) | undefined;
   readonly #freezeToolPolicies: ((sessionId: string, targetId: string) => void) | undefined;
   readonly #includeToolPolicy: ((sessionId: string, targetId: string, policyId: string) => boolean) | undefined;
+  readonly #projectRead: import("./mcp-router.js").McpRouter["readForProject"] | undefined;
   readonly #onSessionRuntimeClosed: ((sessionId: string) => void) | undefined;
   readonly #closeSessionTerminals: ((sessionId: string) => Promise<void>) | undefined;
   readonly #hasSessionTerminals: ((sessionId: string) => boolean) | undefined;
@@ -1542,6 +1544,7 @@ export class SessionHost {
       readonly registerPartnerLearningToolAuthority?: (authority: PartnerLearningToolAuthority) => string;
       readonly freezeToolPolicies?: (sessionId: string, targetId: string) => void;
       readonly includeToolPolicy?: (sessionId: string, targetId: string, policyId: string) => boolean;
+      readonly projectRead?: import("./mcp-router.js").McpRouter["readForProject"];
       /** Pure approval snapshot. This callback must never execute/discover project resources. */
       readonly assertPrewarmResources?: (target: TargetDescriptor) => string;
       readonly onSessionRuntimeClosed?: (sessionId: string) => void;
@@ -1662,6 +1665,7 @@ export class SessionHost {
     this.#prepareProjectGit = options.prepareProjectGit;
     this.#freezeToolPolicies = options.freezeToolPolicies;
     this.#includeToolPolicy = options.includeToolPolicy;
+    this.#projectRead = options.projectRead;
     this.#assertPrewarmResources = options.assertPrewarmResources;
     this.#onSessionRuntimeClosed = options.onSessionRuntimeClosed;
     this.#closeSessionTerminals = options.closeSessionTerminals;
@@ -19639,6 +19643,11 @@ export class SessionHost {
     const turn = new ProjectCheckoutTurn({
       store: this.#store, worktrees, item, session, attemptId, signal: AbortSignal.any([signal, this.#lifetime.signal]),
       artifacts: this.#artifactStore, includeToolPolicy: id => this.#includeToolPolicy?.(sessionId, target.descriptor.id, id) === true,
+      ...(this.#projectRead ? { business: {
+        read: this.#projectRead,
+        authorize: (call, readSignal, approval) => this.#authorizeMcpTool(sessionId, call.serverId, call.toolName, call.args,
+          readSignal, true, true, approval)
+      } } : {}),
       connectionId: owner.connection.id, requiresConsent: backend.adapterKind === "claude-agent-sdk-stdio",
       assertCurrent, confirm: (request, consentSignal) => this.requestOwnerToolApproval(request, consentSignal)
     });
@@ -21652,9 +21661,13 @@ export class SessionHost {
   }
 
   async #authorizeMcpTool(sessionId: string, serverId: string, toolName: string,
-    args: Readonly<Record<string, unknown>>, signal: AbortSignal, nativeBridge = false, ownerOnly = false): Promise<import("./mcp-router.js").NativeBridgeToolAdmission> {
+    args: Readonly<Record<string, unknown>>, signal: AbortSignal, nativeBridge = false, ownerOnly = false,
+    projectRead?: ProjectReadAdmission): Promise<import("./mcp-router.js").NativeBridgeToolAdmission> {
     signal.throwIfAborted();
     const stored = this.#store.getSession(sessionId), target = this.targetForSession(stored);
+    if (!!stored.descriptor.worktree?.checkoutPending !== !!projectRead) {
+      throw new AuthorizationError("The project tool does not belong to this checkout phase.");
+    }
     const policy = policySnapshotFor(this.#store, target);
     const sharingAction = nativeBridge && serverId === SESSION_HELPER_TOOL_PROVIDER_ID && toolName === "call_tool"
       ? args["name"] === "get_shared_task_state" ? "state" as const
@@ -21854,6 +21867,17 @@ export class SessionHost {
     if (delegated?.authorizationRevision !== undefined) revision = delegated.authorizationRevision;
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
+    if (projectRead) {
+      if (!currentQueue?.attemptId || !this.#checkoutTurns.has(currentQueue.attemptId) || guestMemory || authority || messageQueue
+        || memoryMaintenance || sharingAction || contactEffect && contactEffect !== "read") {
+        throw new AuthorizationError("This read requires the originating private project turn.");
+      }
+      if (projectRead.required || decision.action === "ask" || destinationAction === "ask") {
+        await projectRead.confirm(guard);
+        guard();
+      }
+      return admission;
+    }
     if (!guestMemory && destinationAction !== "ask" && !contactApproval && !computerApproval && !sharingApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
     const approvalQueue = messageQueue ?? (acpBridge || memoryAccess !== undefined || contactWrite || computerApproval || invitation ? currentQueue : undefined);
     const approve = async () => {

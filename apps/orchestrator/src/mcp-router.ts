@@ -45,6 +45,7 @@ import type { McpModelChannel } from "./mcp-apps/server-proxy.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { setupCredentialHttpsEndpoint, setupCredentialRevision } from "./setup-credential-exchange.js";
+import type { ProjectReadInvocation } from "./project-business.js";
 
 export const MCP_BRIDGE_RESPONSE_MAXIMUM_BYTES = 2 * 1024 * 1024;
 export const MCP_STDIO_ARGUMENT_CREDENTIAL_ERROR = "MCP command arguments cannot contain credentials. Use an environment credential binding.";
@@ -327,6 +328,8 @@ export interface BridgeToolCallContext {
   /** The sole active Queue Attempt captured before native tool admission awaited policy. */
   readonly inputQueueItem?: NativeBridgeToolAdmission["inputQueueItem"];
   readonly localProductScope?: true;
+  /** One parsed read inside a pinned turn, before any filesystem checkout. */
+  readonly projectRead?: true;
   /** Check only the current native prompt's granted search tool, without invoking it. */
   readonly pluginMarketSearchAvailable?: () => boolean;
   readonly personalMemory?: true;
@@ -1094,6 +1097,78 @@ export class McpRouter {
     const json = JSON.stringify(value);
     if (json === undefined || Buffer.byteLength(json, "utf8") > this.#resultCapacityBytes) throw new McpResultResourceExhaustedError();
     return JSON.parse(this.#redactText(json)) as T;
+  }
+
+  /** One parsed, owner-bound read. No bridge token, external MCP discovery,
+   * downloadable result, file authority or native credential lease is issued. */
+  async readForProject(input: ProjectReadInvocation): Promise<{ deliver: () => string }> {
+    this.#assertInitialized();
+    const { sessionId, targetId, generation, attemptId, signal, call } = input;
+    const { serverId, toolName } = call;
+    const args = structuredClone(call.args);
+    const provider = this.#bridgeToolProviders.get(serverId);
+    if (!provider || provider.canonicalPartnerOnly || provider.includeInSnapshot === false) {
+      throw new Error("The requested project tool is unavailable.");
+    }
+    const providerGeneration = provider.generation;
+    const tool = (provider.toolsForSession?.(sessionId, targetId) ?? provider.tools).find(t => t.name === toolName);
+    if (!tool || tool.modelVisible === false || requiresNativeRootCall(tool, args) || tool.audioResultMapping) {
+      throw new Error("This project tool requires a different runtime.");
+    }
+    let admission: NativeBridgeToolAdmission | undefined;
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      input.assertCurrent();
+      this.#assertInitialized();
+      const session = this.#store.getSession(sessionId).descriptor;
+      const references = this.#targetReferences?.(targetId, sessionId);
+      const policy = provider.configurablePolicy;
+      if (!session.worktree?.checkoutPending || session.targetId !== targetId || session.binding.generation !== generation
+        || provider instanceof MakerMemoryBridgeProvider && !provider.enabledForBackend(session.backendId)
+        || this.#bridgeToolProviders.get(serverId) !== provider || provider.generation !== providerGeneration
+        || !this.hasBridgeToolsForSession(serverId, sessionId, targetId)
+        || this.#isGroupSession?.(sessionId) || references?.workerReferenceScope !== undefined
+        || policy && (!input.includeToolPolicy(policy.id) || references?.toolsetIds?.has(policy.id) === false)) {
+        throw new Error("The original project read provider changed.");
+      }
+      admission?.assertCurrent();
+    };
+    assertCurrent();
+    admission = await input.authorize({
+      required: tool.requiresPermission,
+      confirm: guard => input.confirm(() => { assertCurrent(); guard(); })
+    });
+    assertCurrent();
+    if (admission.inputQueueItem?.attemptId !== attemptId) throw new Error("The project input changed.");
+    const requestBodyHash = operationBodyHash({ sessionId, targetId, generation, serverId, toolName, args });
+    const requestIdentity = bridgeRequestIdentity(Buffer.from(operationBodyHash([sessionId, generation, attemptId])), input.callId);
+    let confirmRead: ((output: unknown) => void) | undefined;
+    const { result, hostImages, hostArtifacts } = await this.#callBridgeToolProvider(provider, providerGeneration, toolName,
+      args, signal, { sessionId, targetId, generation, providerGeneration, requestIdentity, requestBodyHash,
+        effectIdentity: bridgeEffectIdentity(requestIdentity, requestBodyHash), inputQueueItem: admission.inputQueueItem,
+        localProductScope: true, projectRead: true, assertCurrent,
+        ...(admission.personalMemory && { personalMemory: true }),
+        ...(admission.repositoryMemory && { repositoryMemory: true }),
+        ...(admission.privateMemoryReader && { memoryReadReceipt: {
+          reader: admission.privateMemoryReader, onInline: accept => { confirmRead = accept; }
+        } })
+      }, () => false);
+    assertCurrent();
+    if (hostImages.length || hostArtifacts.length || result.isError || result.content.length === 0) {
+      throw new Error("No inline project read was available.");
+    }
+    const text = result.content.map(part => {
+      if (!isPlainObject(part) || part["type"] !== "text" || typeof part["text"] !== "string") {
+        throw new Error("A project query may only return text.");
+      }
+      return part["text"];
+    }).join("\n");
+    if (Buffer.byteLength(text) > 128 * 1024) throw new McpResultResourceExhaustedError();
+    return { deliver: () => {
+      assertCurrent();
+      if (result.structuredContent !== undefined) confirmRead?.(result.structuredContent);
+      return text;
+    } };
   }
 
   async callTool(input: {
