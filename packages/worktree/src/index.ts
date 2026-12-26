@@ -1,4 +1,6 @@
 export * from "./errors.js";
+export * from "./credential-paths.js";
+export type { ProjectSnapshotOperation, ProjectSnapshotPage, ProjectSnapshotItem } from "./project-snapshot.js";
 export * from "./service.js";
 export * from "./types.js";
 export { sameSparseProfile, validSparseSelection } from "./sparse-profiles.js";

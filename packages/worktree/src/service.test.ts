@@ -41,6 +41,119 @@ afterEach(async () => {
 });
 
 describe("EphemeralWorktreeService", () => {
+  test("queries only the on-demand commit, its history and branch membership without a checkout",
+    { timeout: 100_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    await git(cwd, ["config", "core.autocrlf", "false"]);
+    const parent = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    await git(cwd, ["branch", "older", parent]);
+    await writeFile(join(cwd, ".env.local"), "needle=private\n");
+    await writeFile(join(cwd, "credentials.json"), "needle=credentials\n");
+    await writeFile(join(cwd, "tracked.txt"), "usable\tline\nneedle [.*]\n");
+    await writeFile(join(cwd, "src", "more.js"), "needle [.*]\n");
+    await git(cwd, ["add", "."]);
+    const blob = (await git(cwd, ["hash-object", "-w", "--stdin"], "tracked.txt")).trim();
+    await git(cwd, ["update-index", "--add", "--cacheinfo", "120000," + blob + ",shortcut"]);
+    await git(cwd, ["commit", "-m", "saved needle"]);
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "reader";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd, onDemand: true }));
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    const commit = lease.source.commit;
+    await git(cwd, ["branch", "feature/read", commit]);
+    await writeFile(join(cwd, "tracked.txt"), "working tree leak\n");
+    await git(cwd, ["commit", "-m", "later", "--", "tracked.txt"]);
+    const newer = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    await git(cwd, ["replace", commit, newer]);
+    await writeFile(join(cwd, "src", "local.ts"), "untracked needle\n");
+    const page = async (operation: Parameters<typeof service.queryReservation>[1], args = {}) =>
+      unwrap(await service.queryReservation(exact, operation, args));
+    expect(await page("snapshot_list")).toEqual({ commit, path: "", offset: 0, nextOffset: null,
+      items: [{ path: ".gitignore", kind: "file" }, { path: "src", kind: "directory" }, { path: "tracked.txt", kind: "file" }] });
+    expect(await page("snapshot_list", { path: "src", limit: 1 })).toEqual({ commit, path: "src", offset: 0, nextOffset: 1,
+      items: [{ path: "src/index.ts", kind: "file" }] });
+    expect((await page("snapshot_read", { path: "tracked.txt" })).items).toEqual([
+      { path: "tracked.txt", line: 1, text: "usable line" }, { path: "tracked.txt", line: 2, text: "needle [.*]" }
+    ]);
+    const first = { path: "src/more.js", line: 1, text: "needle [.*]" };
+    expect((await page("snapshot_search", { query: "needle" })).items).toEqual([
+      first, { path: "tracked.txt", line: 2, text: "needle [.*]" }
+    ]);
+    expect((await page("snapshot_search", { path: "src", query: "[.*]" })).items).toEqual([first]);
+    expect((await page("snapshot_search", { query: "working tree" })).items).toEqual([]);
+    expect(await page("snapshot_log", { limit: 1 })).toEqual({
+      commit, sha: commit, offset: 0, nextOffset: 1, items: [{ sha: commit, subject: "saved needle" }]
+    });
+    expect(await page("snapshot_log", { offset: 1 })).toEqual({
+      commit, sha: commit, offset: 1, nextOffset: null, items: [{ sha: parent, subject: "initial" }]
+    });
+    expect((await page("snapshot_show")).items).toEqual([{ path: "src/more.js", status: "A" }, { path: "tracked.txt", status: "M" }]);
+    expect((await page("snapshot_show", { sha: parent })).items).toContainEqual({ path: "tracked.txt", status: "A" });
+    expect((await page("snapshot_branches")).items).toEqual([{ branch: "feature/read" }, { branch: "main" }]);
+    expect((await page("snapshot_branches", { sha: parent })).items).toContainEqual({ branch: "older" });
+    expectFailure(await service.queryReservation(exact, "snapshot_log", { sha: newer }), "GIT_FAILED");
+    expectFailure(await service.queryReservation(exact, "snapshot_show", { sha: blob }), "INVALID_ARGUMENT");
+    expectFailure(await service.queryReservation(exact, "snapshot_read", { path: "shortcut" }), "GIT_FAILED");
+    expectFailure(await service.queryReservation({ ...exact, sessionId: "other" }, "snapshot_list", {}), "SESSION_CONFLICT");
+    expect(await readdir(lease.path)).toEqual([".git"]);
+    expect(await gitBranchExists(cwd, lease.branch)).toBe(false);
+    expect(await readFile(join(cwd, "tracked.txt"), "utf8")).toBe("working tree leak\n");
+    expect(unwrap(await service.releaseExact(exact))).toMatchObject({ status: "destroyed" });
+    expectFailure(await service.queryReservation(exact, "snapshot_list", {}), "SESSION_CONFLICT");
+  });
+
+  test("bounds on-demand Unicode pages and refuses binary, credential, traversal and arbitrary revision inputs",
+    { timeout: 100_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    await git(cwd, ["config", "core.autocrlf", "false"]);
+    const original = '📚漢"\\'.repeat(5000);
+    await writeFile(join(cwd, "long.txt"), original + "\nend\n");
+    await writeFile(join(cwd, "binary"), Buffer.from([0, 3, 5]));
+    await writeFile(join(cwd, "large"), Buffer.alloc(4 * 1024 * 1024 + 1, 120));
+    await git(cwd, ["add", "."]); await git(cwd, ["commit", "-m", "text limits"]);
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId: "paging", cwd, onDemand: true }));
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    let joined = "", part = 0, offset: number | null = 0;
+    while (offset !== null) {
+      const result = await service.queryReservation(exact, "snapshot_read", { path: "long.txt", offset });
+      const page = unwrap(result);
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(24 * 1024);
+      expect(page.items.length).toBeGreaterThan(0);
+      for (const item of page.items) {
+        expect(Buffer.byteLength(JSON.stringify(item))).toBeLessThanOrEqual(12 * 1024);
+        if (!("text" in item)) throw Error("Missing snapshot text");
+        expect(Buffer.from(item.text).toString()).toBe(item.text);
+        if (item.line === 1) {
+          expect(item.part).toBe(++part);
+          joined += item.text;
+        } else expect(item).toEqual({ path: "long.txt", line: 2, text: "end" });
+      }
+      offset = page.nextOffset;
+    }
+    expect(joined).toBe(original);
+    expect(part).toBeGreaterThan(2);
+    expectFailure(await service.queryReservation(exact, "snapshot_read", { path: "binary" }), "GIT_FAILED");
+    expectFailure(await service.queryReservation(exact, "snapshot_read", { path: "large" }), "OUTPUT_LIMIT_EXCEEDED");
+    for (const path of [".env", ".config/gh/hosts.yml", ".git/config", "git~1/config", "src/a.key", ".ssh/file",
+      "/etc", "a//b", "..", "src/./a", "foo:bar", "a\\b", "a\u200Db", "a\nb", "src/../b", "b ".repeat(1200)]) {
+      expectFailure(await service.queryReservation(exact, "snapshot_read", { path }), "INVALID_ARGUMENT");
+    }
+    for (const args of [{ limit: 0 }, { limit: 1.5 }, { offset: -1 }, { path: "src" }, { sha: "HEAD" }, { sha: "--all" }]) {
+      expectFailure(await service.queryReservation(exact, "snapshot_log", args), "INVALID_ARGUMENT");
+    }
+    for (const query of ["", " ", "a\nb", "\0", "b".repeat(513)]) {
+      expectFailure(await service.queryReservation(exact, "snapshot_search", { query }), "INVALID_ARGUMENT");
+    }
+    expectFailure(await service.queryReservation(exact, "snapshot_read", { path: "long.txt", sha: lease.source.commit }), "INVALID_ARGUMENT");
+    expectFailure(await service.queryReservation(exact, "snapshot_list", {}, { signal: AbortSignal.abort() }), "ABORTED");
+    await writeFile(join(lease.path, "mine"), "unrelated");
+    expectFailure(await service.queryReservation(exact, "snapshot_list", {}), "SESSION_CONFLICT");
+    expect(await readFile(join(lease.path, "mine"), "utf8")).toBe("unrelated");
+  });
+
   test.each(["complete", "sparse"])("keeps the original on-demand %s slot and commit across archive, restart and activation",
     { timeout: 90_000 }, async kind => {
     const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();

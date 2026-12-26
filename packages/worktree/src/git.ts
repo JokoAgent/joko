@@ -18,6 +18,8 @@ export interface GitResult {
 
 export interface GitRunOptions {
   readonly timeoutCapMs?: number;
+  /** A snapshot may need a larger bounded listing before filtering down to one response page. */
+  readonly outputLimitBytes?: number;
   readonly expectedExitCodes?: readonly number[];
   /** For NUL-delimited Git listings, retain only selected paths in the bounded result. */
   readonly selectOutputPath?: (path: string) => boolean;
@@ -62,6 +64,10 @@ export async function runGit(
   if (!Array.isArray(args) || args.length === 0 || args.length > 128
     || args.some((argument) => typeof argument !== "string" || argument.length > 32_768 || argument.includes("\0"))) {
     throw new WorktreeServiceError("INVALID_ARGUMENT", "The Git argument vector is invalid.");
+  }
+  const outputLimit = options.outputLimitBytes ?? MAXIMUM_GIT_OUTPUT_BYTES;
+  if (!Number.isSafeInteger(outputLimit) || outputLimit < 1 || outputLimit > 16 * 1024 * 1024) {
+    throw new WorktreeServiceError("INVALID_ARGUMENT", "The Git output budget is invalid.");
   }
   const timeoutMs = control.remaining(options.timeoutCapMs ?? DEFAULT_GIT_STEP_TIMEOUT_MS);
   if (options.idleTimeoutMs !== undefined && (!Number.isSafeInteger(options.idleTimeoutMs) || options.idleTimeoutMs < 1)) {
@@ -176,12 +182,12 @@ export async function runGit(
       settleTimer.unref();
     };
     const exceedOutputLimit = (): void => terminate(new WorktreeServiceError(
-      "OUTPUT_LIMIT_EXCEEDED", "Git output exceeded its safe limit.", { maximumBytes: MAXIMUM_GIT_OUTPUT_BYTES }
+      "OUTPUT_LIMIT_EXCEEDED", "Git output exceeded its safe limit.", { maximumBytes: outputLimit }
     ));
     const collect = (target: Buffer[], chunk: Buffer): void => {
       resetIdleTimer();
       outputBytes += chunk.byteLength;
-      if (outputBytes > MAXIMUM_GIT_OUTPUT_BYTES) return exceedOutputLimit();
+      if (outputBytes > outputLimit) return exceedOutputLimit();
       target.push(chunk);
     };
     const abort = (): void => terminate(new WorktreeServiceError("ABORTED", "The worktree operation was aborted."));
@@ -203,13 +209,13 @@ export async function runGit(
       const selected: Buffer[] = [];
       let start = 0;
       for (let end = bytes.indexOf(0); end !== -1; end = bytes.indexOf(0, start)) {
-        if (end - start + 1 > MAXIMUM_GIT_OUTPUT_BYTES) return exceedOutputLimit();
+        if (end - start + 1 > outputLimit) return exceedOutputLimit();
         if (select(bytes.toString("utf8", start, end))) {
           selected.push(bytes.subarray(start, end + 1));
         }
         start = end + 1;
       }
-      if (bytes.length - start > MAXIMUM_GIT_OUTPUT_BYTES) return exceedOutputLimit();
+      if (bytes.length - start > outputLimit) return exceedOutputLimit();
       // Copy selected records together without retaining discarded parts of this chunk.
       if (selected.length) collect(stdout, Buffer.concat(selected));
       partialPath = Buffer.from(bytes.subarray(start));

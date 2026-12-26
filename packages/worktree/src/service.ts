@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, realpath, rm, rmdir } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { readProjectSnapshot, type ProjectSnapshotOperation, type ProjectSnapshotPage } from "./project-snapshot.js";
 import { CheckoutReservations, verifyReservation } from "./checkout-reservation.js";
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
 import { restoreMissingWorktreeBranch, runGit } from "./git.js";
@@ -259,6 +260,19 @@ export class EphemeralWorktreeService {
       await this.#validateManagedPath(entry, true);
       await verifyReservation(entry, control);
       this.#unverifiedReservations.delete(entry.id);
+    });
+  }
+
+  queryReservation(request: WorktreeExactReleaseRequest, operation: ProjectSnapshotOperation, args: Readonly<Record<string, unknown>>,
+    options?: WorktreeCallOptions): Promise<WorktreeResult<ProjectSnapshotPage>> {
+    return this.#serialize({ ...options, timeoutMs: Math.min(options?.timeoutMs ?? this.#operationTimeoutMs, 30_000) }, true, async control => {
+      const entry = this.#reserved(request);
+      await this.#validateManagedPath(entry, true);
+      await verifyReservation(entry, control);
+      const page = await readProjectSnapshot(entry, operation, args, control);
+      await this.#validateManagedPath(entry, true);
+      await verifyReservation(entry, control);
+      return page;
     });
   }
 
