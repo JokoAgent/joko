@@ -1047,7 +1047,7 @@ final class JokoConnectionUITests: XCTestCase {
         // Only the active task's SwiftUI header owns task.header.back.
         let back = app.buttons.matching(identifier: "task.header.back")
         let window = app.windows.firstMatch
-        func activeFrames() -> [CGRect] {
+        func activeBackButtons() -> [(button: XCUIElement, frame: CGRect)] {
             guard window.exists, header.exists, header.label == title,
                   let row = try? header.snapshot().frame, !row.isEmpty, window.frame.contains(row) else { return [] }
             return back.allElementsBoundByIndex.compactMap { button in
@@ -1055,7 +1055,7 @@ final class JokoConnectionUITests: XCTestCase {
                 let frame = snapshot.frame
                 guard !frame.isEmpty, window.frame.contains(frame), frame.minY <= row.midY,
                       frame.maxY >= row.midY, frame.midX < row.minX, button.isEnabled else { return nil }
-                return frame
+                return (button, frame)
             }
         }
         // Applying runtime settings can invalidate both header reads. Recover
@@ -1077,13 +1077,13 @@ final class JokoConnectionUITests: XCTestCase {
         while ProcessInfo.processInfo.systemUptime < deadline {
             let pending = retryIDs.filter { !attempted.contains($0) }
             let ready = NSPredicate { _, _ in
-                activeFrames().count == 1 || recovery(pending) != nil
+                activeBackButtons().count == 1 || recovery(pending) != nil
             }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0, XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)],
                                                 timeout: remaining) == .completed else { break }
-            let matches = activeFrames()
-            if matches.count == 1 { confirmed = matches.first; break }
+            let matches = activeBackButtons()
+            if matches.count == 1 { confirmed = matches.first?.frame; break }
             guard let button = recovery(pending), pending.contains(button.identifier) else { continue }
             let id = button.identifier
             guard let fresh = recovery([id]) else { continue }
@@ -1097,17 +1097,22 @@ final class JokoConnectionUITests: XCTestCase {
             XCTFail("The original task must own one visible Back button. titleMatched=\(matched), loading=\(loading), attemptedReads=\(attempted.sorted()), task buttons=\(candidates).")
             return
         }
-        // SwiftUI can retain inaccessible buttons while the controls sheet closes.
-        // Use the center of the original header's measured Back button.
+        // A visible SwiftUI header can still be covered by a retiring sheet or
+        // a timeline gesture. Require its own hit target before a single tap.
         dismissDevelopmentNotice(overlapping: frame, beforeConnectionInput: false)
-        let verified = activeFrames()
-        guard verified.count == 1, let hit = verified.first else {
+        let candidates = activeBackButtons()
+        guard candidates.count == 1, let original = candidates.first else {
             XCTFail("The original task Back button changed before tapping \(title).")
             return
         }
-        let windowFrame = window.frame
-        window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: hit.midX - windowFrame.minX, dy: hit.midY - windowFrame.minY)).tap()
+        waitForStableLayout(original.button, requireButton: true)
+        let verified = activeBackButtons()
+        guard verified.count == 1, let hit = verified.first,
+              hit.frame == original.button.frame, hit.button.isHittable else {
+            XCTFail("The original task must still own its active Back button.")
+            return
+        }
+        hit.button.tap()
         let menu = app.buttons["Open menu"].firstMatch
         let restored = NSPredicate { _, _ in
             !header.exists && back.count == 0 && menu.exists && menu.isEnabled && menu.isHittable
