@@ -9,7 +9,7 @@ import { publicNativeTurnError } from "@joko/adapter-codex";
 import { BackendMemoryKind, BackendService, CapabilitySupport, EntityVersionSchema, EventSchema, ListSessionTimelineResponseSchema, MemorySettingsSchema, MessageRole, NativeMessageIdentitySchema, PartnerPrivateMessageOriginSchema, PermissionMode,
   ProviderConfigurationSchema, ProviderKind, QueueDispatchState, QueueService, RunSchema, RunService, RunState, RunUsageSummarySchema, SessionService, SettingsService, SettingsSnapshotSchema, TargetService, WorkspaceService as WorkspaceRpcService, type Event } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
-import { buildStandaloneFailureSettlement, executeStandaloneTask, exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneTurn } from "./standalone-task.js";
+import { buildStandaloneFailureSettlement, executeStandaloneTask, exportStandaloneTimeline, standaloneTimeout, standaloneTrialUsage, waitForStandaloneClose, waitForStandaloneTurn } from "./standalone-task.js";
 import { evaluationPlan, evaluationReport, pairedSummary, resolveEvaluationCell } from "./standalone-evaluation.js";
 import { standaloneExecutionClass, standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage } from "./standalone-trial-retry.js";
 import { standaloneNativeIdentity, standaloneOperatorIdentity, standaloneRecoveredDispatch } from "./standalone-native-identity.js";
@@ -32,6 +32,29 @@ import { assertSafeStandalonePermissionExecution, standaloneSecuritySummary, sta
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneProjectContext } from "./standalone-input.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { mkdtemp } from "./test-paths.js";
+
+it("clears the standalone service deadline on close or failure and stops waiting after exactly five seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    await expect(waitForStandaloneClose(Promise.resolve())).resolves.toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(waitForStandaloneClose(Promise.reject(new Error("close failed")))).rejects.toThrow("close failed");
+    expect(vi.getTimerCount()).toBe(0);
+    let finish!: () => void;
+    const closing = new Promise<void>(resolve => { finish = resolve; });
+    const settled = vi.fn();
+    const result = waitForStandaloneClose(closing).then(settled);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await result;
+    expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+    expect(vi.getTimerCount()).toBe(0);
+    finish();
+    await closing;
+    expect(settled).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
 
 it("preserves the headless per-turn deadline and gives external deadlines to the caller", () => {
   expect(standaloneTimeout()).toEqual({ timeoutOwner: "headless", timeoutMs: 1_800_000, turnStallMs: 1_440_000 });

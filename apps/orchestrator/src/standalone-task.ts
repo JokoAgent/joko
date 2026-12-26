@@ -180,6 +180,20 @@ async function frozenTrial(manifest: string | undefined, cell: string | undefine
   return { ...definition, previous };
 }
 
+/** Bound the caller's wait, keeping the original shutdown promise available
+ * so a tardy runtime can finish releasing its private files. */
+export async function waitForStandaloneClose(closing: Promise<void>): Promise<boolean> {
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      closing.then(() => true),
+      new Promise<false>(resolve => { deadline = setTimeout(() => resolve(false), 5_000); })
+    ]);
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 export async function runStandaloneTask(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { profile: { type: "string" }, backend: { type: "string" }, model: { type: "string" }, task: { type: "string" }, "working-dir": { type: "string" },
     "bundle-dir": { type: "string" },
@@ -345,11 +359,15 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     };
     try {
       await cleanup("MCP registrations", () => mcp?.close());
-      await cleanup("the task service", () => application?.close());
+      const closing = cleanup("the task service", () => application?.close());
+      const closed = await waitForStandaloneClose(closing);
+      if (!closed) {
+        try { process.stderr.write("Standalone task service shutdown is still pending after five seconds.\n"); } catch { /* Optional channel. */ }
+      }
       await cleanup("the internal server", () => internal?.close());
       await cleanup("the loopback bridge", () => privateBridge?.close());
       await cleanup("the result directory handle", () => outputDirectory?.close());
-      await cleanup("the private runtime directory", async () => {
+      const releaseDirectory = () => cleanup("the private runtime directory", async () => {
         if (dataDirectory === undefined || dataIdentity === undefined) return;
         const current = await lstat(dataDirectory).catch(error => {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -360,6 +378,8 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
           await rm(dataDirectory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
         }
       });
+      if (closed) await releaseDirectory();
+      else void closing.then(releaseDirectory);
     } finally {
       process.off("SIGINT", sigint);
       process.off("SIGTERM", sigterm);
