@@ -169,6 +169,9 @@ it("generates and validates standalone effort against each managed native Backen
     expect((await read(generate("codex", "xhigh"))).profile.runtimes[0]?.models[0]).toMatchObject({ reasoning: true, defaultEffort: "xhigh" });
     await expect(read(generate("codex", "ultra"))).rejects.toThrow("codex runtime");
     await expect(read(generate("codex", "persistent"))).rejects.toThrow("codex runtime");
+    const wireOnly = generateFromPackage(manifest, { backend: "codex", provider: "custom", model: "custom-model", effort: "disabled",
+      "base-url": "https://example.invalid", api: "openai-responses", "api-key-env-var": "STANDALONE_FIXTURE_KEY" });
+    await expect(read(wireOnly)).rejects.toThrow("codex runtime");
     for (const effort of ["max", "ultra", "persistent"]) {
       const generated = generateFromPackage(manifest, { backend: "codex", provider: "custom", model: "custom-model", effort,
         "base-url": "https://example.invalid", api: "openai-responses", "api-key-env-var": "STANDALONE_FIXTURE_KEY" });

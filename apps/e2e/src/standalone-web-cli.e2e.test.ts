@@ -435,10 +435,10 @@ async function installedPreflightFixture(codexExecutable?: string) {
 }
 
 const codexTaskIt = verifiedCodex ? taskIt : it.skip;
-codexTaskIt("selects a standalone persistent effort on the exact native Responses route", { timeout: 120_000 }, async () => {
+codexTaskIt.each(["persistent", "high"] as const)("selects a standalone %s effort on the exact native Responses route", { timeout: 120_000 }, async effort => {
   const { root, profile, output, packageManifest, packageCommand, invoke } = await installedPreflightFixture(verifiedCodex);
   const workspace = join(root, "work");
-  const observed: { model: string; effort?: string; authorized: boolean }[] = [];
+  const observed: { model: string; effort?: string; persistentInstructions: boolean; originalPrompt: boolean; authorized: boolean }[] = [];
   const server = createServer((request, response) => {
     if (request.method !== "POST" || request.url !== "/v1/responses") {
       request.resume();
@@ -449,13 +449,18 @@ codexTaskIt("selects a standalone persistent effort on the exact native Response
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const input: { role?: string; content?: { type?: string; text?: string }[] }[] = body.input;
+      const textFor = (role: string) => input.filter(item => item.role === role)
+        .flatMap(item => item.content ?? []).filter(part => part.type === "input_text").map(part => part.text).join("\n");
       observed.push({ model: body.model, effort: body.reasoning?.effort,
+        persistentInstructions: /<persistent_mode>\s*\S[\s\S]*?<\/persistent_mode>/u.test(textFor("developer")),
+        originalPrompt: textFor("user").includes("Confirm the reasoning route."),
         authorized: request.headers.authorization === "Bearer standalone-preflight-private-value" });
       const id = "persistent-local-reply";
       const events = [
         { type: "response.created", response: { id } },
         { type: "response.output_item.done", item: { id: "original-native-answer", type: "message", role: "assistant",
-          content: [{ type: "output_text", text: "Persistent route confirmed.", annotations: [] }] } },
+          content: [{ type: "output_text", text: "Native route confirmed.", annotations: [] }] } },
         { type: "response.completed", response: { id, usage: { input_tokens: 7, output_tokens: 4, total_tokens: 11 } } }
       ];
       response.writeHead(200, { "content-type": "text/event-stream" }).end(
@@ -477,16 +482,19 @@ codexTaskIt("selects a standalone persistent effort on the exact native Response
       "--output", join(root, "undeclared.json"))).rejects.toMatchObject({ code: 1 });
     expect(observed).toHaveLength(0);
     const declared = join(root, "native.json");
-    await packageCommand("profile", "generate", "--manifest", packageManifest, ...flags, "--effort", "persistent", "--output", declared);
+    await packageCommand("profile", "generate", "--manifest", packageManifest, ...flags, "--effort", effort, "--output", declared);
     await packageCommand("profile", "generate", "--manifest", declared, "--backend", "codex", "--model", "declared-model",
-      "--effort", "persistent", "--output", profile);
-    expect(await invoke(["capabilities"])).toMatchObject({ backendId: "codex", defaultEffort: "persistent",
+      "--effort", effort, "--output", profile);
+    expect(await invoke(["capabilities"])).toMatchObject({ backendId: "codex", defaultEffort: effort,
       providerProtocol: "openai-responses", selectedModelId: "declared-model" });
     const result = await invoke(["run-task"], ["--task", "Confirm the reasoning route.", "--working-dir", workspace,
       "--timeout-ms", "30000", "--trust-workspace", "--output-dir", output], true);
-    expect(observed).toEqual([{ model: "declared-model", effort: "persistent", authorized: true }]);
-    expect(result).toMatchObject({ backendId: "codex", modelId: "declared-model", effortId: "persistent", status: "completed",
-      turns: [{ state: "completed", text: "Persistent route confirmed." }] });
+    // Codex 0.177.0 ModelInfo::resolve_reasoning_effort keeps the persistent
+    // mode locally and sends "disabled" with native developer instructions.
+    expect(observed).toEqual([{ model: "declared-model", effort: effort === "persistent" ? "disabled" : effort,
+      persistentInstructions: effort === "persistent", originalPrompt: true, authorized: true }]);
+    expect(result).toMatchObject({ backendId: "codex", modelId: "declared-model", effortId: effort, status: "completed",
+      turns: [{ state: "completed", text: "Native route confirmed." }] });
     expect(JSON.parse(await readFile(join(output, "result.json"), "utf8"))).toEqual(result);
     expect(await readFile(join(output, "trace.jsonl"), "utf8")).not.toContain("standalone-preflight-private-value");
   } finally {
