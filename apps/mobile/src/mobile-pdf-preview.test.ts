@@ -45,6 +45,29 @@ describe("mobile PDF preview bytes", () => {
 });
 
 describe("MobilePdfPreviewFiles", () => {
+  it("keeps other readers live and cannot retire a reused PDF name with an older receipt", async () => {
+    const bytes = pdfBytes();
+    const fixture = filesFixture(bytes);
+    const files = new MobilePdfPreviewFiles(fixture.driver, async () => "a".repeat(64));
+    const stage = (profile: string, id: string) => files.stage(profile, id, "proof.pdf", "application/pdf", "a".repeat(64), bytes);
+    const first = await stage("one", "first");
+    const other = await stage("two", "other");
+    await expect(stage("two", "first")).rejects.toThrow(/in use/u);
+    expect(fixture.prepare).toHaveBeenCalledOnce();
+    await expect(files.remove({ ...other, profileId: "one" })).rejects.toThrow(/belongs/u);
+    const retire = files.remove({ ...first });
+    expect(first.readerSignal?.aborted).toBe(true);
+    expect(other.readerSignal?.aborted).toBe(false);
+    await retire;
+    const replacement = await stage("one", "first");
+    await files.remove(first);
+    expect(replacement.readerSignal?.aborted).toBe(false);
+    expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(first);
+    await Promise.all([files.remove(replacement), files.remove(other), files.remove(other)]);
+    expect(fixture.remove).toHaveBeenCalledTimes(3);
+    expect(fixture.prepare).toHaveBeenCalledOnce();
+  });
+
   it.each([0, 1])("binds ranges to the verified readback only above one MiB (+%i)", async extra => {
     const bytes = pdfBytes("1.7", mobilePdfRangeThreshold + extra - pdfBytes().length);
     expect(bytes.byteLength).toBe(mobilePdfRangeThreshold + extra);

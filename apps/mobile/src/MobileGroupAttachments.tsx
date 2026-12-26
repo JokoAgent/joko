@@ -118,9 +118,9 @@ function GroupFilePreview({ group, message, attachment, transport, colors, local
         <Text accessibilityRole="alert" style={{ color: colors.negative }}>{partnerGroupMessages(locale).unavailable}</Text>
         {button(mobileMessage(locale, "common.retry"), () => setRetry(value => value + 1))}
       </View> : preview?.kind === "text" ? <MobileFileTextPreview preview={preview} locale={locale} colors={colors} />
-        : preview?.kind === "pdf" ? <MobilePdfViewer style={styles.fileViewer} {...colors} title={attachment.name} locale={locale}
+        : preview?.kind === "pdf" ? <MobilePdfViewer key={preview.pdf.leaseId} style={styles.fileViewer} {...colors} title={attachment.name} locale={locale}
           fileName={preview.pdf.fileName} byteSize={preview.pdf.localByteSize} instanceId={preview.pdf.leaseId}
-          uri={preview.pdf.uri} sha256Hex={preview.pdf.sha256Hex} rangeIndex={preview.pdf.rangeIndex} />
+          uri={preview.pdf.uri} sha256Hex={preview.pdf.sha256Hex} rangeIndex={preview.pdf.rangeIndex} readerSignal={preview.pdf.readerSignal} />
         : preview?.kind === "media" ? <MobileMediaPlayer key={preview.media.leaseId} style={styles.fileViewer}
           background={colors.background} border={colors.border} ink={colors.ink} surface={colors.surface}
           instanceId={preview.media.leaseId} kind={preview.media.mediaKind} locale={locale} mediaType={preview.media.mediaType}

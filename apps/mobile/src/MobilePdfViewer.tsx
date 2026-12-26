@@ -47,6 +47,7 @@ export function MobilePdfViewer({
   muted,
   onStatusChange,
   rangeIndex,
+  readerSignal,
   readerDriver,
   sha256Hex,
   style,
@@ -65,6 +66,7 @@ export function MobilePdfViewer({
   readonly muted: string;
   readonly onStatusChange?: (status: MobilePdfViewerStatus) => void;
   readonly rangeIndex?: MobilePdfRangeIndex;
+  readonly readerSignal?: AbortSignal;
   readonly readerDriver?: MobilePdfChunkFileDriver;
   readonly sha256Hex: string;
   readonly style?: StyleProp<ViewStyle>;
@@ -137,6 +139,14 @@ export function MobilePdfViewer({
   }, [emitFailure, resource.finishRenderer, resource.rendererToken]);
 
   useEffect(() => {
+    if (!readerSignal) return;
+    const retire = () => { resource.finishRenderer(resource.rendererToken); };
+    if (readerSignal.aborted) retire();
+    else readerSignal.addEventListener("abort", retire, { once: true });
+    return () => readerSignal.removeEventListener("abort", retire);
+  }, [readerSignal, resource.finishRenderer, resource.rendererToken]);
+
+  useEffect(() => {
     if (resource.rendererMounted && !source) failRenderer();
   }, [failRenderer, resource.rendererMounted, source]);
 
@@ -152,7 +162,7 @@ export function MobilePdfViewer({
       rangeIndex,
       driver: readerDriver,
       send(message) {
-        if (!mountedRef.current || !resource.ownsRenderer(rendererToken)
+        if (!mountedRef.current || readerSignal?.aborted || !resource.ownsRenderer(rendererToken)
           || transferRef.current !== transfer) return;
         webViewRef.current?.postMessage(message);
       }
@@ -162,7 +172,7 @@ export function MobilePdfViewer({
       if (transferRef.current !== transfer) return;
       failRenderer();
     });
-  }, [byteSize, failRenderer, fileName, instanceId, rangeIndex, readerDriver, resource, sha256Hex, uri]);
+  }, [byteSize, failRenderer, fileName, instanceId, rangeIndex, readerDriver, readerSignal, resource, sha256Hex, uri]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -174,7 +184,7 @@ export function MobilePdfViewer({
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     const rendererToken = resource.rendererToken;
-    if (!mountedRef.current || !resource.ownsRenderer(rendererToken)) return;
+    if (!mountedRef.current || readerSignal?.aborted || !resource.ownsRenderer(rendererToken)) return;
     const message = parseMobilePdfViewerMessage(event.nativeEvent.data, instanceId);
     if (!message) return;
     if (message.type === "joko-pdf-viewer/position") {
@@ -200,7 +210,7 @@ export function MobilePdfViewer({
       if (transferRef.current !== transfer) return;
       failRenderer();
     });
-  }, [failRenderer, instanceId, ownerKey, publishStatus, resource, startTransfer]);
+  }, [failRenderer, instanceId, ownerKey, publishStatus, readerSignal, resource, startTransfer]);
 
   useEffect(() => {
     if (resource.phase !== "suspended" && resource.phase !== "recovering") return;
@@ -209,15 +219,16 @@ export function MobilePdfViewer({
   }, [instanceId, publishStatus, resource.phase]);
 
   const sendControl = useCallback((command: "fit" | "zoom-in" | "zoom-out" | "page-previous" | "page-next" | "find") => {
-    if (!resource.ownsRenderer(resource.rendererToken)) return;
+    if (readerSignal?.aborted || !resource.ownsRenderer(resource.rendererToken)) return;
     webViewRef.current?.postMessage(buildMobilePdfViewerCommand(instanceId, { command }));
-  }, [instanceId, resource]);
+  }, [instanceId, readerSignal, resource]);
 
   const controllable = resource.phase === "active" && (viewerStatus?.pageCount ?? 0) > 0
     && viewerStatus?.state !== "error";
   const releasedLabel = resource.phase === "failed" ? viewerStatus?.error || mobileMessage(locale, "preview.pdfError")
     : mobileMessage(locale, resource.phase === "recovering" ? "preview.status.pdfRecovering" : "preview.status.pdfSuspended");
 
+  if (readerSignal?.aborted) return null;
   if (resource.phase === "failed") return <View style={[style, styles.placeholder, { backgroundColor: background }]}>
     <Text accessibilityRole="alert" style={[styles.placeholderText, { color: ink }]}>{releasedLabel}</Text>
     {resource.retryRenderer && <MobilePreviewControlButton accessibilityLabel={mobileMessage(locale, "common.retry")} disabled={false}

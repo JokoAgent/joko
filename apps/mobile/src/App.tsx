@@ -10524,6 +10524,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
               muted={colors.muted}
               onStatusChange={setPdfStatus}
               rangeIndex={preview.rangeIndex}
+              readerSignal={preview.readerSignal}
               sha256Hex={preview.sha256Hex}
               style={styles.pdfPreview}
               surface={colors.surface}

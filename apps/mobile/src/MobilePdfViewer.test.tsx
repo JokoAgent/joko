@@ -234,7 +234,8 @@ describe("MobilePdfViewer", () => {
     expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ state: "error" }));
   });
 
-  it("reads just the original PDF tail and retires the native handle before a renderer replacement", async () => {
+  it.each(["pressure", "owner"])("reads just the original PDF tail and retires its handle on %s", async reason => {
+    const owner = new AbortController();
     const byteSize = 8 * mobilePdfBlockBytes + 1, instanceId = "large", sha256Hex = "f".repeat(64);
     const close = vi.fn(), read = vi.fn(), readBlock = vi.fn(async () => new Uint8Array([5]));
     const rangeIndex = { fileSha256Hex: sha256Hex, leaseId: instanceId, hashes: Array.from({ length: 9 }, (_, i) => String(i).repeat(64)) };
@@ -245,7 +246,7 @@ describe("MobilePdfViewer", () => {
       accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize,
       fileName: "preview-large.pdf", ink: "#111111", instanceId, locale: "en", muted: "#666666",
       readerDriver: { open: async () => ({ byteSize, readBlock, close, read }) },
-      sha256Hex, rangeIndex, surface: "#f5f5f5", title: "Large", uri: "file:///cache/joko-pdf-preview/preview-large.pdf"
+      sha256Hex, rangeIndex, readerSignal: owner.signal, surface: "#f5f5f5", title: "Large", uri: "file:///cache/joko-pdf-preview/preview-large.pdf"
     })));
     const retired = bridge.props!;
     await message(ready);
@@ -258,7 +259,7 @@ describe("MobilePdfViewer", () => {
     expect(readBlock).toHaveBeenCalledExactlyOnceWith(8 * mobilePdfBlockBytes, 1, rangeIndex.hashes[8]);
     expect(lastCommand()).toMatchObject({ command: "chunk", index: 0, offset: 8 * mobilePdfBlockBytes, base64: "BQ==" });
     expect(close).not.toHaveBeenCalled();
-    act(() => bridge.onResourcePressure());
+    act(() => reason === "pressure" ? bridge.onResourcePressure() : owner.abort());
     expect(close).toHaveBeenCalledOnce();
     await act(async () => retired.onMessage({ nativeEvent: { data: JSON.stringify({ ...request, index: 1 }) } }));
     expect(readBlock).toHaveBeenCalledOnce();

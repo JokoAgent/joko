@@ -11,6 +11,7 @@ export interface MobilePdfPreviewLease {
   readonly localByteSize: number;
   readonly sha256Hex: string;
   readonly rangeIndex?: MobilePdfRangeIndex;
+  readonly readerSignal?: AbortSignal;
 }
 
 export interface MobilePdfPreviewFileSnapshot {
@@ -37,6 +38,7 @@ type DigestBytes = (bytes: Uint8Array) => Promise<string>;
 
 export class MobilePdfPreviewFiles {
   #tail: Promise<void> = Promise.resolve();
+  readonly #active = new Map<string, { readonly lease: MobilePdfPreviewLease; readonly reader: AbortController }>();
 
   constructor(
     private readonly driver: MobilePdfPreviewFileDriver = expoMobilePdfPreviewFileDriver,
@@ -66,7 +68,10 @@ export class MobilePdfPreviewFiles {
       if (digest !== expectedSha256Hex) {
         throw new Error("The PDF preview bytes do not match the authenticated SHA-256 identity.");
       }
-      await this.driver.prepare();
+      // The driver clears abandoned files during preparation. Another task
+      // or group may still need the tail of its document after the first page.
+      if (this.#active.has(fileName)) throw new Error("The requested PDF preview lease is already in use.");
+      if (this.#active.size === 0) await this.driver.prepare();
       signal?.throwIfAborted();
       let snapshot: MobilePdfPreviewFileSnapshot | undefined;
       try {
@@ -90,8 +95,10 @@ export class MobilePdfPreviewFiles {
           }
           rangeIndex = Object.freeze({ leaseId: exactLeaseId, fileSha256Hex: expectedSha256Hex, hashes: Object.freeze(hashes) });
         }
-        return {
+        const reader = new AbortController();
+        const lease: MobilePdfPreviewLease = {
           leaseId: exactLeaseId,
+          readerSignal: reader.signal,
           ...(rangeIndex && { rangeIndex }),
           profileId: exactProfileId,
           uri: snapshot.uri,
@@ -100,6 +107,8 @@ export class MobilePdfPreviewFiles {
           localByteSize: bytes.byteLength,
           sha256Hex: expectedSha256Hex
         };
+        this.#active.set(fileName, { lease: Object.freeze(lease), reader });
+        return lease;
       } catch (error) {
         if (snapshot) await this.driver.remove(snapshot).catch(() => undefined);
         throw error;
@@ -109,7 +118,18 @@ export class MobilePdfPreviewFiles {
 
   async remove(lease: MobilePdfPreviewLease): Promise<void> {
     const exact = assertLease(lease);
-    await this.#exclusive(() => this.driver.remove(exact));
+    const active = this.#active.get(exact.fileName);
+    if (!active || active.reader.signal !== exact.readerSignal) return;
+    if (active.lease.uri !== exact.uri || active.lease.profileId !== exact.profileId
+      || active.lease.sha256Hex !== exact.sha256Hex || active.lease.localByteSize !== exact.localByteSize) {
+      throw new Error("The PDF preview no longer belongs to this task.");
+    }
+    active.reader.abort();
+    await this.#exclusive(async () => {
+      if (this.#active.get(exact.fileName) !== active) return;
+      try { await this.driver.remove(active.lease); }
+      finally { this.#active.delete(exact.fileName); }
+    });
   }
 
   async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
