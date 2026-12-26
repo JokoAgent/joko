@@ -3257,7 +3257,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const raw = this.#rawSnapshot;
       const providers = new Map((raw?.providers ?? []).map((provider) => [providerKey(provider.backendId, provider.providerId), provider] as const));
       const models = new Map((raw?.models ?? []).map((model) => [modelKey(model), model] as const));
-      const activeRun = raw?.runs.filter((run) => run.sessionId === sessionId && isActiveRun(run.state)).at(-1);
+      const activeRun = currentSessionRun(rawSession, raw?.runs ?? []);
       const failedRun = raw === undefined ? undefined : latestRetryableUncontinuedRun(raw.runs, sessionId);
       const existingCompacting = this.#snapshot?.sessions.find((candidate) => candidate.id === sessionId)?.compacting;
       return projectSessionRuntimeRecovery(
@@ -15511,7 +15511,7 @@ function remapSessionProjection(raw: Snapshot, snapshot: AppSnapshot, sessionId:
   if (session === undefined) return snapshot;
   const providers = new Map(raw.providers.map((provider) => [providerKey(provider.backendId, provider.providerId), provider] as const));
   const models = new Map(raw.models.map((model) => [modelKey(model), model] as const));
-  const activeRun = raw.runs.filter((run) => run.sessionId === sessionId && isActiveRun(run.state)).at(-1);
+  const activeRun = currentSessionRun(session, raw.runs);
   const failedRun = latestRetryableUncontinuedRun(raw.runs, sessionId);
   const existingCompacting = snapshot.sessions.find((candidate) => candidate.id === sessionId)?.compacting;
   return {
@@ -16911,12 +16911,14 @@ export function mapSnapshot(
   const providers = new Map(snapshot.providers.map((provider) => [providerKey(provider.backendId, provider.providerId), provider] as const));
   const models = new Map(snapshot.models.map((model) => [modelKey(model), model] as const));
   const runsBySession = new Map<string, typeof snapshot.runs[number]>();
+  const runOwners = new Map(snapshot.sessions.map(session => [session.sessionId, session]));
   const failedRunsBySession = new Map<string, typeof snapshot.runs[number]>();
   const continuedRunIds = new Set(snapshot.runs
     .map((run) => run.retryOfRunId)
     .filter((runId) => runId !== ""));
   for (const run of snapshot.runs) {
-    if (isActiveRun(run.state)) runsBySession.set(run.sessionId, run);
+    const owner = runOwners.get(run.sessionId);
+    if (owner && preferCurrentRun(owner, run, runsBySession.get(run.sessionId))) runsBySession.set(run.sessionId, run);
     if (
       run.state === RunState.FAILED
       && run.error?.retryable === true
@@ -27661,10 +27663,34 @@ function isActiveRun(value: RunState): boolean {
   return [RunState.ACCEPTED, RunState.QUEUED, RunState.DISPATCHING, RunState.DISPATCH_UNKNOWN, RunState.RUNNING, RunState.WAITING, RunState.RETRYING].includes(value);
 }
 
+type SnapshotRun = Snapshot["runs"][number];
+
+// Queue admission can append another active Run while the original Attempt
+// is still executing. Full snapshots and event replay have different orders.
+function preferCurrentRun(session: Session, run: SnapshotRun, prior?: SnapshotRun): boolean {
+  if (run.sessionId !== session.sessionId || !isActiveRun(run.state) || session.archived
+    || [SessionState.CLOSING, SessionState.CLOSED, SessionState.DETACHED, SessionState.ARCHIVED].includes(session.state)
+    || (run.backendId && run.backendId !== session.backendId) || (run.targetId && run.targetId !== session.targetId)) return false;
+  const generation = run.version?.generation;
+  if (generation && session.nativeBinding?.runtimeGeneration && generation !== session.nativeBinding.runtimeGeneration) return false;
+  if (!prior) return true;
+  const queued = run.state === RunState.ACCEPTED || run.state === RunState.QUEUED;
+  const priorQueued = prior.state === RunState.ACCEPTED || prior.state === RunState.QUEUED;
+  if (queued !== priorQueued) return !queued;
+  return (run.version?.revision?.value ?? 0n) > (prior.version?.revision?.value ?? 0n);
+}
+
+function currentSessionRun(session: Session, runs: readonly SnapshotRun[]): SnapshotRun | undefined {
+  let current: SnapshotRun | undefined;
+  for (const run of runs) if (preferCurrentRun(session, run, current)) current = run;
+  return current;
+}
+
 function sessionViewState(value: SessionState, run: RunState | undefined): SessionView["state"] {
   if (run === RunState.RETRYING) return "retrying";
-  if (run === RunState.WAITING || value === SessionState.WAITING) return "waiting";
+  if (run === RunState.WAITING) return "waiting";
   if (run !== undefined && isActiveRun(run)) return "running";
+  if (value === SessionState.WAITING) return "waiting";
   if (value === SessionState.ERROR) return "error";
   if ([SessionState.CLOSED, SessionState.CLOSING, SessionState.DETACHED].includes(value)) return "closed";
   return "idle";

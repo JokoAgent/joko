@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NotFoundError, OperationalStore } from "@joko/store";
-import { AuthenticationState, BackgroundTaskState, CapabilitySupport, ProviderKind, ProviderLoginMethod, type SnapshotScope } from "@joko/contracts";
+import { AuthenticationState, BackgroundTaskState, CapabilitySupport, ProviderKind, ProviderLoginMethod, SessionState, type SnapshotScope } from "@joko/contracts";
 
 import { ProtoMappingError, toProtoProviderDescriptor, toProtoServerInfo } from "./proto-mapper.js";
 import { EXTENSION_STATUSES_SETTING_KEY, EXTENSION_WIDGETS_SETTING_KEY } from "./extension-ui-state.js";
@@ -60,6 +60,21 @@ describe("SnapshotProjector", () => {
       name: "model.pricing",
       support: CapabilitySupport.UPSTREAM_MISSING
     }));
+  });
+
+  it("keeps the dispatched turn ahead of newer queued work in owner and task snapshots", () => {
+    const { store } = createFixture();
+    const projector = createProjector(store);
+    store.createRun({ id: "later-queued", sessionId: "session-1", source: "user", state: "queued", createdAt: 8_000 });
+    const check = (state: SessionState) => {
+      for (const snapshot of [projector.projectOwnerSnapshot(), projector.projectSessionSnapshot("session-1")]) {
+        expect(snapshot.sessions.find(session => session.sessionId === "session-1")?.state).toBe(state);
+        expect(snapshot.runs.map(run => run.runId)).toEqual(expect.arrayContaining(["run-1", "later-queued"]));
+      }
+    };
+    check(SessionState.RUNNING);
+    store.updateRunState({ runId: "run-1", state: "waiting", activeAttemptId: "attempt-1", traceId: "waiting-for-input" });
+    check(SessionState.WAITING);
   });
 
   it("projects an authoritative session snapshot at one revision/cursor/generation", () => {

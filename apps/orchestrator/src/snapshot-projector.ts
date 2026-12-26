@@ -565,7 +565,6 @@ export class SnapshotProjector {
           })
         }
       });
-      const activeRun = base.runs.find((run) => isActiveRun(run));
       return this.buildSnapshot({
         scope,
         revision: base.revision,
@@ -585,8 +584,7 @@ export class SnapshotProjector {
         operations,
         workspaces: [toProtoWorkspace(base.target)],
         timeline,
-        sessionBase: base,
-        activeRuns: activeRun === undefined ? new Map() : new Map([[base.session.descriptor.id, activeRun]])
+        sessionBase: base
       });
     });
   }
@@ -696,7 +694,7 @@ export class SnapshotProjector {
     const queueById = new Map(input.queueItems.map((item) => [item.id, item]));
     const interactionById = new Map(input.interactions.map((interaction) => [interaction.id, interaction]));
     const artifactById = new Map(input.artifacts.map((artifact) => [artifact.blob.id, artifact]));
-    const activeRuns = input.activeRuns ?? activeRunsBySession(input.runs);
+    const activeRuns = activeRunsBySession(input.runs);
     const sessionContexts = new Map(input.sessions.map((session) => {
       const activeRun = activeRuns.get(session.descriptor.id);
       return [session.descriptor.id, sessionProjectionContext(this.store, session, {
@@ -1090,7 +1088,6 @@ interface BuildSnapshotInput {
   readonly timeline: readonly PersistedEvent[];
   readonly base?: OperationalSnapshot;
   readonly sessionBase?: SessionSnapshot;
-  readonly activeRuns?: ReadonlyMap<string, StoredRun>;
 }
 
 interface GraphFilter {
@@ -1154,7 +1151,9 @@ function isActiveRun(run: StoredRun): boolean {
 function activeRunsBySession(runs: readonly StoredRun[]): ReadonlyMap<string, StoredRun> {
   const result = new Map<string, StoredRun>();
   for (const run of runs) {
-    if (isActiveRun(run) && !result.has(run.descriptor.sessionId)) {
+    const current = result.get(run.descriptor.sessionId);
+    // Newer queued work must not mask a dispatched turn or pending interaction.
+    if (isActiveRun(run) && (!current || (current.descriptor.state === "queued" && run.descriptor.state !== "queued"))) {
       result.set(run.descriptor.sessionId, run);
     }
   }

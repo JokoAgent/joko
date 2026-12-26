@@ -74,7 +74,10 @@ export function composeNativeTaskStatusProjection(input: {
       routes.set(sessionId, route);
       if (!source) { local.push({ ...projected, sessionId }); continue; }
       const { permission: _permission, ...remote } = projected;
-      const summary = session.taskActivity ? session.taskActivity.completedReplySummary
+      // A completion retained from the preceding turn must not label a live run
+      // or transfer its silence and notification receipt to that run.
+      const currentActivity = session.activeRunId && session.activeRunId !== session.taskActivity?.runId ? undefined : session.taskActivity;
+      const summary = currentActivity ? currentActivity.completedReplySummary
         : partner?.activity.unreadReplyCount ? partner.activity.latestReplyPreview ?? "" : "";
       const line = summary.replace(/\s+/gu, " ").trim().slice(0, 300);
       const value: typeof projected = { ...remote, sessionId,
@@ -82,8 +85,8 @@ export function composeNativeTaskStatusProjection(input: {
         detail: projected.phase === "completed" ? line : projected.detail,
         activityLines: projected.phase === "completed" ? line ? [{ id: "completed-reply", kind: "status", text: line }] : [] : projected.activityLines,
         remote: { sourceId: JSON.stringify([profile.id, profile.serverId, source.epoch, snapshot.generation.toString()]),
-          runId: session.taskActivity?.runId ?? session.activeRunId ?? "", completionNotification: session.taskActivity?.completionNotification ?? "none",
-          silent: session.taskActivity?.silent === true,
+          runId: session.activeRunId ?? currentActivity?.runId ?? "", completionNotification: currentActivity?.completionNotification ?? "none",
+          silent: currentActivity?.silent === true,
           ...(observedCompletions.has(session.id) ? { observedCompletionOnly: true } : {}),
           ...(partner ? { companion: { ...nativeTaskCompanion(partner), ...(source.artworkByPartnerId?.[partner.id] ? { artwork: source.artworkByPartnerId[partner.id] } : {}) } } : {}) } };
       (partner ? companions : tasks).push(value);

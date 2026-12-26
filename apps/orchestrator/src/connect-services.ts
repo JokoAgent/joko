@@ -9689,7 +9689,9 @@ class AsyncEventQueue<T = PersistedEvent> {
 }
 
 function activeRun(store: OperationalStore, sessionId: string): StoredRun | undefined {
-  return store.listRuns({ sessionId, activeOnly: true, limit: 1 })[0];
+  const latest = store.listRuns({ sessionId, activeOnly: true, limit: 1 })[0];
+  if (latest?.descriptor.state !== "queued") return latest;
+  return store.listRuns({ sessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 })[0] ?? latest;
 }
 
 function projectPlacementSession(

@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { create, fromBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { EntityKind, GetSnapshotResponseSchema, MessageRole, OperationMutationSchema, OperationState, RunState, SessionAttentionAcknowledgementIntent,
-  SessionService, TaskSharingGuestService, TaskSharingService, type ViewedTaskAttention } from "@joko/contracts";
+import { EntityKind, GetSnapshotResponseSchema, InteractionState, MessageRole, OperationMutationSchema, OperationState, RunState, SessionAttentionAcknowledgementIntent,
+  SessionService, SessionState, SubmitOperationRequestSchema, TaskSharingGuestService, TaskSharingService, type ViewedTaskAttention } from "@joko/contracts";
 import type { AdapterContext, NativeHistoryEventContext, PromptInput } from "@joko/core";
 import { isPrivateLanHost } from "@joko/orchestrator";
 import { SessionRuntimeHandoffStore } from "@joko/store";
@@ -15,7 +15,7 @@ import { chromium, type Browser, type BrowserContext, type Locator, type Page } 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, waitFor } from "./fixture.js";
-import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim()
   && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
@@ -105,6 +105,85 @@ describe("mounted Timeline Markdown documents", () => {
     await card.getByRole("button", { name: "Hide handoff", exact: true }).click();
     expect(await card.locator("pre").count()).toBe(0);
     expect(store.listRuns({ sessionId })).toHaveLength(2);
+  });
+
+  mountedIt("keeps the active run over a stale idle list and honors the original permission and unread cursors", { timeout: 90_000 }, async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true }] };
+    const active = fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
+      profiles: [profile], createAdapter: item => new MarkdownAdapter(item) });
+    const adapter = active.adapter() as MarkdownAdapter, manager = await active.pair("Activity owner");
+    const createTask = async (displayName: string) => sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId: profile.id, targetId: active.targetId(), displayName })));
+    const sessionId = await createTask("Background activity"), other = await createTask("Open activity");
+    const read = async () => (await manager.clients.session.getSession({ sessionId })).session!;
+    const generation = (await read()).nativeBinding!.runtimeGeneration;
+    const begin = async (text: string) => {
+      const previous = adapter.context;
+      const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId, sendInputMutation(sessionId, generation, text)));
+      const context = await waitFor(async () => adapter.context, item => item !== undefined && item !== previous, text);
+      if (!context) throw new Error("Missing controlled turn.");
+      return { context, runId };
+    };
+    const first = await begin("First completion");
+    await first.context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Older answer" }] });
+    await first.context.emit({ type: "done", outcome: "completed" });
+    await waitFor(() => manager.clients.run.getRun({ runId: first.runId }), item => item.run?.state === RunState.SUCCEEDED, "earlier run");
+    const older = await waitFor(read, item => item.attention?.unread === true && item.state === SessionState.IDLE, "earlier idle list");
+    const current = await begin("Remain active while the list catches up");
+    const running = await waitFor(read, item => item.attention?.unread === false, "owner lifecycle receipt");
+    expect(running.attention!.attentionCursor!.sequence).toBeGreaterThan(older.attention!.attentionCursor!.sequence);
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    let delayed = 0, claims = 0, replay = true;
+    page.on("request", request => {
+      if (!request.url().endsWith("/SubmitOperation") || request.method() !== "POST") return;
+      const payload = fromBinary(SubmitOperationRequestSchema, request.postDataBuffer()!).mutation?.payload;
+      if (payload?.case === "acknowledgeSessionAttention" && payload.value.sessionId === sessionId) claims++;
+    });
+    await page.route("**/joko.v1.EventService/GetSnapshot", async route => {
+      if (!replay || route.request().method() !== "POST") return route.continue();
+      const response = await route.fetch();
+      const body = fromBinary(GetSnapshotResponseSchema, await response.body()), snapshot = body.snapshot;
+      const row = snapshot?.sessions.find(session => session.sessionId === sessionId);
+      const run = snapshot?.runs.find(item => item.runId === current.runId);
+      if (row && run?.sessionId === sessionId && run.state === RunState.RUNNING
+        && run.version?.generation === generation && row.nativeBinding?.runtimeGeneration === generation) {
+        row.state = older.state;
+        row.attention = older.attention;
+        row.taskActivity = older.taskActivity;
+        delayed++;
+      }
+      await route.fulfill({ response, body: Buffer.from(toBinary(GetSnapshotResponseSchema, body)) });
+    });
+    await page.goto(`${active.baseUrl}/#/tasks/${encodeURIComponent(other)}`);
+    await pairMountedNode(page, active, "Activity browser");
+    await page.getByRole("main", { name: "Open activity", exact: true }).waitFor();
+    const row = page.locator(`.sidebar .session-row:has([data-session-id="${sessionId}"])`).first();
+    await row.locator('[data-sidebar-right-status="running"]').waitFor();
+    expect(delayed).toBeGreaterThan(0);
+    expect(await row.locator('[data-sidebar-right-status="done"]').count()).toBe(0);
+    expect((await read()).attention).toEqual(running.attention);
+    replay = false;
+    const interactionId = "current-permission-" + randomUUID();
+    const decision = current.context.requestInteraction({ id: interactionId, kind: "permission", title: "Test permission",
+      toolName: "write", summary: "Write the conformance fixture.", risk: "medium", choices: ["allow_once", "deny_once"] });
+    const pending = await waitFor(() => manager.clients.interaction.listInteractions({ sessionId, runId: current.runId }),
+      reply => reply.interactions.some(item => item.state === InteractionState.PENDING), "current permission");
+    const interaction = pending.interactions.find(item => item.state === InteractionState.PENDING)!;
+    expect(interaction.generation).toBe(generation);
+    await row.locator('[data-sidebar-right-status="awaiting"]').waitFor();
+    expect(claims).toBe(0);
+    await submit(manager.clients.operation, manager.connectionId, resolvePermissionMutation({
+      connectionId: manager.connectionId, interactionId: interaction.interactionId, generation
+    }));
+    await decision;
+    await current.context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Newer answer" }] });
+    await current.context.emit({ type: "done", outcome: "completed" });
+    await row.locator('[data-sidebar-right-status="done"]').waitFor();
+    const latest = (await read()).attention!;
+    expect(latest.unread).toBe(true);
+    expect(latest.subjectCursor!.sequence).toBeGreaterThan(running.attention!.attentionCursor!.sequence);
+    expect(claims).toBe(0);
   });
 
   mountedIt("keeps background task attention visible and preserves the viewed cursor when leaving before its receipt", { timeout: 90_000 }, async () => {
