@@ -43,6 +43,8 @@ async function continueFromTask(fixture: RealPiSystemFixture, sessionId: string,
     await timeline.waitFor();
     const action = page.getByRole("button", { name: "Continue without media", exact: true });
     await action.first().waitFor();
+    const original = timeline.locator(".message-user").filter({ hasText: "Finish page two" });
+    await expect.poll(() => original.count()).toBe(1);
     expect(await page.getByText("private-diagnostic", { exact: false }).count()).toBe(0);
     expect(fixture.application.store.findRunByParentId(runId)).toBeUndefined();
     const response = page.waitForResponse(item => {
@@ -59,6 +61,7 @@ async function continueFromTask(fixture: RealPiSystemFixture, sessionId: string,
     expect(operation).toMatchObject({ connectionId: request.connectionId, operationId: request.operationId, state: OperationState.SUCCEEDED });
     await timeline.getByText("Second page complete", { exact: true }).first().waitFor();
     await expect.poll(() => action.count()).toBe(0);
+    await expect.poll(() => original.count()).toBe(1);
     return operation;
   } finally { await browser.close(); }
 }
@@ -337,10 +340,21 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
         expect(store.findQueueItemByRunId(sessionId, continuationId)?.body).toMatchObject({ images: [], files: [], mentions: [] });
         expect(await readFile(launches, "utf8")).toBe("new\nnew\n");
         expect(await wire()).toBe("original\nrejected\ncontinued\n");
-        const visible = (await timeline()).flatMap(event => event.payload?.kind.case === "messageCompleted"
+        const events = await timeline();
+        const users = events.flatMap(event => event.payload?.kind.case === "messageStarted"
+          && event.payload.kind.value.role === MessageRole.USER
+          ? [{ runId: event.identity?.runId, accepted: event.payload.kind.value.userInputAccepted,
+            parts: event.payload.kind.value.userInput?.parts.map(part => part.content) }] : []);
+        expect(users.filter(item => item.parts?.some(part => part.case === "text" && part.value === "Finish page two")))
+          .toMatchObject([{ runId, accepted: true, parts: [{ case: "text", value: "Finish page two" },
+            { case: "image", value: { blob: { blobId: blob.blobId } } }] }]);
+        expect(users.filter(item => item.runId === continuationId)).toMatchObject([{
+          accepted: true, parts: [{ case: "text", value: expect.stringContaining("Do not repeat completed work") }]
+        }]);
+        const replies = events.flatMap(event => event.identity?.runId === continuationId
+          && event.payload?.kind.case === "messageCompleted" && event.payload.kind.value.role === MessageRole.ASSISTANT
           ? event.payload.kind.value.blocks.flatMap(block => block.content.case === "text" ? [block.content.value] : []) : []);
-        expect(visible.filter(value => value === "Finish page two")).toHaveLength(1);
-        expect(visible).toContain("Second page complete");
+        expect(replies).toEqual(["Second page complete"]);
       }
       await fixture.close();
       return;
