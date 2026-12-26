@@ -300,7 +300,22 @@ type RemoteScheduleFor = (cache: MachineCacheView, session: MachineSessionCacheV
 
 type RemoteSearchLiveSource = Pick<NativeTaskStatusLiveSource, "profile" | "snapshot" | "epoch">;
 type SearchInstallation = { readonly profileKey: string; readonly installationId: string };
-type SearchSourceSelection = "all" | "ordinary" | "plugins" | SearchInstallation;
+type SearchSourceSelection = "list" | "all" | "ordinary" | "plugins" | SearchInstallation;
+
+function pluginInstanceKey(instance: SidebarPluginInstance): string {
+  return JSON.stringify([instance.profileScope, instance.installationId]);
+}
+
+function sidebarPluginInstance(source: SearchInstallation): SidebarPluginInstance {
+  return { profileScope: JSON.stringify(source.profileKey), installationId: source.installationId };
+}
+
+function scopedSearchInstallations(key: string, local: boolean): SessionMessageSearchFiltersView["taskSource"] | false {
+  const choices = JSON.parse(key) as SearchInstallation[];
+  if (!choices.length) return false;
+  const installations = local ? choices.map(({ installationId }) => ({ installationId })) : choices;
+  return installations.length === 1 ? installations[0]! : { installations };
+}
 
 function searchInstallations(snapshot: AppSnapshot, profileKey: string, machineName?: string) {
   const names = new Map(snapshot.extensions.map(item => [item.id, item.name]));
@@ -617,7 +632,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const [remoteMessageSearchError, setRemoteMessageSearchError] = useState<string>();
   const [menuMatchAll, setMenuMatchAll] = useState(false);
   const [messageSearchStatus, setMessageSearchStatus] = useState<ConversationSearchStatusFilter>("all");
-  const [messageSearchSource, setMessageSearchSource] = useState<SearchSourceSelection>("all");
+  const [messageSearchSource, setMessageSearchSource] = useState<SearchSourceSelection>("list");
   const [messageSearchBackendId, setMessageSearchBackendId] = useState<string | "all">("all");
   const [messageSearchLastActivity, setMessageSearchLastActivity] = useState<ConversationSearchLastActivityFilter>("all");
   const [messageSearchProjects, setMessageSearchProjects] = useState<readonly RemoteSessionMessageSearchProject[] | "all" | "pinned">("all");
@@ -785,18 +800,31 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const selectedInstallation = typeof messageSearchSource === "string" ? -1 : searchSources.findIndex(choice =>
     choice.source.profileKey === messageSearchSource.profileKey && choice.source.installationId === messageSearchSource.installationId);
   const installationAvailable = selectedInstallation >= 0;
-  const sourceLabel = messageSearchSource === "all" ? t("nav.searchSourceAll")
+  const inheritedSource = listLayout.taskSource;
+  const inheritedLabel = inheritedSource === undefined ? t("nav.searchSourceAll")
+    : inheritedSource === "ordinary" ? t("nav.searchSourceOrdinary")
+      : inheritedSource === "plugins" ? t("nav.searchSourcePlugins")
+        : t("nav.searchSourcesSelected", { count: inheritedSource.length });
+  const sourceLabel = messageSearchSource === "list" ? inheritedLabel : messageSearchSource === "all" ? t("nav.searchSourceAll")
     : messageSearchSource === "ordinary" ? t("nav.searchSourceOrdinary")
       : messageSearchSource === "plugins" ? t("nav.searchSourcePlugins")
         : searchSources[selectedInstallation]?.label ?? t("nav.searchSourceUnavailable");
-  const localTaskSource = useMemo(() => {
-    if (typeof messageSearchSource === "string") return messageSearchSource === "all" ? undefined : messageSearchSource;
-    return installationAvailable && messageSearchSource.profileKey === localSearchProfileKey
-      ? { installationId: messageSearchSource.installationId } : false as const;
-  }, [installationAvailable, localSearchProfileKey, messageSearchSource]);
-  const remoteTaskSource = typeof messageSearchSource === "string"
-    ? messageSearchSource === "all" ? undefined : messageSearchSource
-    : installationAvailable && messageSearchSource.profileKey !== localSearchProfileKey ? messageSearchSource : false;
+  // Follow the active list until the owner explicitly picks a search-only
+  // override. Resolve saved identities against authenticated snapshots only.
+  const sourceSelection = messageSearchSource === "list" ? inheritedSource : messageSearchSource;
+  const sourceKeys = new Set(typeof inheritedSource === "object" ? inheritedSource.map(pluginInstanceKey) : []);
+  const installations = messageSearchSource === "list" && sourceKeys.size
+    ? searchSources.filter(({ source }) => sourceKeys.has(pluginInstanceKey(sidebarPluginInstance(source))))
+      .map(({ source }) => source)
+    : typeof messageSearchSource === "object" && installationAvailable ? [messageSearchSource] : [];
+  // Do not restart the two search stages for unrelated snapshot updates.
+  const localInstallationKey = JSON.stringify(installations.filter(item => item.profileKey === localSearchProfileKey));
+  const remoteInstallationKey = JSON.stringify(installations.filter(item => item.profileKey !== localSearchProfileKey));
+  const sourceMode = typeof sourceSelection === "object" ? "instances" : sourceSelection === "all" ? undefined : sourceSelection;
+  const localTaskSource = useMemo(() => sourceMode === "instances" ? scopedSearchInstallations(localInstallationKey, true) : sourceMode,
+    [localInstallationKey, sourceMode]);
+  const remoteTaskSource = useMemo(() => sourceMode === "instances" ? scopedSearchInstallations(remoteInstallationKey, false) : sourceMode,
+    [remoteInstallationKey, sourceMode]);
   const selectedRemoteSearchProjects = useMemo(() => typeof messageSearchProjects === "string" ? undefined : remoteSearchProjects
     .filter(choice => messageSearchProjects.some(project => sameSearchProject(project, choice.project))), [messageSearchProjects, remoteSearchProjects]);
   const remotePinsOnly = messageSearchProjects === "pinned";
@@ -814,14 +842,14 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     const taskSource = local ? localTaskSource : remoteTaskSource;
     if (!searchContextAvailable || taskSource === false
       || local && (!currentMachineIncluded || !searchCurrentProject)
-      || !local && (lockedSearchTargetId !== undefined || sidebarLayout.projectFilter !== "all"
-        || typeof remoteTaskSource === "object" && remoteTaskSource.profileKey !== remoteMachineProfileKey(profile))) return [];
+      || !local && (lockedSearchTargetId !== undefined || sidebarLayout.projectFilter !== "all")) return [];
     const now = Date.now();
     const cutoff = sidebarLastActivityCutoff(messageSearchLastActivity, now);
     const candidates = sessionsForSidebarStatus(local ? localSearchSessions : source.sessions,
       messageSearchStatus === "all" ? sidebarLayout.status : messageSearchStatus, "search");
     return filterSidebarSessions(candidates, sidebarLayout, now, hiddenProjectIds).filter(session => {
-      if (!matchesSearchTaskSource(session, taskSource) || messageSearchBackendId !== "all" && session.backendId !== messageSearchBackendId
+      if (!matchesSearchTaskSource(session, taskSource, local ? undefined : remoteMachineProfileKey(profile))
+        || messageSearchBackendId !== "all" && session.backendId !== messageSearchBackendId
         || cutoff !== undefined && session.updatedAt < cutoff) return false;
       if (local) return localSearchProjectIds === "all" || session.projectId !== undefined && localSearchProjectIds.includes(session.projectId);
       return !remoteDeletedKeys.has(federatedSessionSearchKey(profile.id, session.id))
@@ -978,7 +1006,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     .map((target) => target.id)), [snapshot.backends, snapshot.targets, snapshot.workspaces]);
   const messageSearchActiveFilterCount = Number(effectiveMatchAll)
     + Number(messageSearchStatus !== "all")
-    + Number(messageSearchSource !== "all")
+    + Number(sourceMode !== undefined || messageSearchSource === "all" && inheritedSource !== undefined)
     + Number(messageSearchBackendId !== "all")
     + Number(messageSearchLastActivity !== "all")
     + Number(messageSearchProjects !== "all");
@@ -1802,7 +1830,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       setQuery(setConversationSearchAll(query, false));
     }
     setMessageSearchStatus("all");
-    setMessageSearchSource("all");
+    setMessageSearchSource("list");
     setMessageSearchBackendId("all");
     setMessageSearchLastActivity("all");
     setMessageSearchProjects(lockedSearchTargetId === undefined ? "all" : [{ profileKey: localSearchProfileKey, projectId: lockedSearchTargetId }]);
@@ -1823,7 +1851,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       setMessageSearchOwnerId(props.sidebarOwnerId);
       setMenuMatchAll(false);
       setMessageSearchStatus("all");
-      setMessageSearchSource("all");
+      setMessageSearchSource("list");
       setMessageSearchBackendId("all");
       setMessageSearchLastActivity("all");
     }
@@ -2420,14 +2448,16 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           <label>
             <span>{t("nav.searchSource")}</span>
             <SelectControl
-              value={typeof messageSearchSource === "string" ? messageSearchSource : `instance:${selectedInstallation}`}
+              value={messageSearchSource === "list" && inheritedSource === undefined ? "all"
+                : typeof messageSearchSource === "string" ? messageSearchSource : `instance:${selectedInstallation}`}
               onChange={event => {
                 const value = event.target.value;
-                const next = value === "all" || value === "ordinary" || value === "plugins"
+                const next = value === "list" || value === "all" || value === "ordinary" || value === "plugins"
                   ? value : searchSources[Number(value.slice("instance:".length))]?.source;
-                if (next !== undefined) setMessageSearchSource(next);
+                if (next !== undefined) setMessageSearchSource(next === "all" && !inheritedSource ? "list" : next);
               }}
             >
+              {inheritedSource !== undefined && <option value="list">{t("nav.searchSourceList", { source: inheritedLabel })}</option>}
               <option value="all">{t("nav.searchSourceAll")}</option>
               <option value="ordinary">{t("nav.searchSourceOrdinary")}</option>
               <option value="plugins">{t("nav.searchSourcePlugins")}</option>
@@ -3437,8 +3467,7 @@ export function projectRemoteMachineSearchResults(
     if (!profile || !live || presenceByProfile[profileId] !== "online") return false;
     const key = remoteMachineProfileKey(profile);
     if (key !== remoteMachineProfileKey(live.source.profile)) return false;
-    if (typeof filters.taskSource === "object" && filters.taskSource.profileKey !== key) return false;
-    return matchesSearchTaskSource(live.sessionsById.get(sessionId), filters.taskSource);
+    return matchesSearchTaskSource(live.sessionsById.get(sessionId), filters.taskSource, key);
   };
   const resolveEffectiveRemoteSession = (
     profileId: string,
@@ -5009,14 +5038,13 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   const sourceLabels = { all: t("nav.searchSourceAll"), ordinary: t("nav.searchSourceOrdinary"), plugins: t("nav.searchSourcePlugins") };
   const selectedSource = layout.taskSource ?? "all";
   const selectedPlugins = typeof selectedSource === "string" ? [] : selectedSource;
-  const pluginKey = (source: SidebarPluginInstance) => JSON.stringify([source.profileScope, source.installationId]);
-  const selectedPluginKeys = new Set(selectedPlugins.map(pluginKey));
+  const selectedPluginKeys = new Set(selectedPlugins.map(pluginInstanceKey));
   const pluginChoices = new Map(pluginInstallations.map(({ source, label }) => {
-    const instance = { profileScope: JSON.stringify(source.profileKey), installationId: source.installationId };
-    return [pluginKey(instance), { instance, label }] as const;
+    const instance = sidebarPluginInstance(source);
+    return [pluginInstanceKey(instance), { instance, label }] as const;
   }));
   for (const instance of selectedPlugins) {
-    const key = pluginKey(instance);
+    const key = pluginInstanceKey(instance);
     if (!pluginChoices.has(key)) pluginChoices.set(key, { instance, label: `${t("nav.searchSourceUnavailable")} · ${instance.installationId.slice(0, 8)}` });
   }
   const sourceSummary = typeof selectedSource === "string" ? sourceLabels[selectedSource] : t("nav.searchSourcesSelected", { count: selectedSource.length });
@@ -5268,7 +5296,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           {[...pluginChoices].map(([key, { instance, label }]) => {
             const checked = selectedPluginKeys.has(key);
             return <button type="button" role="menuitemcheckbox" aria-checked={checked} key={key} onClick={() => {
-              const next = checked ? selectedPlugins.filter(item => pluginKey(item) !== key) : [...selectedPlugins, instance];
+              const next = checked ? selectedPlugins.filter(item => pluginInstanceKey(item) !== key) : [...selectedPlugins, instance];
               onSourceChange(next.length === 0 ? undefined : next);
             }}><span>{label}</span>{checked && <Check aria-hidden="true" />}</button>;
           })}

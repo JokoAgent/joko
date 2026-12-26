@@ -23123,7 +23123,8 @@ function normalizeMessageSearchFilters(
   const sessionStatus = value?.sessionStatus;
   const taskSource = value?.taskSource;
   if (taskSource !== undefined && taskSource !== "ordinary" && taskSource !== "plugins"
-    && (!taskSource || typeof taskSource !== "object" || typeof taskSource.installationId !== "string")) {
+    && (!taskSource || typeof taskSource !== "object" || ("installationIds" in taskSource
+      ? !Array.isArray(taskSource.installationIds) || "installationId" in taskSource : typeof taskSource.installationId !== "string"))) {
     throw new StoreError("Message-search task source is unsupported.");
   }
   if (sessionStatus !== undefined && sessionStatus !== "active" && sessionStatus !== "archived") {
@@ -23137,6 +23138,7 @@ function normalizeMessageSearchFilters(
     sessionIds: normalizeIds(value?.sessionIds, "Message-search Session filter"),
     backendIds: normalizeIds(value?.backendIds, "Message-search Backend filter"),
     ...(taskSource === undefined ? {} : { taskSource: typeof taskSource === "string" ? taskSource
+      : "installationIds" in taskSource ? { installationIds: normalizeIds(taskSource.installationIds, "Message-search plugin installations")! }
       : { installationId: durableOpaqueId(taskSource.installationId, "Message-search plugin installation") } }),
     ...(sessionStatus === undefined ? {} : { sessionStatus }),
     ...(sessionActivityFrom === undefined ? {} : { sessionActivityFrom }),

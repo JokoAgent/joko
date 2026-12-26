@@ -1733,6 +1733,9 @@ message SessionMessageSearchFilters {
   oneof task_source {
     bool plugin = 8;
     string installation_id = 9;
+    // Match any of these installations on this node. An empty set matches
+    // nothing. Older nodes must still acknowledge task_source_applied.
+    SessionMessageSearchIdSet installation_ids = 10;
   }
 }
 

@@ -290,14 +290,16 @@ function normalizeConversationSearchFilters(
 }
 
 export function matchesSearchTaskSource(
-  session: SessionView | undefined, filter: SessionMessageSearchFiltersView["taskSource"]
+  session: SessionView | undefined, filter: SessionMessageSearchFiltersView["taskSource"], profileKey?: string
 ): boolean {
   if (filter === undefined) return true;
   const source = session?.taskSource;
   if (source === undefined) return false;
   if (filter === "ordinary") return source.extensionId === "" && source.installationId === "";
-  return !!source.extensionId && !!source.installationId
-    && (filter === "plugins" || filter.installationId === source.installationId);
+  if (!source.extensionId || !source.installationId) return false;
+  if (filter === "plugins") return true;
+  const choices = "installations" in filter ? filter.installations : [filter];
+  return choices.some(choice => choice.profileKey === profileKey && choice.installationId === source.installationId);
 }
 
 function sessionMatchesConversationSearchFilters(

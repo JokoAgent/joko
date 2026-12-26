@@ -21,7 +21,8 @@ export function readSessionTaskSource(store: OperationalStore, sessionId: string
 /** Match the same receipt before ranking, including on the vector arm. */
 export function taskSourcePredicate(sessionColumn: string, source: NonNullable<SessionMessageSearchFilters["taskSource"]>) {
   const ordinary = source === "ordinary";
-  const instance = typeof source === "object" ? source.installationId : undefined;
+  const instances = typeof source !== "object" ? undefined
+    : "installationIds" in source ? source.installationIds : [source.installationId];
   const owner = `SELECT 1 FROM settings AS origin
     WHERE origin.scope_type = 'service' AND origin.scope_id = ? AND origin.key = ${sessionColumn}`;
   const valid = ` AND json_extract(origin.value_json, '$.version') = 1
@@ -30,9 +31,12 @@ export function taskSourcePredicate(sessionColumn: string, source: NonNullable<S
     AND trim(json_extract(origin.value_json, '$.extensionId')) <> ''
     AND json_type(origin.value_json, '$.installation') = 'text'
     AND trim(json_extract(origin.value_json, '$.installation')) <> ''`;
-  const selected = instance === undefined ? "" : " AND json_extract(origin.value_json, '$.installation') = ?";
+  const selected = instances === undefined ? "" : instances.length === 1
+    ? " AND json_extract(origin.value_json, '$.installation') = ?"
+    : " AND json_extract(origin.value_json, '$.installation') IN (SELECT value FROM json_each(?))";
   return {
     clause: ordinary ? `NOT EXISTS (${owner})` : `EXISTS (${owner}${valid}${selected})`,
-    params: instance === undefined ? [EXTENSION_TASK_OWNER_SCOPE] : [EXTENSION_TASK_OWNER_SCOPE, instance]
+    params: instances === undefined ? [EXTENSION_TASK_OWNER_SCOPE]
+      : [EXTENSION_TASK_OWNER_SCOPE, instances.length === 1 ? instances[0]! : JSON.stringify(instances)]
   };
 }

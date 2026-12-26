@@ -1547,6 +1547,16 @@ describe("Connect security and protocol audit", () => {
     expect(response.taskSourceApplied).toBe(true);
     expect(response.querySyntaxVersion).toBe(contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION);
 
+    const multi = await invoke(services.session.searchSessionMessages, {
+      scope: { case: "owner", value: { $typeName: "joko.v1.OwnerSessionMessageSearchScope" } },
+      query: "release plan",
+      filters: { taskSource: { case: "installationIds", value: { values: ["first", "second"] } } }
+    }, context()) as contract.SearchSessionMessagesResponse;
+    expect(searchSessionMessages).toHaveBeenLastCalledWith(expect.objectContaining({
+      filters: { taskSource: { installationIds: ["first", "second"] } }
+    }));
+    expect(multi.taskSourceApplied).toBe(true);
+
     await expect(invoke(services.session.searchSessionMessages, {
       scope: { case: undefined },
       query: "release plan"

@@ -551,7 +551,7 @@ describe("OperationalStore visible message search", () => {
       store.setSetting("service", "extension-task-owners", `operation-${sessionId}`, owner);
     }
     const query = { scope: { owner: true }, query: "needle", limit: 1 } as const;
-    const search = (taskSource: "ordinary" | "plugins" | { installationId: string }, pageToken?: string) =>
+    const search = (taskSource: "ordinary" | "plugins" | { installationId: string } | { installationIds: string[] }, pageToken?: string) =>
       store.searchSessionMessages({ ...query, filters: { taskSource }, pageToken });
     expect(search("ordinary").matches.map(match => match.sessionId)).toEqual(["session-a"]);
     const first = search("plugins");
@@ -562,6 +562,16 @@ describe("OperationalStore visible message search", () => {
     expect(() => search("ordinary", first.nextPageToken)).toThrow();
     expect(() => search({ installationId: "site-session-b" }, first.nextPageToken)).toThrow();
     expect(() => search({ installationId: "" })).toThrow();
+    const installations = ["site-session-c", "site-session-b"];
+    const selected = search({ installationIds: installations });
+    expect(selected.totalSize).toBe(2);
+    expect(selected.nextPageToken).toBeTruthy();
+    const next = search({ installationIds: ["site-session-b", ...installations] }, selected.nextPageToken);
+    expect([...selected.matches, ...next.matches].map(match => match.sessionId).sort()).toEqual(["session-b", "session-c"]);
+    expect(() => search({ installationIds: ["site-session-b"] }, selected.nextPageToken)).toThrow();
+    expect(() => search({ installationIds: [""] })).toThrow();
+    expect(search({ installationIds: [] }).matches).toEqual([]);
+    expect(search({ installationIds: ["missing", "site-session-c"] }).matches.map(row => row.sessionId)).toEqual(["session-c"]);
     for (const id of ["session-b", "session-c"]) {
       expect(search({ installationId: `site-${id}` }).matches.map(match => match.sessionId)).toEqual([id]);
     }

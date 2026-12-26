@@ -6629,15 +6629,20 @@ export function remoteSessionMessageSearchOptionsForProfile(
   const backendIds = remoteSearchFilterValuesForProfile(profileId, options.filters?.backendIds);
   if (targetIds === false || sessionIds === false || backendIds === false) return undefined;
   const filters = options.filters;
-  const taskSource = filters?.taskSource;
-  if (typeof taskSource === "object" && (!profileKey || taskSource.profileKey !== profileKey)) return undefined;
+  let taskSource = filters?.taskSource;
+  if (typeof taskSource === "object") {
+    if (!profileKey) return undefined;
+    const sources = "installations" in taskSource ? taskSource.installations : [taskSource];
+    const installations = sources.filter(item => item.profileKey === profileKey).map(({ installationId }) => ({ installationId }));
+    if (!installations.length) return undefined;
+    taskSource = installations.length === 1 ? installations[0]! : { installations };
+  }
   return {
     ...options,
     scope,
     ...(filters === undefined ? {} : {
       filters: {
-        ...(taskSource === undefined ? {} : { taskSource: typeof taskSource === "string" ? taskSource
-          : { installationId: taskSource.installationId } }),
+        ...(taskSource === undefined ? {} : { taskSource }),
         ...(targetIds === undefined ? {} : { targetIds }),
         ...(sessionIds === undefined ? {} : { sessionIds }),
         ...(backendIds === undefined ? {} : { backendIds }),

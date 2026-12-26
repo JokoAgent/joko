@@ -17783,7 +17783,7 @@ export function nativeMessageSearchSemanticMode(
 export function nativeSessionMessageSearchFilters(
   value: contract.SessionMessageSearchFilters | undefined
 ): {
-  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string };
+  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string } | { readonly installationIds: readonly string[] };
   readonly targetIds?: readonly string[];
   readonly sessionIds?: readonly string[];
   readonly backendIds?: readonly string[];
@@ -17820,7 +17820,8 @@ export function nativeSessionMessageSearchFilters(
   );
   return {
     ...(value.taskSource?.case === "plugin" ? { taskSource: value.taskSource.value ? "plugins" as const : "ordinary" as const }
-      : value.taskSource?.case === "installationId" ? { taskSource: { installationId: value.taskSource.value } } : {}),
+      : value.taskSource?.case === "installationId" ? { taskSource: { installationId: value.taskSource.value } }
+      : value.taskSource?.case === "installationIds" ? { taskSource: { installationIds: value.taskSource.value.values } } : {}),
     ...(value.targetIds === undefined ? {} : { targetIds: value.targetIds.values }),
     ...(value.sessionIds === undefined ? {} : { sessionIds: value.sessionIds.values }),
     ...(value.backendIds === undefined ? {} : { backendIds: value.backendIds.values }),

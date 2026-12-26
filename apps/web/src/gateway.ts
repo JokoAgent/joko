@@ -24134,7 +24134,9 @@ function normalizeSessionMessageSearchFilters(
     values === undefined ? undefined : [...values];
   return {
     ...(filters.taskSource === undefined ? {} : {
-      taskSource: typeof filters.taskSource === "string" ? filters.taskSource : { ...filters.taskSource }
+      taskSource: typeof filters.taskSource === "string" ? filters.taskSource
+        : "installations" in filters.taskSource ? { installations: filters.taskSource.installations.map(item => ({ ...item })) }
+        : { ...filters.taskSource }
     }),
     ...(filters.targetIds === undefined ? {} : { targetIds: copy(filters.targetIds) }),
     ...(filters.sessionIds === undefined ? {} : { sessionIds: copy(filters.sessionIds) }),
@@ -24147,7 +24149,8 @@ function normalizeSessionMessageSearchFilters(
 }
 
 function sessionMessageSearchFilters(filters: SessionMessageSearchFiltersView): {
-  readonly taskSource?: { readonly case: "plugin"; readonly value: boolean } | { readonly case: "installationId"; readonly value: string };
+  readonly taskSource?: { readonly case: "plugin"; readonly value: boolean } | { readonly case: "installationId"; readonly value: string }
+    | { readonly case: "installationIds"; readonly value: { readonly values: string[] } };
   readonly targetIds?: { readonly values: string[] };
   readonly sessionIds?: { readonly values: string[] };
   readonly backendIds?: { readonly values: string[] };
@@ -24156,12 +24159,15 @@ function sessionMessageSearchFilters(filters: SessionMessageSearchFiltersView): 
   readonly messageCreatedFrom?: { readonly seconds: bigint; readonly nanos: number };
   readonly messageCreatedBefore?: { readonly seconds: bigint; readonly nanos: number };
 } {
-  if (typeof filters.taskSource === "object" && filters.taskSource.profileKey !== undefined) {
+  if (typeof filters.taskSource === "object" && ("installations" in filters.taskSource
+    ? filters.taskSource.installations.some(item => item.profileKey !== undefined) : filters.taskSource.profileKey !== undefined)) {
     throw new GatewayError("A plugin installation must be routed to its original node before search.");
   }
   return {
     ...(filters.taskSource === undefined ? {} : { taskSource: typeof filters.taskSource === "string"
       ? { case: "plugin" as const, value: filters.taskSource === "plugins" }
+      : "installations" in filters.taskSource
+        ? { case: "installationIds" as const, value: { values: filters.taskSource.installations.map(item => item.installationId) } }
       : { case: "installationId" as const, value: filters.taskSource.installationId } }),
     ...(filters.targetIds === undefined ? {} : { targetIds: { values: [...filters.targetIds] } }),
     ...(filters.sessionIds === undefined ? {} : { sessionIds: { values: [...filters.sessionIds] } }),

@@ -415,6 +415,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/message-search.test.ts -t 'filters ordinary and plugin task sources'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'maps authenticated owner-wide visible message search'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.search.test.tsx src/gateway.message-search.test.ts src/controller.test.ts -t 'inherits multiple task sources|filters ordinary and plugin search results|keeps the task source on every page|binds a plugin installation'
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build

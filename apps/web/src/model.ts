@@ -2122,7 +2122,8 @@ export type SessionMessageSearchScopeView =
 
 export interface SessionMessageSearchFiltersView {
   /** Federated instance filters must carry the full original profile key until routed. */
-  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string; readonly profileKey?: string };
+  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string; readonly profileKey?: string }
+    | { readonly installations: readonly { readonly installationId: string; readonly profileKey?: string }[] };
   readonly targetIds?: readonly string[];
   readonly sessionIds?: readonly string[];
   readonly backendIds?: readonly string[];

@@ -1646,7 +1646,7 @@ export type SessionMessageSearchScope =
   | { readonly owner: true; readonly sessionId?: never; readonly targetId?: never };
 
 export interface SessionMessageSearchFilters {
-  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string };
+  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string } | { readonly installationIds: readonly string[] };
   readonly targetIds?: readonly TargetId[];
   readonly sessionIds?: readonly SessionId[];
   readonly backendIds?: readonly BackendId[];

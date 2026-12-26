@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { remoteMachineProfileKey } from "../machine-federation.js";
+import { DEFAULT_SIDEBAR_OWNER_LAYOUT } from "../sidebar-layout.js";
 import { SESSION_SPLIT_DRAG_TYPE } from "./SessionSplitView.js";
 import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
 import {
@@ -473,6 +474,47 @@ describe("Sidebar progressive conversation search", () => {
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(local.mock.calls.at(-1)![2].taskSource).toBeUndefined();
     expect(results()).toContain("local ordinary needle");
+  });
+
+  it("inherits multiple task sources per live node without borrowing identical installations on another node", async () => {
+    vi.useFakeTimers();
+    const machine = remoteMachineControl();
+    const local = vi.fn<SidebarProps["onSearchMessages"]>(async () => []);
+    const remote = vi.fn<NonNullable<SidebarProps["onSearchRemoteMessages"]>>(async () => []);
+    const rendered = await renderSidebar(local, { machineControl: machine, onSearchRemoteMessages: remote });
+    const profile = machine.profiles[1]!;
+    const sources = (name: string) => ["site-1", "site-2", "site-3"].map(installationId => ({
+      ...rendered.snapshot.sessions[0]!, id: installationId, name: name + " needle " + installationId,
+      taskSource: { extensionId: "reports", installationId }
+    }));
+    const snapshot = { ...rendered.snapshot, sessions: sources("local") };
+    const east = { profile, epoch: remoteSearchEpochs.east, snapshot: { ...snapshot, sessions: sources("east") } };
+    const currentKey = remoteMachineProfileKey(machine.activeProfile);
+    const eastKey = remoteMachineProfileKey(profile);
+    const sidebarOwnerLayouts = { owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: [
+      { profileScope: JSON.stringify(currentKey), installationId: "site-1" },
+      { profileScope: JSON.stringify(currentKey), installationId: "site-2" },
+      { profileScope: JSON.stringify(eastKey), installationId: "site-3" }
+    ] } };
+    await rendered.rerender({ snapshot, machineControl: { ...machine, liveProjectSources: [east] }, sidebarOwnerLayouts });
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    expect(local.mock.calls.at(-1)![2].taskSource).toEqual({ installations: [{ installationId: "site-1" }, { installationId: "site-2" }] });
+    expect(remote.mock.calls.at(-1)![2].taskSource).toEqual({ profileKey: eastKey, installationId: "site-3" });
+    const results = () => rendered.container.querySelector(".conversation-search-popup")!.textContent!;
+    expect(results()).toContain("local needle site-1");
+    expect(results()).toContain("local needle site-2");
+    expect(results()).not.toContain("local needle site-3");
+    expect(results()).not.toContain("east needle site-1");
+    await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [] } });
+    expect(remote.mock.calls.at(-1)![3].aborted).toBe(true);
+    await changeSelect(rendered.container, "plugins");
+    expect(results()).toContain("local needle site-3");
+    await act(async () => rendered.container.querySelector<HTMLButtonElement>(".conversation-search-filter__header button")!.click());
+    expect(results()).not.toContain("local needle site-3");
+    await rendered.rerender({ snapshot: { ...snapshot, sessions: [snapshot.sessions[2]!] } });
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    expect(rendered.container.querySelector(".conversation-search-result")).toBeNull();
   });
 
   it("renders a live remote message result and activates its profile-qualified jump", async () => {

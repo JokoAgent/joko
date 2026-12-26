@@ -31,6 +31,16 @@ describe("federated message search routing", () => {
     expect(remoteSessionMessageSearchOptionsForProfile("east", {
       filters: { taskSource: { installationId: "same-instance" } }
     }, "east-original")).toBeUndefined();
+    const multiple = { filters: { taskSource: { installations: [
+      { profileKey: "east-original", installationId: "same-instance" },
+      { profileKey: "west-original", installationId: "same-instance" },
+      { profileKey: "west-original", installationId: "west-only" }
+    ] } } };
+    expect(remoteSessionMessageSearchOptionsForProfile("east", multiple, "east-original")?.filters)
+      .toEqual({ taskSource: { installationId: "same-instance" } });
+    expect(remoteSessionMessageSearchOptionsForProfile("west", multiple, "west-original")?.filters)
+      .toEqual({ taskSource: { installations: [{ installationId: "same-instance" }, { installationId: "west-only" }] } });
+    expect(remoteSessionMessageSearchOptionsForProfile("east", multiple, "east-replacement")).toBeUndefined();
     for (const taskSource of ["ordinary", "plugins"] as const) {
       expect(remoteSessionMessageSearchOptionsForProfile("west", { filters: { taskSource } })?.filters).toEqual({ taskSource });
     }

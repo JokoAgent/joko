@@ -1485,7 +1485,7 @@ describe("Sidebar organizer display controls", () => {
     expect(buttonWithText(filters, "nav.searchFilterReset").disabled).toBe(true);
   });
 
-  it("keeps the owner's ordinary task-list source separate from independent conversation search", async () => {
+  it("follows the owner's task-list source until conversation search explicitly requests all sources", async () => {
     vi.useFakeTimers();
     const plugin = { ...session(), name: "QuartzPlugin", taskSource: { extensionId: "extension", installationId: "install" } };
     const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
@@ -1494,7 +1494,17 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.querySelector(".sidebar-main-view [data-session-id='session']")).toBeNull();
     await act(async () => setNativeValue(required(view.container.querySelector<HTMLInputElement>("#conversation-search-input")), "QuartzPlugin"));
     await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
+    expect(view.container.querySelector(".conversation-search-result")).toBeNull();
+    const source = required([...view.container.querySelectorAll<HTMLSelectElement>(".conversation-search-filter select")]
+      .find(select => [...select.options].some(option => option.value === "plugins")) ?? null);
+    expect(source.value).toBe("list");
+    await act(async () => {
+      source.value = "all";
+      source.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
     expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("QuartzPlugin");
+    expect(view.container.querySelector(".sidebar-main-view [data-session-id='session']")).toBeNull();
   });
 
   it("scopes plugin installations to their original nodes and hides proven messaging tasks", async () => {

@@ -433,7 +433,19 @@ packagedIt("filters task sources across two paired nodes and reopens the origina
   };
   // The installation choice appears only once the selected peer has a live
   // authenticated snapshot, not merely a saved name or cached search title.
+  const listSettings = page.locator(".sidebar-list-settings > button[aria-haspopup=menu]");
+  await listSettings.click();
+  await page.locator(".sidebar-list-settings__menu").getByRole("menuitem", { name: /^Filters\b/ }).click();
+  await page.getByRole("menuitem", { name: /^Task source\b/ }).click();
+  const sourceMenu = page.getByRole("menu", { name: "Task source", exact: true });
+  for (const suffix of ["east-one", "east-two", "west-one"]) {
+    const option = sourceMenu.getByRole("menuitemcheckbox", { name: new RegExp(suffix + "$") });
+    await option.click();
+    await expect.poll(() => option.getAttribute("aria-checked")).toBe("true");
+  }
+  await listSettings.click();
   await page.locator("#conversation-search-input").fill("sourcewitness");
+  await expectTasks("West first", "East first", "East second");
   await chooseSearchFilter(page, "Task source", /^reports · .+ · west-two$/u);
   await expectTasks("West second");
   await chooseSearchFilter(page, "Task source", "All sources");
