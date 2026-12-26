@@ -437,22 +437,29 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(media).toMatchObject({ sessionId, uri });
       const poster = page.getByRole("main", { name: "Original card task", exact: true }).locator("iframe.extension-card__poster");
       const lateImage = poster.contentFrame().locator('img[alt="Late workspace image"][data-joko-image]');
-      // Chromium can expose the image inside a replaced or hidden outer frame.
-      // Keep the response blocked until the same task's poster is laid out.
-      const showPendingPoster = async () => {
-        await poster.waitFor({ state: "visible", timeout: 12_000 });
-        await poster.scrollIntoViewIfNeeded({ timeout: 12_000 });
-        await lateImage.waitFor({ timeout: 12_000 });
-        expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
-      };
-      await showPendingPoster();
+      // Run settlement can replace the provisional card row during layout. Read
+      // the placeholder and dimensions together on the same live task frame.
+      const pendingPoster = () => waitFor(() => poster.evaluateAll(async nodes => {
+        const frame = nodes[0];
+        if (nodes.length !== 1 || !(frame instanceof HTMLIFrameElement)) return null;
+        frame.scrollIntoView({ block: "nearest", behavior: "instant" });
+        const doc = frame.contentDocument;
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        if (!frame.isConnected || !doc || doc !== frame.contentDocument) return null;
+        const image = doc.querySelector('img[alt="Late workspace image"][data-joko-image]');
+        const bounds = frame.getBoundingClientRect();
+        if (!image?.getClientRects().length || !bounds.width || !bounds.height) return null;
+        return { height: Math.round(bounds.height), src: image.getAttribute("src") };
+      }), value => value !== null, "pending image on the original task poster", 12_000);
+      const initial = await pendingPoster();
+      expect(initial?.src).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
       const settledHeights = () => page.evaluate(() => JSON.parse(localStorage.getItem("joko.extensionCardHeights.v1") ?? "[]") as [string, number][]);
       const displayedHeight = () => poster.evaluate(node => {
         if (!node.isConnected) throw new Error("The card poster retired before measurement.");
         return Math.round(node.getBoundingClientRect().height);
       });
       expect(await settledHeights()).toEqual([]);
-      expect(await displayedHeight()).toBeGreaterThanOrEqual(600);
+      expect(initial?.height).toBeGreaterThanOrEqual(600);
       releaseImage();
       await waitFor(() => lateImage.getAttribute("src"), value => value === dataUrl, "returned original card image");
       const wide = await waitFor(settledHeights, records => records.length === 1 && records[0]![1] < 600, "settled wide card height");
@@ -469,10 +476,10 @@ describe("mounted Extension Library main-view bridge", () => {
       await reconnectSavedMountedNode(page, pi.baseUrl);
       if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
       await page.getByRole("main", { name: "Original card task", exact: true }).waitFor();
-      await showPendingPoster();
+      const restored = await pendingPoster();
       await reloadMedia;
-      expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
-      expect(await displayedHeight()).toBeGreaterThanOrEqual(narrow[0]![1]);
+      expect(restored?.src).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
+      expect(restored?.height).toBeGreaterThanOrEqual(narrow[0]![1]);
       expect(await settledHeights()).toEqual(narrow);
       await page.goto(pi.baseUrl + "/#/tasks/" + alternateId);
       await page.getByRole("main", { name: "Task without a card", exact: true }).waitFor();
