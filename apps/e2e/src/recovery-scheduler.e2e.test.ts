@@ -332,7 +332,9 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     const request = createManualScheduleMutation({ backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND,
       text: "Check the merge.", execution: {
         followPullRequest: schedulePullRequestRuleToProto({ url, change }),
-        ...(withHook ? { preRunHook: { command: 'joko-node -e "process.exit(0)"' } } : {})
+        ...(withHook ? { preRunHook: { command: policy === "run"
+          ? `joko-node -e "const v=JSON.parse(require('node:fs').readFileSync(0,'utf8'));console.log('JOKO_RECHECK_PENDING='+v.runId)"`
+          : 'joko-node -e "process.exit(0)"' } } : {})
       } });
     if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
     request.payload.value.schedule.recurrence = create(ScheduleRecurrenceSchema, { kind: { case: "interval", value: {
@@ -347,7 +349,9 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(advanced.nextRunAt).toBe(dueAt + 300_000);
     if (policy === "run") {
       await expect.poll(async () => (await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SUCCEEDED]);
-      expect((await history())[0]).toMatchObject({ sessionId, preRun: { decision: "run", exitCode: 0, checkSucceeded: true } });
+      expect((await history())[0]).toMatchObject({ sessionId, preRun: {
+        decision: "run", exitCode: 0, checkSucceeded: true, recheckPending: true, stdout: ""
+      } });
       expect(advanced.lastRunAt).toBe(dueAt);
       expect(host.adapter().sendCalls).toHaveLength(1);
       return;

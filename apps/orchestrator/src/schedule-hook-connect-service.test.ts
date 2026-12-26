@@ -95,6 +95,20 @@ describe("Schedule hook management owner", () => {
     expect(f.store.getOperation<{ responseJson: string }>(operationId).response?.responseJson).not.toContain("forged-probe-identity");
   });
 
+  it("recovers only the verified recheck flag in the saved self-test receipt", async () => {
+    const f = fixture(), path = join(f.root, "recheck.mjs"), operationId = "test-recheck";
+    writeFileSync(path, `import { readFileSync } from 'node:fs';
+      const input = JSON.parse(readFileSync(0, 'utf8'));
+      if (input.recheckPendingSupported) console.log('JOKO_RECHECK_PENDING=' + input.runId);`);
+    const response = await f.api.testScheduleHook!(create(contract.TestScheduleHookRequestSchema, {
+      operationId, context: f.scope, hook: { command: scheduleHookScriptCommand(path) }
+    }), context());
+    expect(response.result).toMatchObject({ status: "passed", decision: "run", checkSucceeded: true, recheckPending: true, stdout: "" });
+    const recovered = await f.api.getScheduleHookOperation!(create(contract.GetScheduleHookOperationRequestSchema, { operationId }), context());
+    expect(recovered.result).toEqual({ case: "test", value: response });
+    expect(f.store.getOperation<{ responseJson: string }>(operationId).response?.responseJson).not.toContain("RECHECK_PENDING=");
+  });
+
   it("executes a manual check once, returns timeout results, and fences unknown restart receipts", async () => {
     const f = fixture(); const marker = join(f.root, "count.txt"), path = join(f.root, "manual.mjs");
     writeFileSync(path, `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(marker)}, 'x'); process.exit(0);`);

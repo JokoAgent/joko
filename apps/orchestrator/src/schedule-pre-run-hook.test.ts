@@ -182,6 +182,35 @@ describe("executeSchedulePreRunHook", () => {
   });
 
   it.each([
+    ["current run", "console.log(line)", 0, true],
+    ["split CRLF", "process.stdout.write(line.slice(0,7));setTimeout(()=>process.stdout.write(line.slice(7)+'\\r\\n'),10)", 0, true],
+    ["compatible EOF", "process.stdout.write(compat)", 0, true],
+    ["previous run", "console.log(line+'-old')", 0, false],
+    ["trailing whitespace", "console.log(line+' ')", 0, false],
+    ["stderr only", "console.error(line)", 0, false],
+    ["mixed duplicate", "console.log(line);process.stdout.write(compat)", 0, false],
+    ["before truncation", "console.log(compat);console.log('x'.repeat(8200))", 0, true],
+    ["UTF-8 overflow", "console.log('界'.repeat(2800));console.log(line)", 0, false],
+    ["newline exactly at cap", "console.log('x'.repeat(8190-line.length));console.log(line)", 0, true],
+    ["newline after cap", "console.log('x'.repeat(8191-line.length));console.log(line)", 0, false],
+    ["duplicate after cap", "console.log(line);console.log('x'.repeat(8200));console.log(compat)", 0, false],
+    ["skipped", "console.log(line)", 2, false],
+    ["failed", "console.log(line)", 1, false]
+  ] as const)("accepts a single bounded recheck request from the passing occurrence (%s)", async (_, output, exit, expected) => {
+    const command = nodeEval("let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{"
+      + "const v=JSON.parse(d);if(v.recheckPendingSupported!==true)process.exit(8);"
+      + "const line='JOKO_RECHECK_PENDING='+v.runId,compat='CINDY_RECHECK_PENDING='+v.runId;"
+      + output + ";process.exitCode=" + exit + "})");
+    const result = await executeSchedulePreRunHook({ command, stdinPayload: payload });
+    expect(result.exitCode).toBe(exit);
+    expect(result.recheckPending).toBe(expected ? true : undefined);
+    expect(result.stdout).not.toContain("_RECHECK_PENDING=");
+    const stored = durableSchedulePreRunHookResult(result);
+    expect(stored.recheckPending).toBe(expected ? true : undefined);
+    expect(stored.stdoutSummary ?? "").not.toContain("_RECHECK_PENDING=");
+  });
+
+  it.each([
     ["JOKO", 30_123, 30_123],
     ["CINDY", 60_000, 60_000],
     ["JOKO", 96 * 3_600_000, 24 * 3_600_000]

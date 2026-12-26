@@ -1436,6 +1436,8 @@ message SchedulePreRunResult {
   optional uint32 precheck_failures = 18;
   // "pr-status" is an authorized status lookup. No hook process ran.
   optional string check_source = 19;
+  // The passing gate requested a later check for this exact occurrence.
+  optional bool recheck_pending = 20;
 }
 
 enum LocalBackendRuntimeState {

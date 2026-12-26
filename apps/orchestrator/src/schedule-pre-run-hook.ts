@@ -157,6 +157,7 @@ export interface SchedulePreRunHookResult extends SchedulePrecheckContext {
   readonly timedOut: boolean;
   readonly aborted: boolean;
   readonly checkSucceeded?: boolean;
+  readonly recheckPending?: true;
   readonly checkDiagnosis?: ScheduleCheckDiagnosis;
   readonly checkPluginName?: string;
   /** Transient gate hint. Only the scheduler can change a due time. */
@@ -195,7 +196,7 @@ export async function executeSchedulePreRunHook(
   if (input.signal?.aborted === true) return abortedResult(0);
   const command = boundedCommand(input.command);
   const timeoutMs = resolveSchedulePreRunHookTimeout(input.timeoutMs);
-  const stdin = JSON.stringify(input.stdinPayload);
+  const stdin = JSON.stringify({ ...input.stdinPayload, recheckPendingSupported: true });
   const independent = input.independentPullRequestUrl !== undefined && isIndependentPullRequestGate(command, input.independentPullRequestUrl);
   // The packaged runtime can also run the recognized standalone Node gate.
   const resolved = resolveScheduleHookCommand(independent && process.versions.electron
@@ -217,6 +218,7 @@ export async function executeSchedulePreRunHook(
 
   return new Promise<SchedulePreRunHookResult>((resolve) => {
     const stdout = new BoundedText(OUTPUT_CAP_BYTES);
+    const recheck = new RecheckMarker(input.stdinPayload.runId);
     const stderr = new BoundedText(OUTPUT_CAP_BYTES);
     let child: ChildProcess | undefined;
     let timer: NodeJS.Timeout | undefined;
@@ -271,6 +273,7 @@ export async function executeSchedulePreRunHook(
         timedOut,
         aborted,
         ...(checkSucceeded ? { checkSucceeded: true } : {}),
+        ...(status === "passed" && recheck.accepted() ? { recheckPending: true } : {}),
         ...(hint === undefined ? {} : { checkDiagnosis: hint.kind }),
         ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
         ...(normalizedSpawnError === undefined ? {} : { spawnError: normalizedSpawnError }),
@@ -368,7 +371,10 @@ export async function executeSchedulePreRunHook(
         timer.unref?.();
       }
       input.signal?.addEventListener("abort", onAbort, { once: true });
-      child.stdout?.on("data", (chunk: Buffer | string) => stdout.append(chunk));
+      child.stdout?.on("data", (chunk: Buffer | string) => {
+        stdout.append(chunk);
+        recheck.append(chunk);
+      });
       child.stderr?.on("data", (chunk: Buffer | string) => stderr.append(chunk));
       let failedToStart = false;
       child.once("error", (error) => {
@@ -397,6 +403,7 @@ function hookOutput(raw: string): { text: string; diagnosis: string | undefined;
   const markers: string[] = [];
   let healthy = false;
   const text = raw.split("\n").filter(line => {
+    if (/^(?:JOKO|CINDY)_RECHECK_PENDING=/u.test(line)) return false;
     if (/^(?:JOKO|CINDY)_PRECHECK_OK\r?$/u.test(line)) {
       healthy = true;
       return false;
@@ -547,6 +554,7 @@ export function durableSchedulePreRunHookResult(
     timedOut: result.timedOut,
     aborted: result.aborted,
     ...(scheduleCheckSucceeded(result) ? { checkSucceeded: true } : {}),
+    ...(result.recheckPending && result.decision === "run" && scheduleCheckSucceeded(result) ? { recheckPending: true } : {}),
     ...(result.decision === "skip" && !result.stdoutTruncated && incompletePrecheck(result.stdout) ? { incompleteCheck: true } : {}),
     ...scheduleCheckDetails(result),
     ...(result.error === undefined ? {} : { error: redactHookOutput(result.error).slice(0, 2_048) }),
@@ -640,6 +648,51 @@ function redactHookOutput(value: string): string {
     /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|passwd|secret|cookie|credentials?)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
     "$1=[REDACTED]"
   );
+}
+
+// The display buffer stops at 8 KiB. A second marker anywhere in the stream
+// still invalidates the first one. Keep at most a marker and a possible CR.
+class RecheckMarker {
+  readonly #expected: readonly string[];
+  readonly #limit: number;
+  #bytes = 0;
+  #line: string | undefined = "";
+  #found = false;
+  #invalid = false;
+
+  constructor(runId: string) {
+    this.#expected = ["JOKO", "CINDY"].map(prefix => Buffer.from(prefix + "_RECHECK_PENDING=" + runId).toString("latin1"));
+    this.#limit = Math.max(...this.#expected.map(marker => marker.length)) + 1;
+  }
+
+  append(chunk: Buffer | string): void {
+    if (this.#invalid) return;
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    let start = 0;
+    while (start < bytes.length) {
+      const newline = bytes.indexOf(10, start);
+      const end = newline < 0 ? bytes.length : newline;
+      this.#bytes += end - start;
+      this.#line = this.#line !== undefined && this.#line.length + end - start <= this.#limit
+        ? this.#line + bytes.toString("latin1", start, end) : undefined;
+      if (newline < 0) return;
+      this.#bytes++;
+      if (this.#line !== undefined && this.#expected.includes(this.#line.replace(/\r$/u, ""))) {
+        if (this.#found || this.#bytes > OUTPUT_CAP_BYTES) {
+          this.#invalid = true;
+          return;
+        }
+        this.#found = true;
+      }
+      this.#line = "";
+      start = end + 1;
+    }
+  }
+
+  accepted(): boolean {
+    const final = this.#line !== undefined && this.#expected.includes(this.#line);
+    return !this.#invalid && (final ? !this.#found && this.#bytes <= OUTPUT_CAP_BYTES : this.#found);
+  }
 }
 
 class BoundedText {

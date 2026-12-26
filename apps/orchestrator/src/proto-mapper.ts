@@ -6104,6 +6104,7 @@ function scheduleHistoryPreRunResult(value: unknown): contract.SchedulePreRunRes
     status,
     decision,
     ...(checkSucceeded ? { checkSucceeded } : {}),
+    ...(checkSucceeded && decision === "run" && result["recheckPending"] === true ? { recheckPending: true } : {}),
     ...(result["checkSource"] === "pr-status" ? { checkSource: "pr-status" } : {}),
     ...contract.scheduleCheckDetails({ status, decision, aborted: result["aborted"], stdoutTruncated: result["stdoutTruncated"],
       precheckScript: result["precheckScript"], precheckCode: result["precheckCode"], precheckFailures: result["precheckFailures"],

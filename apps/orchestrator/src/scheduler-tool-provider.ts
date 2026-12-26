@@ -293,7 +293,7 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
   ),
   tool(
     "schedule_set_pre_run_hook",
-    "Install or modify a managed Node ESM pre-run gate, test it and optionally attach it. Exit 0 to run or 2 to skip. Print JOKO_PRECHECK_OK on its own stdout line only after a healthy check, never during backoff. On skip, JOKO_NEXT_CHECK_AT=<unix milliseconds> requests the next check.",
+    "Install or modify a managed Node ESM pre-run gate, test it and optionally attach it. Exit 0 to run or 2 to skip. On a healthy skip print JOKO_PRECHECK_OK on its own stdout line, never during backoff. On skip, JOKO_NEXT_CHECK_AT=<unix milliseconds> requests the next check. On exit 0, if stdin.recheckPendingSupported and the next check will re-evaluate the pending work, print JOKO_RECHECK_PENDING=<stdin.runId> once on its own line within the first 8192 stdout bytes.",
     objectSchema({
       scheduleId: ID_SCHEMA,
       script: { type: "string", minLength: 1, maxLength: 262_144 },
