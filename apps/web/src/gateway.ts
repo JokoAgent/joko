@@ -1,7 +1,7 @@
 import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { sessionHistoryDisplayInput } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { materializeImageAttachment } from "./image-attachment.js";
+import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
@@ -2842,11 +2842,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     if (text.length > 0) parts.push({ content: { case: "text", value: text } });
     for (const attachment of draft.attachments) {
-      const file = await materializeImageAttachment(attachment, scope.signal);
+      const { file, annotation } = await renderImageInput(attachment, scope.signal);
       const blob = await this.uploadAttachment(file, scope);
       scope.signal.throwIfAborted();
       parts.push(attachment.kind === "image"
-        ? { content: { case: "image", value: { blob, altText: attachment.file.name } } }
+        ? { content: { case: "image", value: { blob, altText: attachment.file.name, ...(annotation ? { annotation } : {}) } } }
         : { content: { case: "file", value: blob } });
     }
     for (const mention of mentions) {
@@ -2890,10 +2890,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       }
     }
     for (const item of browserComments) {
-      const file = await materializeImageAttachment(item.screenshot, scope.signal);
+      const { file, annotation } = await renderImageInput(item.screenshot, scope.signal);
       const blob = await this.uploadAttachment(file, scope);
       scope.signal.throwIfAborted();
-      parts.push({ content: { case: "image", value: { blob, altText: item.screenshot.file.name } } });
+      parts.push({ content: { case: "image", value: { blob, altText: item.screenshot.file.name, ...(annotation ? { annotation } : {}) } } });
     }
     if (parts.length === 0) throw new GatewayError("A task input cannot be empty.");
     const payload: MutationPayload = {
@@ -5773,10 +5773,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const parts = [...input.parts.filter(part => !isQueueAttachmentPart(part)),
         ...attachments.retainedIndices.map(index => acceptedParts[index]!)];
       for (const attachment of attachments.added) {
-        const file = await materializeImageAttachment(attachment, scope.signal);
+        const { file, annotation } = await renderImageInput(attachment, scope.signal);
         const blob = await this.uploadAttachment(file, scope);
         parts.push(create(InputPartSchema, attachment.kind === "image"
-          ? { content: { case: "image", value: { blob, altText: attachment.file.name } } }
+          ? { content: { case: "image", value: { blob, altText: attachment.file.name, ...(annotation ? { annotation } : {}) } } }
           : { content: { case: "file", value: blob } }));
       }
       input = { ...input, parts };

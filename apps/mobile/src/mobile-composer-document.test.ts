@@ -179,6 +179,37 @@ describe("mobile structured composer document", () => {
     })).toThrow(/Finish uploading every attachment/u);
   });
 
+  it("sends only rendered mobile bytes and the marked regions inside the paired crop after a cold draft reload", () => {
+    const draft = normalizeMobileComposerDraft(JSON.parse(JSON.stringify({
+      text: "original", mentions: [], atoms: [], slashCommands: [], attachments: [{
+        state: "uploaded", attachmentId: "edited", kind: "image", fileName: "pixel.png", mediaType: "image/png",
+        byteSize: 41, sha256Hex: "a".repeat(64), capturedAtUnixMs: 100, blobId: "rendered",
+        annotation: {
+          source: { storageId: "private-source", fileName: "private.jpg", mediaType: "image/jpeg",
+            byteSize: 230, sha256Hex: "b".repeat(64), capturedAtUnixMs: 90 },
+          sourceSize: { width: 1000, height: 800 },
+          strokes: [
+            { points: [{ x: 0.25, y: 0.5 }, { x: 0.4, y: 0.6 }] },
+            { kind: "text", text: "Outside", points: [{ x: 0.01, y: 0.01 }] },
+            { kind: "step", step: 3, points: [{ x: 0.6, y: 0.5 }] },
+            { kind: "crop", points: [{ x: 0.25, y: 0.25 }, { x: 0.75, y: 0.75 }] }
+          ]
+        }
+      }]
+    })));
+    const input = mobileComposerInput(draft);
+    const part = input.parts.find(p => p.content.case === "image")!.content;
+    if (part.case !== "image") throw new Error("Missing image");
+    expect(part.value.blob?.blobId).toBe("rendered");
+    expect(part.value.annotation?.crop).toMatchObject({ x0: 0.25, y0: 0.25, x1: 0.75, y1: 0.75 });
+    expect(part.value.annotation?.regions).toHaveLength(2);
+    expect(part.value.annotation?.regions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ x0: 0, x1: 0.3, y0: 0.5, y1: 0.7 }), expect.objectContaining({ labels: ["3"] })
+    ]));
+    expect(JSON.stringify(part.value.annotation)).not.toMatch(/private|Outside|strokes/u);
+    expect(mobileInputSummary(input)).toContain("original");
+  });
+
   it("keeps incoming-share text and files in their original cross-type wire order", () => {
     const batchId = "10000000-0000-4000-8000-000000000001";
     const item = (ordinal: number) => `${ordinal + 2}0000000-0000-4000-8000-00000000000${ordinal + 2}`;

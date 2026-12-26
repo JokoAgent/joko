@@ -11,7 +11,7 @@ import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
 import { collectNavigationMessageMatches } from "./machine-federation.js";
 import type { ComposerDraft, ComposerFileSelectionQuoteDraft, ConnectionProfile, InboxTaskSource, InteractionView, SessionMessageSearchMatchView, SessionView, TargetView, TimelineHistoryCursorView, TimelineItemView } from "./model.js";
-import { fileAttachmentInsertionFor, type FileAttachmentInsertion } from "./file-attachment-insertion.js";
+import { fileAttachmentInsertionFor, type EditableImageSource, type FileAttachmentInsertion } from "./file-attachment-insertion.js";
 import { fileSelectionQuoteInsertionFor, type FileSelectionQuoteInsertion } from "./file-selection-quote-insertion.js";
 import { ConnectionScreen } from "./components/ConnectionScreen.js";
 import { DesktopRemoteDesktopViewerBridge } from "./components/DesktopRemoteDesktopViewerBridge.js";
@@ -1568,10 +1568,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const activeReviewerRun = reviewRunForReviewerSession(state.snapshot.reviewRuns, activeSession?.id);
   const activeImageAttachments = activeReviewerRun === undefined
     && resolveComposerAttachmentPolicy(activeBackend, activeSession?.model?.supportsImages).images;
-  const insertFileAttachment = useCallback((sessionId: string, file: File): void => {
+  const insertFileAttachment = useCallback((sessionId: string, file: File, editable?: EditableImageSource): void => {
     if (!activeImageAttachments) return;
     const nextId = fileAttachmentInsertionIdRef.current + 1;
-    const insertion = fileAttachmentInsertionFor(nextId, activeSessionIdRef.current, sessionId, file);
+    const insertion = fileAttachmentInsertionFor(nextId, activeSessionIdRef.current, sessionId, file, editable);
     if (insertion === undefined) return;
     fileAttachmentInsertionIdRef.current = nextId;
     setFileAttachmentInsertion(insertion);

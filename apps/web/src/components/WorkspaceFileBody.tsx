@@ -183,7 +183,7 @@ export interface WorkspaceFileBodyProps {
   readonly reconnectDraft?: WorkspaceFileReconnectDraft;
   readonly onSelectionQuote?: (quote: ComposerFileSelectionQuoteDraft) => void;
   /** Present only when the active task accepts image attachments. */
-  readonly onImageToChat?: (file: File) => void | Promise<void>;
+  readonly onImageToChat?: import("../file-attachment-insertion.js").ImageToChat;
   /** Whether the enclosing surface/tab is currently visible. */
   readonly visible?: boolean;
   readonly labels?: Partial<WorkspaceFileBodyLabels>;
@@ -1030,7 +1030,7 @@ function AuthenticatedImagePreview({ ownerKey, controller, preview, labels, onSe
   readonly controller: WorkspaceFileBodyController;
   readonly preview: WorkspaceFilePreviewView;
   readonly labels: WorkspaceFileBodyLabels;
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
   readonly className?: string;
 }): JSX.Element {
   const artifact = useAuthenticatedArtifactUrl(controller, preview.blobId);

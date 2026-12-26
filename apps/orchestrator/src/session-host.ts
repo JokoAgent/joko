@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { imageAnnotationNote } from "./image-annotation-note.js";
 import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
@@ -19435,6 +19436,10 @@ export class SessionHost {
                 files: [...dispatchBody.files, ...files]
               };
             }
+          }
+          const annotation = imageAnnotationNote(dispatchBody.images);
+          if (annotation) {
+            dispatchBody = { ...dispatchBody, text: [dispatchBody.text, annotation].filter(Boolean).join("\n\n") };
           }
           const messageReferenceAppendix = this.resolveMessageReferenceAppendix(sessionId, originalPrompt);
           if (messageReferenceAppendix !== undefined) {

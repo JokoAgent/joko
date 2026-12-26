@@ -198,7 +198,7 @@ interface TimelinePersonalizationContextValue {
   readonly onOpenWorkspaceHtml?: (path: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onDownloadWorkspaceDirectory?: TimelineWorkspaceDirectoryDownload;
   readonly onLoadWorkspaceAsset?: (path: string) => Promise<TimelineWorkspaceAsset>;
-  readonly onWorkspaceImageToComposer?: (file: File) => void | Promise<void>;
+  readonly onWorkspaceImageToComposer?: import("../file-attachment-insertion.js").ImageToChat;
 }
 
 const TimelinePersonalizationContext = createContext<TimelinePersonalizationContextValue>({
@@ -285,7 +285,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
   readonly onOpenWorkspaceHtml?: (path: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onDownloadWorkspaceDirectory?: TimelineWorkspaceDirectoryDownload;
   readonly onLoadWorkspaceAsset?: (path: string) => Promise<TimelineWorkspaceAsset>;
-  readonly onWorkspaceImageToComposer?: (file: File) => void | Promise<void>;
+  readonly onWorkspaceImageToComposer?: import("../file-attachment-insertion.js").ImageToChat;
   readonly subagentRuns?: ReadonlyMap<string, SubagentRunView>;
   readonly subagentRunDetails?: ReadonlyMap<string, SubagentRunDetailView>;
   readonly onOpenSubagent?: (runId: string) => void;
@@ -2611,7 +2611,7 @@ export function ArtifactBlock({ item, icon, locale, t, onArtifactUrl, onArtifact
   );
 }
 
-export function TimelineImageLightbox({ images, startImageId, returnFocus, t, loadUrl, onDownload, onSendToChat, onClose, ownerKey: explicitOwnerKey }: { readonly images: readonly TimelineGalleryImage[]; readonly startImageId: string; readonly returnFocus: HTMLElement; readonly t: Translator; readonly loadUrl: (blobId: string) => Promise<string>; readonly onDownload: OperationApi["downloadArtifact"]; readonly onSendToChat?: (file: File) => void | Promise<void>; readonly onClose: () => void; readonly ownerKey?: string }): JSX.Element {
+export function TimelineImageLightbox({ images, startImageId, returnFocus, t, loadUrl, onDownload, onSendToChat, onClose, ownerKey: explicitOwnerKey }: { readonly images: readonly TimelineGalleryImage[]; readonly startImageId: string; readonly returnFocus: HTMLElement; readonly t: Translator; readonly loadUrl: (blobId: string) => Promise<string>; readonly onDownload: OperationApi["downloadArtifact"]; readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat; readonly onClose: () => void; readonly ownerKey?: string }): JSX.Element {
   const { ownerKey: timelineOwnerKey } = useContext(TimelinePersonalizationContext);
   const ownerKey = explicitOwnerKey ?? timelineOwnerKey;
   const fileActions = useContext(NativeFileActionsContext);

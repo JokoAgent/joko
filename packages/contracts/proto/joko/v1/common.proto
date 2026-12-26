@@ -180,6 +180,23 @@ message ImageRef {
   uint32 width_pixels = 2;
   uint32 height_pixels = 3;
   string alt_text = 4;
+  // Present for user-marked input. The blob holds only the rendered pixels.
+  ImageAnnotationSummary annotation = 5;
+}
+
+// Normalized top-left coordinates. A crop is relative to the source, regions
+// are relative to the actual, possibly cropped, image sent to the backend.
+message ImageAnnotationRegion {
+  double x0 = 1;
+  double y0 = 2;
+  double x1 = 3;
+  double y1 = 4;
+  repeated string labels = 5;
+}
+
+message ImageAnnotationSummary {
+  repeated ImageAnnotationRegion regions = 1;
+  ImageAnnotationRegion crop = 2;
 }
 
 message ArtifactRef {

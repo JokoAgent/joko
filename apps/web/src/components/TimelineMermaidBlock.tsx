@@ -16,7 +16,7 @@ import { IconButton } from "./ui.js";
 export const TimelineMermaidBlock = memo(function TimelineMermaidBlock({ ownerKey, source, onSendToChat, t }: {
   readonly ownerKey: string;
   readonly source: string;
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
   readonly t: Translator;
 }): JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null);

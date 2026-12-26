@@ -4,6 +4,7 @@ import {
   BlobDisposition,
   BlobRefSchema,
   ImageRefSchema,
+  describeImageMarks,
   InlineTextRangeSchema,
   InputContentSchema,
   InputMentionRangeSchema,
@@ -1983,7 +1984,8 @@ function mobileComposerAttachmentInputPart(attachment: MobileUploadedComposerAtt
           blob,
           widthPixels: 0,
           heightPixels: 0,
-          altText: attachment.fileName
+          altText: attachment.fileName,
+          ...(attachment.annotation ? { annotation: describeImageMarks(attachment.annotation.strokes, attachment.annotation.sourceSize) } : {})
         }) }
       })
     : create(InputPartSchema, { content: { case: "file", value: blob } });

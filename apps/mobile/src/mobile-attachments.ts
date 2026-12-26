@@ -4,6 +4,7 @@ import {
   capabilityNames,
   type BackendDescriptor
 } from "@joko/contracts";
+import { assertMobileImageGalleryDimensions } from "./mobile-image-dimensions";
 import { normalizeMediaType } from "./workspace-files";
 import {
   canAnnotateMobileImage,
@@ -35,6 +36,7 @@ export interface MobileComposerImageAnnotationSource {
 
 export interface MobileComposerImageAnnotation {
   readonly source: MobileComposerImageAnnotationSource;
+  readonly sourceSize?: { readonly width: number; readonly height: number };
   readonly strokes: readonly MobileImageAnnotationStroke[];
 }
 
@@ -192,6 +194,7 @@ export function cloneMobileComposerAttachment(value: MobileComposerAttachment): 
     ...(exact.annotation === undefined ? {} : {
       annotation: {
         source: { ...exact.annotation.source },
+        ...(exact.annotation.sourceSize ? { sourceSize: { ...exact.annotation.sourceSize } } : {}),
         strokes: exact.annotation.strokes.map((stroke) => ({ ...stroke,
           points: stroke.points.map((point) => ({ ...point }))
         }))
@@ -461,6 +464,8 @@ function normalizeMobileComposerImageAnnotation(
     || !Number.isSafeInteger(source.capturedAtUnixMs) || source.capturedAtUnixMs < 0) {
     throw new Error("The image annotation source identity is invalid.");
   }
+  const sourceSize = value.sourceSize;
+  if (sourceSize !== undefined) assertMobileImageGalleryDimensions(sourceSize.width, sourceSize.height);
   const strokes = normalizeMobileAnnotationStrokes(value.strokes);
   if (strokes.length === 0) throw new Error("An annotated image must retain at least one stroke.");
   return {
@@ -472,6 +477,7 @@ function normalizeMobileComposerImageAnnotation(
       sha256Hex: source.sha256Hex,
       capturedAtUnixMs: source.capturedAtUnixMs
     },
+    ...(sourceSize ? { sourceSize: { width: sourceSize.width, height: sourceSize.height } } : {}),
     strokes
   };
 }
@@ -487,6 +493,7 @@ function mobileComposerAnnotationsEqual(
     || left.source.byteSize !== right.source.byteSize
     || left.source.sha256Hex !== right.source.sha256Hex
     || left.source.capturedAtUnixMs !== right.source.capturedAtUnixMs
+    || left.sourceSize?.width !== right.sourceSize?.width || left.sourceSize?.height !== right.sourceSize?.height
     || left.strokes.length !== right.strokes.length) return false;
   return sameImageMarks(left.strokes, right.strokes);
 }

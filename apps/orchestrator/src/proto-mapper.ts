@@ -121,6 +121,9 @@ import {
   type ExtensionWidget,
   type ExtensionWidgetChangedEvent,
   type ImageRef,
+  type ImageAnnotationRegion,
+  type ImageAnnotationSummary,
+  readMarkedImage,
   type InputContent,
   type InputPart,
   type InlineTextRange as ProtoInlineTextRange,
@@ -1314,6 +1317,21 @@ export function fromProtoBlobRef(blob: ProtoBlobRef): BlobRef {
   };
 }
 
+function inputAnnotation(value: unknown) {
+  const summary = readMarkedImage(value);
+  if (!summary) throw new ProtoMappingError("invalid_argument", "input.parts.image.annotation", "Invalid marked image regions.");
+  return summary;
+}
+
+function toProtoInputAnnotation(value: unknown) {
+  const summary = inputAnnotation(value);
+  const encode = (region: typeof summary.regions[number]) => message<ImageAnnotationRegion>("joko.v1.ImageAnnotationRegion", region);
+  return message<ImageAnnotationSummary>("joko.v1.ImageAnnotationSummary", {
+    regions: summary.regions.map(encode),
+    ...(summary.crop === undefined ? {} : { crop: encode(summary.crop) })
+  });
+}
+
 export function toProtoInputContent(input: PromptInput): InputContent {
   const pastedTextRanges = checkedInlineTextRanges(
     input.text,
@@ -1334,7 +1352,8 @@ export function toProtoInputContent(input: PromptInput): InputContent {
           blob: toProtoBlobRef(image.blob),
           widthPixels: 0,
           heightPixels: 0,
-          altText: image.alt ?? ""
+          altText: image.alt ?? "",
+          ...(image.annotation === undefined ? {} : { annotation: toProtoInputAnnotation(image.annotation) })
         })
       }
     }));
@@ -1442,6 +1461,7 @@ export function fromProtoInputContent(
         }
         images.push({
           blob: fromProtoBlobRef(part.content.value.blob),
+          ...(part.content.value.annotation === undefined ? {} : { annotation: inputAnnotation(part.content.value.annotation) }),
           ...(part.content.value.altText === "" ? {} : { alt: part.content.value.altText })
         });
         break;

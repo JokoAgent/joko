@@ -1,5 +1,6 @@
 import type { ArtifactDownloadContext } from "../model.js";
 import { downloadArtifactBlob } from "../artifact-download.js";
+import { isAnnotatablePairedDraftImageMediaType } from "@joko/contracts";
 import { normalizeImageAnnotationStrokes } from "../image-annotations.js";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, Maximize2, MessageSquarePlus, Minimize2, Pen, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 import {
@@ -78,7 +79,7 @@ export interface WorkspaceImageLightboxProps {
   readonly onDownload: (context: ArtifactDownloadContext) => unknown | Promise<unknown>;
   readonly onImageError?: () => void;
   /** Present only when the current task and backend can accept image attachments. */
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
   readonly annotationEdit?: {
     readonly initialStrokes?: readonly WorkspaceImageStroke[];
     readonly onSave?: (strokes: readonly WorkspaceImageStroke[]) => void | Promise<void>;
@@ -624,7 +625,7 @@ export function WorkspaceImageLightbox({
     setDrag(undefined);
   };
 
-  const materialize = async (action: ImageAction, forcePng: boolean): Promise<{ readonly blob: Blob; readonly name: string }> => {
+  const materialize = async (action: ImageAction, forcePng: boolean, includeOriginal = false): Promise<{ readonly blob: Blob; readonly name: string; readonly original?: File }> => {
     action.assertCurrent();
     const signal = action.request.signal;
     const response = await abortable(ownerWindow.fetch(src, { signal, credentials: "omit", referrerPolicy: "no-referrer" }), signal);
@@ -639,10 +640,24 @@ export function WorkspaceImageLightbox({
     try {
       await loadImage(image, imageUrl, signal);
       action.assertCurrent();
+      let original: File | undefined;
+      if (includeOriginal && action.strokes.length) {
+        const mime = source.type.split(";")[0]?.toLowerCase() || mediaType || "";
+        if (isAnnotatablePairedDraftImageMediaType(mime)) {
+          original = new ownerWindow.File([source], name, { type: mime });
+        } else {
+          // A diagram or a format unsafe to replay as an editable draft uses
+          // an unmarked raster source, distinct from the flattened export.
+          paintMarkedImage(canvas, image, []);
+          const clean = await abortable(canvasBlob(canvas, "image/png"), signal);
+          action.assertCurrent();
+          original = new ownerWindow.File([clean], withPngExtension(name), { type: "image/png" });
+        }
+      }
       paintMarkedImage(canvas, image, action.strokes);
       const blob = await abortable(canvasBlob(canvas, "image/png"), signal);
       action.assertCurrent();
-      return { blob, name: withPngExtension(name) };
+      return { blob, name: withPngExtension(name), ...(original ? { original } : {}) };
     } finally {
       image.removeAttribute("src");
       ownerWindow.URL.revokeObjectURL(imageUrl);
@@ -707,11 +722,12 @@ export function WorkspaceImageLightbox({
   const send = (): void => {
     if (onSendToChat === undefined) return;
     run(async (action) => {
-      const rendered = await materialize(action, action.strokes.length > 0);
+      const rendered = await materialize(action, action.strokes.length > 0, true);
       action.assertCurrent();
       if (!sendEnabledRef.current) throw new Error("Image attachments are unavailable.");
       const file = new ownerWindow.File([rendered.blob], rendered.name, { type: rendered.blob.type || mediaType || "image/png" });
-      await onSendToChat(file);
+      if (rendered.original) await onSendToChat(file, { original: rendered.original, strokes: action.strokes });
+      else await onSendToChat(file);
       action.assertCurrent();
       close();
     }, labels.sendFailed);

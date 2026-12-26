@@ -101,7 +101,7 @@ export interface WorkspaceFilesRouteProps {
   readonly onError: (message: string) => void;
   readonly onArchiveSession: (session: SessionView, onArchived?: () => void) => void;
   readonly onSelectionQuote?: (sessionId: string, quote: ComposerFileSelectionQuoteDraft) => void;
-  readonly onImageToChat?: (sessionId: string, file: File) => void | Promise<void>;
+  readonly onImageToChat?: (sessionId: string, file: File, editable?: import("../file-attachment-insertion.js").EditableImageSource) => void | Promise<void>;
   readonly navigation: WorkspaceFilesNavigationShell;
 }
 
@@ -1010,7 +1010,7 @@ export function WorkspaceFilesRoute({
                   line={route.line}
                   onSearchJumpConsumed={() => navigateFile(selectedPath)}
                   onSelectionQuote={onSelectionQuote === undefined ? undefined : (quote) => onSelectionQuote(session.id, quote)}
-                  onImageToChat={onImageToChat === undefined ? undefined : (file) => onImageToChat(session.id, file)}
+                  onImageToChat={onImageToChat === undefined ? undefined : (file, editable) => onImageToChat(session.id, file, editable)}
                 />}
           </div>
           <InteractionPromptSlot className="workspace-files-route__interaction-slot" />

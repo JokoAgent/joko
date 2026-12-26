@@ -14896,6 +14896,7 @@ export class MobileClient {
     let outputMediaType: string;
     let outputFileName: string;
     let outputSha256Hex: string;
+    let sourceSize = lease.attachment.annotation?.sourceSize;
     if (exactStrokes.length === 0 && !mobileImageRequiresNativeRaster(lease.source.mediaType)) {
       outputBytes = Uint8Array.from(lease.sourceBytes);
       outputMediaType = lease.source.mediaType;
@@ -14904,6 +14905,9 @@ export class MobileClient {
     } else {
       const sourceImage = mobileImageGalleryMediaType(lease.source.mediaType) !== undefined
         ? inspectMobileImageGalleryBytes(lease.sourceBytes, lease.source.mediaType) : undefined;
+      if (sourceImage && exactStrokes.some(stroke => stroke.kind && stroke.kind !== "pen")) {
+        sourceSize = { width: sourceImage.width, height: sourceImage.height };
+      }
       if (!canAnnotateMobileImage(lease.source.mediaType) || !burned || sourceImage?.animated || sourceImage?.originalOnly) {
         throw new Error("This image cannot be rendered with annotations.");
       }
@@ -14969,7 +14973,7 @@ export class MobileClient {
       );
       const replacement = normalizeMobileComposerAttachment(exactStrokes.length === 0 ? output : {
         ...output,
-        annotation: { source: lease.source, strokes: exactStrokes }
+        annotation: { source: lease.source, strokes: exactStrokes, ...(sourceSize ? { sourceSize } : {}) }
       });
       nextInput = normalizeMobileComposerDraft({
         ...originalInput,

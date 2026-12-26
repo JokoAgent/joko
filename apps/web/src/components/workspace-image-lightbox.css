@@ -134,7 +134,7 @@
 }
 .image-mark-tools > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px; }
 .workspace-image-lightbox__toolbar.image-mark-tools button { color: var(--text); }
-.workspace-image-lightbox__toolbar.image-mark-tools button:hover:not(:disabled) { background: var(--surface-sunken); }
+.workspace-image-lightbox__toolbar.image-mark-tools button:hover:not(:disabled, [aria-pressed="true"]) { background: var(--surface-sunken); }
 .workspace-image-lightbox__toolbar.image-mark-tools button[aria-pressed="true"] { color: #17120a; background: #ff9800; }
 .image-mark-tools__swatch { display: block; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .image-mark-label {

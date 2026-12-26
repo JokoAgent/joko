@@ -35,6 +35,7 @@ import { emptyMobileComposerDraft, isMobileComposerQuoteAtom, mobileComposerAtom
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import { normalizeMobileComposerAttachment, type MobileAttachmentPolicy, type MobileComposerAttachment } from "./mobile-attachments";
 import { canAnnotateMobileImage, normalizeMobileAnnotationStrokes } from "./mobile-image-annotation";
+import { inspectMobileImageGalleryBytes } from "./mobile-image-gallery";
 import { parseMobileIncomingSharePartIdentity } from "./mobile-incoming-share-order";
 import type { MobileNewTaskDraft } from "./new-task-draft-store";
 
@@ -363,6 +364,13 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
         extraOwnedIds.push(sourceStorageId);
         let annotated: MobileComposerAttachment;
         try {
+          // Freehand drafts need only normalized points. A paired label, step
+          // or crop uses the same original pixel frame as the desktop editor.
+          let size;
+          if (strokes.some(stroke => stroke.kind && stroke.kind !== "pen")) {
+            try { size = inspectMobileImageGalleryBytes(ann.sourceData, ann.sourceMediaType); }
+            catch { /* Outside preview limits, keep normalized geometry and the paired rendered bytes. */ }
+          }
           annotated = normalizeMobileComposerAttachment({
             ...staged,
             annotation: {
@@ -374,6 +382,7 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
                 sha256Hex: sourceSha256Hex,
                 capturedAtUnixMs: staged.capturedAtUnixMs
               },
+              ...(size ? { sourceSize: { width: size.width, height: size.height } } : {}),
               strokes
             }
           });

@@ -1,6 +1,7 @@
 import type { AttachmentDraft } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
 import { paintMarkedImage } from "./components/ImageMarkLayer.js";
+import { describeImageMarks, type MarkedImage } from "@joko/contracts";
 
 /** Save vectors on the same original file, rejecting a replaced or edited draft. */
 export function editImageAttachment(attachments: readonly AttachmentDraft[], source: AttachmentDraft, strokes: readonly ImageAnnotationStroke[]): readonly AttachmentDraft[] {
@@ -14,10 +15,15 @@ export function editImageAttachment(attachments: readonly AttachmentDraft[], sou
   return attachments.map(item => item === current ? { ...original, ...(annotationStrokes === undefined ? {} : { annotationStrokes }) } : item);
 }
 
-/** Burn only the captured send input. The editable draft and original bytes stay intact. */
 export async function materializeImageAttachment(attachment: AttachmentDraft, signal: AbortSignal, ownerDocument?: Document): Promise<File> {
+  return (await renderImageInput(attachment, signal, ownerDocument)).file;
+}
+
+/** Burn only the captured send input. The editable draft and original bytes stay intact. */
+export async function renderImageInput(attachment: AttachmentDraft, signal: AbortSignal, ownerDocument?: Document):
+Promise<{ file: File; annotation?: MarkedImage }> {
   signal.throwIfAborted();
-  if (attachment.kind !== "image" || !attachment.annotationStrokes?.length) return attachment.file;
+  if (attachment.kind !== "image" || !attachment.annotationStrokes?.length) return { file: attachment.file };
   const strokes = normalizeImageAnnotationStrokes(attachment.annotationStrokes);
   if (strokes === null || strokes === undefined) throw new Error("The image annotations are invalid.");
   const sourceDocument = ownerDocument ?? document;
@@ -46,7 +52,8 @@ export async function materializeImageAttachment(attachment: AttachmentDraft, si
       if (signal.aborted) abort();
     });
     signal.throwIfAborted();
-    return new ownerWindow.File([blob], `${attachment.file.name.replace(/\.[^.]+$/, "") || "image"}.png`, { type: "image/png", lastModified: attachment.file.lastModified });
+    const file = new ownerWindow.File([blob], `${attachment.file.name.replace(/\.[^.]+$/, "") || "image"}.png`, { type: "image/png", lastModified: attachment.file.lastModified });
+    return { file, annotation: describeImageMarks(strokes, { width: image.naturalWidth, height: image.naturalHeight }) };
   } finally {
     detach();
     image.removeAttribute("src");

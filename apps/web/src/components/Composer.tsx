@@ -159,7 +159,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   readonly runningStatus?: ReactNode;
   readonly messageMentionInsertion?: { readonly id: number; readonly sessionId: string; readonly mention: ComposerMessageMentionDraft; readonly inline?: ComposerRouteReferenceAttrs };
   readonly selectionQuoteInsertion?: ComposerSelectionQuoteInsertion;
-  readonly attachmentInsertion?: { readonly id: number; readonly sessionId: string; readonly file: File };
+  readonly attachmentInsertion?: import("../file-attachment-insertion.js").FileAttachmentInsertion;
   readonly rewindDraftRef?: RefObject<PrepareRewindDraft | null>;
   readonly rewindDraftContinuation?: RewindDraftContinuation;
   readonly objectiveDialogHandoff?: ObjectiveDialogHandoffRequest;
@@ -1442,7 +1442,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return true;
   };
 
-  const addFiles = (files: FileList | readonly File[]): void => {
+  const addFiles = (files: FileList | readonly File[], annotationStrokes?: AttachmentDraft["annotationStrokes"]): void => {
     if (composerLocked) return;
     setAttachmentError(undefined);
     const maximumItems = attachmentPolicy.maximumItems;
@@ -1461,7 +1461,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         setAttachmentError(t("composer.attachmentTooLarge", { name: file.name, limit: formatBytes(maximumBytes) }));
         continue;
       }
-      next.push({ id: randomUuid(), file, kind, ...(kind === "image" ? { previewUrl: URL.createObjectURL(file) } : {}) });
+      next.push({ id: randomUuid(), file, kind, ...(kind === "image" ? { previewUrl: URL.createObjectURL(file),
+        ...(annotationStrokes ? { annotationStrokes } : {}) } : {}) });
     }
     if (maximumItems !== undefined && [...files].length > available) setAttachmentError(t("composer.attachmentCount", { count: maximumItems }));
     if (next.length > 0) {
@@ -1553,7 +1554,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       || appliedAttachmentInsertionRef.current === attachmentInsertion.id
     ) return;
     appliedAttachmentInsertionRef.current = attachmentInsertion.id;
-    addFiles([attachmentInsertion.file]);
+    addFiles([attachmentInsertion.file], attachmentInsertion.annotationStrokes);
     requestComposerFrame(() => richEditorRef.current?.focus("end"));
   }, [attachmentInsertion, hydratedSession, readOnly, session.id]);
 

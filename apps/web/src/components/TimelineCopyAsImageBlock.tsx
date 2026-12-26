@@ -13,7 +13,7 @@ export function TimelineCopyAsImageBlock({ children, ownerKey, sourceKey, imageN
   readonly ownerKey: string;
   readonly sourceKey: string;
   readonly imageName: string;
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
   readonly t: Translator;
   readonly className?: string;
   readonly contentClassName?: string;

@@ -223,9 +223,21 @@ export function nativePromptAudioSuffix(file: Pick<BlobRef, "fileName" | "mimeTy
   return NATIVE_PROMPT_AUDIO_SUFFIXES.find(suffix => name.length > suffix.length && name.endsWith(suffix));
 }
 
+export interface ImageInputRegion {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly labels: readonly string[];
+}
+
 export interface ImageInput {
   readonly blob: BlobRef;
   readonly alt?: string;
+  readonly annotation?: {
+    readonly regions: readonly ImageInputRegion[];
+    readonly crop?: ImageInputRegion;
+  };
 }
 
 export interface FileInput {

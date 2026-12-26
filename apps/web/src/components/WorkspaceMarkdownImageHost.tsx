@@ -16,7 +16,7 @@ export function WorkspaceMarkdownImageHost({
   readonly ownerKey: string;
   readonly rootRef: RefObject<HTMLElement | null>;
   readonly labels: WorkspaceImageLightboxLabels;
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
 }): JSX.Element | null {
   const [opened, setOpen] = useState<{ readonly ownerKey: string; readonly detail: WorkspaceMarkdownImageOpenDetail }>();
   useEffect(() => {

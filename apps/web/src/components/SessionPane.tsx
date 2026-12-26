@@ -265,7 +265,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   readonly inspectorAvailable?: boolean;
   readonly selectionQuoteInsertion?: FileSelectionQuoteInsertion;
   readonly onSelectionQuoteInsertionApplied?: (insertion: FileSelectionQuoteInsertion) => void;
-  readonly attachmentInsertion?: { readonly id: number; readonly sessionId: string; readonly file: File };
+  readonly attachmentInsertion?: import("../file-attachment-insertion.js").FileAttachmentInsertion;
   readonly objectiveDialogHandoff?: ObjectiveDialogHandoffRequest;
   readonly onObjectiveDialogHandoffHandled?: (requestId: string) => void;
   readonly t: Translator;
@@ -361,7 +361,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const [sideChatRecovery, setSideChatRecovery] = useState<{ readonly record: PendingSideChatDraft; readonly state: "pending" | "working" | "failed" | "existing"; readonly error?: string; readonly canStartAgain?: boolean }>();
   const [sideChatRecoveryLoadError, setSideChatRecoveryLoadError] = useState<string>();
   const [sideChatRecoveryReload, setSideChatRecoveryReload] = useState(0);
-  const [composerAttachmentInsertion, setComposerAttachmentInsertion] = useState<{ readonly id: number; readonly sessionId: string; readonly file: File }>();
+  const [composerAttachmentInsertion, setComposerAttachmentInsertion] = useState<import("../file-attachment-insertion.js").FileAttachmentInsertion>();
   const [pendingMessageEdit, setPendingMessageEdit] = useState<{ readonly owner: string; readonly edit: PendingMessageEdit }>();
   const [rewindDraftContinuation, setRewindDraftContinuation] = useState<RewindDraftContinuation>();
   const rewindDraftContinuationOwnerRef = useRef<object | undefined>(undefined);
@@ -832,8 +832,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       ...(preview.mediaType === undefined ? {} : { mediaType: preview.mediaType })
     };
   }, [canOpenWorkspaceReferences, workspace?.id, timelineResourceOwnerKey, controller.readWorkspaceFile, controller.getArtifactUrl, controller.releaseArtifactUrl]);
-  const addTimelineWorkspaceImage = useCallback((file: File): void => {
-    setComposerAttachmentInsertion({ id: ++composerAttachmentInsertionIdRef.current, sessionId: session.id, file });
+  const addTimelineWorkspaceImage = useCallback<import("../file-attachment-insertion.js").ImageToChat>((file, editable) => {
+    setComposerAttachmentInsertion({ id: ++composerAttachmentInsertionIdRef.current, sessionId: session.id, file: editable?.original ?? file,
+      ...(editable ? { annotationStrokes: editable.strokes } : {}) });
   }, [session.id]);
   const canDownloadWorkspaceDirectory = workspace?.remoteWorkspace !== undefined && workspace.trusted && !guest && !reviewReadOnly;
   const downloadWorkspaceDirectory = useMemo(() => {
@@ -1449,7 +1450,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     setComposerAttachmentInsertion({
       id: ++composerAttachmentInsertionIdRef.current,
       sessionId: attachmentInsertion.sessionId,
-      file: attachmentInsertion.file
+      file: attachmentInsertion.file,
+      ...(attachmentInsertion.annotationStrokes ? { annotationStrokes: attachmentInsertion.annotationStrokes } : {})
     });
   }, [attachmentInsertion, session.id]);
 

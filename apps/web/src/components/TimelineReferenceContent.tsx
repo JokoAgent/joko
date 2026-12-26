@@ -42,7 +42,7 @@ export interface TimelineReferenceActions {
   readonly onOpenWorkspaceHtml?: (path: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onDownloadWorkspaceDirectory?: TimelineWorkspaceDirectoryDownload;
   readonly onLoadWorkspaceAsset?: (path: string) => Promise<TimelineWorkspaceAsset>;
-  readonly onWorkspaceImageToComposer?: (file: File) => void | Promise<void>;
+  readonly onWorkspaceImageToComposer?: import("../file-attachment-insertion.js").ImageToChat;
 }
 
 export function SentMessageReferenceText({ text, inputMentions = [], mentionRanges = [], actions }: {

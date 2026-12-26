@@ -66,7 +66,7 @@ export function WorkspaceMermaidHosts({ ownerKey, rootRef, labels, annotationLab
   readonly rootRef: RefObject<HTMLElement | null>;
   readonly labels: WorkspaceMermaidHostLabels;
   readonly annotationLabels: GeneratedImageAnnotationLabels;
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
 }): JSX.Element {
   const scope = useMemo(() => ({}), [ownerKey, rootRef]);
   const [open, setOpen] = useState<{ readonly scope: object; readonly detail: WorkspaceMermaidOpenDetail }>();
@@ -160,7 +160,7 @@ export function WorkspaceMermaidLightbox({ ownerKey, detail, labels, annotationL
   readonly detail: WorkspaceMermaidOpenDetail;
   readonly labels: WorkspaceMermaidHostLabels;
   readonly annotationLabels: GeneratedImageAnnotationLabels;
-  readonly onSendToChat?: (file: File) => void | Promise<void>;
+  readonly onSendToChat?: import("../file-attachment-insertion.js").ImageToChat;
   readonly onClose: () => void;
 }): JSX.Element | null {
   const ownerDocument = detail.returnFocus.ownerDocument;

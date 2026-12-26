@@ -185,6 +185,25 @@ mountedIt("pans the mounted task image with trackpad, Space and middle button wh
     expect(store.getSession(sessionId).descriptor.binding).toEqual(session.binding);
     expect(store.listSessions({ includeArchived: true })).toHaveLength(1);
     expect(store.listQueueItems({ sessionId })).toHaveLength(0);
+    // Sending an annotation from the gallery inserts an editable draft, without
+    // flattening its source or starting a run.
+    await trigger.click();
+    await overlay.getByRole("button", { name: "Annotate", exact: true }).tap();
+    await drag("left", 60, 15);
+    await overlay.getByRole("button", { name: "Send to chat", exact: true }).tap();
+    await overlay.waitFor({ state: "detached" });
+    const tray = page.locator(".composer .attachment-list");
+    await waitFor(() => tray.locator(".annotated-image path").count(), count => count === 2, "the editable gallery mark");
+    const bytes = await tray.locator("img").evaluate(async image => [...new Uint8Array(await (await fetch((image as HTMLImageElement).src)).arrayBuffer())]);
+    expect(Buffer.from(bytes)).toEqual(imageBytes);
+    await tray.locator("button.attachment-chip__content").click();
+    await overlay.getByRole("button", { name: "Annotate", exact: true }).tap();
+    await overlay.getByRole("button", { name: "Undo last stroke", exact: true }).tap();
+    expect(await wrap.locator("path").count()).toBe(0);
+    await overlay.getByRole("button", { name: "Save", exact: true }).tap();
+    await overlay.waitFor({ state: "detached" });
+    expect(await tray.locator(".annotated-image path").count()).toBe(0);
+    expect(store.listQueueItems({ sessionId })).toHaveLength(0);
     expect(pageErrors).toEqual([]);
   } catch (error) {
     await capture("failure").catch(() => undefined);
@@ -280,6 +299,22 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
   const assertSentPixels = async (id: string, cropped = false) => {
     const item = await waitFor(async () => store.listQueueItems({ sessionId: id })[0], item => item?.state === "completed", "the annotated image input");
     expect(item!.body.images).toHaveLength(1);
+    expect(item!.body.text).toBe("");
+    const summary = item!.body.images[0]!.annotation;
+    expect(summary?.regions).toHaveLength(1);
+    const sent = fixture!.adapter().sendCalls.find(input => input.images[0]?.blob.id === item!.body.images[0]!.blob.id);
+    expect(sent?.text).toContain("The user added the outlined marks");
+    expect(sent?.text).toContain("Marked regions");
+    if (cropped) {
+      expect(summary?.crop).toMatchObject({ y0: 0.1, y1: 0.9 });
+      expect(sent?.text).toContain("Cropped by the user");
+      expect(sent?.text).toContain("image 1: x ");
+      expect(sent?.text).toContain("y 0.10–0.90");
+    } else {
+      expect(summary?.crop).toBeUndefined();
+      expect(sent?.text).not.toContain("Cropped by the user");
+      expect(sent?.text).toContain("image 1: x 0.25–0.75, y 0.50–0.50");
+    }
     const image = await artifacts.readBlob(item!.body.images[0]!.blob);
     const { pixel, size, corner, hasBlue } = await page.evaluate(async base64 => {
       const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
@@ -342,6 +377,7 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
     await button("Crop to marks").click();
     await marked.locator('[data-mark="crop"]').waitFor({ state: "attached" });
     await marked.locator('[data-mark="rect"] path[stroke="#007aff"]').waitFor({ state: "attached" });
+    expect(await button("Crop to marks").evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 152, 0)");
     await capture("narrow-dark-cropped-rectangle");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await button("Save").click(); await marked.waitFor({ state: "detached" });

@@ -35,7 +35,7 @@ export function GeneratedImageAnnotationButton({ ownerKey, sourceKey, ownerDocum
   readonly name: string;
   readonly className?: string;
   readonly buildImage: (context: BrowserActionContext) => Promise<Blob>;
-  readonly onSendToChat: (file: File) => void | Promise<void>;
+  readonly onSendToChat: import("../file-attachment-insertion.js").ImageToChat;
   readonly labels: GeneratedImageAnnotationLabels;
   readonly onPreviewOpen?: () => void;
   readonly onPreviewClose?: () => void;
