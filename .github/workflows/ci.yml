@@ -1244,7 +1244,7 @@ jobs:
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'rejects reuse of an operation ID|keeps delegated-run detail and transcript paging|isolated workspace binding|baseline without changing'
           pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts src/command-gate.test.ts
           pnpm --filter @joko/git-safety exec vitest run --reporter=verbose src/project-bootstrap.test.ts src/coordinator.test.ts
-          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'archive restore references|finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation|sparse profile|substituted checkout|git link|protects live sessions|guards aliased|unrelated disconnected|resumes partial Git removal|Git LFS'
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'on-demand|archive restore references|finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation|sparse profile|substituted checkout|git link|protects live sessions|guards aliased|unrelated disconnected|resumes partial Git removal|Git LFS'
       - name: Check captured Remote Desktop lease retirement on device revocation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -2361,7 +2361,7 @@ jobs:
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 5
         shell: bash
-        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'archive restore references|sparse profile|substituted checkout|git link|protects live sessions|guards aliased|unrelated disconnected|resumes partial Git removal'
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'on-demand|archive restore references|sparse profile|substituted checkout|git link|protects live sessions|guards aliased|unrelated disconnected|resumes partial Git removal'
 
       - name: Wake hibernated checkouts through the original Windows task and protect aliases
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

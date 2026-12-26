@@ -17,6 +17,7 @@ const REPOSITORY_ID_PATTERN = /^repo-[a-f0-9]{20}$/u;
 const SLOT_ID_PATTERN = /^wt-[a-f0-9]{24}$/u;
 
 export type ManagedWorktreeStatus =
+  | "reserved"
   | "active"
   | "creating"
   | "destroying"
@@ -67,7 +68,14 @@ export interface ManagedWorktreeCheckoutCleanup {
   readonly sha: string;
 }
 
+export interface CheckoutReservation {
+  readonly phase: "creating" | "ready" | "activating" | "prepared" | "releasing";
+  /** Physical directory at the original slot, including on Windows. */
+  readonly directory?: string;
+}
+
 export interface ManagedWorktreeEntry {
+  readonly reservation?: CheckoutReservation;
   readonly id: string;
   readonly repositoryId: string;
   readonly slotId: string;
@@ -347,6 +355,22 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
   const checkoutRemoval = validateWorktreeRemovalEvidence(value["checkoutRemoval"]);
   const deletionTransfer = validateDeletionTransfer(value["deletionTransfer"]);
   const recycle = validateRecyclePolicy(value["recycle"]);
+  const reserved = value["reservation"];
+  let reservation: CheckoutReservation | undefined;
+  if (status === "reserved" || reserved !== undefined) {
+    if (status !== "reserved" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(source.commit) || archiveSnapshot || recycle
+      || pendingOwnerRefTransition || checkoutCleanup || checkoutRemoval
+      || deletionTransfer || !isRecord(reserved) || Object.keys(reserved).some(key => key !== "phase" && key !== "directory")) {
+      throw new WorktreeServiceError("STATE_CORRUPT", "The checkout reservation conflicts with another operation.");
+    }
+    const phase = reserved["phase"], directory = reserved["directory"];
+    if ((phase !== "creating" && phase !== "ready" && phase !== "activating" && phase !== "prepared" && phase !== "releasing")
+      || (phase !== "creating" && directory === undefined)
+      || (directory !== undefined && (typeof directory !== "string" || !/^\d{1,32}:\d{1,32}:\d{1,32}$/u.test(directory)))) {
+      throw new WorktreeServiceError("STATE_CORRUPT", "The checkout reservation lost its directory identity.");
+    }
+    reservation = { phase, ...(directory === undefined ? {} : { directory }) };
+  }
   const parked = value["pool"];
   let pool: ManagedWorktreeEntry["pool"];
   if (parked !== undefined) {
@@ -411,6 +435,7 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
     ...(deletionTransfer === undefined ? {} : { deletionTransfer }),
     ...(recycle === undefined ? {} : { recycle }),
     ...(pool === undefined ? {} : { pool }),
+    ...(reservation === undefined ? {} : { reservation }),
     createdAt: createdAt as number,
     updatedAt: updatedAt as number
   };
@@ -560,6 +585,7 @@ function freezeEntry(entry: ManagedWorktreeEntry): ManagedWorktreeEntry {
     ...entry,
     source: Object.freeze({ ...entry.source }),
     ...(entry.pool === undefined ? {} : { pool: Object.freeze({ ...entry.pool }) }),
+    ...(entry.reservation === undefined ? {} : { reservation: Object.freeze({ ...entry.reservation }) }),
     ...(entry.archiveSnapshot === undefined
       ? {}
       : { archiveSnapshot: Object.freeze({ ...entry.archiveSnapshot }) }),
@@ -598,7 +624,7 @@ function isMissing(error: unknown): boolean {
 }
 
 function isStatus(value: unknown): value is ManagedWorktreeStatus {
-  return value === "active" || value === "creating" || value === "destroying"
+  return value === "reserved" || value === "active" || value === "creating" || value === "destroying"
     || value === "failed" || value === "preserved" || value === "restored" || value === "restoring";
 }
 

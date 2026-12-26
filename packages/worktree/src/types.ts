@@ -90,6 +90,8 @@ export interface WorktreeSourceResolution {
 }
 
 export interface WorktreeLease {
+  /** The slot and source commit exist, but no project files have been checked out. */
+  readonly checkoutPending?: true;
   readonly id: string;
   readonly sessionId: string;
   readonly path: string;
@@ -100,6 +102,7 @@ export interface WorktreeLease {
 }
 
 export interface WorktreeAcquireRequest {
+  readonly onDemand?: boolean;
   readonly sessionId: string;
   readonly sparseProfile?: WorktreeSparseProfileSelection;
   /** Repository root or an ordinary directory inside its primary checkout. */
@@ -223,6 +226,7 @@ export interface WorktreeHibernation {
  * destructive release. A missing owner is success only when its former path
  * is also absent; a different lease or surviving path fails closed. */
 export interface WorktreeExactReleaseRequest {
+  readonly checkoutPending?: true;
   readonly sessionId: string;
   readonly leaseId: string;
   readonly path: string;

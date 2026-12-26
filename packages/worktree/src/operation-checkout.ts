@@ -43,7 +43,7 @@ export async function needsOperationCheckout(path: string, control: WorktreeOper
   return (await runGit(["diff-files", "--quiet", "--diff-filter=U", "--"], path, control, { expectedExitCodes: [0, 1] })).exitCode === 1;
 }
 
-async function directoryIdentity(path: string): Promise<string | undefined> {
+export async function directoryIdentity(path: string): Promise<string | undefined> {
   const info = await lstat(path, { bigint: true }).catch(error => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;

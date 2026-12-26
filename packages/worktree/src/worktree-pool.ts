@@ -128,7 +128,7 @@ export class ProvisionalWorktreePool {
       options?.assertCurrent?.();
       if (cancelled()) throw new WorktreeServiceError("ABORTED", "The worktree request was retired.");
     } };
-    if (!this.#poolByRepo.size) return this.#service.acquire(request, guarded);
+    if (request.onDemand || !this.#poolByRepo.size) return this.#service.acquire(request, guarded);
     let key = await canonicalRepoKey(request.cwd, ownerId);
     if (!this.#poolByRepo.has(key)) {
       // Project targets can point at a subdirectory or a nested Git repository.

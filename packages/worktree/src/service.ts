@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, realpath, rm, rmdir } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { CheckoutReservations, verifyReservation } from "./checkout-reservation.js";
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
 import { restoreMissingWorktreeBranch, runGit } from "./git.js";
 import {
@@ -121,6 +122,8 @@ export class EphemeralWorktreeService {
   readonly #storageRoot: string;
   readonly #operationTimeoutMs: number;
   readonly #now: () => number;
+  readonly #activating = new Set<string>();
+  readonly #unverifiedReservations = new Set<string>();
   readonly #recycle: boolean;
   #store: WorktreeStateStore | undefined;
   #initialized = false;
@@ -212,7 +215,8 @@ export class EphemeralWorktreeService {
           ));
         } catch (error) {
           const current = store.get(entry.id);
-          if (current !== undefined && current.status !== "creating") {
+          if (current?.status === "reserved") this.#unverifiedReservations.add(current.id);
+          if (current !== undefined && current.status !== "creating" && current.status !== "reserved") {
             await store.set(preservedEntry(current, this.#now()), control).catch(() => undefined);
           }
           records.push(sweepRecord(entry, "preserved", errorCode(error)));
@@ -236,6 +240,43 @@ export class EphemeralWorktreeService {
       }
       this.#assertRepositorySeparated(detection.repositoryRoot);
       return listWorktreeSources(detection, control);
+    });
+  }
+
+  #reserved(request: WorktreeExactReleaseRequest): ManagedWorktreeEntry {
+    const expected = validateExactReleaseRequest(request);
+    const entry = this.#requireStore().get(expected.leaseId);
+    if (!entry || entry.status !== "reserved" || this.#activating.has(entry.id)
+      || !sameExactReleaseLease(leaseFromEntry(entry), expected)) {
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The original reserved checkout is no longer available.");
+    }
+    return entry;
+  }
+
+  verifyReservation(request: WorktreeExactReleaseRequest, options?: WorktreeCallOptions): Promise<WorktreeResult<void>> {
+    return this.#serialize(options, true, async control => {
+      const entry = this.#reserved(request);
+      await this.#validateManagedPath(entry, true);
+      await verifyReservation(entry, control);
+      this.#unverifiedReservations.delete(entry.id);
+    });
+  }
+
+  activateReservation(request: WorktreeExactReleaseRequest, options?: WorktreeCallOptions): Promise<WorktreeResult<WorktreeLease>> {
+    return this.#serialize(options, true, async control => {
+      const entry = this.#reserved(request);
+      return withWorktreeSourceLock(entry.path, async () => {
+        await this.#validateManagedPath(entry, true);
+        if (await worktreeSourceInUse(entry.path)) throw new WorktreeServiceError("SESSION_CONFLICT", "The reserved slot is in use.");
+        const reservations = new CheckoutReservations(this.#requireStore(), this.#now);
+        const current = entry.reservation?.phase === "ready" ? entry : await reservations.recover(entry, control);
+        if (current.status === "active") return leaseFromEntry(current);
+        const active = await reservations.activate(current, control, closed => {
+          this.#activating.add(entry.id);
+          void closed.then(() => this.#activating.delete(entry.id));
+        });
+        return leaseFromEntry(active);
+      });
     });
   }
 
@@ -397,7 +438,8 @@ export class EphemeralWorktreeService {
       const detection = await probeWorktreeCwd(accepted.cwd, control);
       if (existing !== undefined) {
         if (existing.pool) throw new WorktreeServiceError("SESSION_CONFLICT", "The prior worktree owner is retired.");
-        if (!samePath(existing.repositoryRoot, detection.repositoryRoot)
+        if ((!options?.expectedLease && (existing.status === "reserved") !== !!accepted.onDemand)
+          || !samePath(existing.repositoryRoot, detection.repositoryRoot)
           || (accepted.sparseProfile && !sameSparseProfile(accepted.sparseProfile, existing.source.sparseProfile))) {
           throw new WorktreeServiceError(
             "SESSION_CONFLICT",
@@ -430,11 +472,11 @@ export class EphemeralWorktreeService {
 
       const sparseProfile = accepted.sparseProfile ?? await inheritedSparseSelection(detection.repositoryRoot, control);
       const source = sparseProfile ? { ...resolved, sparseProfile } : resolved;
-      if (candidate && sameSparseProfile(sparseProfile, candidate.lease.source.sparseProfile)) {
+      if (!accepted.onDemand && candidate && sameSparseProfile(sparseProfile, candidate.lease.source.sparseProfile)) {
         const reused = await this.#claimPooledCheckout(candidate, accepted.sessionId, detection.repositoryRoot, source, control);
         if (reused) return Object.freeze({ lease: leaseFromEntry(reused), existing: false });
       }
-      const created = await this.#createEntry(detection, accepted.sessionId, source, control);
+      const created = await this.#createEntry(detection, accepted.sessionId, source, control, undefined, undefined, accepted.onDemand);
       return Object.freeze({ lease: leaseFromEntry(created), existing: false });
     });
   }
@@ -643,6 +685,11 @@ export class EphemeralWorktreeService {
         "REPOSITORY_UNSAFE",
         "The managed repository is unavailable during removal preview."
       );
+      if (entry.status === "reserved") {
+        await this.#validateManagedPath(entry, true);
+        await verifyReservation(entry, control);
+        return Object.freeze({ state: "active" as const, dirty: false });
+      }
       if (entry.status === "active") {
         if (entry.archiveSnapshot !== undefined || entry.pendingOwnerRefTransition !== undefined
           || entry.checkoutCleanup !== undefined || entry.deletionTransfer !== undefined) {
@@ -840,10 +887,12 @@ export class EphemeralWorktreeService {
 
   snapshot(): WorktreeServiceSnapshot {
     const entries = this.#store?.entries() ?? [];
+    const live = (entry: ManagedWorktreeEntry) => (entry.status === "active" && !entry.pool)
+      || entry.reservation?.phase === "ready" && !this.#unverifiedReservations.has(entry.id);
     return Object.freeze({
       initialized: this.#initialized,
-      active: Object.freeze(entries.filter((entry) => entry.status === "active" && !entry.pool).map(leaseFromEntry)),
-      residualCount: entries.filter((entry) => entry.status !== "active" || entry.pool).length
+      active: Object.freeze(entries.filter(live).map(leaseFromEntry)),
+      residualCount: entries.filter(entry => !live(entry)).length
     });
   }
 
@@ -914,7 +963,8 @@ export class EphemeralWorktreeService {
     source: WorktreeSourceResolution,
     control: WorktreeOperationControl,
     prepareCheckout?: (entry: ManagedWorktreeEntry, onUnconfirmedExit: (closed: Promise<void>) => void) => Promise<void>,
-    assertSourceCurrent?: () => void
+    assertSourceCurrent?: () => void,
+    onDemand?: boolean
   ): Promise<ManagedWorktreeEntry> {
     const profile = source.sparseProfile && await requireSparseProfile(detection.repositoryRoot, source.sparseProfile, control);
     const store = this.#requireStore();
@@ -952,6 +1002,20 @@ export class EphemeralWorktreeService {
       createdAt: now,
       updatedAt: now
     };
+    if (onDemand) {
+      const reservations = new CheckoutReservations(store, this.#now);
+      try {
+        return await reservations.create(creating, control);
+      } catch (error) {
+        const original = store.get(id);
+        if (original?.reservation?.phase === "creating") {
+          const rollback = new WorktreeOperationControl(undefined, CREATION_ROLLBACK_TIMEOUT_MS, this.#now);
+          await this.#validateManagedPath(original, false);
+          await reservations.release(original, rollback);
+        }
+        throw error;
+      }
+    }
     await store.set(creating, control, assertSourceCurrent);
 
     let lateGitExit: Promise<void> | undefined;
@@ -1114,6 +1178,27 @@ export class EphemeralWorktreeService {
       const store = this.#requireStore();
       let current = store.get(entry.id);
       if (current === undefined) throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree release owner changed.");
+      if (current.status === "reserved") {
+        if (poolOwner || this.#activating.has(current.id)) throw new WorktreeServiceError("SESSION_CONFLICT", "The reserved checkout is busy.");
+        await this.#validateManagedPath(current, false);
+        if (canRecycle && !await canRecycle(leaseFromEntry(current), retainForRestore) || await worktreeSourceInUse(current.path)) {
+          return Object.freeze({ status: "preserved", reason: "in_use" });
+        }
+        const reservations = new CheckoutReservations(store, this.#now);
+        if (current.reservation?.phase === "activating" || current.reservation?.phase === "prepared") {
+          current = await reservations.recover(current, control);
+        }
+        if (current.status === "reserved") {
+          if (retainForRestore) {
+            await verifyReservation(current, control);
+            return Object.freeze({ status: "preserved", reason: "restorable" });
+          }
+          await reservations.release(current, control);
+          this.#unverifiedReservations.delete(current.id);
+          await this.#removeEmptyRepositoryDirectory(current);
+          return Object.freeze({ status: "destroyed", pathRemoved: true });
+        }
+      }
       if (current.pool) {
         if (current.pool.owner !== poolOwner || current.pool.nextBranch || retainForRestore) {
           throw new WorktreeServiceError("SESSION_CONFLICT", "The pooled worktree is no longer owned by this Session.");
@@ -1446,6 +1531,13 @@ export class EphemeralWorktreeService {
     const store = this.#requireStore();
     let current = store.get(entry.id) ?? entry;
     await this.#validateManagedRecord(current);
+    if (current.status === "reserved") {
+      if (this.#activating.has(current.id)) throw new WorktreeServiceError("SESSION_CONFLICT", "The reserved checkout is busy.");
+      await this.#validateManagedPath(current, true);
+      const recovered = await new CheckoutReservations(store, this.#now).recover(current, control);
+      this.#unverifiedReservations.delete(current.id);
+      return { entry: recovered };
+    }
     control.check();
     const checkReferences = async (): Promise<void> => {
       control.check();
@@ -2759,7 +2851,7 @@ async function defaultIncludesArchivedContent(
 }
 
 function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
-  if (!isRecord(value) || hasUnsupportedKeys(value, ["sessionId", "cwd", "sourceRef", "refreshRemote", "sparseProfile"])) {
+  if (!isRecord(value) || hasUnsupportedKeys(value, ["sessionId", "cwd", "sourceRef", "refreshRemote", "sparseProfile", "onDemand"])) {
     throw invalidArgument("request", "The worktree acquisition request is invalid.");
   }
   const sessionId = validateSessionId(value["sessionId"]);
@@ -2770,6 +2862,9 @@ function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
   if (value["refreshRemote"] !== undefined && typeof value["refreshRemote"] !== "boolean") {
     throw invalidArgument("refreshRemote", "refreshRemote must be a boolean.");
   }
+  if (value["onDemand"] !== undefined && typeof value["onDemand"] !== "boolean") {
+    throw invalidArgument("onDemand", "onDemand must be a boolean.");
+  }
   const sparseProfile = value["sparseProfile"];
   if (sparseProfile !== undefined && !validSparseSelection(sparseProfile)) {
     throw invalidArgument("sparseProfile", "The sparse checkout selection is invalid.");
@@ -2777,6 +2872,7 @@ function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
   return {
     sessionId,
     cwd: value["cwd"],
+    ...(value["onDemand"] === true && { onDemand: true }),
     ...(sparseProfile && { sparseProfile: Object.freeze({ ...sparseProfile }) }),
     ...(value["sourceRef"] === undefined ? {} : { sourceRef: value["sourceRef"] }),
     ...(value["refreshRemote"] === undefined ? {} : { refreshRemote: value["refreshRemote"] })
@@ -2826,7 +2922,7 @@ function validateRemovalPreviewRequest(value: unknown): WorktreeRemovalPreviewRe
 
 function validateExactReleaseRequest(value: unknown): WorktreeExactReleaseRequest {
   if (!isRecord(value) || hasUnsupportedKeys(value, [
-    "sessionId", "leaseId", "path", "repositoryRoot", "branch", "source", "acquiredAt"
+    "sessionId", "leaseId", "path", "repositoryRoot", "branch", "source", "acquiredAt", "checkoutPending"
   ])) {
     throw invalidArgument("request", "The exact worktree release request is invalid.");
   }
@@ -2837,6 +2933,9 @@ function validateExactReleaseRequest(value: unknown): WorktreeExactReleaseReques
   const branch = value["branch"];
   const source = value["source"];
   const acquiredAt = value["acquiredAt"];
+  if (value["checkoutPending"] !== undefined && value["checkoutPending"] !== true) {
+    throw invalidArgument("checkoutPending", "The pending checkout identity is invalid.");
+  }
   if (typeof leaseId !== "string" || !ENTRY_ID_PATTERN.test(leaseId)) {
     throw invalidArgument("leaseId", "The worktree lease id is invalid.");
   }
@@ -2894,6 +2993,7 @@ function validateExactReleaseRequest(value: unknown): WorktreeExactReleaseReques
       ...(remote === undefined ? {} : { remote }),
       ...(reason === undefined ? {} : { reason })
     },
+    ...(value["checkoutPending"] === true && { checkoutPending: true as const }),
     acquiredAt: acquiredAt as number
   };
 }
@@ -2991,12 +3091,14 @@ function leaseFromEntry(entry: ManagedWorktreeEntry): WorktreeLease {
     repositoryRoot: entry.repositoryRoot,
     branch: entry.branch,
     source: Object.freeze({ ...entry.source }),
+    ...(entry.status === "reserved" && { checkoutPending: true as const }),
     acquiredAt: entry.createdAt
   });
 }
 
 function sameExactReleaseLease(lease: WorktreeLease, expected: WorktreeExactReleaseRequest): boolean {
   return lease.id === expected.leaseId
+    && lease.checkoutPending === expected.checkoutPending
     && lease.sessionId === expected.sessionId
     && samePath(lease.path, expected.path)
     && samePath(lease.repositoryRoot, expected.repositoryRoot)

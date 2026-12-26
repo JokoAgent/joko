@@ -41,6 +41,141 @@ afterEach(async () => {
 });
 
 describe("EphemeralWorktreeService", () => {
+  test.each(["complete", "sparse"])("keeps the original on-demand %s slot and commit across archive, restart and activation",
+    { timeout: 90_000 }, async kind => {
+    const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot, recycle: true });
+    unwrap(await service.initialize());
+    await git(root, ["config", "core.autocrlf", "false"]);
+    const sparseProfile = kind === "sparse" ? await addSparseProfile(root, service) : undefined;
+    const commit = (await git(root, ["rev-parse", "HEAD"])).trim();
+    const sessionId = "snapshot", request = { sessionId, cwd: root, sourceRef: "main", onDemand: true, sparseProfile };
+    const { lease } = unwrap(await service.acquire(request));
+    expect(lease.checkoutPending).toBe(true);
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    const ref = "refs/joko/reservations/" + lease.id;
+    expect((await git(root, ["rev-parse", ref])).trim()).toBe(commit);
+    expect(await gitBranchExists(root, lease.branch)).toBe(false);
+    expect(await readdir(lease.path)).toEqual([".git"]);
+    expect((await git(root, ["worktree", "list", "--porcelain"])).match(/^worktree /gmu)).toHaveLength(1);
+    expect(unwrap(await service.previewRemoval({ leaseId, sessionId }))).toEqual({ state: "active", dirty: false });
+    expect(unwrap(await service.releaseExact(exact, { retainForRestore: true }))).toMatchObject({ status: "preserved" });
+    service.dispose();
+    await writeFile(join(root, "tracked.txt"), "main moved\n");
+    await git(root, ["commit", "-am", "move the selected source"]);
+    const recovered = new EphemeralWorktreeService({ storageRoot, recycle: true });
+    unwrap(await recovered.initialize({ retainSessionIds: [sessionId] }));
+    expect(recovered.snapshot().active).toEqual([lease]);
+    expect(unwrap(await recovered.acquire(request))).toEqual({ existing: true, lease });
+    unwrap(await recovered.verifyReservation(exact));
+    expectFailure(await recovered.acquire({ ...request, onDemand: false }), "SESSION_CONFLICT");
+    expectFailure(await recovered.activateReservation({ ...exact, sessionId: "another" }), "SESSION_CONFLICT");
+    expectFailure(await recovered.activateReservation({ ...exact, checkoutPending: undefined }), "SESSION_CONFLICT");
+    expectFailure(await recovered.activateReservation(exact, { signal: AbortSignal.abort() }), "ABORTED");
+    expect(await readdir(lease.path)).toEqual([".git"]);
+    const active = unwrap(await recovered.activateReservation(exact));
+    const { checkoutPending: _pending, ...published } = lease;
+    expect(active).toEqual(published);
+    expect((await git(lease.path, ["rev-parse", "HEAD"])).trim()).toBe(commit);
+    expect((await git(lease.path, ["branch", "--show-current"])).trim()).toBe(lease.branch);
+    expect(await git(root, ["for-each-ref", "--format=%(refname)", ref])).toBe("");
+    expect(await readFile(join(active.path, "tracked.txt"), "utf8")).toBe("initial\n");
+    expect(await readFile(join(active.path, "src", "index.ts"), "utf8")).toBe("export const value = 1;\n");
+    expect(await readFile(join(root, "tracked.txt"), "utf8")).toBe("main moved\n");
+    if (sparseProfile) {
+      expect((await git(active.path, ["sparse-checkout", "list"])).trim()).toBe("src");
+      await expect(lstat(join(active.path, "other", "private.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expectFailure(await recovered.activateReservation(exact), "SESSION_CONFLICT");
+    expectFailure(await recovered.releaseExact(exact), "SESSION_CONFLICT");
+    expect(recovered.snapshot().active).toEqual([active]);
+    expect(unwrap(await recovered.release(sessionId))).toMatchObject({ status: "destroyed" });
+  });
+
+  test.each(["contents", "directory", "marker", "pin", "branch"])("protects the original on-demand checkout against a changed %s",
+    { timeout: 60_000 }, async changed => {
+    const { root, repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId: "guarded", cwd, onDemand: true }));
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    const marker = join(lease.path, ".git"), original = await readFile(marker);
+    const ref = "refs/joko/reservations/" + leaseId;
+    if (changed === "contents") await writeFile(join(lease.path, "mine"), "do not remove");
+    if (changed === "directory") {
+      await rename(lease.path, join(root, "old"));
+      await mkdir(lease.path);
+      await writeFile(marker, original);
+    }
+    if (changed === "marker") await writeFile(marker, "unrelated");
+    if (changed === "pin") {
+      await git(cwd, ["commit", "--allow-empty", "-m", "unrelated"]);
+      await git(cwd, ["update-ref", ref, "HEAD"]);
+    }
+    if (changed === "branch") await git(cwd, ["branch", lease.branch, "HEAD"]);
+    expectFailure(await service.activateReservation(exact), "SESSION_CONFLICT");
+    if (changed !== "branch") {
+      expect((await service.releaseExact(exact)).ok).toBe(false);
+      expect(await readFile(marker)).toEqual(changed === "marker" ? Buffer.from("unrelated") : original);
+      if (changed === "contents") expect(await readFile(join(lease.path, "mine"), "utf8")).toBe("do not remove");
+      if (changed === "pin") expect(await git(cwd, ["rev-parse", ref])).toBe(await git(cwd, ["rev-parse", "HEAD"]));
+      service.dispose();
+      const next = new EphemeralWorktreeService({ storageRoot });
+      unwrap(await next.initialize({ retainSessionIds: [lease.sessionId] }));
+      expect(next.snapshot()).toMatchObject({ active: [], residualCount: 1 });
+      expect((await next.verifyReservation(exact)).ok).toBe(false);
+    } else {
+      expect(unwrap(await service.releaseExact(exact))).toMatchObject({ status: "destroyed" });
+      expect(await gitBranchExists(cwd, lease.branch)).toBe(true);
+      expect(await git(cwd, ["for-each-ref", "--format=%(refname)", ref])).toBe("");
+    }
+  });
+
+  test("honors revocation after removing the on-demand marker and before writing the branch", { timeout: 60_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    const sessionId = "revoked";
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd, onDemand: true }));
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    expectFailure(await service.activateReservation(exact, { assertCurrent: () => {
+      if (!existsSync(join(lease.path, ".git"))) throw new WorktreeServiceError("ABORTED", "Owner revoked.");
+    } }), "ABORTED");
+    expect(await gitBranchExists(cwd, lease.branch)).toBe(false);
+    expect(await readdir(lease.path)).toEqual([]);
+    expect(service.snapshot().active).toEqual([]);
+    service.dispose();
+    const next = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await next.initialize({ retainSessionIds: [sessionId] }));
+    expect(next.snapshot().active).toEqual([lease]);
+    unwrap(await next.verifyReservation(exact));
+    expect(await gitBranchExists(cwd, lease.branch)).toBe(false);
+    expect(unwrap(await next.releaseExact(exact))).toMatchObject({ status: "destroyed" });
+    expect(await git(cwd, ["for-each-ref", "refs/joko/reservations/"])).toBe("");
+  });
+
+  test.each(["before", "after"])("recovers an interrupted on-demand activation %s Git registered the checkout",
+    { timeout: 60_000 }, async moment => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    const sessionId = "crash-recovery";
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd, onDemand: true }));
+    service.dispose();
+    await rewriteOnlyEntry(storageRoot, entry => ({ ...entry,
+      reservation: { ...entry["reservation"] as object, phase: "activating" } }));
+    await unlink(join(lease.path, ".git"));
+    if (moment === "after") await git(cwd, ["worktree", "add", "--no-track", "-b", lease.branch, lease.path, lease.source.commit]);
+    const next = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await next.initialize({ retainSessionIds: [sessionId] }));
+    const current = next.snapshot().active[0]!;
+    expect(current).toMatchObject({ id: lease.id, source: lease.source, path: lease.path, branch: lease.branch });
+    expect(current.checkoutPending).toBe(moment === "before" ? true : undefined);
+    expect((await readdir(lease.path)).includes("tracked.txt")).toBe(moment === "after");
+    expect(unwrap(await next.release(sessionId))).toMatchObject({ status: "destroyed" });
+    expect(await git(cwd, ["for-each-ref", "refs/joko/reservations/"])).toBe("");
+  });
+
   test.each(["clean", "dirty", "sparse", "sparse-dirty"] as const)("hibernates an exact live %s lease across restart without losing the index, checkout or private HEAD history",
     { timeout: 100_000 }, async kind => {
     const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
