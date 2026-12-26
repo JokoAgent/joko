@@ -17,7 +17,7 @@ import {
   type NativeThreadItem,
   type NativeTurn
 } from "./protocol.js";
-import { mcpToolCallErrorMessage, mcpToolCallFailed, safeIdentifier, safeJson, safePath, safeText, sleepDuration, toolIdentity } from "./translator.js";
+import { mcpToolCallErrorMessage, mcpToolCallFailed, safeIdentifier, safeJson, safeMcpResult, safePath, safeStructuredOutput, safeText, sleepDuration, toolIdentity } from "./translator.js";
 import { CODEX_FILE_CHANGE_FALLBACK, projectCodexFileChanges } from "./file-change.js";
 import { codexRejectedTurnKind, isRejectedTurnRetryClientId, nextRejectedTurnRetryClientId } from "./rejected-turn-retry.js";
 import {
@@ -430,34 +430,6 @@ function fileChangeSummary(item: NativeThreadItem): string {
   const projected = projectCodexFileChanges(item["changes"], safeText);
   if (projected !== undefined) return projected.summary;
   return CODEX_FILE_CHANGE_FALLBACK;
-}
-
-function safeMcpResult(value: JsonValue | undefined): string | undefined {
-  if (!isJsonObject(value)) return value === undefined || value === null ? undefined : safeStructuredOutput(value);
-  const parts: string[] = [];
-  if (Array.isArray(value["content"])) parts.push(safeStructuredOutput(value["content"]));
-  if (value["structuredContent"] !== undefined && value["structuredContent"] !== null) {
-    parts.push(safeJson(value["structuredContent"], 256 * 1024));
-  }
-  const output = parts.filter((part) => part.length > 0).join("\n");
-  return output.length === 0 ? undefined : safeText(output, 256 * 1024);
-}
-
-function safeStructuredOutput(value: JsonValue | undefined): string {
-  if (typeof value === "string") return safeText(value, 256 * 1024);
-  if (Array.isArray(value)) {
-    const parts = value.flatMap((part) => {
-      if (typeof part === "string") return [safeText(part, 256 * 1024)];
-      if (!isJsonObject(part)) return [];
-      if (typeof part["text"] === "string") return [safeText(part["text"], 256 * 1024)];
-      const type = typeof part["type"] === "string" ? part["type"] : "structured";
-      if (/image/i.test(type)) return ["[image output]"];
-      if (/audio/i.test(type)) return ["[audio output]"];
-      return [safeJson(part, 32 * 1024)];
-    });
-    return safeText(parts.join("\n") || "[structured output unavailable]", 256 * 1024);
-  }
-  return value === undefined ? "" : safeJson(value, 256 * 1024);
 }
 
 function userMessageBlocks(item: NativeThreadItem, observeInlineImage?: (blockIndex: number, url: unknown) => void): readonly MessageBlock[] {

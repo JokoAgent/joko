@@ -11,7 +11,7 @@ import {
   type SubagentUsage
 } from "@joko/core";
 import { isJsonObject, type JsonObject, type JsonValue, type NativeThread } from "./protocol.js";
-import { safeText, sleepDuration } from "./translator.js";
+import { displayMcpCall, safeText, sleepDuration } from "./translator.js";
 import { codexTokenCounts, codexTokenKeys } from "./token-usage.js";
 
 const MAXIMUM_RUNS = 2_048;
@@ -1116,8 +1116,9 @@ function toolDescriptor(item: JsonObject): ToolActivity | undefined {
     }
     case "mcpToolCall": {
       const server = boundedText(item["server"], 96) ?? "mcp";
-      const tool = boundedText(item["tool"], 96) ?? "tool";
-      return { type, name: server + "/" + tool, failed: failed || (item["error"] !== null && item["error"] !== undefined), detail: toolArgumentDetail(item) };
+      const call = displayMcpCall(item);
+      const tool = boundedText(call["tool"], 96) ?? "tool";
+      return { type, name: server + "/" + tool, failed: failed || (item["error"] !== null && item["error"] !== undefined), detail: toolArgumentDetail(call) };
     }
     case "dynamicToolCall":
       return { type, name: boundedText(item["tool"], 128) ?? "tool", failed: item["success"] === false || failed, detail: toolArgumentDetail(item) };

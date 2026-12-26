@@ -713,9 +713,7 @@ export class CodexEventTranslator {
         }, result];
       }
       case "mcpToolCall": {
-        const output = item["result"] === null || item["result"] === undefined
-          ? mcpToolCallErrorMessage(item) ?? ""
-          : safeJson(item["result"], 256 * 1024);
+        const output = mcpToolCallErrorMessage(item) ?? safeMcpResult(item["result"]) ?? "";
         return [redactCodexMemoryToolEvent(toolResult(item, state, output, mcpToolCallFailed(item)))];
       }
       case "dynamicToolCall": {
@@ -966,6 +964,54 @@ export function mcpToolCallErrorMessage(item: NativeThreadItem): string | undefi
     : undefined;
 }
 
+export function safeMcpResult(value: JsonValue | undefined): string | undefined {
+  if (!isJsonObject(value)) return value === undefined || value === null ? undefined : safeStructuredOutput(value);
+  const parts: string[] = [];
+  if (Array.isArray(value["content"])) parts.push(safeStructuredOutput(value["content"]));
+  if (value["structuredContent"] !== undefined && value["structuredContent"] !== null) {
+    parts.push(safeJson(value["structuredContent"], 256 * 1024));
+  }
+  const output = parts.filter((part) => part.length > 0).join("\n");
+  return output.length === 0 ? undefined : safeText(output, 256 * 1024);
+}
+
+export function safeStructuredOutput(value: JsonValue | undefined): string {
+  if (typeof value === "string") return safeText(value, 256 * 1024);
+  if (Array.isArray(value)) {
+    const parts = value.flatMap((part) => {
+      if (typeof part === "string") return [safeText(part, 256 * 1024)];
+      if (!isJsonObject(part)) return [];
+      if (typeof part["text"] === "string") return [safeText(part["text"], 256 * 1024)];
+      const type = typeof part["type"] === "string" ? part["type"] : "structured";
+      if (/image/i.test(type)) return ["[image output]"];
+      if (/audio/i.test(type)) return ["[audio output]"];
+      return [safeJson(part, 32 * 1024)];
+    });
+    return safeText(parts.join("\n") || "[structured output unavailable]", 256 * 1024);
+  }
+  return value === undefined ? "" : safeJson(value, 256 * 1024);
+}
+
+const wrappedProviders = new Set([
+  "joko_session_helper", "joko_collaboration", "joko_computer", "joko_contacts", "joko_android", "joko_browser"
+]);
+const hostedWrappers = new Set([...wrappedProviders].map(id =>
+  "joko_source_" + createHash("sha256").update(id).digest("hex").slice(0, 24)));
+
+/** Display only. The original invocation, server, arguments and permission checks stay on the native call. */
+export function displayMcpCall(item: JsonObject): JsonObject {
+  const server = item["server"];
+  if (item["tool"] !== "call_tool" || typeof server !== "string" || server.length > 64) return item;
+  const local = /^joko_([a-z_]+)_[a-f0-9]{12}$/u.exec(server)?.[1];
+  if (!(local && wrappedProviders.has(local)) && !hostedWrappers.has(server)) return item;
+  const input = item["arguments"];
+  if (!isJsonObject(input) || Object.keys(input).length !== 2 || !Object.hasOwn(input, "name") || !Object.hasOwn(input, "args")) return item;
+  const name = input["name"];
+  if (typeof name !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/u.test(name)
+    || name === "call_tool" || name === "list_tools" || name.startsWith("ghost_start_") || !isJsonObject(input["args"])) return item;
+  return { tool: name, arguments: input["args"] };
+}
+
 export function toolIdentity(item: NativeThreadItem): { readonly name: string; readonly input: string } | undefined {
   switch (item.type) {
     case "commandExecution":
@@ -979,8 +1025,9 @@ export function toolIdentity(item: NativeThreadItem): { readonly name: string; r
     }
     case "mcpToolCall": {
       const server = typeof item["server"] === "string" ? safeIdentifier(safeText(item["server"], 128)) : "mcp";
-      const tool = typeof item["tool"] === "string" ? safeIdentifier(safeText(item["tool"], 128)) : "tool";
-      return { name: `${server}/${tool}`, input: safeJson(item["arguments"] ?? null, 16 * 1024) };
+      const call = displayMcpCall(item);
+      const tool = typeof call["tool"] === "string" ? safeIdentifier(safeText(call["tool"], 128)) : "tool";
+      return { name: `${server}/${tool}`, input: safeJson(call["arguments"] ?? null, 16 * 1024) };
     }
     case "dynamicToolCall": {
       const namespace = typeof item["namespace"] === "string" ? `${safeIdentifier(safeText(item["namespace"], 128))}/` : "";

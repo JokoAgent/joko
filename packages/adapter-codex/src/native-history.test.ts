@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NATIVE_HISTORY_USER_IMAGES_FIELD } from "@joko/core";
 import { describe, expect, it, vi } from "vitest";
 import { codexNativeDispatchFingerprint, materializeCodexHistoryImages, projectCodexNativeHistory } from "./native-history.js";
@@ -5,6 +6,61 @@ import type { JsonObject, NativeThread, NativeThreadItem } from "./protocol.js";
 import { CodexEventTranslator, createTranslatorState } from "./translator.js";
 
 describe("Codex native history projection", () => {
+  it.each(["joko_joko_session_helper_a07305b8fd52",
+    "joko_source_" + createHash("sha256").update("joko_session_helper").digest("hex").slice(0, 24)])(
+    "projects the selected built-in action consistently on start, progress, completion and reopen (%s)", server => {
+      const item: NativeThreadItem = { type: "mcpToolCall", id: "call", server, tool: "call_tool", status: "completed",
+        arguments: { name: "search_chat_history", args: { query: "deploy" } }, result: { content: [{ type: "text", text: "found" }] } };
+      const before = structuredClone(item);
+      const translator = new CodexEventTranslator(), state = createTranslatorState("thread");
+      const params = { threadId: "thread", turnId: "turn", item };
+      const events = [
+        ...translator.translate("item/started", params, state),
+        ...translator.translate("item/mcpToolCall/progress", { ...params, itemId: item.id, message: "reading" }, state),
+        ...translator.translate("item/completed", params, state)
+      ];
+      const name = server + "/search_chat_history";
+      expect(events).toMatchObject([
+        { type: "tool_start", callId: "call", name, input: '{"query":"deploy"}' },
+        { type: "tool_update", callId: "call", name, output: "reading" },
+        { type: "tool_result", callId: "call", name, isError: false }
+      ]);
+      const history = projectCodexNativeHistory({ id: "thread", turns: [{ id: "turn", status: "completed", items: [item] }] },
+        { maximumEvents: 10 });
+      expect(history.events.filter(event => event.projectionKind.startsWith("tool_")).map(event => event.payload)).toEqual([events[0], events[2]]);
+      expect(item).toEqual(before);
+    });
+
+  it("keeps binary MCP parts out of text on completion and reopen while retaining the original response", () => {
+    const item: NativeThreadItem = { id: "capture", type: "mcpToolCall", server: "records", tool: "capture", status: "completed",
+      result: { content: [{ type: "image", data: "private-image" }, { type: "text", text: "Captured." },
+        { type: "audio", data: "private-audio" }], structuredContent: { count: 2 } } };
+    const before = structuredClone(item);
+    const live = new CodexEventTranslator().translate("item/completed", { threadId: "thread", turnId: "turn", item }, createTranslatorState("thread"));
+    const history = projectCodexNativeHistory({ id: "thread", turns: [{ id: "turn", status: "completed", items: [item] }] },
+      { maximumEvents: 10 });
+    const output = '[image output]\nCaptured.\n[audio output]\n{"count":2}';
+    expect(live).toEqual([{ type: "tool_result", name: "records/capture", callId: "capture", output, isError: false }]);
+    expect(history.events.find(event => event.projectionKind === "tool_result")?.payload).toEqual(live[0]);
+    expect(item).toEqual(before);
+  });
+
+  it("preserves external or malformed wrapper identities and arguments", () => {
+    const server = "joko_joko_session_helper_a07305b8fd52";
+    const valid = { name: "search_chat_history", args: { query: "activity" } };
+    for (const [source, input] of [
+      ["external", valid], [server + "_other", valid], ["joko_joko_memory_a07305b8fd52", valid],
+      ["joko_source_123456789123456789123456", valid], [server, { name: valid.name }], [server, { ...valid, name: "ghost_start_example" }],
+      [server, { ...valid, extra: true }], [server, { ...valid, args: [] }],
+      [server, { ...valid, name: "call_tool" }], [server, { ...valid, name: "list_tools" }],
+      [server, { ...valid, name: " search_chat_history " }], [server, { ...valid, name: "fake/name" }]
+    ] as [string, JsonObject][]) {
+      const item: NativeThreadItem = { type: "mcpToolCall", id: "call", server: source, tool: "call_tool", arguments: input };
+      expect(new CodexEventTranslator().translate("item/started", { threadId: "thread", turnId: "turn", item }, createTranslatorState("thread")))
+        .toMatchObject([{ type: "tool_start", name: source + "/call_tool", input: JSON.stringify(input) }]);
+    }
+  });
+
   it.each(["memory_scopes", "memory_list", "memory_read", "memory_search", "memory_write", "memory_delete",
     "memory_review", "memory_consolidate"])("withholds built-in %s payloads live and on reopen, not from the native caller", tool => {
     const server = "joko_joko_memory_a07305b8fd52", name = server + "/" + tool;
