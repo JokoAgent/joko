@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
-import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { DeviceKind, OperationState } from "@joko/contracts";
+import { CODEX_LIKE_PROFILE, PI_LIKE_PROFILE } from "@joko/testkit";
+import { DeviceKind, OperationMutationSchema, OperationState } from "@joko/contracts";
 import { OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -133,6 +134,55 @@ mountedIt("queues ordinary inputs offline and delivers their original operations
     await expect.poll(() => inputDraft(reopened, sessionId), { timeout: 15_000 }).toEqual({ current: "Untouched newer local draft" });
     expect(await reopened.locator(".composer-rich-editor__content").count()).toBe(0);
   } finally { release?.(); await context?.close(); await fixture.close(); }
+});
+
+mountedIt.each(["archiveTarget", "deleteTarget"] as const)("sends the retained draft to a dialogue on the original backend after %s", { timeout: 90_000 }, async change => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [CODEX_LIKE_PROFILE, PI_LIKE_PROFILE], distinctBackendWorkspaceIds: true });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const manager = await fixture.pair("Project manager", DeviceKind.WEB), browserName = "Original draft owner";
+    const targetId = fixture.targetId(PI_LIKE_PROFILE.id), store = fixture.application.store;
+    const readForm = async () => (await manager.clients.composerDraft.getComposerDraft({
+      newComposer: { serverId: fixture.application.serverId }, includeDraft: true
+    })).state;
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await page.goto(`${fixture.baseUrl}/#/tasks/new?target=${encodeURIComponent(targetId)}`);
+    await pairMountedNode(page, fixture, browserName);
+    const owner = store.listConnections().find(connection => connection.state === "active" && connection.name === browserName)!;
+    const source = `Submit this draft once after ${change}`;
+    const pane = page.locator(".new-task-page"), editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
+    const location = pane.locator(".new-task-composer__meta > span").first();
+    await expect.poll(() => location.textContent(), { timeout: 15_000 }).toBe(`${PI_LIKE_PROFILE.displayName} workspace`);
+    await editor.fill(source);
+    await expect.poll(readForm, { timeout: 15_000 }).toMatchObject({ writerDeviceId: owner.deviceId, draft: {
+      spans: [{ value: { case: "text", value: source } }]
+    } });
+    const retired = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: change === "archiveTarget" ? { case: "archiveTarget", value: { targetId, archived: true } }
+        : { case: "deleteTarget", value: { targetId, deleteManagedWorkspace: false } }
+    }));
+    expect(retired.state).toBe(OperationState.SUCCEEDED);
+    await expect.poll(() => location.textContent(), { timeout: 15_000 }).toBe("Dialogue (not in a project)");
+    expect(await editor.textContent()).toBe(source);
+    await pane.getByRole("button", { name: "Send", exact: true }).click();
+    const timeline = page.locator(".timeline[data-timeline-session-id]");
+    await timeline.waitFor({ state: "visible" });
+    const sessionId = (await timeline.getAttribute("data-timeline-session-id"))!;
+    expect(new URL(page.url()).hash).toContain(`/tasks/${encodeURIComponent(sessionId)}`);
+    await expect.poll(() => store.listQueueItems({ sessionId }).map(item => item.body.text), { timeout: 15_000 }).toEqual([source]);
+    const [item] = store.listQueueItems({ sessionId });
+    expect(store.getOperation(item!.operationId).connectionId).toBe(owner.id);
+    const { session } = await manager.clients.session.getSession({ sessionId });
+    const original = store.getSession(sessionId).descriptor;
+    expect(session?.projectId).toBeUndefined();
+    expect(session?.targetId).not.toBe(targetId);
+    expect(session).toMatchObject({ backendId: PI_LIKE_PROFILE.id, targetId: original.targetId, nativeBinding: {
+      backendId: PI_LIKE_PROFILE.id, opaqueReference: original.binding.opaqueRef, runtimeGeneration: BigInt(original.binding.generation)
+    } });
+    expect(store.getTarget(original.targetId).descriptor).toMatchObject({ backendId: PI_LIKE_PROFILE.id, managed: true, trusted: false });
+    expect(store.listSessions({ includeArchived: true }).map(row => row.descriptor.id)).toEqual([sessionId]);
+  } finally { await browser?.close(); await fixture.close(); }
 });
 
 mountedIt.each(["project", "dialogue", "linked worktree"] as const)("creates independent queued %s tasks and submits their first messages after reconnecting outside the editor", { timeout: 120_000 }, async kind => {

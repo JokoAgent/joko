@@ -717,6 +717,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     });
   };
   const selected = selection?.kind === "target" ? snapshot.targets.find((target) => target.id === selection.targetId) : undefined;
+  // A deletion drops the Target from the snapshot before the dialogue fallback runs.
+  const selectedProjectBackend = useRef<{ owner: string; targetId: string; backendId: string } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const owner = pairedPin ?? profileScope;
+    const previous = selectedProjectBackend.current;
+    if (selected) selectedProjectBackend.current = { owner, targetId: selected.id, backendId: selected.backendId };
+    else if (selection?.kind !== "target" || previous?.owner !== owner || previous.targetId !== selection.targetId) {
+      selectedProjectBackend.current = undefined;
+    }
+  }, [selection, selected, pairedPin, profileScope]);
   const unavailableDialogueBackend = selection?.kind === "dialogue"
     ? unavailableRemoteDialogueBackend(snapshot.backends, snapshot.settings.backendSettings, selection.backendId) : undefined;
   const backend = selection?.kind === "dialogue"
@@ -1492,7 +1502,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (selection?.kind !== "target" || !hydrated || hydratedProfileScope !== profileScope || submittingRef.current
       || voice.active || contactsDraft || recommendationNonce || preparationRef.current?.adoptOperationId !== undefined
       || controller.state.connectionState !== "connected" || !retiredNewTaskProject(snapshot, selection.targetId)) return;
-    const workspaceBackend = snapshot.targets.find(target => target.id === selection.targetId)?.backendId;
+    const workspaceBackend = selectedProjectBackend.current?.backendId;
     const preferredBackend = workspaceBackend ?? readAppDefaultModelPreference(controller.state.activeProfile?.serverId).current?.backendId;
     const fallback = eligibleDialogueBackends.find(backend => backend.id === preferredBackend) ?? eligibleDialogueBackends[0];
     if (!fallback) return;

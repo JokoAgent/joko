@@ -117,7 +117,8 @@ describe("new-task native draft recovery", () => {
     const api = controller({ discover: async () => [], draft });
     const submit = vi.fn(async () => undefined), view = await renderPage(api, submit);
     const original = api.state.snapshot;
-    const changed = { ...original, revision: 2n, targets: disposition === "archived"
+    const alternate = { ...original.backends[0]!, id: "backend-other", name: "Other backend" };
+    const changed = { ...original, revision: 2n, backends: [alternate, ...original.backends], targets: disposition === "archived"
       ? original.targets.map(target => target.id === "target-1" ? { ...target, archived: true } : target)
       : original.targets.filter(target => target.id !== "target-1") };
     const originalDocument = latestEditorProps!.document!;
