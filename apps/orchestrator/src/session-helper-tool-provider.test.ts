@@ -419,6 +419,56 @@ describe("SessionHelperToolBridgeProvider", () => {
     });
   });
 
+  it("pins and snoozes the original local tasks in order with exact failure boundaries and no model turn", async () => {
+    const { store, hostState } = fixture();
+    const refresh = vi.fn(), current = vi.fn();
+    const host = { ...hostState, canSnoozeSession: (task: ReturnType<typeof store.getSession>) => task.descriptor.id !== "session-u" };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
+      refreshPinnedSummary: refresh, now: () => NOW + 10_000 });
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: current };
+    const act = (name: string, ids: string[], until?: string) =>
+      callNested(provider, name, { session_ids: ids, ...(until && { until }) }, owner);
+    const tasks = ["session-c", "session-b"];
+    expect(errorData(await callNested(provider, "pin_sessions", { session_ids: tasks }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    for (const ids of [["session-c", "local::session-c"], ["session-c", "remote::session-b"]]) {
+      expect(errorData(await act("pin_sessions", ids))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(refresh).not.toHaveBeenCalled();
+    expect(resultData(await act("pin_sessions", tasks))).toEqual({ count: 2, changed: tasks.map(session_id => ({ session_id, pinned: true })) });
+    expect(refresh.mock.calls).toEqual(tasks.map(id => [id]));
+    expect(resultData(await act("pin_sessions", ["local::session-b"]))).toMatchObject({ count: 1 });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(errorData(await act("unpin_sessions", ["session-b", "missing", "session-c"]))).toMatchObject({
+      errorCode: "NOT_FOUND", data: { partial: true, changed: [{ session_id: "session-b", pinned: false }],
+        failed_session_id: "missing", remaining_session_ids: ["session-c"] }
+    });
+    expect(store.getSession("session-b").descriptor.pinned).toBe(false);
+    expect(store.getSession("session-c").descriptor.pinned).toBe(true);
+    const deadline = new Date(NOW + 86_400_000).toISOString();
+    for (const invalid of [new Date(NOW).toISOString(), deadline.slice(0, -1), new Date(NOW + 367 * 86_400_000).toISOString()]) {
+      expect(errorData(await act("snooze_sessions", tasks, invalid))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await act("snooze_sessions", ["session-c", "session-u"], deadline))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(store.getSession("session-c").descriptor.snooze).toBeUndefined();
+    for (const until of [deadline, "indefinite", "cancel"]) {
+      const snoozed_until = until === "cancel" ? null : until;
+      expect(resultData(await act("snooze_sessions", tasks, until))).toMatchObject({
+        count: 2, snoozed_until, changed: tasks.map(session_id => ({ session_id, snoozed_until }))
+      });
+      for (const sessionId of tasks) {
+        const task = store.getSession(sessionId).descriptor;
+        if (until === "cancel") expect(task.snooze).toBeUndefined();
+        else {
+          expect(task.snooze?.setAt).toBe(NOW + 10_000);
+          expect(task.snooze?.until).toBe(until === "indefinite" ? undefined : Date.parse(deadline));
+        }
+        expect(task.pinned).toBe(sessionId === "session-c");
+        expect(store.listRuns({ sessionId })).toEqual([]);
+      }
+    }
+    expect(current).toHaveBeenCalled();
+  });
+
   it("previews and confirmation-fences batch rename, then atomically archives and restores", async () => {
     const { store, provider } = fixture();
     const preview = resultData(await callNested(provider, "rename_sessions", {
