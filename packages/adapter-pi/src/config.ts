@@ -876,7 +876,7 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   if (metadata.reasoningOffEffort !== undefined && metadata.reasoningOffEffort !== "none") invalid();
   for (const value of [metadata.supportsImages, metadata.supportsTools, metadata.supportsFastMode]) if (value !== undefined && typeof value !== "boolean") invalid();
   if (metadata.defaultEffort !== undefined && metadata.defaultEffort !== null
-    && !["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(metadata.defaultEffort)) invalid();
+    && !["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].includes(metadata.defaultEffort)) invalid();
 }
 
 function assertEnvironmentName(value: string): void {

@@ -1042,6 +1042,36 @@ describe("ProviderCatalogManager", () => {
     } finally { store.close(); }
   });
 
+  it("retains discovered persistent effort only for its Codex Responses route across catalog reopen and retirement", async () => {
+    const { store, credentials } = await fixture();
+    const open = () => {
+      const catalog = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      catalog.initialize();
+      return catalog;
+    };
+    const catalog = open();
+    await catalog.upsert({ backendId: "codex", credentialOrigin: "http://127.0.0.1:11434", displayName: "Local", enabled: true,
+      kind: "local_keyless", credentialBindings: {}, supportsLogin: false, supportsLogout: false, supportsRefresh: false,
+      provider: { id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-responses", keyless: true,
+        models: [{ id: "main" }, { id: "off", reasoning: false }, { id: "mapped", reasoning: true, thinkingLevelMap: { persistent: null } },
+          { id: "compat", api: "openai-completions" }] } });
+    const refresh = (provider: ProviderCatalogManager, supportedEfforts: string[]) =>
+      provider.discoverProviderModels("codex", "local", (async () => Response.json({
+        data: ["main", "off", "mapped", "compat"].map(id => ({ id, reasoning: { supportedEfforts, defaultEffort: supportedEfforts.at(-1) } }))
+      })) as typeof fetch);
+    await refresh(catalog, ["low", "max", "ultra", "persistent"]);
+    const reopened = open();
+    const read = (id: string) => reopened.resolveSessionModel("codex", "local", id);
+    expect(read("main")).toMatchObject({ reasoning: true, defaultEffort: "persistent",
+      thinkingLevelMap: { low: "low", max: "max", ultra: "ultra", persistent: "persistent" } });
+    expect(read("mapped")?.thinkingLevelMap?.["persistent"]).toBeNull();
+    expect(read("off")?.reasoning).toBe(false);
+    expect(read("compat")?.thinkingLevelMap?.["persistent"]).toBeUndefined();
+    await refresh(reopened, ["low"]);
+    expect(read("main")?.thinkingLevelMap?.["persistent"]).toBeUndefined();
+    expect(read("main")?.defaultEffort).toBe("low");
+  });
+
   it("persists newly discovered capabilities through restart and the actual native generation without changing declared models", async () => {
     const { root, store, credentials } = await fixture();
     const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();

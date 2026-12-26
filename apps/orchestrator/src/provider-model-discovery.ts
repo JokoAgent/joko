@@ -261,7 +261,7 @@ function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Rea
   return result as DiscoveredProviderModelMetadata;
 }
 
-const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 function copilotEndpointApi(endpoints: unknown): DiscoveredProviderModelMetadata["nativeApi"] {
   if (!Array.isArray(endpoints)) return undefined;
   if (endpoints.includes("/responses")) return "openai-responses";

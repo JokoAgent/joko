@@ -2,12 +2,31 @@ import {
   PI_EDITABLE_MODEL_METADATA_FIELDS, PI_MODEL_METADATA_FIELDS, supportedPiThinkingLevels,
   type PiManagedModel, type PiModelDiscoveryMetadata, type PiModelMetadataField, type PiSupportedApi
 } from "@joko/adapter-pi";
+import { CODEX_RESPONSES_EFFORTS } from "@joko/adapter-codex/cli-version";
 import { publicModelNativeApi, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel } from "@joko/contracts";
 
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Project defaults for discovered members of the exact public connection. */
 export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string | undefined, backend: string,
+  api: PiSupportedApi | undefined): PiManagedModel {
+  const effective = catalogDefaults(model, endpoint, backend, api);
+  const live = effective.discoveredMetadata;
+  if (backend !== "codex" || (effective.api ?? api) !== "openai-responses"
+    || !live?.efforts || live.nativeApi && live.nativeApi !== "openai-responses"
+    || effective.metadataOverrides?.includes("thinkingLevelMap")
+    || effective.metadataOverrides?.includes("reasoning") && !effective.reasoning) return effective;
+  // Raw catalog evidence survives storage independently of Pi's selectable enum.
+  const extra = CODEX_RESPONSES_EFFORTS.filter(level => live.efforts!.includes(level));
+  if (!extra.length) return effective;
+  const preferred = live.defaultEffort;
+  return { ...effective, reasoning: true,
+    thinkingLevelMap: { ...effective.thinkingLevelMap, ...Object.fromEntries(extra.map(level => [level, level])) },
+    ...(preferred && extra.includes(preferred) && !effective.metadataOverrides?.includes("defaultEffort") ? { defaultEffort: preferred } : {})
+  };
+}
+
+function catalogDefaults(model: PiManagedModel, endpoint: string | undefined, backend: string,
   api: PiSupportedApi | undefined): PiManagedModel {
   const live = model.discoveredMetadata;
   if (live === undefined || endpoint === undefined) return model;
@@ -115,7 +134,7 @@ export function materializeDiscoveredModel(model: PiManagedModel, metadata = mod
     ...(metadata.outputModalities === undefined ? {} : { declaredOutputModalities: metadata.outputModalities }),
     ...(metadata.supportsTools === undefined ? {} : { supportsTools: metadata.supportsTools }),
     ...(metadata.supportsFastMode === undefined ? {} : { supportsFastMode: metadata.supportsFastMode }),
-    ...(thinkingLevelMap === undefined ? {} : { reasoning: levels!.some(level => level !== "ultra"), thinkingLevelMap }),
+    ...(thinkingLevelMap === undefined ? {} : { reasoning: levels!.some(level => thinkingLevels.includes(level)), thinkingLevelMap }),
     ...(metadata.defaultEffort == null ? {} : { defaultEffort: metadata.defaultEffort }),
     ...user,
     ...(overrides.has("contextWindow") ? { contextWindowSource: model.contextWindowSource ?? "declared" } : {}),
