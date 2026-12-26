@@ -75,8 +75,17 @@ mountedIt("retries a failed sidebar search from the keyboard without remounting 
   const local = await page.evaluate(() => sessionStorage.getItem("joko.sidebarDiagnostics.v1"));
   expect(JSON.parse(local ?? "[]")).toEqual([{ owner: expect.stringMatching(/^[a-f0-9]{64}$/u),
     component: "SidebarTaskList", kind: "Error", at: expect.any(Number), count: 1 }]);
-  await page.goto(new URL("/#/settings/about/diagnostics", page.url()).href);
+  // Leave search through the actual sidebar, keeping the same tab and
+  // profile. Verify the report both before and after the subsection link.
+  await search.press("Escape");
+  await page.locator(".sidebar__utility").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "About", exact: true }).click();
   const diagnostics = page.locator("#settings-subsection-diagnostics");
+  await diagnostics.waitFor({ state: "visible" });
+  expect(await page.evaluate(() => sessionStorage.getItem("joko.sidebarDiagnostics.v1"))).toBe(local);
+  await diagnostics.getByText("SIDEBAR_RENDER_FAILED", { exact: true }).waitFor();
+  await page.goto(new URL("/#/settings/about/diagnostics", page.url()).href);
+  await page.waitForURL(/#\/settings\/about\/diagnostics$/u);
   await diagnostics.getByText("SIDEBAR_RENDER_FAILED", { exact: true }).waitFor();
   expect(await diagnostics.textContent()).toContain("SidebarTaskList · Error × 1");
   expect(await diagnostics.textContent()).not.toContain("Result rendering failed");
