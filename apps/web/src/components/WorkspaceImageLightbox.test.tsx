@@ -331,6 +331,42 @@ describe("WorkspaceImageLightbox gallery surface", () => {
     expect(wrap.style.transform).toBe(beforeError);
   });
 
+  it("preserves completed edits through same-image retries but retires pending contact and dispatch", async () => {
+    const browser = imageBrowser(document);
+    const bytes = deferred<Blob>();
+    browser.fetchSource.mockResolvedValueOnce({ ok: true, blob: () => bytes.promise } as Response);
+    const send = vi.fn(async (_file: File) => undefined);
+    const render = (status: "ready" | "error" | "loading") => <WorkspaceImageLightbox ownerKey="draft" src="blob:retry"
+      name="retry.png" status={status} startAnnotating labels={labels} onClose={vi.fn()} onDownload={vi.fn()} onSendToChat={send} />;
+    const root = mount(render("ready"));
+    const wrap = imageGestureSurface();
+    const button = (label: string) => document.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!;
+    pointer(wrap, "pointerdown", 1, 120, 110, "pen");
+    pointer(wrap, "pointerup", 1, 120, 110, "pen");
+    expect(wrap.querySelectorAll("g")).toHaveLength(1);
+    await act(async () => button("Send").click());
+    expect(browser.fetchSource).toHaveBeenCalledOnce();
+    pointer(wrap, "pointerdown", 2, 200, 190, "pen");
+    expect(wrap.querySelectorAll("g")).toHaveLength(2);
+    for (const status of ["error", "loading"] as const) {
+      act(() => root.render(render(status)));
+      expect(wrap.querySelector("svg")).toBeNull();
+      expect(button("Send").disabled).toBe(true);
+      expect(button("Undo").disabled).toBe(true);
+      act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true })));
+    }
+    act(() => root.render(render("ready")));
+    imageGestureSurface();
+    pointer(wrap, "pointerup", 2, 200, 190, "pen");
+    await act(async () => bytes.resolve(new Blob(["old response"], { type: "image/png" })));
+    expect(send).not.toHaveBeenCalled();
+    expect(browser.encode).not.toHaveBeenCalled();
+    expect(wrap.querySelectorAll("g")).toHaveLength(1);
+    expect(button("Send").disabled).toBe(false);
+    act(() => button("Undo").click());
+    expect(wrap.querySelector("path")).toBeNull();
+  });
+
   it("reserves annotation strokes for one pointer and uses two touches only to transform the image", () => {
     mount(<WorkspaceImageLightbox ownerKey="gallery" src="blob:image" name="render.png" labels={labels} showZoomControls
       onClose={() => undefined} onDownload={() => undefined} onSendToChat={() => undefined} />);

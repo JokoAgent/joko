@@ -145,7 +145,12 @@ export function WorkspaceImageLightbox({
 }: WorkspaceImageLightboxProps): JSX.Element {
   const ownerDocument = returnFocus?.ownerDocument ?? document;
   const ownerWindow = ownerDocument.defaultView ?? window;
-  const scope = useMemo(() => ({ active: false }), [ownerKey, src, name, mediaType, status, ownerDocument, returnFocus, annotationEdit?.initialStrokes]);
+  // Loading and retry retire asynchronous actions, but the same image still owns its
+  // viewport, committed marks and undo history.
+  const [, refreshMarks] = useReducer((revision: number) => revision + 1, 0);
+  const editor = useMemo(() => new ImageMarkEditor(normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes) ?? [],
+    ownerWindow, refreshMarks), [ownerKey, src, name, mediaType, ownerDocument, ownerWindow, returnFocus, annotationEdit?.initialStrokes]);
+  const scope = useMemo(() => ({ active: false }), [editor, status]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const [discardRequest, setDiscardRequest] = useState<{ readonly scope: typeof scope; readonly close: boolean }>();
@@ -186,9 +191,6 @@ export function WorkspaceImageLightbox({
   annotatingRef.current = annotating;
   const [spaceHeld, setSpaceHeld] = useState(false);
   const spaceHeldRef = useRef(false);
-  const [, refreshMarks] = useReducer((revision: number) => revision + 1, 0);
-  const editor = useMemo(() => new ImageMarkEditor(normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes) ?? [],
-    ownerWindow, refreshMarks), [scope]);
   const shortcutRef = useRef({ copy: () => {}, submit: () => {} });
   const [naturalSize, setNaturalSize] = useState<{ readonly width: number; readonly height: number }>();
   const [menu, setMenu] = useState<{ readonly x: number; readonly y: number }>();
@@ -316,7 +318,7 @@ export function WorkspaceImageLightbox({
         if (event.key !== "Tab") return;
       }
       if (event.key !== "Tab" && event.target instanceof ownerWindow.Element && event.target.closest("textarea, input, [contenteditable=true]")) return;
-      if (annotatingRef.current && menuRef.current === undefined && !discardRequestRef.current && event.key !== "Tab") {
+      if (imageRef.current && annotatingRef.current && menuRef.current === undefined && !discardRequestRef.current && event.key !== "Tab") {
         const submit = (event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.repeat;
         const copy = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "c" && ownerWindow.getSelection()?.isCollapsed;
         const enterButton = event.key === "Enter" && event.target instanceof ownerWindow.Element && event.target.closest("button");
@@ -332,7 +334,7 @@ export function WorkspaceImageLightbox({
       if (event.code === "Space" || event.key === " ") {
         const target = event.target;
         const exempt = target instanceof ownerWindow.Element && target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), button, a[href], [role='button'], [role='menuitem'], [role='checkbox'], [role='textbox']") !== null;
-        if (annotatingRef.current && !exempt) {
+        if (imageRef.current && annotatingRef.current && !exempt) {
           event.preventDefault();
           spaceHeldRef.current = true;
           setSpaceHeld(true);
@@ -375,7 +377,7 @@ export function WorkspaceImageLightbox({
         else currentGallery.onNext();
         return;
       }
-      if (event.key !== "+" && event.key !== "=" && event.key !== "-" && event.key !== "_" && event.key !== "0") return;
+      if (!imageRef.current || event.key !== "+" && event.key !== "=" && event.key !== "-" && event.key !== "_" && event.key !== "0") return;
       event.preventDefault();
       event.stopImmediatePropagation();
       setViewport((current) => {
@@ -430,9 +432,16 @@ export function WorkspaceImageLightbox({
   useLayoutEffect(() => {
     if (ready) return;
     releasePointers();
+    editor.unpeek(true);
+    editor.shift(false);
+    spaceHeldRef.current = false;
+    imageClickRef.current = false;
+    setSpaceHeld(false);
+    setNaturalSize(undefined);
+    setMenu(undefined);
     setPinching(false);
     setDrag(undefined);
-  }, [ready, releasePointers]);
+  }, [editor, ready, releasePointers]);
 
   useEffect(() => {
     if (!annotating) { spaceHeldRef.current = false; setSpaceHeld(false); }
@@ -444,6 +453,7 @@ export function WorkspaceImageLightbox({
     const onWheel = (event: WheelEvent): void => {
       if (closingRef.current || !scopeRef.current.active || discardRequestRef.current !== undefined) return;
       event.preventDefault();
+      if (!imageRef.current) return;
       const current = viewportRef.current;
       const source = event.ctrlKey || event.metaKey ? "mouse" : wheelSourceRef.current({
         deltaMode: event.deltaMode, deltaX: event.deltaX, deltaY: event.deltaY, shiftKey: event.shiftKey,
@@ -801,7 +811,7 @@ export function WorkspaceImageLightbox({
         }}
         onError={() => { if (scope.active && scopeRef.current === scope) onImageError?.(); }}
       />}
-      {naturalSize !== undefined && allStrokes.length > 0 && <svg
+      {ready && naturalSize !== undefined && allStrokes.length > 0 && <svg
         viewBox={`0 0 ${naturalSize.width} ${naturalSize.height}`}
         preserveAspectRatio="none"
         aria-hidden="true"
@@ -829,15 +839,15 @@ export function WorkspaceImageLightbox({
       {hasSend && <LightboxMenuItem label={labels.sendToChat} disabled={busy || !ready} icon={<MessageSquarePlus />} onClick={() => { setMenu(undefined); send(); }} />}
     </div>}
 
-    {annotating && <ImageMarkTools editor={editor} busy={busy} zh={ownerDocument.documentElement.lang === "zh-CN"} />}
+    {annotating && ready && <ImageMarkTools editor={editor} busy={busy} zh={ownerDocument.documentElement.lang === "zh-CN"} />}
     <div className="workspace-image-lightbox__toolbar" onPointerDown={(event) => event.stopPropagation()}>
       {annotating ? <>
         <LightboxButton label={labels.discardAnnotation} disabled={busy} onClick={discardAnnotation}><X /></LightboxButton>
-        <LightboxButton label={labels.undoAnnotation} disabled={busy || !!editor.edit || !editor.canUndo} onClick={() => editor.undo()}><Undo2 /></LightboxButton>
+        <LightboxButton label={labels.undoAnnotation} disabled={busy || !ready || !!editor.edit || !editor.canUndo} onClick={() => editor.undo()}><Undo2 /></LightboxButton>
         <span aria-hidden="true" />
         {annotationEdit !== undefined
-          ? <LightboxButton label={currentMessage("common.save", ownerDocument)} disabled={busy || editor.pending || annotationEdit.onSave === undefined} onClick={saveAnnotations}><Check /></LightboxButton>
-          : <LightboxButton label={labels.sendToChat} disabled={busy || editor.pending || !hasSend} onClick={send}><MessageSquarePlus /></LightboxButton>}
+          ? <LightboxButton label={currentMessage("common.save", ownerDocument)} disabled={busy || !ready || editor.pending || annotationEdit.onSave === undefined} onClick={saveAnnotations}><Check /></LightboxButton>
+          : <LightboxButton label={labels.sendToChat} disabled={busy || !ready || editor.pending || !hasSend} onClick={send}><MessageSquarePlus /></LightboxButton>}
       </> : <>
         {showZoomControls && <>
           <LightboxButton label={labels.zoomOut ?? ""} disabled={busy || !ready || viewport.scale <= 1} onClick={zoomOut}><ZoomOut /></LightboxButton>

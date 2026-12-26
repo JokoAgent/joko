@@ -237,7 +237,7 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
     await page.getByRole("menuitem", { name: /Attach image or file/u }).click();
     await (await picker).setFiles({ name: "editable.png", mimeType: "image/png", buffer: imageBytes });
   };
-  const persisted = async (newTask: boolean) => waitFor(() => page.evaluate(({ newTask, sessionId }) => new Promise<boolean>((resolve, reject) => {
+  const persisted = async (newTask: boolean, cropped = false) => waitFor(() => page.evaluate(({ newTask, sessionId, cropped }) => new Promise<boolean>((resolve, reject) => {
     const opening = indexedDB.open("joko-ui"); opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => {
       const database = opening.result, transaction = database.transaction("drafts", "readonly"), cursor = transaction.objectStore("drafts").openCursor(); let found = false;
@@ -246,16 +246,21 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
         const key = String(entry.key), owned = newTask ? key.startsWith("new-session\u0000")
           : entry.value?.draft && key.startsWith("[") && (JSON.parse(key) as unknown[])[2] === sessionId;
         if (owned) {
-          type Saved = { readonly attachments?: readonly { readonly name: string; readonly annotationStrokes?: readonly unknown[] }[] };
+          type Mark = { readonly kind?: string; readonly ink?: string; readonly fitted?: boolean };
+          type Saved = { readonly attachments?: readonly { readonly name: string; readonly annotationStrokes?: readonly Mark[] }[] };
           const record = entry.value as Saved & { readonly draft?: Saved }, image = (record.draft ?? record).attachments?.[0];
-          if (image?.name === "editable.png" && image.annotationStrokes?.length === 1) found = true;
+          const marks = image?.annotationStrokes;
+          if (image?.name === "editable.png" && marks?.length === (cropped ? 3 : 1)
+            && marks.some(mark => (mark.kind ?? "pen") === "pen" && (mark.ink ?? "red") === "red")
+            && (!cropped || marks.some(mark => mark.kind === "rect" && mark.ink === "blue")
+              && marks.some(mark => mark.kind === "crop" && mark.fitted))) found = true;
         }
         entry.continue();
       };
       transaction.oncomplete = () => { database.close(); resolve(found); };
       transaction.onerror = () => { database.close(); reject(transaction.error); };
     };
-  }), { newTask, sessionId }), value => value, "the original image and vectors in durable draft storage");
+  }), { newTask, sessionId, cropped }), value => value, "the original image and vectors in durable draft storage");
   const edit = async (draw: boolean) => {
     await tray.locator("button.attachment-chip__content").click();
     const overlay = page.getByRole("dialog", { name: "editable.png", exact: true }), wrap = overlay.locator(".workspace-image-lightbox__image-wrap");
@@ -341,6 +346,7 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     await button("Save").click(); await marked.waitFor({ state: "detached" });
     await tray.locator('[data-mark="crop"]').waitFor({ state: "attached" });
+    await persisted(true, true);
     await reloadDraft();
     await tray.locator('[data-mark="rect"] path[stroke="#007aff"]').waitFor({ state: "attached" });
     await tray.locator("button.attachment-chip__content").click();
