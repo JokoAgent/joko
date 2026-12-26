@@ -100,6 +100,9 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
       || dependencies.store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) {
       throw new ConnectError("This task is closing or no longer active.", Code.FailedPrecondition);
     }
+    if (mutate && session.descriptor.worktree?.checkoutPending) {
+      throw new ConnectError("Check out the project before opening a terminal.", Code.FailedPrecondition);
+    }
     if (mutate && dependencies.isSessionMutationBlocked?.(sessionId) === true) {
       throw new ConnectError("This task is being replaced and cannot accept terminal changes.", Code.FailedPrecondition);
     }

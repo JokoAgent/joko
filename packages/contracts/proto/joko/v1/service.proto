@@ -1993,6 +1993,8 @@ message ProbeTargetWorktreeResponse {
   bool can_refresh_remote = 6;
   // Present only when requested on a trusted, eligible service-local project.
   WorktreeSparseProfiles sparse_profiles = 7;
+  // Only for a trusted, eligible local project on a snapshot-capable Backend.
+  optional bool on_demand_available = 8;
 }
 
 message ListTargetWorktreeSourcesRequest {

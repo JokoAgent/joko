@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { structuredPatch } from "diff";
+import { supportsProjectCheckout } from "./session-project-checkout.js";
 import { SavedMemory } from "./saved-memory.js";
 import { listSavedMemoryReads } from "./saved-memory-reads.js";
 import { beginEngineAccountInput, manageEngineAccount, readEngineAccountReceipt } from "./extension-engine-account-control.js";
@@ -20274,6 +20275,11 @@ async function dispatchMutation(
         throw invalidArgument("create_session.initial_placement dialogue is unavailable for derived tasks");
       }
       const worktreeSourceRef = payload.value.worktreeSourceRef;
+      const onDemand = payload.value.worktreeOnDemand === true;
+      if (onDemand && (!payload.value.useWorktree || initialPlacement !== "project" || payload.value.taskModelGroup
+        || !supportsProjectCheckout(target.descriptor, dependencies.store.getBackend(target.descriptor.backendId).descriptor.adapterKind))) {
+        throw invalidArgument("create_session.worktree_on_demand requires a supported, trusted local project worktree");
+      }
       const sparseProfile = requestedSparseProfile(payload.value.worktreeSparseProfile);
       if (sparseProfile && initialPlacement !== "project") {
         throw invalidArgument("create_session.worktree_sparse_profile requires project placement");
@@ -20502,6 +20508,7 @@ async function dispatchMutation(
                 worktree: {
                   ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
                   ...(sparseProfile && { sparseProfile }),
+                  ...(onDemand ? { onDemand: true } : {}),
                   refreshRemote: payload.value.refreshWorktreeRemote
                 }
               } : {}),

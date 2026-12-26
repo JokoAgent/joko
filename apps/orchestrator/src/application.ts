@@ -1,3 +1,4 @@
+import { persistedLocale } from "./service-locale.js";
 import { createHash, randomUUID } from "node:crypto";
 import { publicConnectionCapabilities } from './connection-entries.js';
 import { assertManagedProviderOwner, ManagedProviderProxy } from "./managed-provider-proxy.js";
@@ -5386,15 +5387,6 @@ export function providerUsageMoneyKind(
   // local-keyless Providers also lack evidence of metered billing and must
   // never be promoted to actual cost merely because a runtime reports a price.
   return kind === "subscription" ? "subscription-value" : "reference-value";
-}
-
-function persistedLocale(store: OperationalStore): string {
-  const value = store.findSetting<unknown>("service", "orchestrator", "settings.appearance")?.value;
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    const locale = (value as Record<string, unknown>)["locale"];
-    if (typeof locale === "string" && locale.trim() !== "") return locale;
-  }
-  return "en";
 }
 
 function browserDisplayName(executablePath: string): string {

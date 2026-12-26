@@ -3,7 +3,7 @@ import { access, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { AdapterContext, CreateNativeSessionInput } from "@joko/core";
+import type { AdapterContext, CreateNativeSessionInput, DurableNativeDispatchPreparation, PromptInput } from "@joko/core";
 import { OperationalStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -35,12 +35,15 @@ async function pathExists(target: string): Promise<boolean> {
 
 class PrewarmWorktreeAdapter extends FakeBackendAdapter {
   creations = 0;
+  kind = "pi";
   override async describe() {
     const value = await super.describe();
     return {
       ...value,
-      adapterKind: "pi",
-      capabilities: new Map(value.capabilities).set("session.prewarm", { key: "session.prewarm", supported: true })
+      adapterKind: this.kind,
+      capabilities: new Map(value.capabilities)
+        .set("permission.change", { key: "permission.change", supported: true })
+        .set("session.prewarm", { key: "session.prewarm", supported: true })
     };
   }
   override async createSession(input: CreateNativeSessionInput, context: AdapterContext) {
@@ -57,7 +60,7 @@ afterEach(async () => {
   }
 });
 
-async function createWorktreePrewarmFixture() {
+async function createWorktreePrewarmFixture(kind = "pi") {
   const root = await realpath(mkdtempSync(join(tmpdir(), "joko-provisional-wt-")));
   const repo = join(root, "repo");
   await mkdir(repo, { recursive: true });
@@ -86,6 +89,7 @@ async function createWorktreePrewarmFixture() {
   await worktrees.initialize();
 
   const adapter = new PrewarmWorktreeAdapter(PI_LIKE_PROFILE);
+  adapter.kind = kind;
   const host = new SessionHost(store, artifacts, [adapter], {
     worktrees,
     assertPrewarmResources: () => "approved"
@@ -117,6 +121,162 @@ async function createWorktreePrewarmFixture() {
 }
 
 describe("Provisional worktree precreation and discard reclamation", () => {
+  it("runs an on-demand query and continues the same input once at the original commit after prewarm", { timeout: 45_000 }, async () => {
+    const f = await createWorktreePrewarmFixture();
+    const input = {
+      operationId: "prepare-pinned", connection: f.connection, targetId: "target-git", title: "Pinned draft",
+      provisionalDraftId: "provisional_pinned_wt_01", providerId: f.model.providerId, modelId: f.model.modelId,
+      permissionMode: "auto" as const, planMode: false, fastMode: false,
+      worktree: { sourceRef: "main", refreshRemote: false, onDemand: true }
+    };
+    const create = vi.spyOn(f.adapter, "createSession");
+    const sessionId = (await f.host.createSession(input)).value.sessionId;
+    const original = f.store.getSession(sessionId).descriptor;
+    const lease = original.worktree!;
+    expect(lease.checkoutPending).toBe(true);
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ runtimePolicy: "review_read_only", permissionMode: "ask" });
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ projectSnapshot: { commit: lease.sourceCommit },
+      privateMemoryDisabled: true, extraDirectories: [] });
+    expect(await pathExists(join(lease.path, "README.md"))).toBe(false);
+    const adopt = { ...input, reuseProvisionalSessionId: sessionId };
+    await expect(f.host.createSession({ ...adopt, operationId: "wrong-mode",
+      worktree: { sourceRef: "main", refreshRemote: false } })).rejects.toThrow("configuration changed");
+    await f.host.createSession({ ...adopt, operationId: "adopt-pinned" });
+    await writeFile(join(f.repo, "README.md"), "moved\n");
+    await git(f.repo, "commit", "-am", "move source");
+    await expect(f.host.executeUserShell(sessionId, { command: "echo premature", excludeFromContext: true })).rejects.toThrow("Check out");
+    const sent: { context: AdapterContext; text: string }[] = [];
+    const fences: string[] = [];
+    Object.assign(f.adapter, {
+      sendWithDurableNativeDispatchFence: async (prompt: PromptInput, context: AdapterContext,
+        persist: (preparation: DurableNativeDispatchPreparation) => Promise<void>) => {
+        await persist({ inputFingerprint: (context.projectSnapshot ? "a" : "b").repeat(64), nativeHistory: { events: [], activeLineage: [] } });
+        fences.push(context.inputAttemptId!);
+        await f.adapter.send(prompt, context);
+      }
+    });
+    let answer: string | undefined;
+    const close = vi.spyOn(f.adapter, "closeSession");
+    const resume = vi.spyOn(f.adapter, "resumeSession");
+    const settings = vi.spyOn(f.adapter, "setPermissionMode");
+    vi.spyOn(f.adapter, "send").mockImplementation(async (prompt, context) => {
+      sent.push({ context, text: prompt.text });
+      await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: prompt.text }] });
+      if (context.projectSnapshot) {
+        const invoke = context.projectSnapshot.invoke!;
+        answer = await invoke({ kind: "query", callId: "read", operation: "snapshot_read", args: { path: "README.md" } }, context.signal);
+        await invoke({ kind: "checkout", callId: "activate" }, context.signal);
+        await expect(invoke({ kind: "checkout", callId: "replay" }, context.signal)).rejects.toThrow();
+      }
+      await context.emit({ type: "done", outcome: "completed" });
+    });
+    const request = { sessionId, connection: f.connection, operationId: "run-pinned",
+      prompt: { text: "Make the change", images: [], files: [], mentions: [], disposition: "prompt" as const } };
+    const result = f.host.enqueueInput(request).value;
+    await vi.waitFor(() => expect(f.store.getRun(result.runId).descriptor.endedAt).toBeDefined(), { timeout: 20_000 });
+    expect(f.store.getRun(result.runId).descriptor).toMatchObject({ state: "completed" });
+    expect(answer).toContain("hello");
+    expect(answer).not.toContain("moved");
+    expect(sent).toHaveLength(2);
+    expect(fences).toEqual(sent.map(row => row.context.inputAttemptId));
+    expect(new Set(fences).size).toBe(2);
+    expect(sent[1]!.text).toContain("Make the change");
+    expect(sent[1]!.text).toContain("isolated checkout");
+    expect(sent[1]!.context.projectSnapshot).toBeUndefined();
+    expect(sent[1]!.context.runtimePolicy).toBeUndefined();
+    expect(sent[1]!.context.operationId).not.toEqual(sent[0]!.context.operationId);
+    expect(sent[1]!.context.inputQueueItemId).toBe(sent[0]!.context.inputQueueItemId);
+    expect(close).toHaveBeenCalledOnce();
+    expect(resume).toHaveBeenCalledOnce();
+    expect(settings.mock.calls.at(-1)?.[0]).toBe("auto");
+    expect(f.store.getSession(sessionId).descriptor.binding).toEqual({ ...original.binding, generation: original.binding.generation + 1 });
+    expect(f.store.listAttempts(result.runId)).toHaveLength(2);
+    expect(f.store.listRuns({ sessionId })).toHaveLength(1);
+    expect(f.store.getQueueItem(result.queueItemId).state).toBe("completed");
+    expect(f.store.findSessionWorktree(sessionId)?.checkoutPending).toBeUndefined();
+    expect(await git(lease.path, "rev-parse", "HEAD")).toBe(lease.sourceCommit);
+    expect(f.host.enqueueInput(request).replayed).toBe(true);
+    await expect(sent[0]!.context.projectSnapshot!.invoke!({ kind: "query", operation: "snapshot_list", callId: "late", args: {} },
+      new AbortController().signal)).rejects.toThrow();
+    await sent[0]!.context.emit({ type: "done", outcome: "failed" });
+    const events = f.store.listEvents({ sessionId, limit: 500 }).map(event => event.payload);
+    expect(events.filter(value => value.type === "done")).toEqual([{ type: "done", outcome: "completed" }]);
+    expect(events.filter(value => value.type === "message_complete" && value.role === "user" && !value.automaticContinuation)).toHaveLength(1);
+    expect(events.filter(value => value.type === "message_complete" && value.role === "user" && value.automaticContinuation)).toHaveLength(1);
+  });
+
+  it.each(["aborted", "failed", "read", "stop"] as const)("keeps an on-demand reservation after %s without replay",
+    { timeout: 45_000 }, async outcome => {
+      const f = await createWorktreePrewarmFixture();
+      const sessionId = (await f.host.createSession({
+        operationId: "create-" + outcome, connection: f.connection, targetId: "target-git", title: "Read only",
+        providerId: f.model.providerId, modelId: f.model.modelId, permissionMode: "ask", planMode: false, fastMode: false,
+        worktree: { sourceRef: "main", refreshRemote: false, onDemand: true }
+      })).value.sessionId;
+      const lease = f.store.findSessionWorktree(sessionId)!;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const close = vi.spyOn(f.adapter, "closeSession");
+      if (outcome === "stop") close.mockImplementationOnce(() => gate);
+      const send = vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
+        if (outcome !== "read") await context.projectSnapshot!.invoke!({ kind: "checkout", callId: "activate" }, context.signal);
+        await context.emit({ type: "done", outcome: outcome === "read" || outcome === "stop" ? "completed" : outcome });
+      });
+      const { runId } = f.host.enqueueInput({ sessionId, connection: f.connection, operationId: "run-" + outcome,
+        prompt: { text: "Inspect this", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      if (outcome === "stop") {
+        try {
+          await vi.waitFor(() => expect(close).toHaveBeenCalledOnce(), { timeout: 10_000 });
+          await f.host.abort(sessionId, runId);
+        } finally { release(); }
+      }
+      await vi.waitFor(() => expect(f.store.getRun(runId).descriptor.endedAt).toBeDefined(), { timeout: 10_000 });
+      expect(f.store.getRun(runId).descriptor.state).toBe(outcome === "read" ? "completed" : outcome === "stop" ? "aborted" : outcome);
+      expect(f.store.findSessionWorktree(sessionId)).toEqual(lease);
+      expect(f.worktrees.activeWorkspacePath(sessionId, lease)).toBeUndefined();
+      expect(await pathExists(join(lease.path, "README.md"))).toBe(false);
+      expect(f.store.listAttempts(runId)).toHaveLength(1);
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+  it.each(["allow_once", "deny_once"] as const)("requires the original device for an on-demand Claude checkout even in bypass mode (%s)",
+    { timeout: 45_000 }, async decision => {
+      const f = await createWorktreePrewarmFixture("claude-agent-sdk-stdio");
+      const other = f.store.createConnection({ id: "another-device", name: "Other", authKeyDigest: "other-digest" });
+      const sessionId = (await f.host.createSession({
+        operationId: "create-" + decision, connection: f.connection, targetId: "target-git", title: "Work request",
+        providerId: f.model.providerId, modelId: f.model.modelId, permissionMode: "bypassPermissions", planMode: false, fastMode: false,
+        worktree: { sourceRef: "main", refreshRemote: false, onDemand: true }
+      })).value.sessionId;
+      const send = vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
+        if (context.projectSnapshot) {
+          const invoke = context.projectSnapshot.invoke!;
+          const result = invoke({ kind: "checkout", confirmation: "external_read", callId: "approve" }, context.signal);
+          if (decision === "allow_once") await result;
+          else await expect(result).rejects.toThrow("did not approve");
+          await expect(invoke({ kind: "checkout", confirmation: "task", callId: "again" }, context.signal)).rejects.toThrow();
+        }
+        await context.emit({ type: "done", outcome: "completed" });
+      });
+      const { runId } = f.host.enqueueInput({ sessionId, connection: f.connection, operationId: "run-" + decision,
+        prompt: { text: "Verify documentation", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      const opened = await vi.waitFor(() => {
+        const one = f.store.listInteractions({ sessionId, status: "open" })[0];
+        if (!one) throw new Error("Missing original approval");
+        return one;
+      }, { timeout: 10_000 });
+      expect(opened.payload).toMatchObject({ kind: "permission", toolName: "joko_request_worktree",
+        summary: expect.stringContaining("outside the project"), choices: ["allow_once", "deny_once"] });
+      expect(() => f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision: "allow_once" },
+        "wrong-device", undefined, other.id)).toThrow("connection that started");
+      f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision }, "own-device", undefined, f.connection.id);
+      await vi.waitFor(() => expect(f.store.getRun(runId).descriptor.endedAt).toBeDefined(), { timeout: 15_000 });
+      expect(f.store.getRun(runId).descriptor.state).toBe("completed");
+      expect(send).toHaveBeenCalledTimes(decision === "allow_once" ? 2 : 1);
+      expect(f.store.findSessionWorktree(sessionId)?.checkoutPending).toBe(decision === "allow_once" ? undefined : true);
+      expect(f.store.listInteractions({ sessionId, status: "open" })).toEqual([]);
+    });
+
   it("adopts only the original sparse profile after verifying the project and the precreated checkout", { timeout: 45_000 }, async () => {
     const f = await createWorktreePrewarmFixture(), target = f.store.getTarget("target-git").descriptor;
     await mkdir(join(f.repo, ".joko"));

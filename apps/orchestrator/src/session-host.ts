@@ -2,6 +2,8 @@ import { Buffer } from "node:buffer";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
+import { ProjectCheckoutTurn, supportsProjectCheckout } from "./session-project-checkout.js";
+import { persistedLocale } from "./service-locale.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, supportsConversationOutput, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
 import { isPiRequestLimit, MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
@@ -701,6 +703,7 @@ interface SessionWorktreeRequest {
   readonly sourceRef?: string;
   readonly refreshRemote: boolean;
   readonly sparseProfile?: SessionWorktreeBinding["sparseProfile"];
+  readonly onDemand?: boolean;
 }
 
 export interface CreateSessionInput {
@@ -1194,6 +1197,9 @@ export class SessionHost {
   readonly #hibernatingWorktrees = new Map<string, Promise<void>>();
   readonly #runtimeRestartFlights = new Map<string, Promise<void>>();
   readonly #runtimeRestartFences = new Set<string>();
+  readonly #checkoutTurns = new Map<string, ProjectCheckoutTurn>();
+  readonly #checkoutSwitches = new Map<string, { runId: string; abort: AbortController }>();
+  readonly #checkoutFlights = new Set<Promise<void>>();
   readonly #backendReplacementFences = new Map<string, symbol>();
   /** Provider-scoped barriers installed synchronously before credential logout. */
   readonly #backendProviderAuthenticationFences = new Map<string, Set<string>>();
@@ -2571,6 +2577,7 @@ export class SessionHost {
           ? session.worktree === undefined
           : session.worktree !== undefined
             && session.worktree.state === "active"
+            && (input.worktree.onDemand === true) === (session.worktree.checkoutPending === true)
             && (input.worktree.sparseProfile === undefined && session.worktree.sparseProfile?.id === "@inherited"
               || sameSparseProfile(input.worktree.sparseProfile, session.worktree.sparseProfile))
             && (input.worktree.sourceRef === undefined || session.worktree.sourceRef === input.worktree.sourceRef);
@@ -2590,7 +2597,9 @@ export class SessionHost {
         body: createSessionOperationBody(input), sessionLifecycleFenceId: sessionId, precondition: store => { validate(store); },
         effect: async () => {
           const current = validate(this.#store);
-          if (current.descriptor.worktree?.sparseProfile) {
+          if (current.descriptor.worktree?.checkoutPending) {
+            await this.#worktrees!.verifyReservation(current, { assertCurrent: () => { validate(this.#store); } });
+          } else if (current.descriptor.worktree?.sparseProfile) {
             await this.#worktrees!.verifySparseLease(sessionId, current.descriptor.worktree, () => { validate(this.#store); });
           }
           const target = this.#store.getTarget(input.targetId).descriptor;
@@ -5052,6 +5061,11 @@ export class SessionHost {
     this.assertBackendAdmissionOpen(store.getSession(input.sessionId).descriptor.backendId);
     this.assertSessionNotPendingScheduleDeletion(input.sessionId, input.operationId);
     this.assertMessageDeletionAdmission(input.sessionId, input.operationId);
+    if (store.getSession(input.sessionId).descriptor.worktree?.checkoutPending
+      && (hasTurnOverrides(input.overrides) || input.source && input.source !== "user" || input.parentRunId
+        || input.prompt.disposition !== "prompt" || input.prompt.text.trimStart().startsWith("/") || input.prompt.mentions.length)) {
+      throw new StoreError("Before checkout, send a direct prompt without commands, tool mentions or per-turn settings.");
+    }
     this.validateTurnOverrides(input.sessionId, input.overrides);
     const now = Date.now();
     const runId = stableId("run", input.operationId);
@@ -6297,7 +6311,9 @@ export class SessionHost {
       const active = ["running", "waiting", "retrying"].includes(run.state)
         || action === "abort" && run.state === "queued" && queue?.state === "dispatching";
       if (!active || run.activeAttemptId !== original.activeAttemptId || !attempt || attempt.endedAt !== undefined || !queue
-        || attempt.generation !== session.binding.generation || queue.id !== originalQueue?.id || queue.attemptId !== attempt.id
+        || attempt.generation !== session.binding.generation && !(action === "abort" && this.#checkoutSwitches.get(sessionId)?.runId === runId
+          && attempt.generation + 1 === session.binding.generation)
+        || queue.id !== originalQueue?.id || queue.attemptId !== attempt.id
         || attempt.backendInstanceGeneration !== queue.backendInstanceGeneration
         || attempt.backendInstanceGeneration !== this.#store.getBackend(session.backendId).descriptor.instanceGeneration
         || queue.state !== "dispatching" && queue.state !== "backend_accepted") {
@@ -6311,6 +6327,13 @@ export class SessionHost {
     assertRun();
     const stored = this.#store.getSession(sessionId);
     if (action === "abort") {
+      const switching = this.#checkoutSwitches.get(sessionId);
+      if (switching?.runId === runId) {
+        if (options !== undefined && "beforeAbort" in options) options.beforeAbort();
+        switching.abort.abort();
+        this.#clearSessionRuntimeRecovery(sessionId);
+        return;
+      }
       if (this.#silentStop.stopObserved(sessionId, runId, options !== undefined && "beforeAbort" in options ? options.beforeAbort : undefined)) {
         this.#clearSessionRuntimeRecovery(sessionId);
         return;
@@ -7137,6 +7160,7 @@ export class SessionHost {
   async executeUserShell(sessionId: string, input: UserShellInput, operationId?: string): Promise<UserShellResult> {
     this.#assertOpen();
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer shell execution is disabled.");
+    if (this.#store.getSession(sessionId).descriptor.worktree?.checkoutPending) throw new StoreError("Check out the project before running a shell command.");
     const command = input.command.trim();
     if (command.length === 0) throw userShellError(
       "USER_SHELL_COMMAND_REQUIRED",
@@ -10839,6 +10863,10 @@ export class SessionHost {
       undefined,
       item.backendInstanceGeneration
     );
+    if (baseContext.projectSnapshot) {
+      if (hasTurnOverrides(item.executionOverrides)) throw new StoreError("A project snapshot cannot change execution settings for one turn.");
+      return baseContext;
+    }
     if (!hasTurnOverrides(overrides)) return baseContext;
     this.validateTurnOverrides(stored.descriptor.id, overrides);
     this.#dismissPendingInteractions(
@@ -15543,6 +15571,8 @@ export class SessionHost {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#lifetime.abort();
+    for (const turn of this.#checkoutTurns.values()) turn.finish();
+    this.#checkoutTurns.clear();
     this.#stopObservingVolatileStateRetirement();
     for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
     this.#queueLockWakeups.clear();
@@ -15644,6 +15674,7 @@ export class SessionHost {
     // Adapter shutdown interrupts any send that was still awaiting native
     // acceptance. Join those dispatchers while the Store remains available so
     // none can resume against a Store closed by the application owner.
+    await Promise.allSettled([...this.#checkoutFlights]);
     await Promise.allSettled([...this.#drainSettlements.values()]);
     this.#drainSettlements.clear();
     await Promise.allSettled([...this.#inflightEmissions.values()].flatMap((emissions) => [...emissions]));
@@ -16579,7 +16610,13 @@ export class SessionHost {
       let creationRuntimePrompt = identity === undefined ? appendSystemPrompt : [identity, appendSystemPrompt].filter(Boolean).join("\n\n");
       let resolvedCreationPrompt = identity !== undefined;
       let creationMemory: OrdinaryMemoryIndex | undefined;
-      let nativeAppendSystemPrompt = this.decorateRuntimePrompt(creationRuntimePrompt);
+      const onDemand = input.worktree?.onDemand === true;
+      if (onDemand && (!authorized || historyFork || "serviceKind" in input || input.initialPlacement === "dialogue"
+        || input.taskModelGroup !== undefined || input.catalogImport !== undefined
+        || !supportsProjectCheckout(target.descriptor, this.#store.getBackend(target.descriptor.backendId).descriptor.adapterKind))) {
+        throw new StoreError("On-demand checkout requires a fresh task in a trusted local project.");
+      }
+      let nativeAppendSystemPrompt = onDemand ? undefined : this.decorateRuntimePrompt(creationRuntimePrompt);
       if (input.worktree !== undefined
         && (nativeStart.kind !== "new" || nativeStart.parentNativeReference !== undefined)) {
         throw new JokoError({
@@ -16634,6 +16671,7 @@ export class SessionHost {
               ? { ...registeredTarget.descriptor, workspaceRoot: input.workerWorkspace.worktreeRoot }
               : registeredTarget.descriptor,
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
+            ...(onDemand && { onDemand: true }),
             ...(input.worktree.sparseProfile && { sparseProfile: input.worktree.sparseProfile }),
             refreshRemote: input.worktree.refreshRemote
           });
@@ -16794,7 +16832,7 @@ export class SessionHost {
               && !supportsPermissionMode(this.#store.getBackend(runtimeTarget.backendId).descriptor, input.permissionMode)) {
               throw turnOverrideError("SESSION_PERMISSION_MODE_UNSUPPORTED", "The selected Backend does not support the scheduled task permission mode.");
             }
-            if (authorized && nativeStart.kind === "new" && this.#resolveServiceCreationPrompt !== undefined) {
+            if (!onDemand && authorized && nativeStart.kind === "new" && this.#resolveServiceCreationPrompt !== undefined) {
               // Resolve before the final synchronous admission checks. Repository ownership can require Git I/O.
               creationMemory = !historyFork && !input.provisionalDraftId && !input.reuseProvisionalSessionId && nativeStart.parentNativeReference === undefined
                 && !input.catalogImport && runtimeTarget.remoteWorkspace === undefined && runtimeTarget.trusted
@@ -16842,11 +16880,12 @@ export class SessionHost {
                 personalNativeCreationClosed = false;
               }
               cancellableNativeStart = authorized && input.commitCreationReceipt !== undefined;
-              binding = await adapter.createSession({ target: runtimeTarget, name: input.title, ...creationAuthority,
+              binding = await adapter.createSession({ target: runtimeTarget,
+                ...(onDemand ? { runtimePolicy: "review_read_only" as const } : { name: input.title }), ...creationAuthority,
                 ...(!attaching && routedInput.providerId !== undefined ? { providerId: routedInput.providerId } : {}),
                 ...(!attaching && routedInput.modelId !== undefined ? { modelId: routedInput.modelId } : {}),
                 ...(!attaching && routedInput.effort !== undefined ? { effort: routedInput.effort } : {}),
-                fastMode: attaching ? false : routedInput.fastMode, permissionMode: attaching ? "ask" : input.permissionMode,
+                fastMode: attaching || onDemand ? false : routedInput.fastMode, permissionMode: attaching || onDemand ? "ask" : input.permissionMode,
                 ...(nativeAppendSystemPrompt === undefined ? {} : { appendSystemPrompt: nativeAppendSystemPrompt }), nativeStart }, context);
               break;
             } catch (error) {
@@ -16888,7 +16927,7 @@ export class SessionHost {
           createdBinding = binding;
           contextForCleanup = { ...context, binding };
           if (assertCreationAdoption() === "active" && !attaching && input.planMode) {
-            await adapter.setPlanMode(true, contextForCleanup);
+            if (!onDemand) await adapter.setPlanMode(true, contextForCleanup);
             createdPlanMode = true;
           }
           if (nativeStart.kind === "attach") {
@@ -18044,6 +18083,7 @@ export class SessionHost {
       backendInstanceGeneration
     );
     const immutableSideChat = context.persistentReadOnly === "side_chat";
+    const immutable = immutableSideChat || !!context.projectSnapshot;
     try {
       let state: NativeSessionState;
       let reprovisionedBlank = false;
@@ -18067,7 +18107,7 @@ export class SessionHost {
       if (ownPersonalBinding && (state.binding.opaqueRef !== previousBinding.opaqueRef || state.binding.nativeSessionId !== previousBinding.nativeSessionId)) {
         throw new StoreError("The original Personal Development native Session could not be resumed.");
       }
-      if (immutableSideChat && !sameNativeBinding(state.binding, stored.descriptor.binding)) {
+      if (immutable && !sameNativeBinding(state.binding, stored.descriptor.binding)) {
         throw new StoreError("The native Side Chat did not confirm its original runtime binding.");
       }
       if (
@@ -18094,6 +18134,9 @@ export class SessionHost {
       // The Adapter has resumed and observed this exact native binding. A
       // persistent read-only snapshot must confirm its original profile;
       // reapplying even the same model would be a forbidden native mutation.
+      if (context.projectSnapshot && (state.permissionMode !== "ask" || state.fastMode || state.planMode)) {
+        throw new StoreError("The Backend did not confirm the original read-only project profile.");
+      }
       if (immutableSideChat && (runtimeProfile === undefined
         || state.providerId !== runtimeProfile.providerId || state.modelId !== runtimeProfile.modelId
         || runtimeProfile.effort !== undefined && state.effort !== runtimeProfile.effort
@@ -18103,7 +18146,7 @@ export class SessionHost {
         throw new StoreError("The native Side Chat did not confirm its immutable runtime profile.");
       }
       if (
-        !immutableSideChat && runtimeProfile !== undefined
+        !immutable && runtimeProfile !== undefined
         && capabilities.get("model.switch")?.supported === true
         && (providerAuthenticationRouteId === undefined
           || runtimeProfile.providerId === providerAuthenticationRouteId)
@@ -18115,7 +18158,7 @@ export class SessionHost {
         );
       }
       if (
-        !immutableSideChat && runtimeProfile?.effort !== undefined &&
+        !immutable && runtimeProfile?.effort !== undefined &&
         capabilities.get("model.effort")?.supported === true
       ) {
         await adapter.setEffort(runtimeProfile.effort, restoredContext);
@@ -18124,21 +18167,21 @@ export class SessionHost {
           providerAuthenticationRouteId
         );
       }
-      if (!immutableSideChat && capabilities.get("model.fast_mode")?.supported === true) {
+      if (!immutable && capabilities.get("model.fast_mode")?.supported === true) {
         await adapter.setFastMode(runtimeProfile?.fastMode ?? stored.descriptor.fastMode, restoredContext);
         this.assertSessionProviderAuthenticationAvailable(
           this.#store.getSession(sessionId),
           providerAuthenticationRouteId
         );
       }
-      if (!immutableSideChat && capabilities.get("permission.change")?.supported === true) {
+      if (!immutable && capabilities.get("permission.change")?.supported === true) {
         await adapter.setPermissionMode(stored.descriptor.permissionMode, restoredContext);
         this.assertSessionProviderAuthenticationAvailable(
           this.#store.getSession(sessionId),
           providerAuthenticationRouteId
         );
       }
-      if (!immutableSideChat && capabilities.get("plan_mode")?.supported === true) {
+      if (!immutable && capabilities.get("plan_mode")?.supported === true) {
         await adapter.setPlanMode(stored.descriptor.planMode, restoredContext);
         this.assertSessionProviderAuthenticationAvailable(
           this.#store.getSession(sessionId),
@@ -19562,6 +19605,146 @@ export class SessionHost {
     }
   }
 
+  private async beginProjectCheckoutTurn(
+    item: QueueItemRecord, session: StoredSession, active: ActiveSession, signal: AbortSignal
+  ): Promise<ProjectCheckoutTurn> {
+    const { sessionId, attemptId } = item;
+    const worktrees = this.#worktrees;
+    const reservation = session.descriptor.worktree;
+    const target = this.#store.getTarget(session.descriptor.targetId);
+    const backend = this.#store.getBackend(session.descriptor.backendId).descriptor;
+    if (!worktrees || !reservation?.checkoutPending || !attemptId || item.disposition !== "prompt"
+      || !supportsProjectCheckout(target.descriptor, backend.adapterKind)
+      || item.body.nativeSteerTarget || item.body.messagingOrigin || item.body.backgroundCommandContinuation
+      || item.body.mentions.some(mention => mention.kind === "resource")
+      || session.descriptor.hidden || this.#partnerSessionPolicy(sessionId) !== undefined) {
+      throw new StoreError("A reserved checkout requires an original local user prompt.");
+    }
+    const owner = this.captureOwnerInputConnection(sessionId, { ...item, attemptId });
+    const assertCurrent = () => {
+      this.#assertOpen();
+      owner.assertCurrent();
+      const current = this.#store.getSession(sessionId).descriptor;
+      if (current.archived || current.deletedAt !== undefined || current.hidden || current.targetId !== target.descriptor.id
+        || !sameNativeBinding(current.binding, session.descriptor.binding) || current.backendId !== backend.id
+        || this.#store.getTarget(current.targetId).revision !== target.revision
+        || this.#store.getBackend(backend.id).descriptor.instanceGeneration !== active.backendInstanceGeneration
+        || this.#store.findPendingSessionLifecycleCleanup(sessionId) || this.#store.getQueueControl(sessionId).paused) {
+        throw new StoreError("The original project request is no longer active.");
+      }
+    };
+    const turn = new ProjectCheckoutTurn({
+      store: this.#store, worktrees, item, session, attemptId, signal: AbortSignal.any([signal, this.#lifetime.signal]),
+      connectionId: owner.connection.id, requiresConsent: backend.adapterKind === "claude-agent-sdk-stdio",
+      assertCurrent, confirm: (request, consentSignal) => this.requestOwnerToolApproval(request, consentSignal)
+    });
+    await worktrees.verifyReservation(session, { signal: turn.source.signal, assertCurrent });
+    assertCurrent();
+    if (this.#active.get(sessionId) !== active || this.#checkoutTurns.has(attemptId)) throw staleBackendInstanceContextError();
+    this.#checkoutTurns.set(attemptId, turn);
+    return turn;
+  }
+
+  private takeProjectCheckoutTurn(attemptId?: string): ProjectCheckoutTurn | undefined {
+    if (!attemptId) return;
+    const turn = this.#checkoutTurns.get(attemptId);
+    this.#checkoutTurns.delete(attemptId);
+    turn?.finish();
+    return turn;
+  }
+
+  private scheduleCheckoutContinuation(turn: ProjectCheckoutTurn, active: ActiveSession): void {
+    const { session, item, attemptId, connectionId, worktrees } = turn.source;
+    const { sessionId, runId } = item;
+    const { worktree, binding, backendId, targetId } = session.descriptor;
+    const targetRevision = this.#store.getTarget(targetId).revision;
+    const connection = this.#store.getConnection(connectionId);
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, this.#lifetime.signal]);
+    const assertOwner = () => {
+      signal.throwIfAborted();
+      this.#store.authorizeConnection(connectionId, connection.authKeyDigest);
+      if (this.#checkoutSwitches.get(sessionId)?.abort !== abort || this.#store.getTarget(targetId).revision !== targetRevision
+        || this.#store.getBackend(backendId).descriptor.instanceGeneration !== active.backendInstanceGeneration
+        || !this.isActiveRunAttempt(sessionId, runId, attemptId) || this.#store.getQueueControl(sessionId).paused) {
+        throw new StoreError("The original worktree request changed during checkout.");
+      }
+    };
+    this.#runtimeRestartFences.add(sessionId);
+    this.#checkoutSwitches.set(sessionId, { runId, abort });
+    const release = () => {
+      if (this.#checkoutSwitches.get(sessionId)?.abort !== abort) return;
+      this.#checkoutSwitches.delete(sessionId);
+      this.#runtimeRestartFences.delete(sessionId);
+    };
+    // A native adapter can be waiting for emit(done) to return. Retire it
+    // only after its callback and the previous dispatch have left the stack.
+    const flight = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      let resumed: QueueItemRecord;
+      try {
+        await this.#drainSettlements.get(sessionId);
+        assertOwner();
+        turn.source.assertCurrent();
+        if (this.#active.get(sessionId) !== active) throw staleBackendInstanceContextError();
+        await this.restoreTurnOverrideLease(runId);
+        assertOwner();
+        await this.retireRuntimeForRefresh(sessionId, active);
+        assertOwner();
+        await worktrees.activateReservation(session, attemptId, {
+          signal, assertCurrent: () => { assertOwner(); turn.source.assertCurrent(); }
+        });
+        assertOwner();
+        const reopened = await this.activateWithPolicy(sessionId, false, false, undefined, true, false,
+          this.effectiveQueueProviderId(item, this.#store.getSession(sessionId)), assertOwner);
+        assertOwner();
+        const activated = this.#store.getSession(sessionId).descriptor.worktree;
+        if (!activated || this.#active.get(sessionId) !== reopened || active.adapter !== reopened.adapter
+          || !worktrees.activeWorkspacePath(sessionId, activated)) {
+          throw staleBackendInstanceContextError();
+        }
+        resumed = this.#store.transaction(store => {
+          const claimed = store.claimActivatedWorktreeInput({ queueItemId: item.id, bodyHash: item.bodyHash, sourceAttemptId: attemptId,
+            sourceBinding: binding, reservation: worktree!, connectionId });
+          // The completed read and the new write share a queue id. Retire
+          // only its confirmed old recovery baseline in the same commit.
+          removeNativeDispatchRecoveryEntry(store, sessionId, item.runId);
+          return claimed;
+        });
+      } catch (error) {
+        release();
+        if (this.#disposed || !this.isActiveRunAttempt(sessionId, runId, attemptId)) return;
+        const current = this.#store.getSession(sessionId).descriptor;
+        const stopped = abort.signal.aborted;
+        if (!stopped) this.recordFailure("project_checkout", error);
+        const zh = persistedLocale(this.#store) === "zh-CN";
+        this.#store.appendEvent({ id: stableId("checkout-ended", attemptId), sessionId, runId, attemptId, backendId, targetId,
+          generation: current.binding.generation, traceId: "checkout:" + item.id, emittedAt: Date.now(),
+          payload: stopped ? { type: "done", outcome: "aborted" } : { type: "error", terminal: true, error: {
+            code: "WORKTREE_CONTINUATION_FAILED", phase: "workspace", retryable: false, stateMayHaveChanged: true,
+            message: zh ? "无法在独立工作树中继续当前任务。" : "This task could not continue in its isolated worktree.",
+            recovery: zh ? "检查工作树和任务记录后再发送新请求。" : "Check the worktree and task history before sending a new request."
+          } } });
+        await this.finishSettledSession(sessionId, stopped ? "aborted" : "failed", runId, undefined, undefined, undefined, attemptId);
+        return;
+      } finally {
+        release();
+      }
+      this.#draining.add(sessionId);
+      const dispatch = this.dispatchClaimed(resumed, this.#store.getBackend(backendId).descriptor, false).then(() => {});
+      this.#drainSettlements.set(sessionId, dispatch);
+      try { await dispatch; }
+      finally {
+        this.#draining.delete(sessionId);
+        if (this.#drainSettlements.get(sessionId) === dispatch) this.#drainSettlements.delete(sessionId);
+        this.#onBackendMayBeIdle?.(backendId);
+      }
+    }).catch((error: unknown) => this.recordFailure("project_checkout_settlement", error)).finally(() => {
+      this.#checkoutFlights.delete(flight);
+      if (!this.#disposed) void this.drain(sessionId);
+    });
+    this.#checkoutFlights.add(flight);
+  }
+
   /** Return true when the queue drain may immediately consider the next item. */
   private async dispatchClaimed(
     claimedItem: QueueItemRecord,
@@ -19607,6 +19790,7 @@ export class SessionHost {
       dispatchPreparation.cancellation.signal.throwIfAborted();
       if (nativeSteer !== undefined && !this.isOriginalSteerCurrent(sessionId, nativeSteer)) throw inactiveSteerTarget(nativeSteer);
       if (active === undefined) throw new Error("Session activation returned no active runtime.");
+      const pendingCheckout = this.#store.getSession(sessionId).descriptor.worktree?.checkoutPending === true;
       this.assertQueueProviderAuthentication(item, this.#store.getSession(sessionId));
       if (
         item.backendInstanceGeneration === undefined ||
@@ -19630,7 +19814,7 @@ export class SessionHost {
       const resourceCapability = this.#store.getBackend(
         this.#store.getSession(sessionId).descriptor.backendId
       ).descriptor.capabilities.get("runtime.resources");
-      const dispatchResources: readonly RuntimeResource[] = reviewReadOnly || resourceCapability?.supported !== true
+      const dispatchResources: readonly RuntimeResource[] = reviewReadOnly || pendingCheckout || resourceCapability?.supported !== true
         ? []
         : bypassesCompaction
           ? (() => {
@@ -19656,7 +19840,9 @@ export class SessionHost {
       this.assertQueueProviderAuthentication(item, stored);
       const target = this.targetForSession(stored);
       // The local scanner cannot attest to paths on a Source's Device.
-      if (this.#workspaceCapture !== undefined && !reviewReadOnly && nativeSteer === undefined && !this.isSourceDeviceTarget(target)) {
+      const checkout = pendingCheckout
+        ? await this.beginProjectCheckoutTurn(item, stored, active, dispatchPreparation.cancellation.signal) : undefined;
+      if (this.#workspaceCapture !== undefined && !checkout && !reviewReadOnly && nativeSteer === undefined && !this.isSourceDeviceTarget(target)) {
         let navigationAnchor: import("@joko/core").NativeNavigationAnchor | undefined;
         if (active.adapter.getNativeHistoryProjection !== undefined) {
           const captureLease = this.beginActiveBackendSideEffect(sessionId, active);
@@ -19689,12 +19875,13 @@ export class SessionHost {
       const tracksNativeTurnDispatch = !reviewReadOnly && target.remoteWorkspace === undefined && item.disposition === "prompt"
         && run.descriptor.source === "user" && run.descriptor.parentRunId === undefined
         && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
-      const allowsNativeSkillInvocation = tracksNativeTurnDispatch && target.trusted && partnerPolicy === undefined
+      const allowsNativeSkillInvocation = !checkout && tracksNativeTurnDispatch && target.trusted && partnerPolicy === undefined
         && item.body.text.trimStart().startsWith("/") && item.body.images.length === 0 && item.body.files.length === 0
         && item.body.mentions.length === 0 && item.body.automaticContinuation === undefined && item.body.objectiveContinuation === undefined
         && new TaskShareStore(this.#store).getAuthorForOperation(item.operationId)?.sessionId !== sessionId;
       let baseContext: AdapterContext = {
         ...turnContext,
+        ...(checkout ? { projectSnapshot: checkout.access() } : {}),
         ...(tracksNativeTurnDispatch ? {
           signal: AbortSignal.any([turnContext.signal, dispatchPreparation.cancellation.signal]),
           onNativeTurnDispatch: () => { dispatchPreparation.nativeTurnDispatched = true; }
@@ -19707,7 +19894,7 @@ export class SessionHost {
         inputQueueItemId: item.id,
         ...(attemptId === undefined ? {} : { inputAttemptId: attemptId })
       };
-      if (!reviewReadOnly && run.descriptor.source === "user" && run.descriptor.parentRunId === undefined
+      if (!checkout && !reviewReadOnly && run.descriptor.source === "user" && run.descriptor.parentRunId === undefined
         && target.remoteWorkspace === undefined && item.body.disposition === "prompt"
         && item.body.automaticContinuation === undefined && item.body.objectiveContinuation === undefined) {
         const admittedGeneration = stored.descriptor.binding.generation;
@@ -19804,11 +19991,11 @@ export class SessionHost {
           ...(dispatchBody.pastedTextRanges ? { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) } : {}),
           ...(dispatchBody.mentionRanges ? { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) } : {}) };
       }
-      const appContext = reviewReadOnly || dispatchBody.text.trimStart().startsWith("/")
+      const appContext = checkout || reviewReadOnly || dispatchBody.text.trimStart().startsWith("/")
         ? undefined : await this.#resolveMcpAppModelContext?.(sessionId);
       dispatchPreparation.cancellation.signal.throwIfAborted();
       if (appContext?.text) dispatchBody = { ...dispatchBody, text: dispatchBody.text + appContext.text };
-      const preparedHandoff = this.#runtimeHandoffs.claimInjection(sessionId, item.id);
+      const preparedHandoff = checkout ? undefined : this.#runtimeHandoffs.claimInjection(sessionId, item.id);
       const worktreeRefreshText = !reviewReadOnly && !protectedInput
         && !originalPrompt.text.trimStart().startsWith("/")
         && item.body.automaticContinuation === undefined
@@ -19888,7 +20075,10 @@ export class SessionHost {
         && item.body.inputHandoffContinuation === undefined
         ? `${VOICE_DICTATION_INPUT_NOTE}\n\n`
         : "";
-      const refreshPrefix = worktreeRefreshText === undefined ? "" : `${worktreeRefreshText}\n\n`;
+      const checkoutPrefix = attemptId?.startsWith("attempt-checkout-")
+        ? "The isolated checkout is ready at the pinned commit. Continue the original request in this workspace.\n\n" : "";
+      if (checkoutPrefix && attemptId) sendContext = { ...sendContext, operationId: stableId("checkout-input", attemptId) };
+      const refreshPrefix = checkoutPrefix + (worktreeRefreshText === undefined ? "" : `${worktreeRefreshText}\n\n`);
       const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff, {
         sessionId, input: voiceDictationPrefix + refreshPrefix + dispatchBody.text,
         targetContextWindow: this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection),
@@ -19945,7 +20135,7 @@ export class SessionHost {
       assertGroupRetry?.();
       this.assertMemoryDispatch(sending, item);
       dispatchPreparation.phase = "sending";
-      sending.externalPathDispatch = this.#captureExternalPathDispatch(item, sending, stored, sendContext);
+      sending.externalPathDispatch = checkout ? undefined : this.#captureExternalPathDispatch(item, sending, stored, sendContext);
       const pendingAcceptance: PendingDispatchAcceptance = {};
       this.#pendingDispatchAcceptances.set(run.descriptor.id, pendingAcceptance);
       if (!reviewReadOnly && nativeSteer === undefined) {
@@ -20126,6 +20316,7 @@ export class SessionHost {
         }
       }
     } catch (error) {
+      this.takeProjectCheckoutTurn(attemptId);
       this.#pendingDispatchAcceptances.delete(run.descriptor.id);
       this.#workspaceCapture?.abortRun?.({ sessionId, runId: run.descriptor.id });
       if (this.#disposed) return false;
@@ -20408,7 +20599,7 @@ export class SessionHost {
       stored.descriptor.worktree
     );
     const { providerId, modelId } = stored.descriptor;
-    const memory = runtimePolicy === undefined && this.#ordinaryMemory.get(stored.descriptor.id);
+    const memory = context.runtimePolicy === undefined && this.#ordinaryMemory.get(stored.descriptor.id);
     const launch = memory ? { ...context, ordinaryMemoryPrompt: memory.prompt } : context;
     return providerId === undefined || modelId === undefined ? launch
       : { ...launch, modelSelection: { providerId, modelId } };
@@ -20512,6 +20703,8 @@ export class SessionHost {
     worktree?: SessionDescriptor["worktree"],
     nativeBackgroundTaskId?: string
   ): AdapterContext {
+    const snapshot = worktree?.checkoutPending ? worktree : undefined;
+    if (snapshot) runtimePolicy = "review_read_only";
     let persistentReadOnly: "side_chat" | undefined;
     try {
       const session = this.#store.getSession(sessionId).descriptor;
@@ -20675,7 +20868,8 @@ export class SessionHost {
       generation,
       backendInstanceGeneration,
       target,
-      ...(this.#canUsePrivateMemory?.(sessionId) === false ? { privateMemoryDisabled: true } : {}),
+      ...(snapshot ? { projectSnapshot: { commit: snapshot.sourceCommit } } : {}),
+      ...(snapshot || this.#canUsePrivateMemory?.(sessionId) === false ? { privateMemoryDisabled: true } : {}),
       ...(this.#resolveModelWorkingContext ? { resolveModelWorkingContext: selection => capturedBudget(selection)?.tokens } : {}),
       ...(this.#resolveModelAutoCompactionThreshold ? { resolveModelAutoCompactionThreshold: selection => capturedBudget(selection)?.compactionPct } : {}),
       ...(this.#captureModelImageInput ? { resolveModelImageInputOverride: selection => capturedBudget(selection)?.imageInput } : {}),
@@ -20758,6 +20952,8 @@ export class SessionHost {
         const learningTurn = this.#partnerLearningEmissions.get(payload);
         const streamingDelta = payload.type === "text_delta" || payload.type === "thinking_delta";
         if (this.#disposed) return Promise.resolve();
+        const checkoutTurn = snapshot && attemptId ? this.#checkoutTurns.get(attemptId) : undefined;
+        if (snapshot && attemptId && (!checkoutTurn || checkoutTurn.ended)) return Promise.resolve();
         if ((payload.type === "done" || payload.type === "retry") && runId !== undefined && attemptId !== undefined
           && !this.isActiveRunAttempt(sessionId, runId, attemptId)) return Promise.resolve();
         const originalOwner = this.backendInstanceContextOwner(
@@ -20784,7 +20980,7 @@ export class SessionHost {
           releaseContextFlight();
           throw error;
         }
-        if (runtimePolicy === "review_read_only") {
+        if (runtimePolicy === "review_read_only" && !snapshot) {
           this.collectReviewRuntimePayload(sessionId, payload);
           // The host persists the exact accepted prompt under a stable event
           // identity. Ignore the Backend's echo so the retained Reviewer task
@@ -20799,7 +20995,8 @@ export class SessionHost {
           releaseContextFlight();
           return Promise.resolve();
         }
-        const durablePayload = this.withAcceptedInputMetadata(payload, sessionId, runId);
+        if (payload.type === "done") checkoutTurn?.finish();
+        const durablePayload = this.withAcceptedInputMetadata(payload, sessionId, runId, attemptId);
         // An automatic compaction lifecycle belongs to the native binding even
         // before its newly persisted entry ID is available. Keep that known
         // lifecycle through a managed-process generation change as well.
@@ -20833,7 +21030,10 @@ export class SessionHost {
             const append = (store: OperationalStore): void => {
               const usageItem = durablePayload.type === "message_complete" && durablePayload.usage !== undefined && runId !== undefined
                 ? store.findQueueItemByRunId(sessionId, runId) : undefined;
-              const publishedPayload: EventPayload = durablePayload.type === "message_complete" && durablePayload.role === "assistant" && durablePayload.usage !== undefined
+              const publishedPayload: EventPayload = checkoutTurn?.requested && durablePayload.type === "done" && durablePayload.outcome === "completed"
+                ? { type: "status", key: "worktree-checkout", text: persistedLocale(this.#store) === "zh-CN"
+                  ? "正在准备独立工作树" : "Preparing the isolated worktree" }
+                : durablePayload.type === "message_complete" && durablePayload.role === "assistant" && durablePayload.usage !== undefined
                 ? { ...durablePayload, usageIsEstimate: this.#usageMoneyKind(target.backendId,
                   usageItem?.executionOverrides?.providerId ?? session.descriptor.providerId ?? "",
                   usageItem?.executionOverrides?.modelId ?? session.descriptor.modelId ?? "") !== "actual-cost" }
@@ -21008,7 +21208,7 @@ export class SessionHost {
             const nativeReply = metadata?.fields["nativeReply"];
             const kind = this.#store.getBackend(target.backendId).descriptor.adapterKind;
             const supported = kind === "pi" && metadata?.namespace === "pi" || kind === "claude-agent-sdk-stdio" && metadata?.namespace === "claude-code";
-            const reply = !supported || payload.outcome !== "completed" ? undefined : nativeReply === "visible" ? "visible"
+            const reply = snapshot || !supported || payload.outcome !== "completed" ? undefined : nativeReply === "visible" ? "visible"
               : nativeReply === "empty" && runId !== undefined ? this.#silentStop.observe(sessionId, runId) : undefined;
             this.clearRunSilenceWatchdog(sessionId);
             const openPlanReview = payload.outcome === "completed" ? openCompletedPlanReview : undefined;
@@ -22338,6 +22538,15 @@ export class SessionHost {
         .catch((error: unknown) => this.recordFailure("runtime_commands_settled_sync", error));
     }
     if (!settlementCurrent()) return;
+    const checkout = this.takeProjectCheckoutTurn(settlementAttemptId);
+    if (checkout?.requested && outcome === "completed") {
+      if (active && !openPlanReview && checkout.source.item.runId === settledRunId && !this.#runtimeRestartFences.has(sessionId)
+        && this.#terminalRunError(sessionId, checkout.source.item.runId) === undefined) {
+        this.scheduleCheckoutContinuation(checkout, active);
+        return;
+      }
+      outcome = "failed";
+    }
     const runs = listAllRuns(this.#store, { sessionId, activeOnly: true })
       .filter((run) => run.descriptor.state !== "queued" && run.descriptor.state !== "dispatch_unknown")
       .filter((run) => settledRunId === undefined || run.descriptor.id === settledRunId);
@@ -22426,7 +22635,7 @@ export class SessionHost {
       if (this.#workspaceCapture !== undefined) {
         const session = this.#store.getSession(sessionId);
         const target = this.targetForSession(session);
-        if (!this.isSourceDeviceTarget(target)) {
+        if (!session.descriptor.worktree?.checkoutPending && !this.isSourceDeviceTarget(target)) {
           await this.#workspaceCapture.captureAfterRun({ sessionId, runId: run.descriptor.id, target })
             .catch((captureError: unknown) => this.recordFailure("workspace-change-set", captureError));
         }
@@ -23378,6 +23587,7 @@ export class SessionHost {
     const acceptedUserMetadata = new Map<string, AcceptedUserMetadata>();
     const privateMessageMetadata = new Map<string, PartnerPrivateMessageOrigin>();
     const acceptedQueueInputs = new Map<string, QueueItemRecord>();
+    const checkoutEntries = new Set<string>();
     const observedAutomaticCompactions = new Set<string>();
     const observedAssistantByEntry = new Map<string, PersistedEvent | null>();
     const portableMessagesByEntry = new Map<string, PersistedEvent>();
@@ -23401,6 +23611,12 @@ export class SessionHost {
           throw new StoreError("Backend mapped multiple durable Queue items to the same native user-entry identity.");
         }
         acceptedQueueInputs.set(entryId, item);
+        if (item.attemptId?.startsWith("attempt-checkout-")) {
+          const continuation = nativeIdentityAdapter.nativeUserEntryIdForOperation(stableId("checkout-input", item.attemptId));
+          if (!continuation || acceptedQueueInputs.has(continuation)) throw new StoreError("Invalid checkout input identity.");
+          acceptedQueueInputs.set(continuation, item);
+          checkoutEntries.add(continuation);
+        }
       }
     }
     visitVisibleSessionEvents(store, session.id, (event) => {
@@ -23524,7 +23740,9 @@ export class SessionHost {
         canonicalQueuePayload = this.withAcceptedInputMetadata({
           ...projection.payload,
           blocks: promptInputMessageBlocks(queueItem.body)
-        }, session.id, queueItem.runId);
+        }, session.id, queueItem.runId, (projectionEntryId && checkoutEntries.has(projectionEntryId))
+          || acceptedMetadata?.automaticContinuation?.recoveryId === queueItem.attemptId || recoveredProjection
+          ? queueItem.attemptId : undefined);
       }
       const projectedPayload = canonicalQueuePayload ?? (acceptedMetadata === undefined
         ? projection.payload
@@ -23698,7 +23916,8 @@ export class SessionHost {
   private withAcceptedInputMetadata(
     payload: EventPayload,
     sessionId: string,
-    runId?: string
+    runId?: string,
+    attemptId?: string
   ): EventPayload {
     if (payload.type !== "message_complete") return payload;
     const { partnerPrivateOrigin: _untrustedPrivateOrigin, collaborationReportOrigin: _untrustedReportOrigin,
@@ -23742,7 +23961,9 @@ export class SessionHost {
       ...(reportOrigin === undefined ? {} : { collaborationReportOrigin: reportOrigin }),
       ...(taskOrigin === undefined ? {} : { taskMessageOrigin: taskOrigin }),
       ...(automationOrigin === undefined ? {} : { automationOrigin }),
-      ...(queued.body.automaticContinuation === undefined
+      ...(attemptId?.startsWith("attempt-checkout-") && queued.attemptId === attemptId
+        ? { automaticContinuation: { recoveryId: attemptId } }
+        : queued.body.automaticContinuation === undefined
         ? {}
         : { automaticContinuation: { recoveryId: queued.body.automaticContinuation.recoveryId } }),
       ...(queued.body.objectiveContinuation === undefined
@@ -23923,6 +24144,9 @@ export class SessionHost {
     if (reading?.owner !== undefined && reading.owner === this.#active.get(sessionId)) {
       this.#runtimeUsageReadings.set(sessionId, { ...reading, owner: undefined, live: undefined, closed: reading.live ?? reading.closed });
     }
+    for (const [attemptId, turn] of this.#checkoutTurns) {
+      if (turn.source.item.sessionId === sessionId) this.takeProjectCheckoutTurn(attemptId);
+    }
     this.#active.delete(sessionId);
     this.#activeResourceCatalogs.delete(sessionId);
     this.#ordinaryMemory.delete(sessionId);
@@ -24002,6 +24226,7 @@ export class SessionHost {
   private async refreshServiceRuntimePrompt(sessionId: string, assertAdmission?: () => void): Promise<void> {
     if (this.#resolveServiceRuntimePrompt === undefined && this.#resolveServiceRuntimeConfiguration === undefined) return;
     const initial = this.#store.getSession(sessionId);
+    if (initial.descriptor.worktree?.checkoutPending) return;
     const target = this.#store.getTarget(initial.descriptor.targetId);
     const backendGeneration = this.#store.getBackend(initial.descriptor.backendId).descriptor.instanceGeneration;
     const assertCurrent = () => {
@@ -25067,6 +25292,7 @@ function sameSessionWorktreeBinding(left: SessionWorktreeBinding, right: Session
     && left.sourceStrategy === right.sourceStrategy
     && left.sourceRefreshed === right.sourceRefreshed
     && left.sourceRemote === right.sourceRemote
+    && left.checkoutPending === right.checkoutPending
     && sameSparseProfile(left.sparseProfile, right.sparseProfile)
     && JSON.stringify(left.remote ?? null) === JSON.stringify(right.remote ?? null)
     && left.state === right.state

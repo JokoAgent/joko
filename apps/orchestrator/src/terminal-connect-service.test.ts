@@ -14,6 +14,18 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe("TerminalService authority and volatile transport", () => {
+  it("refuses a terminal in an on-demand reservation before spawning a shell", async () => {
+    const f = await fixture();
+    f.store.createSession({ ...f.store.getSession("task").descriptor, id: "pinned",
+      binding: { opaqueRef: "native-pinned", generation: 1 }, worktree: {
+        leaseId: "reserved", workspaceId: "worktree-pinned", checkoutPending: true, sourceCommit: "a".repeat(40),
+        path: join(f.root, "reserved"), repositoryRoot: f.root, branch: "joko/pinned", sourceStrategy: "explicit",
+        sourceRef: "refs/heads/main", sourceRefreshed: false, state: "active", acquiredAt: 1, updatedAt: 1 } });
+    await expect(f.service.createTerminal(create(contract.CreateTerminalRequestSchema,
+      { sessionId: "pinned", requestId: "first", initialPalette: palette }), f.context)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(f.spawn).not.toHaveBeenCalled();
+  });
+
   it("reports and enforces ten simultaneous terminals per task across creation, retries and restart", async () => {
     const f = await fixture();
     f.store.createSession({ ...f.store.getSession("task").descriptor, id: "another",

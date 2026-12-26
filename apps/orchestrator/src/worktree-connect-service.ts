@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { supportsProjectCheckout } from "./session-project-checkout.js";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { TargetDescriptor } from "@joko/core";
@@ -79,6 +80,9 @@ export function createWorktreeConnectService(
         });
       }
       return create(contract.ProbeTargetWorktreeResponseSchema, {
+        ...(probe.eligibility === "eligible" && store.getTarget(target.descriptor.id).revision === target.revision
+          && supportsProjectCheckout(target.descriptor, store.getBackend(target.descriptor.backendId).descriptor.adapterKind)
+          ? { onDemandAvailable: true } : {}),
         ...(sparseProfiles && { sparseProfiles }),
         targetId: probe.targetId,
         eligibility: toProtoEligibility(probe.eligibility),
