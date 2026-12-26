@@ -109,19 +109,10 @@ afterEach(async () => {
   host = undefined;
 });
 
-function makeCandidate(overrides: Partial<{
-  key: string;
-  source: string;
-  sourceLabel: string;
-  title: string;
-  groupKey: string;
-  groupName: string;
-  cwd: string;
-  dialogue: boolean;
-  missingDir: boolean;
-  unsupportedVersion: string;
-  sizeBytes: bigint;
-}>): ExternalSessionImportCandidate {
+function makeCandidate(overrides: Partial<Pick<ExternalSessionImportCandidate,
+  "key" | "source" | "sourceLabel" | "title" | "groupKey" | "groupName" | "cwd" | "dialogue" |
+  "missingDir" | "unsupportedVersion" | "sizeBytes" | "archived"
+>>): ExternalSessionImportCandidate {
   const key = overrides.key ?? "claude:sess-1";
   return create(ExternalSessionImportCandidateSchema, {
     key,
@@ -207,7 +198,7 @@ describe("MobileSessionImportSheet", () => {
       expect(row("claude:unique").hasAttribute("aria-valuetext")).toBe(false);
       await act(async () => row("claude:first").click());
       expect(row("pi:second").getAttribute("aria-checked")).toBe("false");
-      await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "Pi (2)")!.click());
+      await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "Pi (2)")!.click());
       expect(row("claude:first")).toBeNull();
       expect(row("pi:second").getAttribute("aria-valuetext")).toBe("Pi");
       await act(async () => row("pi:second").click());
