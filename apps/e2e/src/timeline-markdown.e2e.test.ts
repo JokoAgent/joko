@@ -344,7 +344,10 @@ describe("mounted Timeline Markdown documents", () => {
           const retained = (await read())!;
           expect(retained.attentionCursor!.sequence).toBeGreaterThan(cursor.sequence);
           expect(retained.readThroughCursor).toMatchObject({ sequence: cursor.sequence, generation: cursor.generation, opaqueToken: cursor.opaqueToken });
-          await reopened.locator(`.sidebar .session-row__main[data-session-id="${id}"]`).first().click();
+          expect(new URL(reopened.url()).hash).toContain("/settings");
+          await reopened.locator(".settings-back").click();
+          await reopened.locator(`.timeline[data-timeline-session-id="${id}"]`).waitFor();
+          await reopened.bringToFront();
           await waitFor(read, value => value?.unread === false && value.readThroughCursor?.sequence === retained.attentionCursor!.sequence,
             "the marked task was explicitly reopened after cold recovery");
         }
