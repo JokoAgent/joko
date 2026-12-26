@@ -12,6 +12,26 @@ import {
 } from "./provider-model-discovery.js";
 
 describe("Provider model discovery", () => {
+  it.each(["com", "cn"])("filters Tencent TokenHub .%s only on its own catalog before duplicate and removal accounting", async suffix => {
+    const baseUrl = "https://tokenhub.tencentmaas." + suffix + "/v1";
+    const body = { data: [
+      { id: "inactive", status: "offline", max_output_tokens: 100 }, { id: "missing" }, "bare",
+      { id: "bad", max_output_tokens: "512" }, { id: "zero", max_output_tokens: 0 },
+      { id: "live", status: "paused", max_output_tokens: 50 }, { id: "live", status: "online", max_output_tokens: 64_000 },
+      { id: "implicit", max_output_tokens: 348_000 }
+    ] };
+    const catalog = await fetchProviderModelCatalog({ baseUrl, api: "openai-completions", apiKey: "fixture" },
+      async () => Response.json(body));
+    expect(catalog.models).toMatchObject([{ id: "live", metadata: { maxOutputTokens: 64_000 } },
+      { id: "implicit", metadata: { maxOutputTokens: 348_000 } }]);
+    expect([...catalog.listedIds]).toEqual(["live", "implicit"]);
+    expect(parseProviderModels(body, baseUrl + "/models/?page=1")).toEqual(catalog.models);
+    for (const other of [baseUrl + "/custom/models", baseUrl.replace("/v1", ".example/v1") + "/models",
+      baseUrl.replace("/v1", ":9443/v1") + "/models", baseUrl.replace("https:", "http:") + "/models"]) {
+      expect(parseProviderModels(body, other).map(row => row.id)).toEqual(["inactive", "missing", "bare", "bad", "zero", "live", "implicit"]);
+    }
+  });
+
   it("uses the current Sub2API client version and retries only a rejected versioned directory", async () => {
     const baseUrl = "https://sub2api.example.test/service/v1";
     const legacy = baseUrl + "/models?client_version=0.147.0";

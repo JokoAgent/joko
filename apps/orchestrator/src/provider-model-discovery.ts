@@ -84,11 +84,25 @@ export function deriveProviderModelsUrl(baseUrl: string, api?: string): string {
   return url.toString();
 }
 
+function tokenHubDirectory(sourceUrl: string | undefined): boolean {
+  const url = sourceUrl && safeCatalogUrl(sourceUrl);
+  return !!url && !url.hash && (url.origin === "https://tokenhub.tencentmaas.com" || url.origin === "https://tokenhub.tencentmaas.cn")
+    && (url.pathname === "/v1/models" || url.pathname === "/v1/models/");
+}
+
+// Unavailable and media-only rows cannot keep a stale chat model alive during sync.
+function activeTokenHubModel(item: unknown): boolean {
+  if (!isRecord(item) || (item["status"] !== undefined && item["status"] !== "online")) return false;
+  const output = item["max_output_tokens"];
+  return typeof output === "number" && Number.isFinite(output) && output > 0;
+}
+
 export function parseProviderModels(value: unknown, sourceUrl?: string, includeNonChat = false): readonly DiscoveredProviderModel[] {
   const list = modelList(value);
   if (list === undefined) return [];
   const result: DiscoveredProviderModel[] = [];
   const seen = new Set<string>();
+  const tokenHub = tokenHubDirectory(sourceUrl);
   const openRouter = officialModelsEndpoint(sourceUrl, "https://openrouter.ai/api/v1/models");
   const nous = officialModelsEndpoint(sourceUrl, "https://inference-api.nousresearch.com/v1/models");
   const glmCatalog = officialModelsEndpoint(sourceUrl, GLM_API_BASE + "/models");
@@ -103,7 +117,7 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
     const google = typeof record?.["name"] === "string" && record["name"].startsWith("models/")
       && Array.isArray(record["supportedGenerationMethods"]) && record["supportedGenerationMethods"].includes("generateContent") ? record : undefined;
     const id = modelIdentity(item, google !== undefined);
-    if (!validIdentity(id) || seen.has(id)) continue;
+    if (!validIdentity(id) || seen.has(id) || (tokenHub && !activeTokenHubModel(item))) continue;
     seen.add(id);
     const info = isRecord(record?.["model_info"]) ? record["model_info"] : {};
     const architecture = isRecord(record?.["architecture"]) ? record["architecture"] : {};
@@ -406,6 +420,7 @@ export async function fetchProviderModelCatalog(
   const canRetryWithoutVersion = googleCatalog === undefined && endpoint.searchParams.size === 1 && endpoint.searchParams.has("client_version")
     && ordinaryCatalog.href === defaultCatalog;
   const sourceUrl = endpoint.toString();
+  const tokenHub = tokenHubDirectory(sourceUrl);
   const commandCode = officialModelsEndpoint(sourceUrl, COMMAND_CODE_DIRECTORY);
   const openHubs = officialModelsEndpoint(sourceUrl, "https://openhubs.zhidemai.com/v1/models");
   const isGoogleProtocol = googleCatalog !== undefined || spec.api === "google-generative-ai";
@@ -462,6 +477,7 @@ export async function fetchProviderModelCatalog(
         && item["name"].startsWith("models/") && Array.isArray(item["supportedGenerationMethods"]);
       const id = modelIdentity(item, isGoogleProtocol || isGoogleResource);
       if (!validIdentity(id)) { validListing = false; continue; }
+      if (tokenHub && !activeTokenHubModel(item)) continue;
       // Check every occurrence before aliases and repeated pages are merged.
       if (!isRecord(item) || !isMagpieRecord(item)) magpieIds.delete(id);
       else if (!listedIds.has(id) && !pageIds.has(id)) magpieIds.add(id);

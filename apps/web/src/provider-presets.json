@@ -546,6 +546,23 @@
     ]
   },
   {
+    "id": "tencent-tokenhub",
+    "name": "腾讯云 TokenHub",
+    "nameEn": "Tencent Cloud TokenHub",
+    "docsUrl": "https://cloud.tencent.com/document/product/1823",
+    "regionHint": "cn",
+    "runtimes": {
+      "codex": {"baseUrl":"https://tokenhub.tencentmaas.com/v1","modelsUrl":"https://tokenhub.tencentmaas.com/v1/models","wireProtocol":"openai-chat"},
+      "pi": {"baseUrl":"https://tokenhub.tencentmaas.com/v1","modelsUrl":"https://tokenhub.tencentmaas.com/v1/models","wireProtocol":"openai-chat"}
+    },
+    "models": [
+      {"id":"hy4-flash","name":"Hy4 flash","contextWindow":1024000,"maxOutputTokens":64000,"supportsImageInput":false,
+       "engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"medium"}}},
+      {"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash","contextWindow":1024000,"maxOutputTokens":348000,"supportsImageInput":false,
+       "engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"medium"}}}
+    ]
+  },
+  {
     "id": "tencentcloud-coding-plan",
     "nameZhTW": "騰訊雲 Coding Plan",
     "regionHint": "cn",

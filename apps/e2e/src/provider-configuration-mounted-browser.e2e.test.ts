@@ -774,6 +774,22 @@ describe("mounted Provider configuration", () => {
     expect(errors).toEqual([]);
   });
 
+  for (const id of ["codex", "pi"] as const) mountedIt("saves Tencent Cloud TokenHub on its selected Chat runtime " + id, { timeout: 90_000 }, async () => {
+    const { add, inspector, providers, errors } = await openPresets(id, "TokenHub");
+    await add("Tencent Cloud TokenHub", "mounted-tokenhub-key");
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === "tencent-tokenhub")!;
+    const baseUrl = "https://tokenhub.tencentmaas.com/v1";
+    expect(saved.runtimes).toMatchObject([{ backendId: id, catalogPresetId: saved.providerId, endpoint: baseUrl,
+      models: [{ modelId: "hy4-flash" }, { modelId: "deepseek-v4.1-flash" }] }]);
+    for (const modelId of ["hy4-flash", "deepseek-v4.1-flash"]) {
+      expect(providers.resolveInferenceRoute(id, saved.providerId, modelId)).toMatchObject({
+        modelId, baseUrl, api: "openai-completions", authorization: "Bearer mounted-tokenhub-key", supportsImages: false
+      });
+    }
+    expect(errors).toEqual([]);
+  });
+
   mountedIt("saves Tencent Code Latest by default without hiding a previously enabled GLM-5", { timeout: 90_000 }, async () => {
     const providerId = "tencentcloud-coding-plan";
     const baseUrl = "https://api.lkeap.cloud.tencent.com/coding/anthropic";

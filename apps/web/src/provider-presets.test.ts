@@ -137,6 +137,27 @@ it("offers two optional iFLYTEK models only on Backends with the MaaS Chat proto
   expect(providerPresetRuntime(preset, { ...claude, providerRuntimeSupport: { protocols: ["anthropic"], fields: [] } })).toBeUndefined();
 });
 
+it("offers Tencent Cloud TokenHub only on its declared Chat runtimes and keeps the Pi effort map", () => {
+  const preset = providerPresets.find(item => item.id === "tencent-tokenhub")!;
+  expect(preset).toBeDefined();
+  expect(providerPresetName(preset, "zh-CN")).toBe("腾讯云 TokenHub");
+  expect(providerPresetName(preset, "en")).toBe("Tencent Cloud TokenHub");
+  expect(providerPresetRuntime(preset, claude)).toBeUndefined();
+  expect(providerPresetRuntime(preset, { ...pi, providerRuntimeSupport: { protocols: ["anthropic"], fields: [] } })).toBeUndefined();
+  for (const backend of [pi, codex]) {
+    const runtime = providerPresetRuntime(preset, { ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!,
+      fields: [...backend.providerRuntimeSupport!.fields, "modelsEndpoint", "modelLimits"] } })!;
+    expect(runtime).toMatchObject({ compatibility: "openaiCompletions", endpoint: "https://tokenhub.tencentmaas.com/v1",
+      keyless: false, modelsEndpoint: "https://tokenhub.tencentmaas.com/v1/models" });
+    expect(runtime.models.map(row => [row.modelId, row.maximumOutputTokens])).toEqual([["hy4-flash", 64_000], ["deepseek-v4.1-flash", 348_000]]);
+    for (const row of runtime.models) {
+      expect(row).toMatchObject({ contextWindowTokens: 1_024_000, inputModalities: ["text"], mode: "chat" });
+      expect(row.defaultEffort).toBe(backend === pi ? "medium" : undefined);
+      if (backend === pi) expect(row.thinkingLevels.flatMap(level => level.nativeLevel ?? [])).toEqual(["low", "medium", "high"]);
+    }
+  }
+});
+
 it("keeps Tencent Code Latest visible and GLM-5 optional on every Tencent Cloud Coding Plan runtime", () => {
   const preset = providerPresets.find(item => item.id === "tencentcloud-coding-plan")!;
   for (const backend of [claude, codex, pi]) {

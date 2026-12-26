@@ -101,7 +101,7 @@ function globalRegionRank(preset: ProviderPreset): number {
 }
 
 function withPortableClaudeRuntime(preset: ProviderPreset): ProviderPreset {
-  if (preset.runtimes["claude-code"] !== undefined) return preset;
+  if (preset.runtimes["claude-code"] !== undefined || preset.id === "tencent-tokenhub") return preset;
   const modelSource = preset.runtimes.codex === undefined ? "pi" : "codex";
   const portable = preset.runtimes[modelSource];
   if (portable === undefined) return preset;
