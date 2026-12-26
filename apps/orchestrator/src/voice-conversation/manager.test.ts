@@ -6,7 +6,7 @@ import { create, type MessageInitShape } from '@bufbuild/protobuf';
 import { Code, createClient, createRouterTransport, type ServiceImpl } from '@connectrpc/connect';
 import * as contract from '@joko/contracts';
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from '@joko/contracts/desktop-bootstrap';
-import { OperationalStore, PartnerStore } from '@joko/store';
+import { OperationalStore, PartnerStore, TaskShareStore } from '@joko/store';
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from '@joko/testkit';
 import { expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -17,6 +17,7 @@ import { validatePreconditions } from '../connect-services.js';
 import { SessionHost } from '../session-host.js';
 import type { ModelRouteCatalog } from '../personalization-inference.js';
 import { createDesktopVoiceConversationService } from './connect-service.js';
+import { assertCarPlayTask, carPlayTasks } from './car-play-tasks.js';
 import { createMobilePartnerVoiceService } from './mobile-service.js';
 import { DesktopVoiceConversationManager } from './manager.js';
 import { SpeechModelCatalog } from './models.js';
@@ -117,6 +118,129 @@ async function localRealtimeCall(delays?: readonly number[], handshakeAllowed?: 
     await new Promise<void>(resolve => server.close(() => resolve()));
   } };
 }
+
+it('orders eight visible car tasks by recency, respects listening-only shares and never reuses a hidden target', async () => {
+  const f = await fixture();
+  try {
+    const host = { store: f.store, sessionHost: f.host };
+    const recent: string[] = [];
+    const model = PI_LIKE_PROFILE.models[0]!, now = Date.now() + 10_000;
+    f.store.updateSession(f.base.sessionId, { pinned: true });
+    for (let i = 0; i < 13; i++) {
+      const sessionId = (await f.host.createSession({ operationId: 'car-task-' + i, connection: f.desktop.connection, targetId: 'workspace',
+        title: i === 12 ? 'Draft TOKEN should stay private' : 'Visible task ' + i,
+        providerId: model.providerId, modelId: model.modelId, permissionMode: 'ask', planMode: false, fastMode: false })).value.sessionId;
+      recent.push(sessionId);
+      f.store.updateSession(sessionId, { hidden: i === 11, archived: i === 10, pinned: i === 0 }, undefined, now + i);
+    }
+    const original = carPlayTasks(host);
+    expect(original.map(row => row.sessionId)).toEqual(recent.slice(2, 10).reverse());
+    const top = original[0]!;
+    assertCarPlayTask(host, top.sessionId, top.sessionGeneration, true);
+    new TaskShareStore(f.store).create({ shareId: 'car-shared', sessionId: top.sessionId, invitationSha256Hex: 'a'.repeat(64) });
+    expect(carPlayTasks(host)[0]).toMatchObject({ listenOnly: true, sessionId: top.sessionId });
+    expect(() => assertCarPlayTask(host, top.sessionId, top.sessionGeneration, false)).toThrow();
+    f.store.updateSession(top.sessionId, { hidden: true });
+    expect(carPlayTasks(host).some(row => row.sessionId === top.sessionId)).toBe(false);
+  } finally { await f.close(); }
+});
+
+it('streams only eligible paired car tasks and reads the newest safe answer on explicit request', async () => {
+  const f = await fixture();
+  const controller = new AbortController();
+  try {
+    const rpc = createClient(contract.MobilePartnerVoiceService, createRouterTransport(router => router.service(contract.MobilePartnerVoiceService,
+      createMobilePartnerVoiceService({ connections: f.connections, store: f.store, sessionHost: f.host, desktopVoiceConversation: f.manager }))));
+    const challenge = f.connections.issuePairing('Phone', { defaultName: 'Paired phone', platform: 'ios', kind: 'mobile' });
+    const phone = f.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: 'Mobile' });
+    const headers = { authorization: 'Bearer ' + phone.authKey };
+    const session = f.store.getSession(f.base.sessionId).descriptor;
+    const origin = { sessionId: session.id, backendId: session.backendId, targetId: session.targetId,
+      generation: session.binding.generation, traceId: 'original-task', emittedAt: Date.now() };
+    function say(role: 'user' | 'assistant', text: string) {
+      f.store.transaction(() => f.store.appendEvent({ ...origin, id: randomUUID(), emittedAt: ++origin.emittedAt,
+        payload: { type: 'message_complete', role, blocks: [{ kind: 'text', text }] } }));
+    }
+    say('assistant', 'A useful answer. Do not speak this sentence.');
+    const stream = rpc.watchCarPlayTasks({}, { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]) })[Symbol.asyncIterator]();
+    const rows = (await stream.next()).value?.tasks as contract.CarPlayTask[];
+    expect(rows).toMatchObject([{ title: 'Call task', sessionId: session.id, phoneOnly: false, listenOnly: false, running: false }]);
+    expect(JSON.stringify(rows, (_key, value) => typeof value === 'bigint' ? String(value) : value)).not.toContain('useful answer');
+    const req = { sessionId: session.id, sessionGeneration: f.base.sessionGeneration, revision: rows[0]!.revision };
+    const read = () => rpc.readCarPlayConclusion({ ...req, revision: f.store.getSession(session.id).revision }, { headers });
+    await expect(rpc.readCarPlayConclusion(req, { headers: f.headers })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(rpc.readCarPlayConclusion({ ...req, sessionGeneration: req.sessionGeneration + 1n }, { headers })).rejects.toBeDefined();
+    await expect(rpc.readCarPlayConclusion({ ...req, revision: req.revision + 1n }, { headers })).rejects.toBeDefined();
+    expect((await read()).text).toBe('A useful answer.');
+    say('user', 'New question');
+    expect((await read()).text).toBe('');
+    say('assistant', 'Finished.\n' + 'Long tail '.repeat(60) + 'password=xyz');
+    expect((await read()).text).toBe('');
+    const next = stream.next();
+    f.store.openInteraction({ sessionId: session.id, generation: session.binding.generation, traceId: 'permission', payload: {
+      id: 'check-car', kind: 'permission', title: 'Permission', summary: 'do not reveal', toolName: 'write', risk: 'high', choices: ['deny_once']
+    } });
+    expect((await next).value?.tasks).toMatchObject([{ sessionId: session.id, phoneOnly: true }]);
+    await expect(read()).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    f.connections.revoke(phone.connection.id);
+    await expect(read()).rejects.toBeDefined();
+    await expect(stream.next()).resolves.toMatchObject({ done: true });
+  } finally { controller.abort(); await f.close(); }
+});
+
+it('keeps task voice on the original paired generation and stops it when an approval arrives', async () => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  const partners = new PartnerStore(':memory:');
+  try {
+    const profile = partners.createPartner({ requestId: 'selected-voice', expectedDirectoryRevision: partners.directoryState().revision,
+      displayName: 'Ada', avatar: 'orbit', identitySource: 'You are Ada.', templateId: 'general',
+      usesDirectoryDefaults: false, capabilities: { modelChain: [{ ...f.reference, effort: 'medium', fastMode: false }], permissionMode: 'ask', planMode: false, inputHandoff: true } });
+    const bound = partners.bindCanonicalSession({ partnerId: profile.id, expectedRevision: profile.revision, expectedProfileVersion: profile.profileVersion, sessionId: f.base.sessionId });
+    partners.markReady(bound.id, bound.revision);
+    const model = PI_LIKE_PROFILE.models[0]!;
+    const created = await f.host.createSession({ operationId: 'create-recent', connection: f.desktop.connection, targetId: 'workspace',
+      title: 'Recent task', providerId: model.providerId, modelId: model.modelId, permissionMode: 'ask', planMode: false, fastMode: false });
+    const task = f.store.getSession(created.value.sessionId).descriptor;
+    const rpc = createClient(contract.MobilePartnerVoiceService, createRouterTransport(router => router.service(contract.MobilePartnerVoiceService,
+      createMobilePartnerVoiceService({ connections: f.connections, store: f.store, sessionHost: f.host, partners, desktopVoiceConversation: f.manager }))));
+    const challenge = f.connections.issuePairing('Phone', { defaultName: 'Paired phone', platform: 'ios', kind: 'mobile' });
+    const phone = f.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: 'Mobile' });
+    const headers = { authorization: 'Bearer ' + phone.authKey };
+    const target = { sessionId: task.id, sessionGeneration: BigInt(task.binding.generation) };
+    const voice = { ...f.speech, protocol: 'openai-realtime' };
+    f.store.setSetting('session', f.base.sessionId, 'desktop.voice-conversation.v1', { realtime: voice, sentencePlayback: true, revision: 1 });
+    let closed = false, instructions = '';
+    f.server.on('connection', peer => {
+      peer.on('close', () => { closed = true; });
+      peer.on('message', raw => {
+        const event = JSON.parse(raw.toString());
+        if (event.type === 'session.update') {
+          instructions = event.session.instructions;
+          peer.send(JSON.stringify({ type: 'session.updated' }));
+        }
+      });
+    });
+    const invoke = (control: MessageInitShape<typeof contract.ControlDesktopVoiceConversationRequestSchema>) =>
+      rpc.controlMobilePartnerVoice({ partnerId: profile.id, carPlay: { recentTask: true }, control: { ...target, ...control } }, { headers });
+    await expect(rpc.controlMobilePartnerVoice({ partnerId: profile.id, control: { ...target, action: A.SNAPSHOT } }, { headers })).rejects.toBeDefined();
+    await expect(invoke({ action: A.SNAPSHOT, sessionGeneration: target.sessionGeneration + 1n })).rejects.toBeDefined();
+    await expect(invoke({ action: A.SAVE_PREFERENCE })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const state = (await invoke({ action: A.SNAPSHOT })).state;
+    expect(state?.preference?.realtime).toMatchObject({ modelId: voice.modelId, voice: voice.voice });
+    const start = { action: A.START, callId: 'car-call', operationId: 'start-on-task', selection: voice };
+    await expect(invoke({ ...start, selection: { ...voice, voice: 'other' } })).rejects.toBeDefined();
+    expect((await invoke(start)).state?.call).toMatchObject({ callId: 'car-call', sessionId: task.id });
+    expect(instructions).toContain('Continue the current task');
+    expect(instructions).not.toContain('My companion');
+    expect(f.store.findSetting('session', task.id, 'desktop.voice-conversation.v1')).toBeUndefined();
+    f.store.openInteraction({ sessionId: task.id, generation: task.binding.generation, traceId: 'permission', payload: {
+      id: 'permission-car', kind: 'permission', title: 'Permission', summary: 'Check the phone', toolName: 'write', risk: 'high', choices: ['deny_once']
+    } });
+    await expect(invoke({ action: A.REALTIME_READ, callId: 'car-call', audioSequence: 1n })).rejects.toBeDefined();
+    await vi.waitFor(() => expect(closed).toBe(true), { timeout: 3000 });
+    expect(f.store.listRuns({ sessionId: f.base.sessionId })).toHaveLength(0);
+  } finally { await f.close(); partners.close(); }
+});
 
 it('carries paired mobile audio over the host WebSocket and retires the original call when the phone is revoked', async () => {
   const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;

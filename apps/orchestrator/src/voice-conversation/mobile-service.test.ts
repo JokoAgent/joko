@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { createContextValues, createHandlerContext } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { carPlayText } from "./car-play-tasks.js";
 import { createMobilePartnerVoiceService } from "./mobile-service.js";
 
 const rpc = contract.MobilePartnerVoiceService.method.controlMobilePartnerVoice;
@@ -28,6 +29,17 @@ function fixture() {
 }
 
 describe("paired mobile Partner voice", () => {
+  it("only exposes one short non-code sentence after checking the whole task text", () => {
+    expect(carPlayText("# Status\n~~~sh\nwrite\n~~~\n- **Complete**. Details.", 50)).toBe("Complete.");
+    expect(carPlayText("最终结果：\n已完成核对。其余内容。", 50)).toBe("已完成核对。");
+    expect(Array.from(carPlayText("🚲".repeat(80), 50))).toEqual([...Array(49).fill("🚲"), "…"]);
+    expect(Array.from(carPlayText("末".repeat(36), 26))).toHaveLength(26);
+    for (const tail of ["ｈｔｔｐｓ：／／test.example", "\u200dapi-KEY", "user@example.test", "123456",
+      "密\u200b码", "Bearer value", "C:\\work\\home", "/work/private", "TOKEN", "验证码"]) {
+      expect(carPlayText("Done.\n" + "x".repeat(1000) + "\n~~~\n" + tail, 50)).toBe("");
+    }
+  });
+
   it("binds the call to the original connection and canonical Partner and rechecks it after an await", async () => {
     const f = fixture();
     await f.call();

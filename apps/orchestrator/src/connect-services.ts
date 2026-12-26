@@ -1348,7 +1348,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
   router.service(contract.DesktopVoiceConversationService, withConnectErrors(createDesktopVoiceConversationService(
     application.desktopVoiceConversation, application.connections, services.operation.submitOperation)),
     { readMaxBytes: 128 * 1024, writeMaxBytes: 8 * 1024 * 1024 });
-  router.service(contract.MobilePartnerVoiceService, withConnectErrors(createMobilePartnerVoiceService(application)),
+  router.service(contract.MobilePartnerVoiceService, withConnectErrors(createMobilePartnerVoiceService(application, projectionShutdownSignal)),
     { readMaxBytes: 128 * 1024, writeMaxBytes: 8 * 1024 * 1024 });
   router.service(contract.ServerAccessService, withConnectErrors(createServerAccessConnectService(application)), { readMaxBytes: 65536 });
   router.service(contract.ComposerDraftService, withConnectErrors(composerDraftService(application, projectionShutdownSignal)),

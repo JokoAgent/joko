@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/mobile_partner_voice.proto.
  */
 export const file_joko_v1_mobile_partner_voice: GenFile = /*@__PURE__*/
-  fileDesc("CiJqb2tvL3YxL21vYmlsZV9wYXJ0bmVyX3ZvaWNlLnByb3RvEgdqb2tvLnYxIngKIENvbnRyb2xNb2JpbGVQYXJ0bmVyVm9pY2VSZXF1ZXN0EhIKCnBhcnRuZXJfaWQYASABKAkSQAoHY29udHJvbBgCIAEoCzIvLmpva28udjEuQ29udHJvbERlc2t0b3BWb2ljZUNvbnZlcnNhdGlvblJlcXVlc3QiZAohQ29udHJvbE1vYmlsZVBhcnRuZXJWb2ljZVJlc3BvbnNlEj8KBXN0YXRlGAEgASgLMjAuam9rby52MS5Db250cm9sRGVza3RvcFZvaWNlQ29udmVyc2F0aW9uUmVzcG9uc2UyjwEKGU1vYmlsZVBhcnRuZXJWb2ljZVNlcnZpY2UScgoZQ29udHJvbE1vYmlsZVBhcnRuZXJWb2ljZRIpLmpva28udjEuQ29udHJvbE1vYmlsZVBhcnRuZXJWb2ljZVJlcXVlc3QaKi5qb2tvLnYxLkNvbnRyb2xNb2JpbGVQYXJ0bmVyVm9pY2VSZXNwb25zZWIGcHJvdG8z", [file_joko_v1_desktop_voice_conversation]);
+  fileDesc("CiJqb2tvL3YxL21vYmlsZV9wYXJ0bmVyX3ZvaWNlLnByb3RvEgdqb2tvLnYxIqcBCiBDb250cm9sTW9iaWxlUGFydG5lclZvaWNlUmVxdWVzdBISCgpwYXJ0bmVyX2lkGAEgASgJEkAKB2NvbnRyb2wYAiABKAsyLy5qb2tvLnYxLkNvbnRyb2xEZXNrdG9wVm9pY2VDb252ZXJzYXRpb25SZXF1ZXN0Ei0KCGNhcl9wbGF5GAMgASgLMhsuam9rby52MS5DYXJQbGF5Vm9pY2VUYXJnZXQiZAohQ29udHJvbE1vYmlsZVBhcnRuZXJWb2ljZVJlc3BvbnNlEj8KBXN0YXRlGAEgASgLMjAuam9rby52MS5Db250cm9sRGVza3RvcFZvaWNlQ29udmVyc2F0aW9uUmVzcG9uc2UiKQoSQ2FyUGxheVZvaWNlVGFyZ2V0EhMKC3JlY2VudF90YXNrGAEgASgIIqoBCgtDYXJQbGF5VGFzaxISCgpzZXNzaW9uX2lkGAEgASgJEhoKEnNlc3Npb25fZ2VuZXJhdGlvbhgCIAEoBBIQCghyZXZpc2lvbhgDIAEoBBINCgV0aXRsZRgEIAEoCRIQCghkaWFsb2d1ZRgFIAEoCBIPCgdydW5uaW5nGAYgASgIEhIKCnBob25lX29ubHkYByABKAgSEwoLbGlzdGVuX29ubHkYCCABKAgiGgoYV2F0Y2hDYXJQbGF5VGFza3NSZXF1ZXN0IkAKGVdhdGNoQ2FyUGxheVRhc2tzUmVzcG9uc2USIwoFdGFza3MYASADKAsyFC5qb2tvLnYxLkNhclBsYXlUYXNrImAKHFJlYWRDYXJQbGF5Q29uY2x1c2lvblJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIaChJzZXNzaW9uX2dlbmVyYXRpb24YAiABKAQSEAoIcmV2aXNpb24YAyABKAQiLQodUmVhZENhclBsYXlDb25jbHVzaW9uUmVzcG9uc2USDAoEdGV4dBgBIAEoCTLVAgoZTW9iaWxlUGFydG5lclZvaWNlU2VydmljZRJyChlDb250cm9sTW9iaWxlUGFydG5lclZvaWNlEikuam9rby52MS5Db250cm9sTW9iaWxlUGFydG5lclZvaWNlUmVxdWVzdBoqLmpva28udjEuQ29udHJvbE1vYmlsZVBhcnRuZXJWb2ljZVJlc3BvbnNlElwKEVdhdGNoQ2FyUGxheVRhc2tzEiEuam9rby52MS5XYXRjaENhclBsYXlUYXNrc1JlcXVlc3QaIi5qb2tvLnYxLldhdGNoQ2FyUGxheVRhc2tzUmVzcG9uc2UwARJmChVSZWFkQ2FyUGxheUNvbmNsdXNpb24SJS5qb2tvLnYxLlJlYWRDYXJQbGF5Q29uY2x1c2lvblJlcXVlc3QaJi5qb2tvLnYxLlJlYWRDYXJQbGF5Q29uY2x1c2lvblJlc3BvbnNlYgZwcm90bzM", [file_joko_v1_desktop_voice_conversation]);
 
 /**
  * @generated from message joko.v1.ControlMobilePartnerVoiceRequest
@@ -27,6 +27,13 @@ export type ControlMobilePartnerVoiceRequest = Message<"joko.v1.ControlMobilePar
    * @generated from field: joko.v1.ControlDesktopVoiceConversationRequest control = 2;
    */
   control?: ControlDesktopVoiceConversationRequest | undefined;
+
+  /**
+   * Absent for the original phone and watch route.
+   *
+   * @generated from field: joko.v1.CarPlayVoiceTarget car_play = 3;
+   */
+  carPlay?: CarPlayVoiceTarget | undefined;
 };
 
 /**
@@ -54,8 +61,159 @@ export const ControlMobilePartnerVoiceResponseSchema: GenMessage<ControlMobilePa
   messageDesc(file_joko_v1_mobile_partner_voice, 1);
 
 /**
- * A paired mobile device controls realtime audio only for the named Partner's
- * current canonical task. The node assigns the owner from the connection.
+ * @generated from message joko.v1.CarPlayVoiceTarget
+ */
+export type CarPlayVoiceTarget = Message<"joko.v1.CarPlayVoiceTarget"> & {
+  /**
+   * The control names the original task and generation. The Partner supplies
+   * only its selected realtime voice, never its conversation or identity.
+   *
+   * @generated from field: bool recent_task = 1;
+   */
+  recentTask: boolean;
+};
+
+/**
+ * Describes the message joko.v1.CarPlayVoiceTarget.
+ * Use `create(CarPlayVoiceTargetSchema)` to create a new message.
+ */
+export const CarPlayVoiceTargetSchema: GenMessage<CarPlayVoiceTarget> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_partner_voice, 2);
+
+/**
+ * @generated from message joko.v1.CarPlayTask
+ */
+export type CarPlayTask = Message<"joko.v1.CarPlayTask"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: uint64 session_generation = 2;
+   */
+  sessionGeneration: bigint;
+
+  /**
+   * @generated from field: uint64 revision = 3;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: string title = 4;
+   */
+  title: string;
+
+  /**
+   * @generated from field: bool dialogue = 5;
+   */
+  dialogue: boolean;
+
+  /**
+   * @generated from field: bool running = 6;
+   */
+  running: boolean;
+
+  /**
+   * @generated from field: bool phone_only = 7;
+   */
+  phoneOnly: boolean;
+
+  /**
+   * @generated from field: bool listen_only = 8;
+   */
+  listenOnly: boolean;
+};
+
+/**
+ * Describes the message joko.v1.CarPlayTask.
+ * Use `create(CarPlayTaskSchema)` to create a new message.
+ */
+export const CarPlayTaskSchema: GenMessage<CarPlayTask> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_partner_voice, 3);
+
+/**
+ * @generated from message joko.v1.WatchCarPlayTasksRequest
+ */
+export type WatchCarPlayTasksRequest = Message<"joko.v1.WatchCarPlayTasksRequest"> & {
+};
+
+/**
+ * Describes the message joko.v1.WatchCarPlayTasksRequest.
+ * Use `create(WatchCarPlayTasksRequestSchema)` to create a new message.
+ */
+export const WatchCarPlayTasksRequestSchema: GenMessage<WatchCarPlayTasksRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_partner_voice, 4);
+
+/**
+ * @generated from message joko.v1.WatchCarPlayTasksResponse
+ */
+export type WatchCarPlayTasksResponse = Message<"joko.v1.WatchCarPlayTasksResponse"> & {
+  /**
+   * Complete replacement, newest first. No messages or approval details.
+   *
+   * @generated from field: repeated joko.v1.CarPlayTask tasks = 1;
+   */
+  tasks: CarPlayTask[];
+};
+
+/**
+ * Describes the message joko.v1.WatchCarPlayTasksResponse.
+ * Use `create(WatchCarPlayTasksResponseSchema)` to create a new message.
+ */
+export const WatchCarPlayTasksResponseSchema: GenMessage<WatchCarPlayTasksResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_partner_voice, 5);
+
+/**
+ * @generated from message joko.v1.ReadCarPlayConclusionRequest
+ */
+export type ReadCarPlayConclusionRequest = Message<"joko.v1.ReadCarPlayConclusionRequest"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: uint64 session_generation = 2;
+   */
+  sessionGeneration: bigint;
+
+  /**
+   * @generated from field: uint64 revision = 3;
+   */
+  revision: bigint;
+};
+
+/**
+ * Describes the message joko.v1.ReadCarPlayConclusionRequest.
+ * Use `create(ReadCarPlayConclusionRequestSchema)` to create a new message.
+ */
+export const ReadCarPlayConclusionRequestSchema: GenMessage<ReadCarPlayConclusionRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_partner_voice, 6);
+
+/**
+ * @generated from message joko.v1.ReadCarPlayConclusionResponse
+ */
+export type ReadCarPlayConclusionResponse = Message<"joko.v1.ReadCarPlayConclusionResponse"> & {
+  /**
+   * Empty when the newest turn has no safe spoken conclusion.
+   *
+   * @generated from field: string text = 1;
+   */
+  text: string;
+};
+
+/**
+ * Describes the message joko.v1.ReadCarPlayConclusionResponse.
+ * Use `create(ReadCarPlayConclusionResponseSchema)` to create a new message.
+ */
+export const ReadCarPlayConclusionResponseSchema: GenMessage<ReadCarPlayConclusionResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_partner_voice, 7);
+
+/**
+ * The node assigns the owner from the paired mobile connection. A phone call
+ * targets the named Partner's current canonical task. A car scene can also
+ * explicitly continue an eligible recent task using that Partner's voice.
  *
  * @generated from service joko.v1.MobilePartnerVoiceService
  */
@@ -67,6 +225,22 @@ export const MobilePartnerVoiceService: GenService<{
     methodKind: "unary";
     input: typeof ControlMobilePartnerVoiceRequestSchema;
     output: typeof ControlMobilePartnerVoiceResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.MobilePartnerVoiceService.WatchCarPlayTasks
+   */
+  watchCarPlayTasks: {
+    methodKind: "server_streaming";
+    input: typeof WatchCarPlayTasksRequestSchema;
+    output: typeof WatchCarPlayTasksResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.MobilePartnerVoiceService.ReadCarPlayConclusion
+   */
+  readCarPlayConclusion: {
+    methodKind: "unary";
+    input: typeof ReadCarPlayConclusionRequestSchema;
+    output: typeof ReadCarPlayConclusionResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_mobile_partner_voice, 0);

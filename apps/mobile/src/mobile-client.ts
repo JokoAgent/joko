@@ -2142,6 +2142,8 @@ export class MobileClient {
   #partnerVoicePort(credential: PairedCredential, ownerKey: string, snapshot: () => MobileState["owner"],
     check: (retiring: boolean) => void, carConnected: () => boolean, explicitHostName?: string): MobilePartnerVoiceTransport | undefined {
     const control = this.network.controlPartnerVoice, list = this.network.listPartnerCatalog;
+    const network = this.network;
+    const watchTasks = network.watchCarPlayTasks, readConclusion = network.readCarPlayConclusion;
     if (!control || !list) return undefined;
     const assertCurrent = () => check(false);
     const resolveHostName = () => {
@@ -2199,12 +2201,46 @@ export class MobileClient {
           }];
         });
       },
+      ...(this.platform === "ios" && watchTasks && readConclusion ? {
+        watchCarPlayTasks: async function* (signal: AbortSignal) {
+          const checkScene = () => {
+            signal.throwIfAborted(); assertCurrent();
+            if (!carConnected()) throw new Error("The paired car scene changed.");
+          };
+          checkScene();
+          const source = watchTasks.call(network, credential, signal)[Symbol.asyncIterator]();
+          try {
+            for (;;) {
+              const next = await invoke(() => source.next(), signal);
+              checkScene();
+              if (next.done) return;
+              yield next.value;
+            }
+          } finally { await source.return?.(); }
+        },
+        readCarPlayConclusion: async (task: import("@joko/contracts").CarPlayTask, signal: AbortSignal) => {
+          signal.throwIfAborted(); assertCurrent();
+          if (!carConnected()) throw new Error("The paired car scene changed.");
+          const text = await invoke(() => readConclusion.call(network, credential, task, signal), signal);
+          signal.throwIfAborted(); assertCurrent();
+          if (!carConnected()) throw new Error("The paired car scene changed.");
+          return text;
+        },
+      } : {}),
       control: async (target, request, signal) => {
         const retiring = request.action === DesktopVoiceConversationAction.END;
         check(retiring);
-        const session = snapshot()?.sessions.find(row => row.sessionId === target.sessionId);
-        if (!session || session.archived || session.nativeBinding?.runtimeGeneration !== target.generation) throw new Error("The Partner voice task changed.");
-        const value = await invoke(() => control.call(this.network, credential, target.id, request, signal), signal, retiring);
+        if (target.sessionId !== request.sessionId || target.generation !== request.sessionGeneration
+          || target.carPlay && (this.platform !== "ios" || !retiring && !carConnected())) throw new Error("The mobile voice target changed.");
+        // Locked cold starts have no foreground owner projection for newly created tasks.
+        // A recent task is revalidated by the node on every control, including START.
+        if (!target.carPlay?.recentTask) {
+          const session = snapshot()?.sessions.find(row => row.sessionId === target.sessionId);
+          if (!session || session.archived || session.nativeBinding?.runtimeGeneration !== target.generation) throw new Error("The Partner voice task changed.");
+        }
+        const value = await invoke(() => target.carPlay
+          ? control.call(network, credential, target.carPlay.voicePartnerId, request, signal, { recentTask: target.carPlay.recentTask })
+          : control.call(network, credential, target.id, request, signal), signal, retiring);
         check(retiring); return value;
       }
     };

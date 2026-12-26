@@ -9014,6 +9014,15 @@ export class OperationalStore {
     return row === undefined ? undefined : operationFromRow(row);
   }
 
+  /** Navigation pins do not affect recency. Consumers can stop after finding
+   * enough eligible sessions without hydrating every task and its metadata. */
+  *recentVisibleSessionIds(): IterableIterator<string> {
+    this.assertOpen();
+    const rows = this.database.prepare(`SELECT id FROM product_sessions
+      WHERE archived = 0 AND deleted_at IS NULL AND hidden = 0 ORDER BY updated_at DESC, id`).iterate();
+    for (const row of rows) yield String(row["id"]);
+  }
+
   listSessions(options: { readonly targetId?: string; readonly includeArchived?: boolean; readonly includeDeleted?: boolean; readonly excludeHidden?: boolean } = {}): StoredSession[] {
     this.assertOpen();
     const clauses: string[] = [];

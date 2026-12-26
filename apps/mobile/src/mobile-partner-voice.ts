@@ -3,7 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { mobileVoiceExitIntent } from "./mobile-partner-voice-exit";
 import {
   ControlDesktopVoiceConversationRequestSchema, DesktopRealtimeCaptureState, DesktopVoiceConversationAction as Action,
-  defaultRealtimeVoice, isRealtimeProtocol, type RealtimeProtocol, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse,
+  defaultRealtimeVoice, isRealtimeProtocol, type CarPlayTask, type RealtimeProtocol, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse,
   type DesktopRealtimePlaybackPosition, type DesktopSpeechModel, type DesktopSpeechSelection, type DesktopVoiceCallRecord
 } from "@joko/contracts";
 
@@ -14,6 +14,7 @@ export interface VoicePartner {
   readonly generation: bigint;
   readonly hostName?: string;
   readonly hostOnline?: boolean;
+  readonly carPlay?: { readonly voicePartnerId: string; readonly recentTask: boolean };
 }
 export class MobilePartnerVoiceAccessError extends Error {
   constructor(readonly reason: "unlock" | "signIn", message: string) { super(message); }
@@ -27,6 +28,8 @@ export interface MobilePartnerVoiceTransport {
   assertPaired?(): void;
   waitForForeground?(signal: AbortSignal): Promise<void>;
   list(signal: AbortSignal): Promise<readonly VoicePartner[]>;
+  watchCarPlayTasks?(signal: AbortSignal): AsyncIterable<readonly CarPlayTask[]>;
+  readCarPlayConclusion?(task: CarPlayTask, signal: AbortSignal): Promise<string>;
   control(partner: VoicePartner, request: ControlDesktopVoiceConversationRequest, signal?: AbortSignal): Promise<ControlDesktopVoiceConversationResponse>;
 }
 export type PartnerPlaybackPosition = Pick<DesktopRealtimePlaybackPosition, "itemId" | "contentIndex" | "sampleOffset">;

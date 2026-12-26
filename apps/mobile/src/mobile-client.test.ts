@@ -140,7 +140,7 @@ import type { MobileExtension, MobileExtensionMainViewSurface } from "./mobile-e
 import { mobilePartnerProfileDraft } from "./mobile-partner-profile";
 import type { MobilePartnerTaskOutput, MobilePartnerTaskOutputs } from "./mobile-partner-task-outputs";
 import { profilePartner, profileSnapshot } from "./test/mobile-partner-profile";
-import { ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction } from "@joko/contracts";
+import { CarPlayTaskSchema, ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction } from "@joko/contracts";
 import type {
   MobileExtensionLibraryLocationValidation,
   MobileExtensionLibraryOverview,
@@ -5514,6 +5514,9 @@ describe("mobile Partner private authority", () => {
     network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2000 },
       partners: [profilePartner] }));
     network.controlPartnerVoice = vi.fn(async () => create(ControlDesktopVoiceConversationResponseSchema));
+    const task = create(CarPlayTaskSchema, { sessionId: "created-while-locked", sessionGeneration: 6n, revision: 3n, title: "Current task" });
+    network.watchCarPlayTasks = async function* (original) { expect(original.authKey).toBe(credential.authKey); yield [task]; };
+    network.readCarPlayConclusion = vi.fn(async () => "Latest reply.");
     const storage = memoryStorage(credential).storage;
     const app = new MobileClient(network, storage, { scan: async () => [] }, () => "id", "ios");
     clients.push(app); app.setForeground(false); await app.start();
@@ -5522,7 +5525,22 @@ describe("mobile Partner private authority", () => {
     expect(storage.loadCredential).not.toHaveBeenCalled(); connected = true;
     const port = await app.carPlayVoiceTransport(() => connected, new AbortController().signal);
     expect((await port!.list(new AbortController().signal))[0]?.id).toBe(profilePartner.partnerId);
+    const signal = new AbortController().signal;
+    const stream = port!.watchCarPlayTasks!(signal)[Symbol.asyncIterator]();
+    expect((await stream.next()).value).toEqual([task]);
+    expect(await port!.readCarPlayConclusion!(task, signal)).toBe("Latest reply.");
+    const target = { id: "opaque", sessionId: task.sessionId, generation: task.sessionGeneration, name: task.title,
+      carPlay: { recentTask: true, voicePartnerId: profilePartner.partnerId } };
+    const prepare = create(ControlDesktopVoiceConversationRequestSchema, { sessionId: task.sessionId,
+      sessionGeneration: task.sessionGeneration, action: DesktopVoiceConversationAction.SNAPSHOT });
+    await port!.control(target, prepare);
+    expect(network.controlPartnerVoice).toHaveBeenLastCalledWith(expect.objectContaining({ authKey: credential.authKey }),
+      profilePartner.partnerId, prepare, undefined, { recentTask: true });
+    await expect(port!.control({ ...target, generation: 7n }, prepare)).rejects.toThrow("target changed");
     expect(app.partnerDirectoryTransport()).toBeUndefined(); connected = false;
+    await expect(port!.readCarPlayConclusion!(task, signal)).rejects.toThrow();
+    await expect(stream.next()).rejects.toThrow();
+    expect(network.readCarPlayConclusion).toHaveBeenCalledOnce();
     expect(() => port!.assertCurrent()).toThrow("CarPlay owner changed");
   });
 

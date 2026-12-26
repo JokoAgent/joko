@@ -3,7 +3,7 @@ import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
-import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
+import { encodeModelSpeed, MobilePartnerVoiceService, type CarPlayTask, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi, readHistoryForkSource, type HistoryForkLocation } from "@joko/connection-transport";
 import { streamLiveEvents, streamTaskActivity, taskArchivePort, type ArchiveProtection, type TaskArchivePort } from "@joko/connection-transport";
 import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
@@ -231,7 +231,9 @@ export interface MobileNetwork {
     signal: AbortSignal): Promise<ResolvePhoneDiagnosticRequestResponse>;
   discoverNativeSessions?(credential: PairedCredential, targetId: string, signal: AbortSignal): Promise<readonly NativeSessionCandidate[]>;
   controlPartnerVoice?(credential: PairedCredential, partnerId: string, control: ControlDesktopVoiceConversationRequest,
-    signal?: AbortSignal): Promise<ControlDesktopVoiceConversationResponse>;
+    signal?: AbortSignal, carPlay?: { recentTask: boolean }): Promise<ControlDesktopVoiceConversationResponse>;
+  watchCarPlayTasks?(credential: PairedCredential, signal: AbortSignal): AsyncIterable<readonly CarPlayTask[]>;
+  readCarPlayConclusion?(credential: PairedCredential, task: CarPlayTask, signal: AbortSignal): Promise<string>;
   deviceAuthorizationTransport?(invitation: import('@joko/connection-transport/device-authorization').DeviceTarget): Transport;
   deviceAuthorizationOwner?(credential: PairedCredential, assertCurrent: () => void): import('@joko/connection-transport/device-authorization').DeviceAuthorizationOwner;
   serverAccess?(credential: PairedCredential, assertCurrent: () => void): import('@joko/connection-transport/server-access').ServerAccessClient;
@@ -1737,9 +1739,19 @@ async function listTaskModelGroups(credential: PairedCredential, signal?: AbortS
 }
 
 export const mobileNetwork: MobileNetwork = {
-  async controlPartnerVoice(credential, partnerId, control, signal) {
+  async *watchCarPlayTasks(credential, signal) {
+    const rpc = createClient(MobilePartnerVoiceService, credentialTransport(credential));
+    for await (const response of rpc.watchCarPlayTasks({}, { signal })) yield response.tasks;
+  },
+  async readCarPlayConclusion(credential, task, signal) {
+    const { sessionId, sessionGeneration, revision } = task;
+    const response = await createClient(MobilePartnerVoiceService, credentialTransport(credential))
+      .readCarPlayConclusion({ sessionId, sessionGeneration, revision }, { signal });
+    return response.text;
+  },
+  async controlPartnerVoice(credential, partnerId, control, signal, carPlay) {
     const reply = await createClient(MobilePartnerVoiceService, credentialTransport(credential)).controlMobilePartnerVoice(
-      { partnerId, control }, options(signal));
+      { partnerId, control, carPlay }, options(signal));
     if (!reply.state) throw new Error("The Partner voice response was empty.");
     return reply.state;
   },
