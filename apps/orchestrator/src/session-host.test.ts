@@ -1300,8 +1300,10 @@ describe("SessionHost", () => {
     { occupied: 46_000, providerId: "test", resumed: true },
     { occupied: 46_001, providerId: "test", resumed: false },
     { occupied: 46_000, providerId: "alternate", resumed: false },
-    { occupied: undefined, providerId: "test", resumed: true }
-  ])("chooses a fresh runtime or bounded delta for a parked binding ($occupied tokens, $providerId)", async ({ occupied, providerId, resumed }) => {
+    { occupied: undefined, providerId: "test", resumed: true },
+    { occupied: 2_000, providerId: "test", resumed: false, replace: true }
+  ])("chooses a fresh runtime or bounded delta for a parked binding ($occupied tokens, $providerId)", async (scenario) => {
+    const { occupied, providerId, resumed } = scenario;
     const textModel = { ...PI_LIKE_PROFILE.models[0]!, contextWindow: 100_000 };
     const profile = { ...PI_LIKE_PROFILE, models: [textModel, { ...textModel, providerId: "alternate" }],
       capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
@@ -1336,7 +1338,25 @@ describe("SessionHost", () => {
     expect(parked).toMatchObject({ providerId: "test", binding: { nativeSessionId: original.nativeSessionId } });
     expect(parked?.contextTokens).toBe(occupied);
 
-    const resume = vi.spyOn(first, "resumeSession"), sent = vi.spyOn(first, "send");
+    let returningAdapter: FakeBackendAdapter = first;
+    if ("replace" in scenario && scenario.replace) {
+      const current = f.store.getBackend(first.id).descriptor;
+      const { generation } = f.store.reserveBackendInstanceGeneration({ backendId: first.id, adapterKind: current.adapterKind });
+      returningAdapter = new FakeBackendAdapter({ ...profile, id: first.id });
+      await f.host.replaceBackendInstance({
+        backendId: first.id, expectedCurrentGeneration: current.instanceGeneration,
+        perform: async hooks => {
+          await hooks.preparePrevious(returningAdapter, generation);
+          const published = f.store.publishBackendInstanceDescriptor({
+            descriptor: { ...current, instanceGeneration: generation }, expectedCurrentGeneration: current.instanceGeneration
+          });
+          expect(published.status).toBe("published");
+          hooks.activateCurrent();
+        }
+      });
+      expect(f.host.currentAdapter(first.id)).toBe(returningAdapter);
+    }
+    const resume = vi.spyOn(returningAdapter, "resumeSession"), sent = vi.spyOn(returningAdapter, "send");
     await select(first.id, providerId);
     const returning = send("parked-budget-return", "Return to this Backend.");
     await eventually(() => f.store.getRun(returning.runId).descriptor.state === "completed");

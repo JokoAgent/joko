@@ -28,6 +28,8 @@ export interface ParkedRuntimeBinding {
   readonly contextTokens?: number;
 }
 export interface RuntimeHandoffSource extends ParkedRuntimeBinding {
+  /** Absent on legacy receipts. A captured route distinguishes an unset model from a later selection. */
+  readonly modelId?: string | null;
   readonly targetId: string; readonly targetRevision: string; readonly workspaceRoot: string;
   readonly realWorkspaceRoot: string;
   readonly worktreeJson: string; readonly permissionMode: PermissionMode; readonly planMode: boolean;
@@ -220,7 +222,7 @@ export class SessionRuntimeHandoffStore {
     }
     const { pending: _pending, injection: _injection, ...remaining } = current;
     const { targetId: _target, targetRevision: _revision, workspaceRoot: _root, realWorkspaceRoot: _realRoot, worktreeJson: _worktree,
-      permissionMode: _mode, planMode: _plan, promptDigest: _prompt, nativeHistoryEmpty: _empty, ...parked } = pending.origin;
+      permissionMode: _mode, planMode: _plan, promptDigest: _prompt, nativeHistoryEmpty: _empty, modelId: _model, ...parked } = pending.origin;
     this.save(sessionId, { ...remaining,
       parked: [...current.parked.filter(row => row.backendId !== parked.backendId && row.backendId !== pending.profile.backendId),
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
@@ -405,11 +407,12 @@ function parked(value: unknown): value is ParkedRuntimeBinding {
     && typeof value["cursor"] === "string" && /^(0|[1-9][0-9]*)$/u.test(value["cursor"]);
 }
 function origin(value: unknown): value is RuntimeHandoffSource {
-  if (!object(value) || !keys(value, ["backendId", "binding", "backendInstanceGeneration", "cursor", "providerId", "contextTokens", "targetId", "targetRevision", "workspaceRoot", "realWorkspaceRoot", "worktreeJson", "permissionMode", "planMode", "promptDigest", "nativeHistoryEmpty"])) return false;
-  const { targetId, targetRevision, workspaceRoot, realWorkspaceRoot, worktreeJson, permissionMode, planMode, promptDigest, nativeHistoryEmpty, ...base } = value;
+  if (!object(value) || !keys(value, ["backendId", "binding", "backendInstanceGeneration", "cursor", "providerId", "contextTokens", "targetId", "targetRevision", "workspaceRoot", "realWorkspaceRoot", "worktreeJson", "permissionMode", "planMode", "promptDigest", "nativeHistoryEmpty", "modelId"])) return false;
+  const { targetId, targetRevision, workspaceRoot, realWorkspaceRoot, worktreeJson, permissionMode, planMode, promptDigest, nativeHistoryEmpty, modelId, ...base } = value;
   return parked(base) && boundedText(targetId, 512) && typeof targetRevision === "string" && /^[1-9][0-9]*$/u.test(targetRevision)
     && boundedText(workspaceRoot, 8192) && boundedText(realWorkspaceRoot, 8192) && typeof worktreeJson === "string" && worktreeJson.length <= 16384
     && ["ask", "acceptEdits", "auto", "bypassPermissions"].includes(String(permissionMode)) && typeof planMode === "boolean"
+    && (modelId === undefined || modelId === null || boundedText(modelId, 512))
     && (nativeHistoryEmpty === undefined || nativeHistoryEmpty === true)
     && typeof promptDigest === "string" && /^[a-f0-9]{64}$/u.test(promptDigest);
 }

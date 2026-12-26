@@ -912,7 +912,7 @@ describe("OperationalStore", () => {
     const source = { backendId: "pi", binding: store.getSession("session-1").descriptor.binding, backendInstanceGeneration: 0, cursor: original.globalCursor.toString(),
       targetId: "target-1", targetRevision: store.getTarget("target-1").revision.toString(), workspaceRoot: "D:/workspace", realWorkspaceRoot: "D:/workspace",
       worktreeJson: "null", permissionMode: "ask" as const, planMode: false, promptDigest: "a".repeat(64),
-      contextTokens: 321 };
+      contextTokens: 321, ...(handoff ? { modelId: null } : {}) };
     const profile = { backendId: "second-runtime", providerId: "test", modelId: "text", fastMode: false };
     const binding = { opaqueRef: "native/second", nativeSessionId: "second", generation: 1 };
     handoffs.stage("session-1", 1, profile, "agent");
@@ -922,6 +922,17 @@ describe("OperationalStore", () => {
     expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
     handoffs.transition("session-1", 1, { generation: 1, source: "agent", profile, origin: source, phase: "ready",
       binding, backendInstanceGeneration: 0, resumed: false, handoff });
+    if (handoff) {
+      for (const patch of [{ modelId: "late-model" }, { providerId: "late-provider" }]) {
+        expect(() => store.transaction(owner => {
+          owner.updateSession("session-1", patch, owner.getSession("session-1").revision);
+          owner.adoptSessionRuntimeHandoff("session-1", 1);
+        })).toThrow(/runtime authority/u);
+        expect(handoffs.read("session-1")?.pending?.phase).toBe("ready");
+        expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
+        expect(store.listEvents().some(event => event.payload.type === "runtime_handoff")).toBe(false);
+      }
+    }
     const observed: string[] = [];
     store.subscribe(event => { if (event.payload.type === "runtime_handoff") observed.push(store.getSession("session-1").descriptor.backendId); });
     store.adoptSessionRuntimeHandoff("session-1", 1);

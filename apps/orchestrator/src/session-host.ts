@@ -8355,6 +8355,7 @@ export class SessionHost {
           && this.#store.findLatestRunForSessionGeneration(sessionId, stored.descriptor.binding.generation) === undefined
           && adapter.hasEmptyModelProviderHandoffSource?.(stored.descriptor.binding, this.contextFor(stored)) === true;
         const origin: RuntimeHandoffSource = { backendId: stored.descriptor.backendId, binding: stored.descriptor.binding,
+          modelId: stored.descriptor.modelId ?? null,
           backendInstanceGeneration: this.#store.getBackend(stored.descriptor.backendId).descriptor.instanceGeneration,
           cursor: lastEvent?.globalCursor.toString() ?? "0", targetId: stored.descriptor.targetId, targetRevision: target.revision.toString(),
           workspaceRoot, realWorkspaceRoot, worktreeJson: JSON.stringify(stored.descriptor.worktree ?? null),
@@ -8401,10 +8402,10 @@ export class SessionHost {
         this.assertCurrentAdapterGeneration(profile.backendId, adapter, targetBackendGeneration);
       };
       const assertCurrent = async (): Promise<void> => {
+        const resolvedRoot = await realpath(origin.workspaceRoot);
         assertSource();
         if (this.serviceRuntimeDigest(this.#store.getSession(sessionId).descriptor) !== origin.promptDigest
-          || await realpath(origin.workspaceRoot) !== origin.realWorkspaceRoot) throw new StoreError("Native handoff private configuration or directory changed.");
-        assertAuthority?.();
+          || resolvedRoot !== origin.realWorkspaceRoot) throw new StoreError("Native handoff private configuration or directory changed.");
       };
       await assertCurrent();
       if (pending.phase === "closed") {
@@ -8425,7 +8426,8 @@ export class SessionHost {
           this.decorateRuntimePrompt(targetPrompt), targetBackendGeneration, stored.descriptor.worktree);
         const context = { ...provisional, emit: async () => undefined };
         const targetContextWindow = this.#runtimeHandoffWindow(context, profile);
-        const parked = parkedCandidate !== undefined &&
+        // Replacement verifies active sessions only. It cannot grant a new instance access to a parked native identity.
+        const parked = parkedCandidate !== undefined && parkedCandidate.backendInstanceGeneration === targetBackendGeneration &&
           (parkedCandidate.providerId === undefined || parkedCandidate.providerId === profile.providerId) &&
           !shouldReplaceParkedHandoff(targetContextWindow, parkedCandidate.contextTokens) ? parkedCandidate : undefined;
         const handoff = (resumed: boolean) => buildSessionHandoff(resumed && parked
@@ -8488,9 +8490,9 @@ export class SessionHost {
         const capabilities = this.#store.getBackend(profile.backendId).descriptor.capabilities;
         if (!nativeProvider && capabilities.get("model.switch")?.supported === true) await adapter.setModel(profile.providerId, profile.modelId, selected);
         await assertCurrent();
-        if (profile.effort !== undefined) await adapter.setEffort(profile.effort, selected);
-        if (capabilities.get("model.fast_mode")?.supported === true) await adapter.setFastMode(profile.fastMode, selected);
-        if (capabilities.get("permission.change")?.supported === true) await adapter.setPermissionMode(stored.descriptor.permissionMode, selected);
+        if (profile.effort !== undefined) { await adapter.setEffort(profile.effort, selected); assertSource(); }
+        if (capabilities.get("model.fast_mode")?.supported === true) { await adapter.setFastMode(profile.fastMode, selected); assertSource(); }
+        if (capabilities.get("permission.change")?.supported === true) { await adapter.setPermissionMode(stored.descriptor.permissionMode, selected); assertSource(); }
         if (capabilities.get("plan_mode")?.supported === true) await adapter.setPlanMode(stored.descriptor.planMode, selected);
         await assertCurrent();
         const state = await adapter.inspectSession(binding, selected); await assertCurrent();
