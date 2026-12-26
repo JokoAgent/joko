@@ -1560,6 +1560,32 @@ final class JokoConnectionUITests: XCTestCase {
         }
     }
 
+    // A native transition can leave an outgoing list in the accessibility tree.
+    // Bind gestures to a visible, hittable timeline only after the actual task has opened.
+    private func activeTaskTimeline(_ title: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        waitForTaskRead(title, timeout: 30, file: file, line: line)
+        let timelines = app.descendants(matching: .any).matching(identifier: "task.timeline")
+        let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
+        var selected: XCUIElement?
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard header.exists, header.label == title else { return false }
+            let candidates = timelines.allElementsBoundByIndex.filter { element in
+                guard let frame = try? element.snapshot().frame else { return false }
+                let visible = frame.intersection(self.app.frame)
+                return !visible.isNull && visible.width > 0 && visible.height > 0 && element.isHittable
+            }
+            selected = candidates.first(where: { $0.elementType == .scrollView }) ?? candidates.first
+            return selected != nil
+        }, object: nil)
+        if XCTWaiter.wait(for: [ready], timeout: 30) != .completed {
+            let frames = timelines.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            XCTFail("No active task timeline. headerMatched=\(header.exists && header.label == title), frames=\(frames), handoff=\(app.buttons["task.runtimeHandoff.toggle"].firstMatch.exists)", file: file, line: line)
+        }
+        let timeline = selected ?? timelines.firstMatch
+        wait(timeline, "exists == true AND hittable == true", file: file, line: line)
+        return timeline
+    }
+
     private func checkOriginalRuntimeHandoff() throws {
         let receipt = try XCTUnwrap(pdfFixtureInput("ci-runtime-handoff", method: "POST"))
         XCTAssertEqual(receipt["verified"], "true")
@@ -1567,13 +1593,15 @@ final class JokoConnectionUITests: XCTestCase {
         let preview = try XCTUnwrap(receipt["preview"])
         let words = preview.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
         let previewLabel = "\\s*" + words.joined(separator: "\\s+") + "\\s*"
-        let previewText = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", previewLabel)).firstMatch
+        let previewText = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label MATCHES %@ OR value MATCHES %@", previewLabel, previewLabel)).firstMatch
         returnToPairedHome(from: "Codex project history checkpoint")
         tapModelControl(app.buttons["Open task Original mobile handoff task"].firstMatch, "the paired task with the original handoff")
-        let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
-        wait(timeline, "exists == true AND hittable == true")
-        let view = app.buttons["View handoff"].firstMatch
+        let timeline = activeTaskTimeline("Original mobile handoff task")
+        let toggle = app.buttons.matching(identifier: "task.runtimeHandoff.toggle")
+        let view = toggle.matching(NSPredicate(format: "label == %@", "View handoff")).firstMatch
         for _ in 0..<4 where !view.isHittable { timeline.swipeDown() }
+        wait(view, "exists == true AND enabled == true AND hittable == true")
         XCTAssertTrue(app.staticTexts[metrics].firstMatch.exists)
         XCTAssertFalse(previewText.exists)
         tapModelControl(view, "View handoff on the original timeline")
@@ -1582,8 +1610,9 @@ final class JokoConnectionUITests: XCTestCase {
         for _ in 0..<4 where !previewText.isHittable { timeline.swipeUp() }
         wait(previewText, "exists == true AND hittable == true")
         screenshot("original-runtime-handoff")
-        let hide = app.buttons["Hide handoff"].firstMatch
+        let hide = toggle.matching(NSPredicate(format: "label == %@", "Hide handoff")).firstMatch
         for _ in 0..<4 where !hide.isHittable { timeline.swipeDown() }
+        wait(hide, "exists == true AND enabled == true AND hittable == true")
         tapModelControl(hide, "Hide handoff on the original timeline")
         wait(view, "exists == true AND hittable == true")
         XCTAssertFalse(previewText.exists)
@@ -1610,9 +1639,7 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func positionWallpaperSample(_ code: XCUIElement, centerForReading: Bool) {
-        waitForTaskRead("Original workspace PDF task", timeout: 30)
-        let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
-        wait(timeline, "exists == true AND hittable == true", timeout: 25)
+        let timeline = activeTaskTimeline("Original workspace PDF task")
         let table = app.staticTexts["GRANITE"].firstMatch
         let quote = app.staticTexts["QUARRY"].firstMatch
         // A restored list can start at the previous PDF turn with the entire
