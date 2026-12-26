@@ -2,7 +2,7 @@ import { clone, create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
+import { ModelGroupFavoritesSchema, ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { PhoneDiagnosticDecision, PhoneDiagnosticRequestSchema, ResolvePhoneDiagnosticRequestResponseSchema } from "@joko/contracts";
 import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema, DecideProviderReshareResponseSchema,
@@ -15423,6 +15423,37 @@ describe("native current-task Interaction ownership", () => {
 });
 
 describe("native current-task runtime controls", () => {
+  it("submits a group favorite only on the original computer with both revisions without switching models", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential), base = runtimeControlProjection();
+    const owner = create(SnapshotSchema, { ...base, targets: automationAuthoringOwnerSnapshot.targets,
+      workspaces: automationAuthoringOwnerSnapshot.workspaces, settings: { ...base.settings!, taskModelGroupsAvailable: true,
+        modelFavorites: { ...base.settings!.modelFavorites!, modelGroups: create(ModelGroupFavoritesSchema, { ids: ["work"] }) } } });
+    network.listTaskModelGroups = vi.fn(async () => ({ revision: "4", groups: [{ id: "work", name: "Work" }] }));
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    network.readSession = vi.fn(async () => create(SnapshotSchema, { ...runtimeControlProjection(runtimeSession, true),
+      targets: owner.targets, workspaces: owner.workspaces }));
+    const app = client(network, saved.storage, undefined, undefined, ids());
+    await app.start();
+    expect(app.taskModelGroupTransport("target")?.favorites).toBeUndefined();
+    const favorite = app.taskModelGroupTransport("target", true)!.favorites!;
+    expect(favorite).toMatchObject({ ids: ["work"], revision: 7n });
+    const group = { groupId: "work", revision: "4" };
+    await expect(favorite.save(group, true)).rejects.toThrow("changed");
+    await expect(favorite.save({ ...group, revision: "-1" }, false)).rejects.toThrow();
+    expect(network.submit).not.toHaveBeenCalled();
+    await expect(favorite.save(group, false)).resolves.toBe(true);
+    expect(saved.storage.savePending).toHaveBeenCalledBefore(network.submit as ReturnType<typeof vi.fn>);
+    expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({ case: "updateModelFavorites", value: {
+      expectedRevision: { value: 7n }, change: { case: "modelGroup", value: {
+        groupId: "work", expectedGroupRevision: { value: 4n }, saved: false
+      } }
+    } });
+    expect(saved.pending()).toEqual([]);
+    app.setForeground(false);
+    await expect(favorite.save(group, false)).rejects.toThrow("changed");
+    expect(network.submit).toHaveBeenCalledOnce();
+  });
+
   it("changes an exact remote model source using runtime-control generation rather than the native Session generation", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential);
     const sourceBackend = create(BackendDescriptorSchema, { ...runtimeBackend, backendId: "opaque-source" });

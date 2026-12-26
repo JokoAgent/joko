@@ -5596,11 +5596,13 @@ export interface ModelFavoriteConfigurationView {
 
 export interface ModelFavoriteSettingsView {
   readonly favorites: readonly ModelFavoriteConfigurationView[];
+  readonly modelGroupIds?: readonly string[];
   readonly seeded: boolean;
   readonly revision: bigint;
 }
 
 export type ModelFavoriteMutationView =
+  | { readonly kind: "modelGroup"; readonly groupId: string; readonly groupRevision: bigint; readonly saved: boolean }
   | { readonly kind: "add" | "replace" | "seed"; readonly item: ModelFavoriteConfigurationView }
   | { readonly kind: "remove"; readonly favoriteId: string };
 

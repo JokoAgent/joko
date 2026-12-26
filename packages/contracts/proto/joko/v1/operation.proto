@@ -1604,7 +1604,15 @@ message UpdateModelFavoritesMutation {
     ModelFavoriteConfiguration replace = 3;
     string remove_favorite_id = 4;
     ModelFavoriteConfiguration seed = 5;
+    ModelGroupFavoriteChange model_group = 6;
   }
+}
+
+message ModelGroupFavoriteChange {
+  string group_id = 1;
+  Revision expected_group_revision = 2;
+  // A replay must express the same desired state, never an implicit toggle.
+  optional bool saved = 3;
 }
 
 // Backend-neutral user shell surface.

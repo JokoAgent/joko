@@ -13667,7 +13667,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     change: Parameters<OperationApi["updateModelFavorites"]>[0],
     expectedRevision: bigint
   ): Promise<void> {
-    const mapped = change.kind === "remove"
+    const mapped = change.kind === "modelGroup"
+      ? { case: "modelGroup" as const, value: {
+          groupId: change.groupId, expectedGroupRevision: { value: change.groupRevision }, saved: change.saved
+        } }
+      : change.kind === "remove"
       ? { case: "removeFavoriteId" as const, value: change.favoriteId }
       : {
           case: change.kind,
@@ -23484,6 +23488,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
           ...(decodeModelSpeed(favorite.selection) ? { fast: decodeModelSpeed(favorite.selection) as true | "ultrafast" } : {})
         };
       }),
+      ...(settings.modelFavorites.modelGroups ? { modelGroupIds: [...settings.modelFavorites.modelGroups.ids] } : {}),
       seeded: settings.modelFavorites.seeded,
       revision: settings.modelFavorites.revision.value
     },

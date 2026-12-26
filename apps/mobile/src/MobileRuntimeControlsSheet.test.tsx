@@ -88,6 +88,7 @@ vi.mock("./MobileKeyboardAvoidingView", async () => {
 
 import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
+import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 
 const colors = {
   background: "#fff",
@@ -218,6 +219,56 @@ async function clickText(text: string): Promise<void> {
 }
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it.each(["new task", "existing task"])("edits a group favorite without changing the route on %s and retires the original menu", async surface => {
+    const select = vi.fn(async () => true), save = vi.fn(async () => true);
+    const catalog = { revision: "4", groups: [{ id: "study", name: "Study" }, { id: "work", name: "Work" }] };
+    const show = async (ownerKey: string, revision: bigint, ids?: string[]) => {
+      const transport = { ownerKey, list: async () => catalog, ...(ids && { favorites: { ids, revision, save } }) };
+      if (surface === "new task") {
+        await act(async () => root.render(createElement(MobileTaskModelGroupPicker, {
+          transport, colors, locale: "en", disabled: false, onSelect: select
+        })));
+      } else {
+        await act(async () => root.render(createElement(MobileRuntimeControlsSheet, {
+          visible: true, controls, busy: false, colors, locale: "en", modelGroups: transport,
+          onSetModelGroup: select, onClose: close, onSetModel: setModel, onMutateFavorite: mutateFavorite,
+          newFavoriteId: () => "unused", onSetPermission: async () => true, onSetPlanMode: async () => true, onError: vi.fn()
+        })));
+      }
+    };
+    const menu = async () => {
+      await act(async () => { button("Work").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+      return modelAlert.mock.lastCall![2][1]!;
+    };
+    await show("one", 2n, ["work"]);
+    await clickText("Model group ·");
+    const order = () => Array.from(host.querySelectorAll("button")).map(item => item.getAttribute("aria-label"))
+      .filter(item => item === "Work" || item === "Study");
+    expect(order()).toEqual(["Work", "Study"]);
+    const stale = await menu();
+    expect(stale.text).toBe("Remove favorite");
+    await show("two", 2n, ["work"]);
+    await act(async () => { stale.onPress(); });
+    expect(save).not.toHaveBeenCalled();
+    await clickText("Model group ·");
+    await click("Remove favorite · Work");
+    expect(save).toHaveBeenCalledExactlyOnceWith({ groupId: "work", revision: "4" }, false);
+    await show("two", 3n, []);
+    expect(order()).toEqual(["Study", "Work"]);
+    const add = await menu();
+    expect(add.text).toBe("Add favorite");
+    await act(async () => { add.onPress(); add.onPress(); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ groupId: "work", revision: "4" }, true);
+    expect(select).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    await show("two", 4n);
+    expect(host.querySelector("[aria-label$='· Work']")).toBeNull();
+    await click("Work");
+    expect(select).toHaveBeenCalledOnce();
+    expect(setModel).not.toHaveBeenCalled();
+  });
+
   it.each(["new task", "existing task"] as const)("toggles the exact row favorite on %s and retires a stale menu without applying the model", async surface => {
     platform.OS = "ios";
     const model = { ...controls.models[0]!, canSetEffort: true, canSetFastMode: true };

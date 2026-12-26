@@ -7,6 +7,7 @@ import { selectProviderGroupMember } from "./provider-group-scheduler.js";
 import type { ProviderGroupQuota } from "./provider-group-quota.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { autoProviderPrefix, physicalReference, taskProviderModelKey, taskProviderRoutes, type TaskProviderMember, type TaskProviderRoute } from "./task-model-group-provider-routes.js";
+import { retireDeletedGroupFavorites } from "./model-favorite-settings.js";
 import { isPublicProviderFamily } from "./public-provider-family.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
@@ -242,6 +243,8 @@ export class TaskModelGroups {
       }
       if (JSON.stringify(current.groups) === JSON.stringify(groups)) return wireConfig(current);
       const saved = store.setSetting("service", this.options.ownerId, CONFIG_KEY, groups);
+      const retained = new Set(groups.map(group => group.groupId));
+      retireDeletedGroupFavorites(store, new Set(current.groups.map(group => group.groupId).filter(id => !retained.has(id))));
       const weights = this.weights();
       if (weights) store.setSetting("service", this.options.ownerId, WEIGHTS_KEY, Object.fromEntries(groups.flatMap(group => {
         const prior = current.groups.find(item => item.groupId === group.groupId);

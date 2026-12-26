@@ -3500,6 +3500,44 @@ describe("Connect typed feature boundaries", () => {
     }
   });
 
+  it("round trips a group favorite removal with both revisions and rejects an implicit state", async () => {
+    const store = new OperationalStore(":memory:");
+    const snapshot = () => ({ favorites: [], modelGroupIds: ["work"], seeded: false, revision: 5n });
+    const mutate = vi.fn();
+    try {
+      const options = { store, sessionHost: immediateHost(store), modelFavorites: { snapshot, mutate } };
+      const services = createConnectServices(stubApplication({ ...options, providerGroups: { taskModels: {} } }));
+      const settings = async (target: typeof services) => {
+        const response = await invoke<{ settings?: contract.SettingsSnapshot }>(target.settings.getSettings, {});
+        return fromBinary(contract.SettingsSnapshotSchema, toBinary(contract.SettingsSnapshotSchema, response.settings!));
+      };
+      expect((await settings(services)).modelFavorites).toMatchObject({
+        seeded: false, revision: { value: 5n }, favorites: [], modelGroups: { ids: ["work"] }
+      });
+      expect((await settings(createConnectServices(stubApplication(options)))).modelFavorites?.modelGroups).toBeUndefined();
+      const submit = (operationId: string, saved?: boolean, revision?: bigint) => {
+        const binary = toBinary(contract.OperationMutationSchema, create(contract.OperationMutationSchema, {
+          payload: { case: "updateModelFavorites", value: {
+            expectedRevision: { value: 5n },
+            change: { case: "modelGroup", value: {
+              groupId: "work", ...(revision === undefined ? {} : { expectedGroupRevision: { value: revision } }),
+              ...(saved === undefined ? {} : { saved })
+            } }
+          } }
+        }));
+        return invoke(services.operation.submitOperation, {
+          operationId, connectionId: connection.id, mutation: fromBinary(contract.OperationMutationSchema, binary)
+        });
+      };
+      await expect(submit("no-state", undefined, 7n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(submit("no-revision", false)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await submit("remove-group", false, 7n);
+      expect(mutate).toHaveBeenCalledExactlyOnceWith({ kind: "modelGroup", groupId: "work", groupRevision: 7n, saved: false }, 5n);
+    } finally {
+      store.close();
+    }
+  });
+
   it("restores optional personalization defaults while their runtime owners are absent", async () => {
     const deleteSetting = vi.fn();
     const store = { findOperation: () => undefined, deleteSetting };

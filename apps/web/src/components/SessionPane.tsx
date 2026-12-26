@@ -2852,6 +2852,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const pickerGroups = pickerRuntime?.taskModelGroupSelectionAvailable && taskModelsApi?.applySelection
     && taskModelGroupCatalog?.ownerKey === providerGroupOwnerKey && taskModelGroupCatalog.runtimeGeneration === pickerRuntime.generation
     ? { choices: taskModelGroupCatalog.config.groups.map(group => ({ id: group.groupId, name: group.name })), selectedId: pickerRuntime.taskModelGroupId,
+        revision: taskModelGroupCatalog.config.revision,
       select: async (groupId: string) => {
         if (providerGroupOwnerRef.current !== providerGroupOwnerKey) throw new Error("The task changed.");
         await taskModelsApi.applySelection!({ sessionId: session.id, sessionGeneration: session.generation,

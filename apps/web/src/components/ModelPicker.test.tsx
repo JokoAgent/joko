@@ -747,6 +747,57 @@ describe("ModelPicker", () => {
     }, 4n);
   });
 
+  it("keeps group favorites searchable and keyboard selectable without changing the model on a star click", async () => {
+    const change = vi.fn().mockResolvedValue(undefined), select = vi.fn().mockResolvedValue(undefined), apply = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const show = async (revision: bigint, ids?: string[]) => {
+      await act(async () => root.render(<ModelPicker models={models} ownerId="owner" value={undefined}
+        taskGroups={{ choices: [{ id: "study", name: "Study plan" }, { id: "work", name: "Work plan" }], revision: 12n, select }}
+        favoriteSettings={{ favorites: [], seeded: true, revision, ...(ids && { modelGroupIds: ids }) }}
+        onMutateFavorite={change} t={(key, values) => translate("en", key, values)} onSelect={apply} />));
+    };
+    const names = () => [...document.querySelectorAll(".model-picker__group strong")].map(node => node.textContent);
+    await show(6n);
+    await openPicker();
+    expect(document.querySelector(".model-picker__task-groups")).not.toBeNull();
+    expect(names()).toEqual([]);
+    await show(7n, ["work", "retired"]);
+    expect(document.querySelector(".model-picker__task-groups")).toBeNull();
+    expect(names()).toEqual(["Work plan", "Study plan"]);
+    await act(async () => required(findRow("Work plan").querySelector<HTMLButtonElement>(".model-picker__star.is-on")).click());
+    expect(change).toHaveBeenCalledExactlyOnceWith({ kind: "modelGroup", groupId: "work", groupRevision: 12n, saved: false }, 7n);
+    await show(8n, []);
+    expect(names()).toEqual(["Study plan", "Work plan"]);
+    change.mockRejectedValueOnce(new Error("conflict"));
+    const add = () => act(async () => required(findRow("Work plan").querySelector<HTMLButtonElement>(".model-picker__star")).click());
+    await add();
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(translate("en", "modelPicker.favoriteSaveFailed"));
+    expect(document.querySelector(".model-picker__star.is-on")).toBeNull();
+    await add();
+    expect(change).toHaveBeenLastCalledWith({ kind: "modelGroup", groupId: "work", groupRevision: 12n, saved: true }, 8n);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    await show(9n, ["work"]);
+    await act(async () => required(document.querySelector<HTMLButtonElement>(".model-picker__rail button")).click());
+    expect(names()).toEqual(["Work plan"]);
+    const search = required(document.querySelector<HTMLInputElement>('input[type="search"]'));
+    await act(async () => { search.focus(); input(search, "study"); });
+    expect(names()).toEqual([]);
+    expect(document.querySelector(".model-picker__empty")).not.toBeNull();
+    await act(async () => input(search, "WORK"));
+    expect(names()).toEqual(["Work plan"]);
+    expect(document.querySelector(".model-picker__empty")).toBeNull();
+    await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(search.getAttribute("aria-activedescendant")).toBe(findRow("Work plan").id);
+    await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(select).toHaveBeenCalledExactlyOnceWith("work");
+    expect(apply).not.toHaveBeenCalled();
+  });
+
   it("persists shared favorite edits without applying them to the current task", async () => {
     const onSelect = vi.fn<(selection: ModelPickerSelection | undefined) => void>();
     const onMutateFavorite = vi.fn().mockResolvedValue(undefined);

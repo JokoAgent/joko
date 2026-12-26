@@ -3000,7 +3000,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     }).catch(() => undefined);
     return () => { current = false; };
   }, [draftReady, draft.targetId, draft.taskModelGroup?.groupId, profileId, targetAvailable]);
-  const groupCatalog = targetAvailable ? client.taskModelGroupTransport?.(draft.targetId) : undefined;
+  const groupCatalog = targetAvailable ? client.taskModelGroupTransport?.(draft.targetId, true) : undefined;
   useEffect(() => {
     if (!draftReady || !groupCatalog || !draft.taskModelGroup) return;
     const request = new AbortController();
@@ -9793,7 +9793,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       }} onFocus={focusSearchHit}
       onLoadEarlier={async () => { if (searchOwnerRef.current.scope === searchScope && searchOwnerRef.current.open) await client.older(); }} />
     <MobileRuntimeControlsSheet visible={!workerReadOnly && runtimeControlsVisible && runtimeControls !== undefined && partnerRead.ready && !partnerRead.partner} locale={locale}
-      modelGroups={runtimeControls?.taskModelGroupSelectionAvailable && runtimeControlsVisible ? client.taskModelGroupTransport?.(runtimeControls.session.targetId) : undefined}
+      modelGroups={runtimeControls?.taskModelGroupSelectionAvailable && runtimeControlsVisible
+        ? client.taskModelGroupTransport?.(runtimeControls.session.targetId, runtimeControls.favoritesAvailable !== false) : undefined}
       onSetModelGroup={(key, choice) => client.setTaskModelGroup(key, choice)}
       providerUsageTransport={providerUsageTransport}
       controls={runtimeControls} busy={state.busy || runtimeControlPending || modelFavoritePending || attachmentBusy} colors={colors}

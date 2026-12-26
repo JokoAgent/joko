@@ -936,6 +936,7 @@ export async function createOrchestratorApplication(
     }
   });
   const modelFavorites = new ModelFavoriteSettings(store, {
+    groupRevision: id => providerGroups?.taskModels.savedSelection(id)?.expectedRevision,
     models: backend => modelSourceCatalogModels({ store, hostedAgentSources, providerGroups }, backend),
     unavailableReason: (backendId, providerId, modelId) => modelSourceFavoriteUnavailableReason(
       { store, hostedAgentSources, providerGroups }, backendId, providerId, modelId)

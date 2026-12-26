@@ -5502,6 +5502,8 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .model-picker__row.is-active { background: var(--surface-hover); }
 .model-picker__row.is-selected { border-color: color-mix(in srgb, var(--accent-edge) 27%, transparent); background: var(--accent-soft); }
 .model-picker__row.is-unavailable { opacity: .44; cursor: not-allowed; }
+.model-picker .model-picker__row.model-picker__group { grid-template-columns: 28px minmax(0, 1fr) 26px 18px; }
+.model-picker__group > svg { width: 14px; color: var(--accent-strong); }
 .model-picker__row-copy { min-width: 0; display: grid; gap: 1px; }
 .model-picker__row-copy > span { min-width: 0; display: flex; align-items: center; gap: 4px; }
 .model-picker__row-copy strong { overflow: hidden; font-size: var(--text-11); font-weight: 670; text-overflow: ellipsis; white-space: nowrap; }

@@ -3822,6 +3822,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   models={unifiedModels}
                   ownerId={pickerOwnerId}
                   favoriteSettings={snapshot.settings.modelFavorites}
+                  taskGroups={selectableGroups && groupRevision !== undefined && snapshot.settings.modelFavorites.modelGroupIds
+                    ? { choices: selectableGroups.map(group => ({ id: group.groupId, name: group.name })), revision: groupRevision,
+                        selectedId: selectedGroupId, select: async id => { setTaskModelGroupId(id); } }
+                    : undefined}
                   providerOrder={snapshot.settings.providerOrder?.keys}
                   onMutateFavorite={controller.updateModelFavorites}
                   value={draftModelHydrating || modelSelection === undefined ? undefined : {

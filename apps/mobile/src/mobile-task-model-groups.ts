@@ -20,6 +20,11 @@ export interface MobileTaskModelGroupMedia {
 
 export interface MobileGroupCatalogTransport {
   readonly ownerKey: string;
+  readonly favorites?: {
+    readonly ids: readonly string[];
+    readonly revision: bigint;
+    save(choice: MobileTaskModelGroupChoice, saved: boolean): Promise<boolean>;
+  };
   list(signal: AbortSignal): Promise<MobileTaskModelGroupCatalog | undefined>;
 }
 

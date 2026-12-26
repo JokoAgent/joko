@@ -943,6 +943,12 @@ message ModelFavoriteSettings {
   // Retains the one-time default seed decision even after its row is removed.
   bool seeded = 2;
   Revision revision = 3;
+  // Absent when the owner cannot mutate group favorites. Shares revision above.
+  ModelGroupFavorites model_groups = 4;
+}
+
+message ModelGroupFavorites {
+  repeated string ids = 1;
 }
 
 message ProviderDisplayOrderEntry {

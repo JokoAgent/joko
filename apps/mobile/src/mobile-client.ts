@@ -11995,7 +11995,7 @@ export class MobileClient {
       sources: sources.map(source => ({ ...source })) };
   }
 
-  taskModelGroupTransport(targetId: string): MobileTaskModelGroupTransport | undefined {
+  taskModelGroupTransport(targetId: string, withFavorites = false): MobileTaskModelGroupTransport | undefined {
     const key = this.#newTaskAuthorityKey(targetId), owner = this.#state.owner, credential = this.#credential;
     const target = owner?.targets.find(row => row.targetId === targetId);
     const workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId && row.targetId === targetId);
@@ -12006,7 +12006,32 @@ export class MobileClient {
       signal.throwIfAborted();
       if (this.#credential !== credential || this.taskModelGroupTransport(targetId)?.ownerKey !== ownerKey) throw new Error("The task model group owner changed.");
     };
-    return { ownerKey, list: async (signal: AbortSignal) => {
+    const settings = owner.settings.modelFavorites;
+    const revision = settings?.revision?.value;
+    const ids = settings?.modelGroups?.ids;
+    const favorites = withFavorites && ids && revision !== undefined ? {
+      ids, revision,
+      save: async (choice: MobileTaskModelGroupChoice, saved: boolean) => {
+        const group = mobileTaskModelGroupChoice(choice);
+        const current = this.taskModelGroupTransport(targetId, true);
+        if (this.#credential !== credential || current?.ownerKey !== ownerKey || current.favorites?.revision !== revision
+          || current.favorites.ids.includes(group.groupId) === saved || this.#state.pending.some(item => item.kind === "model-favorite")) {
+          throw new Error("The model group or original favorite settings changed.");
+        }
+        const action = this.#claimMutation();
+        try {
+          const result = await this.#submitTerminal(create(OperationMutationSchema, {
+            payload: { case: "updateModelFavorites", value: create(UpdateModelFavoritesMutationSchema, {
+              expectedRevision: { value: revision }, change: { case: "modelGroup", value: {
+                groupId: group.groupId, expectedGroupRevision: { value: BigInt(group.revision) }, saved
+              } }
+            }) }
+          }), { kind: "model-favorite" });
+          return result.accepted && result.definitive;
+        } finally { this.#releaseMutation(action); }
+      }
+    } : undefined;
+    return { ownerKey, ...(favorites ? { favorites } : {}), list: async (signal: AbortSignal) => {
       assertCurrent(signal);
       const catalog = await this.network.listTaskModelGroups!(credential, signal);
       assertCurrent(signal);

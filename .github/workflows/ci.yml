@@ -687,7 +687,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileAutomationsScreen.test.tsx src/mobile-client.test.ts -t 'pending project file|project and personal ownership|approves project content|typed operations for project promotion|Android Back|retains a dirty edit|retires the original Automation|opens only the run|confirms in-flight pause'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-action-feedback.test.ts src/SwipeableSessionRow.test.tsx src/mobile-session-archive.test.ts src/mobile-client.test.ts -t 'task feedback|swipe actions|Mobile archive confirmation|exact committed archive|confirmed list actions|every task action|confirms retained Inbox completion'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileAutomationsScreen.test.tsx src/keyboard-layout.test.ts -t 'original read-only Automations|bottom search placement|iOS docked keyboard|read-only list before the opening effect'
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileRuntimeControlsSheet.test.tsx src/mobile-client.test.ts -t 'toggles the exact row favorite|does not offer quick favorites|removes a new-task model favorite|submits a shared model favorite'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileRuntimeControlsSheet.test.tsx src/mobile-client.test.ts -t 'toggles the exact row favorite|does not offer quick favorites|removes a new-task model favorite|submits a shared model favorite|group favorite'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-automation.e2e.test.ts -t 'project file|project ownership'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.catalog-node.test.tsx -t 'routes a saved automation link'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx -t 'opens a remote automation from its live task'
@@ -736,7 +736,9 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'attests only a final visible Responses generation'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'keeps managed .* on the original thread'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts src/provider-group-session-host.test.ts src/provider-rate-limit.test.ts -t 'scopes Claude child usage|preserves declared streamed provider failures|preserves credential holds|Standalone credential holds|continues a settled local account|records only the original official key rejection'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'first group list or preview|selects a live brand route|binds an explicit handoff'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'first group list or preview|selects a live brand route|binds an explicit handoff|retires the original group favorite'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/model-favorite-settings.test.ts src/connect-services.features.test.ts -t 'ModelFavoriteSettings|shared model favorite|group favorite'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.operation-id.test.ts -t 'maps model favorites'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ModelPicker.test.tsx src/components/MorphPopover.test.tsx src/components/PinnedPlanPanel.test.tsx
       - name: Verify ordinary conversation choices and dedicated speech routes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

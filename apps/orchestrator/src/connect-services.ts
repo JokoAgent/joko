@@ -17318,6 +17318,8 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
     modelFavorites: (() => {
       const settings = dependencies.modelFavorites?.snapshot() ?? { favorites: [], seeded: false, revision: 0n };
       return create(contract.ModelFavoriteSettingsSchema, {
+        ...(dependencies.taskModelGroupsAvailable && settings.modelGroupIds
+          ? { modelGroups: create(contract.ModelGroupFavoritesSchema, { ids: [...settings.modelGroupIds] }) } : {}),
         favorites: settings.favorites.map((favorite) => create(contract.ModelFavoriteConfigurationSchema, {
           favoriteId: favorite.favoriteId,
           backendId: favorite.backendId,
@@ -24658,7 +24660,13 @@ async function dispatchMutation(
       }
       const change = payload.value.change;
       if (change.case === undefined) throw invalidArgument("update_model_favorites.change is required");
-      const item = change.case === "removeFavoriteId" ? undefined : change.value;
+      if (change.case === "modelGroup" && (change.value.expectedGroupRevision === undefined || change.value.saved === undefined)) {
+        throw invalidArgument("A model group favorite requires its group revision and desired state.");
+      }
+      if (change.case === "modelGroup" && !dependencies.taskModelGroupsAvailable) {
+        return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Model groups are unavailable on this node.");
+      }
+      const item = change.case === "removeFavoriteId" || change.case === "modelGroup" ? undefined : change.value;
       if (item !== undefined && (item.selection === undefined || item.selection.model === undefined)) {
         throw invalidArgument(`update_model_favorites.${change.case}.selection.model is required`);
       }
@@ -24670,7 +24678,9 @@ async function dispatchMutation(
         ...(item.selection!.effortId === "" ? {} : { effortId: item.selection!.effortId }),
         fastMode: contract.decodeModelSpeed(item.selection!)
       };
-      const requested = change.case === "removeFavoriteId"
+      const requested = change.case === "modelGroup"
+        ? { kind: "modelGroup" as const, groupId: change.value.groupId, groupRevision: change.value.expectedGroupRevision!.value, saved: change.value.saved! }
+        : change.case === "removeFavoriteId"
         ? { kind: "remove" as const, favoriteId: change.value }
         : { kind: change.case, item: modelFavorite! };
       const execution = await host.mutate({

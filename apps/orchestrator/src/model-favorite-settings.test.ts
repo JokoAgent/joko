@@ -17,6 +17,37 @@ afterEach(() => {
 });
 
 describe("ModelFavoriteSettings", () => {
+  it("shares the favorite revision with exact model groups, persists both and rejects stale or unknown choices", () => {
+    const directory = mkdtempSync(join(tmpdir(), "joko-model-group-favorites-"));
+    directories.push(directory);
+    const path = join(directory, "state.sqlite");
+    const { store, settings: legacy } = setup(path);
+    const sources = { models: (backend: BackendDescriptor) => backend.models, unavailableReason: () => undefined,
+      groupRevision: (id: string) => id === "work" ? 9n : undefined };
+    const settings = new ModelFavoriteSettings(store, sources);
+    const group = { kind: "modelGroup" as const, groupId: "work", groupRevision: 9n, saved: true };
+    for (const change of [{ ...group, groupId: "absent" }, { ...group, groupRevision: 8n }]) {
+      expect(() => settings.mutate(change, 0n)).toThrow(/group changed/u);
+    }
+    expect(() => legacy.mutate(group, 0n)).toThrow(/group changed/u);
+    store.transaction(() => settings.mutate(group, 0n));
+    const first = settings.snapshot();
+    expect(first).toMatchObject({ modelGroupIds: ["work"], favorites: [], seeded: false });
+    expect(() => legacy.mutate({ kind: "seed", item: favorite() }, 0n)).toThrow();
+    expect(() => settings.mutate(group, first.revision)).toThrow(/saved state/u);
+    store.transaction(() => legacy.mutate({ kind: "seed", item: favorite() }, first.revision));
+    const both = settings.snapshot();
+    expect(both).toMatchObject({ modelGroupIds: ["work"], favorites: [favorite()], seeded: true });
+    expect(() => settings.mutate({ ...group, saved: false }, first.revision)).toThrow();
+    store.close();
+    const reopenedStore = new OperationalStore(path);
+    stores.push(reopenedStore);
+    const reopened = new ModelFavoriteSettings(reopenedStore, sources);
+    expect(reopened.snapshot()).toEqual(both);
+    reopenedStore.transaction(() => reopened.mutate({ ...group, saved: false }, both.revision));
+    expect(reopened.snapshot()).toMatchObject({ modelGroupIds: [], favorites: [favorite()], seeded: true });
+  });
+
   it("persists the one-time seed decision and exact configurations across restart", () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-model-favorites-"));
     directories.push(directory);

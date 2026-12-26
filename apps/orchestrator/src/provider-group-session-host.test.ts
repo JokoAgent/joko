@@ -35,6 +35,7 @@ import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
 import { toProtoModelDescriptor, toProtoQueueItem } from "./proto-mapper.js";
 import { modelSourceFavoriteUnavailableReason, projectModelSource } from "./model-source-catalog.js";
 import { localHelperModels } from "./session-helper-models.js";
+import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
 import { mkdtemp } from "./test-paths.js";
@@ -358,6 +359,23 @@ function taskModelGroup(f: Awaited<ReturnType<typeof fixture>>, strategy: contra
   });
   return { text, image, group, config, selection, preview, create };
 }
+
+it("retires the original group favorite on explicit deletion without carrying it to a reused identity", async () => {
+  const f = await fixture(true), groups = f.groups.taskModels;
+  const { group, config } = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const settings = new ModelFavoriteSettings(f.store, { models: backend => backend.models,
+    unavailableReason: () => undefined, groupRevision: id => groups.savedSelection(id)?.expectedRevision });
+  const change = { groupId: group.groupId, kind: "modelGroup" as const, groupRevision: config.revision, saved: true };
+  settings.mutate(change, 0n);
+  const saved = settings.snapshot();
+  const renamed = groups.save(config.revision, [{ ...group, name: "Renamed" }]);
+  expect(settings.snapshot()).toEqual(saved);
+  expect(() => settings.mutate({ ...change, saved: false }, saved.revision)).toThrow(/group changed/u);
+  const deleted = groups.save(renamed.revision, []);
+  expect(settings.snapshot().revision).toBeGreaterThan(saved.revision);
+  groups.save(deleted.revision, [group]);
+  expect(settings.snapshot().modelGroupIds).toEqual([]);
+});
 
 it("binds an explicit handoff to its local Backend and refuses stale model choices without falling back", async () => {
   const f = await fixture("enforceModelAccess");

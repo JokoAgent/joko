@@ -356,6 +356,7 @@ describe("operation ID lifecycle", () => {
         modelFavorites: {
           seeded: true,
           revision: { value: 7n },
+          modelGroups: { ids: ["reviews"] },
           favorites: [{
             favoriteId: "favorite-a",
             backendId: "backend-a",
@@ -370,6 +371,7 @@ describe("operation ID lifecycle", () => {
       }
     }));
     expect(mapped.settings.modelFavorites).toEqual({
+      modelGroupIds: ["reviews"],
       favorites: [{
         uid: "favorite-a", backendId: "backend-a", providerId: "provider-a", modelId: "model-a",
         effort: "high", fast: true
@@ -400,6 +402,7 @@ describe("operation ID lifecycle", () => {
     await gateway.updateModelFavorites({ kind: "add", item }, 7n);
     await gateway.updateModelFavorites({ kind: "replace", item: { ...item, effort: "low", fast: undefined } }, 8n);
     await gateway.updateModelFavorites({ kind: "remove", favoriteId: item.uid }, 9n);
+    await gateway.updateModelFavorites({ kind: "modelGroup", groupId: "reviews", groupRevision: 15n, saved: false }, 10n);
 
     expect(payloads).toMatchObject([
       { case: "updateModelFavorites", value: { expectedRevision: { value: 7n }, change: { case: "add", value: {
@@ -411,6 +414,9 @@ describe("operation ID lifecycle", () => {
       } } } },
       { case: "updateModelFavorites", value: { expectedRevision: { value: 9n }, change: {
         case: "removeFavoriteId", value: "favorite-a"
+      } } },
+      { case: "updateModelFavorites", value: { expectedRevision: { value: 10n }, change: {
+        case: "modelGroup", value: { groupId: "reviews", expectedGroupRevision: { value: 15n }, saved: false }
       } } }
     ]);
     gateway.disconnect();

@@ -3,6 +3,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Layers,
   Plus,
   Search,
   SlidersHorizontal,
@@ -91,7 +92,7 @@ export interface ModelPickerProps {
   readonly useMorphPopover?: boolean;
   readonly retainCurrentSource?: boolean;
   readonly taskGroups?: { readonly choices: readonly { readonly id: string; readonly name: string }[];
-    readonly selectedId?: string; readonly select: (id: string) => Promise<void> };
+    readonly selectedId?: string; readonly revision?: bigint; readonly select: (id: string) => Promise<void> };
   readonly providerGroupUsage?: {
     readonly group: { readonly backendId: string; readonly providerId: string };
     readonly memberRoute?: { readonly backendId: string; readonly providerId: string };
@@ -188,7 +189,7 @@ export function ModelPicker({
   const selectedModel = value === undefined ? undefined : modelsByKey.get(modelKey(value));
   const selectedModelUnavailable = value !== undefined
     && (selectedModel === undefined || !isRoutableConversationModel(selectedModel));
-  const connectSourceRequired = routableModels.length === 0 && onConnectSource !== undefined;
+  const connectSourceRequired = routableModels.length === 0 && !taskGroups?.choices.length && onConnectSource !== undefined;
   const providerGroups = useMemo(() => {
     const groups = new Map<string, { readonly id: string; readonly backendId: string; readonly providerId: string; readonly name: string; readonly models: ModelView[] }>();
     for (const model of visibleModels) {
@@ -308,7 +309,20 @@ export function ModelPicker({
   }, [favoriteRows, query, rail, regularRows, value, aliases]);
 
   const rowsByKey = useMemo(() => new Map(filteredRows.map((row) => [row.key, row] as const)), [filteredRows]);
-  const activeIndex = Math.max(0, filteredRows.findIndex((row) => row.key === activeRowKey));
+  const groupRevision = remoteFavorites && ownerId !== undefined && favoriteSettings.modelGroupIds
+    ? taskGroups?.revision : undefined;
+  const groupRows = useMemo(() => {
+    if (!taskGroups || groupRevision === undefined || rail !== "all" && rail !== "favorites") return [];
+    const saved = new Set(favoriteSettings?.modelGroupIds);
+    const term = query.trim().toLocaleLowerCase();
+    return taskGroups.choices.flatMap(group => {
+      const favorite = saved.has(group.id);
+      if (rail === "favorites" && !favorite || !group.name.toLocaleLowerCase().includes(term)) return [];
+      return [{ key: `group:${group.id}`, group, favorite, selected: group.id === taskGroups.selectedId }];
+    }).sort((a, b) => Number(b.favorite) - Number(a.favorite));
+  }, [favoriteSettings?.modelGroupIds, groupRevision, query, rail, taskGroups]);
+  const navigationRows = [...groupRows, ...filteredRows];
+  const activeIndex = Math.max(0, navigationRows.findIndex((row) => row.key === activeRowKey));
   const priceTiers = useMemo(() => priceTierMap(visibleModels), [visibleModels]);
 
   const updatePosition = useCallback((): void => {
@@ -406,7 +420,7 @@ export function ModelPicker({
 
   useEffect(() => {
     if (!open) return;
-    const first = filteredRows.find((row) => isSelectedRow(row, value)) ?? filteredRows[0];
+    const first = groupRows.find(row => row.selected) ?? filteredRows.find(row => isSelectedRow(row, value)) ?? navigationRows[0];
     setActiveRowKey(first?.key);
     if (useMorphPopover) return;
     queueFocus(() => { if (searchRef.current?.isConnected) searchRef.current.focus(); });
@@ -580,22 +594,24 @@ export function ModelPicker({
       return;
     }
     const move = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if (move !== 0 && filteredRows.length > 0) {
+    if (move !== 0 && navigationRows.length > 0) {
       event.preventDefault();
-      const next = (activeIndex + move + filteredRows.length) % filteredRows.length;
-      setActiveRowKey(filteredRows[next]?.key);
+      const next = (activeIndex + move + navigationRows.length) % navigationRows.length;
+      setActiveRowKey(navigationRows[next]?.key);
       return;
     }
     if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      setActiveRowKey(filteredRows[event.key === "Home" ? 0 : filteredRows.length - 1]?.key);
+      setActiveRowKey(navigationRows[event.key === "Home" ? 0 : navigationRows.length - 1]?.key);
       return;
     }
     if (event.key === "Enter" && document.activeElement === searchRef.current) {
-      const row = filteredRows[activeIndex];
+      const row = navigationRows[activeIndex];
       if (row !== undefined) {
         event.preventDefault();
-        selectRow(row);
+        if ("group" in row) {
+          if (taskGroups) commitChange(() => taskGroups.select(row.group.id));
+        } else selectRow(row);
       }
     }
   };
@@ -662,7 +678,7 @@ export function ModelPicker({
         </nav>
         <div className="model-picker__content">
           {(favoriteError || selectionError) && <p className="inline-error" role="alert">{t(selectionError ? "modelPicker.selectionSaveFailed" : "modelPicker.favoriteSaveFailed")}</p>}
-          {taskGroups && taskGroups.choices.length > 0 && rail === "all" && query.trim() === "" && <select
+          {taskGroups && groupRevision === undefined && taskGroups.choices.length > 0 && rail === "all" && query.trim() === "" && <select
             className="model-picker__task-groups" aria-label={t("modelGroups.title")} value="" disabled={selectionBusy}
             onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
             onChange={event => { const id = event.target.value; if (id) commitChange(() => taskGroups.select(id)); }}>
@@ -676,6 +692,32 @@ export function ModelPicker({
             onClick={() => commitSelection(undefined)}
           ><span><Bot aria-hidden="true" /></span><strong>{defaultLabel ?? t("modelPicker.default")}</strong>{value === undefined && <Check aria-hidden="true" />}</button>}
           <div id={listboxId} className="model-picker__list" role="listbox">
+            {groupRows.length > 0 && <div className="model-picker__section-label">{t("modelGroups.title")}</div>}
+            {taskGroups && groupRevision !== undefined && groupRows.map(({ key, group, favorite, selected }) => {
+              const choose = () => commitChange(() => taskGroups.select(group.id));
+              return <div key={key} role="option" aria-selected={selected} aria-disabled={selectionBusy} tabIndex={selectionBusy ? -1 : 0}
+                ref={element => { if (!element) rowRefs.current.delete(key); else rowRefs.current.set(key, element); }}
+                id={rowDomId(listboxId, key)}
+                className={cx("model-picker__row", "model-picker__group", selected && "is-selected", favorite && "is-favorite",
+                  key === activeRowKey && "is-active")}
+                onPointerMove={() => setActiveRowKey(key)} onFocus={() => setActiveRowKey(key)} onClick={choose}
+                onKeyDown={event => {
+                  if (event.currentTarget !== event.target || event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  choose();
+                }}>
+                <span className="model-picker__row-mark"><Layers aria-hidden="true" /></span>
+                <span className="model-picker__row-copy"><span><strong>{group.name}</strong></span></span>
+                <IconButton className={cx("model-picker__star", favorite && "is-on")} disabled={favoriteBusy || selectionBusy}
+                  label={`${t(favorite ? "modelPicker.removeFavorite" : "modelPicker.addFavorite")} · ${group.name}`}
+                  disabledReason={favoriteBusy || selectionBusy ? t("common.working") : undefined}
+                  onClick={event => {
+                    event.stopPropagation();
+                    void mutateRemoteFavorite({ kind: "modelGroup", groupId: group.id, groupRevision, saved: !favorite });
+                  }}><Star aria-hidden="true" fill={favorite ? "currentColor" : "none"} /></IconButton>
+                {selected && <Check aria-hidden="true" />}
+              </div>;
+            })}
             <ModelRows
               rows={filteredRows}
               value={value}
@@ -699,7 +741,7 @@ export function ModelPicker({
               favoriteActionsDisabled={favoriteBusy || selectionBusy}
               providerGroupUsage={providerGroupUsage}
             />
-            {filteredRows.length === 0 && (routableModels.length === 0 && onConnectSource !== undefined
+            {navigationRows.length === 0 && (connectSourceRequired
               ? <div className="model-picker__empty"><Unplug aria-hidden="true" /><strong>{t("modelPicker.noSources")}</strong><span>{t("modelPicker.noSourcesBody")}</span><Button tone="primary" onClick={openConfigureModels}>{t("modelPicker.connectSource")}</Button></div>
               : <div className="model-picker__empty"><Search aria-hidden="true" /><strong>{t("modelPicker.empty")}</strong><span>{t("modelPicker.emptyBody")}</span></div>)}
           </div>
