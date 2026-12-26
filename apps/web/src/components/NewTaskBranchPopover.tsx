@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, Check, GitBranch, Search, Sparkles, Trash2 } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type {
@@ -144,6 +144,7 @@ export interface NewTaskBranchPopoverProps {
   readonly sources: readonly WorktreeSourceView[];
   readonly summary?: TargetWorktreeWorkspaceSummaryView;
   readonly projectWorktreeEnabled: boolean;
+  readonly checkoutControls?: ReactNode;
   readonly wtExistingWorktree?: LinkedWorktreeSummaryView;
   readonly wtOneOff: boolean;
   readonly wtUseMainOnce: boolean;
@@ -182,6 +183,7 @@ export function NewTaskBranchPopover({
   sources,
   summary,
   projectWorktreeEnabled,
+  checkoutControls,
   wtExistingWorktree,
   wtOneOff,
   wtUseMainOnce,
@@ -633,6 +635,8 @@ export function NewTaskBranchPopover({
           />
         </label>
       )}
+
+      {!wtOneOff && !wtUseMainOnce && !wtExistingWorktree && checkoutControls}
 
       {dirtyLinkedSourceWorktree !== undefined && (
         <div

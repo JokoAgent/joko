@@ -435,7 +435,7 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
     {[...nativeSessionIds].map(id => {
       const candidate = snapshot.sessions.find(item => item.id === id); if (candidate === undefined) return null;
       const selected = id === session?.id, target = snapshot.targets.find(item => item.id === candidate.targetId);
-      const workspaceId = candidate.localWorkspace?.workspaceId ?? (candidate.worktree?.state === "active" ? candidate.worktree.workspaceId : candidate.worktree === undefined ? target?.workspaceId : undefined);
+      const workspaceId = candidate.localWorkspace?.workspaceId ?? (candidate.worktree?.state === "active" && !candidate.worktree.checkoutPending ? candidate.worktree.workspaceId : candidate.worktree === undefined ? target?.workspaceId : undefined);
       return <PartnerConversationProvider key={`${id}:${candidate.generation}`} controller={controller} session={candidate} active={selected ? open : true} t={t}><Inspector {...props} dock={dock} session={candidate}
         open={selected ? open : true} onDetachedChange={undefined} onClose={selected ? props.onClose : () => undefined}
         timeline={selected ? props.timeline : snapshot.timelineBySession.get(id) ?? []}

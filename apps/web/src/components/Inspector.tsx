@@ -1486,7 +1486,7 @@ export function BranchesPanel({ controller, backend, session, t, runAction }: { 
   const currentRead = read?.owner === owner ? read : undefined;
   const tree = currentRead?.tree, loading = currentRead?.loading ?? true, error = currentRead?.error;
   const busy = session.state === "running" || session.state === "waiting" || session.state === "retrying";
-  const canFork = backend?.capabilities.get("session.fork")?.supported === true
+  const canFork = !session.worktree?.checkoutPending && backend?.capabilities.get("session.fork")?.supported === true
     && (session.worktree === undefined || backend.capabilities.get("workspace.derive")?.supported === true);
   const load = useCallback(async (): Promise<void> => {
     if (mountedOwner.current !== owner) return;

@@ -197,14 +197,14 @@ describe("isolated-workspace gateway", () => {
   it("validates the sparse profile on the connected node before dispatch and on the creation receipt", async () => {
     const selection = { id: "code", revision: "a".repeat(64) };
     const catalog = { profiles: [{ selection, label: "Code", summary: "Source", pathCount: 2 }], defaultProfile: "code", unavailable: false };
-    let available = false, confirmed = false;
+    let available = false, confirmed = false, onDemandAvailable = false, checkoutPending = false;
     const submits: unknown[] = [];
     const transport = transportWithSnapshot(async (method, input) => {
       if (method.localName === "probeTargetWorktree") {
         expect(input).toEqual({ targetId: "target-1", includeSparseProfiles: true });
         return response(method, create(ProbeTargetWorktreeResponseSchema, {
           targetId: "target-1", eligibility: WorktreeEligibility.ELIGIBLE,
-          ...(available ? { sparseProfiles: catalog } : {})
+          onDemandAvailable, ...(available ? { sparseProfiles: catalog } : {})
         }));
       }
       if (method.localName === "prepareTargetWorkspace") return response(method, create(PrepareTargetWorkspaceResponseSchema, {
@@ -217,7 +217,7 @@ describe("isolated-workspace gateway", () => {
         operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
           result: { payload: { case: "session", value: {
             sessionId: "scoped", backendId: "pi", targetId: "target-1", nativeBinding: { runtimeGeneration: 1n },
-            ...(confirmed ? { worktree: { sparseProfile: selection } } : {})
+            ...(confirmed ? { worktree: { sparseProfile: selection, checkoutPending } } : {})
           } } } }
       }));
     });
@@ -239,6 +239,15 @@ describe("isolated-workspace gateway", () => {
     for (const payload of submits) expect(payload).toMatchObject({
       case: "createSession", value: { useWorktree: true, worktreeSparseProfile: selection }
     });
+    const deferred = { ...draft, worktree: { ...draft.worktree, onDemand: true as const } };
+    await expect(gateway.createSession(deferred)).rejects.toThrow("unavailable");
+    expect(submits).toHaveLength(2);
+    onDemandAvailable = true;
+    await expect(gateway.createSession(deferred)).rejects.toThrow("confirm");
+    checkoutPending = true;
+    await expect(gateway.createSession(deferred)).resolves.toEqual({ sessionId: "scoped", generation: 1n });
+    expect(submits.at(-1)).toMatchObject({ case: "createSession", value: { useWorktree: true, worktreeOnDemand: true, worktreeSparseProfile: selection } });
+    await expect(gateway.createSession(draft)).rejects.toThrow("confirm");
     gateway.disconnect();
   });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { ChevronDown, GitBranch, X } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type {
@@ -62,6 +62,8 @@ export interface NewTaskWorktreeBarProps {
   readonly probeNeedsRetry: boolean;
   readonly eligibilityMessage?: string;
   readonly projectWorktreeEnabled: boolean;
+  readonly checkoutControls?: ReactNode;
+  readonly onDemand?: boolean;
   readonly wtExistingWorktree?: LinkedWorktreeSummaryView;
   readonly wtOneOff: boolean;
   readonly wtUseMainOnce: boolean;
@@ -95,6 +97,8 @@ export function NewTaskWorktreeBar({
   probeNeedsRetry,
   eligibilityMessage,
   projectWorktreeEnabled,
+  checkoutControls,
+  onDemand,
   wtExistingWorktree,
   wtOneOff,
   wtUseMainOnce,
@@ -164,7 +168,7 @@ export function NewTaskWorktreeBar({
   const modeBadgeLabel = mode === "existing"
     ? t("worktreeBar.modeExisting")
     : mode === "new"
-      ? t("worktreeBar.modeNew")
+      ? onDemand ? t("worktreeBar.onDemand") : t("worktreeBar.modeNew")
       : mode === "oneoff"
         ? t("worktreeBar.modeOneOff")
         : undefined;
@@ -274,6 +278,7 @@ export function NewTaskWorktreeBar({
           sources={sources}
           summary={summary}
           projectWorktreeEnabled={projectWorktreeEnabled}
+          checkoutControls={checkoutControls}
           wtExistingWorktree={wtExistingWorktree}
           wtOneOff={wtOneOff}
           wtUseMainOnce={wtUseMainOnce}

@@ -330,8 +330,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const exportDownload = useArtifactDownload(session.id, controller.exportSession);
   const partnerConversation = usePartnerConversation();
   const partnerRuntimeLocked = partnerConversation?.kind !== "task";
-  const sideChatRuntimeReadOnly = session.derivationOrigin?.sideChat === true && session.worktree === undefined;
-  const nativeRuntimeLocked = partnerRuntimeLocked || sideChatRuntimeReadOnly;
+  const immutableRuntime = session.worktree?.checkoutPending === true
+    || session.derivationOrigin?.sideChat === true && session.worktree === undefined;
+  const nativeRuntimeLocked = partnerRuntimeLocked || immutableRuntime;
   const timelineResourceOwnerKey = useMemo(() => randomUuid(), [controller.getArtifactUrl, controller.releaseArtifactUrl, controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, session.id, workspace?.id]);
   const timelineResourceOwnerRef = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
@@ -699,7 +700,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       return { sessionId: session.id, value };
     });
   }, [session.id]);
-  const canCompact = !reviewReadOnly && !sideChatRuntimeReadOnly && sessionCapabilitySupportsTarget(
+  const canCompact = !reviewReadOnly && !immutableRuntime && sessionCapabilitySupportsTarget(
     backend?.capabilities.get("context.compact"), controller.state.snapshot.targets.find((candidate) => candidate.id === session.targetId)
   );
   const canReportSessionUsage = backend?.capabilities.get("context.usage")?.supported === true;
@@ -714,11 +715,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     && session.derivationOrigin?.sideChat !== true && session.automationOrigin === undefined && partnerConversation === undefined
     && controller.state.connectionState === "connected" && codeHostProfile?.managedLocal === true
     && sessionRouteIsCurrent(controller.state.route, session.id);
-  const canExport = !reviewReadOnly && !sideChatRuntimeReadOnly && backend?.capabilities.get("session.export")?.supported === true;
+  const canExport = !reviewReadOnly && !immutableRuntime && backend?.capabilities.get("session.export")?.supported === true;
   const derivesWorkspace = backend?.capabilities.get("workspace.derive")?.supported === true;
   const canDeriveWorkspace = session.worktree === undefined || derivesWorkspace;
   const sshCloneBlocked = derivesWorkspace && session.remoteWorkspace?.kind === "ssh" && target?.sshWorktreeDerivationAllowed === false;
-  const canClone = !reviewReadOnly && !sideChatRuntimeReadOnly && canDeriveWorkspace && !sshCloneBlocked
+  const canClone = !reviewReadOnly && !immutableRuntime && canDeriveWorkspace && !sshCloneBlocked
     && backend?.capabilities.get("session.clone")?.supported === true;
   const canExportPortable = onExportPortableSession !== undefined
     && portableSessionExportSupported(session, controller.state.snapshot);
@@ -731,7 +732,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     && session.automationOrigin === undefined && (partnerConversation === undefined || partnerConversation.kind === "task");
   const canSendRichAnswer = canAddMessageReference && !session.archived && session.state !== "closed"
     && controller.state.connectionState === "connected" && artifactCatalogDocumentOwner !== undefined;
-  const canSendPartnerStarter = canSendRichAnswer && !guest && !sideChatRuntimeReadOnly && interaction === undefined
+  const canSendPartnerStarter = canSendRichAnswer && !guest && !immutableRuntime && interaction === undefined
     && controller.state.taskSource?.kind !== "joined"
     && (partnerConversation === undefined || partnerConversation.confirmed && partnerConversation.editable)
     && !queue.some(item => item.sessionId === session.id);
@@ -774,7 +775,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       ? controller.sendRichAnswer(session.id, session.generation, receiptKey, text, richAnswerSendScope.abort.signal)
       : controller.sendRichAnswer(session.id, session.generation, receiptKey, text, richAnswerSendScope.abort.signal, partnerStarterEventId);
   };
-  const canForkMessage = !reviewReadOnly && !sideChatRuntimeReadOnly && canDeriveWorkspace
+  const canForkMessage = !reviewReadOnly && !immutableRuntime && canDeriveWorkspace
     && backend?.capabilities.get("session.fork")?.supported === true;
   const canForkHistory = session.historyForkSourceAllowed === true && !guest && !reviewReadOnly && !session.archived && session.derivationOrigin?.sideChat !== true
     && controller.state.taskSource?.kind !== "joined" && (partnerConversation === undefined || partnerConversation.kind === "task")
@@ -859,8 +860,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const allowedPermissions = advertisedPermissionModes(backend);
   const localAppToolPolicy = session.localAppToolPolicy;
   const canSetPermission = !reviewReadOnly && !nativeRuntimeLocked && localAppToolPolicy === undefined && permissionChangeSupported(backend);
-  const canListRuntimeCommands = !reviewReadOnly && !sideChatRuntimeReadOnly && backend?.capabilities.get("runtime.commands")?.supported === true;
-  const objectiveAccess = guest ? "hidden" : objectiveSessionAccess(session, backend, {
+  const canListRuntimeCommands = !reviewReadOnly && !immutableRuntime && backend?.capabilities.get("runtime.commands")?.supported === true;
+  const objectiveAccess = guest || session.worktree?.checkoutPending ? "hidden" : objectiveSessionAccess(session, backend, {
     connected: controller.state.connectionState === "connected",
     reviewReadOnly,
     embeddedInFiles: presentation === "filesRail"
@@ -885,7 +886,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     && objectiveDialogRequestMatchesOwner(objectiveDialogRequest, controller, session)
     ? objectiveDialogRequest
     : undefined;
-  const canListSessionResources = !reviewReadOnly
+  const canListSessionResources = !reviewReadOnly && !session.worktree?.checkoutPending
     && controller.state.connectionState === "connected"
     && backend?.capabilities.get("runtime.resources")?.supported === true
     && backend.capabilities.get("input.mention")?.supported === true
@@ -1100,9 +1101,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   useLayoutEffect(() => { if (memorySearch && memorySearch.owner !== memorySearchOwner) setMemorySearch(undefined); }, [memorySearch, memorySearchOwner]);
   const queuedMessageWork = queue.some((item) => item.sessionId === session.id && !["completed", "cancelled", "failed"].includes(item.state));
   const messageActionsIdle = session.state === "idle" && !queuedMessageWork;
-  const messageRewindAvailable = !reviewReadOnly && !sideChatRuntimeReadOnly && backend?.capabilities.get("session.rewind")?.supported === true;
+  const messageRewindAvailable = !reviewReadOnly && !immutableRuntime && backend?.capabilities.get("session.rewind")?.supported === true;
   const messageRewindSupported = messageActionsIdle && messageRewindAvailable;
-  const messageDeleteSupported = !reviewReadOnly && !sideChatRuntimeReadOnly && sessionCapabilitySupportsTarget(
+  const messageDeleteSupported = !reviewReadOnly && !immutableRuntime && sessionCapabilitySupportsTarget(
     backend?.capabilities.get("session.message_delete"),
     controller.state.snapshot.targets.find(candidate => candidate.id === session.targetId)
   );
@@ -1133,7 +1134,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     const state = controllerRef.current.state;
     const owner = state.snapshot.targets.find(candidate => candidate.id === current.targetId);
     const manifest = state.snapshot.backends.find(candidate => candidate.id === current.backendId);
-    return current.historyRewindAllowed === true && !reviewReadOnly && !sideChatRuntimeReadOnly
+    return current.historyRewindAllowed === true && !reviewReadOnly && !immutableRuntime
       && !current.archived && !current.compacting && !current.remoteWorkspace
       && workspace?.remoteWorkspace === undefined && owner?.trusted === true && !owner.archived && owner.remoteWorkspace === undefined
       && manifest?.rewindCapabilityKnown === true && manifest.capabilities.get("session.rewind")?.supported !== true
@@ -2961,7 +2962,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
 
   return (
     <DesktopMessageReadAloudProvider controller={controller} session={session} items={visibleTimeline}
-      enabled={!guest && !reviewReadOnly && !sideChatRuntimeReadOnly && !session.archived}>
+      enabled={!guest && !reviewReadOnly && !immutableRuntime && !session.archived}>
     <main ref={paneRef} className={cx("session-pane", presentation === "filesRail" && "session-pane--files-rail")} data-input-session-id={session.id} data-input-session-generation={session.generation.toString()} aria-label={session.name} onKeyDownCapture={(event) => {
       const modalOpen = document.body.classList.contains("modal-open");
       const retryEscapeInput: RetryEscapeInput = {
@@ -3131,6 +3132,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         </div>
       </header></PartnerConversationHeader>}
 
+      {session.worktree?.checkoutPending && session.worktree.state === "active" && <div className="session-worktree-warning" role="status">
+        <GitBranch aria-hidden="true" /><span><strong>{t("worktreeBar.pinnedTitle", { commit: session.worktree.sourceCommit.slice(0, 10) })}</strong>
+          <small>{t("worktreeBar.pinnedHint")}</small></span>
+      </div>}
       {session.worktree?.state === "preserved" && <div className="session-worktree-warning" role="alert"><GitBranch aria-hidden="true" /><span><strong>{t("worktree.preservedTitle")}</strong><small>{t("worktree.preservedDescription", { branch: session.worktree.branch })}</small></span></div>}
       {!guest && !reviewReadOnly && <PortableReplacementCleanupNotice controller={controller} sessionId={session.id} t={t} />}
 

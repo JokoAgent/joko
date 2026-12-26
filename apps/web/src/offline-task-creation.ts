@@ -116,6 +116,8 @@ export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId:
         && session.nativeBinding?.backendId === session.backendId;
       if (!generation || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER) || generation !== observed || !backendMatches
         || session.targetId !== draft.targetId || request.reuseProvisionalSessionId && session.sessionId !== request.reuseProvisionalSessionId
+        || (draft.worktree?.onDemand === true) !== (request.worktreeOnDemand === true)
+        || (request.worktreeOnDemand === true) !== (session.worktree?.checkoutPending === true)
         || !sameSparseProfile(draft.worktree?.sparseProfile, request.worktreeSparseProfile)
         || request.worktreeSparseProfile && !sameSparseProfile(request.worktreeSparseProfile, session.worktree?.sparseProfile)
         || session.archived || session.state === SessionState.CLOSED

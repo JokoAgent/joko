@@ -1578,7 +1578,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   }, [activeImageAttachments]);
   const activeWorkspaceId = activeSession?.localWorkspace?.workspaceId ?? (activeSession?.worktree === undefined
     ? activeTarget?.workspaceId
-    : activeSession.worktree.state === "active" ? activeSession.worktree.workspaceId : undefined);
+    : activeSession.worktree.state === "active" && !activeSession.worktree.checkoutPending ? activeSession.worktree.workspaceId : undefined);
   const activeWorkspace = activeWorkspaceId === undefined
     ? undefined
     : state.snapshot.workspaces.find((workspace) => workspace.id === activeWorkspaceId);
@@ -4191,7 +4191,7 @@ function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, 
   const reviewer = reviewRunForReviewerSession(snapshot.reviewRuns, session.id);
   const workspaceId = session.localWorkspace?.workspaceId ?? (session.worktree === undefined
     ? target?.workspaceId
-    : session.worktree.state === "active" ? session.worktree.workspaceId : undefined);
+    : session.worktree.state === "active" && !session.worktree.checkoutPending ? session.worktree.workspaceId : undefined);
   const workspace = workspaceId === undefined ? undefined : snapshot.workspaces.find((candidate) => candidate.id === workspaceId);
   const interactions = [...snapshot.interactions]
     .filter((interaction) => interaction.sessionId === sessionId)

@@ -3,9 +3,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
-import { closeCompactNavigationDrawer, OrchestratorE2eFixture, pairMountedNode, selectSystemTheme, setBrowserColorScheme } from "./fixture.js";
+import { closeCompactNavigationDrawer, InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, selectSystemTheme, setBrowserColorScheme } from "./fixture.js";
 
 const execute = promisify(execFile), browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim(), webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
@@ -13,6 +13,20 @@ let fixture: OrchestratorE2eFixture | undefined, browser: Browser | undefined;
 afterEach(async () => { await browser?.close(); browser = undefined; await fixture?.close({ removeRoot: true }); fixture = undefined; });
 const git = async (cwd: string, ...args: string[]) => (await execute("git", args, { cwd, windowsHide: true,
   env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" } })).stdout.trim();
+
+const retainedCheckout = (page: Page, message: string) => page.evaluate(text => new Promise<{ onDemand?: true; sparseProfile?: { id: string; revision: string } } | undefined>((resolve, reject) => {
+  const opening = indexedDB.open("joko-ui");
+  opening.onerror = () => reject(opening.error);
+  opening.onsuccess = () => {
+    const database = opening.result;
+    const read = database.transaction("drafts").objectStore("drafts").getAll();
+    read.onerror = () => { database.close(); reject(read.error); };
+    read.onsuccess = () => {
+      database.close();
+      resolve(read.result.find(row => row?.text === text && row.worktree?.enabled)?.worktree);
+    };
+  };
+}), message);
 
 mountedIt("retains a sparse profile in the production editor and sends the first message into that exact Git checkout", { timeout: 120_000 }, async () => {
   const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
@@ -52,19 +66,7 @@ mountedIt("retains a sparse profile in the production editor and sends the first
   await expect.poll(() => profile.isEnabled()).toBe(true);
   const message = "Work on the selected project guides";
   await pane.locator(".composer-rich-editor__content[contenteditable=true]").fill(message);
-  const retained = () => page.evaluate(text => new Promise<{ id: string; revision: string } | undefined>((resolve, reject) => {
-    const opening = indexedDB.open("joko-ui");
-    opening.onerror = () => reject(opening.error);
-    opening.onsuccess = () => {
-      const database = opening.result;
-      const read = database.transaction("drafts").objectStore("drafts").getAll();
-      read.onerror = () => { database.close(); reject(read.error); };
-      read.onsuccess = () => {
-        database.close();
-        resolve(read.result.find(row => row?.text === text && row.worktree?.enabled)?.worktree.sparseProfile);
-      };
-    };
-  }), message);
+  const retained = async () => (await retainedCheckout(page, message))?.sparseProfile;
   await expect.poll(retained, { timeout: 15_000 }).toMatchObject({ id: "docs", revision: expect.stringMatching(/^[0-9a-f]{64}$/u) });
   const selection = await retained();
   // Leave the editor and reopen the same draft through the application router.
@@ -98,6 +100,85 @@ mountedIt("retains a sparse profile in the production editor and sends the first
   expect(await readFile(join(binding.path, "docs", "readme.txt"), "utf8")).toBe("selected content\n");
   await expect(readFile(join(binding.path, "src", "main.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(repository, "src", "main.txt"), "utf8")).toBe("source content\n");
+  expect(errors).toEqual([]);
+});
+
+mountedIt("follows the global on-demand choice after a project override and sends into a pinned snapshot", { timeout: 120_000 }, async () => {
+  class SnapshotAdapter extends InstrumentedFakeAdapter {
+    override async describe() { return { ...await super.describe(), adapterKind: "pi" }; }
+  }
+  const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [], backendFactories: [{
+    instanceId: PI_LIKE_PROFILE.id, displayName: PI_LIKE_PROFILE.displayName, adapterKind: "pi",
+    create: () => new SnapshotAdapter(PI_LIKE_PROFILE)
+  }] });
+  fixture = node;
+  const { store, sessionHost } = node.application, repository = node.workspaceDirectory, targetId = node.targetId();
+  await sessionHost.registerTarget({ ...store.getTarget(targetId).descriptor, managed: false }, { workspaceId: "workspace-main" });
+  await git(repository, "init", "-b", "main");
+  await writeFile(join(repository, "original.txt"), "stays in the main project\n");
+  await git(repository, "add", "original.txt");
+  await git(repository, "-c", "user.name=Project owner", "-c", "user.email=owner@example.test", "commit", "-m", "original content");
+  const sourceCommit = await git(repository, "rev-parse", "HEAD");
+  browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`${node.baseUrl}/#/tasks/new?target=${encodeURIComponent(targetId)}`, { waitUntil: "domcontentloaded" });
+  await pairMountedNode(page, node, "Checkout timing Web");
+  const pane = page.locator(".new-task-page"), picker = pane.locator(".new-task-worktree-capsule__trigger");
+  await picker.waitFor();
+  await selectSystemTheme(page);
+  await picker.click();
+  const choice = (scope: string, name: string) => page.getByRole("radiogroup", { name: scope, exact: true })
+    .getByRole("radio", { name, exact: true });
+  const global = choice("Global default", "On demand"), timing = choice("Checkout timing", "On demand");
+  await global.click();
+  await pane.locator('[data-worktree-mode="new"]').waitFor();
+  await expect.poll(() => timing.isChecked()).toBe(true);
+  await choice("Checkout timing", "Immediately").click();
+  await expect.poll(() => timing.isChecked()).toBe(false);
+  expect(await global.isChecked()).toBe(true);
+  await page.getByRole("button", { name: "Use global default", exact: true }).click();
+  await page.getByText("Using global default", { exact: true }).waitFor();
+  await expect.poll(() => timing.isChecked()).toBe(true);
+  await page.keyboard.press("Escape");
+  const message = "Inspect the pinned project before starting work";
+  await pane.locator(".composer-rich-editor__content[contenteditable=true]").fill(message);
+  await expect.poll(() => retainedCheckout(page, message), { timeout: 15_000 }).toMatchObject({ onDemand: true });
+  await selectSystemTheme(page);
+  const evidence = process.env.RUNNER_TEMP ? resolve(process.env.RUNNER_TEMP, "joko-ci-logs/worktree-profiles") : undefined;
+  if (evidence) await mkdir(evidence, { recursive: true });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (width === 390) await closeCompactNavigationDrawer(page);
+    for (const theme of ["light", "dark"] as const) {
+      await setBrowserColorScheme(page, theme);
+      if (await picker.getAttribute("aria-expanded") !== "true") await picker.click();
+      await page.getByText("Using global default", { exact: true }).waitFor();
+      await expect.poll(() => timing.isChecked()).toBe(true);
+      await timing.scrollIntoViewIfNeeded();
+      await timing.focus();
+      expect(await timing.evaluate(control => {
+        const bounds = control.getBoundingClientRect();
+        return document.activeElement === control && bounds.width > 0 && bounds.height > 0
+          && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight
+          && document.documentElement.scrollWidth <= innerWidth;
+      }), `Visible checkout timing in ${theme} at ${width}px`).toBe(true);
+      if (evidence) await page.screenshot({ path: join(evidence, `demand-${width}-${theme}.png`) });
+    }
+  }
+  await page.keyboard.press("Escape");
+  await expect.poll(() => pane.locator(".composer-rich-editor__content[contenteditable=true]").innerText()).toContain(message);
+  await pane.locator(".send-button").click();
+  await expect.poll(() => node.adapter().sendCalls.filter(input => input.text === message).length, { timeout: 25_000 }).toBe(1);
+  const sent = store.listSessions({ targetId }).filter(({ descriptor }) =>
+    store.listQueueItems({ sessionId: descriptor.id }).some(item => item.body.text === message));
+  expect(sent).toHaveLength(1);
+  const binding = store.findSessionWorktree(sent[0]!.descriptor.id)!;
+  expect(binding).toMatchObject({ state: "active", checkoutPending: true, sourceCommit });
+  await expect(readFile(join(binding.path, "original.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(repository, "original.txt"), "utf8")).toBe("stays in the main project\n");
+  await page.getByText(`Read-only snapshot · ${sourceCommit.slice(0, 10)}`, { exact: true }).waitFor();
   expect(errors).toEqual([]);
 });
 

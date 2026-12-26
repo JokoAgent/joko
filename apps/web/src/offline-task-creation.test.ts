@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+/// <reference types="node" />
 import { Blob, File } from "node:buffer";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -18,7 +19,7 @@ const form = (text: string): NewSessionLocalDraft => ({ ...options, selection: {
   editorDocument: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, mentions: [], attachments: [] });
 const mutation = (draft: NewSessionDraft) => create(OperationMutationSchema, {
   payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name, taskModelGroup: draft.taskModelGroup,
-    useWorktree: !!draft.worktree, worktreeSparseProfile: draft.worktree?.sparseProfile } },
+    useWorktree: !!draft.worktree, worktreeOnDemand: draft.worktree?.onDemand, worktreeSparseProfile: draft.worktree?.sparseProfile } },
   preconditions: [{ entity: { kind: EntityKind.TARGET, id: draft.targetId }, expectedRevision: { value: draft.expectedTargetRevision } }]
 });
 
@@ -76,12 +77,12 @@ it("keeps independent creations and atomically transfers the original attachment
   expect((await cold.readNewSessionDraft(scope))?.text).toBe("Rejected draft");
 });
 
-it("retains the queued sparse profile after reopening and checks the scope on both the mutation and the receipt", async () => {
+it.each([false, true])("retains the queued sparse profile after reopening and checks the scope on both the mutation and the receipt (on-demand %s)", async onDemand => {
   const first = await LocalState.open();
   await first.saveProfile(profile, "paired");
   const row = makeRow(1);
   const sparseProfile = { id: "client", revision: "a".repeat(64) };
-  const worktree = { refreshRemote: false, sparseProfile };
+  const worktree = { refreshRemote: false, sparseProfile, ...(onDemand && { onDemand: true as const }) };
   const draft = { ...row.draft, worktree };
   const input = { ...form("Scoped task"), worktree: { ...worktree, enabled: true } };
   await expect(first.queueTaskCreation(profile, { ...row, draft: { ...row.draft, worktree: { refreshRemote: false } } }, input))
@@ -90,19 +91,21 @@ it("retains the queued sparse profile after reopening and checks the scope on bo
   const [queued] = await (await LocalState.open()).listQueuedTaskCreations(profile);
   expect(queued!.record.draft.worktree).toEqual(worktree);
   expect(queued!.form.worktree?.sparseProfile).toEqual(sparseProfile);
-  const receipt = (scope?: typeof sparseProfile, sent: NewSessionDraft = draft) => {
+  const receipt = (scope?: typeof sparseProfile, sent: NewSessionDraft = draft, checkoutPending = onDemand) => {
     const issued = { ...queued!.record, mutation: mutation(sent) };
     return queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, {
       operationId: row.operationId, connectionId: profile.id, state: OperationState.SUCCEEDED, mutation: issued.mutation,
       result: { createdTaskRuntimeGeneration: 7n, payload: { case: "session", value: {
         targetId: "project", backendId: "backend", sessionId: "created", nativeBinding: { runtimeGeneration: 7n },
-        worktree: { sparseProfile: scope }
+        worktree: { sparseProfile: scope, checkoutPending }
       } } }
     }));
   };
   expect(receipt()).toEqual({ state: "bindingChanged" });
   expect(receipt({ ...sparseProfile, revision: "b".repeat(64) })).toEqual({ state: "bindingChanged" });
   expect(receipt(sparseProfile, row.draft)).toEqual({ state: "bindingChanged" });
+  expect(receipt(sparseProfile, draft, !onDemand)).toEqual({ state: "bindingChanged" });
+  expect(receipt(sparseProfile, { ...draft, worktree: { ...worktree, onDemand: onDemand ? undefined : true } })).toEqual({ state: "bindingChanged" });
   expect(receipt(sparseProfile)).toEqual({ state: "created", sessionId: "created", backendId: "backend", generation: 7n });
 });
 

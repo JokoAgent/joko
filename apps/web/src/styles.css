@@ -6303,6 +6303,12 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 
 .new-task-branch-popover { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; width: min(100%, 420px); max-height: 440px; display: grid; gap: 8px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 10px; background: var(--surface-raised); box-shadow: var(--shadow-lg, 0 12px 28px rgba(0, 0, 0, .35)); }
 .new-task-branch-popover__switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
+.worktree-defaults { min-width: 0; display: grid; gap: 6px; padding: 0 2px; font-size: var(--text-12); }
+.worktree-defaults .segmented { display: flex; min-width: 0; }
+.worktree-defaults .segmented__item { flex: 1 1 0; padding-inline: 4px; overflow-wrap: anywhere; }
+.worktree-defaults small { color: var(--text-soft); font-size: var(--text-11); line-height: 1.5; }
+.worktree-defaults__scope { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.worktree-defaults__scope button { border: 0; padding: 3px; background: transparent; color: var(--text); text-decoration: underline; font-size: var(--text-11); }
 .new-task-branch-popover__switch-copy { min-width: 0; display: grid; gap: 2px; }
 .new-task-branch-popover__switch-copy strong { font-size: var(--text-12); font-weight: 550; }
 .new-task-branch-popover__switch-copy small { font-size: var(--text-11); color: var(--text-soft); }

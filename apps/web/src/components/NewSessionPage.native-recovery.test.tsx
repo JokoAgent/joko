@@ -8,6 +8,7 @@ import { ComposerDraftStateSchema, ListProviderSharesResponseSchema, PairedCompo
 import { sha256HexSync } from "../web-crypto.js";
 import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 
+import { withWorktreePreference } from "../local-state.js";
 import type { AppController } from "../controller.js";
 import type { JSONContent } from "@tiptap/core";
 import { composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
@@ -1214,6 +1215,62 @@ describe("new-task worktree authority", () => {
     name, ref: "refs/heads/" + name, commit: "a".repeat(40), remote: false, current: name === "main"
   }));
   const profileSelect = (root: ParentNode) => required(root.querySelector<HTMLSelectElement>(".worktree-profile-field select"));
+
+  it("keeps an on-demand project choice independent from the global default and sends the selected scope", async () => {
+    const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
+    const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
+      draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: async id => ({ ...await profileProbe(id), onDemandAvailable: true as const }),
+      listSources: listBranches, saveDraft: save });
+    const set = vi.fn<AppController["setWorktreePreference"]>(async (key, mode) => {
+      Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences, key, mode));
+    });
+    Object.assign(api, {
+      setWorktreePreference: set,
+      setProjectWorktreeEnabled: (key: string, enabled: boolean) => set(key, enabled ? "immediate" : "main"),
+      getTargetWorktreeWorkspaceSummary: async (targetId: string) => ({
+        targetId, eligibility: "eligible", repositoryRoot: "/project", linkedWorktrees: []
+      })
+    });
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage(api, submit);
+    await flush();
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger")).click());
+    const option = (group: string, name: string) => buttonWithText(required(container.querySelector(
+      '[role="radiogroup"][aria-label="worktreeBar.' + group + '"]')), "worktreeBar." + name);
+    await act(async () => option("timing", "onDemand").click());
+    expect(set).toHaveBeenLastCalledWith("/project", "on-demand");
+    expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
+    await act(async () => option("global", "main").click());
+    expect(set).toHaveBeenLastCalledWith(undefined, "main");
+    expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
+    await act(async () => buttonWithText(container, "worktreeBar.follow").click());
+    expect(set).toHaveBeenLastCalledWith("/project", "follow");
+    expect(container.querySelector('[aria-label="worktreeBar.timing"]')).toBeNull();
+    await act(async () => option("global", "onDemand").click());
+    expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
+    await vi.waitFor(() => expect(save.mock.lastCall?.[0].worktree).toMatchObject({ onDemand: true, sparseProfile: code }));
+    await act(async () => sendButton(container).click());
+    expect(submit.mock.calls[0]?.[0].worktree).toEqual({ sourceRef: "refs/heads/main", refreshRemote: false, onDemand: true, sparseProfile: code });
+  });
+
+  it("requires an explicit immediate choice when a saved on-demand mode is unavailable", async () => {
+    const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
+      draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: profileProbe, listSources: listBranches });
+    Object.assign(api.state.preferences, { newSessionWorktreeOnDemand: true });
+    Object.assign(api, {
+      setProjectWorktreeEnabled: vi.fn(async (key: string, enabled: boolean) => {
+        Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences, key, enabled ? "immediate" : "main"));
+      })
+    });
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage(api, submit);
+    await flush();
+    expect(sendButton(container).disabled).toBe(true);
+    await act(async () => buttonWithText(container, "worktreeBar.immediate").click());
+    expect(sendButton(container).disabled).toBe(false);
+    await act(async () => sendButton(container).click());
+    expect(submit.mock.calls[0]?.[0].worktree).toEqual({ sourceRef: "refs/heads/main", refreshRemote: false, sparseProfile: code });
+  });
 
   it("uses the project default sparse profile and retains the chosen scope through branch changes and submission", async () => {
     const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);

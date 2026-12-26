@@ -84,7 +84,8 @@ import {
   type UiPreferencesMutation,
   personalizationPromptForOwner,
   withPersonalizationPrompt,
-  withProjectWorktreeEnabled,
+  withWorktreePreference,
+  type WorktreePreference,
   withProjectWorktreeProfile,
   withWorktreeClutterSnoozedUntil,
   WORKTREE_CLUTTER_SNOOZE_MS
@@ -473,6 +474,7 @@ export interface AppController extends OperationApi {
   resetStreamFadeEnabled(): Promise<void>;
   setSessionNotificationsEnabled(enabled: boolean): Promise<void>;
   setNewSessionWorktreeEnabled(enabled: boolean): Promise<void>;
+  setWorktreePreference(projectKey: string | undefined, mode: WorktreePreference | "follow"): Promise<void>;
   setProjectWorktreeEnabled(projectKey: string, enabled: boolean): Promise<void>;
   setProjectWorktreeProfile(projectKey: string, profile: import("./model.js").WorktreeSparseProfileSelection | null): Promise<void>;
   snoozeWorktreeClutter(targetKey: string, untilMs?: number): Promise<void>;
@@ -5693,14 +5695,13 @@ export function useAppController(): AppController {
     setPartnerReplyQuotesVisible: showPartnerReplyQuotes => updatePreferences({ showPartnerReplyQuotes }),
     resetStreamFadeEnabled: () => updatePreferences({ streamFadeEnabled: true }),
     setSessionNotificationsEnabled,
-    setNewSessionWorktreeEnabled: (newSessionWorktreeEnabled) => updatePreferences({ newSessionWorktreeEnabled }),
+    setNewSessionWorktreeEnabled: enabled => mutatePreferences(current => withWorktreePreference(current, undefined, enabled ? "immediate" : "main")),
+    setWorktreePreference: (key, mode) => mutatePreferences(current => withWorktreePreference(current, key, mode)),
     setProjectWorktreeProfile: (projectKey, profile) => mutatePreferences(current => ({
       ...current, worktreeProfilesByProject: withProjectWorktreeProfile(current.worktreeProfilesByProject, projectKey, profile)
     })),
-    setProjectWorktreeEnabled: (projectKey, enabled) => mutatePreferences((current) => ({
-      ...current,
-      worktreeEnabledByProject: withProjectWorktreeEnabled(current.worktreeEnabledByProject, projectKey, enabled)
-    })),
+    setProjectWorktreeEnabled: (projectKey, enabled) => mutatePreferences(current =>
+      withWorktreePreference(current, projectKey, enabled ? "immediate" : "main")),
     snoozeWorktreeClutter: (targetKey, untilMs = Date.now() + WORKTREE_CLUTTER_SNOOZE_MS) => mutatePreferences((current) => ({
       ...current,
       worktreeClutterSnoozedUntilByTarget: withWorktreeClutterSnoozedUntil(current.worktreeClutterSnoozedUntilByTarget, targetKey, untilMs)

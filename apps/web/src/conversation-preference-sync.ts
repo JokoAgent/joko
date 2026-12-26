@@ -46,6 +46,8 @@ export function sameConversationPreferences(left: UiPreferences, right: UiPrefer
     && left.webLinkOpenPreference === right.webLinkOpenPreference
     && left.localLinkOpenPreference === right.localLinkOpenPreference
     && left.newSessionWorktreeEnabled === right.newSessionWorktreeEnabled
+    && left.newSessionWorktreeOnDemand === right.newSessionWorktreeOnDemand
+    && sameOrderedPreferenceEntries(left.worktreeOnDemandByProject, right.worktreeOnDemandByProject)
     && sameOrderedPreferenceEntries(left.worktreeEnabledByProject, right.worktreeEnabledByProject)
     && sameOrderedPreferenceEntries(left.personalizationPrompts, right.personalizationPrompts);
 }
@@ -61,6 +63,8 @@ export function withConversationPreferences(current: UiPreferences, source: UiPr
     webLinkOpenPreference: source.webLinkOpenPreference,
     localLinkOpenPreference: source.localLinkOpenPreference,
     newSessionWorktreeEnabled: source.newSessionWorktreeEnabled,
+    newSessionWorktreeOnDemand: source.newSessionWorktreeOnDemand,
+    worktreeOnDemandByProject: source.worktreeOnDemandByProject,
     worktreeEnabledByProject: source.worktreeEnabledByProject,
     personalizationPrompts: source.personalizationPrompts
   };

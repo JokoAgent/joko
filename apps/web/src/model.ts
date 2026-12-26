@@ -1981,6 +1981,7 @@ export interface TimelineMessageUsageView {
 export type { WorktreeSparseProfileSelection, WorktreeSparseCatalog };
 
 export interface SessionWorktreeView {
+  readonly checkoutPending?: true;
   readonly sparseProfile?: WorktreeSparseProfileSelection;
   readonly leaseId: string;
   readonly workspaceId: string;
@@ -6064,6 +6065,7 @@ export interface NewSessionDraft {
   readonly worktree?: {
     readonly sourceRef?: string;
     readonly refreshRemote: boolean;
+    readonly onDemand?: true;
     readonly sparseProfile?: WorktreeSparseProfileSelection;
   };
 }
@@ -6071,6 +6073,7 @@ export interface NewSessionDraft {
 export type WorktreeEligibilityView = "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";
 
 export interface TargetWorktreeProbeView {
+  readonly onDemandAvailable?: true;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
   readonly eligibility: WorktreeEligibilityView;
@@ -6154,6 +6157,7 @@ export interface NewSessionLocalDraft {
     readonly enabled: boolean;
     readonly sourceRef?: string;
     readonly refreshRemote: boolean;
+    readonly onDemand?: true;
     /** null is an explicit complete checkout. Omission defers to the project. */
     readonly sparseProfile?: WorktreeSparseProfileSelection | null;
     readonly linked?: Pick<LinkedWorktreeSummaryView, "worktreeKey" | "branch">;

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { globalWorktreePreference, projectWorktreeOverride, withWorktreePreference, normalizeUiPreferences } from "./local-state.js";
+import { sameConversationPreferences, withConversationPreferences } from "./conversation-preference-sync.js";
 import { DEFAULT_UI_PREFERENCES, LocalState, sparseProfileProjectKey, withProjectWorktreeProfile, type UiPreferences } from "./local-state.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, withSidebarOwnerLayout } from "./sidebar-layout.js";
 import { subscribeAppearancePreferencesChange } from "./appearance-preference-sync.js";
@@ -23,6 +25,35 @@ describe("cross-window durable UI preference mutations", () => {
     expect(Object.keys(updated)).toHaveLength(128);
     expect(updated[first]).toBeUndefined();
     expect(() => withProjectWorktreeProfile({}, second, { ...profile, revision: "" })).toThrow();
+  });
+
+  it("keeps global and project on-demand defaults through reopen, sync, eviction and returning to follow", async () => {
+    const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
+    const old = normalizeUiPreferences({ newSessionWorktreeEnabled: true, worktreeEnabledByProject: { "/fixed": false, "/old": true } });
+    expect(globalWorktreePreference(old)).toBe("immediate");
+    const global = withWorktreePreference(old, undefined, "on-demand");
+    expect(sameConversationPreferences(old, global)).toBe(false);
+    expect(globalWorktreePreference(global)).toBe("on-demand");
+    expect(projectWorktreeOverride(global, "/old")).toBe("immediate");
+    expect(projectWorktreeOverride(global, "/fixed")).toBe("main");
+    const pinned = withWorktreePreference(global, "C:\\work\\project\\", "on-demand");
+    const sync = withConversationPreferences(old, pinned);
+    expect(projectWorktreeOverride(sync, "c:/work/project")).toBe("on-demand");
+    const changed = withWorktreePreference(sync, undefined, "main");
+    expect(globalWorktreePreference(changed)).toBe("main");
+    expect(projectWorktreeOverride(changed, "C:/work/project")).toBe("on-demand");
+    await local.savePreferences(changed);
+    const restore = await memoryLocalState(database.database).readPreferences();
+    expect(restore).toEqual(changed);
+    const follow = withWorktreePreference(restore!, "C:/work/project", "follow");
+    expect(projectWorktreeOverride(follow, "C:/work/project")).toBeUndefined();
+    expect(follow.worktreeOnDemandByProject).toEqual({});
+    let next = pinned;
+    for (let i = 0; i < 200; i++) next = withWorktreePreference(next, "/p/" + i, "immediate");
+    expect(Object.keys(next.worktreeEnabledByProject)).toHaveLength(200);
+    expect(next.worktreeOnDemandByProject).toEqual({});
+    expect(() => withWorktreePreference(pinned, "__proto__", "follow")).toThrow();
+    expect(() => withWorktreePreference(pinned, undefined, "follow")).toThrow();
   });
 
   it("rechecks approved application shortcuts against late edits and replays the original per-action receipt", async () => {

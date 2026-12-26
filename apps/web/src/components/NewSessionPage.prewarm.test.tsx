@@ -158,7 +158,7 @@ it.each(["work", "auto-provider-smart"])("retires the exact prepared task before
   expect(draft.reuseProvisionalSessionId).toBeUndefined();
 });
 
-it("precreates worktree-enabled drafts, discards the precreated worktree when toggling worktree off, and adopts on send", async () => {
+it.each([false, true])("precreates the chosen worktree and adopts it on send (project on-demand %s)", async onDemand => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", () => 0);
   const base = emptySnapshot();
@@ -217,8 +217,10 @@ it("precreates worktree-enabled drafts, discards the precreated worktree when to
       navigationRevision: 1,
       connectionState: "connected",
       route: { kind: "newSession" },
-      preferences: { locale: "en", newSessionWorktreeEnabled: true }
+      preferences: { locale: "en", newSessionWorktreeEnabled: !onDemand,
+        ...(onDemand && { worktreeEnabledByProject: { "d:/project": true }, worktreeOnDemandByProject: { "d:/project": true } }) }
     },
+    setProjectWorktreeEnabled: vi.fn(),
     readNewSessionDraft: vi.fn(async () => undefined),
     saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
     prepareTargetWorkspace: vi.fn(async () => undefined),
@@ -226,6 +228,7 @@ it("precreates worktree-enabled drafts, discards the precreated worktree when to
       targetId: "project",
       eligibility: "eligible" as const,
       canRefreshRemote: false,
+      ...(onDemand && { onDemandAvailable: true as const }),
       repositoryRoot: "D:/project",
       currentBranch: "main"
     })),
@@ -262,9 +265,10 @@ it("precreates worktree-enabled drafts, discards the precreated worktree when to
   await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
   expect(create.mock.calls[0]![0]).toMatchObject({
     targetId: "project",
-    worktree: { sourceRef: "main", refreshRemote: false }
+    worktree: { sourceRef: "main", refreshRemote: false, ...(onDemand && { onDemand: true }) }
   });
   await vi.waitFor(() => expect(saved?.preparation?.sessionId).toBe("prepared-wt-1"));
+  expect(saved?.worktree?.onDemand).toBe(onDemand ? true : undefined);
   const wtPrep = saved!.preparation!;
 
   // Sending adopts the precreated worktree session without creating a second session.
@@ -273,7 +277,7 @@ it("precreates worktree-enabled drafts, discards the precreated worktree when to
   expect(submit.mock.calls[0]![0]).toMatchObject({
     reuseProvisionalSessionId: "prepared-wt-1",
     provisionalDraftId: wtPrep.draftId,
-    worktree: { sourceRef: "main", refreshRemote: false }
+    worktree: { sourceRef: "main", refreshRemote: false, ...(onDemand && { onDemand: true }) }
   });
   expect(create).toHaveBeenCalledOnce();
 });

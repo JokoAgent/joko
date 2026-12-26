@@ -7494,6 +7494,18 @@ const en = {
   ,"worktreeBar.popoverLabel": "Branch and worktree options"
   ,"worktreeBar.modeExisting": "Existing worktree"
   ,"worktreeBar.modeNew": "New worktree"
+  ,"worktreeBar.timing": "Checkout timing"
+  ,"worktreeBar.onDemand": "On demand"
+  ,"worktreeBar.immediate": "Immediately"
+  ,"worktreeBar.onDemandHint": "Start with a read-only snapshot. Editing, building or testing checks out the pinned commit in a new worktree."
+  ,"worktreeBar.unavailable": "On-demand checkout is unavailable for these task settings or input. Choose immediate checkout or the main workspace."
+  ,"worktreeBar.global": "Global default"
+  ,"worktreeBar.follow": "Use global default"
+  ,"worktreeBar.following": "Using global default"
+  ,"worktreeBar.main": "Main workspace"
+  ,"worktreeBar.directPrompt": "Before checkout, send a message without commands or mentions. You can ask the assistant to check out this project."
+  ,"worktreeBar.pinnedTitle": "Read-only snapshot · {commit}"
+  ,"worktreeBar.pinnedHint": "Ask to edit, build or test to check out this commit in an isolated worktree."
   ,"worktreeBar.modeOneOff": "This task only"
   ,"worktreeBar.returnToMain": "Return to main workspace"
   ,"worktreeBar.urgentClutterTip": "Many idle worktrees or branches can be cleaned"
@@ -12714,6 +12726,18 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.popoverLabel": "分支与工作树选项",
   "worktreeBar.modeExisting": "已有工作树",
   "worktreeBar.modeNew": "新建工作树",
+  "worktreeBar.timing": "检出时机",
+  "worktreeBar.onDemand": "按需检出",
+  "worktreeBar.immediate": "立即检出",
+  "worktreeBar.onDemandHint": "先读取固定提交的快照。需要编辑、构建或测试时，再把该提交检出到独立工作树。",
+  "worktreeBar.unavailable": "当前任务设置或输入不支持按需检出。请选择立即检出或使用主工作区。",
+  "worktreeBar.global": "全局默认",
+  "worktreeBar.follow": "恢复跟随全局",
+  "worktreeBar.following": "跟随全局",
+  "worktreeBar.main": "主工作区",
+  "worktreeBar.directPrompt": "检出前请直接发送消息，先移除命令或提及。可以让助手检出当前项目。",
+  "worktreeBar.pinnedTitle": "只读快照 · {commit}",
+  "worktreeBar.pinnedHint": "需要修改、构建或测试时，可让助手将此提交检出到独立工作树。",
   "worktreeBar.modeOneOff": "仅限本任务",
   "worktreeBar.returnToMain": "返回主工作区",
   "worktreeBar.urgentClutterTip": "存在较多可清理的闲置工作树或分支",

@@ -309,7 +309,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const editorTextUpdate = controller.state.editorTextUpdate;
   const rejectedFirstInputRecovery = controller.state.rejectedFirstInputRecovery;
   const selectionQuotes = useMemo(() => composerDocumentQuotes(editorDocument), [editorDocument]);
-  const mentionCapability = backend?.capabilities.get("input.mention");
+  const beforeCheckout = session.worktree?.checkoutPending === true;
+  const snapshotInputBlocked = beforeCheckout && (text.trimStart().startsWith("/") || mentions.length > 0);
+  const mentionCapability = beforeCheckout ? undefined : backend?.capabilities.get("input.mention");
   const trustedLocalWorkspace = workspace?.trusted === true && workspace.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
   const workspacePathStyle = workspacePathStyleForRoot(workspace?.serverPath);
   const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability, trustedLocalWorkspace), [mentionCapability, trustedLocalWorkspace]);
@@ -377,7 +379,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     () => resolveComposerAttachmentPolicy(backend, session.model?.supportsImages === true || visionBridgeRouted),
     [backend, session.model?.supportsImages, visionBridgeRouted]
   );
-  const bashCapable = backend?.capabilities.get("runtime.user_shell")?.supported === true;
+  const bashCapable = !beforeCheckout && backend?.capabilities.get("runtime.user_shell")?.supported === true;
   const sessionResetSupported = backend?.capabilities.get("session.reset")?.supported === true;
   const reviewSupported = backend?.capabilities.get("review.isolated")?.supported === true;
   const learningTargetMatches = controller.state.snapshot.targets.filter((target) => target.id === session.targetId
@@ -414,9 +416,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     sessionResetSupported,
     reviewSupported
   } as const;
-  const availableCommandItems = composerCommandItems(commands, commandOptions);
+  const availableCommandItems = beforeCheckout ? [] : composerCommandItems(commands, commandOptions);
   const directoryAccess = extraDirectoryAccessChoices(backend);
-  const extraDirectoriesSupported = directoryAccess.length > 0 && workspace !== undefined;
+  const extraDirectoriesSupported = !beforeCheckout && directoryAccess.length > 0 && workspace !== undefined;
   const selectableExtraDirectories = extraDirectories.filter(directory => directory.workspaceId === workspace?.id
     && directory.trusted && directoryAccess.includes(directory.access));
   const shellDraft = resolveUserShellDraft(text, bashMode, bashExcluded);
@@ -477,7 +479,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
 
   const activateTypedCommand = (nextText: string, caret: number, isComposing: boolean, isBash: boolean): boolean => {
-    const activation = detectComposerCommandActivation(nextText, caret, { isComposing, bashMode: isBash });
+    const activation = beforeCheckout ? undefined : detectComposerCommandActivation(nextText, caret, { isComposing, bashMode: isBash });
     if (activation !== undefined && inlineMentionRangesRef.current.some(range =>
       range.from === activation.from && range.to === activation.to
       && mentionsRef.current.some(mention => mention.id === range.mentionId && mention.kind === "resource"))) {
@@ -622,8 +624,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     }
   }, [sendOwner]);
   const gamepadSkillFlight = useRef<{ readonly owner: object } | undefined>(undefined);
-  const gamepadSkillState = useRef({ owner: sendOwner, locked: composerLocked, bashMode: effectiveBashMode, connected: controller.state.connectionState === "connected", serverId: controller.state.activeProfile?.serverId, resources });
-  gamepadSkillState.current = { owner: sendOwner, locked: composerLocked, bashMode: effectiveBashMode, connected: controller.state.connectionState === "connected", serverId: controller.state.activeProfile?.serverId, resources };
+  const gamepadSkillState = useRef({ owner: sendOwner, locked: composerLocked || beforeCheckout, bashMode: effectiveBashMode, connected: controller.state.connectionState === "connected", serverId: controller.state.activeProfile?.serverId, resources });
+  gamepadSkillState.current = { owner: sendOwner, locked: composerLocked || beforeCheckout, bashMode: effectiveBashMode, connected: controller.state.connectionState === "connected", serverId: controller.state.activeProfile?.serverId, resources };
   useLayoutEffect(() => { setGamepadSkillError(undefined); }, [sendOwner]);
   const sendEpochRef = useRef<object | undefined>(undefined);
   useLayoutEffect(() => {
@@ -637,8 +639,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   useLayoutEffect(() => () => attachmentPicker.retire(), [attachmentPicker, sendOwner]);
   const sendStateRef = useRef({ owner: sendOwner, readOnly, connected: controller.state.connectionState === "connected", learnSupported, goalSupported, supportedModes, attachmentPolicy, mentionPolicy, resources, route: sendRouteKey, workspaceId: workspace?.id });
   sendStateRef.current = { owner: sendOwner, readOnly, connected: controller.state.connectionState === "connected", learnSupported, goalSupported, supportedModes, attachmentPolicy, mentionPolicy, resources, route: sendRouteKey, workspaceId: workspace?.id };
-  const resourceCommandStateRef = useRef({ owner: sendOwner, commands, locked: composerLocked, bashMode: effectiveBashMode });
-  resourceCommandStateRef.current = { owner: sendOwner, commands, locked: composerLocked, bashMode: effectiveBashMode };
+  const resourceCommandStateRef = useRef({ owner: sendOwner, commands, locked: composerLocked || beforeCheckout, bashMode: effectiveBashMode });
+  resourceCommandStateRef.current = { owner: sendOwner, commands, locked: composerLocked || beforeCheckout, bashMode: effectiveBashMode };
   const resourceCommandFlightRef = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => {
     resourceCommandFlightRef.current?.abort();
@@ -714,7 +716,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     controller.saveDraftIfRevision, voiceRoot, operationGuard, voiceDictionaryOwnerKey, session.id, session.generation, controller.state.connectionGeneration]);
 
   const sendDraftRef = useRef<(mode?: DeliveryMode, completedDocument?: JSONContent) => void>(() => undefined);
-  const canFinishVoiceSend = !readOnly && controller.state.connectionState === "connected" && submissionKind === undefined && !effectiveBashMode && !modelRouteUnavailable && supportedModes.includes(deliveryMode)
+  const canFinishVoiceSend = !snapshotInputBlocked && !readOnly && controller.state.connectionState === "connected" && submissionKind === undefined && !effectiveBashMode && !modelRouteUnavailable && supportedModes.includes(deliveryMode)
     && attachmentsAllowed([...attachments, ...browserComments.map(item => item.screenshot)], attachmentPolicy)
     && directoryReferencesAllowed && composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources);
   const finishVoiceAndSend = (event?: KeyboardEvent): void => {
@@ -1592,6 +1594,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       : undefined;
     const draftDocument = completedDocument ?? (recommendationAtSend === undefined ? editorDocument : plainTextToComposerDocument(recommendationAtSend));
     const draftText = composerDocumentPlainText(draftDocument);
+    if (beforeCheckout && (draftText.trimStart().startsWith("/") || mentionsRef.current.length > 0)) return;
     if (recommendationAtSend !== undefined) {
       markDraftEdited(session.id);
       promptRecommendationStore.dismiss(session.id);
@@ -2172,7 +2175,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       || !composerDirectoryReferencesAllowed(draftDocument, mentionPolicy.directories, workspace?.id)) return;
     const sourceSessionId = session.id;
     const owner = operationGuardRef.current.capture(sourceSessionId);
-    if (!offline && quotaChoice === undefined && sourceDeliveryMode === "prompt" && !session.activeRunId && sourceController.readTaskProviderGroupRebalance) {
+    if (!beforeCheckout && !offline && quotaChoice === undefined && sourceDeliveryMode === "prompt" && !session.activeRunId && sourceController.readTaskProviderGroupRebalance) {
       if (!sourceGuard.beginSubmission(sourceSessionId, "send")) return;
       setSubmissionKind("send");
       const request = new AbortController(), sourceDocument = composerStackRef.current?.ownerDocument;
@@ -2747,6 +2750,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
 
   const openCommandMenu = (): void => {
+    if (beforeCheckout) return;
     commandActivationRef.current = undefined;
     setCommandActivation(undefined);
     suppressedCommandFromRef.current = undefined;
@@ -2911,11 +2915,11 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     session.updatedAt
   ), [promptRecommendationRevision, session.generation, session.id, session.updatedAt]);
   const recommendationVisible = recommendationEligible ? promptRecommendation : undefined;
-  const commandDraft = composerBuiltInCommand(text, commandOptions);
+  const commandDraft = beforeCheckout ? undefined : composerBuiltInCommand(text, commandOptions);
   const personalDraft = commandDraft?.kind === "personalDevelopment";
   const canQueueInput = offlineOrdinaryTask && !commandDraft && deliveryMode !== "steer"
     && controller.inputRecovery?.canQueue?.(session.id, session.generation) === true;
-  const draftCanSend = personalDraft || !modelRouteUnavailable && (recommendationVisible !== undefined
+  const draftCanSend = personalDraft || !snapshotInputBlocked && !modelRouteUnavailable && (recommendationVisible !== undefined
     || browserComments.length > 0
     || canSend(text, attachments, mentions, selectionQuotes, supportedModes, deliveryMode))
     && attachmentsAllowed(draftMedia, attachmentPolicy)
@@ -3156,6 +3160,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             } : undefined}
           />
         )}
+        {snapshotInputBlocked && <p className="composer__error" role="alert"><AlertTriangle aria-hidden="true" />{t("worktreeBar.directPrompt")}</p>}
         {attachmentError !== undefined && <p className="composer__error" role="alert"><AlertTriangle aria-hidden="true" />{attachmentError}</p>}
         {gamepadSkillError !== undefined && <p className="composer__error" role="alert"><AlertTriangle aria-hidden="true" />{gamepadSkillError}</p>}
         <PromptRecommendationEditorFrame
@@ -3278,7 +3283,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
                 {palette === "add" && <><div className="composer-add-menu__actions" role="menu">
                   {(attachmentPolicy.images || attachmentPolicy.files) && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={() => openAttachmentPicker()}><Paperclip aria-hidden="true" /><span><strong>{t("composer.attach")}</strong><small>{t("composer.attachments")}</small></span></button>}
                   {canMention && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={openInlineMentionPalette}><AtSign aria-hidden="true" /><span><strong>{t("composer.mention")}</strong><small>{t("composer.mentionCount", { count: mentionCatalogItems.filter((item) => item.disabled !== true).length })}</small></span></button>}
-                  <button className="composer-add-menu__action" type="button" role="menuitem" onClick={openCommandMenu}><Sparkles aria-hidden="true" /><span><strong>{t("composer.commands")}</strong><small>{availableCommandItems.length}</small></span></button>
+                  {!beforeCheckout && <button className="composer-add-menu__action" type="button" role="menuitem" onClick={openCommandMenu}><Sparkles aria-hidden="true" /><span><strong>{t("composer.commands")}</strong><small>{availableCommandItems.length}</small></span></button>}
                 </div>
                 {extraDirectoriesSupported && selectableExtraDirectories.length > 0 && <fieldset className="composer-add-menu__directories">
                   <legend>{t("composer.extraDirectories")}</legend>
@@ -3587,7 +3592,7 @@ function deliveryModesFor(session: SessionView, advertised: readonly DeliveryMod
   if (session.state !== "running" && session.state !== "waiting" && session.state !== "retrying") {
     return advertised.includes("prompt") ? ["prompt"] : [];
   }
-  return advertised.filter((mode) => mode !== "prompt");
+  return session.worktree?.checkoutPending ? [] : advertised.filter((mode) => mode !== "prompt");
 }
 
 function canSend(text: string, attachments: readonly AttachmentDraft[], mentions: readonly ComposerMentionDraft[], selectionQuotes: readonly ComposerSelectionQuoteDraft[], supportedModes: readonly DeliveryMode[], mode: DeliveryMode): boolean {

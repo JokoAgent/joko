@@ -331,6 +331,34 @@ it("inserts a bound skill only from the current task runtime catalog without sen
   expect(view.editor().value).toBe("Please /deploy");
 });
 
+it("keeps an on-demand draft local until it is a direct prompt and restores commands after checkout", async () => {
+  const view = await mount(draft("/learn"));
+  const worktree = {
+    leaseId: "project", workspaceId: "checkout", workingPath: "/checkout", repositoryRoot: "/project",
+    branch: "task", sourceRef: "main", sourceCommit: "a".repeat(40), sourceStrategy: "explicit" as const,
+    sourceRefreshed: false, state: "active" as const, acquiredAt: 1, updatedAt: 1
+  };
+  await view.render({ ...baseSession, worktree: { ...worktree, checkoutPending: true } });
+  expect(view.send().disabled).toBe(true);
+  await act(async () => view.send().click());
+  await settleActions(view.actions);
+  expect(view.editor().value).toBe("/learn");
+  expect(view.api.listCommands).not.toHaveBeenCalled();
+  expect(view.api.startSkillLearning).not.toHaveBeenCalled();
+  expect(view.api.send).not.toHaveBeenCalled();
+  await input(view.editor(), "Read the project", 16);
+  expect(view.send().disabled).toBe(false);
+  await act(async () => view.send().click());
+  await settleActions(view.actions);
+  expect(view.api.send).toHaveBeenCalledTimes(1);
+  await view.render({ ...baseSession, generation: 2n, worktree });
+  await input(view.editor(), "/learn", 6);
+  await act(async () => view.send().click());
+  await settleActions(view.actions);
+  expect(view.api.startSkillLearning).toHaveBeenCalledTimes(1);
+  expect(view.api.send).toHaveBeenCalledTimes(1);
+});
+
 it("starts application-owned learning from the current task or free text without sending a user message", async () => {
   const fromTask = await mount(draft("/learn"));
   await act(async () => fromTask.send().click());

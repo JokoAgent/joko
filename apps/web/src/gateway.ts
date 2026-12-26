@@ -3916,13 +3916,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async createSession(draft: NewSessionDraft): ReturnType<OperationApi["createSession"]> {
     const mutation = this.sessionCreationMutation(draft);
     await this.prepareTargetWorkspace(draft.targetId, mutation.preconditions[0]!.expectedRevision!.value);
-    if (draft.worktree?.sparseProfile) await this.requireSparseProfile(draft.targetId, draft.worktree.sparseProfile);
+    if (draft.worktree?.onDemand || draft.worktree?.sparseProfile) await this.requireCheckoutScope(draft.targetId, draft.worktree);
     const operation = await this.submit(mutation.payload, true, mutation.preconditions, undefined, undefined, draft.operationId);
     const payload = operation.result?.payload;
     if (payload?.case !== "session" || payload.value.sessionId.length === 0) {
       throw new GatewayError("Orchestrator completed task creation without a typed task result.");
     }
-    if (draft.worktree?.sparseProfile && !sameSparseProfile(draft.worktree.sparseProfile, payload.value.worktree?.sparseProfile)) {
+    if ((draft.worktree?.onDemand === true) !== (payload.value.worktree?.checkoutPending === true)
+      || draft.worktree?.sparseProfile && !sameSparseProfile(draft.worktree.sparseProfile, payload.value.worktree?.sparseProfile)) {
       throw new GatewayError("The created task did not confirm the requested checkout scope.");
     }
     const generation = payload.value.nativeBinding?.runtimeGeneration;
@@ -3994,6 +3995,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           }
         }),
         useWorktree: draft.worktree !== undefined,
+        ...(draft.worktree?.onDemand && { worktreeOnDemand: true }),
         ...(draft.worktree?.sourceRef === undefined ? {} : { worktreeSourceRef: draft.worktree.sourceRef }),
         ...(draft.worktree?.sparseProfile && { worktreeSparseProfile: draft.worktree.sparseProfile }),
         refreshWorktreeRemote: draft.worktree?.refreshRemote ?? false,
@@ -4077,10 +4079,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (!this.#profile || this.#taskSharing || mutation?.payload.case !== "createSession") throw new GatewayError("The queued task mutation is unavailable.");
     const connectionId = this.#profile.id;
     const profile = row.draft.worktree?.sparseProfile;
-    if (!sameSparseProfile(profile, mutation.payload.value.worktreeSparseProfile)) {
+    if ((row.draft.worktree?.onDemand === true) !== (mutation.payload.value.worktreeOnDemand === true)
+      || !sameSparseProfile(profile, mutation.payload.value.worktreeSparseProfile)) {
       throw new GatewayError("The queued task has a different checkout scope.");
     }
-    if (profile) await this.requireSparseProfile(mutation.payload.value.targetId, profile, signal);
+    if (row.draft.worktree?.onDemand || row.draft.worktree?.sparseProfile) {
+      await this.requireCheckoutScope(mutation.payload.value.targetId, row.draft.worktree, signal);
+    }
     const result = await this.submit(mutation.payload, true, mutation.preconditions, signal, undefined, row.operationId, true);
     return queuedTaskCreationReceipt(row, connectionId, result);
   }
@@ -4113,8 +4118,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const result = operation.result?.payload;
       if (result?.case !== "session" || !result.value.sessionId || !result.value.nativeBinding?.runtimeGeneration) throw new GatewayError("The prepared task receipt has no exact Session result.");
       const profile = operation.mutation!.payload;
-      if (profile.case === "createSession" && profile.value.worktreeSparseProfile
-        && !sameSparseProfile(profile.value.worktreeSparseProfile, result.value.worktree?.sparseProfile)) {
+      if (profile.case === "createSession" && ((profile.value.worktreeOnDemand === true) !== (result.value.worktree?.checkoutPending === true)
+        || profile.value.worktreeSparseProfile && !sameSparseProfile(profile.value.worktreeSparseProfile, result.value.worktree?.sparseProfile))) {
         throw new GatewayError("The prepared task has a different checkout scope.");
       }
       return { state: "succeeded", sessionId: result.value.sessionId, generation: result.value.nativeBinding.runtimeGeneration,
@@ -4644,11 +4649,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     };
   }
 
-  private async requireSparseProfile(targetId: string, profile: WorktreeSparseProfileSelection, signal?: AbortSignal): Promise<void> {
+  private async requireCheckoutScope(targetId: string,
+    options: { onDemand?: true; sparseProfile?: WorktreeSparseProfileSelection }, signal?: AbortSignal): Promise<void> {
+    const profile = options.sparseProfile;
     const scope = this.captureActionScope(signal);
     const probe = await this.probeTargetWorktree(targetId, scope.signal);
     scope.signal.throwIfAborted();
-    if (probe.eligibility !== "eligible" || !validSparseProfile(profile) || sparseProfileUnavailable(probe.sparseProfiles, profile)) {
+    if (options.onDemand && (probe.eligibility !== "eligible" || !probe.onDemandAvailable)) {
+      throw new GatewayError("On-demand checkout is unavailable on this computer.");
+    }
+    if (profile && (probe.eligibility !== "eligible" || !validSparseProfile(profile) || sparseProfileUnavailable(probe.sparseProfiles, profile))) {
       throw new GatewayError("The selected checkout profile changed or is unavailable on this computer.");
     }
   }
@@ -4663,6 +4673,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return {
       targetId: response.targetId,
       eligibility: mapWorktreeEligibility(response.eligibility),
+      ...(response.onDemandAvailable && { onDemandAvailable: true as const }),
       ...(response.repositoryRootDisplay === "" ? {} : { repositoryRoot: response.repositoryRootDisplay }),
       ...(response.currentBranch === "" ? {} : { currentBranch: response.currentBranch }),
       ...(response.headCommit === "" ? {} : { headCommit: response.headCommit }),
@@ -4946,7 +4957,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const options = { signal: scope.signal };
     if (input.worktreeSparseProfile) {
       if (!input.useWorktree) throw new GatewayError("A checkout profile requires an isolated workspace.");
-      await this.requireSparseProfile(input.targetId, input.worktreeSparseProfile, scope.signal);
+      await this.requireCheckoutScope(input.targetId, { sparseProfile: input.worktreeSparseProfile }, scope.signal);
     }
     const hasModel = input.execution.providerId !== undefined && input.execution.providerId !== ""
       && input.execution.modelId !== undefined && input.execution.modelId !== "";
@@ -17915,6 +17926,7 @@ function mapSessionWorktree(value: NonNullable<Session["worktree"]>): SessionWor
     sourceCommit: value.sourceCommit,
     sourceStrategy,
     sourceRefreshed: value.sourceRefreshed,
+    ...(value.checkoutPending && { checkoutPending: true as const }),
     ...(value.sparseProfile && { sparseProfile: { id: value.sparseProfile.id, revision: value.sparseProfile.revision } }),
     ...(value.sourceRemote === undefined ? {} : { sourceRemote: value.sourceRemote }),
     state,
