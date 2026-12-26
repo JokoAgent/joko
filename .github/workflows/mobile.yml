@@ -560,6 +560,10 @@ jobs:
             apps/mobile/modules/joko-carplay/ios/JokoCarPlayPhoneState.swift \
             apps/mobile/scripts/fixtures/carplay-phone-state.swift -o "$RUNNER_TEMP/carplay-phone-state"
           "$RUNNER_TEMP/carplay-phone-state"
+          xcrun --sdk macosx swiftc -parse-as-library \
+            apps/mobile/modules/joko-carplay/ios/JokoCarPlayRecents.swift \
+            apps/mobile/scripts/fixtures/carplay-recents.swift -o "$RUNNER_TEMP/carplay-recents"
+          "$RUNNER_TEMP/carplay-recents"
 
       - name: Verify Apple Watch binary codec and session state machine in Swift
         run: swift test --package-path apps/mobile/modules/joko-watch-voice

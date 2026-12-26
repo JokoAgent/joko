@@ -1,35 +1,17 @@
-import type { DesktopVoiceCallRecord } from "@joko/contracts";
-import type { CarPlayBinding, CarPlayCaptions } from "./mobile-carplay-native";
+import { MobileCarPlayTasks } from "./mobile-carplay-tasks";
+import type { CarPlayBinding } from "./mobile-carplay-native";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoice, type MobilePartnerVoiceTransport, type VoicePartner } from "./mobile-partner-voice";
 
 type PortResolver = (connected: () => boolean, signal: AbortSignal) => Promise<MobilePartnerVoiceTransport | undefined>;
-
-export function carPlayCaptions(call?: DesktopVoiceCallRecord): CarPlayCaptions {
-  const items: CarPlayCaptions["items"] = [];
-  let liveDraft = "";
-  const handoffs = new Map(call?.handoffs.map(item => [item.inputId, item]));
-  for (const turn of call?.turns ?? []) {
-    if (turn.role === "user" && !turn.complete) { liveDraft = turn.text.trim(); continue; }
-    const handoff = handoffs.get(turn.id);
-    handoffs.delete(turn.id);
-    const text = turn.text.trim() || handoff?.text.trim();
-    if (!text && !handoff) continue;
-    const date = new Date(Number(turn.createdAtMs));
-    const time = turn.createdAtMs > 0n && Number.isFinite(date.getTime())
-      ? String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0") : undefined;
-    items.push({ id: turn.id, kind: turn.role, text: text ?? "", time, handoffState: handoff?.state,
-      failed: turn.role === "user" && turn.failed && !handoff ? "1" : undefined });
-  }
-  for (const item of handoffs.values()) {
-    if (item.text.trim()) items.push({ id: item.id, kind: "task", text: item.text.trim(), handoffState: item.state });
-  }
-  return { liveDraft, items: items.slice(-24).reverse() };
-}
 
 /** One native scene and one paired scope share the phone's call controller. */
 export class MobilePartnerCarPlay {
   connected = false;
   #closed = false;
+  #foreground = false;
+  #tasks?: MobileCarPlayTasks;
+  #starting?: VoicePartner;
+  #lastRender = "";
   #epoch = 0;
   #request?: AbortController;
   #port?: MobilePartnerVoiceTransport;
@@ -47,33 +29,51 @@ export class MobilePartnerCarPlay {
   async mount() {
     let sceneRevision = 0;
     this.#subscriptions.push(
-      this.native.addListener("connection", event => { sceneRevision++; this.#connection(event.connected); }),
+      this.native.addListener("connection", event => { sceneRevision++; this.#connection(event.connected, event.active); }),
       this.native.addListener("protectedData", () => { if (this.connected) void this.refresh(); else void this.native.prepareConnectionCredentials().catch(() => false); }),
       this.native.addListener("command", event => {
-        if (this.connected && event.scope === this.#scope) void this.#command(event.action).catch(() => this.#render());
+        if (this.#foreground && event.scope === this.#scope) void this.#command(event.action).catch(() => this.#render());
       }));
-    this.#unsubscribe = this.voice.subscribe(() => { void this.#render(); });
+    this.#unsubscribe = this.voice.subscribe(() => {
+      if (this.voice.active || !this.voice.state.partner?.carPlay && this.voice.state.phase === "connecting") this.#tasks?.stop();
+      void this.#render();
+    });
     await this.native.markReady();
     await this.native.prepareConnectionCredentials().catch(() => false);
     const revision = sceneRevision;
     const scene = await this.native.getConnection();
-    if (!this.#closed && sceneRevision === revision) this.#connection(scene.connected);
+    if (!this.#closed && sceneRevision === revision) this.#connection(scene.connected, scene.active);
   }
-  #connection(connected: boolean) {
-    if (this.#closed || this.connected === connected) return;
+  #connection(connected: boolean, active: boolean) {
+    const foreground = connected && active;
+    if (this.#closed || this.connected === connected && this.#foreground === foreground) return;
     this.connected = connected;
+    this.#foreground = foreground;
     void this.voice.lifecycle(this.phoneActive(), connected).catch(() => {});
-    if (connected) void this.refresh(); else this.#release();
+    if (foreground) void this.refresh();
+    else {
+      if (this.voice.state.partner?.carPlay && this.#port?.ownerKey === this.voice.ownerKey) this.voice.clear();
+      this.#release();
+    }
+  }
+  #stopTasks() {
+    this.#tasks?.close();
+    this.#tasks = undefined;
+    if (this.#starting && this.#starting === this.voice.state.partner && !this.voice.active) this.voice.clear();
+    this.#starting = undefined;
+    this.#lastRender = "";
   }
   #release() {
     ++this.#epoch;
+    this.#stopTasks();
     this.#request?.abort(); this.#request = undefined;
     const scope = this.#scope;
     this.#scope = ""; this.#partners = []; this.#port = undefined; this.#selected = "";
     if (scope) void this.native.detach(scope).catch(() => {});
   }
   async refresh() {
-    if (!this.connected || this.#closed) return;
+    if (!this.#foreground || this.#closed) return;
+    this.#stopTasks();
     this.#request?.abort();
     const epoch = ++this.#epoch, request = new AbortController();
     this.#request = request;
@@ -85,7 +85,10 @@ export class MobilePartnerCarPlay {
       if (!current()) return;
       const unlocked = await this.native.prepareConnectionCredentials();
       if (!current()) return;
-      if (!unlocked) { this.#reason = "unlock"; this.#partners = []; this.#selected = ""; await this.#render(); return; }
+      if (!unlocked) {
+        this.#reason = "unlock"; this.#partners = []; this.#selected = ""; this.#port = undefined;
+        await this.#render(); return;
+      }
       const port = await this.resolve(() => this.connected, request.signal);
       if (!current()) return;
       if (this.#port?.ownerKey !== port?.ownerKey) {
@@ -96,6 +99,20 @@ export class MobilePartnerCarPlay {
       }
       this.#port = port;
       if (!port) { this.#reason = "signIn"; await this.#render(); return; }
+      this.#tasks = new MobileCarPlayTasks(port, this.native, this.#scope, epoch, async reason => {
+        if (!current()) return;
+        if (reason !== undefined) this.#reason = reason;
+        await this.#render();
+      }, task => {
+        const partner = this.voice.state.partner;
+        if (current() && partner?.sessionId === task.sessionId && partner.generation === task.sessionGeneration
+          && partner.carPlay && (task.phoneOnly || partner.carPlay.recentTask && task.listenOnly)
+          && this.voice.ownerKey === port.ownerKey) {
+          this.#reason = task.phoneOnly ? "phoneOnly" : "unavailableTask";
+          this.voice.clear();
+        }
+      }, () => this.#busy() || this.#starting !== undefined);
+      void this.#tasks.watch(request.signal);
       const partners = await port.list(request.signal);
       if (!current()) return;
       const saved = this.#selected || await this.selection?.read(port.ownerKey).catch(() => undefined);
@@ -105,7 +122,9 @@ export class MobilePartnerCarPlay {
       const selected = partners.find(row => row.id === this.voice.state.partner?.id && port.ownerKey === this.voice.ownerKey)
         ?? partners.find(row => row.id === saved) ?? partners[0];
       this.#selected = selected?.id ?? "";
-      if (selected && !this.voice.active) await this.voice.prepare(port, selected, true);
+      if (selected && !this.#busy() && !this.#starting && !this.#tasks?.phase) {
+        await this.voice.prepare(port, { ...selected, carPlay: { recentTask: false, voicePartnerId: selected.id } }, true);
+      }
       if (!current()) return;
       this.#reason = selected ? "" : "noCompanions";
     } catch (error) {
@@ -114,60 +133,115 @@ export class MobilePartnerCarPlay {
       this.#reason = error instanceof MobilePartnerVoiceAccessError ? error.reason : "connectionFailed";
       if (error instanceof MobilePartnerVoiceAccessError) {
         const owner = this.#port?.ownerKey;
-        this.#port = undefined;
+        this.#stopTasks(); request.abort(); this.#port = undefined;
         if (owner && this.voice.ownerKey === owner) this.voice.clear();
+        await this.#render();
       }
     }
     if (current()) await this.#render();
   }
+  #busy() {
+    return this.voice.active || this.voice.state.phase === "connecting" && !this.voice.state.partner?.carPlay;
+  }
   async #command(action: string) {
-    if (action === "refresh") { await this.refresh(); return; }
+    if (action === "refresh" || action.startsWith("refreshRecent:")) {
+      if (!this.voice.active && !this.#starting && !this.#tasks?.phase) await this.refresh();
+      return;
+    }
     const port = this.#port;
     if (!port) return;
+    if (action.startsWith("readFinished:")) {
+      if (this.#tasks?.stop(action.slice("readFinished:".length))) await this.#render();
+      return;
+    }
+    if (action === "cancel" && this.#tasks?.stop()) { await this.#render(); return; }
     port.assertCurrent();
     if (action === "cancel" || action === "toggleMute") {
       if (this.voice.ownerKey !== port.ownerKey) return;
       if (action === "toggleMute") await this.voice.mute();
-      else { await this.voice.end(); await this.refresh(); }
+      else {
+        this.#starting = undefined;
+        await this.voice.end();
+        if (this.#port === port) await this.refresh();
+      }
       return;
     }
-    if (this.voice.active) return;
+    if (this.#busy() || this.#starting || this.#tasks?.phase) return;
+    if (action.startsWith("read:")) return this.#tasks?.read(action.slice(5));
     const selecting = action.startsWith("select:");
-    const partner = this.#partners.find(row => row.id === (selecting ? action.slice(7) : this.#selected));
-    if (!partner || (!selecting && action !== "start")) return;
-    this.#selected = partner.id;
-    await this.voice.prepare(port, partner, true);
-    if (!this.connected || this.#port !== port || this.#selected !== partner.id) return;
-    if (selecting) {
-      try { await this.selection?.save(port.ownerKey, partner.id); }
-      catch { this.#reason = "saveFailed"; await this.#render(); return; }
+    const taskId = action.startsWith("resume:") ? action.slice(7) : undefined;
+    const task = taskId ? this.#tasks?.task(taskId, false) : undefined;
+    if (taskId !== undefined && !task) {
+      this.#reason = this.#tasks?.rejection(taskId) ?? "unavailableTask";
+      await this.#render(); return;
     }
-    if (!selecting && this.voice.state.selection) await this.voice.start(true);
-    await this.#render();
+    const partner = this.#partners.find(row => row.id === (selecting ? action.slice(7) : this.#selected));
+    if (!partner || (!selecting && !task && action !== "start")) return;
+    const target: VoicePartner = {
+      ...partner, carPlay: { recentTask: !!task, voicePartnerId: partner.id },
+      ...(task && { id: "call-" + taskId, name: task.title, sessionId: task.sessionId, generation: task.sessionGeneration }),
+    };
+    this.#starting = target;
+    this.#selected = partner.id;
+    this.#reason = "";
+    try {
+      if (!selecting && !await this.native.microphoneGranted()) {
+        if (this.#starting === target) this.#reason = "microphone";
+        return;
+      }
+      if (!this.#foreground || this.#port !== port || this.#starting !== target || this.#busy()) return;
+      if (taskId && !this.#tasks?.task(taskId, false)) { this.#reason = this.#tasks?.rejection(taskId) ?? "unavailableTask"; return; }
+      port.assertCurrent();
+      await this.voice.prepare(port, target, true);
+      if (!this.#foreground || this.#port !== port || this.#starting !== target || this.voice.state.partner !== target) return;
+      if (selecting) {
+        try { await this.selection?.save(port.ownerKey, partner.id); }
+        catch { if (this.#starting === target) this.#reason = "saveFailed"; }
+      } else {
+        if (taskId && !this.#tasks?.task(taskId, false)) { this.#reason = "unavailableTask"; return; }
+        if (!this.voice.state.selection) { this.#reason = "configureVoice"; return; }
+        await this.voice.start(true);
+      }
+    } catch (error) {
+      if (this.#starting === target) this.#reason = error instanceof MobilePartnerVoiceAccessError
+        ? error.reason : task ? "unavailableTask" : "voiceFailed";
+    } finally {
+      if (this.#starting === target) { this.#starting = undefined; await this.#render(); }
+    }
   }
   async #render() {
-    const scope = this.#scope; if (!scope || !this.connected || this.#closed) return;
-    const renderVersion = ++this.#renderVersion;
+    const scope = this.#scope; if (!scope || !this.#foreground || this.#closed) return;
     const state = this.voice.state;
     const own = this.#port !== undefined && this.#port.ownerKey === this.voice.ownerKey;
     const active = own && this.voice.active;
+    const reading = this.#tasks?.phase;
     const partner = active ? state.partner : undefined;
     const selected = partner?.id ?? this.#selected;
     const partners = partner && !this.#partners.some(row => row.id === partner.id) ? [...this.#partners, partner] : this.#partners;
-    let reason = active ? "" : this.#reason;
-    if (!active && !reason && (!own && state.phase !== "ended" || !state.selection)) reason = state.phase === "error" ? "voiceFailed" : "configureVoice";
-    if (state.phase === "error" && state.partner?.id === this.#selected) reason = /permission/i.test(state.error ?? "") ? "microphone" : "voiceFailed";
-    const phase = reason ? "unavailable" : state.phase === "speaking" || state.phase === "listening" ? state.phase :
-      state.phase === "connecting" || state.phase === "reconnecting" ? "processing" : "ready";
+    let reason = active || reading ? "" : this.#reason;
+    if (!active && !reading && !reason && (!own && state.phase !== "ended" || !state.selection)) reason = state.phase === "error" ? "voiceFailed" : "configureVoice";
+    if (!reading && !reason && state.phase === "error" && state.partner?.id === this.#selected) reason = /permission/i.test(state.error ?? "") ? "microphone" : "voiceFailed";
+    const phase = reading ?? (reason ? "unavailable" : state.phase === "speaking" || state.phase === "listening" ? state.phase :
+      state.phase === "connecting" || state.phase === "reconnecting" ? "processing" : "ready");
+    const rows = partners.map(row => ({ id: row.id, name: row.name, hostOnline: row.hostOnline === false ? "0" : "1",
+      ...(row.hostName ? { hostName: row.hostName } : {}) }));
+    const muted = own && state.muted && !reading;
+    const signature = JSON.stringify([scope, rows, selected, reason, phase, muted]);
+    if (signature === this.#lastRender) return;
+    this.#lastRender = signature;
+    const renderVersion = ++this.#renderVersion;
     try {
-      await this.native.configure(scope, partners.map(row => ({ id: row.id, name: row.name, hostOnline: "1" })), selected, reason);
-      if (scope !== this.#scope || !this.connected || this.#renderVersion !== renderVersion) return;
-      await Promise.all([this.native.update(scope, phase), this.native.setMuted(scope, own && state.muted),
-        this.native.setTranscript(scope, carPlayCaptions(active ? state.call : undefined))]);
-    } catch { /* iOS may disconnect the scene before Expo delivers the connection event. */ }
+      await this.native.configure(scope, rows, selected, reason);
+      if (scope !== this.#scope || !this.#foreground || this.#renderVersion !== renderVersion) return;
+      await Promise.all([this.native.update(scope, phase), this.native.setMuted(scope, muted)]);
+    } catch {
+      if (renderVersion === this.#renderVersion) this.#lastRender = "";
+    }
   }
   dispose() {
-    this.#closed = true; this.connected = false; this.#release();
+    this.#closed = true; this.connected = false; this.#foreground = false;
+    if (this.voice.state.partner?.carPlay && this.#port?.ownerKey === this.voice.ownerKey) this.voice.clear();
+    this.#release();
     this.#unsubscribe?.();
     for (const listener of this.#subscriptions.splice(0)) listener.remove();
   }

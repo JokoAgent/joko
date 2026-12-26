@@ -1,5 +1,5 @@
 import type { AudioGate } from "@joko/voice-speaker";
-import { carPlayCaptions } from "../mobile-partner-carplay";
+import { watchCaptions } from "./captions";
 import type {
   MobilePartnerVoice,
   MobilePartnerVoiceTransport,
@@ -671,7 +671,7 @@ export class MobilePartnerWatch {
     if (this.#status.reachable) {
       await this.native.sendEvent(callStatePayload).catch(() => false);
       if (state.call) {
-        const captions = carPlayCaptions(state.call);
+        const captions = watchCaptions(state.call);
         await this.native.sendEvent(sanitizeWatchPropertyList({
           type: "captions",
           liveDraft: captions.liveDraft,

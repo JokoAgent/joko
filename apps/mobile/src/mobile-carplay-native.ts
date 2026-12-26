@@ -2,9 +2,11 @@ import { requireOptionalNativeModule } from "expo-modules-core";
 import { Platform, type AppStateStatus } from "react-native";
 type Sub = { remove(): void };
 export interface CarRow { id: string; name: string; avatarText?: string; hostName?: string; hostOnline?: string }
-export interface CarPlayCaptions {
-  liveDraft: string;
-  items: { id: string; kind: string; text: string; handoffState?: string; failed?: string; time?: string }[];
+export interface CarTaskRow {
+  id: string;
+  title: string;
+  status: "phoneOnly" | "running" | "conversation" | "task" | "offlineShort";
+  mode?: "listenOnly";
 }
 export interface CarPlayBinding {
   readonly enabled: boolean;
@@ -17,7 +19,9 @@ export interface CarPlayBinding {
   attach(scope: string): Promise<void>; detach(scope: string): Promise<void>;
   configure(scope: string, rows: CarRow[], selected: string, reason: string): Promise<void>;
   update(scope: string, state: string): Promise<void>; setMuted(scope: string, muted: boolean): Promise<void>;
-  setTranscript(scope: string, payload: CarPlayCaptions): Promise<void>;
+  setRecent(scope: string, tasks: CarTaskRow[]): Promise<void>;
+  speak(scope: string, rowId: string, requestId: string, text: string): Promise<boolean>;
+  stopReading(scope: string, rowId: string, requestId: string): Promise<void>;
   addListener(name: "connection", listener: (event: { connected: boolean; active: boolean }) => void): Sub;
   addListener(name: "command", listener: (event: { scope: string; action: string }) => void): Sub;
   addListener(name: "protectedData", listener: () => void): Sub;

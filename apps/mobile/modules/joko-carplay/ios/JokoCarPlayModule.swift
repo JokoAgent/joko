@@ -3,20 +3,6 @@ import ExpoModulesCore
 import AVFoundation
 import UIKit
 
-private struct CarPlayTranscriptItemRecord: Record {
-  @Field var id: String = ""
-  @Field var kind: String = "user"
-  @Field var text: String = ""
-  @Field var handoffState: String?
-  @Field var failed: String?
-  @Field var time: String?
-}
-
-private struct CarPlayTranscriptPayloadRecord: Record {
-  @Field var liveDraft: String = ""
-  @Field var items: [CarPlayTranscriptItemRecord] = []
-}
-
 public class JokoCarPlayModule: Module {
   private var ownedScope: String?
   private var protectedDataObserver: NSObjectProtocol?
@@ -91,7 +77,6 @@ public class JokoCarPlayModule: Module {
         if #available(iOS 26.4, *) {
           self.ownedScope = scope
           if CarPlayVoiceController.shared.owner != scope {
-            CarPlayVoiceController.shared.setTranscript(liveDraft: "", items: [])
             CarPlayVoiceController.shared.configure([], selected: "", reason: "connecting")
             CarPlayVoiceController.shared.setMuted(false)
           }
@@ -112,28 +97,25 @@ public class JokoCarPlayModule: Module {
         if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope { CarPlayVoiceController.shared.setMuted(muted) }
       }
     }
-    AsyncFunction("setTranscript") { (scope: String, payload: CarPlayTranscriptPayloadRecord) in
-      let liveDraft = payload.liveDraft
-      let items: [[String: String]] = payload.items.map { entry in
-        var clean: [String: String] = [
-          "id": entry.id,
-          "kind": entry.kind,
-          "text": entry.text,
-        ]
-        if let handoffState = entry.handoffState, !handoffState.isEmpty {
-          clean["handoffState"] = handoffState
-        }
-        if let failed = entry.failed, !failed.isEmpty {
-          clean["failed"] = failed
-        }
-        if let time = entry.time, !time.isEmpty {
-          clean["time"] = time
-        }
-        return clean
-      }
+    AsyncFunction("setRecent") { (scope: String, rows: [[String: String]]) in
       await MainActor.run {
         if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope {
-          CarPlayVoiceController.shared.setTranscript(liveDraft: liveDraft, items: items)
+          CarPlayVoiceController.shared.setRecent(rows)
+        }
+      }
+    }
+    AsyncFunction("speak") { (scope: String, row: String, request: String, text: String) -> Bool in
+      await MainActor.run {
+        if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope {
+          return CarPlayVoiceController.shared.speak(row: row, request: request, text: text)
+        }
+        return false
+      }
+    }
+    AsyncFunction("stopReading") { (scope: String, row: String, request: String) in
+      await MainActor.run {
+        if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope {
+          CarPlayVoiceController.shared.stopReading(row: row, request: request)
         }
       }
     }
@@ -151,7 +133,6 @@ public class JokoCarPlayModule: Module {
       await MainActor.run {
         if #available(iOS 26.4, *) {
           guard CarPlayVoiceController.shared.owner == scope else { return }
-          CarPlayVoiceController.shared.setTranscript(liveDraft: "", items: [])
           CarPlayVoiceController.shared.configure([], selected: "", reason: "connecting")
           CarPlayVoiceController.shared.owner = nil
           CarPlayVoiceController.shared.update("unavailable")

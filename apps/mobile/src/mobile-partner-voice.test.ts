@@ -1,10 +1,11 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ControlDesktopVoiceConversationResponseSchema as Reply, DesktopVoiceCallRecordSchema, DesktopVoiceConversationAction as Action,
+import { CarPlayTaskSchema, type CarPlayTask, ControlDesktopVoiceConversationResponseSchema as Reply, DesktopVoiceCallRecordSchema, DesktopVoiceConversationAction as Action,
   type ControlDesktopVoiceConversationRequest as Request } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { MobilePartnerVoice, type MobilePartnerVoiceTransport, type PartnerAudio } from "./mobile-partner-voice";
-import { carPlayCaptions, MobilePartnerCarPlay } from "./mobile-partner-carplay";
+import { watchCaptions } from "./watch-voice/captions";
+import { MobilePartnerCarPlay } from "./mobile-partner-carplay";
 import type { CarPlayBinding } from "./mobile-carplay-native";
 import { mobileVoiceExitIntent } from "./mobile-partner-voice-exit";
 
@@ -13,7 +14,8 @@ const partner = { id: "ada", name: "Ada", sessionId: "task", generation: 3n };
 const realtime = { backendId: "pi", providerId: "provider", modelId: "realtime", protocol: "openai-realtime", voice: "marin" };
 function fixture() {
   let next = 0, send!: (pcm: Uint8Array) => void, deliver!: (fields: Fields) => void;
-  const call = { callId: "id-1", sessionId: "task", sessionGeneration: 3n, turns: [] as { id: string; role: string; text: string; complete: boolean }[] };
+  const call = { callId: "id-1", sessionId: "task", sessionGeneration: 3n,
+    handoffs: [] as { id: string; inputId: string; state: string; text: string }[], turns: [] as { id: string; role: string; text: string; complete: boolean }[] };
   const audio = { permission: vi.fn<PartnerAudio["permission"]>(async () => true), start: vi.fn<PartnerAudio["start"]>(async (_id, _car, onAudio) => { send = onAudio; }),
     stop: vi.fn(async () => {}), play: vi.fn<PartnerAudio["play"]>(async () => "queued"), mute: vi.fn(async () => {}), background: vi.fn(async () => {}),
     interrupt: vi.fn(async () => ({ itemId: "output", contentIndex: 1, sampleOffset: 480 })) } satisfies PartnerAudio;
@@ -32,10 +34,180 @@ function fixture() {
   const requests = (action: Action): Request[] => control.mock.calls.map(args => args[1]).filter(item => item.action === action);
   return { voice, audio, call, port, control, requests, send: (bytes: Uint8Array) => send(bytes), read: (fields: Fields) => deliver(fields) };
 }
+async function carScene() {
+  const f = fixture();
+  const task = create(CarPlayTaskSchema, { sessionId: "original-local-task", sessionGeneration: 6n, revision: 3n, title: "Short title" });
+  const listeners = new Map<string, (event: any) => void>();
+  let scope = "", push!: (tasks: readonly CarPlayTask[]) => void, releases = 0;
+  let latest = [task] as readonly CarPlayTask[];
+  const read = vi.fn(async (_item: CarPlayTask, _signal: AbortSignal) => "Ready to review.");
+  const port: MobilePartnerVoiceTransport = {
+    ...f.port,
+    list: async () => [{ ...partner, hostName: "Computer", hostOnline: true }],
+    async *watchCarPlayTasks(signal) {
+      try {
+        yield latest;
+        while (!signal.aborted) {
+          const next = await new Promise<readonly CarPlayTask[]>(resolve => {
+            const stop = () => resolve([]);
+            signal.addEventListener("abort", stop, { once: true });
+            push = rows => { signal.removeEventListener("abort", stop); latest = rows; resolve(rows); };
+          });
+          if (!signal.aborted) yield next;
+        }
+      } finally { releases++; }
+    },
+    readCarPlayConclusion: read,
+  };
+  const native = {
+    enabled: true, attach: vi.fn(async (id: string) => { scope = id; }), detach: vi.fn(async () => {}),
+    markReady: vi.fn(async () => {}), prepareConnectionCredentials: async () => true,
+    getConnection: async () => ({ connected: true, active: true }), microphoneGranted: vi.fn(async () => true),
+    configure: vi.fn<CarPlayBinding["configure"]>(async () => {}), update: vi.fn<CarPlayBinding["update"]>(async () => {}),
+    setRecent: vi.fn<CarPlayBinding["setRecent"]>(async () => {}), setMuted: vi.fn(async () => {}),
+    speak: vi.fn<CarPlayBinding["speak"]>(async () => true), stopReading: vi.fn(async () => {}),
+    setTranscript: vi.fn(() => { throw new Error("No content on the car scene"); }),
+    addListener: (name: string, callback: (event: any) => void) => { listeners.set(name, callback); return { remove: () => listeners.delete(name) }; },
+  };
+  const bridge = new MobilePartnerCarPlay(native as CarPlayBinding, f.voice, async () => port, () => false, "scene");
+  await bridge.mount();
+  await vi.waitFor(() => {
+    expect(native.update).toHaveBeenLastCalledWith(scope, "ready");
+    expect(native.setRecent).toHaveBeenCalledOnce();
+  });
+  const rows = () => native.setRecent.mock.calls.at(-1)![1];
+  const id = rows()[0]!.id;
+  return { ...f, task, bridge, native, rows, id, read, deliver: f.read, scope: () => scope, releases: () => releases,
+    sendTasks: (...tasks: CarPlayTask[]) => push(tasks),
+    scene: (connected: boolean, active = connected) => listeners.get("connection")?.({ connected, active }),
+    command: (action: string, owner = scope) => listeners.get("command")?.({ action, scope: owner }) };
+}
+
+describe("paired car task scene", () => {
+  it("only sends compact rows and speaks on demand without microphone, draft, handoff or transcript", async () => {
+    const f = await carScene();
+    try {
+      expect(f.rows()).toEqual([{ id: f.id, status: "task", title: f.task.title }]);
+      expect(f.id).not.toContain(f.task.sessionId);
+      expect(f.native.configure.mock.calls.at(-1)?.[1]).toEqual([{ id: "ada", name: "Ada", hostOnline: "1", hostName: "Computer" }]);
+      expect(f.read).not.toHaveBeenCalled();
+      f.command("read:" + f.id, "old"); f.command("read:invalid"); f.command("read:" + f.id); f.command("read:" + f.id);
+      await vi.waitFor(() => expect(f.native.speak).toHaveBeenCalledOnce());
+      const [scope, row, first, text] = f.native.speak.mock.calls[0]!;
+      expect(row).toBe(f.id);
+      expect(scope).toBe(f.scope()); expect(text).toBe("Ready to review.");
+      expect(f.read).toHaveBeenCalledExactlyOnceWith(f.task, expect.any(AbortSignal));
+      f.command("readFinished:" + first); f.command("read:" + f.id);
+      await vi.waitFor(() => expect(f.native.speak).toHaveBeenCalledTimes(2));
+      const second = f.native.speak.mock.calls[1]![2];
+      expect(second).not.toBe(first);
+      f.command("readFinished:" + first);
+      f.command("start"); f.command("cancel");
+      expect(f.native.stopReading).toHaveBeenCalledExactlyOnceWith(scope, row, second);
+      expect(f.native.microphoneGranted).not.toHaveBeenCalled(); expect(f.audio.permission).not.toHaveBeenCalled();
+      expect(f.native.setTranscript).not.toHaveBeenCalled();
+    } finally { f.bridge.dispose(); }
+  });
+
+  it("rejects older results on an approval, disconnect or phone call and releases the subscription exactly once", async () => {
+    const f = await carScene();
+    try {
+      let resolve!: (value: string) => void;
+      f.read.mockImplementationOnce(() => new Promise(yes => { resolve = yes; }));
+      f.command("read:" + f.id);
+      await vi.waitFor(() => expect(f.read).toHaveBeenCalledOnce());
+      f.sendTasks({ ...f.task, phoneOnly: true });
+      await vi.waitFor(() => expect(f.rows()[0]?.status).toBe("phoneOnly"));
+      expect(f.read.mock.calls[0]![1].aborted).toBe(true);
+      resolve("Too late.");
+      f.command("read:" + f.id); f.command("resume:" + f.id);
+      f.sendTasks(f.task);
+      await vi.waitFor(() => expect(f.rows()[0]?.status).toBe("task"));
+      expect(f.native.speak).not.toHaveBeenCalled();
+      expect(f.native.microphoneGranted).not.toHaveBeenCalled();
+      f.read.mockImplementationOnce(() => new Promise(yes => { resolve = yes; }));
+      const old = f.scope();
+      f.command("read:" + f.id);
+      await vi.waitFor(() => expect(f.read).toHaveBeenCalledTimes(2));
+      f.scene(false); f.scene(true);
+      await vi.waitFor(() => expect(f.rows()[0]?.status).toBe("task"));
+      expect(f.scope()).not.toBe(old);
+      expect(f.releases()).toBe(1);
+      const current = f.rows()[0]!.id;
+      f.command("read:" + current, old);
+      resolve("Wrong scene.");
+      await Promise.resolve();
+      expect(f.native.speak).not.toHaveBeenCalled();
+      f.command("read:" + current);
+      await vi.waitFor(() => expect(f.native.speak).toHaveBeenCalledOnce());
+      await f.voice.prepare(f.port, partner);
+      expect(f.native.stopReading).toHaveBeenLastCalledWith(f.scope(), current, f.native.speak.mock.calls[0]![2]);
+      await f.voice.start();
+      f.command("readFinished:" + f.native.speak.mock.calls[0]![2]);
+      expect(f.voice.active).toBe(true);
+      expect(f.native.setTranscript).not.toHaveBeenCalled();
+      await f.voice.end();
+      f.scene(true, false); f.scene(true, false);
+      await vi.waitFor(() => expect(f.releases()).toBe(2));
+      f.command("start"); expect(f.requests(Action.START)).toHaveLength(1);
+    } finally { f.bridge.dispose(); }
+  });
+
+  it("continues the exact running task only with a live voice route and stops it on a matching phone request", async () => {
+    const f = await carScene();
+    try {
+      f.sendTasks({ ...f.task, listenOnly: true });
+      await vi.waitFor(() => expect(f.rows()[0]?.mode).toBe("listenOnly"));
+      f.command("resume:" + f.id);
+      expect(f.native.microphoneGranted).not.toHaveBeenCalled();
+      f.sendTasks({ ...f.task, running: true });
+      await vi.waitFor(() => expect(f.rows()[0]?.status).toBe("running"));
+      f.command("read:" + f.id);
+      expect(f.read).not.toHaveBeenCalled();
+      f.native.microphoneGranted.mockResolvedValueOnce(false);
+      f.command("resume:" + f.id);
+      await vi.waitFor(() => expect(f.native.configure.mock.calls.at(-1)?.[3]).toBe("microphone"));
+      expect(f.audio.permission).not.toHaveBeenCalled();
+      f.command("resume:" + f.id);
+      await vi.waitFor(() => expect(f.requests(Action.START)).toHaveLength(1));
+      expect(f.requests(Action.START)[0]).toMatchObject({ sessionId: f.task.sessionId, sessionGeneration: 6n });
+      expect(f.voice.state.partner?.carPlay).toEqual({ recentTask: true, voicePartnerId: partner.id });
+      f.call.turns.push({ id: "private", role: "assistant", text: "private transcript", complete: false });
+      f.call.sessionId = f.task.sessionId;
+      f.call.sessionGeneration = f.task.sessionGeneration;
+      f.call.handoffs.push({ id: "delivery", inputId: "private", state: "accepted", text: "private handoff" });
+      f.deliver({});
+      await vi.waitFor(() => expect(f.voice.state.call?.handoffs[0]?.text).toBe("private handoff"));
+      f.sendTasks({ ...f.task, phoneOnly: true });
+      await vi.waitFor(() => expect(f.requests(Action.END)).toHaveLength(1));
+      expect(f.native.setTranscript).not.toHaveBeenCalled();
+      expect(JSON.stringify(f.native.configure.mock.calls)).not.toContain("private transcript");
+    } finally { f.bridge.dispose(); }
+  });
+
+  it("recovers after a native refusal and never reads a newer generation using a retained row", async () => {
+    const f = await carScene();
+    try {
+      f.native.speak.mockResolvedValueOnce(false);
+      f.command("read:" + f.id);
+      await vi.waitFor(() => expect(f.native.configure.mock.calls.at(-1)?.[3]).toBe("voiceFailed"));
+      f.sendTasks({ ...f.task, sessionGeneration: 7n });
+      await vi.waitFor(() => expect(f.rows()[0]?.id).not.toBe(f.id));
+      f.command("resume:" + f.id); f.command("read:" + f.id);
+      expect(f.native.microphoneGranted).not.toHaveBeenCalled();
+      expect(f.read).toHaveBeenCalledOnce();
+      f.read.mockResolvedValueOnce("");
+      f.command("read:" + f.rows()[0]!.id);
+      await vi.waitFor(() => expect(f.native.configure.mock.calls.at(-1)?.[3]).toBe("noResult"));
+      expect(f.native.speak).toHaveBeenCalledOnce();
+    } finally { f.bridge.dispose(); }
+  });
+});
+
 describe("mobile Partner duplex call", () => {
-  it("shows a live user draft, partial companion speech, failed turns and independent task handoffs on the car scene", () => {
+  it("shows a live user draft, partial companion speech, failed turns and independent task handoffs in the watch projection", () => {
     const extra = Array.from({ length: 30 }, (_, index) => ({ id: String(index), role: "user", text: String(index), complete: true }));
-    const captions = carPlayCaptions(create(DesktopVoiceCallRecordSchema, { turns: [...extra,
+    const captions = watchCaptions(create(DesktopVoiceCallRecordSchema, { turns: [...extra,
       { id: "heard", role: "user", text: "", complete: true }, { id: "failed", role: "user", text: "Repeat", failed: true, complete: true },
       { id: "draft", role: "user", text: "Still speaking" }, { id: "reply", role: "assistant", text: "Partial response" }],
       handoffs: [{ id: "bound", inputId: "heard", text: "Check progress", state: "accepted" },
@@ -43,7 +215,7 @@ describe("mobile Partner duplex call", () => {
     expect(captions.liveDraft).toBe("Still speaking"); expect(captions.items).toHaveLength(24);
     expect(captions.items.slice(0, 4)).toMatchObject([{ id: "task", kind: "task", handoffState: "completed" },
       { id: "reply", kind: "assistant" }, { id: "failed", failed: "1" }, { id: "heard", text: "Check progress", handoffState: "accepted" }]);
-    expect(carPlayCaptions()).toEqual({ liveDraft: "", items: [] });
+    expect(watchCaptions()).toEqual({ liveDraft: "", items: [] });
   });
   it("waits for the original phone to resume after a microphone prompt and never admits a denied or retired call", async () => {
     for (const outcome of ["granted", "denied", "switched"] as const) {
@@ -185,7 +357,7 @@ describe("mobile Partner duplex call", () => {
     let unlocked = false, scope = "";
     const native = { enabled: true, markReady: vi.fn(async () => {}), prepareConnectionCredentials: async () => unlocked,
       getConnection: async () => ({ connected: true, active: true }), attach: async (id: string) => { scope = id; }, detach: vi.fn(async () => {}),
-      configure: vi.fn(async () => {}), update: vi.fn(async () => {}), setMuted: vi.fn(async () => {}), setTranscript: vi.fn(async () => {}),
+      configure: vi.fn(async () => {}), update: vi.fn(async () => {}), setMuted: vi.fn(async () => {}), microphoneGranted: async () => true,
       addListener: (name: string, callback: (event: any) => void) => { listeners.set(name, callback); return { remove: () => listeners.delete(name) }; }
     } as unknown as CarPlayBinding;
     const resolve = vi.fn(async () => f.port);

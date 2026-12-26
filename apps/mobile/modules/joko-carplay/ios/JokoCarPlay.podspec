@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   if ENV['JOKO_MOBILE_CARPLAY'] == '1'
     s.source_files = 'JokoCarPlay*.swift'
-    s.frameworks = 'CarPlay', 'AVFoundation', 'ImageIO', 'Security'
+    s.frameworks = 'CarPlay', 'AVFoundation', 'NaturalLanguage', 'ImageIO', 'Security'
     s.resource_bundles = { 'JokoCarPlay' => ['*.lproj/*.strings'] }
   else
     s.source_files = 'Disabled.swift', 'JokoCarPlayCredentialAccess.swift'
