@@ -597,6 +597,30 @@ describe("native derivation receipts", () => {
     expect(() => f.store.recordNativeSessionDerivation({ ...f.claim("adopted-collision"), binding: input.binding })).toThrow(/adopted native binding/u);
   });
 
+  it("accepts only a native rewind with an exact generation and a complete staged file checkpoint", () => {
+    const f = fixture();
+    const sourceBinding = native("source", 1);
+    f.store.updateSession("source", { binding: sourceBinding });
+    const historyFileRestore = { workspaceId: "workspace", changeSetId: "capture", previewId: "preview" };
+    const source = { sessionId: "source", sourceEventId: "input", sourceMessageId: "message", generation: 1,
+      target: { kind: "session_start" }, historyFileRestore };
+    const record = (operationId: string, override: object) => {
+      const { operation } = f.store.claimAuthorizedDeferredEffectOperation(f.connection.id, f.connection.authKeyDigest,
+        { id: operationId, kind: "navigateSessionBranch", body: { payload: { case: "navigateSessionBranch", value: { ...source, ...override } } } });
+      return f.store.recordNativeSessionDerivation({ operationId, expectedBodyHash: operation.bodyHash,
+        sourceSessionId: "source", sessionId: "source", sourceBinding, binding: native(operationId, 2),
+        backendId: "native", backendInstanceGeneration: 0, targetId: "workspace", effectiveWorkspaceRoot: "D:/workspace" });
+    };
+    for (const [index, invalid] of [
+      { generation: 2 }, { target: undefined }, { target: { kind: "native_entry" } }, { sourceMessageId: "" },
+      { sourceEventId: "" }, { historyFileRestore: { ...historyFileRestore, previewId: "" } }, { rebuildFromHistory: true }
+    ].entries()) {
+      expect(() => record("invalid-" + index, invalid)).toThrow();
+      expect(f.store.findNativeSessionDerivation("invalid-" + index)).toBeUndefined();
+    }
+    expect(record("original", {})).toMatchObject({ state: "recorded", sessionId: "source" });
+  });
+
   it("atomically replaces only the exact source binding under the authenticated navigation receipt", () => {
     const f = fixture();
     const input = f.claim("navigation", "navigate_session");

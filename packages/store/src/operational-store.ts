@@ -25299,13 +25299,25 @@ function normalizeNativeDerivationBinding(value: NativeSessionBinding): NativeSe
   };
 }
 
+// A public file-only history restore has no native target. Only the helper's
+// combined operation stages a checkpoint around an exact native navigation.
+function stagedNativeRewind(value: Record<string, unknown> | undefined): boolean {
+  const restore = value?.["historyFileRestore"], target = value?.["target"];
+  const named = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+  return !!value && isRecord(restore) && isRecord(target) && value["rebuildFromHistory"] === undefined
+    && named(value["sourceMessageId"]) && named(value["sourceEventId"])
+    && Number.isSafeInteger(value["generation"]) && Number(value["generation"]) > 0
+    && (target["kind"] === "session_start" || target["kind"] === "native_entry" && named(target["entryId"]))
+    && named(restore["workspaceId"]) && named(restore["changeSetId"]) && named(restore["previewId"]);
+}
+
 function nativeNavigationOperationSession(operation: OperationRecord): string | undefined {
   const body = isRecord(operation.body) ? operation.body : undefined;
   const payload = body !== undefined && isRecord(body["payload"]) ? body["payload"] : undefined;
   const value = payload !== undefined && isRecord(payload["value"]) ? payload["value"] : undefined;
   if (operation.kind === "navigate_session" && typeof body?.["sourceSessionId"] === "string") return body["sourceSessionId"];
   if ((operation.kind === "navigateSessionBranch" && payload?.["case"] === "navigateSessionBranch" && value?.["rebuildFromHistory"] !== true
-    && value?.["historyFileRestore"] === undefined
+    && (value?.["historyFileRestore"] === undefined || stagedNativeRewind(value))
     || operation.kind === "sendInput" && payload?.["case"] === "sendInput" && isRecord(value?.["messageEdit"]))
     && typeof value?.["sessionId"] === "string") return value["sessionId"];
   return undefined;
@@ -25320,6 +25332,11 @@ function assertNativeSessionDerivationOperation(
 ): void {
   const navigationSession = nativeNavigationOperationSession(operation);
   const body = isRecord(operation.body) ? operation.body : undefined;
+  const payload = body?.["payload"];
+  const value = isRecord(payload) ? payload["value"] : undefined;
+  if (navigationSession && isRecord(value) && value["historyFileRestore"] !== undefined && value["generation"] !== sourceBinding.generation) {
+    throw new StoreError("The native restore no longer owns its original generation.");
+  }
   const derivingChild = operation.kind === "fork_session" || operation.kind === "clone_session";
   const navigation = navigationSession !== undefined;
   if (operation.status === "completed" || (derivingChild ? body?.["sourceSessionId"] : navigationSession) !== sourceSessionId) {

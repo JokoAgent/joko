@@ -1108,7 +1108,8 @@ jobs:
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'authenticates a dedicated paired key|authenticates through a real service-owned SSH agent endpoint|performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/remote-host-store.test.ts
-          pnpm --filter @joko/store exec vitest run --reporter=verbose src/native-session-derivation.test.ts -t 'SSH checkout intent|persists remote checkout intent'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/native-session-derivation.test.ts -t 'SSH checkout intent|persists remote checkout intent|native rewind with an exact generation|navigation receipt'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'adopts a replacement native binding inside|confirms only the same rewind replacement|commits a captured workspace with its dialogue rewind'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-workspace-service.test.ts -t 'exact SSH directory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-host-registry.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-host-registry.log"
       - name: Verify the project directory aliases and file receipts through the service and Web

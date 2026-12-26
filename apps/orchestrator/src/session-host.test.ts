@@ -17447,6 +17447,52 @@ describe("SessionHost", () => {
     expect(f.store.listQueueItems({ sessionId: f.sessionId })).toEqual([item]);
   });
 
+  it("adopts a replacement native binding inside the original staged file rewind", async () => {
+    const f = await messageNavigationFixture();
+    const repository = new OperationalWorkspaceSnapshotRepository(f.store);
+    const changes = new WorkspaceChangeSetService({ snapshotDirectory: join(f.directory, "snapshots"), repository });
+    await changes.initialize();
+    const root = join(f.directory, "checkpoint");
+    const path = join(root, "note.txt"), workspaceId = "target-one";
+    await mkdir(root);
+    await writeFile(path, "before");
+    const baseline = await changes.captureBaseline(workspaceId, root);
+    await writeFile(path, "after");
+    const captured = await changes.captureChangeSet(baseline.id, f.sessionId, "source-run");
+    const scope = { sessionId: f.sessionId, workspaceId, workspaceRoot: baseline.workspaceRoot, fence: "original",
+      runs: [{ runId: captured.runId, changeSetId: captured.id, baselineId: baseline.id }] };
+    const { preview } = (await changes.previewHistoryRewind(scope))!;
+    const restore = { workspaceId, changeSetId: captured.id, previewId: preview.id };
+    const original = f.authority.sourceMessage;
+    const operationId = "helper-rewind-" + randomUUID();
+    const replacement = { opaqueRef: "managed://checkpoint-branch", nativeSessionId: "checkpoint-branch", generation: f.binding.generation + 1 };
+    vi.spyOn(f.host, "historyWorkspaceScope").mockReturnValue(scope);
+    const navigate = vi.spyOn(f.adapter, "navigateTree").mockImplementation(async (_target, _summary, _context, _instructions, authority) => {
+      expect(await readFile(path, "utf8")).toBe("before");
+      authority.recordBinding(replacement);
+      f.adapter.history = { events: [f.before], activeEntryId: "before-original" };
+      return { kind: "replacement", binding: replacement, nativeHistory: f.adapter.history };
+    });
+    const body = { payload: { case: "navigateSessionBranch", value: { sessionId: f.sessionId,
+      sourceMessageId: original.messageId, sourceEventId: original.eventId, generation: f.binding.generation,
+      target: f.target, historyFileRestore: restore } } };
+    const rewind = () => f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, {
+      ...f.authority, operationId, sourceMessage: { messageId: original.messageId, eventId: original.eventId },
+      files: { ...restore, changes, assertWorkspace: current => { expect(current).toEqual(scope); } },
+      protocol: { kind: "connect", body, precondition: () => undefined }
+    });
+    const execution = await rewind().catch(error => {
+      throw new Error(JSON.stringify(f.store.findOperation(operationId)?.error), { cause: error });
+    });
+    expect(execution.value).toMatchObject({ accepted: true, resultCase: "acknowledgement" });
+    expect(f.store.getSession(f.sessionId).descriptor.binding).toEqual(replacement);
+    expect(f.store.findNativeSessionDerivation(operationId)?.productAdoptedAt).toBeDefined();
+    expect(repository.historyCommitState(operationId, preview.id)).toBe("committed");
+    expect(await readFile(path, "utf8")).toBe("before");
+    expect((await rewind()).replayed).toBe(true);
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
   it.each(["input", "binding ABA"] as const)("confirms only the same rewind replacement through activation and retires it after %s", async retirement => {
     const f = await messageNavigationFixture();
     const operationId = "original-dialogue-rewind";
