@@ -18430,6 +18430,7 @@ function mapModel(
     metadata: {
       ...(model.description === undefined ? {} : { description: model.description }),
       ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }),
+      ...(model.defaultEffortUnknown ? { defaultEffortUnknown: true } : {}),
       displayEfforts: [...model.displayThinkingLevels],
       ...(model.declaredModalities?.input === undefined ? {} : { inputModalities: [...model.declaredModalities.input.values] }),
       ...(model.declaredModalities?.output === undefined ? {} : { outputModalities: [...model.declaredModalities.output.values] }),

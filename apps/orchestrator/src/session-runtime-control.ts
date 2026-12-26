@@ -292,12 +292,12 @@ export function resolveSessionRuntimeProfile(input: {
   const requestedEffort = input.patch.effort || undefined;
   if (requestedEffort !== undefined && !model.thinkingLevels.includes(requestedEffort)) return undefined;
   const piRouteChanged = input.adapterKind === "pi" && (providerId !== input.current.providerId || modelId !== input.current.modelId);
-  const targetDefault = piRouteChanged && model.defaultEffort !== undefined && model.thinkingLevels.includes(model.defaultEffort)
+  const targetDefault = (piRouteChanged || model.api === "acp") && model.defaultEffort !== undefined && model.thinkingLevels.includes(model.defaultEffort)
     ? model.defaultEffort : undefined;
   const effort = requestedEffort
     ?? (input.current.effort !== undefined && model.thinkingLevels.includes(input.current.effort)
       ? input.current.effort
-      : targetDefault ?? compatibleSessionRuntimeEffort(model.thinkingLevels, input.current.effort));
+      : model.defaultEffortUnknown ? undefined : targetDefault ?? compatibleSessionRuntimeEffort(model.thinkingLevels, input.current.effort));
   const fastMode = input.patch.fastMode ?? input.current.fastMode;
   if (input.patch.fastMode && (!input.fastModeSupported || !supportsSpeed(model, input.patch.fastMode))) return undefined;
   return {

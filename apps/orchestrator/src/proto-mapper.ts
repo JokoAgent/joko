@@ -2066,13 +2066,14 @@ export function toProtoModelDescriptor(backendId: string, model: ProviderModel):
       effortId: level,
       displayName: level,
       order: index,
-      defaultLevel: level === model.defaultEffort
+      defaultLevel: !model.defaultEffortUnknown && level === model.defaultEffort
     })),
     supportsFastMode: model.supportsFastMode ?? false,
     supportsUltrafastMode: model.supportsUltrafastMode ?? false,
     supportsTools: model.supportsTools,
     description: model.description,
-    defaultEffort: model.defaultEffort !== undefined && model.thinkingLevels.includes(model.defaultEffort) ? model.defaultEffort : undefined,
+    defaultEffort: !model.defaultEffortUnknown && model.defaultEffort !== undefined && model.thinkingLevels.includes(model.defaultEffort) ? model.defaultEffort : undefined,
+    defaultEffortUnknown: model.defaultEffortUnknown,
     displayThinkingLevels: [...(model.displayThinkingLevels ?? [])],
     declaredSupportsImages: model.declaredSupportsImages,
     declaredSupportsFastMode: model.declaredSupportsFastMode,

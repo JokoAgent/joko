@@ -243,6 +243,19 @@ describe("mobile runtime controls", () => {
     }
   });
 
+  it("leaves an unknown engine default unset without hiding explicitly available efforts", () => {
+    const beta = create(ModelDescriptorSchema, { ...model("beta", "b", "Beta", {
+      efforts: [{ effortId: "low", displayName: "Low", order: 0 }, { effortId: "high", displayName: "High", order: 1 }]
+    }), defaultEffortUnknown: true });
+    const { owner, detail } = snapshots({ models: [model("alpha", "a", "Alpha"), beta],
+      providers: [provider("alpha", "Alpha Provider"), provider("beta", "Beta Provider")] });
+    const controls = resolveMobileRuntimeControls(identity, owner, detail, "session")!;
+    const route = controls.models.find(item => item.modelId === "b")!;
+    const selection = defaultMobileModelSelection(controls, route);
+    expect(selection).toEqual({ providerId: "beta", modelId: "b", fastMode: false });
+    expect(assertMobileModelSelection(controls, { ...selection, effortId: "high" })).toMatchObject({ effortId: "high" });
+  });
+
   it("validates route, effort, and Fast Mode as independent advertised axes", () => {
     const { owner, detail } = snapshots({
       models: [

@@ -6,7 +6,7 @@ import { schedulePullRequestChanges, schedulePullRequestUrl, timedPullRequestChe
 import { ArrowUpToLine, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight, CirclePlus, Clock3, Copy, FolderGit2, FolderMinus, GitBranch, History, Menu, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Search, Trash2, TriangleAlert, X } from "lucide-react";
 import type { AppController, AppRoute } from "../controller.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
-import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
+import { defaultModelEffort, modelPreferenceOwnerId } from "../model-picker-preferences.js";
 import type { BackendView, ConnectionProfile, ExtraDirectoryView, ModelView, SchedulerRuntimeView, ScheduleDraft, ScheduleHistoryPageView, ScheduleRunHistoryView, ScheduleView, SessionView, TargetView, TargetWorktreeProbeView, WorktreeEligibilityView, WorktreeSourceView, WorkspaceView } from "../model.js";
 import { clampScheduleListWidth, countActiveSchedules, filterSchedules, groupSchedulesByProject, normalizeScheduleStatusFilter, reconcileScheduleHistory, scheduleDisplayStatus, scheduleRuntimeStatus, selectVisibleScheduleId } from "./scheduler-list.js";
 import type { ScheduleRuntimeStatus, ScheduleStatusFilter } from "./scheduler-list.js";
@@ -1287,7 +1287,7 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
     modelId: pickerDefaultModel.modelId,
     ...(pickerBackendDefaults?.model?.effort !== undefined && pickerDefaultModel.efforts.includes(pickerBackendDefaults.model.effort)
       ? { effort: pickerBackendDefaults.model.effort }
-      : pickerDefaultModel.efforts[0] === undefined ? {} : { effort: pickerDefaultModel.efforts[0] }),
+      : defaultModelEffort(pickerDefaultModel) === undefined ? {} : { effort: defaultModelEffort(pickerDefaultModel) }),
     fastMode: resolveModelSpeed(pickerDefaultModel, pickerBackendDefaults?.model?.fastMode, execution.fastModeSupported)
   };
   const targetOptions = targets.filter((target) => !target.archived && (target.id === draft.targetId || scheduleTargetAvailable(target, backends)));
@@ -1336,7 +1336,7 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
       sessionId: current.sessionMode === "bound" ? session?.id ?? "" : "",
       providerId: model?.providerId ?? "",
       modelId: model?.modelId ?? "",
-      effort: model?.efforts[0],
+      effort: model && defaultModelEffort(model),
       fastMode: false,
       extraDirectoryIds: [],
       preRunHook: undefined,
@@ -1639,7 +1639,7 @@ export function scheduleDraft(schedule: ScheduleView | undefined, targets: reado
     scriptReadFeishu: schedule?.script?.capabilities.includes("feishu.read") ?? false,
     providerId: model?.providerId ?? "",
     modelId: model?.modelId ?? "",
-    effort: inheritModel ? undefined : schedule?.model?.effort ?? session?.effort ?? descriptor?.efforts[0],
+    effort: inheritModel ? undefined : schedule?.model?.effort ?? session?.effort ?? (descriptor && defaultModelEffort(descriptor)),
     fastMode: inheritModel ? false : schedule?.model?.fastMode ?? session?.fastMode ?? false,
     permissionMode: schedule?.permissionMode ?? session?.permissionMode ?? "ask",
     planMode: schedule?.planMode ?? session?.planMode ?? false,

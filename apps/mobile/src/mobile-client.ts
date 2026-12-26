@@ -36,7 +36,7 @@ import { mobileTaskSharingApi, mobileJoinedTaskNetwork, assertMobileSharedTaskSn
   assertMobileSharedTaskOperation, mobileSharedTaskAuthorMatches, mobileTaskSharingDelay,
   mobileSharedTaskDraftProfileId,
   type MobileJoinedTaskSource, type MobileTaskSource } from "./mobile-task-sharing";
-import { resolveMobileSharedRuntimeControls } from "./mobile-runtime-controls";
+import { defaultMobileModelEffort, resolveMobileSharedRuntimeControls } from "./mobile-runtime-controls";
 import { MobileNewTaskModelMemory, type MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice, type MobileTaskModelGroupMedia, type MobileTaskModelGroupTransport } from "./mobile-task-model-groups";
 import type { MobileNewTaskGroup } from "./new-task-draft-store";
@@ -1974,7 +1974,7 @@ export class MobileClient {
         || partner.canonicalSessionId || partner.initializationErrorCode !== "modelUnavailable") return [];
       return mobilePartnerCreationBackends(this.#state.owner).filter(backend => backend.permissionModes.includes(partner.capabilities.permissionMode)
         && (!partner.capabilities.planMode || backend.canSetPlanMode)).flatMap(backend => backend.models.map(model => {
-        const effort = model.efforts.find(option => option.default)?.id ?? model.efforts[0]?.id;
+        const effort = defaultMobileModelEffort(model);
         return { id: model.key, label: `${model.displayName} · ${model.providerName}`,
           route: { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId, fastMode: false,
             ...(effort === undefined ? {} : { effort }) } };
@@ -12182,7 +12182,7 @@ export class MobileClient {
     if (!route || route.source?.kind === ModelSourceKind.SHARE || route.source?.grouped) throw new Error("This model source cannot be saved on mobile.");
     const settings = owner?.settings?.modelFavorites;
     if (settings?.revision?.value !== expectedRevision) throw new Error("Model favorites changed. Reopen this menu.");
-    const defaultEffort = route.canSetEffort ? route.efforts.find(item => item.default)?.id ?? route.efforts[0]?.id : undefined;
+    const defaultEffort = route.canSetEffort ? defaultMobileModelEffort(route) : undefined;
     const matches = settings.favorites.filter(favorite => favorite.backendId === selection.backendId && favorite.selection?.model?.providerId === selection.providerId
       && favorite.selection.model.modelId === selection.modelId && (favorite.selection.effortId || defaultEffort) === (selection.effortId ?? defaultEffort)
       && decodeModelSpeed(favorite.selection) === selection.fastMode);

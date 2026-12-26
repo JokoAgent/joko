@@ -465,6 +465,7 @@ export interface ModelSourceView {
 }
 
 export interface ModelAdvancedMetadataView {
+  readonly defaultEffortUnknown?: boolean;
   readonly description?: string;
   readonly brand?: string;
   readonly lifecycle?: string;

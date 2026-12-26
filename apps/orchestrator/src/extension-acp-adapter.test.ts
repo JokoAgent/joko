@@ -141,7 +141,8 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
 
 function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] },
   executionKind: "hosted" | "local" = "hosted",
-  mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean }) {
+  mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean },
+  selection?: (id?: string, value?: string) => object[] | undefined) {
   const hosted = executionKind === "hosted";
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
@@ -173,7 +174,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     async write(bytes, admission) {
       if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
       const { id, method, params, result } = JSON.parse(bytes.toString("utf8")) as {
-        id: number; method?: string; params: { value?: string }; result?: unknown
+        id: number; method?: string; params: { configId?: string; value?: string }; result?: unknown
       };
       if (method === undefined) { replies.push({ id, result }); return; }
       methods.push(method);
@@ -182,9 +183,10 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
         agentCapabilities: { loadSession: !mcp?.noResume, mcpCapabilities: { http: true } } } });
       else if (method === "_session/set_mcp_servers") receive(mcp?.reload === "failed"
         ? { id, error: { code: -32601, message: "Unsupported" } } : { id, result: {} });
-      else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: configOptions() } });
+      else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: selection?.() ?? configOptions() } });
       else if (method === "session/prompt") promptId = id;
       else if (method === "session/set_config_option") {
+        if (selection) return receive({ id, result: { configOptions: selection(params.configId, params.value) } });
         mode = params.value;
         receive({ id, result: reportMode ? { configOptions: configOptions() } : {} });
       }
@@ -211,6 +213,58 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     receivePromptChunk, requestInteraction, replies,
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
+
+it.each(["switch", "manual", "engine", "sparse", "load"] as const)("keeps only an observed ACP model default across %s", async mode => {
+  let model = "alpha", effort = "high";
+  const options = (id?: string, value?: string) => {
+    if (id === "reasoning_effort") effort = value!;
+    if (id === "model") {
+      model = value!;
+      if (mode === "sparse") return undefined;
+      effort = model === "alpha" ? "low" : "medium";
+    }
+    return [{ id: "model", type: "select", currentValue: model, options: ["alpha", "beta"].map(value => ({ value, name: value })) },
+      { id: "reasoning_effort", type: "select", currentValue: effort, options: ["low", "medium", "high"].map(value => ({ value, name: value })) }];
+  };
+  const f = acpLifecycleFixture(undefined, "local", undefined, options);
+  try {
+    const binding = await f.start();
+    const selected = () => f.adapter.sessionModels(f.context.sessionId, binding)?.find(row => row.modelId === model);
+    const report = (value: string) => {
+      effort = value;
+      f.receive({ method: "session/update", params: { sessionId: "native", update: {
+        sessionUpdate: "config_option_update", configOptions: options() } } });
+    };
+    expect(selected()).toMatchObject({ defaultEffort: "high", thinkingLevels: ["low", "medium", "high"] });
+    expect((await f.adapter.describe()).models.find(row => row.modelId === "alpha")?.defaultEffort).toBe("high");
+    await f.adapter.setEffort("high", f.context);
+    expect(f.methods).not.toContain("session/set_config_option");
+    if (mode === "load") {
+      await f.adapter.closeSession(binding, f.context);
+      effort = "low";
+      expect((await f.adapter.resumeSession(binding, f.context)).effort).toBe("low");
+      expect(selected()?.defaultEffort).toBeUndefined();
+      expect(selected()?.defaultEffortUnknown).toBe(true);
+    }
+    if (mode === "manual") await f.adapter.setEffort("low", f.context);
+    if (mode === "engine") {
+      report("low");
+      await vi.waitFor(async () => expect((await f.adapter.inspectSession(binding, f.context)).effort).toBe("low"));
+    }
+    if (mode !== "load") expect(selected()?.defaultEffort).toBe("high");
+    const next = await f.adapter.setModel("engine", "beta", f.context);
+    expect(next).toEqual(selected());
+    if (mode !== "switch") {
+      expect(next.defaultEffort).toBeUndefined();
+      expect(next.defaultEffortUnknown).toBe(true);
+    }
+    if (mode === "sparse") report("medium");
+    if (mode === "switch" || mode === "sparse") {
+      await vi.waitFor(() => expect(selected()?.defaultEffort).toBe("medium"));
+      expect(selected()?.defaultEffortUnknown).toBeUndefined();
+    }
+  } finally { await f.adapter.dispose(); }
+});
 
 it.each([
   { name: "separate thoughts", fields: { thoughtTokens: 7, totalTokens: 127 }, input: 70 },

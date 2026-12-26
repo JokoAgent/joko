@@ -3,7 +3,7 @@ import { appDefaultModelRouteId, type AppDefaultModelRouteValue } from "@joko/co
 import type { AppController } from "./controller.js";
 import type { AppSnapshot } from "./model.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
-import { isModelVisible, modelPreferenceKey, readModelPickerOwnerPreferences, useModelPickerOwnerPreferences } from "./model-picker-preferences.js";
+import { defaultModelEffort, isModelVisible, modelPreferenceKey, readModelPickerOwnerPreferences, useModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { readAppDefaultModelPreference, setAppDefaultModelPreference, subscribeAppDefaultModelPreference } from "./app-default-model-preferences.js";
 import { randomUuid } from "./web-crypto.js";
 
@@ -76,7 +76,7 @@ export function startAppDefaultModelBridge(port: AppDefaultModelUiPort, ownerId:
       const configuration = picker.configurations[modelPreferenceKey(model.backendId, model.providerId, model.modelId)];
       if (configuration) {
         const route = { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
-          effort: configuration.effort ?? tuning.get(appDefaultModelRouteId(model))?.effort ?? model.efforts[0] ?? "", fastMode: configuration.fast ?? false };
+          effort: configuration.effort ?? tuning.get(appDefaultModelRouteId(model))?.effort ?? defaultModelEffort(model) ?? "", fastMode: configuration.fast ?? false };
         tuning.set(appDefaultModelRouteId(route), route);
       }
     }

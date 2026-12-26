@@ -189,6 +189,9 @@ message ModelDescriptor {
   optional uint64 owner_working_context_tokens = 40;
   // Owner-only hint for equivalent picker entries. Never substitutes for key, logical_id or a saved target.
   optional string selection_alias_key = 41;
+  // The route offers effort levels but has not established a native default.
+  // Leave effort unset unless the owner explicitly selects one.
+  optional bool default_effort_unknown = 42;
 }
 
 // Absence means no tariff metadata; a present empty list withdraws all tariffs.

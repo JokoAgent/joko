@@ -252,6 +252,11 @@ describe("proto mapper", () => {
     const unknown = toProtoModelDescriptor("backend", { ...model, defaultEffort: undefined, declaredInputModalities: undefined, declaredSupportsImages: undefined, declaredSupportsFastMode: undefined, referenceApi: undefined });
     expect(unknown.declaredModalities).toBeUndefined(); expect(unknown.declaredSupportsImages).toBeUndefined(); expect(unknown.declaredSupportsFastMode).toBeUndefined();
     expect(unknown.effortLevels.every(level => !level.defaultLevel)).toBe(true); expect(unknown.protocolMode).toBe("unknown");
+    expect(unknown.defaultEffortUnknown).toBeUndefined();
+    const unresolved = toProtoModelDescriptor("engine", { ...model, api: "acp", defaultEffortUnknown: true });
+    expect(unresolved.defaultEffortUnknown).toBe(true);
+    expect(unresolved.defaultEffort).toBeUndefined();
+    expect(unresolved.effortLevels.map(level => level.defaultLevel)).toEqual([false, false]);
   });
   it.each(["user", "assistant"] as const)("round-trips Host-authored %s private provenance and independent global cursors", (role) => {
     const partnerPrivateOrigin = { messageId: "private", threadId: "thread", senderPartnerId: "sender", recipientPartnerId: "recipient", senderDisplayName: "Sender" };

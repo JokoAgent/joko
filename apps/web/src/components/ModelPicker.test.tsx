@@ -365,6 +365,18 @@ describe("ModelPicker", () => {
     expect(small.textContent).not.toContain(translate("en", "modelPicker.groupUsage", { percent: 99 }));
     expect(findRow("Beta model").textContent).not.toContain(hidden);
   });
+  it("keeps an unknown engine default unset on selection until the owner selects an effort", async () => {
+    const unresolved = { ...models[0]!, metadata: { defaultEffortUnknown: true } };
+    const onSelect = vi.fn();
+    await renderPicker(onSelect, "owner-one", undefined, false, undefined, [unresolved]); await openPicker();
+    await act(async () => findRow("Small").click());
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0]![0].effort).toBeUndefined();
+    await act(async () => setModelConfiguration("owner-one", unresolved.backendId, unresolved.providerId, unresolved.modelId, { effort: "high" }));
+    await openPicker(); await act(async () => findRow("Small").click());
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ effort: "high" }));
+  });
+
   it("uses declared defaults and observes external exact-route effort changes and reset without a stale row cache", async () => {
     const declared = { ...models[0]!, metadata: { defaultEffort: "high" } };
     const onSelect = vi.fn();

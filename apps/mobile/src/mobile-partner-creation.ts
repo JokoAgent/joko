@@ -1,7 +1,7 @@
 import { CapabilitySupport, PartnerLifecycle, PermissionMode, type PartnerDirectory, type PartnerProfile, type Snapshot } from "@joko/contracts";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import { projectMobilePartnerProfile } from "./mobile-partner-directory";
-import { resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
+import { defaultMobileModelEffort, resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
 import { projectMobilePartnerProfileOptions, validateMobilePartnerDraftFields, MobilePartnerProfileValidationError,
   type MobilePartnerProfileOptions, type MobilePartnerProfileDraft, type MobilePartnerDraftFields } from "./mobile-partner-profile";
 
@@ -69,7 +69,7 @@ export function mobilePartnerCreationDraft(snapshot: MobilePartnerCreationSnapsh
   if (!backend || !template || !model || !avatar) return undefined;
   const defaults = snapshot.options.defaultCapabilities;
   const inherited = defaults?.modelChain[0]?.backendId === backend.backendId;
-  const effort = model.efforts.find((item) => item.default)?.id ?? model.efforts[0]?.id;
+  const effort = defaultMobileModelEffort(model);
   return { displayName: "", description: template.description, avatar, identitySource: template.identitySource, templateId: template.templateId,
     usesDirectoryDefaults: inherited,
     capabilities: inherited ? defaults! : { modelChain: [{ backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,

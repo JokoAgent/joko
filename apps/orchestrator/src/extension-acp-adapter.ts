@@ -162,6 +162,8 @@ interface AcpToolCall {
 
 interface AcpLiveSession {
   readonly id: string;
+  readonly nativeDefaults: Map<string, string>;
+  canObserveDefault: boolean;
   readonly providerId: string;
   readonly defaultIsManual: boolean;
   readonly owner: ExtensionAcpProcess;
@@ -240,7 +242,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const models = new Map(this.models.map(model => [model.modelId, model]));
     const providers = this.engineAccountPool?.providers() ?? [{ id: this.providerId, label: this.options.name }];
     for (const session of this.sessions.values()) {
-      for (const model of this.modelsForOptions(session.config, session.canUseImages)) {
+      for (const model of this.modelsForOptions(session.config, session.canUseImages, session.providerId, session.nativeDefaults)) {
         if (!models.has(model.modelId)) models.set(model.modelId, model);
       }
     }
@@ -249,7 +251,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       displayName: this.options.name, version: this.version,
       health: ready ? "healthy" : "unavailable", installationState: "installed", authenticationState: ready ? "not_required" : "error",
       models: ready ? providers.flatMap(provider => [models.get(DEFAULT_MODEL) ?? this.model(DEFAULT_MODEL, this.options.name, state.images),
-        ...[...models.values()].filter(model => model.modelId !== DEFAULT_MODEL)].map(model => ({ ...model, providerId: provider.id }))) : [],
+        ...[...models.values()].filter(model => model.modelId !== DEFAULT_MODEL)].map(model => ({
+          ...model, providerId: provider.id,
+          ...(model.providerId !== provider.id && model.defaultEffort ? { defaultEffort: undefined, defaultEffortUnknown: true } : {})
+        }))) : [],
       providers: ready ? providers.map(provider => ({
         providerId: provider.id, displayName: provider.label, accessKind: "localKeyless" as const, api: "acp",
         authenticationState: "not_required" as const, loginMethods: [], supportsLogin: false, supportsLogout: false,
@@ -358,7 +363,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const session = this.exactSession(context);
     this.options.hosted?.assertModelAllowed(providerId, modelId);
     if (providerId !== session.providerId) throw acpError("ACP_MODEL_UNAVAILABLE", "The model belongs to another task engine provider.");
-    const models = this.modelsForOptions(session.config, session.canUseImages, session.providerId);
+    const models = this.modelsForOptions(session.config, session.canUseImages, session.providerId, session.nativeDefaults);
     const selected = models.find(model => model.modelId === modelId);
     if (modelId === DEFAULT_MODEL && selected === undefined && session.turn === undefined) {
       this.assertReportedModel(session);
@@ -368,7 +373,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     await this.configure(session, "model", modelId);
     this.assertReportedModel(session);
     this.publish(session);
-    return selected;
+    return this.sessionModels(session.id, session.binding)?.find(model => model.modelId === modelId) ?? selected;
   }
 
   override async setEffort(level: string, context: AdapterContext): Promise<void> {
@@ -972,10 +977,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         localMcp, steeringOffered, waitingForInteractionAnswer: 0,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
         config: configurations, reportedSelection: selectionSignature(configurations),
+        nativeDefaults: new Map(), canObserveDefault: nativeId === undefined,
         peakContextTokens: 0, watermarkWindow: 0, autoCompactBaseline: 0, latestCompactedContext: null,
         defaultIsManual, permissionMode: "ask", hasNativeMode: configurations.some(option => option.category === "mode"),
         planPrefix: `plan:${randomUUID()}:`, tools: new Map(), closedTools: new Set()
       };
+      this.observeDefault(live);
       await this.applyPermissionMode(live, permissionMode);
       if (engineExited || !transport.running) throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine exited before confirming its session.");
       assertLaunch();
@@ -1102,23 +1109,54 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (!session || session.closing !== undefined || session.binding.generation !== binding.generation
       || session.binding.opaqueRef !== binding.opaqueRef || session.binding.nativeSessionId !== binding.nativeSessionId) return undefined;
     session.owner.assertCurrent();
-    const models = this.modelsForOptions(session.config, session.canUseImages, session.providerId);
+    const models = this.modelsForOptions(session.config, session.canUseImages, session.providerId, session.nativeDefaults);
     return models.length ? models : [this.model(DEFAULT_MODEL, this.options.name, session.canUseImages, [], session.providerId)];
   }
 
-  private modelsForOptions(configurations: readonly ConfigOption[], images: boolean, providerId = this.providerId): readonly ProviderModel[] {
+  private observeDefault(session: AcpLiveSession): void {
+    const model = config(session, "model");
+    const effort = config(session, "thought_level");
+    if (!session.canObserveDefault || !model || !effort || session.nativeDefaults.has(model.value)
+      || !model.choices.some(item => item.value === model.value) || !effort.choices.some(item => item.value === effort.value)
+      || !EFFORTS.includes(effort.value.toLowerCase())) return;
+    if (session.nativeDefaults.size < 100) session.nativeDefaults.set(model.value, effort.value.toLowerCase());
+  }
+
+  private replaceOptions(session: AcpLiveSession, next: readonly ConfigOption[]): void {
+    const previousModel = config(session, "model")?.value;
+    const previousEffort = config(session, "thought_level")?.value;
+    session.config = next;
+    const currentEffort = config(session, "thought_level")?.value;
+    // A resumed selection or an in-band override is not evidence of a default.
+    // A sparse model switch can also echo the previous model's effort unchanged.
+    if (previousModel && previousModel === config(session, "model")?.value && session.nativeDefaults.has(previousModel)
+      && previousEffort !== undefined && previousEffort !== currentEffort) session.canObserveDefault = false;
+    if (previousEffort === undefined || previousEffort.toLowerCase() !== currentEffort?.toLowerCase()) this.observeDefault(session);
+    this.syncSelectionCompactionBaseline(session);
+  }
+
+  private modelsForOptions(configurations: readonly ConfigOption[], images: boolean, providerId: string,
+    defaults: ReadonlyMap<string, string>): readonly ProviderModel[] {
     const model = configurations.find(option => option.category === "model");
     const effort = configurations.find(option => option.category === "thought_level");
-    return (model?.choices ?? []).map(choice => this.model(choice.value, choice.name, images,
-      choice.value === model?.value ? (effort?.choices ?? []).map(level => level.value.toLowerCase()).filter(level => EFFORTS.includes(level)) : [], providerId));
+    const levels = [...new Set((effort?.choices ?? []).map(level => level.value.toLowerCase()).filter(level => EFFORTS.includes(level)))];
+    return (model?.choices ?? []).map(choice => {
+      const offered = choice.value === model?.value ? levels : [];
+      const entry = this.model(choice.value, choice.name, images, offered, providerId);
+      if (!offered.length) return entry;
+      const observed = defaults.get(choice.value);
+      return observed && offered.includes(observed) ? { ...entry, defaultEffort: observed } : { ...entry, defaultEffortUnknown: true };
+    });
   }
 
   private publish(session: AcpLiveSession): void {
-    const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.steeringOffered, session.config, session.defaultIsManual);
+    const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.steeringOffered,
+      session.config, session.defaultIsManual, session.providerId, session.nativeDefaults);
     const models = this.sessionModels(session.id, session.binding);
     if (models !== undefined) this.options.sessionCatalogChanged(session.id, session.binding, models);
     if (changed) this.options.catalogChanged({
       format: 1, version: this.version, resume: session.canResume !== undefined, images: session.canUseImages, steering: session.steeringOffered, defaultIsManual: session.defaultIsManual,
+      providerId: session.providerId, defaultEffort: this.models.find(model => model.defaultEffort)?.defaultEffort,
       configOptions: session.config.map(option => ({
         type: "select", id: option.id, category: option.category, currentValue: option.value, options: option.choices
       }))
@@ -1129,10 +1167,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const observed = record(value);
     if (observed?.["format"] !== 1) return;
     this.version = safeIdentifier(observed["version"]) ?? this.version;
-    this.projectCatalog(observed["resume"] === true, observed["images"] === true, observed["steering"] === true, configOptions(observed["configOptions"]), observed["defaultIsManual"] === true);
+    const options = configOptions(observed["configOptions"]);
+    const selected = options.find(option => option.category === "model")?.value;
+    const level = safeIdentifier(observed["defaultEffort"]);
+    const provider = safeIdentifier(observed["providerId"]);
+    this.projectCatalog(observed["resume"] === true, observed["images"] === true, observed["steering"] === true, options,
+      observed["defaultIsManual"] === true, provider ?? this.providerId,
+      new Map(provider && selected && level ? [[selected, level]] : []));
   }
 
-  private projectCatalog(resume: boolean, images: boolean, steering: boolean, configurations: readonly ConfigOption[], defaultIsManual: boolean): boolean {
+  private projectCatalog(resume: boolean, images: boolean, steering: boolean, configurations: readonly ConfigOption[],
+    defaultIsManual: boolean, providerId: string, defaults: ReadonlyMap<string, string>): boolean {
     const model = configurations.find(option => option.category === "model");
     const effort = configurations.find(option => option.category === "thought_level");
     const permission = configurations.find(option => option.category === "mode");
@@ -1140,7 +1185,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const supportedModes = (["ask", "acceptEdits", "auto", "bypassPermissions"] as const).filter(mode =>
       mode === "ask" || mode === "bypassPermissions" || canRestoreManual && permission?.choices.some(choice => modeKey(choice.value) === modeKey(mode)));
     const previous = JSON.stringify([this.models, this.capabilityState]);
-    this.models = this.modelsForOptions(configurations, images);
+    this.models = this.modelsForOptions(configurations, images, providerId, defaults);
     this.capabilityState = { resume, images, steering,
       model: (model?.choices.length ?? 0) > 0, effort: (effort?.choices.length ?? 0) > 0, modes: supportedModes };
     return previous !== JSON.stringify([this.models, this.capabilityState]);
@@ -1159,14 +1204,20 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const answer = record(await session.owner.transport.request("session/set_config_option", {
       sessionId: session.binding.nativeSessionId!, configId: option.id, value
     }, { mutation: true, beforeDispatch: assertCurrent,
-      onDispatch: () => { if (category === "mode") session.modeUnconfirmed = true; } }));
+      onDispatch: () => {
+        if (category === "mode") session.modeUnconfirmed = true;
+        if (category === "thought_level") session.canObserveDefault = false;
+      } }));
     assertCurrent();
     const returned = answer?.["configOptions"];
     if (category === "mode" && !Array.isArray(returned)) {
       throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this permission mode.");
     }
-    session.config = Array.isArray(returned) ? configOptions(returned) : session.config.map(item => item.id === option.id ? { ...item, value } : item);
-    this.syncSelectionCompactionBaseline(session);
+    if (Array.isArray(returned)) this.replaceOptions(session, configOptions(returned));
+    else {
+      session.config = session.config.map(item => item.id === option.id ? { ...item, value } : item);
+      this.syncSelectionCompactionBaseline(session);
+    }
     if (category === "mode") session.modeUnconfirmed = config(session, category) === undefined;
     if (config(session, category)?.value !== value) throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this setting.");
   }
@@ -1300,8 +1351,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }
     }
     if (update["sessionUpdate"] === "config_option_update") {
-      session.config = configOptions(update["configOptions"]);
-      this.syncSelectionCompactionBaseline(session);
+      this.replaceOptions(session, configOptions(update["configOptions"]));
       session.hasNativeMode ||= config(session, "mode") !== undefined;
       try { this.assertReportedModel(session); }
       catch { void this.stop(session.id, session, true).catch(() => undefined); return; }

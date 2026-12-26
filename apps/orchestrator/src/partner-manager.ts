@@ -595,8 +595,9 @@ export class PartnerManager {
   routineModels(partnerId: string) {
     const profile = this.getPartner(partnerId), target = this.#operationalStore.getTarget(profile.homeTargetId).descriptor;
     return this.#operationalStore.listBackends().flatMap(({ descriptor: backend }) => backend.models.flatMap(model => {
+      const effort = model.defaultEffortUnknown ? undefined : model.defaultEffort ?? model.thinkingLevels[0];
       const route: PartnerModelRouteRecord = { backendId: backend.id, providerId: model.providerId, modelId: model.modelId,
-        ...(model.defaultEffort === undefined ? model.thinkingLevels[0] === undefined ? {} : { effort: model.thinkingLevels[0] } : { effort: model.defaultEffort }), fastMode: false };
+        ...(effort === undefined ? {} : { effort }), fastMode: false };
       try {
         this.#validateCapabilities({ ...profile.capabilities, modelChain: [route] });
         if (!this.#homeRouteAvailable(target, route)) return [];

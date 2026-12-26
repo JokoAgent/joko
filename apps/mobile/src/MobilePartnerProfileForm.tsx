@@ -1,3 +1,4 @@
+import { defaultMobileModelEffort } from "./mobile-runtime-controls";
 import { useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
@@ -81,7 +82,7 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
                   const duplicate = effective.modelChain.some((candidate, position) => position !== index
                     && candidate.backendId === choice.backendId && candidate.providerId === choice.providerId && candidate.modelId === choice.modelId);
                   return <View key={`${choice.backendId}:${choice.key}`}>{action(modelLabel(choice), () => {
-                    const effort = choice.efforts.find((candidate) => candidate.default)?.id ?? choice.efforts[0]?.id;
+                    const effort = defaultMobileModelEffort(choice);
                     updateRoute(index, { backendId: choice.backendId, providerId: choice.providerId, modelId: choice.modelId,
                       fastMode: false, ...(effort === undefined ? {} : { effort }) });
                     setModelIndex(undefined);
@@ -108,7 +109,7 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
               const available = snapshot.models.find((model) => canSelectModel(model) && !draft.capabilities.modelChain.some((route) =>
                 route.backendId === model.backendId && route.providerId === model.providerId && route.modelId === model.modelId));
               if (available) {
-                const effort = available.efforts.find((candidate) => candidate.default)?.id ?? available.efforts[0]?.id;
+                const effort = defaultMobileModelEffort(available);
                 change({ ...draft, capabilities: { ...draft.capabilities, modelChain: [...draft.capabilities.modelChain,
                   { backendId: available.backendId, providerId: available.providerId, modelId: available.modelId,
                     fastMode: false, ...(effort === undefined ? {} : { effort }) }] } });
@@ -134,7 +135,7 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
                   {action(`${m.choose}: ${model?.displayName ?? `${route.providerId} · ${route.modelId} · ${m.unavailable}`}`,
                     () => setChoosingTaskModel(value => !value), !editable)}
                   {choosingTaskModel && models.map(choice => <View key={`${choice.backendId}:${choice.key}`}>{action(`${m.title}: ${choice.displayName} · ${choice.providerName}`, () => {
-                    const effort = choice.efforts.find(candidate => candidate.default)?.id ?? choice.efforts[0]?.id;
+                    const effort = defaultMobileModelEffort(choice);
                     select({ backendId: choice.backendId, providerId: choice.providerId, modelId: choice.modelId, fastMode: false,
                       ...(effort === undefined ? {} : { effort }) }); setChoosingTaskModel(false);
                   }, !editable, choice.backendId === route.backendId && choice.providerId === route.providerId && choice.modelId === route.modelId)}</View>)}

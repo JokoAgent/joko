@@ -108,6 +108,18 @@ describe("session runtime control", () => {
     })).toBeUndefined();
   });
 
+  it("leaves an unknown ACP default unset while preserving explicit and supported effort", () => {
+    const current = { ...baseline, effort: undefined };
+    const target = { ...models[1], api: "acp" as const, defaultEffortUnknown: true };
+    const patch = { providerId: target.providerId };
+    const input = { baseline: current, current, patch, models: [target], adapterKind: "plugin-acp", fastModeSupported: false };
+    expect(resolveSessionRuntimeProfile(input)).toEqual({ backendId: current.backendId, ...patch, modelId: target.modelId, fastMode: false });
+    expect(resolveSessionRuntimeProfile({ ...input, patch: { ...patch, effort: "low" } })).toMatchObject({ effort: "low" });
+    expect(resolveSessionRuntimeProfile({ ...input, current: { ...current, effort: "low" } })).toMatchObject({ effort: "low" });
+    expect(resolveSessionRuntimeProfile({ ...input, models: [{ ...target, defaultEffortUnknown: undefined, defaultEffort: "high" }] }))
+      .toMatchObject({ effort: "high" });
+  });
+
   it("uses a supported target default only for a Pi model switch without a reusable effort", () => {
     const current = { ...baseline, backendId: "custom-pi-node", effort: "minimal" };
     const target = { ...models[1], defaultEffort: "high" };

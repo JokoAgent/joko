@@ -56,6 +56,7 @@ export interface MobileModelRoute {
   readonly contextWindowSource?: "declared" | "estimated";
   readonly maximumOutputTokens: bigint;
   readonly efforts: readonly MobileEffortOption[];
+  readonly defaultEffortUnknown?: boolean;
   readonly supportsFastMode: boolean;
   readonly supportsUltrafastMode?: boolean;
   readonly source?: ModelSourceDescriptor;
@@ -454,6 +455,11 @@ export function filterMobileModelRoutes(
   ].some((value) => value.toLocaleLowerCase("en-US").includes(needle)));
 }
 
+export function defaultMobileModelEffort(route: Pick<MobileModelRoute, "efforts" | "defaultEffortUnknown">): string | undefined {
+  if (route.defaultEffortUnknown) return undefined;
+  return route.efforts.find(item => item.default)?.id ?? route.efforts[0]?.id;
+}
+
 export function defaultMobileModelSelection(
   controls: MobileRuntimeControls,
   route: MobileModelRoute
@@ -464,7 +470,7 @@ export function defaultMobileModelSelection(
     && route.efforts.some((effort) => effort.id === current.effortId)
     ? current.effortId
     : undefined;
-  const defaultEffort = route.efforts.find((effort) => effort.default)?.id ?? route.efforts[0]?.id;
+  const defaultEffort = defaultMobileModelEffort(route);
   return {
     ...(controls.unifiedSources ? { backendId: route.backendId } : {}),
     providerId: route.providerId,
@@ -716,6 +722,7 @@ function mobileModelRoute(
     ...(model.contextWindowSource === "declared" || model.contextWindowSource === "estimated" ? { contextWindowSource: model.contextWindowSource } : {}),
     maximumOutputTokens: model.maximumOutputTokens,
     efforts,
+    ...(model.defaultEffortUnknown ? { defaultEffortUnknown: true } : {}),
     supportsFastMode: model.supportsFastMode,
     supportsUltrafastMode: model.supportsUltrafastMode,
     ...(model.source ? { source: model.source } : {})

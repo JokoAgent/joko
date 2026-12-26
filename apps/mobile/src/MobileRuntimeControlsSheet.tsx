@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
 import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
-import { mobileModelSupportsSpeed, resolveMobileModelSpeed } from "./mobile-runtime-controls";
+import { defaultMobileModelEffort, mobileModelSupportsSpeed, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import {
   Keyboard,
   Modal,
@@ -644,7 +644,7 @@ function favoriteModelSelection(
     && route.efforts.some((effort) => effort.id === favorite.effortId)
     ? favorite.effortId
     : undefined;
-  const defaultEffort = route.efforts.find((effort) => effort.default)?.id ?? route.efforts[0]?.id;
+  const defaultEffort = defaultMobileModelEffort(route);
   return {
     ...(controls.unifiedSources ? { backendId: route.backendId } : {}),
     providerId: route.providerId,
@@ -678,7 +678,7 @@ function matchesFavorite(controls: MobileRuntimeControls, route: MobileModelRout
   configuration: MobileModelControlSelection): boolean {
   if (favorite.backendId !== route.backendId || favorite.providerId !== route.providerId || favorite.modelId !== route.modelId) return false;
   const defaultEffort = (route.canSetEffort ?? controls.canSetEffort)
-    ? route.efforts.find(item => item.default)?.id ?? route.efforts[0]?.id : undefined;
+    ? defaultMobileModelEffort(route) : undefined;
   return sameModelConfiguration(!favorite.effortId && defaultEffort ? { ...favorite, effortId: defaultEffort } : favorite, configuration);
 }
 

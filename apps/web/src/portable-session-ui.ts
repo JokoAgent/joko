@@ -1,3 +1,4 @@
+import { defaultModelEffort } from "./model-picker-preferences.js";
 import { capabilityNames, portableSessionNativeFormat } from "@joko/contracts";
 import type {
   AppSnapshot,
@@ -79,7 +80,7 @@ export function portableSessionExecutionForTarget(
   const effort = options.effortSelectable
     ? preferredEffort !== undefined && selectedModel?.efforts.includes(preferredEffort) === true
       ? preferredEffort
-      : selectedModel?.efforts[0]
+      : selectedModel && defaultModelEffort(selectedModel)
     : undefined;
   const defaultPermission = defaults?.permissionMode ?? snapshot.settings.policy.defaultMode;
   return {

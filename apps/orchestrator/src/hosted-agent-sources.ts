@@ -971,6 +971,7 @@ function fromModel(model: contract.ModelDescriptor): ProviderModel {
     api: model.api, contextWindow: number(model.contextWindowTokens), maxOutputTokens: number(model.maximumOutputTokens),
     supportsImages: model.inputModalities.includes(contract.ModelInputModality.IMAGE), thinkingLevels: model.effortLevels.map(level => level.effortId),
     ...(model.defaultEffort === undefined ? {} : { defaultEffort: model.defaultEffort }), supportsFastMode: model.supportsFastMode,
+    ...(model.defaultEffortUnknown ? { defaultEffortUnknown: true } : {}),
     supportsUltrafastMode: model.supportsUltrafastMode,
     ...(model.supportsTools === undefined ? {} : { supportsTools: model.supportsTools }),
     ...(model.description === undefined ? {} : { description: model.description }),

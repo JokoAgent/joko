@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { ModelSourceKind, decodeModelSpeed, foldDuplicateSubscriptionModels, type Snapshot } from "@joko/contracts";
-import { resolveMobileModelSpeed } from "./mobile-runtime-controls";
+import { defaultMobileModelEffort, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
 import { MobileModelSourceFilters, mobileModelFavoriteLabel, mobileModelSourceFilter } from "./MobileModelSourceFilters";
@@ -51,7 +51,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   const configurationFor = (model: MobileModelRoute, saved?: MobileNewTaskSourceSelection): MobileNewTaskSourceSelection => {
     const configuration = saved ?? (value?.backendId === model.backendId && value.providerId === model.providerId && value.modelId === model.modelId ? value : undefined);
     const configuredEffort = model.efforts.some(effort => effort.id === configuration?.effortId) ? configuration?.effortId : undefined;
-    const effort = model.canSetEffort ? configuredEffort ?? model.efforts.find(item => item.default)?.id ?? model.efforts[0]?.id : undefined;
+    const effort = model.canSetEffort ? configuredEffort ?? defaultMobileModelEffort(model) : undefined;
     return { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId,
       ...(effort ? { effortId: effort } : {}), fastMode: resolveMobileModelSpeed(model, configuration?.fastMode, model.canSetFastMode === true) };
   };

@@ -1,3 +1,4 @@
+import { defaultModelEffort } from "../model-picker-preferences.js";
 import { randomUuid } from "../web-crypto.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { partnerMessagingMessages } from '@joko/contracts';
@@ -1468,7 +1469,7 @@ function routeForModel(model: ModelView): PartnerModelRouteView {
     backendId: model.backendId,
     providerId: model.providerId,
     modelId: model.modelId,
-    ...(model.efforts[0] === undefined ? {} : { effort: model.efforts[0] }),
+    ...(defaultModelEffort(model) === undefined ? {} : { effort: defaultModelEffort(model) }),
     fastMode: false
   };
 }

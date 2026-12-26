@@ -117,6 +117,7 @@ export function readModelConfiguration(
 }
 
 export function defaultModelEffort(model: Pick<ModelView, "efforts" | "metadata">): string | undefined {
+  if (model.metadata?.defaultEffortUnknown) return undefined;
   const declared = model.metadata?.defaultEffort;
   return declared !== undefined && model.efforts.includes(declared) ? declared : model.efforts[0];
 }

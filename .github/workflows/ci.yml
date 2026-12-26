@@ -745,12 +745,12 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts src/session-host.test.ts src/hosted-agent-sources.test.ts src/session-runtime-control.test.ts -t 'effective conversation and speech outputs|only conversation outputs|unrestricted non-switching native default|publishes actual paired native sources|unqualified model to a conversation source'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-runtime-control.test.ts -t 'supported target default|keeps persistent effort'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-runtime-control.test.ts src/proto-mapper.test.ts -t 'supported target default|keeps persistent effort|unknown ACP default|exact effort defaults'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'reconciles required-thinking|reconciles optional-thinking'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/generation-smoke.test.ts -t 'restores the switched Pi reasoning'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-conversation/model-purpose.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/new-session-options.test.ts src/components/NewSessionPage.app-default-model.test.tsx
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts -t 'current Backend text routes'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts -t 'current Backend text routes|unknown engine default|advertised axes'
       - name: Verify a completed Nightly review across a host restart
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

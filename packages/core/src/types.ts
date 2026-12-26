@@ -505,6 +505,7 @@ export interface ProviderModel {
   readonly supportsUltrafastMode?: boolean;
   readonly thinkingLevels: readonly string[];
   readonly defaultEffort?: string;
+  readonly defaultEffortUnknown?: boolean;
   readonly displayThinkingLevels?: readonly string[];
   readonly description?: string;
   readonly declaredInputModalities?: readonly string[];

@@ -22,7 +22,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
   "inline media live", "inline media cold", "inline media superseded"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
@@ -122,7 +122,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"};\n` + ENGINE_SOURCE, "utf8");
+      : `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"}, reportEffort = ${scenario === "effort defaults"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -273,6 +273,24 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const models = async (id: string) => (await clients.session.getSession({ sessionId: id })).session?.modelCatalog?.models.map(model => model.key?.modelId);
     const switchModel = (id: string, model: string) => submit(clients.operation, connectionId, modelMutation(id, backendId, model, "", false));
     expect(await models(sessionId)).toEqual(["alpha", "beta"]);
+    if (scenario === "effort defaults") {
+      const read = async (id: string) => (await clients.session.getSession({ sessionId })).session?.modelCatalog?.models
+        .find(item => item.key?.modelId === id);
+      expect(await read("alpha")).toMatchObject({ defaultEffort: "high" });
+      expect((await read("alpha"))?.effortLevels.map(item => item.defaultLevel)).toEqual([false, false, true]);
+      const selected = await submit(clients.operation, connectionId, modelMutation(sessionId, backendId, "alpha", "low", false));
+      expect(selected.state, selected.error?.message).toBe(OperationState.SUCCEEDED);
+      expect((await clients.session.getSession({ sessionId })).session?.model?.effortId).toBe("low");
+      expect((await read("alpha"))?.defaultEffort).toBe("high");
+      const changed = await switchModel(sessionId, "beta");
+      expect(changed.state, changed.error?.message).toBe(OperationState.SUCCEEDED);
+      const beta = await read("beta");
+      expect(beta?.defaultEffortUnknown).toBe(true);
+      expect(beta?.defaultEffort).toBeUndefined();
+      expect(beta?.effortLevels.map(item => item.defaultLevel)).toEqual([false, false, false]);
+      await fixture.close();
+      return;
+    }
     for (const model of ["beta", "alpha"]) {
       const operation = await switchModel(sessionId, model);
       expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
@@ -893,6 +911,7 @@ async function callInstalled() {
   const result = await rpc(2, "tools/call", { name: "echo", arguments: { value: "request" } });
   return result.content[0].text;
 }
+let currentEffort = "high";
 function options() {
   const choice = value => ({ value, name: value, ...(engineRates ? { _meta: { joko: { referencePrice: {
     currency: "USD", inputPerMtok: 3, outputPerMtok: 7, cacheReadPerMtok: 0, cacheWritePerMtok: 4
@@ -900,7 +919,9 @@ function options() {
   const choices = nativeId === "managed-acp-session" || mediaRecovery
     ? [{ group: "general", name: "General", options: [choice("alpha")] }, { group: "special", name: "Special", options: [choice("beta"), choice("alpha")] }]
     : [choice("gamma"), choice("delta")];
-  return [{ id: "model", name: "Model", type: "select", category: "model", currentValue: model, options: choices }];
+  return [{ id: "model", name: "Model", type: "select", category: "model", currentValue: model, options: choices },
+    ...(reportEffort ? [{ id: "reasoning_effort", name: "Effort", type: "select", currentValue: currentEffort,
+      options: ["low", "medium", "high"].map(choice) }] : [])];
 }
 let mode = "new", permissionPrompt, cancelledPrompt, challengeCase, probeCount;
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
@@ -991,6 +1012,10 @@ input.on("line", line => {
     respond(id, { sessionId: nativeId, configOptions: options(), ...(snapshot
       ? { _meta: { joko: { contextSnapshot: { snapshotId: snapshot.snapshotId } } } } : {}) });
   } else if (method === "session/set_config_option") {
+    if (reportEffort && params.sessionId === nativeId && params.configId === "reasoning_effort") {
+      currentEffort = params.value;
+      return respond(id, { configOptions: options() });
+    }
     if (params.sessionId !== nativeId || params.configId !== "model") throw new Error("Wrong model owner");
     model = params.value;
     appendFileSync(join(cwd, "acp-models.txt"), nativeId + " " + model + "\\n");
