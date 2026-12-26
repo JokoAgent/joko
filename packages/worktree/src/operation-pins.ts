@@ -70,6 +70,10 @@ export async function operationPinCommit(path: string, admin: string, heads: rea
     if (mode !== "160000") candidates.add(oid);
   }
 
+  return recoveryPinCommit(path, candidates, "Recovery objects for an interrupted Git operation", control);
+}
+
+export async function recoveryPinCommit(path: string, candidates: ReadonlySet<string>, message: string, control: WorktreeOperationControl): Promise<string> {
   const result = await runGit(["cat-file", "--batch-check=%(objectname) %(objecttype)"], path, control,
     { input: [...candidates].join("\n") + "\n" });
   const trees = new Set<string>();
@@ -85,7 +89,7 @@ export async function operationPinCommit(path: string, admin: string, heads: rea
   if (!objectId.test(tree)) throw invalid();
   const author = "Joko Workspace Snapshot <workspace-snapshot@invalid.example> 1 +0000";
   const commit = [`tree ${tree}`, ...[...parents].sort().map(oid => `parent ${oid}`), `author ${author}`,
-    `committer ${author}`, "", "Recovery objects for an interrupted Git operation", ""].join("\n");
+    `committer ${author}`, "", message, ""].join("\n");
   const pin = (await runGit(["hash-object", "-w", "-t", "commit", "--stdin"], path, control, { input: commit })).stdout.trim();
   if (!objectId.test(pin)) throw invalid();
   return pin;

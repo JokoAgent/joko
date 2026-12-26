@@ -797,6 +797,12 @@ jobs:
             if [ ! -s "$JOKO_MOUNTED_WEB_DIR/index.html" ]; then pnpm --filter @joko/web build; fi
             pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-inbox-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/task-inbox-mounted-browser.log"
           fi
+      - name: Verify exact live checkout hibernation, historical Git state and interrupted recovery
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        timeout-minutes: 8
+        shell: bash
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'hibernat|archives tracked, staged|transfers an archived snapshot|rechecks archive restore references'
+
       - name: Verify diverged worktree observations, archive restores and confirmed branch operations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -2273,6 +2279,12 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'archive restore references|sparse profile|substituted checkout|unrelated disconnected|resumes partial Git removal'
+
+      - name: Hibernate clean, dirty and sparse worktrees and restore the exact lease on Windows
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
+        timeout-minutes: 8
+        shell: bash
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'hibernat|archives tracked, staged|transfers an archived snapshot'
 
       - name: Restore offline Git LFS contents and the original index on Windows
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

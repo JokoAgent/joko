@@ -81,7 +81,7 @@ function archivePath(entry: ManagedWorktreeEntry): string {
   return join(dirname(entry.path), `operation-${entry.id}`);
 }
 
-async function checkoutRegistration(repositoryRoot: string, path: string, control: WorktreeOperationControl) {
+export async function checkoutRegistration(repositoryRoot: string, path: string, control: WorktreeOperationControl) {
   const gitfile = await readGitPath(join(path, ".git"));
   if (!gitfile.startsWith("gitdir: ")) throw changed();
   const admin = resolve(path, gitfile.slice(8));

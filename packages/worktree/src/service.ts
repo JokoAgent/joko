@@ -6,6 +6,10 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
 import { restoreMissingWorktreeBranch, runGit } from "./git.js";
 import {
+  hibernationHistory, inspectHibernationSource, keepPrivateHistory, releasePrivateHistory, restorePrivateHistory,
+  verifyHibernateBytes, verifyPrivateHistory
+} from "./hibernate.js";
+import {
   applySparseProfile, assertSparseCheckout, inheritedSparseSelection, listSparseProfiles, requireSparseProfile, sameSparseProfile, validSparseSelection
 } from "./sparse-profiles.js";
 import {
@@ -16,7 +20,7 @@ import {
 } from "./read-only-git.js";
 import { assertPooledIncludes, assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
 import { lfsArchive, pinLfsArchive, releaseLfsArchive, restoreLfsArchive, transferLfsToStash, verifyLfsArchive } from "./lfs-recovery.js";
-import { cancelWorktreeSourceUses, withWorktreeSourceLock } from "./source-use.js";
+import { cancelWorktreeSourceUses, withWorktreeSourceLock, worktreeSourceInUse } from "./source-use.js";
 import { assertCheckoutRegistration, hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
   needsOperationCheckout, prepareOperationArchive } from "./operation-checkout.js";
 import { deferRecycle, newRecyclePolicy, recycleFailureReason } from "./recycle-policy.js";
@@ -45,6 +49,7 @@ import {
   validateOrdinaryDirectory,
   WORKTREE_STATE_SIZE_ERROR,
   WorktreeStateStore,
+  type HibernationHistory,
   type ManagedWorktreeEntry
 } from "./state.js";
 import {
@@ -57,6 +62,8 @@ import {
   type WorktreeCwdDetection,
   type WorktreeDeriveRequest,
   type WorktreeExactReleaseRequest,
+  type WorktreeHibernateOptions,
+  type WorktreeHibernation,
   type WorktreeInitialization,
   type WorktreeInitializeOptions,
   type WorktreeLease,
@@ -188,6 +195,11 @@ export class EphemeralWorktreeService {
             continue;
           }
           if (retained.has(entry.sessionId)) {
+            if (hibernationHistory(entry)) {
+              // A live hibernated task must wake only for an authorized use of its exact lease.
+              records.push(sweepRecord(entry, "preserved", "hibernated"));
+              continue;
+            }
             const { entry: active } = await this.#restoreEntry(entry, control, options);
             records.push(sweepRecord(active, "preserved", "live_session"));
             continue;
@@ -375,6 +387,9 @@ export class EphemeralWorktreeService {
       const accepted = validateAcquireRequest(request);
       const store = this.#requireStore();
       const existing = store.entries().find((entry) => entry.sessionId === accepted.sessionId);
+      if (existing && hibernationHistory(existing) && !options?.expectedLease) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "Waking the hibernated checkout requires its exact original lease.");
+      }
       if (options?.expectedLease && (!existing || existing.status === "creating"
         || !sameExactReleaseLease(leaseFromEntry(existing), validateExactReleaseRequest(options.expectedLease)))) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The original Session worktree is no longer available.");
@@ -664,6 +679,7 @@ export class EphemeralWorktreeService {
         }
         await this.#assertRecordedBranchTip(entry, control);
         await verifyLfsArchive(entry, control);
+        await verifyPrivateHistory(entry, control);
         if (entry.pendingOwnerRefTransition !== undefined || entry.checkoutCleanup !== undefined
           || entry.deletionTransfer !== undefined) {
           throw new WorktreeServiceError(
@@ -699,6 +715,102 @@ export class EphemeralWorktreeService {
         "SESSION_CONFLICT",
         "The Session worktree is changing ownership."
       );
+    });
+  }
+
+  /** Includes interrupted captures. Only acquire with the same exact lease can consume their recovery records. */
+  isHibernatingExact(input: WorktreeExactReleaseRequest): boolean {
+    if (!this.#initialized || this.#disposed) return false;
+    const entry = this.#store?.get(input.leaseId);
+    return !!entry && !entry.pool && !!hibernationHistory(entry) && sameExactReleaseLease(leaseFromEntry(entry), input);
+  }
+
+  /** One-shot admission. No pending recycle intent survives a declined request. */
+  hibernateExact(input: WorktreeExactReleaseRequest, options: WorktreeHibernateOptions): Promise<WorktreeResult<WorktreeHibernation>> {
+    return this.#serialize(options, true, async control => {
+      const accepted = validateExactReleaseRequest(input);
+      if (typeof options?.checkReferences !== "function" || options.requireClean !== undefined && typeof options.requireClean !== "boolean"
+        || options.lastFileActivityCutoff !== undefined && !Number.isSafeInteger(options.lastFileActivityCutoff)) {
+        throw invalidArgument("hibernate", "An exact checkout and verified task ownership are required.");
+      }
+      const store = this.#requireStore();
+      const owner = (): ManagedWorktreeEntry => {
+        const entry = store.get(accepted.leaseId);
+        if (!entry || entry.pool || entry.recycle || !sameExactReleaseLease(leaseFromEntry(entry), accepted)) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The task does not exclusively own the requested checkout.");
+        }
+        return entry;
+      };
+      const admit = async () => {
+        control.check();
+        if (await options.checkReferences(leaseFromEntry(owner())) !== true) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree is in use or its references cannot be verified.");
+        }
+        control.check();
+      };
+      const receipt = async (alreadyHibernated: boolean) => {
+        const entry = owner(), snapshot = entry.archiveSnapshot;
+        if (!snapshot || snapshot.kind === "operation" || !snapshot.history || entry.status !== "preserved" || entry.checkoutRemoval
+          || entry.checkoutCleanup || entry.pendingOwnerRefTransition || entry.deletionTransfer || await pathExists(entry.path)) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree is not durably hibernated.");
+        }
+        await this.#validatedArchiveSnapshot(entry, control);
+        await verifyLfsArchive(entry, control);
+        await verifyPrivateHistory(entry, control);
+        if (options.requireClean && snapshot.kind === "dirty") throw dirtyHibernation();
+        return Object.freeze({ snapshotHead: snapshot.branchHeadSha, dirtyArchived: snapshot.kind === "dirty", alreadyHibernated });
+      };
+      await this.#validateManagedRecord(owner());
+      return withWorktreeSourceLock(owner().path, async () => {
+        await admit();
+        const original = owner();
+        if (original.status === "preserved") return receipt(true);
+        if (original.status !== "active" || original.archiveSnapshot || original.checkoutRemoval || await worktreeSourceInUse(original.path)) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree is changing ownership.");
+        }
+        await this.#validateCheckout(original, control);
+        await this.#validatedArchiveSnapshot(original, control);
+        const inspect = (cutoff?: number) => inspectHibernationSource(original, control, cutoff);
+        const source = await inspect(options.lastFileActivityCutoff);
+        const checkSource = async (cutoff?: number) => {
+          await admit();
+          if (JSON.stringify(await inspect(cutoff)) !== JSON.stringify(source)) {
+            throw new WorktreeServiceError("SESSION_CONFLICT", "The original checkout or its private Git history changed.");
+          }
+        };
+        const clean = () => isWorktreeCompletelyClean(original.path, control, original.source.sparseProfile);
+        const dirty = !(await clean());
+        if (dirty && options.requireClean) throw dirtyHibernation();
+        const sha = dirty ? await this.#createDirtySnapshotObject(original, control, true) : undefined;
+        if (dirty && !sha) throw dirtyHibernation();
+        await verifyHibernateBytes(original, source.head, sha, control);
+        await checkSource(options.lastFileActivityCutoff);
+        if (!await this.#sourceSnapshotStillCurrent(original, source.head, sha, control)) throw dirtyHibernation();
+        if (sha) {
+          await this.#recordDirtyArchive(original, sha, control, undefined, source.history);
+          await runGit(["update-ref", snapshotRefFor(original.sessionId), sha, ""], original.repositoryRoot, control);
+          await this.#clearPendingOwnerRef(original, control);
+        } else await this.#recordCleanArchive(original, control, source.history);
+        await verifyPrivateHistory(owner(), control);
+        await verifyLfsArchive(owner(), control, true);
+        await checkSource(options.lastFileActivityCutoff);
+        if (sha) {
+          await this.#recordCheckoutCleanup(owner(), sha, control);
+          await this.#finishCheckoutCleanup(owner(), sha, control, "capture");
+        }
+        if (!await clean()) throw dirtyHibernation();
+        const checkoutRemoval = await captureWorktreeRemovalEvidence(original.path, control);
+        await store.set(preservedEntry({ ...owner(), checkoutRemoval }, this.#now()), control);
+        await this.#destroyLockedEntry(owner(), control, async () => {
+          await verifyPrivateHistory(owner(), control);
+          await checkSource(options.lastFileActivityCutoff);
+          await assertTrackedCheckoutBytes(original.path, source.head, control, original.source.sparseProfile, true);
+          await admit();
+          if (JSON.stringify(await captureWorktreeRemovalEvidence(original.path, control)) !== JSON.stringify(checkoutRemoval)) throw dirtyHibernation();
+          if (!await clean() || await pathExists(join(original.path, ".worktree-keep"))) throw dirtyHibernation();
+        });
+        return receipt(false);
+      }, control.signal);
     });
   }
 
@@ -1082,6 +1194,7 @@ export class EphemeralWorktreeService {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The interrupted Git LFS restore must be resumed first.");
     }
     await verifyLfsArchive(current, control);
+    await verifyPrivateHistory(current, control);
     let snapshotSha = retainForRestore
       ? await this.#prepareSnapshotForRestore(current, control)
       : await this.#snapshotForDeletion(current, control);
@@ -1113,6 +1226,7 @@ export class EphemeralWorktreeService {
       }
       await store.delete(current.id, control);
       await releaseLfsArchive(current, control);
+      await releasePrivateHistory(current, control);
       await this.#removeEmptyRepositoryDirectory(current);
       return Object.freeze({ status: "destroyed", pathRemoved: true, branchPreserved: true });
     }
@@ -1224,6 +1338,7 @@ export class EphemeralWorktreeService {
     }
     await store.delete(current.id, control);
     await releaseLfsArchive(current, control);
+    await releasePrivateHistory(current, control);
     await this.#removeEmptyRepositoryDirectory(current);
     let branchPreserved = result.branchPreserved;
     if (deleteUnmodifiedBranch && result.pathRemoved && current.branch.startsWith(`${MANAGED_BRANCH_PREFIX}/`)
@@ -1357,6 +1472,7 @@ export class EphemeralWorktreeService {
     }
     const lfs = lfsArchive(current);
     await verifyLfsArchive(current, control);
+    await verifyPrivateHistory(current, control);
     const selection = current.source.sparseProfile;
     const profile = selection && ((lfs && current.checkoutRemoval) || !(await pathExists(current.path)))
       ? await requireSparseProfile(current.repositoryRoot, selection, control) : undefined;
@@ -1374,6 +1490,7 @@ export class EphemeralWorktreeService {
       }
       await this.#validateCheckout(current, control);
       await verifyLfsArchive(current, control, true);
+      await restorePrivateHistory(current, false, control);
       if (selection) await assertSparseCheckout(current.path, selection, control);
       if (await attachedWorktreeBranch(current.path, control) !== current.branch
         || !(await this.#snapshotMatchesWorktree(current, current.archiveSnapshot.sha, control))) {
@@ -1394,6 +1511,7 @@ export class EphemeralWorktreeService {
       };
       await store.set(active, control);
       await releaseLfsArchive(current, control);
+      await releasePrivateHistory(current, control);
       return { entry: active };
     }
     const snapshotSha = await this.#prepareSnapshotForRestore(current, control);
@@ -1483,6 +1601,7 @@ export class EphemeralWorktreeService {
       if (branchWasMissing && await worktreeHeadCommit(current.path, control) !== current.archiveSnapshot?.branchHeadSha) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The restored Session worktree does not use the archived commit.");
       }
+      await restorePrivateHistory(current, !pathAvailable, control);
       if (lfs) {
         if (current.status === "restoring") {
           await checkReferences();
@@ -1522,10 +1641,14 @@ export class EphemeralWorktreeService {
       }
       await this.#validateCheckout(current, control);
       await checkReferences();
+      if (hibernationHistory(current)) {
+        await verifyHibernateBytes(current, current.archiveSnapshot!.branchHeadSha, snapshotSha, control);
+        await restorePrivateHistory(current, false, control);
+      }
       if (recoveryRecord.status === "restored" && snapshotSha !== undefined) {
         await this.#deleteSnapshotRef(current, snapshotSha, control);
       }
-      await copyWorktreeIncludeFiles(current.repositoryRoot, current.path, control);
+      if (!hibernationHistory(current)) await copyWorktreeIncludeFiles(current.repositoryRoot, current.path, control);
       active = {
         ...current,
         status: "active" as const,
@@ -1543,9 +1666,10 @@ export class EphemeralWorktreeService {
       throw error;
     }
     await releaseLfsArchive(current, control);
+    await releasePrivateHistory(current, control);
     // The archive is consumed before moving its branch, so recovery never expects the old tip after a restart.
     let mergedRefresh: WorktreeMergedRefreshNotice | undefined;
-    if (this.#recycle && !pathAvailable
+    if (this.#recycle && !pathAvailable && !hibernationHistory(current)
       && (current.archiveSnapshot?.kind === "clean" || current.archiveSnapshot?.kind === "dirty")
       && mayRefreshMergedArchive?.()) {
       mergedRefresh = await this.#refreshMergedArchive(active, current.archiveSnapshot.branchHeadSha, mayRefreshMergedArchive, control);
@@ -2053,12 +2177,17 @@ export class EphemeralWorktreeService {
     control: WorktreeOperationControl
   ): Promise<void> {
     const changed = lfsArchive(prior)?.lfsReceipt !== lfsArchive(next)?.lfsReceipt;
+    const history = hibernationHistory(next);
+    const newPin = history && !hibernationHistory(prior);
     try {
+      if (history && newPin) await keepPrivateHistory(next, history, control);
       await this.#requireStore().set(next, control);
     } catch (error) {
       // The new pin never became authoritative. In particular cancellation
       // must not discard the old archive or strand a new copy of a large file.
       if (changed) await releaseLfsArchive(next, new WorktreeOperationControl(undefined, CREATION_ROLLBACK_TIMEOUT_MS, this.#now))
+        .catch(() => undefined);
+      if (newPin) await releasePrivateHistory(next, new WorktreeOperationControl(undefined, CREATION_ROLLBACK_TIMEOUT_MS, this.#now))
         .catch(() => undefined);
       throw error;
     }
@@ -2067,7 +2196,8 @@ export class EphemeralWorktreeService {
 
   async #recordCleanArchive(
     entry: ManagedWorktreeEntry,
-    control: WorktreeOperationControl
+    control: WorktreeOperationControl,
+    history?: HibernationHistory
   ): Promise<ManagedWorktreeEntry> {
     const store = this.#requireStore();
     const current = store.get(entry.id) ?? entry;
@@ -2079,7 +2209,8 @@ export class EphemeralWorktreeService {
     const lfsReceipt = await pinLfsArchive(current, snapshot, control);
     const recorded = {
       ...current,
-      archiveSnapshot: { ...snapshot, ...(lfsReceipt && { lfsReceipt }) },
+      archiveSnapshot: { ...snapshot, ...(lfsReceipt && { lfsReceipt }), ...(history && { history }) },
+      ...(history && { status: "preserved" as const }),
       pendingOwnerRefTransition: undefined,
       checkoutCleanup: undefined,
       checkoutRemoval: undefined,
@@ -2094,10 +2225,12 @@ export class EphemeralWorktreeService {
     entry: ManagedWorktreeEntry,
     sha: string,
     control: WorktreeOperationControl,
-    previousSha?: string
+    previousSha?: string,
+    history?: HibernationHistory
   ): Promise<ManagedWorktreeEntry> {
     const store = this.#requireStore();
     const current = store.get(entry.id) ?? entry;
+    if (hibernationHistory(current)) throw new WorktreeServiceError("SESSION_CONFLICT", "Restore the hibernated checkout before recapturing it.");
     const snapshotBranchHeadSha = await this.#snapshotBranchHeadSha(current, sha, control);
     const branchHeadSha = current.archiveSnapshot?.branchHeadSha ?? snapshotBranchHeadSha;
     if (snapshotBranchHeadSha !== branchHeadSha) {
@@ -2110,7 +2243,8 @@ export class EphemeralWorktreeService {
     const lfsReceipt = await pinLfsArchive(current, snapshot, control);
     const recorded = {
       ...current,
-      archiveSnapshot: { ...snapshot, ...(lfsReceipt && { lfsReceipt }) },
+      archiveSnapshot: { ...snapshot, ...(lfsReceipt && { lfsReceipt }), ...(history && { history }) },
+      ...(history && { status: "preserved" as const }),
       pendingOwnerRefTransition: {
         sha,
         ...(previousSha === undefined ? {} : { previousSha })
@@ -2191,8 +2325,11 @@ export class EphemeralWorktreeService {
     };
     const reset = await needsReset();
     await verifyLfsArchive(current, control, phase === "capture");
-    if (phase === "resume") await assertTrackedCheckoutBytes(current.path, reset ? snapshotSha : `${snapshotSha}^1`, control, current.source.sparseProfile);
-    await cleanCapturedUntrackedFiles(current.path, snapshotSha, control, phase === "resume");
+    const hibernating = !!hibernationHistory(current);
+    if (phase === "resume" || hibernating) {
+      await assertTrackedCheckoutBytes(current.path, reset ? snapshotSha : `${snapshotSha}^1`, control, current.source.sparseProfile, hibernating);
+    }
+    await cleanCapturedUntrackedFiles(current.path, snapshotSha, control, phase === "resume" || hibernating);
     if (reset && await needsReset()) {
       await this.#assertRecordedBranchTip(current, control);
       if (await attachedWorktreeBranch(current.path, control) !== current.branch ||
@@ -2200,7 +2337,9 @@ export class EphemeralWorktreeService {
         (await runGit(["ls-files", "--others", "-z"], current.path, control)).stdout !== "") {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout changed before its tracked files could be reset.");
       }
-      await runGit(["reset", "--hard", "HEAD"], current.path, control);
+      // read-tree restores only the index and files. A hard reset would also rewrite ORIG_HEAD and logs/HEAD.
+      await runGit(hibernating ? ["read-tree", "--reset", "-u", "--no-recurse-submodules", "HEAD"] :
+        ["reset", "--hard", "HEAD"], current.path, control);
     }
     if (!(await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile))) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout could not be cleaned without losing recovery authority.");
@@ -2374,12 +2513,15 @@ export class EphemeralWorktreeService {
 
   async #destroyLockedEntry(
     entry: ManagedWorktreeEntry,
-    control: WorktreeOperationControl
+    control: WorktreeOperationControl,
+    beforeRemove?: () => Promise<void>
   ): Promise<DestructionResult> {
     const store = this.#requireStore();
     const current = store.get(entry.id) ?? entry;
     await this.#validateManagedRecord(current);
-    if (await cancelWorktreeSourceUses(current.path)) throw new WorktreeServiceError("SESSION_CONFLICT", "The project worktree is still in use.");
+    if (await (beforeRemove ? worktreeSourceInUse : cancelWorktreeSourceUses)(current.path)) {
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The project worktree is still in use.");
+    }
     const destroying: ManagedWorktreeEntry = {
       ...current,
       status: "destroying",
@@ -2415,6 +2557,7 @@ export class EphemeralWorktreeService {
         if (await hasGitOperation(destroying.path, control)) {
           throw new WorktreeServiceError("SESSION_CONFLICT", "A Git operation started before worktree removal.");
         }
+        await beforeRemove?.();
         await runGit(["worktree", "remove", destroying.path], destroying.repositoryRoot, control);
       } catch (error) {
         if (isTerminalError(error)) throw error;
@@ -2775,6 +2918,10 @@ function preservedEntry(entry: ManagedWorktreeEntry, updatedAt: number): Managed
 }
 
 class RecycleInUseError extends Error {}
+
+function dirtyHibernation(): WorktreeServiceError {
+  return new WorktreeServiceError("SESSION_CONFLICT", "The checkout has uncommitted changes or could not be verified clean for hibernation.");
+}
 
 function recycleRecord(entry: ManagedWorktreeEntry): WorktreeRecycleRecord {
   if (entry.recycle === undefined) throw new WorktreeServiceError("STATE_CORRUPT", "The worktree has no recycle intent.");

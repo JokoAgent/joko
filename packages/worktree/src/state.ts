@@ -25,9 +25,22 @@ export type ManagedWorktreeStatus =
   | "restored"
   | "restoring";
 
+/** Private checkout history never leaves the local owner store. Its Git pin
+ * protects the referenced objects without copying log contents into Git. */
+export interface HibernationHistory {
+  readonly pinSha: string;
+  readonly files: readonly (string | null)[];
+}
+
+interface ArchivedCheckout {
+  readonly branchHeadSha: string;
+  readonly lfsReceipt?: string;
+  readonly history?: HibernationHistory;
+}
+
 export type ManagedWorktreeArchiveSnapshot =
-  | { readonly kind: "clean"; readonly branchHeadSha: string; readonly lfsReceipt?: string }
-  | { readonly kind: "dirty"; readonly sha: string; readonly branchHeadSha: string; readonly lfsReceipt?: string }
+  | (ArchivedCheckout & { readonly kind: "clean" })
+  | (ArchivedCheckout & { readonly kind: "dirty"; readonly sha: string })
   | OperationCheckoutArchive;
 
 /** Git continues to own the interrupted operation in this exact linked checkout. */
@@ -463,8 +476,20 @@ function validateArchiveSnapshot(value: unknown): ManagedWorktreeArchiveSnapshot
   if (receipt !== undefined && (value["kind"] === "operation" || typeof receipt !== "string" || !/^[a-f0-9]{64}$/u.test(receipt))) {
     throw new WorktreeServiceError("STATE_CORRUPT", "The Git LFS recovery receipt is invalid.");
   }
-  const recovery = receipt === undefined ? {} : { lfsReceipt: receipt };
-  const keys = Object.keys(value).length - (receipt === undefined ? 0 : 1);
+  const raw = value["history"];
+  let history: HibernationHistory | undefined;
+  if (raw !== undefined) {
+    const pinSha = isRecord(raw) ? validateOptionalObjectId(raw["pinSha"]) : undefined;
+    if (!isRecord(raw) || !pinSha || value["kind"] === "operation" || Object.keys(raw).length !== 2
+      || !Array.isArray(raw["files"]) || raw["files"].length !== 3
+      || !raw["files"].every((file: unknown) => file === null || typeof file === "string" && Buffer.from(file, "base64").toString("base64") === file)
+      || raw["files"].reduce((n: number, file: string | null) => n + (file ? Buffer.byteLength(file, "base64") : 0), 0) > 2 * 1024 * 1024) {
+      throw new WorktreeServiceError("STATE_CORRUPT", "The hibernated checkout history is invalid.");
+    }
+    history = Object.freeze({ pinSha, files: Object.freeze([...raw["files"]]) });
+  }
+  const recovery = { ...(receipt === undefined ? {} : { lfsReceipt: receipt }), ...(history && { history }) };
+  const keys = Object.keys(value).length - Object.keys(recovery).length;
   if (value["kind"] === "clean" && keys === 2) {
     return { kind: "clean", branchHeadSha, ...recovery };
   }

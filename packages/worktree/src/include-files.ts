@@ -271,7 +271,8 @@ async function checkoutFileDigest(path: string, control: WorktreeOperationContro
 
 // A clean filter can map different bytes to one blob. Compare with the bytes
 // Git actually checks out, including line endings and symlink representation.
-async function assertIndexCheckoutBytes(root: string, indexFile: string, paths: readonly string[], control: WorktreeOperationControl): Promise<void> {
+async function assertIndexCheckoutBytes(root: string, indexFile: string, paths: readonly string[], control: WorktreeOperationControl,
+  requireMode = false): Promise<void> {
   const expected = join(dirname(indexFile), "checkout");
   await mkdir(expected);
   const prefix = expected.split(sep).join("/") + "/";
@@ -286,13 +287,18 @@ async function assertIndexCheckoutBytes(root: string, indexFile: string, paths: 
       await ordinaryParents(root, path, false);
       const [actual, archived] = await Promise.all([checkoutFileDigest(path, control), checkoutFileDigest(reference, control)]);
       if (actual !== archived) throw checkoutBytesChanged();
+      if (requireMode) {
+        const [file, restored] = await Promise.all([lstat(path), lstat(reference)]);
+        if (file.nlink !== 1 || process.platform !== "win32" && file.mode !== restored.mode) throw checkoutBytesChanged();
+      }
       await unlink(reference);
     }
   }
 }
 
 export async function assertTrackedCheckoutBytes(
-  root: string, tree: string, control: WorktreeOperationControl, sparseProfile?: WorktreeSparseProfileSelection
+  root: string, tree: string, control: WorktreeOperationControl, sparseProfile?: WorktreeSparseProfileSelection, requireMode = false,
+  verifiedLfs?: ReadonlySet<string>
 ): Promise<void> {
   const cones = sparseProfile && await assertSparseCheckout(root, sparseProfile, control);
   const temp = await mkdtemp(join(tmpdir(), "joko-worktree-tracked-"));
@@ -304,10 +310,11 @@ export async function assertTrackedCheckoutBytes(
     for (const entry of listing.stdout.split("\0")) {
       if (!entry.startsWith("100") && !entry.startsWith("120000 ")) continue;
       const key = entry.slice(entry.indexOf("\t") + 1);
+      if (verifiedLfs?.has(key)) continue;
       if (cones && await absentOutsideSparseCheckout(root, key, cones, control)) continue;
       paths.push(key);
     }
-    await assertIndexCheckoutBytes(root, indexFile, paths, control);
+    await assertIndexCheckoutBytes(root, indexFile, paths, control, requireMode);
   } finally { await rm(temp, { recursive: true, force: true, maxRetries: 3 }); }
 }
 

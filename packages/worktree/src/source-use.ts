@@ -341,6 +341,15 @@ export async function acquireWorktreeSourceUse(projectRoot: string, ownerId: str
 
 /** Called inside the same physical lock before release, restore or startup removal. */
 export async function cancelWorktreeSourceUses(root: string): Promise<boolean> {
+  return inspectSourceUses(root, true);
+}
+
+/** Voluntary hibernation may refuse a busy source but must not interrupt its writer. */
+export async function worktreeSourceInUse(root: string): Promise<boolean> {
+  return inspectSourceUses(root, false);
+}
+
+async function inspectSourceUses(root: string, cancel: boolean): Promise<boolean> {
   const source = await ownedSource(root).catch(error => { if (missing(error)) return undefined; throw error; });
   if (!source) return false;
   const directory = useDirectory(source);
@@ -352,8 +361,9 @@ export async function cancelWorktreeSourceUses(root: string): Promise<boolean> {
     await validateOrdinaryDirectory(directory, "STORAGE_UNSAFE", "The project source lease directory changed unsafely.");
     files = await readdir(directory);
   } catch (error) { if (missing(error)) return false; throw error; }
+  if (!files.length) return false;
+  if (!cancel) return true;
   const pins = files.filter(file => file.endsWith(".json"));
-  if (pins.length === 0 && files.length === 0) return false;
   for (const file of pins.slice(0, 1_024)) {
     if (!UUID.test(file.slice(0, -5))) continue;
     const flag = await open(join(directory, `${file}.cancel`), "wx", 0o600).catch(error => {

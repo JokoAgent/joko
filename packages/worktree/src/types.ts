@@ -203,6 +203,20 @@ export interface WorktreeReleaseOptions extends WorktreeCallOptions {
   readonly deleteUnmodifiedBranch?: boolean;
 }
 
+export interface WorktreeHibernateOptions extends WorktreeCallOptions {
+  readonly requireClean?: boolean;
+  /** Automatic project maintenance also protects newly changed files. */
+  readonly lastFileActivityCutoff?: number;
+  /** Revalidate current task, physical aliases, pending schedules and live owners under the checkout lock. */
+  readonly checkReferences: (lease: WorktreeLease) => Promise<boolean>;
+}
+
+export interface WorktreeHibernation {
+  readonly snapshotHead: string;
+  readonly dirtyArchived: boolean;
+  readonly alreadyHibernated: boolean;
+}
+
 /** Exact durable lease identity used when replaying an already-authorized
  * destructive release. A missing owner is success only when its former path
  * is also absent; a different lease or surviving path fails closed. */

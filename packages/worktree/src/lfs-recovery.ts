@@ -161,7 +161,9 @@ export async function verifyLfsArchive(entry: ManagedWorktreeEntry, control: Wor
       await ordinaryParents(entry.path, path, false);
       await assertAsset(path, file, control, false);
     }
+    return new Set(files.map(file => file.path));
   }
+  return undefined;
 }
 
 /** Raw objects stay outside every Git ref, pack and shared LFS cache. */
