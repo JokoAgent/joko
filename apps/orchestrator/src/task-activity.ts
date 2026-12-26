@@ -58,17 +58,17 @@ export class TaskActivityRegistry {
     this.#publish(this.#snapshot.activeDevices, this.#snapshot.activeCollaborationLeadSessionIds, true);
   }
   /** This union is private to the service. Missing or stale coverage blocks unattended writes. */
-  archiveProtection(): { ready: boolean; protectedIds: ReadonlySet<string> } {
+  archiveProtection(): { ready: boolean; viewed: ReadonlySet<string>; drafts: ReadonlySet<string> } {
     let ready = this.#views.size > 0;
-    const protectedIds = new Set<string>();
+    const viewed = new Set<string>(), drafts = new Set<string>();
     for (const view of this.#views.values()) {
       try { this.#authority.current(view.authority); }
       catch { ready = false; continue; }
       if (!view.protection?.ready) ready = false;
-      for (const id of view.sessions) protectedIds.add(id);
-      for (const id of view.protection?.draftSessionIds ?? []) protectedIds.add(id);
+      for (const id of view.sessions) viewed.add(id);
+      for (const id of view.protection?.draftSessionIds ?? []) drafts.add(id);
     }
-    return { ready, protectedIds };
+    return { ready, viewed, drafts };
   }
   close(): void {
     this.#protectionChanged = undefined;

@@ -17,7 +17,7 @@ interface Batch { expiresAt: number; entries: Map<string, bigint> }
 interface Ports {
   store: OperationalStore;
   activity: TaskActivityRegistry;
-  host: Pick<SessionHost, "canArchiveIdleTask" | "archiveIdleTask">;
+  host: Pick<SessionHost, "canArchiveIdleTask" | "archiveIdleTask" | "prepareIdleTaskArchive" | "idleTaskArchiveBlocker">;
   hasTerminal(sessionId: string): boolean;
   activePartner(partnerId: string): boolean;
   now?: () => number;
@@ -118,6 +118,53 @@ export class TaskArchiveManager {
     return { state: this.state(), restored: result.value.restored };
   }
 
+  /** A requested safe archive ignores retention age. Direct takeover and an
+   * unresolved error at the end of the current branch still keep a task open. */
+  #safeSkip(row: StoredSession | undefined, hostVerified = false): string | undefined {
+    if (!row) return "not_found";
+    const { id, archived, pinned, deletedAt } = row.descriptor;
+    if (deletedAt !== undefined) return "deleted";
+    if (archived) return "already_archived";
+    if (pinned) return "pinned";
+    const { store, activity, host, hasTerminal } = this.ports;
+    const protection = activity.archiveProtection();
+    if (protection.viewed.has(id)) return "viewed";
+    if (protection.drafts.has(id) || store.taskArchiveGuard(id).draft) return "draft";
+    if (hasTerminal(id)) return "running";
+    const reason = !hostVerified && host.idleTaskArchiveBlocker(row);
+    if (reason) return reason;
+    if (!protection.ready || this.#closed) return "unknown";
+    const tail = store.safeTaskArchiveHistory(id);
+    return tail.errorTail ? "error" : tail.userEngaged ? "user_engaged" : undefined;
+  }
+
+  async archiveSafely(ids: readonly string[], assertCurrent: () => void) {
+    const { store, host } = this.ports;
+    const steps: Array<{ id: string; skip?: string; commit?: () => bigint | undefined }> = [];
+    const idle = (task: StoredSession) => {
+      assertCurrent();
+      return this.#safeSkip(task, true) === undefined;
+    };
+    for (const id of ids) {
+      assertCurrent();
+      const row = store.findSession(id), skip = this.#safeSkip(row);
+      if (!row || skip) { steps.push({ id, skip: skip ?? "not_found" }); continue; }
+      const commit = await host.prepareIdleTaskArchive(row, idle);
+      steps.push({ id, commit });
+    }
+    assertCurrent();
+    return store.transaction(() => {
+      const changed: StoredSession[] = [], skipped: { session_id: string; reason: string }[] = [];
+      for (const step of steps) {
+        assertCurrent();
+        if (step.commit?.() !== undefined) changed.push(store.getSession(step.id));
+        else skipped.push({ session_id: step.id, reason: step.skip ?? this.#safeSkip(store.findSession(step.id)) ?? "unknown" });
+      }
+      assertCurrent();
+      return { changed, skipped };
+    });
+  }
+
   async preview(days: number | undefined, assertCurrent: () => void) {
     const policy = this.#policy();
     if (days !== undefined && !validDays(days)) throw new ConnectError("Choose 1 to 365 days.", Code.InvalidArgument);
@@ -150,7 +197,7 @@ export class TaskArchiveManager {
 
   #eligible(row: StoredSession, days: number, now: number, protection: ReturnType<TaskActivityRegistry["archiveProtection"]>): boolean {
     const { id, updatedAt, archived, deletedAt, pinned, hidden, worktree, remoteWorkspace } = row.descriptor;
-    if (!protection.ready || protection.protectedIds.has(id) || archived || deletedAt !== undefined || pinned || hidden || worktree
+    if (!protection.ready || protection.viewed.has(id) || protection.drafts.has(id) || archived || deletedAt !== undefined || pinned || hidden || worktree
       || remoteWorkspace || !Number.isSafeInteger(updatedAt) || updatedAt < 0 || this.ports.hasTerminal(id)) return false;
     const guard = this.ports.store.taskArchiveGuard(id);
     if (guard.draft || guard.restoredAt !== undefined && now - guard.restoredAt < days * DAY) return false;

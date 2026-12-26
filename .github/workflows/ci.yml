@@ -518,7 +518,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-archive.test.ts src/connect-services.task-activity.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-archive.test.ts src/connect-services.task-activity.test.ts src/session-helper-tool-provider.test.ts
           pnpm --filter @joko/tool-terminal exec vitest run --reporter=verbose src/provider.test.ts -t 'preserves scope ownership until a cancelled remote spawn'
       - name: Check client draft protection and mobile archive receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}

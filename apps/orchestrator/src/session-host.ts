@@ -14281,24 +14281,44 @@ export class SessionHost {
 
   /** System archives are narrower than a user-confirmed archive and never settle pending work. */
   canArchiveIdleTask(stored: StoredSession): boolean {
+    return this.idleTaskArchiveBlocker(stored) === undefined;
+  }
+
+  idleTaskArchiveBlocker(stored: StoredSession):
+    "pinned" | "pending" | "running" | "automation" | "goal" | "managed" | "shared" | "worktree" | "unknown" | undefined {
     this.#assertOpen();
     const { id, targetId, pinned, snooze, worktree } = stored.descriptor;
-    if (pinned || snooze || worktree || this.#sessionLifecycleFences.has(id) || this.#sessionLifecycleBackendAdmissions.has(id)
-      || !this.isProjectArchiveMember(stored) || this.isReviewReadOnlySession(id) || !this.canEnterSessionArchive(id)) return false;
-    const store = this.#store, target = store.getTarget(targetId), objective = store.findObjective(id);
-    return target.descriptor.trusted && !isTargetDeleted(target) && !isPersonalDevelopmentTarget(target)
-      && !readWorkerWorkspaceBinding(store, id) && !isCollaborationWorkerSession(store, id) && !isExtensionTaskControlled(store, id)
-      && !store.hasSessionRunOwner(id, "group-assistant-runs.v1")
-      && !store.findActiveCollaborationGoalByLeadSession(id) && (!objective || objective.status === "complete")
-      && !store.findPendingSessionLifecycleCleanup(id) && !store.findPendingScheduleDeletionCleanupForSession(id)
-      && !store.findPendingContextRebuild(id) && !this.#runtimeHandoffs.read(id)?.pending
-      && !store.hasActiveSessionBackgroundTasks(id) && !store.findMessagingConversationBySessionId(id)
-      && store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length === 0
-      && store.readSessionArchiveSchedules(id).count === 0
-      && !new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active");
+    const store = this.#store;
+    if (pinned) return "pinned";
+    if (snooze || store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length
+      || store.listQueueItems({ sessionId: id, states: ["accepted"], limit: 1 }).length
+      || store.countRuns({ sessionId: id, states: ["queued", "waiting"] })) return "pending";
+    if (this.#sessionLifecycleFences.has(id) || this.#sessionLifecycleBackendAdmissions.has(id)
+      || !this.canEnterSessionArchive(id) || store.hasActiveSessionBackgroundTasks(id)) return "running";
+    if (store.readSessionArchiveSchedules(id).count) return "automation";
+    const objective = store.findObjective(id);
+    if (store.findActiveCollaborationGoalByLeadSession(id) || objective && objective.status !== "complete") return "goal";
+    const target = store.getTarget(targetId);
+    if (!this.isProjectArchiveMember(stored) || this.isReviewReadOnlySession(id)
+      || !target.descriptor.trusted || isTargetDeleted(target) || isPersonalDevelopmentTarget(target)
+      || readWorkerWorkspaceBinding(store, id) || isCollaborationWorkerSession(store, id) || isExtensionTaskControlled(store, id)
+      || store.hasSessionRunOwner(id, "group-assistant-runs.v1") || store.findMessagingConversationBySessionId(id)) return "managed";
+    if (new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active")) return "shared";
+    if (worktree) return "worktree";
+    const cleanup = store.findPortableReplacementCleanupForImportedSession(id);
+    if (cleanup && (cleanup.nativeState !== "completed" || cleanup.worktreeState !== "completed")
+      || store.findPendingSessionLifecycleCleanup(id) || store.findPendingScheduleDeletionCleanupForSession(id)
+      || store.findPendingContextRebuild(id) || this.#runtimeHandoffs.read(id)?.pending) return "unknown";
+    return undefined;
   }
 
   async archiveIdleTask(stored: StoredSession, stillIdle: (current: StoredSession) => boolean): Promise<bigint | undefined> {
+    return (await this.prepareIdleTaskArchive(stored, stillIdle))?.();
+  }
+
+  /** Preparation may await the native owner. The returned commit revalidates the
+   * original task and can join a single synchronous, authorized batch. */
+  async prepareIdleTaskArchive(stored: StoredSession, stillIdle: (current: StoredSession) => boolean) {
     const { id, backendId } = stored.descriptor;
     const current = this.#store.getSession(id);
     if (current.revision !== stored.revision || !this.canArchiveIdleTask(current) || !stillIdle(current)) return;
@@ -14311,9 +14331,7 @@ export class SessionHost {
       // must leave no durable, restartable archive intent.
       await this.closeIfActive(id);
       if (this.#sessionLifecycleFences.get(id) !== operationId) return;
-      this.#sessionLifecycleFences.delete(id);
-      this.#sessionLifecycleBackendAdmissions.delete(id);
-      return this.#store.transaction(store => {
+      return () => this.#store.transaction(store => {
         const latest = store.getSession(id);
         if (latest.revision !== stored.revision || this.#active.has(id) || !this.canArchiveIdleTask(latest) || !stillIdle(latest)) return;
         store.prepareSessionLifecycleCleanup({ operationId, sessionId: id, disposition: "archive" });

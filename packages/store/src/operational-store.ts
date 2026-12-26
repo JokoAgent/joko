@@ -14562,6 +14562,42 @@ export class OperationalStore {
       LIMIT 1`).get(sessionId, asSqlInteger(afterCursor)) !== undefined;
   }
 
+  /** Read the surviving native branch only. A handoff needs a trusted task
+   * origin on its first user entry and a later direct, non-service message. */
+  safeTaskArchiveHistory(sessionId: string): { errorTail: boolean; userEngaged: boolean } {
+    this.assertOpen();
+    const id = nonBlank(sessionId, "Task archive history ID");
+    const visible = this.nativeMessageSearchVisibility({ kind: "session", id }, this.latestEventCursor());
+    const row = this.database.prepare(`
+      WITH RECURSIVE ${visible.ctes}, entries AS (
+        SELECT event.global_cursor AS cursor,
+          json_extract(event.payload_json, '$.payload.type') AS kind,
+          json_extract(event.payload_json, '$.payload.role') AS role,
+          json_type(event.payload_json, '$.payload.taskMessageOrigin.senderSessionId') = 'text' AS handoff,
+          json_type(event.payload_json, '$.payload.taskMessageOrigin') IS NULL
+            AND json_type(event.payload_json, '$.payload.messagingOrigin') IS NULL
+            AND json_type(event.payload_json, '$.payload.automationOrigin') IS NULL
+            AND json_type(event.payload_json, '$.payload.collaborationReportOrigin') IS NULL
+            AND json_type(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL AS direct,
+          json_extract(event.payload_json, '$.payload.state') AS state,
+          json_extract(event.payload_json, '$.payload.outcome') AS outcome
+        FROM events AS event
+        LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+        WHERE event.session_id = ? AND tombstone.event_id IS NULL
+          AND (json_extract(event.payload_json, '$.payload.type') IN ('message_complete', 'done')
+            OR (json_extract(event.payload_json, '$.payload.type') = 'error' AND json_extract(event.payload_json, '$.payload.terminal') = 1)
+            OR (json_extract(event.payload_json, '$.payload.type') = 'run_state'
+              AND json_extract(event.payload_json, '$.payload.state') IN ('failed', 'completed', 'aborted')))
+          AND ${WITHOUT_INTERNAL_CONTINUATIONS_SQL}
+          ${visible.clause("event")}
+      ), inputs AS (SELECT cursor, handoff, direct FROM entries WHERE kind = 'message_complete' AND role = 'user')
+      SELECT (SELECT kind = 'error' OR state = 'failed' OR outcome = 'failed' FROM entries ORDER BY cursor DESC LIMIT 1) AS error_tail,
+        (SELECT handoff FROM inputs ORDER BY cursor LIMIT 1)
+          AND EXISTS (SELECT 1 FROM inputs WHERE direct AND cursor > (SELECT MIN(cursor) FROM inputs)) AS engaged
+    `).get(...visible.params, id) as Row;
+    return { errorTail: booleanValue(row["error_tail"] ?? 0), userEngaged: booleanValue(row["engaged"] ?? 0) };
+  }
+
   latestSessionMessageAt(sessionId: string): number | undefined {
     this.assertOpen();
     const row = this.database.prepare(`SELECT MAX(emitted_at) AS at FROM events

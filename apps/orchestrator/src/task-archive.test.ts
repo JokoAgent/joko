@@ -12,6 +12,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createConnectServices } from "./connect-services.js";
 import { SessionHost } from "./session-host.js";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { TaskArchiveManager } from "./task-archive.js";
 import { makeTestDirectory } from "./test-paths.js";
 
@@ -212,4 +213,79 @@ it("enforces owner credentials, generation, bounds and compare-and-set on the v1
   expect((await stream.next()).value!.state!.taskArchive?.revision).toBe(reset.state!.revision);
   f.controller.abort();
   await stream.return?.();
+});
+
+it("receives per-task safe skips via the real nested archive tool and never leaks skipped titles or drafts", async () => {
+  const f = await fixture();
+  for (const id of ["caller", "new", "old", "waiting", "busy", "drafted", "viewed", "previous", "deleted", "error", "adopted"]) f.add(id, 0);
+  f.add("pinned", 50, true);
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, taskArchive: () => f.archive, now: f.now });
+  const call = (session_ids: string[], only_if_safe: unknown = true, name = "archive_sessions") =>
+    helper.callTool("call_tool", { name, args: { session_ids, only_if_safe } }, undefined, { sessionId: "caller", targetId: "target", generation: 1 });
+  f.store.updateSession("previous", { archived: true });
+  f.store.updateSession("deleted", { archived: true, deletedAt: f.now() });
+  f.store.updateSession("drafted", { title: "Do not disclose this private title" });
+  f.store.writeComposerDraft("drafted", 0n, f.who.connection.deviceId, new Uint8Array([1]));
+  f.store.createRun({ id: "busy-run", sessionId: "busy", state: "running", source: "user", createdAt: f.now() });
+  f.store.createRun({ id: "queued-run", sessionId: "waiting", state: "queued", source: "user", createdAt: f.now() });
+  const event = { targetId: "target", generation: 1, backendId: f.store.getSession("caller").descriptor.backendId,
+    emittedAt: f.now(), traceId: "archive-test" };
+  f.store.appendEvent({ ...event, sessionId: "error", id: "error-event",
+    payload: { type: "error", terminal: true, error: { code: "FAILED", message: "Failed", phase: "stream", retryable: true,
+      stateMayHaveChanged: false, recovery: "Retry" } } });
+  f.store.appendEvent({ ...event, sessionId: "adopted", id: "handoff",
+    payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Delegated task" }],
+      taskMessageOrigin: { senderSessionId: "caller" } } });
+  expect(f.store.safeTaskArchiveHistory("adopted").userEngaged).toBe(false);
+  f.store.appendEvent({ ...event, sessionId: "adopted", id: "takeover",
+    payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Direct correction" }] } });
+  expect(f.store.safeTaskArchiveHistory("adopted").userEngaged).toBe(true);
+  expect((await call(["new"])).structuredContent?.["data"]).toMatchObject({ count: 0, skipped: [{ session_id: "new", reason: "unknown" }] });
+  f.activity.open(f.who.connection, ["viewed"], ready);
+  for (const invalid of [["new", "local::caller"], ["new", "local::new"], ["new", "device::other"], ["local::device::new"]]) {
+    expect((await call(invalid)).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect((await call(["new"], "true")).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect((await call(["new"], true, "unarchive_sessions")).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect((await call(["new", "busy"], false)).structuredContent).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(f.archived("new")).toBe(false);
+  const reasons = { missing: "not_found", pinned: "pinned", viewed: "viewed", waiting: "pending", busy: "running", drafted: "draft",
+    previous: "already_archived", deleted: "deleted", error: "error", adopted: "user_engaged" };
+  const result = await call(["local::new", ...Object.keys(reasons), "old"]);
+  expect(result.isError).toBe(false);
+  expect(result.structuredContent?.["data"]).toMatchObject({ count: 2, status: "archived",
+    changed: [{ session_id: "new", status: "archived" }, { session_id: "old", status: "archived" }],
+    skipped: Object.entries(reasons).map(([session_id, reason]) => ({ session_id, reason })) });
+  expect(JSON.stringify(result)).not.toContain("private title");
+  expect(f.archived("new")).toBe(true); expect(f.archived("old")).toBe(true);
+  for (const id of ["pinned", "viewed", "waiting", "busy", "drafted", "error", "adopted"]) expect(f.archived(id), id).toBe(false);
+  expect(f.archive.state().notice).toBeUndefined();
+  f.store.appendEvent({ ...event, sessionId: "error", id: "next-answer",
+    payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Recovered" }] } });
+  expect((await call(["error"])).structuredContent?.["data"]).toMatchObject({ count: 1, skipped: [] });
+});
+
+it("revalidates every prepared task and the original caller before committing a safe batch", async () => {
+  const f = await fixture();
+  for (const id of ["caller", "left", "right"]) f.add(id, 0);
+  f.activity.open(f.who.connection, [], ready);
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, taskArchive: () => f.archive });
+  const call = () => helper.callTool("call_tool", { name: "archive_sessions", args: { session_ids: ["left", "right"], only_if_safe: true } },
+    undefined, { sessionId: "caller", targetId: "target", generation: 1 });
+  const original = f.host.closeIfActive.bind(f.host);
+  let replace = true;
+  vi.spyOn(f.host, "closeIfActive").mockImplementation(async id => {
+    await original(id);
+    if (id !== "right") return;
+    if (replace) f.store.updateSession("caller", { archived: true });
+    else f.activity.open(f.who.connection, ["left"], ready);
+  });
+  expect((await call()).structuredContent).toMatchObject({ errorCode: "STALE_SCOPE" });
+  expect(f.archived("left")).toBe(false); expect(f.archived("right")).toBe(false);
+  expect(f.store.findPendingSessionLifecycleCleanup("left")).toBeUndefined();
+  f.store.updateSession("caller", { archived: false }); replace = false;
+  expect((await call()).structuredContent?.["data"]).toMatchObject({
+    count: 1, changed: [{ session_id: "right" }], skipped: [{ session_id: "left", reason: "viewed" }]
+  });
+  expect(f.archived("left")).toBe(false); expect(f.archived("right")).toBe(true);
 });

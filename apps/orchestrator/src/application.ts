@@ -1432,6 +1432,7 @@ export async function createOrchestratorApplication(
   const listExtensionImageModels = () => imageGenerationBridge.listModels();
   const unregisterImageGenerationBridge = mcpRouter.registerBridgeToolProvider(imageGenerationBridge);
   let sessionHostForHelperTools: SessionHost | undefined;
+  let startupTaskArchive: TaskArchiveManager | undefined;
   const unregisterVideoGenerationBridge = mcpRouter.registerBridgeToolProvider(new VideoGenerationBridgeToolProvider({
     store, providers, artifacts,
     fetch: createOutboundFetch(dependencies.resolveOutboundProxy, Math.min(artifacts.maximumBlobBytes, 256 * 1024 * 1024)),
@@ -1495,6 +1496,7 @@ export async function createOrchestratorApplication(
     host: () => sessionHostForHelperTools, computerName: contactSyncDisplayName() });
   let taskSharingHost: TaskSharingHost | undefined;
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
+    taskArchive: () => startupTaskArchive,
     store,
     host: () => sessionHostForHelperTools,
     messageSearch: () => messageSearchForHelperTools,
@@ -2211,7 +2213,6 @@ export async function createOrchestratorApplication(
     throw error;
   });
   let startupSessionHost: SessionHost | undefined;
-  let startupTaskArchive: TaskArchiveManager | undefined;
   let desktopVoiceConversation: DesktopVoiceConversationManager | undefined;
   let startupSessionWorktrees: SessionWorktreeCoordinator | undefined;
   let startupHistoryMaintenance: HistoryMaintenance | undefined;

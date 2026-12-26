@@ -28,6 +28,7 @@ import type { AsyncUserQuestionInput, SessionHost } from "./session-host.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { ArtifactStore } from "./artifact-store.js";
 import { captureHistoryAttachment } from "./history-attachment.js";
+import type { TaskArchiveManager } from "./task-archive.js";
 import type { TaskSharingHost } from "./task-sharing-host.js";
 import type { TaskSharingHome } from "./task-sharing-home.js";
 import { boundDigest, dispatchedTasks, readTaskDigest } from "./task-history-digest.js";
@@ -494,8 +495,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "archive_sessions",
     "control",
-    "Atomically archive up to 50 tasks without deleting their history. The current task cannot archive itself.",
-    objectSchema({ session_ids: idArraySchema(50) }, ["session_ids"]),
+    "Archive up to 50 tasks, preserving history. The current task cannot archive itself. By default this is atomic. Local only_if_safe skips busy, pending, open, pinned, drafted, managed, shared, automated, worktree, failed or user-taken-over tasks with a reason for each.",
+    objectSchema({ session_ids: idArraySchema(50), only_if_safe: { type: "boolean" } }, ["session_ids"]),
     false
   ),
   nestedTool(
@@ -832,11 +833,12 @@ type HelperHost = Pick<
   SessionHost,
   "abort" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl" |
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
-> & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions">>;
+> & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
   readonly host: () => HelperHost | undefined;
+  readonly taskArchive?: () => Pick<TaskArchiveManager, "archiveSafely"> | undefined;
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly artifacts?: Pick<ArtifactStore, "readVerifiedChunk">;
@@ -918,6 +920,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly tools = BRIDGE_TOOLS;
   readonly #store: OperationalStore;
   readonly #host: () => HelperHost | undefined;
+  readonly #taskArchive: SessionHelperToolProviderOptions["taskArchive"];
   readonly #messageSearch: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly #artifacts: SessionHelperToolProviderOptions["artifacts"];
@@ -940,6 +943,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   constructor(options: SessionHelperToolProviderOptions) {
     this.#store = options.store;
     this.#host = options.host;
+    this.#taskArchive = options.taskArchive;
     this.#messageSearch = options.messageSearch ?? (() => undefined);
     this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
     this.#artifacts = options.artifacts;
@@ -1469,8 +1473,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "remove_task_tags": return this.#setTaskTags(input, caller, false);
       case "reorder_task_tags": return this.#reorderTaskTags(input, caller);
       case "delete_task_tag": return this.#deleteTaskTag(input, caller);
-      case "archive_sessions": return this.#setArchived(input, caller, true);
-      case "unarchive_sessions": return this.#setArchived(input, caller, false);
+      case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
+      case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
       case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
       case "cancel_session_queued_message": return this.#cancelQueuedMessage(input, caller);
       case "get_shared_task_state": return this.#manageSharing("state", input, context);
@@ -2365,15 +2369,41 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
-  #setArchived(
+  async #setArchived(
     input: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
-    archived: boolean
-  ): unknown {
-    assertKeys(input, ["session_ids"]);
-    const sessionIds = requiredIdArray(input["session_ids"], "session_ids", 50);
+    archived: boolean,
+    context: BridgeToolCallContext,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    assertKeys(input, archived ? ["session_ids", "only_if_safe"] : ["session_ids"]);
+    const safeOnly = optionalBoolean(input["only_if_safe"], "only_if_safe") === true;
+    const sessionIds = requiredIdArray(input["session_ids"], "session_ids", 50)
+      .map(id => id.startsWith("local::") ? id.slice(7) : id);
+    if (sessionIds.some(id => !id.trim() || id.includes("::"))) {
+      throw new SessionHelperError("INVALID_ARGS", "Use unqualified local task IDs for this archive operation.");
+    }
+    assertUnique(sessionIds, "session_ids");
+    const assertCurrent = () => {
+      signal?.throwIfAborted(); context.assertCurrent?.();
+      const active = this.#requireCaller(context);
+      if (isExtensionTaskControlled(this.#store, active.id) || this.#store.hasAdmittedTaskGuestInput(active.id)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "This task cannot manage owner tasks.");
+      }
+    };
+    assertCurrent();
     if (archived && sessionIds.includes(caller.id)) {
       throw new SessionHelperError("INVALID_ARGS", "The authenticated current task cannot archive itself.");
+    }
+    if (safeOnly) {
+      const manager = this.#taskArchive?.();
+      if (!manager) throw new SessionHelperError("HOST_NOT_READY", "Safe task archiving is not ready.");
+      const result = await manager.archiveSafely(sessionIds, assertCurrent);
+      assertCurrent();
+      return { status: "archived", count: result.changed.length, skipped: result.skipped,
+        changed: result.changed.map(({ descriptor }) => ({
+          session_id: descriptor.id, title: descriptor.title, working_dir: effectiveWorkdir(this.#store, descriptor), status: "archived"
+        })) };
     }
     const current = sessionIds.map((sessionId) => {
       const session = this.#store.getSession(sessionId);
@@ -2390,19 +2420,26 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           throw new SessionHelperError("PRECONDITION_FAILED", "Use the collaboration Worker archive flow to confirm stop before archiving this Worker.");
         }
       }
+      if (archived) {
+        try {
+          this.#host()?.assertSessionLifecycleIdle?.(sessionId);
+          if (this.#store.listRuns({ sessionId, activeOnly: true, limit: 1 }).length
+            || this.#store.listQueueItems({ sessionId, states: QUEUE_STATES, limit: 1 }).length
+            || this.#store.findPendingSessionLifecycleCleanup(sessionId) || this.#terminals()?.hasActiveTerminals(sessionId)) {
+            throw new Error("busy");
+          }
+        } catch { throw new SessionHelperError("PRECONDITION_FAILED", "Wait for all tasks to be idle before archiving."); }
+      }
       if (archived && this.#isPartnerCanonicalTask(sessionId)) {
         throw new SessionHelperError("PRECONDITION_FAILED", "Use Partner settings to archive this Partner.");
       }
       return session;
     });
-    const changed = this.#store.transaction((store) => current.map((session) =>
-      store.updateSession(
-        session.descriptor.id,
-        { archived },
-        session.revision,
-        this.#now()
-      )
-    ));
+    const changed = this.#store.transaction((store) => {
+      assertCurrent();
+      return current.map(session => store.updateSession(session.descriptor.id,
+        { archived, ...(!archived && { preserveActivityOnRestore: true }) }, session.revision, this.#now()));
+    });
     return {
       status: archived ? "archived" : "active",
       count: changed.length,
