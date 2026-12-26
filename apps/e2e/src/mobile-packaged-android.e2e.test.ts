@@ -142,6 +142,7 @@ type AndroidEvidence = {
     installedSha256?: string;
   };
   website?: { addressEntered: boolean; requestCount: number; requestsWithCredentials: number };
+  terminalReader?: { sha256: string; installedSha256: string; exactRow: boolean };
   steps: EvidenceStep[];
 };
 
@@ -149,6 +150,9 @@ const serial = process.env.JOKO_ANDROID_TEST_SERIAL?.trim();
 const avd = process.env.JOKO_ANDROID_TEST_AVD?.trim();
 const adbExecutable = process.env.JOKO_ANDROID_ADB?.trim();
 const apkPath = process.env.JOKO_ANDROID_TEST_APK?.trim();
+const terminalReader = process.env.JOKO_ANDROID_TERMINAL_READER?.trim();
+const readerPackage = "app.joko.test.terminalreader";
+let readerInstalled = false;
 const connectionTransport = process.env.JOKO_ANDROID_CONNECTION_TRANSPORT ?? 'https';
 const nativeIt = serial && avd && adbExecutable && apkPath ? it : it.skip;
 const packageName = "app.joko.mobile";
@@ -231,6 +235,10 @@ afterEach(async () => {
         try { await adb("shell", "am", "force-stop", packageName); } catch (error) { cleanupFailures.push(error); }
         try { expect((await adb("shell", "pm", "clear", packageName)).trim()).toBe("Success"); } catch (error) { cleanupFailures.push(error); }
         try { if (reversedPort !== undefined) await adb("reverse", "--remove", reversedPort); } catch (error) { cleanupFailures.push(error); }
+        try {
+          if (readerInstalled) expect((await adb("uninstall", readerPackage)).trim()).toBe("Success");
+          readerInstalled = false;
+        } catch (error) { cleanupFailures.push(error); }
         if (cleanupFailures.length > 0) throw new AggregateError(cleanupFailures, "The owned Android fixture did not finish cleaning up.");
       }
     } finally {
@@ -317,6 +325,18 @@ async function runNativeScenario(): Promise<void> {
   const installedSha256 = (await adb("shell", "sha256sum", installedPath)).split(/\s/u)[0];
   expect(installedSha256).toBe(artifact.sha256);
   evidence!.artifact!.installedSha256 = installedSha256!;
+  if (terminalReader) {
+    expect(isAbsolute(terminalReader)).toBe(true);
+    expect((await adb("shell", "pm", "list", "packages", readerPackage)).trim()).toBe("");
+    const sha256 = await digest(terminalReader);
+    await adb("install", "-t", "--no-streaming", terminalReader);
+    readerInstalled = true;
+    const readerPath = (await adb("shell", "pm", "path", readerPackage)).trim().replace(/^package:/u, "");
+    if (!/^\/data\/app\/[^\s]+\/base\.apk$/u.test(readerPath)) throw new Error("Unexpected terminal reader path.");
+    const installedSha256 = (await adb("shell", "sha256sum", readerPath)).split(/\s/u)[0]!;
+    expect(installedSha256).toBe(sha256);
+    evidence!.terminalReader = { sha256, installedSha256, exactRow: false };
+  }
   await adb("logcat", "-c");
   await completeStep();
 
@@ -445,9 +465,19 @@ async function runNativeScenario(): Promise<void> {
   await waitNode(item => item.className === "android.widget.EditText" && shows(item, nativeTerminal.command), "the exact native terminal command");
   if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
   await tap("Send");
-  // Keep the exact row as the only success condition. On timeout, distinguish
-  // a missing accessibility tree from a merged row without logging PTY text.
-  await waitFor(async () => {
+  // Repeated one-shot dumps detach the accessibility client before the
+  // WebView can publish its subtree. Keep one client attached on the CI AVD.
+  // The reader never receives the expected random reply or the shell command.
+  if (readerInstalled) {
+    const report = await adb("shell", "am", "instrument", "-w", "-r", readerPackage + "/.TerminalReader");
+    const rows = [...report.matchAll(/^INSTRUMENTATION_RESULT: row=(Original PTY reply [a-f0-9]{10})\r?$/gmu)];
+    if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== nativeTerminal.output) {
+      const count = /^INSTRUMENTATION_RESULT: nodeCount=(\d+)/mu.exec(report)?.[1];
+      const webView = /^INSTRUMENTATION_RESULT: webView=true\r?$/mu.test(report);
+      throw new Error(`Missing the exact original device PTY row (node count ${count ?? "unknown"}, WebView ${webView}).`);
+    }
+    evidence!.terminalReader!.exactRow = true;
+  } else await waitFor(async () => {
     const observed = await nodes();
     const labels = observed.flatMap(item => [item.text, item.contentDescription]);
     return {

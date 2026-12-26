@@ -330,6 +330,7 @@ jobs:
         uses: ReactiveCircus/android-emulator-runner@v2
         env:
           JOKO_ANDROID_TEST_APK: ${{ steps.native-artifact.outputs.apk-path }}
+          JOKO_ANDROID_TERMINAL_READER: ${{ steps.native-artifact.outputs.reader-path }}
           JOKO_ANDROID_CONNECTION_TRANSPORT: ${{ inputs.sdk_runtime == 'http-connect-native' && 'http-connect' || inputs.sdk_runtime == 'iroh-native' && 'https' || 'webrtc' }}
         with:
           api-level: 36

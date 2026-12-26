@@ -23,6 +23,28 @@ function summary(value) {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${value}\n`);
 }
 
+function buildTerminalReader(temporary, environment) {
+  const sdk = environment.ANDROID_HOME || environment.ANDROID_SDK_ROOT;
+  const tools = join(sdk, "build-tools", "36.0.0");
+  const platform = join(sdk, "platforms", "android-36", "android.jar");
+  const source = join(root, "scripts", "ci", "android-terminal-reader");
+  const classes = join(temporary, "reader");
+  const unsigned = join(temporary, "reader-unsigned.apk");
+  const signed = join(temporary, "reader.apk");
+  mkdirSync(classes);
+  run(join(environment.JAVA_HOME, "bin", "javac"), ["--release", "11", "-classpath", platform, "-d", classes,
+    join(source, "TerminalReader.java")]);
+  run(join(tools, "d8"), ["--lib", platform, "--min-api", "34", "--output", classes,
+    join(classes, "app", "joko", "test", "terminalreader", "TerminalReader.class")]);
+  run(join(tools, "aapt2"), ["link", "-I", platform, "--manifest", join(source, "AndroidManifest.xml"), "-o", unsigned]);
+  run("zip", ["-q", "-j", unsigned, join(classes, "classes.dex")]);
+  run(join(tools, "apksigner"), ["sign", "--ks", environment.JOKO_ANDROID_KEYSTORE_PATH,
+    "--ks-key-alias", environment.JOKO_ANDROID_KEY_ALIAS, "--ks-pass", "env:JOKO_ANDROID_KEYSTORE_PASSWORD",
+    "--key-pass", "env:JOKO_ANDROID_KEY_PASSWORD", "--out", signed, unsigned], { env: environment });
+  run(join(tools, "apksigner"), ["verify", signed]);
+  return signed;
+}
+
 function build() {
   const sourceStatus = run("git", ["-c", "core.quotePath=true", "status", "--porcelain=v1"], {
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000, maxBuffer: 256 * 1024
@@ -123,7 +145,8 @@ function build() {
       throw new Error(`The actual CI APK has unexpected native architectures: ${architectures.join(", ")}.`);
     }
     writeFileSync(join(output, "android-ci-native-architectures.json"), `${JSON.stringify(architectures)}\n`);
-    appendFileSync(process.env.GITHUB_OUTPUT, `artifact-directory=${output}\napk-path=${apk}\n`);
+    const reader = buildTerminalReader(temporary, environment);
+    appendFileSync(process.env.GITHUB_OUTPUT, `artifact-directory=${output}\napk-path=${apk}\nreader-path=${reader}\n`);
     summary(`Android APK: x86_64 assembleRelease using an ephemeral CI test certificate (${certificate}). `
       + `The official builder verified its package, version, runtime fingerprint and signature, and emitted the original manifest `
       + `with source.productionGate=bypassed at ${manifest.source.commit}. This is a non-release test artifact; `
@@ -141,9 +164,10 @@ function test() {
   const serial = process.env.ANDROID_SERIAL;
   const avd = process.env.JOKO_ANDROID_TEST_AVD;
   const apk = process.env.JOKO_ANDROID_TEST_APK;
+  const reader = process.env.JOKO_ANDROID_TERMINAL_READER;
   const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
   if (!serial || !/^emulator-\d+$/u.test(serial) || !avd?.startsWith("joko-")
-    || !apk || !isAbsolute(apk) || !sdk || !isAbsolute(sdk)) {
+    || !apk || !isAbsolute(apk) || !reader || !isAbsolute(reader) || !sdk || !isAbsolute(sdk)) {
     throw new Error("CI requires an explicit isolated Joko emulator and absolute SDK/APK paths.");
   }
   const adb = join(sdk, "platform-tools", "adb");
