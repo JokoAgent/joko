@@ -25,6 +25,19 @@ function worktree(cwd: string): string | undefined {
   return;
 }
 
+function directoryIdentity(canonical: string): string | undefined {
+  const ancestors: string[] = [];
+  let directory = canonical;
+  for (;;) {
+    const info = lstatSync(directory, { bigint: true });
+    if (!info.isDirectory() || info.isSymbolicLink()) return;
+    ancestors.push([info.dev, info.ino, info.birthtimeNs].join(":"));
+    const parent = path.dirname(directory);
+    if (parent === directory) return ancestors.join("/");
+    directory = parent;
+  }
+}
+
 function inspect(request: DirectoryRequest): DirectoryResult {
   const { value } = request;
   if (!value || value.includes("\0")) return { exists: null };
@@ -42,7 +55,14 @@ function inspect(request: DirectoryRequest): DirectoryResult {
   }
   if (request.kind === "resolve") {
     if (!exists) return { exists };
-    return { exists, path: realpathSync(value) };
+    const canonical = realpathSync(value);
+    if (request.captureIdentity) {
+      try {
+        const identity = directoryIdentity(canonical);
+        if (identity && realpathSync(value) === canonical) return { exists, path: canonical, identity };
+      } catch { /* A readable directory need not grant access to attachments. */ }
+    }
+    return { exists, path: canonical };
   }
   process.send?.({ exists, partial: true });
   try {

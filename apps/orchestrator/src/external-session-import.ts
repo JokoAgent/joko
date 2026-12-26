@@ -141,6 +141,10 @@ function stableId(prefix: string, seed: string): string {
   return `${prefix}-${createHash("sha256").update(seed).digest("hex").slice(0, 24)}`;
 }
 
+function importedTargetId(backendId: string, root: string): string {
+  return stableId("target-import", `${backendId}\0${root}`);
+}
+
 function nativeHarnessForBackend(backend: StoredBackend): NativeHarness | undefined {
   const kind = backend.descriptor.adapterKind;
   const id = backend.descriptor.id.toLowerCase();
@@ -946,7 +950,7 @@ export class ExternalSessionImportManager {
     });
     if (existing) return existing;
     const now = this.#now();
-    const id = stableId("target-import", `${backendId}\0${workspaceRoot}`);
+    const id = importedTargetId(backendId, workspaceRoot);
     const displayName = dialogue ? "Dialogue" : (basename(workspaceRoot) || workspaceRoot);
     return this.#store.upsertTarget({
       id,
@@ -958,7 +962,8 @@ export class ExternalSessionImportManager {
     }, dialogue ? { kind: "dialogue" } : {}, now);
   }
 
-  async #stageImportImage(image: NormalizedImage, target: StoredTarget | undefined, index: string, signal: AbortSignal): Promise<StagedImportImage | undefined> {
+  async #stageImportImage(image: NormalizedImage, target: StoredTarget | undefined, index: string, signal: AbortSignal,
+    verifyDirectory: () => Promise<void>): Promise<StagedImportImage | undefined> {
     const images = this.#images;
     if (!images) return undefined;
     signal.throwIfAborted();
@@ -985,12 +990,16 @@ export class ExternalSessionImportManager {
       assertProjectCurrent = () => {
         if (this.#store.findTarget(target.descriptor.id)?.revision !== target.revision) throw new Error("The imported image project changed.");
       };
+      await verifyDirectory();
+      assertCurrent();
       try {
         bytes = await images.readWorkspaceFile({ id: target.descriptor.id, root }, childPath.split(sep).join("/"), maximumBytes, { signal, assertCurrent });
       } catch {
         signal.throwIfAborted();
         return undefined;
       }
+      await verifyDirectory();
+      assertCurrent();
       fileName = basename(path);
     }
     if (bytes.byteLength < 1 || bytes.byteLength > maximumBytes || sniffMediaMime(bytes) !== mimeType) return undefined;
@@ -1073,16 +1082,24 @@ export class ExternalSessionImportManager {
       signal.throwIfAborted();
       const checkSource = async () => {
         if (dialogue || !normalizedCwd) return;
-        const result = await probe.inspect({ kind: "resolve", value: normalizedCwd }, true);
+        const result = await probe.inspect({ kind: "resolve", value: normalizedCwd, captureIdentity: !!this.#images }, true);
         signal.throwIfAborted();
-        return { root: normalizeWorkingDirForStorage(result.path) ?? undefined, exists: result.exists };
+        return { root: normalizeWorkingDirForStorage(result.path) ?? undefined, exists: result.exists, identity: result.identity };
       };
       // Only a project already trusted through the ordinary Target flow may supply file-backed images.
-      const imageRoot = this.#images ? (await checkSource())?.root : undefined;
+      const directory = this.#images ? await checkSource() : undefined;
+      const imageRoot = directory?.identity ? directory.root : undefined;
+      const verifyDirectory = async () => {
+        const live = await checkSource();
+        if (!directory?.identity || live?.root !== imageRoot || live?.identity !== directory.identity) {
+          throw new Error("The imported image project changed.");
+        }
+      };
       const imageTarget = imageRoot === undefined ? undefined : this.#store.listTargets().find(target => {
         const meta = target.metadata as Record<string, unknown> | undefined;
         return target.descriptor.backendId === route.backend.descriptor.id && target.descriptor.remoteWorkspace === undefined
           && target.descriptor.trusted && normalizeWorkingDirForStorage(target.descriptor.workspaceRoot) === imageRoot
+          && (typeof meta?.["workspaceId"] === "string" || target.descriptor.id !== importedTargetId(target.descriptor.backendId, imageRoot))
           && (meta?.["state"] === undefined || meta["state"] === "active") && meta?.["deletedAt"] === undefined;
       });
       const messages: NormalizedMessage[] = [];
@@ -1098,7 +1115,7 @@ export class ExternalSessionImportManager {
         const attachments: StagedImportImage[] = [];
         if (msg.role === "user" && this.#images) {
           for (const [imageIndex, image] of (images ?? []).entries()) {
-            const staged = await this.#stageImportImage(image, imageTarget, `${messages.length}-${imageIndex + 1}`, signal);
+            const staged = await this.#stageImportImage(image, imageTarget, `${messages.length}-${imageIndex + 1}`, signal, verifyDirectory);
             if (staged) { stagedImages.push(staged); attachments.push(staged); }
           }
         }
@@ -1126,6 +1143,10 @@ export class ExternalSessionImportManager {
       signal.throwIfAborted();
       if (this.#disposed) throw new Error("cancelled");
       const sourceRoot = checked?.root;
+      const attachedFiles = stagedImages.some(image => image.assertProjectCurrent);
+      if (attachedFiles && (!directory?.identity || checked?.identity !== directory.identity || sourceRoot !== imageRoot)) {
+        throw new Error("The imported image project changed.");
+      }
       const needsDirectory = !dialogue && sourceRoot === undefined;
 
       let targetWorkspaceRoot: string;
@@ -1171,6 +1192,7 @@ export class ExternalSessionImportManager {
       const createdAt = source.createdAt > 0 ? source.createdAt : now;
       const updatedAt = Math.max(createdAt, source.updatedAt > 0 ? source.updatedAt : now);
 
+      if (attachedFiles && selectedNative && nativeSource) await verifyDirectory();
       const completion = this.#store.transaction((store) => {
         signal.throwIfAborted();
         const recordReceipt = (record: StoredImportRecord) => {

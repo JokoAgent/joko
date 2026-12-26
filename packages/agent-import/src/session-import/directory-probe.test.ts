@@ -1,6 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -61,6 +61,28 @@ it("groups a real linked worktree without replacing the original path and distin
     expect((await resolveImportDirectory(linked)).path).toBe(await realpath(linked));
     expect((await resolveImportDirectory(missing)).exists).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("fences an import against a replaced parent even when the checkout itself and its path are unchanged", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-dir-probe-"));
+  const parent = join(root, "parent"), checkout = join(parent, "checkout");
+  const probe = new DirectoryProbe();
+  const read = () => probe.inspect({ kind: "resolve", value: checkout, captureIdentity: true }, true);
+  try {
+    await mkdir(checkout, { recursive: true });
+    const first = await read();
+    expect(first.identity).toBeTruthy();
+    expect(await read()).toEqual(first);
+    expect(await probe.inspect({ kind: "scan", value: checkout })).not.toHaveProperty("identity");
+    const previous = join(root, "previous");
+    await rename(parent, previous);
+    await mkdir(parent);
+    await rename(join(previous, "checkout"), checkout);
+    const changed = await read();
+    expect(changed.path).toBe(first.path);
+    expect(changed.identity).toBeTruthy();
+    expect(changed.identity).not.toBe(first.identity);
+  } finally { probe.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 it("deduplicates stalled directories per scan, preserves stat before a Git stall and retries only on a fresh forced scan", async () => {

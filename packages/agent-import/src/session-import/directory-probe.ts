@@ -3,11 +3,14 @@ import { fork, type ChildProcess } from "node:child_process";
 import type { ScanContext, SourceListResult } from "./types.js";
 
 export type DirectoryRequest =
-  | { kind: "scan" | "resolve"; value: string }
+  | { kind: "scan"; value: string }
+  | { kind: "resolve"; value: string; captureIdentity?: boolean }
   | { kind: "decode"; value: string; platform: NodeJS.Platform };
 export interface DirectoryResult {
   readonly exists: boolean | null;
   readonly path?: string;
+  /** Private to a live import. Never persisted, displayed or used as a path. */
+  readonly identity?: string;
   readonly worktreeRoot?: string;
 }
 

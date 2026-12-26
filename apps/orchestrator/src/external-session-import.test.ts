@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -412,7 +412,40 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     await expect(source.assertCurrent()).rejects.toThrow("changed during import");
   });
 
-  it.each(["active", "archived", "cancelled"] as const)("keeps imported image bytes and ownership consistent for %s history", async outcome => {
+  it("does not grant file access to a later history just because a transcript created the first import target", async () => {
+    const root = await realpath(await makeTempDir());
+    const project = join(root, "repo");
+    await mkdir(project);
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const [claude] = syntheticAdapters(project, join(root, "missing"));
+    const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store),
+      ingestRoots: [root], maximumBlobBytes: 1024 });
+    await artifacts.initialize();
+    const readWorkspaceFile = vi.fn(async () => Buffer.alloc(0));
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: join(root, "data"), homeDir: root,
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root, platform: process.platform }), tempRoots: [] },
+      images: { artifacts, readWorkspaceFile }, adapters: [{
+        ...claude!, async scan(context) {
+          const result = await claude!.scan(context);
+          return { ...result, sessions: [...result.sessions, { ...result.sessions[0]!, sourceSessionId: "cl-2" }] };
+        },
+        async *parse(source) {
+          yield { key: "text", role: "user", content: "Ordinary text", createdAt: 1_000,
+            images: source.sourceSessionId === "cl-2" ? [{ mimeType: "image/png", filePath: join(project, "diagram.png") }] : [] };
+        }
+      }] });
+    try {
+      for (const key of ["claude:cl-1", "claude:cl-2"]) {
+        const job = await manager.start([key]);
+        expect((await manager.waitForJob(job.requestId))?.items).toMatchObject([{ key, status: "ready", messagesWritten: 1 }]);
+      }
+      expect(store.listSessions()).toHaveLength(2);
+      expect(readWorkspaceFile).not.toHaveBeenCalled();
+    } finally { manager.close(); store.close(); }
+  });
+
+  it.each(["active", "archived", "cancelled", "replaced-root", "retired-target"] as const)("keeps imported image bytes and ownership consistent for %s history", async outcome => {
     const archived = outcome === "archived";
     const root = await realpath(await makeTempDir());
     const project = join(root, "repo"), outside = join(root, "outside");
@@ -449,17 +482,25 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
               { mimeType: "image/jpeg", base64Data: png.toString("base64") },
               { mimeType: "image/png", base64Data: Buffer.concat([png, Buffer.alloc(2)]).toString("base64") }
             ] };
-          if (outcome === "cancelled") { markImageStaged(); await parserGate; }
+          if (outcome !== "active" && outcome !== "archived") { markImageStaged(); await parserGate; }
           yield { key: "text", role: "assistant", content: "The diagram is ready.", createdAt: 1_500 };
         }
       }] });
     try {
       const request = await manager.start(["claude:cl-1"]);
-      if (outcome === "cancelled") {
+      if (outcome === "cancelled" || outcome === "replaced-root" || outcome === "retired-target") {
         await imageStaged;
-        expect(manager.cancel(request.requestId).cancelled).toBe(true);
+        if (outcome === "replaced-root") {
+          await rename(project, join(root, "previous-project"));
+          await mkdir(project);
+          await writeFile(join(project, "diagram.png"), png);
+        } else if (outcome === "retired-target") {
+          const target = store.getTarget("known-project");
+          store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
+        } else expect(manager.cancel(request.requestId).cancelled).toBe(true);
         releaseParser();
-        expect((await manager.waitForJob(request.requestId))!.items[0]).toMatchObject({ status: "cancelled", sessionId: null });
+        expect((await manager.waitForJob(request.requestId))!.items[0]).toMatchObject(outcome === "cancelled"
+          ? { status: "cancelled", sessionId: null } : { status: "failed", issue: "read-failed", sessionId: null });
         expect(store.listSessions({ includeArchived: true })).toEqual([]);
         const staged = store.listArtifacts();
         expect(staged).toHaveLength(2);
