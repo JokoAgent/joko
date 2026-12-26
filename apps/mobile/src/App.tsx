@@ -2519,10 +2519,12 @@ function HomeMenu({ visible, colors, state, locale, onClose, onClosed, onMounted
     initialFocusRef={closeRef} locale={locale} testID="home.drawer">
       <SafeAreaView style={styles.homeDrawer} edges={["top", "bottom", "left"]}>
         <View style={styles.drawerHeading}>
-          <View style={styles.drawerTitleRow}><View style={styles.fill}><Text style={[styles.title, { color: colors.ink }]}>Joko</Text>
-            <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={2}>
-              {state.node?.displayName || mobileMessage(locale, "home.menu.nodeFallback")}{state.origin ? `\n${state.origin}` : ""}
-            </Text></View>
+          <View style={styles.drawerTitleRow}><View style={styles.fill}>
+            <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]} numberOfLines={2}>
+              {state.node?.displayName || mobileMessage(locale, "home.menu.nodeFallback")}
+            </Text>
+            {state.origin ? <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={2}>{state.origin}</Text> : null}
+          </View>
             <Pressable ref={closeRef} accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.menu.close")}
               onPress={onClose} style={styles.drawerClose}>
               <Text style={[styles.headerIcon, { color: colors.ink }]}>×</Text>

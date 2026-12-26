@@ -3391,10 +3391,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
 
     <div className="new-task-page__scroll">
       <section className="new-task-page__content" aria-labelledby="new-task-title">
-        <div className="new-task-brand">
-          <span className="brand-mark brand-mark--avatar" aria-hidden="true" />
-          <div><strong>{t("app.name")}</strong><h1 id="new-task-title">{t(contactsDraft === undefined ? "nav.newTask" : "contacts.organize")}</h1></div>
-        </div>
+        <h1 className="new-task-heading" id="new-task-title">{t(contactsDraft === undefined ? "nav.newTask" : "contacts.organize")}</h1>
 
         {contactsDraft !== undefined && contactsOwnerCurrent && <label className="check-row">
           <CheckboxControl checked={contactsReady} disabled={!hydrated || backend === undefined || submitting || controller.state.connectionState !== "connected"}

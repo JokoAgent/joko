@@ -28,14 +28,14 @@ import type { AppSnapshot } from "../model.js";
 import type { NavigationMode } from "../navigation-layout.js";
 import { DesktopUpdateBanner, DesktopUpdateRestoreButton } from "./DesktopUpdateBanner.js";
 import type { Translator } from "./types.js";
-import { Button, IconButton, StatusDot, cx } from "./ui.js";
+import { Button, IconButton, StatusDot, Tip, cx } from "./ui.js";
 
 const SIDEBAR_DRAWER_MEDIA_QUERY = "(max-width: 980px)";
 const SIDEBAR_DRAWER_FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 /**
  * Joko-owned application navigation chrome. Feature routes may replace only
- * the expanded body and rail body; the brand lockup, Orchestrator footer, collapse
+ * the expanded body and rail body. The home action, Orchestrator footer, collapse
  * states, resize separator, focus treatment, and mobile drawer semantics stay
  * shared.
  */
@@ -253,27 +253,15 @@ export function SidebarFrameShell(props: SidebarFrameShellProps): JSX.Element {
     onBlurCapture={handleBlurCapture}
   >
     <header className="sidebar__header">
-      <button className="brand-mark brand-mark--avatar sidebar-avatar" type="button" onClick={props.onHome} aria-label={props.t("a11y.appHome", { name: props.t("app.name") })} />
-      <div className="sidebar__header-content">
-        <div className="sidebar__brand-row">
-          <button className="brand" type="button" onClick={props.onHome}>{props.t("app.name")}</button>
-          <IconButton className="sidebar__mobile-close" label={props.t("a11y.closeNavigation")} onClick={props.onCloseDrawer}><X aria-hidden="true" /></IconButton>
-          <IconButton className="sidebar__collapse" label={props.t("a11y.collapseNavigation")} onClick={props.onCollapse}><PanelLeftClose aria-hidden="true" /></IconButton>
-        </div>
-        <Button tone="primary" className="new-task-button" onClick={props.onNewTask}><CirclePlus aria-hidden="true" />{props.t("nav.newTask")}{newTaskCombo !== undefined && <kbd>{formatAppShortcutCombo(newTaskCombo, shortcutPlatform)}</kbd>}</Button>
-      </div>
+      <Button tone="primary" className="new-task-button" onClick={props.onNewTask}><CirclePlus aria-hidden="true" /><span>{props.t("nav.newTask")}</span>{newTaskCombo !== undefined && <kbd>{formatAppShortcutCombo(newTaskCombo, shortcutPlatform)}</kbd>}</Button>
+      <IconButton className="sidebar__mobile-close" label={props.t("a11y.closeNavigation")} onClick={props.onCloseDrawer}><X aria-hidden="true" /></IconButton>
+      <IconButton className="sidebar__collapse" label={props.t("a11y.collapseNavigation")} onClick={props.onCollapse}><PanelLeftClose aria-hidden="true" /></IconButton>
     </header>
 
     {props.children(rootRef, railPresentation)}
 
     <DesktopUpdateBanner collapsed={railPresentation} probeRuntimeActivity={props.probeRuntimeActivity} t={props.t} />
-    {railPresentation
-      ? <footer className="sidebar__rail-footer">
-        <StatusDot state={props.server.health} label={`${props.server.name}: ${props.server.health}`} />
-        <DesktopUpdateRestoreButton suppressBusy t={props.t} />
-        <IconButton label={props.t("connection.disconnect")} onClick={props.onDisconnect}><Unplug aria-hidden="true" /></IconButton>
-      </footer>
-      : <SidebarOrchestratorFooter server={props.server} t={props.t} onDisconnect={props.onDisconnect} />}
+    <SidebarOrchestratorFooter server={props.server} t={props.t} onHome={props.onHome} onDisconnect={props.onDisconnect} rail={railPresentation} />
 
     {props.mode !== "hidden" && <div
       className="sidebar__resize-handle"
@@ -314,7 +302,7 @@ function isSafeSidebarFocusTarget(
 function sidebarFocusTargetWillBeHidden(active: Element, mode: NavigationMode): boolean {
   if (active.closest(".sidebar__mobile-close") !== null) return true;
   if (mode === "rail") {
-    return active.closest(".sidebar__header-content, .sidebar__expanded-view, .sidebar__footer") !== null;
+    return active.closest(".sidebar__header, .sidebar__expanded-view, .sidebar__footer") !== null;
   }
   if (mode === "expanded") {
     return active.closest(".sidebar__rail-view, .sidebar__rail-footer") !== null;
@@ -327,17 +315,19 @@ function sidebarDrawerHasHigherPrioritySurface(ownerDocument: Document): boolean
     || ownerDocument.querySelector("[role='dialog'][aria-modal='true'], .workspace-files-context-menu, .workspace-files-dialog, .workspace-files-tree__inline-row, .workspace-image-lightbox, .workspace-mermaid-lightbox") !== null;
 }
 
-export function SidebarOrchestratorFooter({ server, t, onDisconnect }: {
-  readonly server: AppSnapshot["server"];
-  readonly t: Translator;
-  readonly onDisconnect: () => void;
+export function SidebarOrchestratorFooter({ server, t, onHome, onDisconnect, rail }: Pick<SidebarFrameProps, "server" | "t" | "onHome" | "onDisconnect"> & {
+  readonly rail: boolean;
 }): JSX.Element {
-  return <footer className="sidebar__footer">
-    <div className="server-summary">
-      <StatusDot state={server.health} label={server.health} />
-      <div><strong>{server.name}</strong><span>v{server.version || "—"}</span></div>
-    </div>
-    <DesktopUpdateRestoreButton t={t} />
+  const home = t("a11y.appHome", { name: t("app.name") });
+  const state = `${server.name} · ${server.health} · v${server.version || "—"}`;
+  return <footer className={rail ? "sidebar__rail-footer" : "sidebar__footer"}>
+    <Tip className="sidebar__node" text={`${home} · ${state}`}>
+      <button type="button" className="server-summary" aria-label={home} aria-description={state} onClick={onHome}>
+        <StatusDot state={server.health} label={server.health} />
+        {!rail && <span className="server-summary__identity"><strong>{server.name}</strong><span>v{server.version || "—"}</span></span>}
+      </button>
+    </Tip>
+    <DesktopUpdateRestoreButton suppressBusy={rail} t={t} />
     <IconButton label={t("connection.disconnect")} onClick={onDisconnect}><Unplug aria-hidden="true" /></IconButton>
   </footer>;
 }

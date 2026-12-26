@@ -2754,7 +2754,7 @@ describe("Sidebar organizer display controls", () => {
       expect(onNavigate).toHaveBeenLastCalledWith(route);
     }
 
-    await act(async () => required(rendered.container.querySelector<HTMLButtonElement>(".brand")).click());
+    await act(async () => required(rendered.container.querySelector<HTMLButtonElement>(".server-summary")).click());
     expect(onNavigate).toHaveBeenLastCalledWith({ kind: "session" });
     await act(async () => required(rendered.container.querySelector<HTMLButtonElement>(".new-task-button")).click());
     expect(onNewTask).toHaveBeenCalledOnce();

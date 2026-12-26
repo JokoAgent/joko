@@ -60,12 +60,20 @@ describe("SidebarFrame", () => {
     expect(hint()).toBe("Ctrl+N");
   });
 
-  it("keeps Joko brand chrome and Orchestrator state around a feature-owned body", () => {
+  it("keeps one accessible home action and Orchestrator state around a feature-owned body", () => {
     const markup = renderToStaticMarkup(<SidebarFrame {...frameProps({
       expandedBody: <div>Expanded files tree</div>,
       railBody: <div>Files rail</div>
     })} />);
 
+    const host = document.createElement("div");
+    host.innerHTML = markup;
+    const header = required(host.querySelector(".sidebar__header"));
+    expect(host.querySelectorAll('footer button[aria-label="Joko home"]')).toHaveLength(1);
+    expect(header.querySelectorAll('button[aria-label="Joko home"]')).toHaveLength(0);
+    expect(header.firstElementChild?.classList.contains("new-task-button")).toBe(true);
+    expect(header.textContent).not.toContain("Joko");
+    expect(header.querySelector("img, .brand-mark")).toBeNull();
     expect(markup).toContain("Expanded files tree");
     expect(markup).toContain("Files rail");
     expect(markup).toContain("Orchestrator");
@@ -84,6 +92,19 @@ describe("SidebarFrame", () => {
 
     expect(markup).toContain("Preserved expanded state");
     expect(markup).toContain("Visible rail state");
+  });
+
+  it.each(["expanded", "rail"] as const)("keeps the node home action separate from disconnect in %s mode", async mode => {
+    const onHome = vi.fn(), onDisconnect = vi.fn();
+    const { host } = await mountFrame({ mode, onHome, onDisconnect });
+    const home = required(host.querySelector<HTMLButtonElement>("footer .server-summary"));
+    expect(home.getAttribute("aria-description")).toBe("Orchestrator · healthy · v1.2.3");
+    await act(async () => home.click());
+    expect(onHome).toHaveBeenCalledOnce();
+    expect(onDisconnect).not.toHaveBeenCalled();
+    await act(async () => required(host.querySelector<HTMLButtonElement>("footer > .icon-button:last-child")).click());
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    expect(onHome).toHaveBeenCalledOnce();
   });
 
   it("moves focus out before a desktop rail becomes hidden", async () => {
