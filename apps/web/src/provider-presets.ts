@@ -270,14 +270,17 @@ function catalogSuggestions(id: string, endpoint: string, compatibility: Provide
     const protocol = compatibilityForWireProtocol(group.api);
     if (protocol === undefined || !backend.providerRuntimeSupport?.protocols.includes(protocol)
       || !zen && protocol !== compatibility && !supportsProviderField(backend, "modelCompatibility")) continue;
+    // A connection ID can differ from its official catalog ID. Reconcile only the declared endpoint.
+    const source = publicProviderCatalogId(group.endpoint);
+    const catalogId = source && connectionIds[source] === id ? source : id;
     for (const [modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases, reasoningDefaultEffort] of group.models) {
-      if (known.has(modelId) || publicProviderModel(id, modelId)?.status === "retired") continue;
+      if (known.has(modelId) || publicProviderModel(catalogId, modelId)?.status === "retired") continue;
       const zenRoute = zen ? discoveredProviderModelInterface(modelId, backend, endpoint, id) : undefined;
       if (zen && zenRoute?.api !== group.api) continue;
       known.add(modelId);
       const selection = presetModel({ id: modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases, reasoningDefaultEffort,
         piApi: group.api, route: { baseUrl: group.endpoint, wireProtocol: group.api } },
-      id, endpoint, compatibility, backend, kind);
+      catalogId, endpoint, compatibility, backend, kind);
       const route = zenRoute ? modelInterfaceConfiguration(zenRoute, endpoint) : {
         compatibility: selection.compatibility ?? (protocol === compatibility ? undefined : protocol),
         endpoint: selection.endpoint ?? (exactEndpoint ? undefined : group.endpoint)

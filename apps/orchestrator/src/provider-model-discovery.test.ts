@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
-import { refreshDiscoveredModel } from "./provider-model-metadata.js";
+import { publicDiscoveryDefaults, refreshDiscoveredModel } from "./provider-model-metadata.js";
 
 import {
   ProviderModelDiscoveryError,
@@ -12,6 +12,24 @@ import {
 } from "./provider-model-discovery.js";
 
 describe("Provider model discovery", () => {
+  it.each([
+    ["k3.2-flash", "https://api.kimi.com/coding", "anthropic-messages", 1_048_576, 1_048_576],
+    ["gemini-helium", "https://generativelanguage.googleapis.com/v1beta", "google-generative-ai", 1_048_576, 65_536],
+    ["claude-opus-5-6", "https://api.anthropic.com", "anthropic-messages", 1_000_000, 128_000],
+    ["claude-sonnet-5-6", "https://api.anthropic.com", "anthropic-messages", 1_000_000, 128_000]
+  ] as const)("keeps %s catalog metadata scoped to the endpoint, native format and owner overrides", (id, endpoint, api, contextWindow, maxTokens) => {
+    const row = { id, discoveredMetadata: {} };
+    expect(publicDiscoveryDefaults(row, endpoint, "pi", api)).toMatchObject({
+      referenceApi: api, contextWindow, maxTokens, input: ["text", "image"], defaultEffort: "high", discoveredMetadata: {}
+    });
+    expect(publicDiscoveryDefaults(row, endpoint + "/relay", "pi", api)).toBe(row);
+    const edited = { id, discoveredMetadata: { contextWindowMax: 96_000, supportsImages: false },
+      maxTokens: 7_000, metadataOverrides: ["maxTokens"] as const };
+    expect(publicDiscoveryDefaults(edited, endpoint, "pi", api)).toMatchObject({
+      contextWindow: 96_000, maxTokens: 7_000, input: ["text"]
+    });
+  });
+
   it.each(["com", "cn"])("filters Tencent TokenHub .%s only on its own catalog before duplicate and removal accounting", async suffix => {
     const baseUrl = "https://tokenhub.tencentmaas." + suffix + "/v1";
     const body = { data: [

@@ -143,6 +143,7 @@
       "pi": {"baseUrl":"https://api.kimi.com/coding","wireProtocol":"anthropic-messages","piCatalogProviderId":"kimi-coding"}
     },
     "models": [
+      {"id":"k3.2-flash","name":"Kimi K3.2 Flash","contextWindow":1048576,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"high"}}},
       {"id":"k3.1-pro","name":"Kimi K3.1 Pro","contextWindow":262144,"maxOutputTokens":262144,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"max"}}},
       {"id":"k3.1-pro-highspeed","name":"Kimi K3.1 Pro Highspeed","contextWindow":1048576,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"max"}}},
       {"id":"kimi-for-coding","name":"Kimi K2.8 Preview","contextWindow":1048576,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"max"}}},
@@ -318,10 +319,11 @@
       "pi": {"baseUrl":"https://generativelanguage.googleapis.com/v1beta/openai","wireProtocol":"openai-chat","modelsUrl":"https://generativelanguage.googleapis.com/v1beta/openai/models"}
     },
     "models": [
+      {"id":"gemini-helium","name":"Gemini Helium","contextWindow":1048576,"engineOverrides":{"pi":{"piApi":"google-generative-ai","route":{"baseUrl":"https://generativelanguage.googleapis.com/v1beta","wireProtocol":"google-generative-ai"}}}},
       {"id":"gemini-4-neon","name":"Gemini 4 Neon","contextWindow":1048576},
       {"id":"gemini-4-carbon","name":"Gemini 4 Carbon","contextWindow":1048576},
       {"id":"gemini-4-argon","name":"Gemini 4 Argon","contextWindow":1048576,"defaultEnabled":false},
-      {"id":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen","contextWindow":1048576},
+      {"id":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen","defaultEnabled":false,"contextWindow":1048576},
       {"id":"gemini-3.8-flash","name":"Gemini 3.8 Flash","contextWindow":1048576},
       {"id":"gemini-3.6-flash","name":"Gemini 3.6 Flash","contextWindow":1000000},
       {"id":"gemini-3.5-flash","name":"Gemini 3.5 Flash","contextWindow":1000000,"defaultEnabled":false},

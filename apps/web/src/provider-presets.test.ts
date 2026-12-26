@@ -517,6 +517,44 @@ it("offers portable presets through the protocols and credentials supported by t
   expect(runtime("litellm", claude)).toBeUndefined();
   expect(runtime("google-gemini-api", { ...enabled, providerRuntimeSupport: { protocols: ["anthropic"], fields: [] } })).toBeUndefined();
 });
+it("keeps the new Kimi and Gemini defaults on their verified interfaces without changing older selections", () => {
+  const coding = providerPresets.find(item => item.id === "moonshot-kimi-code")!;
+  const google = providerPresets.find(item => item.id === "google-gemini-api")!;
+  for (const backend of [pi, claude, codex]) {
+    const k = providerPresetRuntime(coding, backend)!;
+    const g = providerPresetRuntime(google, backend)!;
+    const flash = k.models.find(row => row.modelId === "k3.2-flash");
+    const helium = g.models.find(row => row.modelId === "gemini-helium");
+    expect(flash).toMatchObject({ inputModalities: ["text", "image"], contextWindowTokens: backend === codex ? 0 : 1_048_576,
+      maximumOutputTokens: backend === codex ? 0 : 1_048_576 });
+    expect(helium).toMatchObject({ inputModalities: ["text", "image"], maximumOutputTokens: backend === codex ? 0 : 65_536 });
+    expect(helium?.defaultVisible).not.toBe(false);
+    expect(g.models.find(row => row.modelId === "gemini-4-hydrogen")?.defaultVisible).toBe(false);
+    if (backend === pi) {
+      expect(flash?.thinkingLevels.flatMap(level => level.nativeLevel ?? [])).toEqual(["low", "high", "max"]);
+      expect(flash?.defaultEffort).toBe("high");
+      expect(helium).toMatchObject({ defaultEffort: "high", compatibility: "google" });
+      expect(helium?.thinkingLevels.flatMap(level => level.nativeLevel ?? [])).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    }
+    expect(discoveredProviderModelInterface("k3.2-flash", backend, k.endpoint)?.api)
+      .toBe(backend === codex ? "openai-responses" : "anthropic-messages");
+    expect(providerModelInterfaceOptions(backend, "https://api.kimi.com.example/coding/v1", "k3.2-flash", coding.id)).toEqual([]);
+  }
+});
+
+it.each(["opus", "sonnet"])("routes Claude %s 5.6 on Messages with the published defaults and original namespace", family => {
+  const id = "claude-" + family + "-5-6";
+  expect(publicProviderModel("anthropic", id)).toMatchObject({ status: "active", nativeApi: "anthropic-messages",
+    modelRef: "anthropic/" + id, baseDefaults: { contextWindow: 1_000_000, maxOutputTokens: 128_000, defaultEffort: "high" } });
+  expect(publicProviderModel("other", id)).toBeUndefined();
+  const native = providerPresetRuntime(providerPresets.find(item => item.id === "anthropic-api")!, pi)!;
+  expect(native.models.find(item => item.modelId === id)).toMatchObject({ inputModalities: ["text", "image"],
+    maximumOutputTokens: 128_000, contextWindowTokens: 1_000_000, defaultEffort: "high", defaultVisible: false });
+  expect(discoveredProviderModelInterface(id, pi, "https://opencode.ai/zen/v1"))
+    .toMatchObject({ api: "anthropic-messages", baseUrl: "https://opencode.ai/zen" });
+  expect(discoveredProviderModelInterface(id, pi, "https://opencode.ai/zen/go/v1")).toBeUndefined();
+});
+
 it("uses declared capabilities and advisory defaults without inferring an unrelated native protocol", () => {
   const kimi = providerPresets.find(item => item.id === "moonshot-kimi-code")!;
   const kimiPi = providerPresetRuntime(kimi, pi)!;

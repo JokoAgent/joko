@@ -10,6 +10,36 @@ function model(id: string): ProviderModel {
 const at = Date.UTC(2026, 9, 29);
 
 describe("model reference pricing", () => {
+  it.each([["opus", 4, 20, 0.2, 5, 8], ["sonnet", 2, 10, 0.1, 2.5, 4]] as const)(
+    "applies Claude %s 5.6 only to the official route at launch with distinct batch and cache prices",
+    (family, input, output, cacheRead, cacheWrite, cacheWrite1h) => {
+      const route = { baseUrl: "https://api.anthropic.com", api: "anthropic-messages", backend: "claude-code" as const, modelId: "claude-" + family + "-5-6" };
+      const prices = providerRouteReferencePricing(route)!.tariffs!;
+      const launch = Date.UTC(2026, 11, 21);
+      expect(selectModelReferenceTariff(prices, { at: launch - 1 })).toBeUndefined();
+      expect(selectModelReferenceTariff(prices, { at: launch })?.cost).toEqual({ input, output, cacheRead, cacheWrite, cacheWrite1h });
+      expect(selectModelReferenceTariff(prices, { at: launch, variant: "batch" })?.cost).toEqual({ input: input / 2, output: output / 2 });
+      expect(providerRouteReferencePricing({ ...route, baseUrl: route.baseUrl + "/proxy" })).toBeUndefined();
+      expect(providerRouteReferencePricing({ ...route, modelId: "unrelated/" + route.modelId })).toBeUndefined();
+    });
+
+  it("qualifies Gemini Helium for the native and Chat routes with the correct variant and effective day", () => {
+    for (const [baseUrl, api, backend] of [
+      ["https://generativelanguage.googleapis.com/v1beta", "google-generative-ai", "pi"],
+      ["https://generativelanguage.googleapis.com/v1beta/openai", "openai-completions", "codex"]
+    ] as const) {
+      const route = { baseUrl, api, backend, modelId: "gemini-helium" };
+      const prices = providerRouteReferencePricing(route)!.tariffs!;
+      const launch = Date.UTC(2026, 11, 18);
+      for (const [variant, input, output, cacheRead] of [["standard", 1.5, 7.5, 0.075], ["batch", 0.75, 3.75, 0.0375],
+        ["priority", 2.7, 13.5, 0.135]] as const) {
+        expect(selectModelReferenceTariff(prices, { at: launch - 1, variant })).toBeUndefined();
+        expect(selectModelReferenceTariff(prices, { at: launch, variant })?.cost).toEqual({ input, output, cacheRead });
+      }
+      expect(providerRouteReferencePricing({ ...route, requestPath: "/custom" })).toBeUndefined();
+    }
+  });
+
   it("selects supplier-specific amounts at the published day and half-open token boundaries", () => {
     const route = { baseUrl: "https://open.bigmodel.cn/api/paas/v4", api: "openai-completions", modelId: "glm-4.6v", backend: "codex" as const };
     const model = { cost: {}, pricing: providerRouteReferencePricing(route) };
