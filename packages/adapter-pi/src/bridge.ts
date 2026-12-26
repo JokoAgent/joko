@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { PROJECT_SNAPSHOT_REGISTRATION } from "./project-snapshot-bridge.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES } from "@joko/core";
 import {
   MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
@@ -887,6 +888,7 @@ function resolvePublishedOptionHelper(): string {
 }
 
 export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void> {
+${PROJECT_SNAPSHOT_REGISTRATION}
   const { buildBaseOptions } = await import(resolvePublishedOptionHelper());
   const modelCatalog = createPiModelCatalogAdditions({ buildBaseOptions, clampThinkingLevel });
   const nativeModels = await ModelRuntime.create({
@@ -1100,6 +1102,10 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
       control = readControl();
     } catch (error) {
       return { block: true, reason: error instanceof Error ? error.message : "Joko control state unavailable" };
+    }
+    if (snapshotNames.size) {
+      return control.runtimePolicy === "review_read_only" && snapshotNames.has(event.toolName)
+        ? undefined : { block: true, reason: "Only pinned project tools are available before checkout" };
     }
     if (hostedExecutor) {
       if (event.toolName === "powershell") return { block: true, reason: "PowerShell is unavailable through the task executor" };
@@ -1519,6 +1525,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
   // fire-and-forget status envelope. The Adapter consumes this reserved key
   // internally; it never becomes a user-visible status or durable event.
   pi.on("session_start", (_event, ctx) => {
+    if (snapshotNames.size) pi.setActiveTools([...snapshotNames]);
     if (hostedExecutor?.trust === "guest") {
       const allowed = new Set([...hostedToolNames, "ask_user_question", "subagent", "subagent_status",
         ...(mcp?.tools.map(tool => tool.runtimeName ?? "mcp__" + tool.serverId + "__" + tool.name) ?? [])]);

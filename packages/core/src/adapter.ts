@@ -121,6 +121,8 @@ export interface AdapterContext {
   readonly ordinaryMemoryPrompt?: string;
   /** Host-owned immutable isolation policy. Backends must fail closed on unknown values. */
   readonly runtimePolicy?: "review_read_only";
+  /** Restricted, local, pre-checkout project access for an ordinary user task. */
+  readonly projectSnapshot?: import("./project-snapshot.js").ProjectSnapshotAccess;
   /** Host-derived from a durable Side Chat origin. It permits native history
    * persistence/resumption while retaining every read-only tool restriction. */
   readonly persistentReadOnly?: "side_chat";

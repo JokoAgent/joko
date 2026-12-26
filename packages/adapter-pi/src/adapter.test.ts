@@ -10,6 +10,7 @@ import { createCommandConcurrencyGate } from "@joko/runtime-governance";
 import { describe, expect, it, vi } from "vitest";
 import { DefaultResourceLoader, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { appendVisionBridgeDescriptions, composePiCommandHandoff, createPiAdapter, escapePiComposerSlashCommand, isRuntimeResourceProvenLoaded, mergeManagedResourceSnapshots, projectPiTreeNodes, resolvePiComposerSlashCommand } from "./adapter.js";
+import { PROJECT_SNAPSHOT_PREFIX } from "./project-snapshot-bridge.js";
 import { COMMAND_GATE_REQUEST_PREFIX } from "./command-gate-bridge.js";
 import { managedSubagentSessionKey } from "./durable-subagent-runs.js";
 import type { PiManagedDurableStore } from "./managed-durable-store.js";
@@ -690,6 +691,72 @@ describe("PiBackendAdapter", () => {
       await adapter.resumeSession(binding, { ...first, binding });
       expect(specs.at(-1)!.env).toMatchObject({ JOKO_INPUT_HANDOFF_ROUTE: "askpass-first:resumed" });
       expect(specs[1]!.env).toMatchObject({ JOKO_INPUT_HANDOFF_ROUTE: "askpass-second:first" });
+    } finally { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it("limits an on-demand Pi turn to its pinned project tools until the same session reopens", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-pi-snapshot-")), specs: PiProcessSpec[] = [];
+    let child!: ScriptedPiProcess;
+    const adapter = createPiAdapter({ agentHome: directory, sessionRoot: directory, versionProbe: async () => "pi 0.85.1",
+      taskShellEnv: () => ({ JOKO_INPUT_HANDOFF_ROUTE: "owner" }),
+      mcpBridge: { endpoint: "http://127.0.0.1:4318/internal/mcp", token: "fixture-private-token", tools: [] },
+      processFactory: spec => {
+        specs.push(spec);
+        child = new ScriptedPiProcess(spec, { holdAgentLifecycle: true });
+        return child as unknown as PiProcessHandle;
+      } });
+    const target: TargetDescriptor = { id: "pin", backendId: "pi", displayName: "Project", workspaceRoot: directory, managed: true, trusted: true };
+    const events: EventPayload[] = [];
+    const ordinary = makeContext(target, events), commit = "a".repeat(40);
+    const context: AdapterContext = { ...ordinary, runtimePolicy: "review_read_only", projectSnapshot: { commit } };
+    const request = (callId: string, name: string, input: unknown) => child.emitExtensionInput(callId,
+      PROJECT_SNAPSHOT_PREFIX + Buffer.from(JSON.stringify({ callId, name, input })).toString("base64url"));
+    const replies = () => child.commands.filter(command => command.type === "extension_ui_response");
+    const invoke = vi.fn(async () => "bounded result");
+    try {
+      const binding = await adapter.createSession({ target, runtimePolicy: "review_read_only", fastMode: false, permissionMode: "ask" }, context);
+      const spec = specs[0]!;
+      expect(spec.args).toEqual(expect.arrayContaining(["--no-context-files", "--no-builtin-tools", "--no-extensions", "--no-skills"]));
+      expect(argument(spec.args, "--tools")).toBe("joko_project_query,joko_request_worktree");
+      expect(await readFile(argument(spec.args, "--append-system-prompt"), "utf8")).toContain(commit);
+      expect(spec.env.JOKO_PI_PROJECT_SNAPSHOT).toBe("1");
+      expect(spec.env.JOKO_PI_MCP_DESCRIPTOR_FILE).toBeUndefined();
+      expect(spec.env.JOKO_INPUT_HANDOFF_ROUTE).toBeUndefined();
+      request("before", "joko_request_worktree", {});
+      await vi.waitFor(() => expect(replies()).toMatchObject([{ id: "before", cancelled: true }]));
+      const active = { ...context, binding, projectSnapshot: { commit, invoke } };
+      await expect(adapter.inspectSession(binding, { ...ordinary, binding })).rejects.toMatchObject({ publicError: { code: "PI_RUNTIME_POLICY_MISMATCH" } });
+      await expect(adapter.executeUserShell({ command: "pwd", excludeFromContext: true }, active)).rejects.toMatchObject({
+        publicError: { code: "PI_REVIEW_OPERATION_DENIED" }
+      });
+      const prompt = { text: "read", disposition: "prompt" as const, images: [], files: [], mentions: [] };
+      await expect(adapter.send({ ...prompt, text: "/plan" }, active)).rejects.toMatchObject({ publicError: { code: "PI_PROJECT_SNAPSHOT_INPUT" } });
+      await adapter.send(prompt, active);
+      request("read", "joko_project_query", { operation: "snapshot_read", arguments_json: '{"path":"dir/file.txt"}' });
+      await vi.waitFor(() => expect(replies()[1]).toMatchObject({ id: "read", value: "bounded result" }));
+      expect(invoke).toHaveBeenCalledWith({ kind: "query", operation: "snapshot_read", callId: "read", args: { path: "dir/file.txt" } }, active.signal);
+      request("shell", "bash", {});
+      request("write", "joko_project_query", { operation: "write", arguments_json: "{}" });
+      request("redirect", "joko_request_worktree", { path: "/tmp" });
+      request("unknown", "joko_project_query", { operation: "snapshot_list", arguments_json: "{}", extra: true });
+      request("array", "joko_project_query", { operation: "snapshot_list", arguments_json: "[]" });
+      request("oversize", "joko_project_query", { operation: "snapshot_list", arguments_json: "{}" + " ".repeat(16383) });
+      await vi.waitFor(() => expect(replies().filter(response => response.cancelled === true)).toHaveLength(7));
+      request("activate", "joko_request_worktree", {});
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith({ kind: "checkout", callId: "activate" }, active.signal));
+      child.settle();
+      await vi.waitFor(() => expect(events.some(event => event.type === "done")).toBe(true));
+      request("late", "joko_request_worktree", {});
+      await vi.waitFor(() => expect(replies().at(-1)).toMatchObject({ id: "late", cancelled: true }));
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(events)).not.toContain(PROJECT_SNAPSHOT_PREFIX);
+      await adapter.closeSession(binding, active);
+      await adapter.resumeSession(binding, { ...ordinary, binding });
+      expect(specs).toHaveLength(2);
+      expect(argument(specs[1]!.args, "--session")).toBe(binding.opaqueRef);
+      expect(specs[1]!.args).not.toContain("--no-builtin-tools");
+      expect(specs[1]!.env.JOKO_PI_PROJECT_SNAPSHOT).toBeUndefined();
+      expect(specs[1]!.env.JOKO_INPUT_HANDOFF_ROUTE).toBe("owner");
     } finally { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); }
   });
 

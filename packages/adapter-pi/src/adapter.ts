@@ -27,6 +27,8 @@ import {
   type NativeSkillSnapshot,
   validInputMentionRanges,
   type ApprovedDirectory,
+  projectSnapshotInstructions,
+  projectSnapshotTools,
   type AdapterContext,
   type PartnerLearningTurnHandle,
   type AdapterEventMetadata,
@@ -76,6 +78,7 @@ import {
   type UserShellResult,
   type UsageSnapshot
 } from "@joko/core";
+import { PROJECT_SNAPSHOT_PREFIX, snapshotToolReply } from "./project-snapshot-bridge.js";
 import {
   DEFAULT_AGENT_RESOURCE_SETTINGS,
   DEFAULT_COLLABORATION_SETTINGS,
@@ -1303,6 +1306,10 @@ export class PiBackendAdapter implements
       if (!samePath(runtime.binding.opaqueRef, binding.opaqueRef)) return;
       await this.#stopRuntime(context.sessionId, context.generation);
     }
+    if (context.projectSnapshot && !this.#runtimes.has(context.sessionId)
+      && this.#spawnProfiles.get(context.sessionId)?.runtimePolicy === "review_read_only") {
+      this.#spawnProfiles.delete(context.sessionId);
+    }
     const retained = this.#workingContextRecoveries.get(context.sessionId);
     if (retained?.endpoint !== undefined && retained.binding.generation === context.generation
       && samePath(retained.binding.opaqueRef, binding.opaqueRef)) this.#workingContextRecoveries.delete(context.sessionId);
@@ -1494,6 +1501,9 @@ export class PiBackendAdapter implements
     onVisionStart: () => void,
     persistFence?: (preparation: DurableNativeDispatchPreparation) => Promise<void>
   ): Promise<void> {
+    if (context.projectSnapshot && (input.mentions.length || input.text.trimStart().startsWith("/") || input.disposition !== "prompt")) {
+      throw piError("PI_PROJECT_SNAPSHOT_INPUT", "Only direct prompts are available before checkout", "dispatch");
+    }
     const directoriesAllowed = context.target.trusted && context.target.remoteWorkspace === undefined
       && context.hostedExecution === undefined && context.runtimePolicy !== "review_read_only";
     if (input.mentions.some((mention) =>
@@ -5390,6 +5400,9 @@ export class PiBackendAdapter implements
 
   async #startRuntime(binding: NativeSessionBinding | undefined, profile: SessionSpawnProfile, context: AdapterContext,
     assertStartupCurrent?: () => void): Promise<PiRuntime> {
+    if (profile.runtimePolicy !== (context.runtimePolicy ?? "standard")) {
+      throw piError("PI_RUNTIME_POLICY_MISMATCH", "The saved launch policy no longer matches the task", "provision");
+    }
     const pending = this.#runtimeStarts.get(context.sessionId);
     if (pending) {
       const runtime = await pending;
@@ -5642,7 +5655,9 @@ export class PiBackendAdapter implements
       "--no-prompt-templates",
       "--offline"
     ];
-    if (hosted?.trust === "guest") args.push("--no-context-files");
+    const snapshotPrompt = projectSnapshotInstructions(context);
+    if (hosted?.trust === "guest" || snapshotPrompt) args.push("--no-context-files");
+    if (snapshotPrompt) args.push("--no-builtin-tools", "--tools", projectSnapshotTools().map(tool => tool.name).join(","));
     if (workingContextWindow !== undefined && profile.runtimePolicy === "standard") {
       // The threshold guard must see the proposed native compaction before any
       // approved extension can start its own summary for that proposal.
@@ -5671,7 +5686,7 @@ export class PiBackendAdapter implements
     const makerMemoryPrompt = profile.runtimePolicy === "review_read_only" || hosted
       ? undefined
       : options.resolveMakerMemoryPrompt?.(context, mcpBridge);
-    const appendPrompt = [DEFAULT_APPEND_SYSTEM_PROMPT, hosted?.trust === "guest" ? undefined : options.appendSystemPrompt,
+    const appendPrompt = snapshotPrompt ?? [DEFAULT_APPEND_SYSTEM_PROMPT, hosted?.trust === "guest" ? undefined : options.appendSystemPrompt,
       makerMemoryPrompt, context.appendSystemPrompt ?? profile.appendSystemPrompt].filter(Boolean).join("\n\n");
     if (appendPrompt) {
       // The native CLI accepts a file here. Keep long instructions out of the
@@ -5739,6 +5754,7 @@ export class PiBackendAdapter implements
         )
       }),
       JOKO_PI_RUNTIME_POLICY: profile.runtimePolicy,
+      ...(snapshotPrompt ? { JOKO_PI_PROJECT_SNAPSHOT: "1" } : {}),
       JOKO_PI_ARTIFACT_CAPACITY_BYTES: String(requireArtifactCapacity(context)),
       JOKO_PI_SECRET_ENV_NAMES: JSON.stringify([...secretNames].sort()),
       JOKO_PI_NATIVE_AUTH_PROVIDER_IDS: JSON.stringify((options.nativeAuthProviderIds ?? []).filter(id => hosted?.trust !== "guest" || id === hosted.providerId)),
@@ -6235,6 +6251,21 @@ export class PiBackendAdapter implements
         runningExtensionCommand !== undefined && isExtensionUiRequest(event) ? runningExtensionCommand.context
           : lifecycle === undefined ? runtime.context : routeLifecycleEvent(lifecycle, event)
       );
+      if (isExtensionUiRequest(event) && event.method === "input" && typeof rawEvent.title === "string"
+        && rawEvent.title.startsWith(PROJECT_SNAPSHOT_PREFIX)) {
+        const current = () => isCurrent() && runtime.lifecycle === lifecycle && lifecycle?.agentStarted === true
+          && !lifecycle.settlementReceived && !runtime.abortRequested && !userShell && !runningExtensionCommand
+          && runtime.control.runtimePolicy === "review_read_only" && !!runtime.context.projectSnapshot;
+        if (event.id.length > 0 && event.id.length <= 128) {
+          void snapshotToolReply(rawEvent.title, capturedEventContext, current).then(value => {
+            if (isCurrent() && !runtime.transport.closed) return runtime.transport.notify({
+              type: "extension_ui_response", id: event.id,
+              ...(value === undefined || !current() ? { cancelled: true as const } : { value })
+            });
+          }).catch(() => undefined);
+        }
+        return;
+      }
       if (isExtensionUiRequest(event) && event.method === "input" && rawEvent.title === MANAGED_SUBAGENT_DELIVERY_REQUEST) {
         let allowed = false;
         if (isCurrent() && runtime.managedSubagentToolsEnabled && lifecycle?.agentStarted === true &&
@@ -6567,6 +6598,10 @@ export class PiBackendAdapter implements
   }
 
   #touchRuntime(runtime: PiRuntime, context: AdapterContext): void {
+    if (runtime.context.projectSnapshot?.commit !== context.projectSnapshot?.commit
+      || context.projectSnapshot && !projectSnapshotInstructions(context)) {
+      throw piError("PI_RUNTIME_POLICY_MISMATCH", "Close the old project runtime before changing checkout state", "dispatch");
+    }
     const hosted = runtime.context.hostedExecution;
     if (hosted) {
       assertHostedExecution(hosted);
@@ -7682,7 +7717,7 @@ export class PiBackendAdapter implements
 
   #assertReviewOperationAllowed(context: AdapterContext, operation: string): void {
     const runtime = this.#runtime(context);
-    if (context.persistentReadOnly === "side_chat" && ["read native history", "read native history tree"].includes(operation)) return;
+    if ((context.persistentReadOnly === "side_chat" || context.projectSnapshot) && ["read native history", "read native history tree"].includes(operation)) return;
     if (runtime.control.runtimePolicy === "review_read_only") {
       throw piError("PI_REVIEW_OPERATION_DENIED", `Reviewer runtime cannot ${operation}`, "dispatch", {
         recovery: "Use only bounded read, grep, find, or ls tools inside the dedicated Reviewer Session."

@@ -1,4 +1,5 @@
 export * from "./adapter.js";
+export * from "./project-snapshot.js";
 export * from "./adapter-base.js";
 export * from "./account-rate-limit-resets.js";
 export * from "./audio-artifact.js";
