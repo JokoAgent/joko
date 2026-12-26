@@ -148,6 +148,22 @@ describe("SidebarFrame", () => {
     expect(document.activeElement).toBe(collapse);
   });
 
+  it("keeps an active dialog focused when the sidebar turns into a drawer", async () => {
+    const media = installMatchMedia(window, false);
+    await mountFrame({ mode: "expanded" });
+    const dialog = document.createElement("section");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    const choice = document.createElement("button");
+    dialog.append(choice);
+    document.body.append(dialog);
+    choice.focus();
+    await act(async () => media.setMatches(true));
+    expect(document.activeElement).toBe(choice);
+    await act(async () => media.setMatches(false));
+    expect(document.activeElement).toBe(choice);
+  });
+
   it("owns compact focus, traps Tab, respects a higher surface, and restores in the rendering realm", async () => {
     installMatchMedia(window, false);
     const frame = document.createElement("iframe");

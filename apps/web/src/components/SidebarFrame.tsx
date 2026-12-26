@@ -163,7 +163,9 @@ export function SidebarFrameShell(props: SidebarFrameShellProps): JSX.Element {
         && !root.contains(active)
         ? active
         : null;
-      root.querySelector<HTMLElement>(".sidebar__mobile-close")?.focus({ preventScroll: true });
+      if (!sidebarDrawerHasHigherPrioritySurface(ownerDocument)) {
+        root.querySelector<HTMLElement>(".sidebar__mobile-close")?.focus({ preventScroll: true });
+      }
     } else if (closing) {
       const active = ownerDocument.activeElement;
       const activeInsideSidebar = active instanceof ownerWindow.Node && root.contains(active);
