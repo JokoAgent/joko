@@ -26,6 +26,7 @@ export interface MobilePdfViewerStatus {
   readonly zoomPercent: number;
   readonly error: string | null;
   readonly canFind?: boolean;
+  readonly findSequence?: number;
 }
 
 export interface MobilePdfViewerAck {
@@ -78,7 +79,8 @@ export type MobilePdfViewerCommand =
   | { readonly command: "chunk"; readonly index: number; readonly offset: number; readonly base64: string }
   | { readonly command: "commit" }
   | { readonly command: "dispose" }
-  | { readonly command: "fit" | "zoom-in" | "zoom-out" | "page-previous" | "page-next" | "find" };
+  | { readonly command: "find"; readonly sequence?: number }
+  | { readonly command: "fit" | "zoom-in" | "zoom-out" | "page-previous" | "page-next" };
 
 export function buildMobilePdfViewerCommand(instanceId: string, command: MobilePdfViewerCommand): string {
   const exactInstanceId = viewerInstanceId(instanceId);
@@ -101,6 +103,11 @@ export function buildMobilePdfViewerCommand(instanceId: string, command: MobileP
     }
     return JSON.stringify({ type: "joko-pdf-viewer/command", instanceId: exactInstanceId,
       command: "chunk", index: command.index, offset: command.offset, base64: command.base64 });
+  }
+  if (command.command === "find" && command.sequence !== undefined) {
+    if (!Number.isSafeInteger(command.sequence) || command.sequence <= 0) throw new Error("The PDF search request is invalid.");
+    return JSON.stringify({ type: "joko-pdf-viewer/command", instanceId: exactInstanceId,
+      command: "find", sequence: command.sequence });
   }
   if (command.command !== "commit" && command.command !== "dispose" && command.command !== "fit"
     && command.command !== "zoom-in" && command.command !== "zoom-out"
@@ -141,7 +148,8 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
     }
     if (value["type"] !== "joko-pdf-viewer/status"
       || !exactKeys(value, ["type", "instanceId", "state", "pageCount", "currentPage", "renderedPages", "zoomPercent", "error",
-        ...(typeof value["canFind"] === "boolean" ? ["canFind"] : [])])
+        ...(typeof value["canFind"] === "boolean" ? ["canFind"] : []),
+        ...(safeCount(value["findSequence"], Number.MAX_SAFE_INTEGER) && value["findSequence"] > 0 ? ["findSequence"] : [])])
       || !pdfViewerState(value["state"]) || !safeCount(value["pageCount"], mobilePdfViewerLimits.maximumPageCount)
       || !safeCurrentPage(value["currentPage"], value["pageCount"] as number)
       || !safeCount(value["renderedPages"], value["pageCount"] as number)
@@ -156,6 +164,7 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
       renderedPages: value["renderedPages"] as number,
       zoomPercent: value["zoomPercent"] as number,
       error: value["error"],
+      ...(typeof value["findSequence"] === "number" ? { findSequence: value["findSequence"] } : {}),
       ...(value["canFind"] === true ? { canFind: true } : {})
     };
   } catch {
@@ -323,6 +332,7 @@ export function buildMobilePdfViewerHtml({
       var passwordText = document.getElementById('password-text');
       var passwordReply = null;
       var findGeneration = 0;
+      var findSequence = 0;
       var findReader = null;
       var MAX_BYTES = ${MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES};
       var MAX_CHUNK = ${mobilePdfViewerLimits.maximumChunkBytes};
@@ -356,6 +366,7 @@ export function buildMobilePdfViewerHtml({
         post({ type: 'joko-pdf-viewer/status', instanceId: instanceId, state: state,
           pageCount: pageCount, currentPage: currentPage, renderedPages: seen.size,
           zoomPercent: zoomPercent, canFind: textSelectionAllowed && pageCount > 0,
+          findSequence: findSequence || undefined,
           error: state === 'error' ? cleanError(error) : null });
       }
       function ack(command, index) {
@@ -386,6 +397,8 @@ export function buildMobilePdfViewerHtml({
             && Number.isSafeInteger(value.offset) && value.offset >= 0 && typeof value.base64 === 'string'
             && value.base64.length >= 4 && value.base64.length <= Math.ceil(MAX_CHUNK / 3) * 4
             && value.base64.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value.base64)) return value;
+          if (value.command === 'find' && exactKeys(value, ['type','instanceId','command','sequence'])
+            && Number.isSafeInteger(value.sequence) && value.sequence > 0) return value;
           if ((value.command === 'commit' || value.command === 'dispose' || value.command === 'fit'
             || value.command === 'zoom-in' || value.command === 'zoom-out'
             || value.command === 'page-previous' || value.command === 'page-next' || value.command === 'find')
@@ -908,8 +921,14 @@ export function buildMobilePdfViewerHtml({
         try {
           if (command.command === 'dispose') { void dispose(); return; }
           if (command.command === 'find') {
-            if (textSelectionAllowed && pageCount) {
-              if (findForm.hidden) { findForm.hidden = false; findText.focus(); } else closeFind();
+            if (textSelectionAllowed && pageCount && currentState !== 'error') {
+              // A repeated bridge delivery must never toggle a second time or
+              // reopen a form the reader already closed.
+              if (!command.sequence || command.sequence > findSequence) {
+                if (command.sequence) findSequence = command.sequence;
+                if (findForm.hidden) { findForm.hidden = false; findText.focus(); } else closeFind();
+              }
+              if (command.sequence) emit(currentState, null);
             }
             return;
           }

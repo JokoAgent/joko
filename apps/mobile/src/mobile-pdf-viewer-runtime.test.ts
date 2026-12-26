@@ -112,6 +112,7 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(streamTextContent).not.toHaveBeenCalled();
     expect(document.querySelector(".page-text")).toBeNull();
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find" }));
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1 }));
     expect(document.querySelector<HTMLFormElement>("#find-form")?.hidden).toBe(true);
     expect(posted.at(-1)).toMatchObject({ canFind: false });
 
@@ -173,12 +174,24 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(proxies[1]!.cleanup).toHaveBeenCalledOnce();
 
     getPage.mockClear();
-    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find" }));
+    const find = buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1 });
+    dispatch(find);
+    expect(posted.at(-1)).toMatchObject({ type: "joko-pdf-viewer/status", findSequence: 1 });
     document.querySelector<HTMLInputElement>("#find-text")!.value = "absent";
+    dispatch(find);
+    expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
+    expect(document.querySelector<HTMLInputElement>("#find-text")!.value).toBe("absent");
     document.getElementById("find-form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await vi.waitFor(() => expect(document.getElementById("find-result")!.textContent).toContain("0"));
     expect(getPage.mock.calls).toEqual([[1], [2], [3], [4], [5], [6], [7], [8]]);
     expect(proxies[1]!.cleanup).toHaveBeenCalledTimes(2);
+    document.getElementById("find-close")!.click();
+    dispatch(find);
+    expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 2 }));
+    expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 3 }));
+    expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
     for (const proxy of [proxies[0]!, ...proxies.slice(2)]) expect(proxy.cleanup).not.toHaveBeenCalled();
     finishFirstPageLinks([]);
     await vi.waitFor(() => expect(proxies[0]!.cleanup).toHaveBeenCalledOnce());

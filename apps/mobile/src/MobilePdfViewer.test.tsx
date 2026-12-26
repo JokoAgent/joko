@@ -95,6 +95,40 @@ afterEach(() => {
 });
 
 describe("MobilePdfViewer", () => {
+  it("redelivers Find once to the original reader until acknowledged and retires it with the viewer", async () => {
+    const host = document.createElement("div"), instanceId = "find";
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(MobilePdfViewer, {
+      accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize: 80,
+      fileName: "preview-find.pdf", ink: "#111111", instanceId, locale: "en", muted: "#666666",
+      sha256Hex: "a".repeat(64), surface: "#f5f5f5", title: "Proof", uri: "file:///cache/joko-pdf-preview/preview-find.pdf",
+      readerDriver: { open: async () => ({ byteSize: 80, read: vi.fn(), close: vi.fn() }) }
+    })));
+    const status = { type: "joko-pdf-viewer/status", instanceId, state: "complete", pageCount: 1, currentPage: 1,
+      renderedPages: 1, zoomPercent: 100, error: null, canFind: true };
+    await message({ ...status, state: "ready", pageCount: 0, currentPage: 0, renderedPages: 0, canFind: false });
+    await message(status);
+    const find = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Find")!;
+    const sent = () => bridge.postMessage.mock.calls.map(([text]) => JSON.parse(text))
+      .filter(item => item.command === "find").map(item => item.sequence);
+    vi.useFakeTimers();
+    try {
+      act(() => find.click());
+      expect(lastCommand()).toMatchObject({ instanceId, command: "find", sequence: 1 });
+      await message({ ...status, instanceId: "another", findSequence: 1 });
+      act(() => { vi.advanceTimersByTime(1800); });
+      expect(sent()).toEqual([1, 1]);
+      act(() => find.click());
+      await message({ ...status, findSequence: 2 });
+      act(() => { vi.advanceTimersByTime(1800); });
+      expect(sent()).toEqual([1, 1, 2]);
+      act(() => find.click());
+      act(() => bridge.onResourcePressure());
+      act(() => { vi.advanceTimersByTime(1800); });
+      expect(sent()).toEqual([1, 1, 2, 3]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(["native", "document", "read", "ack"] as const)(
     "retires a failed PDF renderer once and rejects its late callbacks after an explicit retry (%s)", async stage => {
       const host = document.createElement("div"), close = vi.fn(), onStatusChange = vi.fn();

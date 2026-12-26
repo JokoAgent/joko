@@ -699,7 +699,10 @@ final class JokoConnectionUITests: XCTestCase {
         dismissDevelopmentNotice(overlapping: openFind.element.frame, beforeConnectionInput: false)
         // Find is a toggle. A late WebView accessibility update does not mean
         // that the first tap was lost. A second tap would close the same form.
-        tapPresentedButton(openFind.element)
+        let findButton = openFind.element
+        wait(findButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
+        waitForStableLayout(findButton, requireButton: true)
+        findButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.12)
         reportCheckpoint("11-pdf-find-tapped")
         XCTAssertTrue(closeFind.waitForExistence(timeout: 14), "The native Find action must open the PDF reader search form.")
         reportCheckpoint("11-pdf-find-opened")

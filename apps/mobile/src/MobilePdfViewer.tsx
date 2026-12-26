@@ -77,6 +77,8 @@ export function MobilePdfViewer({
   readonly uri: string;
 }) {
   const webViewRef = useRef<MobilePdfWebViewHandle | null>(null);
+  const findSequence = useRef(0);
+  const findRetry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const transferRef = useRef<MobilePdfTransferSession | undefined>(undefined);
   const mountedRef = useRef(true);
   const statusRef = useRef(onStatusChange);
@@ -101,6 +103,8 @@ export function MobilePdfViewer({
   }, [instanceId, locale, publishStatus]);
 
   const stopViewer = useCallback(() => {
+    clearTimeout(findRetry.current);
+    findRetry.current = undefined;
     lastStatus.current = undefined;
     const transfer = transferRef.current;
     transferRef.current = undefined;
@@ -207,6 +211,10 @@ export function MobilePdfViewer({
       return;
     }
     if (message.type === "joko-pdf-viewer/status") {
+      if (message.findSequence === findSequence.current) {
+        clearTimeout(findRetry.current);
+        findRetry.current = undefined;
+      }
       if (message.state === "error") {
         if (resource.finishRenderer(rendererToken)) publishStatus(message);
         return;
@@ -233,8 +241,24 @@ export function MobilePdfViewer({
   }, [instanceId, publishStatus, resource.phase]);
 
   const sendControl = useCallback((command: "fit" | "zoom-in" | "zoom-out" | "page-previous" | "page-next" | "find") => {
-    if (readerSignal?.aborted || !resource.ownsRenderer(resource.rendererToken)) return;
-    webViewRef.current?.postMessage(buildMobilePdfViewerCommand(instanceId, { command }));
+    const handle = webViewRef.current;
+    if (!handle || readerSignal?.aborted || !resource.ownsRenderer(resource.rendererToken)) return;
+    if (command !== "find") {
+      handle.postMessage(buildMobilePdfViewerCommand(instanceId, { command }));
+      return;
+    }
+    if (!lastStatus.current?.canFind) return;
+    const sequence = ++findSequence.current;
+    const message = buildMobilePdfViewerCommand(instanceId, { command, sequence });
+    clearTimeout(findRetry.current);
+    // Redeliver one unacknowledged request only to the same mounted reader.
+    findRetry.current = setTimeout(() => {
+      if (findSequence.current !== sequence || webViewRef.current !== handle || !mountedRef.current
+        || readerSignal?.aborted || !resource.ownsRenderer(resource.rendererToken)
+        || !lastStatus.current?.canFind || lastStatus.current.findSequence === sequence) return;
+      handle.postMessage(message);
+    }, 750);
+    handle.postMessage(message);
   }, [instanceId, readerSignal, resource]);
 
   const controllable = resource.phase === "active" && (viewerStatus?.pageCount ?? 0) > 0
