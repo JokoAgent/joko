@@ -457,6 +457,45 @@ mountedIt("opens the cold offline inbox from IndexedDB and applies the saved act
   } finally { await browser.close(); await fixture.close(); }
 });
 
+mountedIt("retains the empty project filter after reconnecting and shows the original project on its first task", { timeout: 90_000 }, async () => {
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const owner = await fixture.pair("Empty project inspector");
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Project browser");
+    const target = fixture.targetId();
+    const header = page.locator('.sidebar-main-view [data-project-header="' + target + '"]');
+    const openFilters = async () => {
+      await page.locator(".sidebar-list-settings > button[aria-haspopup=menu]").click();
+      await page.locator(".sidebar-list-settings__menu").getByRole("menuitem", { name: /^Filters\b/ }).click();
+    };
+    const hide = page.getByRole("menuitemcheckbox", { name: "Hide empty projects", exact: true });
+    await header.waitFor();
+    await openFilters();
+    expect(await hide.getAttribute("aria-checked")).toBe("false");
+    await hide.click();
+    await header.waitFor({ state: "detached" });
+    await page.reload();
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
+    await openFilters();
+    expect(await hide.getAttribute("aria-checked")).toBe("true");
+    expect(await header.count()).toBe(0);
+    const id = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: target, displayName: "First task in project" })));
+    await header.waitFor();
+    await page.locator('.sidebar-main-view [data-session-id="' + id + '"]').waitFor();
+    expect(await hide.getAttribute("aria-checked")).toBe("true");
+  } finally {
+    await browser?.close();
+    await fixture.close();
+  }
+});
+
 mountedIt("replays a paired sidebar Inbox action on its original host after an offline restart", { timeout: 120_000 }, async () => {
   const local = await OrchestratorE2eFixture.start({ webDirectory, serverId: "local-inbox-node" });
   let peer: OrchestratorE2eFixture | undefined, browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;

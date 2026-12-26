@@ -22,6 +22,7 @@ export type SidebarTaskSource = "ordinary" | "plugins" | readonly SidebarPluginI
 export const SIDEBAR_DIALOGUE_FILTER_ID = "$dialogue";
 
 export interface SidebarListDisplayFilters {
+  readonly hideEmptyProjects?: boolean;
   readonly backendId: "all" | string;
   readonly lastActivity: SidebarLastActivity;
 }
@@ -356,6 +357,7 @@ export function normalizeSidebarDisplayPreferences(value: unknown): SidebarDispl
 function normalizeSidebarListDisplayFilters(record: Record<string, unknown>): SidebarListDisplayFilters {
   const lastActivity = record["lastActivity"];
   return {
+    ...(record["hideEmptyProjects"] === true ? { hideEmptyProjects: true } : {}),
     backendId: validIdentity(record["backendId"]) ? record["backendId"] : "all",
     lastActivity: lastActivity === "1d" || lastActivity === "3d" || lastActivity === "7d" || lastActivity === "30d" ? lastActivity : "all"
   };
@@ -584,11 +586,9 @@ export function sortSidebarTargets(
   manualProjectOrder: readonly string[],
   priorityContext: SidebarPriorityContext = {}
 ): readonly TargetView[] {
-  const activeTargetIds = targets
-    .filter((target) => sessions.some((session) => session.projectId === target.id))
-    .map((target) => target.id);
   if (projectOrder === "custom") {
-    const rank = new Map(normalizeManualSidebarOrder(manualProjectOrder, activeTargetIds).map((id, index) => [id, index]));
+    // Filtering the last task out of a project must not retire its manual slot.
+    const rank = new Map(normalizeManualSidebarOrder(manualProjectOrder, targets.map(target => target.id)).map((id, index) => [id, index]));
     return [...targets].sort((left, right) =>
       (rank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right.id) ?? Number.MAX_SAFE_INTEGER)
       || left.name.localeCompare(right.name)

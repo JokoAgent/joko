@@ -721,6 +721,75 @@ describe("Sidebar organizer display controls", () => {
     expect(rendered.container.querySelector(".session-row__right-slot")?.textContent).toBe("");
   });
 
+  it("hides empty projects without consuming pinned tasks or the hidden manual slots", async () => {
+    const ownerChange = vi.fn(), displayChange = vi.fn();
+    const base = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, projectOrder: "custom" as const };
+    const target = { id: "target", backendId: "backend", name: "Main", workspaceId: "workspace", revision: 1n, workspaceName: "Project", trusted: true, pinned: false, archived: false };
+    const empty = { ...target, id: "empty", name: "Empty" };
+    const pin = { ...target, id: "pin", name: "Pinned project", pinned: true };
+    const snapshot = { ...emptySnapshot(), revision: 1n, targets: [target, empty, pin, { ...empty, id: "retired", archived: true }],
+      sessions: [{ ...session(), id: "independent", pinned: true, projectId: pin.id },
+        { ...session(), id: "automatic", automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } }, session()] };
+    const owner = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, manualProjectOrder: ["empty", "target"], manualPinnedOrder: ["project:pin", "independent"] };
+    const view = await renderSidebar(base, displayChange, { snapshot, sidebarOwnerLayouts: { owner }, onSidebarOwnerLayoutChange: ownerChange });
+    const rows = (parent: string, key: string) => [...view.container.querySelectorAll(parent + " [" + key + "]")].map(row => row.getAttribute(key));
+    const projects = () => rows(".sidebar-main-view", "data-project-header");
+    const pins = () => rows(".session-section--pinned", "data-sortable-id");
+    expect(projects()).toEqual(["empty", "target"]);
+    expect(pins()).toEqual(["project:pin", "independent"]);
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.filters").click());
+    const filters = required(document.body.querySelector<HTMLElement>(".sidebar-list-settings__submenu"));
+    const toggle = buttonWithExactText(filters, "nav.hideEmptyProjects");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle.click());
+    expect(displayChange).toHaveBeenLastCalledWith({ hideEmptyProjects: true });
+    expect(ownerChange).not.toHaveBeenCalled();
+    await view.rerender({ ...base, hideEmptyProjects: true });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(projects()).toEqual(["target"]);
+    expect(pins()).toEqual(["independent"]);
+    await view.rerenderOwnerLayouts({ owner: { ...owner, hideScheduledTasks: true } });
+    expect(rows(".sidebar-main-view", "data-session-id")).toEqual(["session"]);
+    expect(projects()).toEqual(["target"]);
+    await view.rerenderSnapshot({ ...snapshot, sessions: snapshot.sessions.filter(row => row.id !== "session") });
+    expect(projects()).toEqual([]);
+    await view.rerenderSnapshot(snapshot);
+    await view.rerenderOwnerLayouts({ owner });
+    await act(async () => buttonWithText(filters, "nav.searchFilterReset").click());
+    expect(displayChange).toHaveBeenLastCalledWith({ status: "active", backendId: "all", lastActivity: "all", hideEmptyProjects: false });
+    await view.rerender(base);
+    expect(projects()).toEqual(["empty", "target"]);
+    expect(pins()).toEqual(["project:pin", "independent"]);
+  });
+
+  it("offers the empty project filter only in applicable views and isolates the Inbox choice", async () => {
+    const change = vi.fn();
+    const base = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, groupBy: "flat" as const, hideEmptyProjects: true };
+    const target = { id: "target", backendId: "backend", name: "Main", workspaceId: "workspace", revision: 1n, workspaceName: "Main", trusted: true, pinned: false, archived: false };
+    const snapshot = { ...emptySnapshot(), revision: 1n, targets: [target], sessions: [{ ...session(), pinned: true }] };
+    const view = await renderSidebar(base, change, { snapshot });
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.filters").click());
+    const filters = required(document.body.querySelector<HTMLElement>(".sidebar-list-settings__submenu"));
+    expect(filters.textContent).not.toContain("nav.hideEmptyProjects");
+    expect(buttonWithText(filters, "nav.searchFilterReset").disabled).toBe(true);
+    await view.rerenderSnapshot({ ...snapshot, targets: [{ ...target, pinned: true }] });
+    const toggle = () => buttonWithExactText(filters, "nav.hideEmptyProjects");
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(view.container.querySelector("[data-sortable-id='project:target']")).toBeNull();
+    await view.rerender({ ...base, listMode: "inbox" });
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(view.container.querySelector("[data-sortable-id='project:target']")).not.toBeNull();
+    await act(async () => toggle().click());
+    expect(change).toHaveBeenLastCalledWith({ inboxDisplayFilters: { hideEmptyProjects: true } });
+    await view.rerender({ ...base, listMode: "inbox", inboxDisplayFilters: { hideEmptyProjects: true } });
+    expect(view.container.querySelector("[data-sortable-id='project:target']")).toBeNull();
+    expect(view.container.querySelector(".session-section--pinned [data-session-id='session']")).not.toBeNull();
+    await view.rerenderSnapshot(snapshot);
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+  });
+
   it("promotes pinned projects as mixed pinned entries without duplicating individually pinned tasks", async () => {
     const onPinTarget = vi.fn();
     const pinnedTarget = { id: "pinned-target", backendId: "backend", name: "Pinned project", workspaceId: "workspace-pinned", revision: 1n, workspaceName: "Pinned project", trusted: true, pinned: true, archived: false };

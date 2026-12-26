@@ -591,7 +591,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const inboxMode = sidebarLayout.listMode === "inbox";
   const [remoteSnoozeKey, setRemoteSnoozeKey] = useState<{ readonly owner: string | undefined; readonly row: string }>();
   const listLayout: SidebarLayout = inboxMode ? { ...sidebarLayout, status: "active",
-    backendId: "all", lastActivity: "all", projectFilter: "all", taskSource: undefined, hideScheduledTasks: false, hideMessagingTasks: false,
+    backendId: "all", lastActivity: "all", projectFilter: "all", taskSource: undefined, hideEmptyProjects: false, hideScheduledTasks: false, hideMessagingTasks: false,
     ...sidebarLayout.inboxDisplayFilters, ...sidebarLayout.inboxSourceFilters } : sidebarLayout;
   const updateListDisplayFilters = (patch: Partial<SidebarListDisplayFilters>): void => {
     props.onSidebarDisplayPreferencesChange(inboxMode ? { inboxDisplayFilters: patch } : patch);
@@ -1102,8 +1102,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     setActiveSearchOptionKey(option === undefined ? undefined : sidebarSearchOptionKey(option, currentSearchProfileId));
   };
   const pinnedProjectTargets = useMemo(() => snapshot.targets.filter((target) =>
-    target.pinned && !target.archived && navigationSessions.some((session) => session.projectId === target.id)
-  ), [navigationSessions, snapshot.targets]);
+    target.pinned && !target.archived
+  ), [snapshot.targets]);
+  const canHideEmptyProjects = inboxMode || listLayout.groupBy === "project" || pinnedProjectTargets.length > 0;
+  const hideEmptyProjects = canHideEmptyProjects && listLayout.hideEmptyProjects === true;
   const pinnedProjectIds = useMemo(() => new Set(pinnedProjectTargets.map((target) => target.id)), [pinnedProjectTargets]);
   const pinnedSessions = useMemo(() => sortSidebarSessions(
     navigationSessions.filter(sidebarTaskPinned),
@@ -1142,10 +1144,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       id: `${SIDEBAR_PINNED_PROJECT_PREFIX}${target.id}`,
       target,
       sessions: sortSidebarSessions(navigationSessions.filter((session) => session.projectId === target.id && !session.pinned && !session.archived), sidebarLayout.sortBy, priorityContext)
-    })) : [];
+    })).filter(project => !hideEmptyProjects || project.sessions.length > 0) : [];
     return [...entries, ...projects].sort((left, right) =>
       (pinnedRank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (pinnedRank.get(right.id) ?? Number.MAX_SAFE_INTEGER));
-  }, [allPinnedSessionEntries, currentMachineIncluded, navigationSessions, pinnedProjectTargets, pinnedRank, priorityContext, remoteMachineCaches, sidebarLayout.sortBy]);
+  }, [allPinnedSessionEntries, currentMachineIncluded, hideEmptyProjects, navigationSessions, pinnedProjectTargets, pinnedRank, priorityContext, remoteMachineCaches, sidebarLayout.sortBy]);
   const partnerNavigation = useSidebarPartners(props.partnerController, props.open && props.mode === "expanded"
     && !inboxMode && !normalizedQuery && !showArchived, navigationSessions, machineSelection);
   const nestedPartnerIds = new Set(partnerNavigation.selected?.local ? partnerNavigation.displayed.map(({ session }) => session.id) : []);
@@ -1168,7 +1170,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     hiddenProjectIds
   ), sidebarLayout.sortBy, priorityContext);
   const railPinnedEntries = pinnedEntries.filter((entry): entry is SidebarPinnedSessionEntry => entry.kind !== "project");
-  const activeContentFilterCount = sidebarContentFilterCount(listLayout);
+  const activeContentFilterCount = sidebarContentFilterCount(listLayout) + Number(hideEmptyProjects);
   const allTargetsInBaselineOrder = sortSidebarTargets(
     snapshot.targets,
     navigationSessions,
@@ -1177,9 +1179,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     [],
     priorityContext
   );
-  const allTargetIds = allTargetsInBaselineOrder
-    .filter((target) => navigationSessions.some((session) => session.projectId === target.id))
-    .map((target) => target.id);
+  const allTargetIds = allTargetsInBaselineOrder.map((target) => target.id);
   const sidebarOrderSource = JSON.stringify([allPinnedIds, allTargetIds]);
   const orderedTargets = sortSidebarTargets(
     snapshot.targets,
@@ -1189,6 +1189,16 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     normalizeManualSidebarOrder(sidebarLayout.manualProjectOrder, allTargetIds),
     priorityContext
   );
+  // An empty project has no session to prove a source or activity match.
+  // Keep the full owner order above, including slots hidden by these filters.
+  const showEmptyTarget = (target: TargetView): boolean => currentMachineIncluded && !hideEmptyProjects
+    && !showArchived && !sourceFiltered && sidebarLayout.lastActivity === "all"
+    && (sidebarLayout.backendId === "all" || sidebarLayout.backendId === target.backendId)
+    && (sidebarLayout.projectFilter === "all" || sidebarLayout.projectFilter.includes(target.id));
+  const recentProjectIds = new Set(recent.map(session => session.projectId));
+  const mainTargets = orderedTargets.filter(target => target.archived || recentProjectIds.has(target.id)
+    || (!target.pinned && showEmptyTarget(target)));
+  const hasLocalRows = recent.length > 0 || (sidebarLayout.groupBy === "project" && mainTargets.some(target => !target.archived));
   const railLocalPanelSessions = sortSidebarSessions(filterSidebarSessions(
     listSessions.filter((session) => !sidebarTaskPinned(session)),
     sidebarLayout,
@@ -1198,8 +1208,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const railLocalProjectEntries = orderedTargets.flatMap<SidebarRailProjectEntry>((target) => {
     if (target.archived) return [];
     const targetSessions = railLocalPanelSessions.filter((session) => session.projectId === target.id);
-    const pinnedProjectReachable = target.pinned && navigationSessions.some((session) => session.projectId === target.id);
-    if (targetSessions.length === 0 && !pinnedProjectReachable) return [];
+    if (targetSessions.length === 0 && !(target.pinned ? currentMachineIncluded && !hideEmptyProjects : showEmptyTarget(target))) return [];
     return [{ kind: "local", id: target.id, name: target.name, target, sessions: targetSessions }];
   });
   const railRemoteProjectEntries = useMemo<readonly SidebarRailProjectEntry[]>(() => {
@@ -1240,8 +1249,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     .sort((left, right) => right.session.lastActivityAt - left.session.lastActivityAt
       || left.cache.profileId.localeCompare(right.cache.profileId)
       || left.session.id.localeCompare(right.session.id));
-  const visibleProjectGroupIds = orderedTargets
-    .filter((target) => !target.archived && recent.some((session) => session.projectId === target.id))
+  const visibleProjectGroupIds = mainTargets
+    .filter((target) => !target.archived && recentProjectIds.has(target.id))
     .map((target) => target.id);
   const [paletteReveal, setPaletteReveal] = useState<{ targetId: string; stillVisible(): boolean }>();
   const canReveal = (targetId: string) => !inboxMode && !normalizedQuery && !showArchived
@@ -1286,9 +1295,9 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const localDeviceId = props.machineControl?.activeProfile.id;
   const deviceLayerActive = sidebarLayout.groupDevice
     && remoteMachineCaches.length > 0
-    && (recent.length > 0 || visibleRemoteDeviceIds.length > 0);
+    && (hasLocalRows || visibleRemoteDeviceIds.length > 0);
   const visibleDeviceIds = deviceLayerActive
-    ? [...(recent.length > 0 && localDeviceId !== undefined ? [localDeviceId] : []), ...visibleRemoteDeviceIds]
+    ? [...(hasLocalRows && localDeviceId !== undefined ? [localDeviceId] : []), ...visibleRemoteDeviceIds]
     : [];
   const allVisibleDevicesCollapsed = deviceLayerActive
     && visibleDeviceIds.every((profileId) => collapsedDeviceSections.has(profileId));
@@ -1917,8 +1926,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       props.onSidebarDisplayPreferencesChange({ projectOrder });
       return;
     }
-    const visibleProjectIds = orderedTargets
-      .filter((target) => !target.archived && recent.some((session) => session.projectId === target.id))
+    const visibleProjectIds = mainTargets
+      .filter((target) => !target.archived)
       .map((target) => target.id);
     props.onSidebarDisplayPreferencesChange({ projectOrder });
     props.onSidebarOwnerLayoutChange({
@@ -2197,7 +2206,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       scheduleGroupOwnerId={props.sidebarOwnerId}
       scheduleGroupFoldIntent={scheduleGroupFoldIntent}
       onScheduleGroupExpansionChange={() => setScheduleGroupExpansionRevision((revision) => revision + 1)}
-      targets={orderedTargets}
+      targets={mainTargets}
       groupBy={sidebarLayout.groupBy}
       groupDialogue={sidebarLayout.groupDialogue}
       projectOrder={sidebarLayout.projectOrder}
@@ -2595,13 +2604,15 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           })}
           onProjectFilterReset={() => updateListSourceFilters({ projectFilter: "all" })}
           onSourceChange={(taskSource) => updateListSourceFilters({ taskSource })}
+          onHideEmptyProjectsChange={canHideEmptyProjects ? (hideEmptyProjects) => updateListDisplayFilters({ hideEmptyProjects }) : undefined}
           onHideScheduledTasksChange={(hideScheduledTasks) => updateListSourceFilters({ hideScheduledTasks })}
           onHideMessagingTasksChange={(hideMessagingTasks) => updateListSourceFilters({ hideMessagingTasks })}
           onBackendChange={(backendId) => updateListDisplayFilters({ backendId })}
           onLastActivityChange={(lastActivity) => updateListDisplayFilters({ lastActivity })}
           onResetContentFilters={() => {
-            if (inboxMode) updateListDisplayFilters({ backendId: "all", lastActivity: "all" });
-            else props.onSidebarDisplayPreferencesChange({ status: "active", backendId: "all", lastActivity: "all" });
+            const defaults = { backendId: "all", lastActivity: "all", ...(hideEmptyProjects ? { hideEmptyProjects: false } : {}) } as const;
+            if (inboxMode) updateListDisplayFilters(defaults);
+            else props.onSidebarDisplayPreferencesChange({ status: "active", ...defaults });
             updateListSourceFilters({ projectFilter: "all", taskSource: undefined,
               ...(listLayout.hideScheduledTasks ? { hideScheduledTasks: false } : {}),
               ...(listLayout.hideMessagingTasks ? { hideMessagingTasks: false } : {}) });
@@ -2655,7 +2666,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               sessionProfileId={props.machineControl?.activeProfile.id}
               {...callbacks}
             />}
-            {inboxMode ? inboxMainContent : deviceLayerActive && recent.length > 0 && localDeviceId !== undefined
+            {inboxMode ? inboxMainContent : deviceLayerActive && hasLocalRows && localDeviceId !== undefined
               ? <SidebarDeviceSection
                   profileId={localDeviceId}
                   name={props.machineControl?.activeProfile.name ?? t("machine.current")}
@@ -2711,7 +2722,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             onSelect={(session, modifiers) => { void partnerNavigation.confirm(session.id, current => callbacks.onSelect(current, modifiers)); }}
             onOpenSessionWindow={session => { void partnerNavigation.confirm(session.id, current => callbacks.onOpenSessionWindow(current)); }} />} />}
         {!searchPopupOpen && props.groupNavigation}
-        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && recent.length === 0 && partnerNavigation.displayed.length === 0
+        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && !hasLocalRows && partnerNavigation.displayed.length === 0
           && expandedRemoteMachineTasks.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
         </nav>
@@ -4731,7 +4742,7 @@ interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly y: number;
 }
 
-function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
+function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideEmptyProjectsChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
   readonly layout: SidebarLayout;
   readonly targets: readonly TargetView[];
   readonly hiddenProjectIds: ReadonlySet<string>;
@@ -4757,6 +4768,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly onProjectFilterToggle: (projectId: string) => void;
   readonly onProjectFilterReset: () => void;
   readonly onSourceChange: (taskSource: SidebarLayout["taskSource"]) => void;
+  readonly onHideEmptyProjectsChange?: (hide: boolean) => void;
   readonly onHideScheduledTasksChange: (hide: boolean) => void;
   readonly onHideMessagingTasksChange: (hide: boolean) => void;
   readonly onBackendChange: (backendId: string) => void;
@@ -5139,6 +5151,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           }}>
             <CalendarClock className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.searchLastActivity")}</span><small>{lastActivitySummary}</small><ChevronRight aria-hidden="true" />
           </button>
+          {onHideEmptyProjectsChange && <button type="button" role="menuitemcheckbox" aria-checked={layout.hideEmptyProjects === true} onClick={() => onHideEmptyProjectsChange(!layout.hideEmptyProjects)}>
+            <FolderOpen className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.hideEmptyProjects")}</span>{layout.hideEmptyProjects && <Check aria-hidden="true" />}
+          </button>}
           <button type="button" role="menuitemcheckbox" aria-checked={layout.hideScheduledTasks === true} onClick={() => onHideScheduledTasksChange(!layout.hideScheduledTasks)}>
             <Clock className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.hideScheduledTasks")}</span>{layout.hideScheduledTasks && <Check aria-hidden="true" />}
           </button>
@@ -6340,7 +6355,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   readonly workspacePathFor: (target: TargetView) => string;
 } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps & ScheduleGroupPresentationProps): JSX.Element {
   const hiddenProjectIds = new Set(targets.filter((target) => target.archived).map((target) => target.id));
-  const groups = targets.filter((target) => !target.archived).map((target) => ({ target, sessions: sessions.filter((session) => session.projectId === target.id) })).filter((group) => group.sessions.length > 0);
+  const groups = targets.filter((target) => !target.archived).map((target) => ({ target, sessions: sessions.filter((session) => session.projectId === target.id) }));
   const [showAllProjects, setShowAllProjects] = useState(false);
   const projectsView = sidebarSessionListView({
     items: groups,

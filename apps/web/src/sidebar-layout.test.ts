@@ -42,6 +42,20 @@ import {
 } from "./sidebar-layout.js";
 
 describe("owner-scoped sidebar layout", () => {
+  it("keeps the empty project preference independent across task and Inbox reloads", () => {
+    const tasks = normalizeSidebarDisplayPreferences({ hideEmptyProjects: true, inboxDisplayFilters: { hideEmptyProjects: "true" } });
+    expect(tasks.hideEmptyProjects).toBe(true);
+    expect(tasks.inboxDisplayFilters?.hideEmptyProjects).toBeUndefined();
+    const inbox = withSidebarDisplayPreferences(tasks, { listMode: "inbox", inboxDisplayFilters: { hideEmptyProjects: true, lastActivity: "7d" } });
+    const restored = normalizeSidebarDisplayPreferences(JSON.parse(JSON.stringify(withSidebarDisplayPreferences(inbox, {
+      listMode: "tasks", hideEmptyProjects: false
+    }))));
+    expect(restored.hideEmptyProjects).toBeUndefined();
+    expect(restored.inboxDisplayFilters).toMatchObject({ hideEmptyProjects: true, lastActivity: "7d" });
+    expect(withSidebarDisplayPreferences(restored, { inboxDisplayFilters: { hideEmptyProjects: false } }).inboxDisplayFilters)
+      .toEqual({ lastActivity: "7d", backendId: "all" });
+  });
+
   it("restores legacy task filters and merges Inbox changes in their original mode and owner", () => {
     let display = normalizeSidebarDisplayPreferences({ status: "archived", backendId: "pi", lastActivity: "1d" });
     expect(display.listMode).toBe("tasks");
