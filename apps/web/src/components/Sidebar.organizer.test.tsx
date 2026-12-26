@@ -661,12 +661,14 @@ describe("Sidebar organizer display controls", () => {
     vi.setSystemTime(new Date("2026-08-25T12:00:00.000Z"));
     const onPreferencesChange = vi.fn();
     const pinnedSession = { ...session(), pinned: true };
+    const onSidebarOwnerLayoutChange = vi.fn();
     const rendered = await renderSidebar({
       ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences,
       mainViewMode: "list",
       pinnedViewMode: "text",
       sessionInfoFields: ["time"]
     }, onPreferencesChange, {
+      onSidebarOwnerLayoutChange,
       snapshot: {
         ...emptySnapshot(),
         revision: 1n,
@@ -684,9 +686,13 @@ describe("Sidebar organizer display controls", () => {
     const pinnedHeading = rendered.container.querySelector<HTMLButtonElement>(".session-section--pinned .session-section__heading-label");
     if (pinnedHeading === null) throw new Error("Pinned section heading was not rendered.");
     await act(async () => pinnedHeading.click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ collapsedPinned: true });
+    await rendered.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, collapsedPinned: true } });
     expect(pinnedHeading.getAttribute("aria-expanded")).toBe("false");
     expect(rendered.container.querySelector(".session-section--pinned [data-session-id='session']")).toBeNull();
     await act(async () => pinnedHeading.click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ collapsedPinned: false });
+    await rendered.rerenderOwnerLayouts({});
     expect(pinnedHeading.getAttribute("aria-expanded")).toBe("true");
 
     menu = await openOrganizer(rendered.container);
@@ -730,7 +736,7 @@ describe("Sidebar organizer display controls", () => {
     const snapshot = { ...emptySnapshot(), revision: 1n, targets: [target, empty, pin, { ...empty, id: "retired", archived: true }],
       sessions: [{ ...session(), id: "independent", pinned: true, projectId: pin.id },
         { ...session(), id: "automatic", automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } }, session()] };
-    const owner = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, manualProjectOrder: ["empty", "target"], manualPinnedOrder: ["project:pin", "independent"] };
+    const owner = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, manualProjectOrder: ["empty", "target", "pin", "retired"], manualPinnedOrder: ["project:pin", "independent"] };
     const view = await renderSidebar(base, displayChange, { snapshot, sidebarOwnerLayouts: { owner }, onSidebarOwnerLayoutChange: ownerChange });
     const rows = (parent: string, key: string) => [...view.container.querySelectorAll(parent + " [" + key + "]")].map(row => row.getAttribute(key));
     const projects = () => rows(".sidebar-main-view", "data-project-header");
@@ -788,6 +794,50 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.querySelector(".session-section--pinned [data-session-id='session']")).not.toBeNull();
     await view.rerenderSnapshot(snapshot);
     expect(toggle().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("locates the current task through its folded pins and project without opening unrelated groups", async () => {
+    vi.useFakeTimers();
+    const change = vi.fn();
+    const snapshot = scheduleSnapshot([session(), { ...session(), id: "action", attention: attention("error", 2n) },
+      { ...session(), id: "independent", pinned: true }]);
+    const owner = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, collapsedPinned: true, collapsedProjectIds: ["target", "sibling"], collapsedDialogue: true };
+    const target = { ...snapshot.targets[0]!, pinned: true };
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      activeSessionId: "session", snapshot: { ...snapshot, targets: [target, { ...target, id: "sibling", pinned: false }] },
+      sidebarOwnerLayouts: { owner }, onSidebarOwnerLayoutChange: change
+    });
+    const row = (id: string) => view.container.querySelector<HTMLElement>(".session-section--pinned [data-session-id='" + id + "']");
+    expect(row("session")).toBeNull();
+    expect(row("independent")).toBeNull();
+    expect(row("action")).not.toBeNull();
+    const locate = required(view.container.querySelector<HTMLButtonElement>("[aria-label='nav.locateCurrentTask']"));
+    await act(async () => locate.click());
+    expect(change).toHaveBeenLastCalledWith({ collapsedPinned: false, collapsedProjectIds: ["sibling"] });
+    await view.rerenderOwnerLayouts({ owner: { ...owner, collapsedPinned: false, collapsedProjectIds: ["sibling"] } });
+    await act(async () => vi.advanceTimersByTimeAsync(48));
+    expect(required(row("session")).dataset.sidebarLocated).toBe("true");
+    expect(row("action")?.dataset.sidebarLocated).toBeUndefined();
+    await view.rerenderActiveSessionId("independent");
+    expect(row("session")?.dataset.sidebarLocated).toBeUndefined();
+    await view.rerenderOwnerLayouts({ owner });
+    await act(async () => locate.click());
+    expect(change).toHaveBeenLastCalledWith({ collapsedPinned: false });
+    await view.rerenderActiveSessionId(undefined);
+    await view.rerenderOwnerLayouts({});
+    await act(async () => vi.advanceTimersByTimeAsync(48));
+    expect(view.container.querySelector("[data-sidebar-located]")).toBeNull();
+    expect(view.container.querySelector("[aria-label='nav.locateCurrentTask']")).toBeNull();
+  });
+
+  it("does not promote a managed dialogue workspace into an empty project", async () => {
+    const snapshot = scheduleSnapshot([{ ...session(), projectId: undefined }]);
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot: {
+      ...snapshot, workspaces: [{ id: "workspace", targetId: "target", name: "Managed", kind: "managedDialogue",
+        serverPath: "/dialogue", trusted: false, dirty: false, entries: [] }]
+    } });
+    expect(view.container.querySelector(".sidebar-main-view [data-project-header]")).toBeNull();
+    expect(view.container.querySelector(".sidebar-main-view [data-session-id='session']")).not.toBeNull();
   });
 
   it("promotes pinned projects as mixed pinned entries without duplicating individually pinned tasks", async () => {

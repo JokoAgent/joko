@@ -991,6 +991,7 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 .conversation-search-result__session.is-keyboard-active, .conversation-search-result__hit.is-keyboard-active, .conversation-search-result__more.is-keyboard-active { outline: 2px solid color-mix(in srgb, var(--accent-edge) 75%, transparent); outline-offset: -2px; background: var(--sidebar-item-hover); color: var(--text); }
 .conversation-search-result mark { border-radius: var(--radius-sm); padding: 0 1px; background: color-mix(in srgb, var(--accent-edge) 22%, transparent); color: inherit; font-weight: 750; }
 .conversation-search__spinner { width: 11px; height: 11px; display: inline-block; margin-right: 6px; border: 1.5px solid color-mix(in srgb, var(--text-faint) 35%, transparent); border-top-color: var(--text-faint); border-radius: var(--radius-sm); vertical-align: -2px; animation: spin .7s linear infinite; }
+.sidebar__sessions [data-sidebar-located="true"] { outline: 2px solid var(--accent-edge); outline-offset: -2px; }
 .sidebar__sessions { min-height: 0; flex: 1; overflow-x: hidden; overflow-y: auto; padding: 0 7px 12px; scrollbar-width: thin; }
 .session-section { margin-top: 10px; }
 .session-section > h2 { margin: 0; padding: 6px 8px; color: var(--text-faint); font-size: var(--text-11); font-weight: 700; letter-spacing: .10em; text-transform: uppercase; }

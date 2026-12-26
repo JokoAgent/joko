@@ -1,4 +1,5 @@
-import { Fragment } from "react";
+import { Fragment, useContext } from "react";
+import { SidebarLocationContext, useRevealScheduleGroup, useSidebarTaskLocation } from "./sidebar-task-location.js";
 import { useProvisionalTaskPreview } from "../provisional-draft-preview.js";
 import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout.js";
 import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
@@ -11,6 +12,7 @@ import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-tas
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
   AlignJustify,
+  LocateFixed,
   Activity,
   Archive,
   Bot,
@@ -1104,9 +1106,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     const option = allSearchOptions[index];
     setActiveSearchOptionKey(option === undefined ? undefined : sidebarSearchOptionKey(option, currentSearchProfileId));
   };
+  const dialogueWorkspaceIds = useMemo(() => new Set(snapshot.workspaces
+    .filter(workspace => workspace.kind === "managedDialogue").map(workspace => workspace.id)), [snapshot.workspaces]);
   const pinnedProjectTargets = useMemo(() => snapshot.targets.filter((target) =>
-    target.pinned && !target.archived
-  ), [snapshot.targets]);
+    target.pinned && !target.archived && (!dialogueWorkspaceIds.has(target.workspaceId)
+      || navigationSessions.some(session => session.projectId === target.id))
+  ), [dialogueWorkspaceIds, navigationSessions, snapshot.targets]);
   const canHideEmptyProjects = inboxMode || listLayout.groupBy === "project" || pinnedProjectTargets.length > 0;
   const hideEmptyProjects = canHideEmptyProjects && listLayout.hideEmptyProjects === true;
   const pinnedProjectIds = useMemo(() => new Set(pinnedProjectTargets.map((target) => target.id)), [pinnedProjectTargets]);
@@ -1194,7 +1199,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   );
   // An empty project has no session to prove a source or activity match.
   // Keep the full owner order above, including slots hidden by these filters.
-  const showEmptyTarget = (target: TargetView): boolean => currentMachineIncluded && !hideEmptyProjects
+  const showEmptyTarget = (target: TargetView): boolean => currentMachineIncluded && !hideEmptyProjects && !dialogueWorkspaceIds.has(target.workspaceId)
     && !showArchived && !sourceFiltered && sidebarLayout.lastActivity === "all"
     && (sidebarLayout.backendId === "all" || sidebarLayout.backendId === target.backendId)
     && (sidebarLayout.projectFilter === "all" || sidebarLayout.projectFilter.includes(target.id));
@@ -1211,7 +1216,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const railLocalProjectEntries = orderedTargets.flatMap<SidebarRailProjectEntry>((target) => {
     if (target.archived) return [];
     const targetSessions = railLocalPanelSessions.filter((session) => session.projectId === target.id);
-    if (targetSessions.length === 0 && !(target.pinned ? currentMachineIncluded && !hideEmptyProjects : showEmptyTarget(target))) return [];
+    if (targetSessions.length === 0 && !(pinnedProjectIds.has(target.id) ? currentMachineIncluded && !hideEmptyProjects : showEmptyTarget(target))) return [];
     return [{ kind: "local", id: target.id, name: target.name, target, sessions: targetSessions }];
   });
   const railRemoteProjectEntries = useMemo<readonly SidebarRailProjectEntry[]>(() => {
@@ -1256,8 +1261,9 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     .filter((target) => !target.archived && recentProjectIds.has(target.id))
     .map((target) => target.id);
   const [paletteReveal, setPaletteReveal] = useState<{ targetId: string; stillVisible(): boolean }>();
+  const isPinnedProjectVisible = (targetId: string) => pinnedEntries.some(entry => entry.kind === "project" && entry.target.id === targetId);
   const canReveal = (targetId: string) => !inboxMode && !normalizedQuery && !showArchived
-    && sidebarLayout.groupBy === "project" && visibleProjectGroupIds.includes(targetId);
+    && (isPinnedProjectVisible(targetId) || (sidebarLayout.groupBy === "project" && visibleProjectGroupIds.includes(targetId)));
   useEffect(() => {
     if (!paletteReveal) return;
     const clear = () => setPaletteReveal(current => current === paletteReveal ? undefined : current);
@@ -1302,6 +1308,31 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const visibleDeviceIds = deviceLayerActive
     ? [...(hasLocalRows && localDeviceId !== undefined ? [localDeviceId] : []), ...visibleRemoteDeviceIds]
     : [];
+  const activePin = activeSession && pinnedEntries.find(entry => entry.kind === "session"
+    ? entry.session.id === activeSession.id
+    : entry.kind === "project" && entry.sessions.some(session => session.id === activeSession.id));
+  const activeInMain = activeSession && recent.some(session => session.id === activeSession.id);
+  const locatable = props.open && props.mode === "expanded" && !inboxMode && !normalizedQuery && currentMachineIncluded
+    && (activePin || activeInMain) ? activeSession : undefined;
+  const location = useSidebarTaskLocation(sessionListRef, locatable && JSON.stringify([
+    sessionSelectionOwnerKey, snapshot.generation.toString(), locatable.id, locatable.generation.toString(),
+    locatable.projectId, activePin?.id, sidebarLayout.groupBy
+  ]));
+  const locateCurrentTask = locatable && (() => {
+    const projectId = activePin?.kind === "project" ? activePin.target.id
+      : !activePin && sidebarLayout.groupBy === "project" ? sidebarNavigationProjectId(locatable, hiddenProjectIds) : undefined;
+    const revealProject = projectId !== undefined && collapsedTargets.has(projectId);
+    const revealDialogue = !activePin && sidebarLayout.groupBy === "project" && !projectId
+      && sidebarLayout.groupDialogue && sidebarLayout.collapsedDialogue;
+    const revealPins = activePin && sidebarLayout.collapsedPinned;
+    if (revealPins || revealProject || revealDialogue) props.onSidebarOwnerLayoutChange({
+      ...(revealPins ? { collapsedPinned: false } : {}),
+      ...(revealProject ? { collapsedProjectIds: sidebarLayout.collapsedProjectIds.filter(id => id !== projectId) } : {}),
+      ...(revealDialogue ? { collapsedDialogue: false } : {})
+    });
+    if (!activePin && deviceLayerActive && localDeviceId && collapsedDeviceSections.has(localDeviceId)) toggleDeviceSection(localDeviceId);
+    location.locate(locatable.id);
+  });
   const allVisibleDevicesCollapsed = deviceLayerActive
     && visibleDeviceIds.every((profileId) => collapsedDeviceSections.has(profileId));
   const foldAction: "collapseGroups" | "collapseDevices" | "expandAll" | undefined = hasVisibleLocalGroupLayer && !allVisibleGroupsCollapsed
@@ -2529,7 +2560,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     canReveal,
     reveal: (targetId, stillVisible) => {
       if (!canReveal(targetId) || !stillVisible()) return;
-      if (collapsedTargets.has(targetId)) toggleTarget(targetId);
+      const revealPins = isPinnedProjectVisible(targetId) && sidebarLayout.collapsedPinned;
+      if (revealPins || collapsedTargets.has(targetId)) props.onSidebarOwnerLayoutChange({
+        ...(revealPins ? { collapsedPinned: false } : {}),
+        ...(collapsedTargets.has(targetId) ? { collapsedProjectIds: sidebarLayout.collapsedProjectIds.filter(id => id !== targetId) } : {})
+      });
+      if (!isPinnedProjectVisible(targetId) && deviceLayerActive && localDeviceId && collapsedDeviceSections.has(localDeviceId)) toggleDeviceSection(localDeviceId);
       setPaletteReveal({ targetId, stillVisible });
     }
   })}
@@ -2566,11 +2602,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           {renderSearchBar(props.searchInputRef, searchFilterRef, false, !railPopoverActive)}
         </div>
 
-        <nav ref={sessionListRef} className="sidebar__sessions" aria-label={t("a11y.sessions")} onContextMenu={(event) => {
+        <nav ref={sessionListRef} data-sidebar-locating={location.current ? "" : undefined} className="sidebar__sessions" aria-label={t("a11y.sessions")} onContextMenu={(event) => {
           if (searchPopupOpen || !(event.target instanceof Element) || event.target.closest("button, a, input, select, textarea, summary, [role='button'], [role='menu']") !== null) return;
           event.preventDefault();
           setListSettingsContextMenuRequest({ x: event.clientX, y: event.clientY });
         }}>
+        <SidebarLocationContext.Provider value={location.current}>
         <SidebarErrorBoundary {...props.recovery} taskList>
         {sidebarNotice !== undefined && props.onNotice === undefined && <p className="sidebar-search__notice" role="status">{sidebarNotice}</p>}
         {!searchPopupOpen && selectedSessions.length > 0 && <div className="sidebar-bulk-actions" role="status">
@@ -2620,6 +2657,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               ...(listLayout.hideScheduledTasks ? { hideScheduledTasks: false } : {}),
               ...(listLayout.hideMessagingTasks ? { hideMessagingTasks: false } : {}) });
           }}
+          onLocateCurrentTask={locateCurrentTask}
           onToggleAllGroups={toggleAllVisibleGroups}
           onSessionInfoFieldToggle={(field) => props.onSidebarDisplayPreferencesChange({
             sessionInfoFields: toggleSidebarSessionInfoField(sidebarLayout.sessionInfoFields, field)
@@ -2632,6 +2670,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               viewMode={sidebarLayout.pinnedViewMode}
               title={t("nav.pinned")}
               entries={pinnedEntries}
+              collapsed={sidebarLayout.collapsedPinned === true}
+              onToggle={() => props.onSidebarOwnerLayoutChange({ collapsedPinned: !sidebarLayout.collapsedPinned })}
               targets={snapshot.targets}
               activeSessionId={activeSessionId}
               locale={props.locale}
@@ -2728,6 +2768,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && !hasLocalRows && partnerNavigation.displayed.length === 0
           && expandedRemoteMachineTasks.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
+        </SidebarLocationContext.Provider>
         </nav>
 
         <nav className="sidebar__utility" aria-label={t("a11y.productNavigation")}>
@@ -4745,7 +4786,7 @@ interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly y: number;
 }
 
-function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideEmptyProjectsChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
+function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideEmptyProjectsChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onLocateCurrentTask, onToggleAllGroups, onSessionInfoFieldToggle }: {
   readonly layout: SidebarLayout;
   readonly targets: readonly TargetView[];
   readonly hiddenProjectIds: ReadonlySet<string>;
@@ -4777,6 +4818,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly onBackendChange: (backendId: string) => void;
   readonly onLastActivityChange: (lastActivity: SidebarLayout["lastActivity"]) => void;
   readonly onResetContentFilters: () => void;
+  readonly onLocateCurrentTask?: () => void;
   readonly onToggleAllGroups: () => void;
   readonly onSessionInfoFieldToggle: (field: SidebarSessionInfoField) => void;
 }): JSX.Element {
@@ -4997,6 +5039,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   return <div className="sidebar-list-scope">
     <span>{t(inboxMode ? "inbox.title" : layout.status === "archived" ? "nav.archived" : layout.status === "all" ? "nav.searchScopeAll" : "nav.searchStatusActive")}{activeContentFilterCount > 0 && <small> · {t("nav.filtersActive", { count: activeContentFilterCount })}</small>}</span>
     <div className="sidebar-list-settings">
+      {onLocateCurrentTask && <IconButton label={t("nav.locateCurrentTask")} onClick={onLocateCurrentTask}>
+        <LocateFixed aria-hidden="true" />
+      </IconButton>}
       {foldAction !== undefined && <IconButton
         className="sidebar-list-settings__fold"
         label={t(foldAction === "expandAll" ? "nav.expandAllGroups" : foldAction === "collapseDevices" ? "nav.collapseAllDevices" : "nav.collapseAllGroups")}
@@ -5225,6 +5270,8 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
 }
 
 function PinnedSessionSection({
+  collapsed,
+  onToggle,
   viewMode,
   title,
   entries,
@@ -5259,6 +5306,8 @@ function PinnedSessionSection({
   readonly viewMode: SidebarLayout["pinnedViewMode"];
   readonly title: string;
   readonly entries: readonly SidebarPinnedEntry[];
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
   readonly targets: readonly TargetView[];
   readonly activeSessionId?: string;
   readonly locale: string;
@@ -5277,7 +5326,15 @@ function PinnedSessionSection({
   readonly browsableTargetIds: ReadonlySet<string>;
   readonly reducedMotion: boolean;
 } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps & ScheduleGroupPresentationProps): JSX.Element {
-  const [collapsed, setCollapsed] = useState(false);
+  const attentionEntries = collapsed ? entries.flatMap<SidebarPinnedSessionEntry>(entry => {
+    if (entry.kind === "remoteSession") return remoteCachedStatus(entry.session) !== undefined ? [entry] : [];
+    const attended = (session: SessionView) => {
+      const status = sidebarSessionIndicatorState(session, priorityContext);
+      return status !== undefined && status !== "running";
+    };
+    if (entry.kind === "session") return attended(entry.session) ? [entry] : [];
+    return entry.sessions.filter(attended).map(session => ({ kind: "session" as const, id: session.id, session }));
+  }) : [];
   const [viewMenu, setViewMenu] = useState<{ readonly x: number; readonly y: number }>();
   const viewTriggerRef = useRef<HTMLButtonElement>(null);
   const viewMenuRef = useRef<HTMLDivElement>(null);
@@ -5389,9 +5446,9 @@ function PinnedSessionSection({
   };
   return <section className={cx("session-section", "session-section--pinned", `sidebar-view--${viewMode}`)} aria-label={title}>
     <h2 className="session-section__interactive-heading">
-      <button type="button" className="session-section__heading-label" aria-expanded={!collapsed} onClick={() => setCollapsed((value) => !value)}>{title}</button>
+      <button type="button" className="session-section__heading-label" aria-expanded={!collapsed} onClick={onToggle}>{title}</button>
       <span className="session-section__heading-actions">
-        <IconButton className="session-section__heading-action" label={t(collapsed ? "nav.expandPinned" : "nav.collapsePinned")} aria-expanded={!collapsed} onClick={() => setCollapsed((value) => !value)}>
+        <IconButton className="session-section__heading-action" label={t(collapsed ? "nav.expandPinned" : "nav.collapsePinned")} aria-expanded={!collapsed} onClick={onToggle}>
           {collapsed ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
         </IconButton>
         <IconButton buttonRef={viewTriggerRef} className="session-section__heading-action" label={t("nav.pinnedDisplay")} aria-haspopup="menu" aria-expanded={viewMenu !== undefined} onClick={() => viewMenu === undefined ? openViewMenu() : setViewMenu(undefined)} onKeyDown={(event) => {
@@ -5403,6 +5460,9 @@ function PinnedSessionSection({
         </IconButton>
       </span>
     </h2>
+    {collapsed && attentionEntries.length > 0 && <div role="list" aria-label={title}>
+      {attentionEntries.map(entry => <div key={entry.id} role="listitem">{renderEntry(entry)}</div>)}
+    </div>}
     {!collapsed && (viewMode === "card"
       ? <PinnedCardMasonry
           items={entries}
@@ -5821,6 +5881,13 @@ function ScheduleSessionGroupRow({ group, ownerId, activeSessionId, locale, targ
   }, [collapsed]);
   const latest = group.sessions.reduce<SessionView | undefined>((current, session) => current === undefined || session.updatedAt > current.updatedAt ? session : current, undefined);
   const activeInGroup = activeSessionId !== undefined && group.sessions.some((session) => session.id === activeSessionId);
+  const location = useContext(SidebarLocationContext);
+  useRevealScheduleGroup(location, activeInGroup && collapsed, () => {
+    appliedFoldRevisionRef.current = foldIntent?.revision;
+    setExpanded(true);
+    writeExpandedScheduleGroup(ownerId, group.key, true);
+    onExpansionChange();
+  });
   useEffect(() => {
     if (showAll && !previousShowAllRef.current) {
       showAllAnchorRef.current = {
@@ -6549,7 +6616,7 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
   useEffect(() => {
     if (!active) return;
     const row = rowRef.current;
-    if (row === null || typeof row.scrollIntoView !== "function") return;
+    if (row === null || row.closest("[data-sidebar-locating]") || typeof row.scrollIntoView !== "function") return;
     const reducedMotion = row.ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
     row.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
   }, [active]);

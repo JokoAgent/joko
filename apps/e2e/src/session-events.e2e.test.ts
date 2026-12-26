@@ -1340,6 +1340,18 @@ describe("session host, durable events, and reconnect semantics", () => {
         }
       };
       await verifyLayout(".session-section--pinned");
+      const originalPin = page.locator('.session-section--pinned button[data-session-id="' + northTask + '"]:not([data-machine-profile])');
+      await originalPin.click();
+      await page.locator('.timeline[data-timeline-session-id="' + northTask + '"]').waitFor();
+      await page.getByRole("button", { name: "Collapse pinned tasks", exact: true }).click();
+      await originalPin.waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Locate current task", exact: true }).click();
+      await page.locator('.session-section--pinned button[data-sidebar-located][aria-current="page"][data-session-id="' + northTask + '"]:not([data-machine-profile])').waitFor();
+      expect(await page.locator(".session-section--pinned [data-machine-profile][data-sidebar-located]").count()).toBe(0);
+      expect(await originalPin.evaluate(row => {
+        const bounds = row.getBoundingClientRect(), viewport = row.closest(".sidebar__sessions")!.getBoundingClientRect();
+        return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+      })).toBe(true);
       await page.getByRole("button", { name: "Collapse navigation", exact: true }).click();
       await verifyLayout(".sidebar__rail-pinned");
       const remoteTile = page.locator(`.sidebar__rail-pinned button[data-session-id="${remoteTask}"][data-machine-profile]`);

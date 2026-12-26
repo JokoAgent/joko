@@ -57,6 +57,7 @@ export interface SidebarListSourceFilters {
  * identities; names and paths never enter this browser-owned record. */
 export interface SidebarOwnerLayout extends SidebarListSourceFilters {
   readonly inboxSourceFilters?: Partial<SidebarListSourceFilters>;
+  readonly collapsedPinned?: boolean;
   readonly collapsedInboxSections?: readonly TaskInboxSection[];
   readonly manualProjectOrder: readonly string[];
   readonly manualPinnedOrder: readonly string[];
@@ -292,6 +293,7 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
     ...normalizeSidebarListSourceFilters(record),
     ...(inbox !== null && typeof inbox === "object" && !Array.isArray(inbox)
       ? { inboxSourceFilters: normalizeSidebarListSourceFilters(inbox as Record<string, unknown>) } : {}),
+    ...(record["collapsedPinned"] === true ? { collapsedPinned: true } : {}),
     ...(Array.isArray(collapsed) ? { collapsedInboxSections: taskInboxSections.filter(section => collapsed.includes(section)) } : {}),
     manualProjectOrder: normalizeIdentityList(record["manualProjectOrder"]),
     manualPinnedOrder: normalizeIdentityList(record["manualPinnedOrder"]),
