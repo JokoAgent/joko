@@ -299,9 +299,16 @@ it("follows a real Pi helper search to the exact operation schema without perfor
     if (generation === undefined) throw new Error("Missing Pi runtime generation.");
     expect((await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(id, generation, "Which arguments pin a task? Only look them up."))).state).toBe(OperationState.SUCCEEDED);
-    await waitFor(async () => replies.length, count => count === 3, "the search, control and exact schema", 30_000);
-    expect(replies[0]?.data?.items?.[0]).toMatchObject({ key: "tasks.organization", availability: "available" });
-    expect(replies[1]).toMatchObject({ ok: true, data: { control: { key: "tasks.organization" } } });
+    await waitFor(async () => replies.length, count => count >= 1, "the real helper search", 30_000);
+    expect(replies[0]?.data?.items?.[0]).toMatchObject({ key: "[REDACTED]", capabilityId: "tasks.organization", availability: "available" });
+    expect(replies[0]?.data?.items?.[0]?.next).toEqual({ server: "joko_session_helper", tool: "list_tools", args: { capabilityId: "tasks.organization" } });
+    await waitFor(async () => replies.length, count => count >= 2, "the requested control", 30_000);
+    expect(replies[1]).toMatchObject({ ok: true, data: { control: { key: "[REDACTED]", capabilityId: "tasks.organization" } } });
+    expect(replies[1]?.data?.control?.operations.find(op => op.name === "pin_sessions")?.describe).toEqual({
+      server: "joko_session_helper", tool: "call_tool",
+      args: { name: "get_capabilities", args: { scope: "control", capabilityId: "tasks.organization", operation: "pin_sessions" } }
+    });
+    await waitFor(async () => replies.length, count => count === 3, "the exact operation schema", 30_000);
     expect(replies[2]).toMatchObject({ ok: true, data: { control: { operations: [{
       name: "pin_sessions", schemaComplete: true, read_only: false,
       inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }

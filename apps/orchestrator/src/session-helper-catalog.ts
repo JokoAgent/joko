@@ -222,12 +222,12 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
         ...(name === "send_to_session" ? discovery.taskOptions() : {}),
         call: { server, tool: "call_tool", args: { name } },
         ...(operation ? { inputSchema: tool.inputSchema, schemaComplete: true, read_only: tool.readOnly } : {
-          describe: { server, tool: "call_tool", args: { name: "get_capabilities", args: { scope: "control", key, operation: name } } }
+          describe: { server, tool: "call_tool", args: { name: "get_capabilities", args: { scope: "control", capabilityId: control.key, operation: name } } }
         })
       }];
     });
     return { control: {
-      key, domain: control.domain, kind: "operations", title: control.title, summary: control.summary,
+      key, capabilityId: control.key, domain: control.domain, kind: "operations", title: control.title, summary: control.summary,
       availability: operations.length ? "available" : "unavailable_in_context", scope, operations,
       missingOperations: names.filter(name => !visible.has(name)), definitionRevision: revision([control, operations]),
       recovery: "Use the operation's own receipt. Check uncertain outcomes before another request."
@@ -246,10 +246,10 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
     fail("INVALID_CURSOR", "The task, control list or search changed. Start from the first page.");
   }
   const items = matches.slice(start, start + 5).map(row => ({
-    key: row.key, title: row.title, summary: row.summary,
+    key: row.key, capabilityId: row.key, title: row.title, summary: row.summary,
     ...(row.names.includes("send_to_session") && visible.has("send_to_session") ? discovery.taskOptions() : {}),
     availability: row.names.some(name => visible.has(name)) ? "available" : "unavailable_in_context",
-    next: { server, tool: "list_tools", args: { key: row.key } }
+    next: { server, tool: "list_tools", args: { capabilityId: row.key } }
   }));
   const end = start + items.length;
   return { items, total: matches.length, complete: end >= matches.length, nextCursor: end < matches.length ? token(end) : null, scope,

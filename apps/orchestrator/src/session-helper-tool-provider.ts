@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
-import { MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, type TaskControlPeerChange } from "@joko/contracts";
+import { capabilityNames, MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, type TaskControlPeerChange } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
@@ -103,6 +103,7 @@ const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] a
 
 const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal"] as const;
 const CONTROL_KEY = { type: "string", minLength: 1, maxLength: 160 } as const;
+const publicCapabilities = new Set<string>(Object.values(capabilityNames));
 const CONTROL_QUERY = { type: "string", minLength: 1, maxLength: 200 } as const;
 const MODEL_LOCATION = {
   device: { type: "string", minLength: 1, maxLength: 128, description: "Task computer. Defaults to local." },
@@ -392,10 +393,10 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_capabilities",
     "product",
-    "Inspect the live workspace, helper, search and Backend capabilities. Use scope=control to list domains, search by toolQuery or category, inspect a key or read one named operation's schema. Repeat the same filters with nextCursor as cursor for another five results.",
+    "Inspect the live workspace, helper, search and Backend capabilities. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one named operation's schema. Repeat the same filters with nextCursor as cursor for another five results.",
     objectSchema({
       scope: { type: "string", enum: ["product", "control"] },
-      key: CONTROL_KEY, operation: CONTROL_KEY, toolQuery: CONTROL_QUERY,
+      capabilityId: CONTROL_KEY, key: CONTROL_KEY, operation: CONTROL_KEY, toolQuery: CONTROL_QUERY,
       category: { type: "string", minLength: 1, maxLength: 80 },
       cursor: { type: "string", minLength: 1, maxLength: 512 }
     }),
@@ -817,10 +818,10 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: LIST_TOOLS_NAME,
-    description: "List categories, search with query, inspect a result by key, list a category or read the exact schema by name. Choose one filter. Use name=send_to_session for create_options.",
+    description: "List categories, search with query, inspect a result by capabilityId, list a category or read the exact schema by name. Choose one filter. Use name=send_to_session for create_options.",
     inputSchema: objectSchema({
       category: { type: "string", enum: HELPER_CATEGORIES },
-      name: CONTROL_KEY, key: CONTROL_KEY, query: CONTROL_QUERY, ...MODEL_LOCATION
+      name: CONTROL_KEY, capabilityId: CONTROL_KEY, key: CONTROL_KEY, query: CONTROL_QUERY, ...MODEL_LOCATION
     }),
     requiresPermission: false
   },
@@ -1509,17 +1510,18 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   #listTools(arguments_: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): McpCallResult {
-    const filters = ["category", "name", "query", "key"];
+    const filters = ["category", "name", "query", "capabilityId", "key"];
     assertKeys(arguments_, [...filters, "device", "provider_device_id"]);
     const location = modelLocation(arguments_);
     if (location && arguments_["name"] !== "send_to_session" && arguments_["category"] !== "handoff") {
       throw new SessionHelperError("INVALID_ARGS", "Choose send_to_session or the handoff category before specifying a computer.");
     }
     if (filters.filter(key => arguments_[key] !== undefined).length > 1) {
-      throw new SessionHelperError("INVALID_ARGS", "Choose one of query, key, name or category.");
+      throw new SessionHelperError("INVALID_ARGS", "Choose one of query, capabilityId, name or category.");
     }
-    if (arguments_["query"] !== undefined || arguments_["key"] !== undefined) {
-      return toolResult(this.#readControls({ toolQuery: arguments_["query"], key: arguments_["key"] }, caller, context));
+    if (arguments_["query"] !== undefined || arguments_["key"] !== undefined || arguments_["capabilityId"] !== undefined) {
+      return toolResult(this.#readControls({ toolQuery: arguments_["query"], key: arguments_["key"],
+        capabilityId: arguments_["capabilityId"] }, caller, context));
     }
     const categoryValue = arguments_["category"];
     if (arguments_["name"] !== undefined) {
@@ -2129,14 +2131,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   #readControls(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
-    assertKeys(input, ["scope", "category", "key", "toolQuery", "operation", "cursor"]);
+    assertKeys(input, ["scope", "category", "capabilityId", "key", "toolQuery", "operation", "cursor"]);
     context.assertCurrent?.();
     const guest = this.#store.hasAdmittedTaskGuestInput(caller.id);
     const localOwner = !!context.localProductScope && !guest && !caller.hidden && !caller.remoteWorkspace
       && !this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace && !isActiveIncomingPairedWorker(this.#store, caller.id);
     return readSessionControls({
       category: optionalText(input["category"], "category", 80),
-      key: optionalText(input["key"], "key", 160),
+      key: capabilityIdentifier(input, 160),
       toolQuery: optionalText(input["toolQuery"], "toolQuery", 200),
       operation: optionalText(input["operation"], "operation", 160),
       cursor: optionalText(input["cursor"], "cursor", 512)
@@ -2169,7 +2171,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   #getCapabilities(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
     if (input["scope"] === "control") return this.#readControls(input, caller, context);
-    assertKeys(input, ["key", "scope"]);
+    assertKeys(input, ["key", "capabilityId", "scope"]);
     if (input["scope"] !== undefined && input["scope"] !== "product") {
       throw new SessionHelperError("INVALID_ARGS", "Choose product or control.");
     }
@@ -2178,9 +2180,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       { key: "session-helper", title: "Task helpers", oneLiner: "Owner history, task control, queue ownership, and handoff surface." },
       { key: "workspace", title: "Current workspace", oneLiner: "Authenticated Target and isolated-workspace binding." },
       { key: "history-search", title: "History search", oneLiner: "Durable keyword and optional semantic retrieval status." }
-    ] as const;
-    const key = optionalText(input["key"], "key", 128);
-    if (key === undefined) return { capabilities: index, hint: "Pass one capability key for live detail." };
+    ].map(item => ({ ...item, capabilityId: item.key }));
+    const key = capabilityIdentifier(input, 128);
+    if (key === undefined) return { capabilities: index, hint: "Pass one capabilityId for live detail." };
     const target = this.#store.getTarget(caller.targetId).descriptor;
     const backend = this.#store.getBackend(caller.backendId).descriptor;
     switch (key) {
@@ -2191,6 +2193,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
             detail: [...backend.capabilities.values()]
               .map((capability) => ({
                 key: capability.key,
+                ...(publicCapabilities.has(capability.key) ? { capabilityId: capability.key } : {}),
                 supported: capability.supported,
                 ...(capability.reason === undefined ? {} : { reason: capability.reason }),
                 ...(capability.detail === undefined ? {} : { detail: capability.detail }),
@@ -4341,6 +4344,16 @@ function optionalText(value: unknown, key: string, maximum: number): string | un
 
 function requiredId(input: Readonly<Record<string, unknown>>, key: string): string {
   return requiredText(input, key, 256).trim();
+}
+
+// A generic JSON field named "key" is masked on the model wire. Keep it as
+// a legacy input and advertise only public directory IDs in follow-up calls.
+function capabilityIdentifier(input: Readonly<Record<string, unknown>>, maximum: number): string | undefined {
+  const field = input["capabilityId"] === undefined ? "key" : "capabilityId";
+  if (field !== "key" && input["key"] !== undefined) {
+    throw new SessionHelperError("INVALID_ARGS", "Choose one capability identifier.");
+  }
+  return optionalText(input[field], field, maximum);
 }
 
 function optionalId(value: unknown, key: string): string | undefined {

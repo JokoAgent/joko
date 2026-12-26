@@ -340,9 +340,12 @@ describe("SessionHelperToolBridgeProvider", () => {
       key: "backend-capabilities"
     })) as { capability: { detail: readonly { key: string; supported: boolean }[] } };
     expect(backend.capability.detail).toEqual(expect.arrayContaining([
-      expect.objectContaining({ key: "turn.abort", supported: true }),
-      expect.objectContaining({ key: "turn.steer", supported: true })
+      expect.objectContaining({ key: "turn.abort", capabilityId: "turn.abort", supported: true }),
+      expect.objectContaining({ key: "turn.steer", capabilityId: "turn.steer", supported: true })
     ]));
+    expect(resultData(await callNested(provider, "get_capabilities", { capabilityId: "backend-capabilities" }))).toEqual(backend);
+    expect(errorData(await callNested(provider, "get_capabilities", { capabilityId: "workspace", key: "backend-capabilities" })))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
     expect(errorData(await callNested(provider, "get_capabilities", { key: "missing" })))
       .toMatchObject({ errorCode: "UNKNOWN_KEY", data: { available: expect.any(Array) } });
   });
@@ -361,13 +364,17 @@ describe("SessionHelperToolBridgeProvider", () => {
       ["帮我把任务置顶", "tasks.organization"], ["snooze a task", "tasks.organization"]
     ] as const) {
       const data = resultData(await list({ query })) as { items: unknown[] };
-      expect(data.items[0], query).toMatchObject({ key, availability: "available", next: { tool: "list_tools", args: { key } } });
+      expect(data.items[0], query).toMatchObject({ key, capabilityId: key, availability: "available",
+        next: { tool: "list_tools", args: { capabilityId: key } } });
       expect(resultData(await read({ toolQuery: query }))).toEqual(data);
     }
     const control = (resultData(await list({ key: "tasks.organization" })) as {
       control: { operations: Array<{ name: string; describe: { args: { name: string; args: Record<string, unknown> } } }> };
     }).control;
     expect(control.operations.map(op => op.name)).toEqual(["archive_sessions", "unarchive_sessions", "pin_sessions", "unpin_sessions", "snooze_sessions"]);
+    expect(resultData(await list({ capabilityId: "tasks.organization" }))).toEqual({ control });
+    expect(errorData(await list({ key: "tasks.organization", capabilityId: "tasks.organization" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await read({ key: "tasks.history", capabilityId: "tasks.organization" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
     for (const op of control.operations) {
       expect(op).not.toHaveProperty("inputSchema");
       const next = op.describe.args;
