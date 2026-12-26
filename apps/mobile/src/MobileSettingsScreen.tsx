@@ -519,7 +519,8 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
             <Button key={mode} colors={colors} disabled={savingWallpaper || wallpaperSnapshot.mode === mode}
               label={t(mode === "off" ? "common.off" : mode === "static" ? "settings.wallpaperStatic" : "settings.wallpaperDynamic")}
               onPress={() => void changeWallpaper(() => props.wallpaper!.select(mode))} />)}
-          <Button label={t("common.remove")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />
+          <Button testID="settings.wallpaper.remove" label={t("common.remove")} colors={colors} disabled={savingWallpaper}
+            onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />
         </>}
       </View>
       {wallpaperSnapshot?.file && wallpaperSnapshot.mode !== "off" && <Fragment key={wallpaperSnapshot.file.id}>
@@ -1356,14 +1357,15 @@ function WallpaperSlider({ id, label, value, max, valueText, colors, disabled = 
   </View>;
 }
 
-function Button({ label, accessibilityLabel, disabled, onPress, colors }: {
+function Button({ label, accessibilityLabel, testID, disabled, onPress, colors }: {
   readonly label: string;
   readonly accessibilityLabel?: string;
+  readonly testID?: string;
   readonly disabled?: boolean;
   readonly onPress: () => void;
   readonly colors: MobileSettingsColors;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled }}
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress}
     style={[styles.button, { backgroundColor: disabled ? colors.border : colors.accent }]}>
     <Text style={[styles.buttonText, { color: disabled ? colors.muted : mobileAccentInk }]}>{label}</Text>

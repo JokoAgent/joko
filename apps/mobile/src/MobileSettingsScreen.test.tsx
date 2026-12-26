@@ -700,13 +700,16 @@ describe("MobileSettingsScreen", () => {
     expect(container.querySelector('[data-testid="settings.wallpaper.saving"]')).not.toBeNull();
     await act(async () => first.resolve({ canceled: true, assets: null }));
     expect(container.querySelector('[data-testid="settings.wallpaper.saving"]')).toBeNull();
+    expect(container.querySelector('[data-testid="settings.wallpaper.remove"]')).toBeNull();
     expect(files.prepareCustomWallpaper).not.toHaveBeenCalled(); expect(storage.setItem).not.toHaveBeenCalled();
     await act(async () => button(container, "Choose photo or video").click());
     expect(native.pickWallpaper).toHaveBeenCalledWith({ mediaTypes: ["images", "videos"], quality: 1 });
     expect(native.pickWallpaper).toHaveBeenCalledTimes(2);
     expect(files.prepareCustomWallpaper).toHaveBeenCalledWith(asset); expect(wallpaper.snapshot.mode).toBe("dynamic");
+    expect(container.querySelector('[data-testid="settings.wallpaper.remove"]')).toBe(button(container, "Remove"));
     await act(async () => button(container, "Static").click()); expect(wallpaper.snapshot.mode).toBe("static");
     await act(async () => button(container, "Remove").click());
+    expect(container.querySelector('[data-testid="settings.wallpaper.remove"]')).toBeNull();
     expect(wallpaper.snapshot.mode).toBe("off"); expect(files.discardCustomWallpaper).toHaveBeenCalledWith(file.id);
   });
   it.each(["picker", "remove"])("keeps a replacement wallpaper when an earlier %s action arrives late", async kind => {

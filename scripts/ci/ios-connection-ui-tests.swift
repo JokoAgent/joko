@@ -776,7 +776,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Quartz")
         screenshot("13-pdf-word-pasted")
         try checkPairedDraftRevisions(composer, title: title)
-        try checkProtectedWorkspacePdf(returningTo: title)
+        try checkProtectedWorkspacePdf(returningTo: "Original workspace PDF task")
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
@@ -1310,9 +1310,23 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("wallpaper-picker-requested")
         try selectFixturePhoto()
 
-        // Wait for Photos to hand control back and for the imported file to
-        // finish saving before resolving the newly mounted visibility track.
-        wait(app.buttons["Remove"].firstMatch, "exists == true AND enabled == true", timeout: 30)
+        // The native picker owns a separate accessibility tree. Resolve the
+        // control in Settings again on each observation after Photos returns.
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        func removePhoto() -> XCUIElement {
+            app.buttons.matching(identifier: "settings.wallpaper.remove").firstMatch
+        }
+        let imported = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let remove = removePhoto()
+            return self.app.state == .runningForeground && remove.exists && remove.label == "Remove"
+                && remove.isEnabled && !self.app.descendants(matching: .any).matching(identifier: "settings.wallpaper.saving").firstMatch.exists
+        }, object: nil)
+        if XCTWaiter.wait(for: [imported], timeout: 30) != .completed {
+            let remove = removePhoto()
+            let saving = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.saving").firstMatch.exists
+            XCTFail("Wallpaper import did not settle. foreground=\(app.state == .runningForeground), remove=\(remove.exists), enabled=\(remove.exists && remove.isEnabled), labelMatched=\(remove.exists && remove.label == "Remove"), saving=\(saving).")
+            return
+        }
         reportCheckpoint("wallpaper-photo-selected")
         let visibility = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.visibility").firstMatch
         wait(visibility, "exists == true AND enabled == true", timeout: 20)
@@ -1329,7 +1343,7 @@ final class JokoConnectionUITests: XCTestCase {
             visibility.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
             let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "\(value)%"), object: visibility)
             XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 10), .completed, "Settings must commit the selected visibility.")
-            XCTAssertTrue(app.buttons["Remove"].firstMatch.exists, "Zero visibility must preserve the photo already copied by Settings.")
+            XCTAssertTrue(removePhoto().exists && removePhoto().label == "Remove", "Zero visibility must preserve the photo already copied by Settings.")
             tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko")
             tapModelControl(task, "the original wallpaper reading task")
             positionWallpaperSample(code, centerForReading: value == 90)
@@ -1394,7 +1408,7 @@ final class JokoConnectionUITests: XCTestCase {
         return photos.count == 1 ? photos.first : nil
     }
 
-    private func checkProtectedWorkspacePdf(returningTo title: XCUIElement) throws {
+    private func checkProtectedWorkspacePdf(returningTo title: String) throws {
         let name = "protected-reading.pdf"
         let before = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/before", method: "POST"))
         XCTAssertEqual(before["verified"], "true", "The original task's Run set must be recorded before opening the PDF.")
@@ -1559,7 +1573,9 @@ final class JokoConnectionUITests: XCTestCase {
         wait(shareButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
         tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
         tapModelControl(app.buttons["Back to Task"].firstMatch, "Back to the original task after sharing")
-        wait(title, "exists == true")
+        // The task header used before opening Files may have unmounted.
+        // Require its exact title and a live timeline in the returned task.
+        _ = activeTaskTimeline(title)
         let after = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/after", method: "POST"))
         XCTAssertEqual(after["verified"], "true", "Opening, rejecting, unlocking and sharing must leave the original Runs intact.")
     }
