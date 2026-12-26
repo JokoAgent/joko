@@ -1,6 +1,6 @@
 import { isInternalContinuation, redactSecrets, type MessageBlock, type RuntimeHandoffMetrics, type ToolWorkDetails } from "@joko/core";
 import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type MessagingChannel, type PersistedEvent } from "@joko/store";
-import { toolTranscript } from "./tool-transcript.js";
+import { stripTranscriptNul, toolTranscript } from "./tool-transcript.js";
 
 export interface HandoffSourceMessage {
   readonly role: string;
@@ -12,6 +12,7 @@ export interface HandoffSourceMessage {
   readonly background?: true;
   readonly scheduleId?: string;
   readonly attachmentOnly?: true;
+  readonly attachmentReplay?: { readonly text: string; readonly marker: string };
 }
 export interface BuildHandoffOptions {
   readonly fromLabel: string;
@@ -85,7 +86,7 @@ function excerpt(text: string, cap: number, marker = "\n…(middle omitted)…\n
 }
 
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+  return stripTranscriptNul(text).replace(/\s+/g, ' ').trim();
 }
 
 export function extractPlainText(content: unknown): string {
@@ -96,10 +97,10 @@ export function extractPlainText(content: unknown): string {
       try {
         return extractPlainText(JSON.parse(content));
       } catch {
-        return content;
+        return stripTranscriptNul(content);
       }
     }
-    return content;
+    return stripTranscriptNul(content);
   }
   if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -109,14 +110,14 @@ export function extractPlainText(content: unknown): string {
         if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
       }
     }
-    return parts.join('\n');
+    return stripTranscriptNul(parts.join('\n'));
   }
   if (content && typeof content === 'object') {
     const c = content as Record<string, unknown>;
     if (typeof c.text === 'string') {
-      return c.text;
+      return stripTranscriptNul(c.text);
     }
-    if (typeof c.message === 'string') return c.message;
+    if (typeof c.message === 'string') return stripTranscriptNul(c.message);
   }
   return '';
 }
@@ -151,7 +152,7 @@ function editPathsOf(input: unknown, reportedPaths: unknown): string[] {
   }
   if (Array.isArray(reportedPaths)) paths.push(...reportedPaths);
   return paths.flatMap(path => typeof path === "string" && path.trim()
-    ? [truncate(path.trim().replace(/[\u0000-\u001f\u007f]/gu, " "), FILE_PATH_CHAR_CAP)] : []);
+    ? [truncate(stripTranscriptNul(path).trim().replace(/[\u0001-\u001f\u007f]/gu, " "), FILE_PATH_CHAR_CAP)] : []);
 }
 
 function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unknown>): string {
@@ -169,12 +170,28 @@ function ledgerToolCallKey(message: HandoffSourceMessage, content?: Record<strin
   return id === "" ? undefined : JSON.stringify([message.toolUseScope, id]);
 }
 
+function failedPathHint(line: string): string | undefined {
+  const explicit = /\bFAIL\s+(\S+)/u.exec(line);
+  if (explicit) return explicit[1];
+  // Scan each token once. An unanchored greedy non-space prefix would
+  // retry from every character of a long log line without a test path.
+  for (const [token] of line.matchAll(/\S+/gu)) {
+    let end = 0;
+    for (const match of token.matchAll(/\.(?:test|spec)(?=\.\w)/gu)) {
+      end = match.index + 6;
+      while (end < token.length && /\w/u.test(token[end]!)) end++;
+    }
+    if (end) return token.slice(0, end);
+  }
+  return undefined;
+}
+
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
-  for (const line of text.split('\n')) {
-    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(\S+\.(?:test|spec)\.\w+)/);
-    if (!match?.[1]) continue;
-    hints.push(truncate(match[1], 80));
+  for (const line of stripTranscriptNul(text).split('\n')) {
+    const hint = failedPathHint(line);
+    if (!hint) continue;
+    hints.push(truncate(hint, 80));
     if (hints.length >= 3) break;
   }
   return hints;
@@ -262,6 +279,7 @@ function formatHistoricalImageMentions(text: string, opts: BuildHandoffOptions):
 interface HandoffReplayRecord {
   readonly label: string;
   readonly text: string;
+  readonly marker?: string;
   readonly compactCharacters: number;
   readonly inline?: true;
 }
@@ -275,9 +293,11 @@ function handoffReplayRecord(msg: HandoffSourceMessage, opts: BuildHandoffOption
     case "plan_review": {
       const label = { user: "[User]", assistant: "[Assistant]", ask_user: "[Answered question]", plan_review: "[Historical plan review]" }[msg.role];
       const source = typeof msg.content === "string" ? msg.content : extractPlainText(msg.content);
-      const text = formatHistoricalImageMentions(source, opts);
-      if (!text && (msg.role === "user" || msg.role === "assistant")) return undefined;
-      return { label, text, compactCharacters: RECENT_TEXT_CAP };
+      const attachment = msg.role === "user" ? msg.attachmentReplay : undefined;
+      const text = formatHistoricalImageMentions(cleanHandoffText(attachment?.text ?? source), opts);
+      if (!text && !attachment && (msg.role === "user" || msg.role === "assistant")) return undefined;
+      return { label, text, compactCharacters: RECENT_TEXT_CAP,
+        ...(attachment ? { marker: formatHistoricalImageMentions(attachment.marker, opts) } : {}) };
     }
     case "tool_use": {
       const content = objectRecord(msg.content);
@@ -306,8 +326,8 @@ function handoffReplayRecord(msg: HandoffSourceMessage, opts: BuildHandoffOption
   }
 }
 
-function renderReplayRecord(record: HandoffReplayRecord, cap = Infinity): string {
-  const text = excerpt(record.text, cap);
+function renderReplayRecord(record: HandoffReplayRecord, cap = Infinity, includeMarker = true): string {
+  const text = [excerpt(record.text, cap), includeMarker && record.marker].filter(Boolean).join("\n");
   return cleanHandoffText(record.label + (text ? (record.inline ? " " : "\n") + text : ""));
 }
 
@@ -317,32 +337,52 @@ function condensedReplay(
   budget: HandoffBudget, closed: boolean
 ): string {
   const heading = opts.mode === "delta" ? "== Progress while you were away (condensed) ==" : "== Conversation replay (condensed) ==";
-  let frame = header + "\n\n" + heading;
-  let closing = "\n\n" + footer;
-  const room = () => subtractHandoffText(budget, frame + closing);
-  if (!fitsHandoff("x".repeat(240), room())) {
-    frame = [HANDOFF_LABEL, ...(closed ? [CLOSED_TURN] : []), heading].join("\n\n");
-    closing = "\n\n" + HANDOFF_TERMINATOR;
-  }
-  let remaining = room();
   const entries = messages.flatMap(message => {
     const record = handoffReplayRecord(message, opts);
     return record ? [{ message, record }] : [];
   });
+  const direct = (msg: HandoffSourceMessage) => msg.role === "user" && !msg.background;
+  const lastWords = entries.findLastIndex(({ message }) => direct(message) && !message.attachmentOnly);
+  const lastDirect = entries.findLastIndex(({ message }) => direct(message));
+  const request = entries[lastWords]?.record;
+  const latestWords = request && request.text.length <= budget.characters
+    ? "\n\n" + renderReplayRecord(request, Infinity, false) : undefined;
+  let frame = header + "\n\n" + heading;
+  let closing = "\n\n" + footer;
+  const room = () => subtractHandoffText(budget, frame + closing);
+  const shortFrame = [HANDOFF_LABEL, ...(closed ? [CLOSED_TURN] : []), heading].join("\n\n");
+  const shortClosing = "\n\n" + HANDOFF_TERMINATOR;
+  if (!fitsHandoff("x".repeat(240), room()) || (latestWords && !fitsHandoff(latestWords, room())
+    && fitsHandoff(latestWords, subtractHandoffText(budget, shortFrame + shortClosing)))) {
+    frame = shortFrame;
+    closing = shortClosing;
+  }
+  let remaining = room();
   const selected = new Map<number, string>();
+  const marked = new Set<number>();
   function keep(index: number, cap: number) {
     const entry = entries[index];
     if (!entry || selected.has(index)) return;
-    const line = "\n\n" + renderReplayRecord(entry.record, cap);
+    const markerOnly = entry.message.attachmentOnly === true;
+    const line = "\n\n" + renderReplayRecord(entry.record, cap, markerOnly);
     if (!fitsHandoff(line, remaining)) return;
     remaining = subtractHandoffText(remaining, line);
     selected.set(index, line);
+    if (markerOnly) marked.add(index);
+  }
+  function addMarker(index: number) {
+    const previous = selected.get(index);
+    const marker = entries[index]?.record.marker;
+    if (!previous || marked.has(index) || !marker || !fitsHandoff("\n" + marker, remaining)) return;
+    remaining = subtractHandoffText(remaining, "\n" + marker);
+    selected.set(index, previous + "\n" + marker);
+    marked.add(index);
   }
   function expand(index: number, cap: number) {
     const previous = selected.get(index);
     if (!previous) return;
     const record = entries[index]!.record;
-    const line = "\n\n" + renderReplayRecord(record, cap);
+    const line = "\n\n" + renderReplayRecord(record, cap, marked.has(index));
     if (line.length <= previous.length) return;
     const available = {
       characters: remaining.characters + previous.length,
@@ -354,19 +394,25 @@ function condensedReplay(
     remaining = subtractHandoffText(available, line);
   }
 
-  const direct = (msg: HandoffSourceMessage) => msg.role === "user" && !msg.background;
   const latest = (role: string) => entries.findLastIndex(({ message }) => message.role === role);
   const lastResult = latest("tool_result");
   const toolKey = (msg: HandoffSourceMessage) => ledgerToolCallKey(msg, objectRecord(msg.content));
   const resultKey = lastResult < 0 ? undefined : toolKey(entries[lastResult]!.message);
   const paired = resultKey === undefined ? -1 : entries.findLastIndex(({ message }, index) =>
     index < lastResult && message.role === "tool_use" && toolKey(message) === resultKey);
-  const priorities = new Set([
-    entries.findLastIndex(({ message }) => direct(message) && !message.attachmentOnly),
-    entries.findLastIndex(({ message }) => direct(message)),
-    latest("ask_user"), latest("plan_review"), latest("assistant"), paired, lastResult, latest("tool_use")
-  ]);
+  const lastReport = entries.findLastIndex(({ message }) => message.background && !message.scheduleId);
+  const priorities = new Set([lastWords, lastDirect, latest("ask_user"), latest("plan_review"), lastReport, latest("assistant")]);
+  // Never excerpt an attachment label. Reserve the actual request separately
+  // so a long file name cannot replace its last instruction.
+  if (latestWords) keep(lastWords, Infinity);
   for (const index of priorities) keep(index, DIGEST_LINE_CAP);
+  const previousWords = entries.findLastIndex(({ message }, index) => index < lastWords && direct(message) && !message.attachmentOnly);
+  keep(previousWords, DIGEST_LINE_CAP);
+  addMarker(lastDirect);
+  for (const index of [paired, lastResult, latest("tool_use")]) {
+    priorities.add(index);
+    keep(index, DIGEST_LINE_CAP);
+  }
   for (const index of priorities) if (index >= 0) expand(index, entries[index]!.record.compactCharacters);
 
   // Abbreviate only if the exact same schedule's full instruction is present later.
@@ -374,7 +420,7 @@ function condensedReplay(
   for (let index = entries.length - 1; index >= 0; index--) {
     const { message, record } = entries[index]!;
     if (direct(message) || message.role === "ask_user" || message.role === "plan_review") keep(index, DIGEST_LINE_CAP);
-    if (!message.scheduleId || record.text.length <= DIGEST_LINE_CAP) continue;
+    if (!message.scheduleId || record.marker || record.text.length <= DIGEST_LINE_CAP) continue;
     const key = JSON.stringify([message.scheduleId, record.label, record.text]);
     if (scheduled.has(key)) {
       entries[index] = { message, record: { ...record, text: "(Same scheduled instruction repeated later.)" } };
@@ -389,6 +435,7 @@ function condensedReplay(
   }
   for (const index of [...selected.keys()].sort((a, b) => b - a)) {
     expand(index, entries[index]!.record.compactCharacters);
+    addMarker(index);
   }
   const lines = entries.map((_, index) => selected.get(index) ?? "").join("");
   if (!lines) return clipHandoff(frame + closing, HANDOFF_TERMINATOR, budget, closed);
@@ -514,7 +561,7 @@ function subtractHandoffText(budget: HandoffBudget, text: string): HandoffBudget
 }
 
 function cleanHandoffText(text: string): string {
-  return text.replace(/[\u0000\uD800-\uDFFF]/gu, "\uFFFD");
+  return stripTranscriptNul(text).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 }
 
 function completeReplay(
@@ -546,6 +593,7 @@ export function fitSessionHandoffForInput(note: string, options: {
   readonly maxUtf8Bytes?: number;
   readonly compactMode?: boolean;
 }): string {
+  note = cleanHandoffText(note);
   const budget = handoffBudget({ targetContextWindow: options.targetContextWindow, maxUtf8Bytes: options.maxUtf8Bytes,
     nextInputCharacters: options.input.length + 2, compactMode: options.compactMode });
   if (fitsHandoff(note, budget)) return note;
@@ -701,16 +749,13 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
     const base = { createdAt: event.emittedAt };
     if (payload.type === "message_complete") {
       if (isInternalContinuation(payload)) continue;
-      const text = handoffMessageText(payload.blocks, payload.role);
+      const projection = handoffMessageProjection(payload.blocks, payload.role, payload.role === "user" ? handoffUserSource(payload) : "");
       if (payload.role === "assistant") partials.delete(key);
-      if (text) {
-        const source = payload.role === "user" ? handoffUserSource(payload) : "";
+      if (projection.content) {
         const background = payload.role === "user" && (payload.automationOrigin !== undefined || payload.taskMessageOrigin !== undefined
           || payload.acceptedInput?.messagingOrigin?.isOwner === false);
-        const attachmentOnly = payload.role === "user" && !payload.blocks.some(block => block.kind === "text" && block.text.trim());
-        result.push({ ...base, role: payload.role, content: source ? source + "\n" + text : text,
+        result.push({ ...base, role: payload.role, ...projection,
           ...(background ? { background: true } : {}),
-          ...(attachmentOnly ? { attachmentOnly: true } : {}),
           ...(payload.automationOrigin ? { scheduleId: payload.automationOrigin.scheduleId } : {}) });
       }
     } else if (payload.type === "text_delta") {
@@ -735,7 +780,7 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
       const toolUseScope = JSON.stringify([event.generation, event.runId]);
       toolInputs.delete(JSON.stringify([toolUseScope, payload.callId]));
       result.push({ ...base, role: "tool_result", toolUseId: payload.callId, toolUseScope,
-        content: { fullText: redactSecrets(payload.output), isError: payload.isError } });
+        content: { fullText: redactSecrets(stripTranscriptNul(payload.output)), isError: payload.isError } });
     } else if (payload.type === "error") {
       result.push({ ...base, role: "error", content: redactSecrets(payload.error.message) });
     }
@@ -750,7 +795,7 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
 }
 
 function handoffToolInput(value: string): unknown {
-  const display = redactSecrets(value);
+  const display = redactSecrets(stripTranscriptNul(value));
   try { return JSON.parse(display); } catch { return { description: display }; }
 }
 
@@ -758,12 +803,16 @@ function historyLabel(value: string): string {
   return truncate(oneLine(redactSecrets(value).replace(/[\u0000-\u001f\u007f\[\]]/gu, " ")), HISTORY_LABEL_CAP);
 }
 
-export function handoffMessageText(blocks: readonly MessageBlock[], role: "user" | "assistant"): string {
+export function handoffMessageProjection(blocks: readonly MessageBlock[], role: "user" | "assistant", source = "") {
   const lines: string[] = [];
+  const words: string[] = [];
+  const markers: string[] = [];
   let attachments = 0;
   for (const block of blocks) {
     if (block.kind === "text") {
-      lines.push(redactSecrets(block.text));
+      const text = redactSecrets(stripTranscriptNul(block.text));
+      lines.push(text);
+      words.push(text);
     } else if (block.kind === "image" || block.kind === "artifact") {
       attachments++;
       if (role === "user" && attachments > USER_ATTACHMENTS_CAP) continue;
@@ -772,14 +821,23 @@ export function handoffMessageText(blocks: readonly MessageBlock[], role: "user"
       const label = historyLabel(
         block.kind === "artifact" && role === "assistant" ? block.label : fileName?.split(/[\\/]/u).at(-1) ?? ""
       );
-      lines.push("[" + type + (label ? ": " + label : "") + "]");
+      const marker = "[" + type + (label ? ": " + label : "") + "]";
+      lines.push(marker);
+      markers.push(marker);
     }
   }
   if (role === "user" && attachments > USER_ATTACHMENTS_CAP) {
     const remaining = attachments - USER_ATTACHMENTS_CAP;
-    lines.push("[" + String(remaining) + (remaining === 1 ? " additional attachment]" : " additional attachments]"));
+    const marker = "[" + String(remaining) + (remaining === 1 ? " additional attachment]" : " additional attachments]");
+    lines.push(marker);
+    markers.push(marker);
   }
-  return lines.join("\n");
+  const original = lines.join("\n");
+  const content = source && original ? source + "\n" + original : original;
+  if (role !== "user" || !markers.length) return { content };
+  const text = words.join("\n");
+  return { content, ...(!text.trim() ? { attachmentOnly: true as const } : {}),
+    attachmentReplay: { text: [source, text].filter(Boolean).join("\n"), marker: markers.join("\n") } };
 }
 
 // The accepted Queue origin is private. Only project a known platform name, not IDs, actor details or raw input.

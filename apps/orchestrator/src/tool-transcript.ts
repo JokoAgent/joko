@@ -1,7 +1,11 @@
+export function stripTranscriptNul(text: string): string {
+  return text.includes("\0") ? text.replaceAll("\0", "") : text;
+}
+
 /** Elide media before a display limit can split a structured tool payload. */
 export function toolTranscript(value: unknown, mode: "input" | "result" | "acp-output"): string {
-  const omitImages = (text: string) => text.replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/giu, "[image omitted]");
-  const original = typeof value === "string" && mode !== "input" ? value : undefined;
+  const omitImages = (text: string) => stripTranscriptNul(text).replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/giu, "[image omitted]");
+  const original = typeof value === "string" && mode !== "input" ? stripTranscriptNul(value) : undefined;
   if (original !== undefined) {
     if (!/^\s*[{\[]/u.test(original)) return omitImages(original);
     try { value = JSON.parse(original); } catch { return omitImages(original); }

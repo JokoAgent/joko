@@ -62,6 +62,36 @@ describe("work ledger in Session handoff", () => {
     buildSessionHandoffText(sessionHandoffMessages(history), { ...handoffOptions, mode: "full" })
       .split("== Work ledger (auto-extracted) ==\n")[1]!.split("\n\n")[0]!;
 
+  it("finds bounded failed paths after long diagnostics, with explicit FAIL ahead of fallback paths", () => {
+    const output = [
+      "x".repeat(240_000), "XFAIL misleading first.spec.ts:1 FAIL\tchosen/path.ts",
+      "Trace src/a.test.spec.ts:3 other.test.ts", "here: test/cli.spec.mjs:4", "FAIL ignored.ts"
+    ].join("\n");
+    const ledger = workLedger([
+      historyEvent(1, "long", { type: "tool_start", callId: "run", name: "command", input: "pnpm test" }),
+      historyEvent(2, "long", { type: "tool_result", callId: "run", name: "command", output, isError: true })
+    ]);
+    expect(ledger.split("Failed attempts:\n")[1]).toBe("- chosen/path.ts\n- src/a.test.spec.ts\n- test/cli.spec.mjs");
+  });
+
+  it("drops NUL before media elision, tool serialization, excerpting and budgeting without changing layout", () => {
+    const output = "before\0\0after\n\t\x1b[31mred\x1b[0m";
+    const history = [
+      historyEvent(1, "binary", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Use\0this" }] }),
+      historyEvent(2, "binary", { type: "tool_start", callId: "bin", name: "bash", input: JSON.stringify({ cmd: "che\0ck" }) }),
+      historyEvent(3, "binary", { type: "tool_result", callId: "bin", name: "bash", output, isError: false }),
+      historyEvent(4, "binary", { type: "tool_result", callId: "pic", name: "Read", output: "data:image/png;base\u000064,ABCD", isError: false })
+    ];
+    const messages = sessionHandoffMessages(history);
+    const note = buildSessionHandoffText(messages, { ...handoffOptions, mode: "full" });
+    expect(note).toContain("Usethis");
+    expect(note).toContain("beforeafter\n\t\x1b[31mred\x1b[0m");
+    expect(note).toContain('{"cmd":"check"}');
+    expect(note).toContain("[image omitted]");
+    expect(note).not.toMatch(/\0|\uFFFD|\\u0000|ABCD/u);
+    expect(fitSessionHandoffForInput(note + "\0", { input: "next", sessionId: handoffOptions.sessionId, maxUtf8Bytes: Buffer.byteLength(note) })).toBe(note);
+  });
+
   it("uses Pi and Codex tool inputs and pairs repeated call IDs by their original Run", () => {
     const history = [
       historyEvent(1, "pi", { type: "tool_start", callId: "edit", name: "edit", input: '{"path":"notes  2.txt"}' }),
@@ -184,6 +214,40 @@ describe("native Session handoff budget", () => {
     const note = buildSessionHandoffText(sessionHandoffMessages(history), options);
     expect(note).toContain("[User]\n" + user);
     expect(note).toContain("[Assistant]\n" + assistant);
+  });
+
+  it.each(["full", "delta"] as const)("reserves mixed user text and keeps only whole attachment lists, newest first (%s)", mode => {
+    const request = "Use staging. " + "x".repeat(3000) + " Leave archives read-only.";
+    const entry = (index: number, text: string, prefix?: string) => historyEvent(index, "direct", {
+      type: "message_complete", role: "user", blocks: [
+        { kind: "text", text },
+        ...(prefix ? Array.from({ length: 4 }, (_, n) => ({ kind: "image" as const, blob: {
+          id: "private-" + n, sha256: "a".repeat(64), byteLength: 10, mimeType: "image/png",
+          fileName: "/private/path/" + prefix + n + "纸".repeat(95) + ".png"
+        } })) : [])
+      ]
+    });
+    const words = buildSessionHandoff(sessionHandoffMessages([entry(1, request, "long-")]), {
+      ...options, mode, targetContextWindow: 6500, maxUtf8Bytes: 3400
+    });
+    expect(words.handoffMetrics.handoffCoverage).toBe("condensed");
+    expect(words.handoff).toContain(request);
+    expect(words.handoff).not.toContain("[Image attachment");
+    expect(words.handoffMetrics.handoffTokens).toBeLessThanOrEqual(1950);
+    expect(Buffer.byteLength(words.handoff)).toBeLessThanOrEqual(3400);
+    const initial = "Keep the archive.";
+    const correction = "Check signatures first.";
+    const withoutAttachments = buildSessionHandoffText(sessionHandoffMessages([entry(1, initial), entry(2, correction)]), { ...options, mode });
+    const limit = Buffer.byteLength(withoutAttachments) + 1450;
+    const mixed = buildSessionHandoff(sessionHandoffMessages([entry(1, initial, "old-"), entry(2, correction, "new-")]), {
+      ...options, mode, maxUtf8Bytes: limit
+    });
+    expect(mixed.handoffMetrics.handoffCoverage).toBe("condensed");
+    expect(mixed.handoff).toContain(initial);
+    expect(mixed.handoff).toContain(correction + "\n[Image attachment: new-0");
+    expect(mixed.handoff).toContain("new-3");
+    expect(mixed.handoff).not.toMatch(/old-|private/u);
+    expect(Buffer.byteLength(mixed.handoff)).toBeLessThanOrEqual(limit);
   });
 
   it("protects the last direct instructions and attachment across repeated background inputs and long tools", () => {
