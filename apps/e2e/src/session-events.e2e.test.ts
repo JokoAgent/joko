@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { create, fromBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
   CompactSessionOutcome,
@@ -22,6 +22,7 @@ import {
   QueueDeliveryMode,
   RunState,
   SearchSessionMessagesRequestSchema,
+  SearchSessionMessagesResponseSchema,
   SessionAttentionAcknowledgementIntent,
   SessionMessageSearchSemanticMode,
   SessionSnapshotScopeSchema,
@@ -41,6 +42,7 @@ import { chromium, type Browser, type Page, type Request } from "playwright-core
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
+import { chooseSearchFilter } from "./conversation-search-filter.js";
 import { readerLaunch, withAnnouncement } from "./screen-reader.js";
 import {
   abortRunMutation,
@@ -1393,7 +1395,7 @@ describe("session host, durable events, and reconnect semantics", () => {
     } finally { await remote.close({ removeRoot: true }); }
   });
 
-  mountedTimelineIt("searches a selected remote project through its original node while Web keeps its current connection", { timeout: 100_000 }, async () => {
+  mountedTimelineIt.each(["current", "legacy"] as const)("searches a selected remote project through its original node while Web keeps its current connection (%s)", { timeout: 100_000 }, async mode => {
     fixture = await OrchestratorE2eFixture.start({ serverId: "remote-project-search-a", webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
       createAdapter: profile => new PromptRecordingFakeAdapter(profile) });
     const current = fixture;
@@ -1403,7 +1405,8 @@ describe("session host, durable events, and reconnect semantics", () => {
       const primaryProject = "shared-project-id";
       const otherProject = "other-project-id";
       const phrase = "scopewitness";
-      const remoteText = `${phrase} original remote project`;
+      const remoteText = `${phrase} original remote project`, decoy = `${phrase} separated original remote project`;
+      const query = mode === "legacy" ? `"${phrase} original"` : phrase;
       const register = async (host: OrchestratorE2eFixture, id: string, displayName: string) => {
         const root = join(host.rootDirectory, id);
         await mkdir(root);
@@ -1416,8 +1419,10 @@ describe("session host, durable events, and reconnect semantics", () => {
         const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
           createSessionMutation({ backendId: host.adapter().id, targetId: projectId, displayName })));
         const generation = BigInt(host.application.store.getSession(sessionId).descriptor.binding.generation);
-        const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId, sendInputMutation(sessionId, generation, text)));
-        await waitFor(() => manager.clients.run.getRun({ runId }), receipt => receipt.run?.state === RunState.SUCCEEDED, `search source ${displayName}`);
+        for (const body of mode === "legacy" && text === remoteText ? [decoy, text] : [text]) {
+          const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId, sendInputMutation(sessionId, generation, body)));
+          await waitFor(() => manager.clients.run.getRun({ runId }), receipt => receipt.run?.state === RunState.SUCCEEDED, `search source ${displayName}`);
+        }
         return sessionId;
       };
       await Promise.all([register(current, primaryProject, "Shared project"), register(remote, primaryProject, "Shared project"),
@@ -1470,20 +1475,45 @@ describe("session host, durable events, and reconnect semantics", () => {
       await remoteProjectChoice.click();
       expect(await remoteProjectChoice.getAttribute("aria-checked")).toBe("true");
       await filter.click();
+      const legacyPages: { source: boolean; filtered: boolean; decoy: boolean }[] = [];
+      if (mode === "legacy") {
+        await chooseSearchFilter(page, "Task source", "Ordinary tasks");
+        if (await page.locator(".conversation-search-filter[open]").isVisible()) await filter.click();
+        // Keep the paired node's actual scope and source filter. Emulate its older
+        // text matcher by returning the wider keyword page without syntax support.
+        await page.route("**/SearchSessionMessages", async route => {
+          const req = route.request(), bytes = req.postDataBuffer();
+          if (bytes === null || req.method() !== "POST" || new URL(req.url()).origin !== remote.baseUrl) return route.continue();
+          const search = fromBinary(SearchSessionMessagesRequestSchema, bytes);
+          if (search.query !== query) return route.continue();
+          search.query = phrase;
+          const response = await route.fetch({ postData: Buffer.from(toBinary(SearchSessionMessagesRequestSchema, search)) });
+          const body = fromBinary(SearchSessionMessagesResponseSchema, await response.body());
+          legacyPages.push({ source: search.filters?.taskSource.case === "plugin" && search.filters.taskSource.value === false,
+            filtered: body.taskSourceApplied, decoy: body.matches.some(hit => hit.snippet === decoy) });
+          body.querySyntaxVersion = 0;
+          await route.fulfill({ response, body: Buffer.from(toBinary(SearchSessionMessagesResponseSchema, body)) });
+        });
+      }
       const searchRequests: { origin: string; sessionIds?: readonly string[] }[] = [];
       page.on("request", request => {
         const url = new URL(request.url());
         const bytes = request.postDataBuffer();
         if (!url.pathname.endsWith("/SearchSessionMessages") || bytes === null || request.method() !== "POST") return;
         const search = fromBinary(SearchSessionMessagesRequestSchema, bytes);
-        if (search.query === phrase) searchRequests.push({ origin: url.origin, sessionIds: search.filters?.sessionIds?.values });
+        if (search.query === query) searchRequests.push({ origin: url.origin, sessionIds: search.filters?.sessionIds?.values });
       });
-      await page.locator("#conversation-search-input").fill(phrase);
+      await page.locator("#conversation-search-input").fill(query);
       const results = page.getByRole("listbox", { name: "Conversation search results" });
       await expect.poll(async () => ({
         routed: searchRequests.some(request => request.origin === remote.baseUrl && request.sessionIds?.includes(remoteTask)),
         visible: await results.getByText(remoteText, { exact: true }).isVisible()
       }), { timeout: 30_000 }).toEqual({ routed: true, visible: true });
+      if (mode === "legacy") {
+        expect(legacyPages).toContainEqual({ source: true, filtered: true, decoy: true });
+        await page.locator(".sidebar-search__partial").waitFor({ state: "visible" });
+        expect(await results.innerText()).not.toContain("separated");
+      }
       expect(await results.innerText()).not.toContain("other remote project");
       expect(await results.innerText()).not.toContain("current project control");
       expect(searchRequests.length).toBeGreaterThan(0);
@@ -1503,6 +1533,9 @@ describe("session host, durable events, and reconnect semantics", () => {
       const completed = remote.application.store.findVisibleSessionMessageOrigin({ sessionId: remoteTask, role: "assistant", includeRetainedContext: false });
       expect(completed?.messageId).toBeDefined();
       const task = page.locator(`.timeline[data-timeline-session-id="${remoteTask}"]`);
+      const hit = ownerResults.matches.find(match => match.snippet === remoteText)!;
+      await task.locator(".timeline__row.is-search-focus").filter({ hasText: remoteText }).waitFor({ state: "visible" });
+      expect(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("event")).toBe(hit.eventId);
       await task.locator(`article[data-message-client-id="${completed!.messageId}"]`)
         .getByText(`Reply from ${remote.adapter().id}: ${remoteText}`, { exact: true }).waitFor();
       await machineSummary.click();

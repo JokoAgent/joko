@@ -13,10 +13,11 @@ import {
   ProviderCatalogManager
 } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import { _electron, type ElectronApplication } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, waitFor } from "./fixture.js";
+import { chooseSearchFilter, openSearchFilter } from "./conversation-search-filter.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import {
   archiveMutation,
@@ -403,11 +404,12 @@ packagedIt("filters task sources across two paired nodes and reopens the origina
       return sessionId;
     };
     await addTask("ordinary");
-    await addTask("second", name.toLowerCase() + "-two-installation");
-    return addTask("first", name.toLowerCase() + "-one-installation");
+    const second = await addTask("second", name.toLowerCase() + "-two-installation");
+    const first = await addTask("first", name.toLowerCase() + "-one-installation");
+    return { first, second };
   };
-  const westFirst = await addTasks(west, "West");
-  await addTasks(east, "East");
+  const { first: westFirst } = await addTasks(west, "West");
+  const { second: eastSecond } = await addTasks(east, "East");
 
   const { page, pageErrors } = await launchSearchDesktop();
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -442,6 +444,19 @@ packagedIt("filters task sources across two paired nodes and reopens the origina
   await expectTasks("West first", "West second", "East first", "East second");
   await chooseSearchFilter(page, "Task source", /^reports · .+ · east-two$/u);
   await expectTasks("East second");
+  const input = page.locator("#conversation-search-input");
+  await input.fill('"sourcewitness two"');
+  await expect.poll(() => results.locator(".conversation-search-result__hit strong").allTextContents(), { timeout: 30_000 })
+    .toEqual(["sourcewitness two"]);
+  await expectTasks("East second");
+  const filterSummary = page.locator(".conversation-search-filter[open] > summary");
+  if (await filterSummary.isVisible()) await filterSummary.click();
+  await results.locator(".conversation-search-result__hit").click();
+  const localFocus = page.locator(`.timeline[data-timeline-session-id="${eastSecond}"] .timeline__row.is-search-focus`);
+  await localFocus.waitFor({ state: "visible" });
+  expect(await localFocus.innerText()).toContain("sourcewitness two");
+  expect(new URLSearchParams((await page.evaluate(() => location.hash)).split("?")[1]).get("event")).toBe(`source-${eastSecond}-two`);
+  await input.fill("sourcewitness");
   await chooseSearchFilter(page, "Task source", /^reports · .+ · west-one$/u);
   await expectTasks("West first");
   const openFilter = page.locator(".conversation-search-filter[open] > summary");
@@ -468,20 +483,6 @@ packagedIt("filters task sources across two paired nodes and reopens the origina
   expect(pageErrors).toEqual([]);
   await closeDesktop();
 });
-
-async function chooseSearchFilter(page: Page, field: string, option: string | RegExp): Promise<void> {
-  await openSearchFilter(page);
-  const trigger = page.locator(".conversation-search-filter label").filter({ has: page.getByText(field, { exact: true }) }).getByRole("combobox");
-  const bounds = await trigger.boundingBox();
-  if (bounds === null) throw new Error("Search filter trigger has no visible bounds.");
-  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  await page.getByRole("listbox").getByRole("option", { name: option, exact: typeof option === "string" }).click();
-}
-
-async function openSearchFilter(page: Page): Promise<void> {
-  const filter = page.locator('.conversation-search-filter');
-  if (await filter.getAttribute('open') === null) await filter.locator('summary').click();
-}
 
 async function closeDesktop(afterFailure = false): Promise<void> {
   if (desktopIdentity === undefined) return;
