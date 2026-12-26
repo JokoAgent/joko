@@ -7124,6 +7124,27 @@ describe("native mobile Automation ownership and recovery", () => {
     expect(app.state.automations.open).toBe(false);
   });
 
+  it("retires the original Automation run navigation when a later selection wins", async () => {
+    const network = automationNetwork();
+    const saved = memoryStorage(credential);
+    const app = client(network, saved.storage);
+    await app.start();
+    await app.openAutomations();
+    await app.loadMoreAutomationHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const save = vi.mocked(saved.storage.saveSelection);
+    save.mockClear().mockImplementationOnce(() => blocked);
+    const opening = app.openAutomationRunTask(automationSchedule.scheduleId, "trigger-completed");
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    await app.select(undefined);
+    release();
+    expect(await opening).toBe(false);
+    expect(app.state.selectedId).toBeUndefined();
+    expect(network.submit).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
   it("opens only the run's actual available task and never the Schedule binding", async () => {
     const network = automationNetwork();
     const saved = memoryStorage(credential);
@@ -7132,7 +7153,7 @@ describe("native mobile Automation ownership and recovery", () => {
     await app.openAutomations();
     await app.loadMoreAutomationHistory();
 
-    await app.openAutomationRunTask(automationSchedule.scheduleId, "trigger-completed");
+    expect(await app.openAutomationRunTask(automationSchedule.scheduleId, "trigger-completed")).toBe(true);
 
     expect(app.state.automations.open).toBe(false);
     expect(app.state.selectedId).toBe("session");

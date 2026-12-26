@@ -315,7 +315,7 @@ function mobileClient(): MobileAutomationsClient {
     markAutomationRunsRead: vi.fn(async () => true),
     markAllAutomationRunsRead: vi.fn(async () => true),
     deleteAutomationRun: vi.fn(async () => true),
-    openAutomationRunTask: vi.fn(async () => undefined),
+    openAutomationRunTask: vi.fn(async () => true),
     loadAutomationWorktree: vi.fn(async (targetId) => ({
       targetId, eligibility: "eligible" as const, canRefreshRemote: true, sources: []
     })),
@@ -460,6 +460,63 @@ describe("MobileAutomationsScreen", () => {
     expect(input(container, "Search Automations").value).toBe("");
     expect(button(container, "Open Automation Project check").disabled).toBe(false);
     expect(button(container, "Open Automation Personal reminder").disabled).toBe(false);
+  });
+
+  it("retires the original Automation editor and native confirmation when the same profile is paired again", async () => {
+    native.width = 900;
+    const client = mobileClient();
+    const paired = (connectionId: string) => mobileState({}, {
+      activeProfileId: "home", owner: authoringOwner(), saved: [{
+        profileId: "home", serverId: "node", deviceId: "phone", connectionId, origin: "https://example.test",
+        displayName: "Home", automatic: true, credentialState: "available", pendingOperations: []
+      }]
+    });
+    const { container, rerender } = mount(paired("original"), client);
+    act(() => button(container, "Pause").click());
+    const pause = native.alert.mock.calls.at(-1)![2][1].onPress;
+    act(() => button(container, "Edit").click());
+    act(() => changeInput(input(container, "Automation name"), "Original private draft"));
+    rerender(paired("replacement"));
+    expect(container.querySelector('[aria-label="Automation name"]')).toBeNull();
+    act(() => button(container, "Edit").click());
+    expect(input(container, "Automation name").value).toBe(projectSchedule.displayName);
+    await act(async () => pause());
+    expect(client.setAutomationEnabled).not.toHaveBeenCalled();
+    expect(client.saveAutomation).not.toHaveBeenCalled();
+  });
+
+  it("retires the original Automation confirmation on selection or revision changes and ignores late navigation", async () => {
+    native.width = 900;
+    const client = mobileClient();
+    const { container, rerender, onOpenTask } = mount(mobileState(), client);
+    for (const change of [
+      { selectedScheduleId: dialogueSchedule.scheduleId, detail: dialogueSchedule },
+      { schedules: [{ ...projectSchedule, revision: { value: 5n, etag: "schedule-r5" } }] }
+    ]) {
+      act(() => button(container, "Pause").click());
+      const stale = native.alert.mock.calls.at(-1)![2][1].onPress;
+      rerender(mobileState(change));
+      if ("schedules" in change) expect(button(container, "Edit").disabled).toBe(true);
+      rerender(mobileState());
+      await act(async () => stale());
+    }
+    expect(client.setAutomationEnabled).not.toHaveBeenCalled();
+    let reject!: (error: Error) => void;
+    vi.mocked(client.runAutomation).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    act(() => button(container, "Run now").click());
+    rerender(mobileState({ selectedScheduleId: dialogueSchedule.scheduleId, detail: dialogueSchedule }));
+    await act(async () => reject(new Error("Failure for the original schedule")));
+    expect(container.textContent).not.toContain("Failure for the original schedule");
+    rerender(mobileState());
+    let finish!: (opened: boolean) => void;
+    vi.mocked(client.openAutomationRunTask).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    act(() => button(container, "Open task").click());
+    rerender(mobileState({}, { activeProfileId: "different-home" }));
+    await act(async () => finish(true));
+    vi.mocked(client.openAutomationRunTask).mockResolvedValueOnce(false);
+    await act(async () => button(container, "Open task").click());
+    expect(client.openAutomationRunTask).toHaveBeenCalledTimes(2);
+    expect(onOpenTask).not.toHaveBeenCalled();
   });
 
   it("shows the captured script, code and streak for the failed precheck in history", () => {

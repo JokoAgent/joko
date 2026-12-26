@@ -8521,25 +8521,28 @@ export class MobileClient {
     }
   }
 
-  async openAutomationRunTask(scheduleId: string, triggerId: string): Promise<void> {
+  async openAutomationRunTask(scheduleId: string, triggerId: string): Promise<boolean> {
     const run = this.#automationRun(scheduleId, triggerId, (candidate) => (candidate.sessionId ?? candidate.preRunSourceSessionId) !== undefined,
       "This Automation run has no task to open.");
     const sessionId = (run.sessionId ?? run.preRunSourceSessionId)!;
     if (this.#state.owner?.sessions.filter((session) => session.sessionId === sessionId).length !== 1) {
       throw new Error("The Automation run task is no longer available on this Joko node.");
     }
-    const credential = this.#credential, pairing = this.#connectionAttemptEpoch;
+    const credential = this.#credential, pairing = this.#connectionAttemptEpoch, profile = this.#activeProfileId;
+    const stillSelected = () => !this.#disposed && this.#foreground && this.#connectionAttemptEpoch === pairing
+      && this.#activeProfileId === profile && this.#credential === credential && this.#state.selectedId === sessionId && !this.#joinedTask;
     this.closeAutomations();
-    await this.select(sessionId);
-    if (!credential || this.#connectionAttemptEpoch !== pairing || !isMobileAutomationRunUnread(run)) return;
+    await this.select(sessionId, this.#abort?.signal);
+    if (!credential || !stillSelected() || !isMobileAutomationRunUnread(run)) return stillSelected();
     const epoch = this.#epoch;
     const context = this.#pairedViewContext(credential, epoch);
     const current = () => context?.current() === true && this.#state.selectedId === sessionId
       && this.#state.detail?.scope?.kind.case === "session" && this.#state.detail.scope.kind.value.sessionId === sessionId;
-    if (!context || !current() || !this.storage.scheduleRunViews) return;
+    if (!context || !current() || !this.storage.scheduleRunViews) return stillSelected();
     const journal = this.storage.scheduleRunViews(context.profile, current);
     await journal.queue({ operationId: this.newId(), scheduleId, triggerId, viewedAt: this.now() }).catch(() => undefined);
     if (context.current()) void this.#replayScheduleRunViews(credential, epoch);
+    return stillSelected();
   }
 
   #pairedViewContext(credential: PairedCredential, epoch: number) {

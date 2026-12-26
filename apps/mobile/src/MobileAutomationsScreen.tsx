@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { schedulePrecheckSummary, timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/contracts";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,6 +33,7 @@ import {
   mobileAutomationExtraDirectoryOptions,
   mobileAutomationModelOptions,
   mobileAutomationPermissionOptions,
+  mobileAutomationScheduleRevisionKey,
   mobileAutomationSessionOptions,
   mobileAutomationTargetOptions,
   mobileAutomationTemplates,
@@ -101,7 +102,30 @@ export interface MobileAutomationsScreenProps {
   readonly onOpenTask: () => void;
 }
 
-export function MobileAutomationsScreen({ colors, state, locale, client, onBack, onOpenTask }: MobileAutomationsScreenProps) {
+// A native alert can outlive the detail that opened it, even across a round
+// trip back to the same selection. Retire its callback on the first change.
+function useCurrentAutomationView(client: MobileAutomationsClient, identity: string) {
+  const view = useMemo(() => ({ active: false }), [client, identity]);
+  useLayoutEffect(() => {
+    view.active = true;
+    return () => { view.active = false; };
+  }, [view]);
+  return () => view.active;
+}
+
+export function MobileAutomationsScreen(props: MobileAutomationsScreenProps) {
+  const { state, client } = props;
+  const profile = state.saved.find(item => item.profileId === state.activeProfileId);
+  // Keep the draft for offline edits on the same pairing. A new connection
+  // must never inherit the old editor, preview or an outstanding confirmation.
+  const owner = JSON.stringify([state.activeProfileId, profile?.connectionId, profile?.deviceId,
+    profile?.serverId ?? state.node?.serverId ?? state.owner?.server?.serverId, state.status === "revoked"]);
+  useEffect(() => () => client.closeAutomations(), [client]);
+  return <PairedAutomations key={owner} {...props} />;
+}
+
+function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask }: MobileAutomationsScreenProps) {
+  const current = useCurrentAutomationView(client, "automations");
   const { width } = useWindowDimensions();
   const [narrowDetail, setNarrowDetail] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -138,11 +162,12 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
     return groupMobileAutomationSchedules(filtered, automations.filter);
   }, [automations.filter, schedules, normalizedQuery, state.node?.displayName, state.owner?.workspaces]);
   const selected = automations.schedules.find((schedule) => schedule.scheduleId === automations.selectedScheduleId);
+  const sameSelection = useCurrentAutomationView(client, JSON.stringify([automations.selectedScheduleId]));
   const unreadTotal = schedules.reduce((total, schedule) => total + schedule.unreadRunCount, 0);
 
+  useLayoutEffect(() => { setLocalError(""); }, [automations.selectedScheduleId]);
   useEffect(() => {
     if (!automations.open) void client.openAutomations().catch((error) => setLocalError(errorText(error)));
-    return () => client.closeAutomations();
   }, [client]);
 
   useEffect(() => {
@@ -152,7 +177,7 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   const run = async (action: () => Promise<unknown>): Promise<void> => {
     setLocalError("");
     try { await action(); }
-    catch (error) { setLocalError(errorText(error)); }
+    catch (error) { if (sameSelection()) setLocalError(errorText(error)); }
   };
 
   const select = (schedule: MobileAutomationSchedule): void => {
@@ -240,8 +265,8 @@ export function MobileAutomationsScreen({ colors, state, locale, client, onBack,
   </View>;
 
   const detail = <AutomationDetail colors={colors} state={state} schedule={selected} client={client} locale={locale}
-    online={online} localError={localError} setLocalError={setLocalError} onRun={run}
-    onBack={wide ? undefined : () => setNarrowDetail(false)} onOpenTask={onOpenTask}
+    online={online} localError={localError} setLocalError={value => { if (sameSelection()) setLocalError(value); }} onRun={run}
+    onBack={wide ? undefined : () => setNarrowDetail(false)} onOpenTask={() => { if (current()) onOpenTask(); }}
     onEdit={openEditor} onDelete={setDeleting} onReview={setReviewTarget} />;
 
   if (reviewTarget !== undefined) return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]}>
@@ -287,6 +312,7 @@ function AutomationReviewPanel({ colors, client, state, locale, targetId, projec
   const blocked = state.pending.some(item => item.kind === "schedule-project-reconcile" && item.targetId === targetId);
   const ready = online && !!current && !blocked;
   const disabled = !ready || submitting || state.busy;
+  const reviewCurrent = useCurrentAutomationView(client, JSON.stringify([targetId, ready, attempt, preview?.reviewToken, disabled]));
   useEffect(() => {
     const abort = new AbortController();
     setPreview(undefined);
@@ -297,7 +323,7 @@ function AutomationReviewPanel({ colors, client, state, locale, targetId, projec
     return () => abort.abort();
   }, [client, targetId, ready, attempt]);
   const decide = async (revoke: boolean) => {
-    if (!preview || disabled) return;
+    if (!preview || disabled || !reviewCurrent()) return;
     setSubmitting(true);
     try {
       if (await client.reconcileProjectAutomations(targetId, { preview, revoke })) onClose();
@@ -370,7 +396,7 @@ function ScheduleRow({ schedule, selected, disabled, colors, locale, onPress }: 
   </Pressable>;
 }
 
-function AutomationDetail({ colors, state, schedule, client, online, localError, setLocalError, onRun, onBack, onOpenTask,
+function AutomationDetail({ colors, state, schedule, client, online, localError, setLocalError, onRun: runAction, onBack, onOpenTask,
   onEdit, onDelete, onReview, locale }: {
   readonly colors: MobileAutomationsColors;
   readonly state: MobileState;
@@ -388,8 +414,14 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
   readonly onReview: (targetId: string) => void;
 }) {
   const automations = state.automations;
+  const current = useCurrentAutomationView(client, JSON.stringify([
+    schedule && mobileAutomationScheduleRevisionKey(schedule), state.owner?.generation.toString(), online, state.busy,
+    schedule && automations.runtime?.inFlightBySchedule[schedule.scheduleId]
+  ]));
+  const onRun = (action: () => Promise<unknown>) => current() ? runAction(action) : Promise.resolve();
   if (!schedule) return <Centered colors={colors} label={mobileMessage(locale, "automation.select")} />;
-  const detail = automations.detail?.scheduleId === schedule.scheduleId ? automations.detail : undefined;
+  const detail = automations.detail && mobileAutomationScheduleRevisionKey(automations.detail) === mobileAutomationScheduleRevisionKey(schedule)
+    ? automations.detail : undefined;
   const pending = state.pending.some((item) => item.scheduleId === schedule.scheduleId
     && item.kind.startsWith("schedule-"));
   const disabled = !online || state.busy || pending || schedule.state === "deleting";
@@ -519,8 +551,8 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   const [worktree, setWorktree] = useState<MobileAutomationWorktreeProof>();
   const [worktreeLoading, setWorktreeLoading] = useState(false);
   const worktreeLoadSequence = useRef(0);
-  useEffect(() => () => { worktreeLoadSequence.current += 1; }, []);
-  const online = state.status === "connected" && state.automations.status === "ready";
+  useLayoutEffect(() => () => { worktreeLoadSequence.current += 1; }, []);
+  const online = state.status === "connected" && state.automations.open && state.automations.status === "ready";
   const authoringPending = state.pending.some((pending) => [
     "schedule-create", "schedule-update", "schedule-delete", "schedule-promote", "schedule-clone",
     "schedule-project-remove", "schedule-project-reconcile"
@@ -579,7 +611,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => { close(); return true; });
     return () => subscription.remove();
   }, [close]);
-  useEffect(() => () => { confirming.current = false; }, []);
+  useLayoutEffect(() => () => { confirming.current = false; }, []);
   const chooseTarget = (targetId: string): void => {
     const target = targets.find((candidate) => candidate.targetId === targetId);
     if (!target) return;
@@ -1050,15 +1082,16 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
   const unread = isMobileAutomationRunUnread(run);
   const terminal = isMobileAutomationRunTerminal(run);
   const restartable = canRestartMobileAutomationRun(run);
+  const current = useCurrentAutomationView(client, JSON.stringify([run.triggerId, run.state, disabled]));
   const deleteRun = (): void => Alert.alert(
     mobileMessage(locale, "automation.run.deleteTitle"),
     mobileMessage(locale, "automation.run.deleteBody"),
     [{ text: mobileMessage(locale, "common.keep"), style: "cancel" }, { text: mobileMessage(locale, "common.delete"), style: "destructive",
-      onPress: () => void onRun(() => client.deleteAutomationRun(schedule.scheduleId, run.triggerId)) }]
+      onPress: () => { if (current()) void onRun(() => client.deleteAutomationRun(schedule.scheduleId, run.triggerId)); } }]
   );
   const openTask = (): void => {
     setLocalError("");
-    void client.openAutomationRunTask(schedule.scheduleId, run.triggerId).then(onOpenTask)
+    void client.openAutomationRunTask(schedule.scheduleId, run.triggerId).then(opened => { if (opened) onOpenTask(); })
       .catch((error) => setLocalError(errorText(error)));
   };
   const stateLabel = mobileAutomationRunStateLabel(locale, run.state);
