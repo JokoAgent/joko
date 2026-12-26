@@ -712,6 +712,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             return this.finishTurn(session, turn, "failed", "The model provider blocked this response under its safety policy.",
               "refusal", usage, "CONTENT_POLICY");
           }
+          if (failure.acpInlineMediaLimit && !turn.cancelled) {
+            return this.finishTurn(session, turn, "failed", "This task exceeded the engine’s inline media limit.",
+              undefined, usage, "ACP_INLINE_MEDIA_LIMIT", true);
+          }
           if (failure.acpTransientFault !== undefined && !turn.cancelled
             && (isAntigravityProviderId(this.options.id) || isAntigravityProviderId(this.options.name))) {
             const [errorCode, errorMessage] = {
@@ -1756,7 +1760,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...(usage === undefined ? {} : { usage }), nativeHistory: {} });
     }
     if (outcome === "failed" && error !== undefined) await turn.context.emit({
-      type: "error", terminal: true, error: acpError(errorCode, error, !retryable, undefined, retryable).publicError
+      type: "error", terminal: true, error: acpError(errorCode, error, !retryable || errorCode === "ACP_INLINE_MEDIA_LIMIT", undefined, retryable).publicError
     });
     await turn.context.emit({ type: "done", outcome });
     this.armOpenToolTimer(session);
@@ -1965,5 +1969,6 @@ function selectionSignature(configurations: readonly ConfigOption[]): string {
 
 function acpError(code: string, message: string, stateMayHaveChanged = false, options?: ErrorOptions, retryable = false): JokoError {
   return new JokoError({ code, message, phase: "runtime", retryable, stateMayHaveChanged,
-    recovery: "Check the approved plugin and reopen the affected task." }, options);
+    recovery: code === "ACP_INLINE_MEDIA_LIMIT" ? "Continue with text and completed work in a fresh session without sending earlier media."
+      : "Check the approved plugin and reopen the affected task." }, options);
 }

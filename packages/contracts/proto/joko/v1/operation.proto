@@ -1076,6 +1076,9 @@ message AbortRunMessageEditSource {
 
 message RetryRunMutation {
   string run_id = 1;
+  // Explicitly continue a terminal ACP inline-media failure on a fresh
+  // native session. No attachment from the failed turn may be submitted.
+  bool continue_without_media = 2;
 }
 
 message AbortRetryMutation {

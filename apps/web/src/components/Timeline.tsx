@@ -2699,6 +2699,7 @@ export function ErrorBlock({ item, locale, onRetry, onRecovery, recoveryContext,
   const error = item.error;
   const actions = error === undefined || recoveryContext === undefined ? [] : executableRecoveryActions(error, recoveryContext);
   const typedRetry = actions.some((action) => action.kind === "retry");
+  const mediaRetry = error?.code === "ACP_INLINE_MEDIA_LIMIT" ? t?.("errorTail.continueWithoutMedia") ?? "Continue without media" : undefined;
   const friendlyCopy = error === undefined ? undefined : timelineErrorCopy(error.code);
   const [rawOpen, setRawOpen] = useState(false);
   const title = friendlyCopy === undefined
@@ -2714,8 +2715,8 @@ export function ErrorBlock({ item, locale, onRetry, onRecovery, recoveryContext,
     <article className={cx("timeline-error", error !== undefined && `timeline-error--${error.severity}`)} role="alert">
       <AlertCircle aria-hidden="true" />
       <div><header><strong>{title}</strong><time>{formatDateTime(item.createdAt, locale)}</time></header><p className="timeline-error__message">{message}</p>{recoveryHint !== undefined && <p className="timeline-error__recovery">{recoveryHint}</p>}{error !== undefined && <details className="timeline-error__raw" onToggle={(event) => setRawOpen(event.currentTarget.open)}><summary>{rawOpen ? t?.("timeline.hideRawError") ?? "Hide raw error" : t?.("timeline.showRawError") ?? "Show raw error"}</summary><code>{error.code}</code><pre>{error.message}</pre></details>}{error !== undefined && <small>{t?.("timeline.phase", { phase: error.phase, severity: error.severity }) ?? `${error.phase} · ${error.severity}`}</small>}</div>
-      {error !== undefined && onRecovery !== undefined && actions.length > 0 && <div className="timeline-error__actions">{actions.map((action) => <Button key={action.id} tone="secondary" onClick={() => onRecovery(error, action)}><RotateCcw aria-hidden="true" />{action.label || recoveryActionLabel(action.kind, t)}</Button>)}</div>}
-      {!typedRetry && error?.retryable === true && onRetry !== undefined && <Button tone="secondary" onClick={() => onRetry(error)}><RotateCcw aria-hidden="true" />{t?.("common.retry") ?? "Retry"}</Button>}
+      {error !== undefined && onRecovery !== undefined && actions.length > 0 && <div className="timeline-error__actions">{actions.map((action) => <Button key={action.id} tone="secondary" onClick={() => onRecovery(error, action)}><RotateCcw aria-hidden="true" />{action.kind === "retry" && mediaRetry ? mediaRetry : action.label || recoveryActionLabel(action.kind, t)}</Button>)}</div>}
+      {!typedRetry && error?.retryable === true && onRetry !== undefined && <Button tone="secondary" onClick={() => onRetry(error)}><RotateCcw aria-hidden="true" />{mediaRetry ?? t?.("common.retry") ?? "Retry"}</Button>}
     </article>
   );
 }

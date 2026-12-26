@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { translate } from "../i18n.js";
 import type { TimelineItemView } from "../model.js";
@@ -16,6 +16,26 @@ afterEach(async () => {
 });
 
 describe("classified timeline failure UX", () => {
+  it.each(["en", "zh-CN"] as const)("labels the original inline media continuation explicitly and excludes stale retries (%s)", async locale => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const base = errorItem("ACP_INLINE_MEDIA_LIMIT", "diagnostic");
+    const item = { ...base, error: { ...base.error!, runId: "failed" } };
+    const onRecovery = vi.fn();
+    const render = (retryRunId: string) => act(async () => root.render(<ErrorBlock item={item} locale={locale}
+      t={(key, values) => translate(locale, key, values)} onRecovery={onRecovery}
+      recoveryContext={{ retryRunId, canAbort: false, canRefresh: false, canContactOwner: false, sessionAvailable: true }} />));
+    await render("failed");
+    expect(container.querySelector(".timeline-error__recovery")?.textContent).toBe(translate(locale, "timeline.errorInlineMediaRecovery"));
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toBe(locale === "en" ? "Continue without media" : "不带媒体继续");
+    await act(async () => button.click());
+    expect(onRecovery).toHaveBeenCalledExactlyOnceWith(item.error, expect.objectContaining({ kind: "retry" }));
+    await render("later");
+    expect(container.querySelector("button")).toBeNull();
+  });
+
   it("shows localized title, message, and recovery copy while keeping technical detail collapsed", async () => {
     const container = document.createElement("div");
     document.body.append(container);

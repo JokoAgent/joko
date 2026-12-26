@@ -9087,7 +9087,9 @@ export function mutationFromRecord(store: OperationalStore, record: OperationRec
     if (parentRunId !== undefined) {
       return create(contract.OperationMutationSchema, {
         preconditions: [],
-        payload: { case: "retryRun", value: create(contract.RetryRunMutationSchema, { runId: parentRunId }) }
+        payload: { case: "retryRun", value: create(contract.RetryRunMutationSchema, {
+          runId: parentRunId, continueWithoutMedia: store.findRun(parentRunId)?.descriptor.error?.code === "ACP_INLINE_MEDIA_LIMIT"
+        }) }
       });
     }
     const prompt = body["prompt"] as PromptInput | undefined;
@@ -21941,6 +21943,11 @@ async function dispatchMutation(
     case "retryRun": {
       const run = dependencies.store.getRun(payload.value.runId);
       const queuePrecondition = mutation.preconditions.find(condition => condition.entity?.kind === contract.EntityKind.QUEUE_ITEM);
+      const withoutMedia = payload.value.continueWithoutMedia;
+      if (withoutMedia !== (run.descriptor.error?.code === "ACP_INLINE_MEDIA_LIMIT") || withoutMedia && queuePrecondition !== undefined) {
+        return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case,
+          "Only an explicit text continuation can recover a task that exceeded its inline media limit.");
+      }
       if (dependencies.store.findMessagingInboundRequestByRunId(run.descriptor.id)?.protectedContent === true) {
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Send a new message from Telegram to repeat this protected input.");
       }
@@ -21974,7 +21981,7 @@ async function dispatchMutation(
       const runId = stableId("run", nestedId);
       const assertRetryable = (store: OperationalStore) => {
         const current = store.getRun(run.descriptor.id).descriptor;
-        if (current.state !== "failed" || current.error?.retryable !== true) {
+        if (current.state !== "failed" || current.error?.retryable !== true || withoutMedia !== (current.error.code === "ACP_INLINE_MEDIA_LIMIT")) {
           throw new StoreError("Only a retryable failed Run can be retried.");
         }
         const continuation = store.findRunByParentId(current.id);

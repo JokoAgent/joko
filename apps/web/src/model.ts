@@ -1689,6 +1689,7 @@ export interface SessionView {
   /** Authoritative start time of the active Run; absent when no active Run exists. */
   readonly activeRunStartedAt?: number;
   readonly retryRunId?: string;
+  readonly continueWithoutMedia?: true;
   readonly nativeLeafId?: string;
   /** Durable scheduler ownership used by navigation grouping. */
   readonly automationOrigin?: TimelineAutomationOriginView;

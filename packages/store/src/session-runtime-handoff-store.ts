@@ -54,6 +54,8 @@ export interface PendingRuntimeHandoff {
   readonly nativeProvider?: true;
   /** The original accepted input owns an automatic paired ACP account handoff and its context. */
   readonly pairedAccountQueueItemId?: string;
+  /** Only the explicitly accepted text continuation can consume this fresh ACP session. */
+  readonly mediaContinuationQueueItemId?: string;
 }
 export interface RuntimeHandoffRecord {
   readonly format: 1; readonly generation: number;
@@ -176,7 +178,8 @@ export class SessionRuntimeHandoffStore {
     readRuntimeHandoffRecord(record);
     this.store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, record);
   }
-  stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", fresh = false, nativeProvider = false, pairedAccountQueueItemId?: string, routeActor?: RuntimeRouteActor): void {
+  stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", fresh = false, nativeProvider = false,
+    pairedAccountQueueItemId?: string, routeActor?: RuntimeRouteActor, mediaContinuationQueueItemId?: string): void {
     this.store.transaction(() => {
       const current = this.read(sessionId);
       if (generation <= (current?.generation ?? -1)) throw new StoreError("Runtime selection generation did not advance.");
@@ -190,6 +193,7 @@ export class SessionRuntimeHandoffStore {
           ...(fresh ? { fresh: true } : {}),
           ...(nativeProvider ? { nativeProvider: true } : {}),
           ...(pairedAccountQueueItemId === undefined ? {} : { pairedAccountQueueItemId }),
+          ...(mediaContinuationQueueItemId === undefined ? {} : { mediaContinuationQueueItemId }),
           ...(current?.pending?.origin === undefined ? {} : { origin: current.pending.origin }) } });
     });
   }
@@ -200,8 +204,10 @@ export class SessionRuntimeHandoffStore {
         throw new StoreError("Runtime handoff lost its exact durable intent.");
       }
       const owner = current.pending.pairedAccountQueueItemId;
+      const continuation = current.pending.mediaContinuationQueueItemId;
       const next = { ...current, pending: { ...pending,
         ...(owner === undefined ? {} : { pairedAccountQueueItemId: owner }),
+        ...(continuation === undefined ? {} : { mediaContinuationQueueItemId: continuation }),
         ...(current.pending.routeActor === undefined ? {} : { routeActor: current.pending.routeActor }) } };
       this.save(sessionId, next); return next;
     });
@@ -221,6 +227,7 @@ export class SessionRuntimeHandoffStore {
       throw new StoreError("Runtime adoption has no complete prepared receipt.");
     }
     const { pending: _pending, injection: _injection, ...remaining } = current;
+    const queueItemId = pending.mediaContinuationQueueItemId ?? pending.pairedAccountQueueItemId;
     const { targetId: _target, targetRevision: _revision, workspaceRoot: _root, realWorkspaceRoot: _realRoot, worktreeJson: _worktree,
       permissionMode: _mode, planMode: _plan, promptDigest: _prompt, nativeHistoryEmpty: _empty, modelId: _model, ...parked } = pending.origin;
     this.save(sessionId, { ...remaining,
@@ -228,7 +235,7 @@ export class SessionRuntimeHandoffStore {
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
       ...(!pending.handoff ? {} : { injection: { generation, binding, text: pending.handoff,
         ...(pending.handoffMetrics === undefined ? {} : { metrics: pending.handoffMetrics }),
-        ...(pending.pairedAccountQueueItemId === undefined ? {} : { queueItemId: pending.pairedAccountQueueItemId }) } }) });
+        ...(queueItemId === undefined ? {} : { queueItemId }) } }) });
   }
   claimInjection(sessionId: string, queueItemId: string): string | undefined {
     return this.store.transaction(() => {
@@ -339,7 +346,7 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "fresh", "nativeProvider", "pairedAccountQueueItemId"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "fresh", "nativeProvider", "pairedAccountQueueItemId", "mediaContinuationQueueItemId"])
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
     || pending["routeActor"] !== undefined && !RUNTIME_ROUTE_ACTORS.some(actor => actor === pending["routeActor"])
     || !profile(pending["profile"]) || !["pending", "closed", "effect", "ready", "unknown"].includes(String(pending["phase"]))
@@ -351,6 +358,10 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || pending["binding"] !== undefined && !binding(pending["binding"])
     || pending["resumed"] !== undefined && typeof pending["resumed"] !== "boolean"
     || pending["fresh"] !== undefined && typeof pending["fresh"] !== "boolean"
+    || pending["mediaContinuationQueueItemId"] !== undefined && (!boundedText(pending["mediaContinuationQueueItemId"], 512)
+      || pending["source"] !== "fallback" || pending["routeActor"] !== "user" || pending["fresh"] !== true
+      || pending["pairedAccountQueueItemId"] !== undefined || pending["nativeProvider"] !== undefined || pending["resumed"] === true
+      || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["pairedAccountQueueItemId"] !== undefined && (!boundedText(pending["pairedAccountQueueItemId"], 512) || pending["source"] !== "fallback"
       || pending["fresh"] !== true || pending["nativeProvider"] !== undefined || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["nativeProvider"] !== undefined && (pending["nativeProvider"] !== true || pending["fresh"] === true

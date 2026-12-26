@@ -18,6 +18,21 @@ const refusedError = {
 };
 
 describe("provider refusals in Session handoff", () => {
+  it("carries text and work status across an inline media failure without replaying payloads or diagnostics", () => {
+    const history = sessionHandoffMessages([
+      historyEvent(1, "media", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Verify page two data:image/jpeg;base64,private-bytes" }] }),
+      historyEvent(2, "media", { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Page one completed" }] }),
+      historyEvent(3, "media", { type: "tool_start", callId: "read-page", name: "read", input: '{"data":"private-image"}' }),
+      historyEvent(4, "media", { type: "tool_result", callId: "read-page", name: "read", output: "private-output", isError: false }),
+      historyEvent(5, "media", { type: "error", terminal: true, error: { ...refusedError, code: "ACP_INLINE_MEDIA_LIMIT", message: "private-diagnostic" } })
+    ], { withoutMedia: true });
+    const handoff = buildSessionHandoffText(history, { ...handoffOptions, mode: "full" });
+    expect(handoff).toContain("Verify page two");
+    expect(handoff).toContain("Page one completed");
+    expect(handoff).toContain("read-page");
+    expect(handoff).not.toMatch(/private-|base64|data:image/iu);
+  });
+
   it.each(["error", "run_state"] as const)("closes the refused run from a durable %s event", kind => {
     const refusal: PersistedSessionEvent["payload"] = kind === "error"
       ? { type: "error", terminal: true, error: refusedError }

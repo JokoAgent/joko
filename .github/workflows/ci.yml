@@ -844,6 +844,8 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/core exec vitest run --reporter=verbose src/native-model-usage.test.ts
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/engine-account-fault.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/timeline-error-copy.test.tsx
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/acp-transient-recovery.test.ts src/extension-acp-skills.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'refreshes a stale ACP catalog|keeps an ACP executor continuation|replays the original group input once'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/subagent-conversation.test.ts

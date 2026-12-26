@@ -3139,7 +3139,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async retry(runId: string, queueItem?: QueueItemView): Promise<void> {
-    const payload = { case: "retryRun", value: { runId } } as const;
+    const raw = this.#rawSnapshot;
+    const source = raw?.runs.find(run => run.runId === runId);
+    const withoutMedia = source?.error?.code === "ACP_INLINE_MEDIA_LIMIT";
+    if (withoutMedia && (this.#taskSharing !== undefined || queueItem || !raw
+      || latestRetryableUncontinuedRun(raw.runs, source.sessionId)?.runId !== runId)) {
+      throw new GatewayError("The original media failure is no longer available to continue.");
+    }
+    const payload = { case: "retryRun", value: { runId, ...(withoutMedia && { continueWithoutMedia: true }) } } as const;
     if (queueItem === undefined) {
       await this.submit(payload, true);
       return;
@@ -15519,12 +15526,14 @@ function latestRetryableUncontinuedRun(
   const continuedRunIds = new Set(runs
     .map((run) => run.retryOfRunId)
     .filter((runId) => runId !== ""));
-  return runs.filter((run) =>
+  const candidate = runs.filter((run) =>
     run.sessionId === sessionId
     && run.state === RunState.FAILED
     && run.error?.retryable === true
     && !continuedRunIds.has(run.runId)
   ).at(-1);
+  return candidate?.error?.code === "ACP_INLINE_MEDIA_LIMIT" && runs.some(run => run.sessionId === sessionId
+    && (run.version?.revision?.value ?? 0n) > (candidate.version?.revision?.value ?? 0n)) ? undefined : candidate;
 }
 
 function remapSessionProjection(raw: Snapshot, snapshot: AppSnapshot, sessionId: string): AppSnapshot {
@@ -16946,6 +16955,11 @@ export function mapSnapshot(
       && !continuedRunIds.has(run.runId)
     ) failedRunsBySession.set(run.sessionId, run);
   }
+  for (const [id, failed] of failedRunsBySession) {
+    if (failed.error?.code === "ACP_INLINE_MEDIA_LIMIT" && latestRetryableUncontinuedRun(snapshot.runs, id)?.runId !== failed.runId) {
+      failedRunsBySession.delete(id);
+    }
+  }
   const reviewRuns = snapshot.reviewRuns.map(mapReviewRun);
   const timelineBySession = withMissingRunningReviewCards(
     projectRunUsage(buildTimeline(snapshot.timeline, isLocalUserInput), snapshot.runs),
@@ -18014,7 +18028,7 @@ function mapSession(
   providers: ReadonlyMap<string, ProviderDescriptor>,
   models: ReadonlyMap<string, ModelDescriptor>,
   activeRun: Pick<Snapshot["runs"][number], "runId" | "state" | "startedAt" | "activeAttemptId" | "version" | "targetId" | "backendId"> | undefined,
-  retryRun: { readonly runId: string } | undefined,
+  retryRun: SnapshotRun | undefined,
   compactingOverride?: boolean
 ): SessionView {
   const selected = session.model?.model;
@@ -18165,7 +18179,11 @@ function mapSession(
       && activeRun.targetId === session.targetId && activeRun.backendId === session.backendId
       ? { activeAttemptId: activeRun.activeAttemptId } : {}),
     ...(activeRun?.startedAt === undefined ? {} : { activeRunStartedAt: timestampMs(activeRun.startedAt) }),
-    ...(retryRun === undefined ? {} : { retryRunId: retryRun.runId }),
+    ...(retryRun === undefined || retryRun.error?.code === "ACP_INLINE_MEDIA_LIMIT"
+      && (activeRun || session.archived || session.nativeBinding?.runtimeGeneration && retryRun.version?.generation
+        && retryRun.version.generation !== session.nativeBinding.runtimeGeneration) ? {} : {
+      retryRunId: retryRun.runId, ...(retryRun.error?.code === "ACP_INLINE_MEDIA_LIMIT" && { continueWithoutMedia: true as const })
+    }),
     ...(session.activeNativeEntryId.length === 0 ? {} : { nativeLeafId: session.activeNativeEntryId })
   };
 }

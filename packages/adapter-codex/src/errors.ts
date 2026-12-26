@@ -203,7 +203,8 @@ export class RpcRemoteFault extends Error {
   readonly acpTransientFault?: AcpTransientFaultKind;
 
   constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string,
-    acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false, acpTransientFault?: AcpTransientFaultKind) {
+    acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false, acpTransientFault?: AcpTransientFaultKind,
+    readonly acpInlineMediaLimit = false) {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
@@ -277,8 +278,16 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
   const refused = requestMethod === "session/prompt" && (isProviderRefusalError(message) || isProviderRefusalError(data));
   const accountFailure = refused ? undefined : acpAccountFailure(requestMethod, code, data);
   const transientFault = refused || accountFailure || code === -32602 ? undefined : acpTransientPromptFault(requestMethod, message, data);
+  // Match the native method, code and diagnostic at the transport boundary.
+  // A quoted payload in error.data alone must never retire a healthy task.
+  const detail = objectRecord(data);
+  const inlineMediaLimit = requestMethod === "session/prompt" && code === -32603 && !refused && !accountFailure && !transientFault
+    && typeof message === "string" && message.length <= 16_384 && /\brequest inline media budget exceeded\b/iu.test(message)
+    && !/\b(?:quota|usage limit|rate limit|unauthorized|forbidden|permission denied|HTTP [45]\d\d)\b/iu.test(message)
+    && (detail?.["reason"] == null || detail["reason"] === "acp-request-failed")
+    && !detail?.["diagnosticOnly"] && !["status", "statusCode", "httpStatus", "errorStatus", "sdkError"].some(key => detail?.[key] != null);
   return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
-    accountFailure, refused, transientFault);
+    accountFailure, refused, transientFault, inlineMediaLimit);
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

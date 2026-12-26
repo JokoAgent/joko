@@ -10,6 +10,7 @@ export type TimelineErrorKind =
   | "model"
   | "request"
   | "context"
+  | "inlineMedia"
   | "attachment"
   | "workspace"
   | "busy"
@@ -29,6 +30,15 @@ export interface TimelineErrorCopy {
 }
 
 const COPY_BY_KIND = {
+  inlineMedia: copy(
+    "inlineMedia",
+    "timeline.errorInlineMediaTitle",
+    "timeline.errorInlineMediaMessage",
+    "timeline.errorInlineMediaRecovery",
+    "Media limit reached",
+    "The task engine cannot accept the accumulated media in this conversation.",
+    "Continue with text and work progress in a fresh session without sending earlier attachments again."
+  ),
   unknown: copy(
     "unknown",
     "timeline.errorUnknownTitle",
@@ -176,6 +186,7 @@ const COPY_BY_KIND = {
 } as const satisfies Readonly<Record<TimelineErrorKind, TimelineErrorCopy>>;
 
 const PUBLISHED_ERROR_CODES = {
+  inlineMedia: ["ACP_INLINE_MEDIA_LIMIT"],
   capacity: [
     "RATE_LIMITED",
     "UPSTREAM_OVERLOADED",

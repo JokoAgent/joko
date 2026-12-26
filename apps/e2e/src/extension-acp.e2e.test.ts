@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
+  BlobDisposition, InputPartSchema,
   inputHandoffPresentation, InputHandoffDecisionKind, BackendHealth, ExtensionPackageAction, MessageRole, ModelPriceCurrency, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
   SubagentRunState, SubagentTranscriptRole, UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
 } from "@joko/contracts";
@@ -11,7 +12,7 @@ import { expect, it, vi } from "vitest";
 import { waitFor } from "./fixture.js";
 import {
   abortRunMutation, archiveMutation, createManualScheduleMutation, createSessionMutation, modelMutation, queueRunIdFrom,
-  resolvePermissionMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation
+  resolvePermissionMutation, runIdFrom, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation
 } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 import { ACCOUNT_ENGINE_WORKER, exerciseEngineAccounts } from "./extension-engine-accounts-fixture.js";
@@ -20,7 +21,8 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
+  "inline media live", "inline media cold", "inline media superseded"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -82,7 +84,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"};\n` + ENGINE_SOURCE, "utf8");
+      : `const mediaRecovery = ${scenario.startsWith("inline media")}, engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -244,6 +246,65 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
       result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+    if (scenario.startsWith("inline media")) {
+      expect((await terminalRun(await send("Check both pages"))).run?.state).toBe(RunState.SUCCEEDED);
+      const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+      const upload = (await clients.artifact.beginBlobUpload({ fileName: "private-page.png", mediaType: "image/png",
+        byteSize: BigInt(bytes.length), sha256Hex: createHash("sha256").update(bytes).digest("hex"),
+        disposition: BlobDisposition.ATTACHMENT })).upload!;
+      const put = await fetch(new URL(upload.ticket!.relativeEndpoint, fixture.baseUrl), { method: "PUT",
+        headers: { authorization: `Bearer ${authKey}`, "content-type": "application/octet-stream" }, body: bytes });
+      expect(put.status).toBe(201);
+      const { blob } = await clients.artifact.completeBlobUpload({ uploadId: upload.uploadId });
+      const input = sendInputMutation(sessionId, BigInt(store.getSession(sessionId).descriptor.binding.generation), "Finish page two");
+      if (input.payload.case !== "sendInput" || !input.payload.value.input || !blob) throw new Error("Missing the approved image input.");
+      input.payload.value.input.parts.push(create(InputPartSchema, { content: { case: "image", value: { blob } } }));
+      const runId = queueRunIdFrom(await submit(clients.operation, connectionId, input));
+      const { run } = await terminalRun(runId);
+      expect(run).toMatchObject({ state: RunState.FAILED, error: {
+        code: "ACP_INLINE_MEDIA_LIMIT", retryable: true, stateMayHaveChanged: true
+      } });
+      expect(run?.error?.message).not.toContain("private-diagnostic");
+      const failed = store.getSession(sessionId).descriptor;
+      const wire = () => readFile(join(fixture.workspaceDirectory, "media-requests"), "utf8");
+      expect(await wire()).toBe("original\nrejected\n");
+      expect((await mutate({ case: "retryRun", value: { runId } })).state).not.toBe(OperationState.SUCCEEDED);
+      expect(store.findRunByParentId(runId)).toBeUndefined();
+      const retry = create(OperationMutationSchema, { payload: { case: "retryRun", value: { runId, continueWithoutMedia: true } } });
+      if (scenario === "inline media superseded") {
+        expect((await terminalRun(await send("A different question"))).run?.state).toBe(RunState.SUCCEEDED);
+        expect((await submit(clients.operation, connectionId, retry)).state).not.toBe(OperationState.SUCCEEDED);
+        expect(await wire()).toBe("original\nrejected\nordinary\n");
+        expect(await readFile(launches, "utf8")).toBe("new\n");
+        expect(store.getSession(sessionId).descriptor.binding).toEqual(failed.binding);
+        expect(store.findRunByParentId(runId)).toBeUndefined();
+      } else {
+        if (scenario === "inline media cold") await sessionHost.closeIfActive(sessionId);
+        const operationId = randomUUID();
+        const admitted = await submit(clients.operation, connectionId, retry, operationId);
+        expect(admitted.state, admitted.error?.message).toBe(OperationState.SUCCEEDED);
+        const continuationId = runIdFrom(admitted);
+        const continuation = (await terminalRun(continuationId)).run;
+        expect(continuation?.state, continuation?.error?.message).toBe(RunState.SUCCEEDED);
+        expect(runIdFrom(await submit(clients.operation, connectionId, retry, operationId))).toBe(continuationId);
+        expect((await submit(clients.operation, connectionId, retry)).state).not.toBe(OperationState.SUCCEEDED);
+        const current = store.getSession(sessionId).descriptor;
+        expect(current).toMatchObject({ backendId, providerId: failed.providerId, modelId: "alpha", permissionMode: failed.permissionMode });
+        expect(current.binding.generation).toBeGreaterThan(failed.binding.generation);
+        expect(current.binding.nativeSessionId).toBe("second-acp-session");
+        const source = store.findQueueItemByRunId(sessionId, runId)!;
+        expect(source.body.images[0]?.blob.id).toBe(blob.blobId);
+        expect(store.findQueueItemByRunId(sessionId, continuationId)?.body).toMatchObject({ images: [], files: [], mentions: [] });
+        expect(await readFile(launches, "utf8")).toBe("new\nnew\n");
+        expect(await wire()).toBe("original\nrejected\ncontinued\n");
+        const visible = (await timeline()).flatMap(event => event.payload?.kind.case === "messageCompleted"
+          ? event.payload.kind.value.blocks.flatMap(block => block.content.case === "text" ? [block.content.value] : []) : []);
+        expect(visible.filter(value => value === "Finish page two")).toHaveLength(1);
+        expect(visible).toContain("Second page complete");
+      }
+      await fixture.close();
+      return;
+    }
     if (byok) {
       for (const prompt of ["use local model once", "use local model again"]) {
         const { run } = await terminalRun(await send(prompt));
@@ -773,7 +834,7 @@ function options() {
   const choice = value => ({ value, name: value, ...(engineRates ? { _meta: { joko: { referencePrice: {
     currency: "USD", inputPerMtok: 3, outputPerMtok: 7, cacheReadPerMtok: 0, cacheWritePerMtok: 4
   } } } } : {}) });
-  const choices = nativeId === "managed-acp-session"
+  const choices = nativeId === "managed-acp-session" || mediaRecovery
     ? [{ group: "general", name: "General", options: [choice("alpha")] }, { group: "special", name: "Special", options: [choice("beta"), choice("alpha")] }]
     : [choice("gamma"), choice("delta")];
   return [{ id: "model", name: "Model", type: "select", category: "model", currentValue: model, options: choices }];
@@ -854,7 +915,7 @@ input.on("line", line => {
     if (mode === "new" && existsSync(launches)) nativeId = "second-acp-session";
     if (mode === "new" && identity === "Backup identity") nativeId = "backup-acp-session-" + known.length;
     if (mode === "new" && savedSessions) appendFileSync(savedSessions, nativeId + "\\n");
-    model = nativeId === "managed-acp-session" ? "alpha" : "gamma";
+    model = nativeId === "managed-acp-session" || mediaRecovery ? "alpha" : "gamma";
     appendFileSync(launches, mode + "\\n");
     const snapshot = params._meta?.joko?.contextSnapshot;
     if (negotiateSnapshot) {
@@ -882,6 +943,29 @@ input.on("line", line => {
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (mediaRecovery) {
+      const record = value => appendFileSync(join(cwd, "media-requests"), value + "\\n");
+      if (prompt === "Check both pages") {
+        record("original");
+        return complete(id, "Page one is complete");
+      }
+      if (prompt === "Finish page two" && params.prompt.some(part => part.type === "image" && part.data.startsWith("iVBOR"))) {
+        record("rejected");
+        return send({ id, error: { code: -32603, message: "private-diagnostic: request inline media budget exceeded" } });
+      }
+      if (prompt === "A different question" && nativeId === "managed-acp-session") {
+        record("ordinary");
+        return complete(id, "Ordinary answer");
+      }
+      if (nativeId !== "second-acp-session" || model !== "alpha" || params.prompt.some(part => part.type !== "text")
+        || !["Check both pages", "Page one is complete", "Finish page two", "Do not repeat completed work"].every(text => prompt.includes(text))
+        || /private-page|iVBOR|private-diagnostic|inline media limit|base64/i.test(prompt)) {
+        record("unexpected");
+        return send({ id, error: { code: -32603, message: "Invalid continuation" } });
+      }
+      record("continued");
+      return complete(id, "Second page complete");
+    }
     if (prompt === "call the installed tool") {
       void callInstalled().then(text => complete(id, text), () => complete(id, "Could not call the installed tool"));
       return;

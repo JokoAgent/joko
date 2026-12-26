@@ -3021,7 +3021,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         <div className="session-header__actions">
           <ExtensionHostUiSlot position="session.header" t={t} />
           {canStop && running && session.activeRunId !== undefined && <Button className="session-header__abort" tone="danger" disabled={stopInFlight} onClick={stopRun}><CircleStop aria-hidden="true" />{t("controls.abort")}</Button>}
-          {!reviewReadOnly && session.state === "error" && session.retryRunId !== undefined && <Button onClick={() => runAction("retry", () => controller.retry(session.retryRunId as string))}><RotateCcw aria-hidden="true" />{t("common.retry")}</Button>}
+          {!reviewReadOnly && session.state === "error" && session.retryRunId !== undefined && <Button onClick={() => runAction("retry", () => controller.retry(session.retryRunId as string))}><RotateCcw aria-hidden="true" />{t(session.continueWithoutMedia ? "errorTail.continueWithoutMedia" : "common.retry")}</Button>}
           {!guest && !reviewReadOnly && !session.archived && !session.pairedWorkerOrigin && !currentShareSelection && !session.derivationOrigin?.sideChat
             && controller.state.connectionState === "connected" && <TaskShortcutMenu
               key={`${timelineResourceOwnerKey}:${controller.state.connectionGeneration}:${session.generation}`}

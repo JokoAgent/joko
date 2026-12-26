@@ -29,6 +29,8 @@ export interface BuildHandoffOptions {
 
 interface HandoffMessageProjectionOptions {
   readonly afterCursor?: bigint;
+  /** A rejected ACP media history can carry text and tool status only. */
+  readonly withoutMedia?: boolean;
   readonly findInteraction?: (id: string) => InteractionRecord | undefined;
   readonly isGuest?: (event: PersistedEvent) => boolean;
 }
@@ -774,7 +776,8 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
     if (payload.type === "message_complete") {
       if (isInternalContinuation(payload) || payload.partnerPrivateOrigin !== undefined) continue;
       const guest = payload.role === "user" && options.isGuest?.(event) === true;
-      const projection = handoffMessageProjection(payload.blocks, payload.role, payload.role === "user" ? handoffUserSource(payload, guest) : "");
+      const blocks = options.withoutMedia ? payload.blocks.filter(block => block.kind === "text") : payload.blocks;
+      const projection = handoffMessageProjection(blocks, payload.role, payload.role === "user" ? handoffUserSource(payload, guest) : "");
       if (payload.role === "assistant") partials.delete(key);
       if (projection.content) {
         const external = payload.acceptedInput?.messagingOrigin;
@@ -794,12 +797,12 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
       const toolUseScope = JSON.stringify([event.generation, event.runId]);
       const toolKey = JSON.stringify([toolUseScope, payload.callId]);
       const prior = payload.type === "tool_update" ? toolInputs.get(toolKey) : undefined;
-      const input = payload.input === undefined ? prior?.input ?? {} : handoffToolInput(payload.input);
+      const input = options.withoutMedia ? {} : payload.input === undefined ? prior?.input ?? {} : handoffToolInput(payload.input);
       if (prior !== undefined) {
         prior.input = input;
-        if (payload.work !== undefined) prior.work = payload.work;
+        if (!options.withoutMedia && payload.work !== undefined) prior.work = payload.work;
       } else {
-        const content = { toolName: payload.name, input, work: payload.work };
+        const content = { toolName: payload.name, input, work: options.withoutMedia ? undefined : payload.work };
         toolInputs.set(toolKey, content);
         result.push({ ...base, role: "tool_use", toolUseId: payload.callId, toolUseScope, content });
       }
@@ -807,8 +810,8 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
       const toolUseScope = JSON.stringify([event.generation, event.runId]);
       toolInputs.delete(JSON.stringify([toolUseScope, payload.callId]));
       result.push({ ...base, role: "tool_result", toolUseId: payload.callId, toolUseScope,
-        content: { fullText: redactSecrets(stripTranscriptNul(payload.output)), isError: payload.isError } });
-    } else if (payload.type === "error") {
+        content: { fullText: options.withoutMedia ? "" : redactSecrets(stripTranscriptNul(payload.output)), isError: payload.isError } });
+    } else if (payload.type === "error" && !options.withoutMedia) {
       result.push({ ...base, role: "error", content: redactSecrets(payload.error.message) });
     }
   }
@@ -818,7 +821,13 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
   if (latestRefusal !== undefined) {
     result.unshift({ role: "error", content: "", createdAt: latestRefusal.emittedAt, providerRefusal: true });
   }
-  return result.filter(entry => entry !== undefined);
+  const visible = result.filter(entry => entry !== undefined);
+  if (!options.withoutMedia) return visible;
+  return visible.map(entry => typeof entry.content !== "string" ? entry : {
+    ...entry,
+    content: entry.content.replace(/data:(?:image|video|audio|application)\/[^\s"'<>)]*/giu, "[media omitted]")
+      .replace(/[A-Za-z0-9+/_-]{512,}={0,2}/gu, "[encoded content omitted]")
+  });
 }
 
 function handoffToolInput(value: string): unknown {
