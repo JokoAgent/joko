@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { decideProviderGroupFailure } from "./provider-group-failure-policy.js";
 
+it.each(["CODEX_MODEL_ACCESS_DENIED", "CODEX_MODEL_UNAVAILABLE"])("does not cool the entire account for %s", code => {
+  expect(decideProviderGroupFailure({ code }, "run")).toMatchObject({ action: "switch", cause: "unavailable", cool: false });
+  expect(decideProviderGroupFailure({ code, stateMayHaveChanged: true }, "start")).toEqual({ action: "stay", why: "unknown-effect" });
+});
+
 it.each(["PI_REQUEST_BODY_LIMIT", "PI_INPUT_ITEM_LIMIT"])("keeps a Pi request limit on the original route (%s)", code => {
   expect(decideProviderGroupFailure({ code, message: "Too many items." }, "run")).toEqual({ action: "stay", why: "context" });
 });

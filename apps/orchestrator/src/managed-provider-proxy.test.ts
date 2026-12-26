@@ -1642,6 +1642,18 @@ describe("Managed Provider native proxy", () => {
         expect(oversize.status).toBe(400);
         expect(await oversize.json()).toMatchObject({ error: { type: "api_error" } });
         expect(f.received).toHaveLength(3);
+        if (!claude) {
+          for (const [status, code] of [[403, "user_model_access_denied"], [404, "model_not_found"]] as const) {
+            f.reject(status, JSON.stringify({ error: { code, message: "private account", trace: "private model" } }));
+            const rejection = await request();
+            expect(rejection.status).toBe(status);
+            const body = await rejection.json();
+            expect(body).toMatchObject({ error: { type: "invalid_request_error", code } });
+            expect(JSON.stringify(body)).not.toContain("private");
+          }
+          f.reject(403, JSON.stringify({ error: { code: "model_not_found", message: "private" } }));
+          expect(await (await request()).json()).toMatchObject({ error: { type: "api_error" } });
+        }
       } finally { lease.release(); binding.dispose(); }
     } finally { await f.dispose(); }
   });

@@ -28,6 +28,42 @@ const failures: readonly [string, JsonValue, string][] = [
 ];
 
 describe("native failure signals at the public event boundary", () => {
+  it.each([
+    [403, '{"error":{"code":"user_model_access_denied"}}', "CODEX_MODEL_ACCESS_DENIED"],
+    [403, "User not allowed to access model private", "CODEX_MODEL_ACCESS_DENIED"],
+    [403, '{"code":"model_not_found"}', "AUTH_REQUIRED"],
+    [403, 'Invalid API key {"type":"user_model_access_denied"}', "AUTH_REQUIRED"],
+    [401, '{"code":"user_model_access_denied"}', "AUTH_REQUIRED"],
+    [429, '{"code":"user_model_access_denied"}', "RATE_LIMITED"],
+    [400, '{"error":{"code":"model_not_found"}}', "CODEX_MODEL_UNAVAILABLE"],
+    [404, '{"code":"model_not_found"}', "CODEX_MODEL_UNAVAILABLE"],
+    [404, "The 'private' model is not supported when using Codex with a ChatGPT account.", "CODEX_MODEL_UNAVAILABLE"],
+    [404, "private model_not_found", "NETWORK_ERROR"]
+  ] as const)("classifies a model refusal only with matching HTTP evidence (%i %s)", (status, detail, code) => {
+    const error = { codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: status } },
+      message: "private account name", additionalDetails: detail };
+    const translator = new CodexEventTranslator();
+    const result = translator.translate("turn/completed", { threadId: "thread",
+      turn: { id: "turn", status: "failed", items: [], error } }, createTranslatorState("thread"));
+    expect(result[0]).toMatchObject({ type: "error", error: { code,
+      ...(code.startsWith("CODEX_MODEL_") ? { retryable: false, recovery: expect.stringMatching(/model/iu) } : {}) } });
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(codexRejectedTurnKind(error)).toBeUndefined();
+  });
+
+  it("uses a bounded native HTTP status for model denials without overriding typed failures", () => {
+    const translator = new CodexEventTranslator();
+    const translate = (codexErrorInfo: JsonValue, prefix = "") => translator.translate("error", { error: {
+      message: prefix + 'unexpected status 403 Forbidden: {"error":{"type":"user_model_access_denied"}}', codexErrorInfo
+    } }, createTranslatorState());
+    expect(translate("other")[0]).toMatchObject({ error: { code: "CODEX_MODEL_ACCESS_DENIED" } });
+    expect(translate("other", "x".repeat(8192))[0]).toMatchObject({ error: { code: "CODEX_TURN_FAILED" } });
+    expect(translate("unauthorized")[0]).toMatchObject({ error: { code: "AUTH_REQUIRED" } });
+    expect(translate("cyberPolicy")[0]).toMatchObject({ error: { code: "CONTENT_POLICY" } });
+    expect(translate("usageLimitExceeded")[0]).toMatchObject({ error: { code: "QUOTA_EXCEEDED" } });
+    expect(translate({ httpConnectionFailed: {}, unauthorized: {} })[0]).toMatchObject({ error: { code: "CODEX_TURN_FAILED" } });
+  });
+
   it.each(["message", "additionalDetails"])("keeps a native policy error in %s out of capacity retries", field => {
     const error = { codexErrorInfo: "serverOverloaded", message: "Selected model is at capacity.",
       [field]: 'stream disconnected before completion: {"error":{"code":"safety_violation","message":"private"}} (HTTP 400)' };

@@ -258,6 +258,7 @@ const PUBLISHED_ERROR_CODES = {
     "CODEX_EFFORT_UNAVAILABLE",
     "CODEX_FAST_MODE_UNAVAILABLE",
     "CODEX_FAST_MODE_SWITCH_FAILED",
+    "CODEX_MODEL_ACCESS_DENIED",
     "CODEX_MODEL_DISCOVERY_FAILED",
     "CODEX_MODEL_SELECTION_INCOMPLETE",
     "CODEX_MODEL_SELECTION_REQUIRED",
@@ -469,6 +470,11 @@ const KIND_BY_CODE = new Map<string, Exclude<TimelineErrorKind, "unknown">>(
 );
 
 export function timelineErrorCopy(code: string): TimelineErrorCopy {
+  if (code === "CODEX_MODEL_ACCESS_DENIED") return {
+    ...COPY_BY_KIND.model,
+    messageKey: "timeline.errorModelDenied",
+    messageFallback: "This connection cannot access the selected model."
+  };
   return COPY_BY_KIND[KIND_BY_CODE.get(code) ?? "unknown"];
 }
 

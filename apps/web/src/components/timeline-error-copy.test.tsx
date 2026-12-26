@@ -16,6 +16,16 @@ afterEach(async () => {
 });
 
 describe("classified timeline failure UX", () => {
+  it.each(["en", "zh-CN"] as const)("distinguishes model access from a missing sign-in (%s)", async locale => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ErrorBlock item={errorItem("CODEX_MODEL_ACCESS_DENIED", "diagnostic")} locale={locale}
+      t={(key, values) => translate(locale, key, values)} />));
+    expect(container.querySelector(".timeline-error__message")?.textContent).toContain(locale === "en" ? "cannot access" : "无权使用");
+    expect(container.querySelector(".timeline-error__recovery")?.textContent).toContain(translate(locale, "timeline.errorModelRecovery"));
+  });
+
   it.each(["en", "zh-CN"] as const)("labels the original inline media continuation explicitly and excludes stale retries (%s)", async locale => {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);

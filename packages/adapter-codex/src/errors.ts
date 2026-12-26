@@ -38,6 +38,35 @@ const STRUCTURED_SERVER_OVERLOADED_RE =
 const STREAM_SERVER_OVERLOADED_RE =
   /[{,]\s*"(?:code|type)"\s*:\s*"server_overloaded"|\bserver_overloaded\b|\bserver overloaded\b/iu;
 
+const NATIVE_HTTP_STATUS = /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/iu;
+const AUTH_DIAGNOSTIC = /\b(?:401|missing bearer|authentication_(?:error|failed)|invalid[\s_-]*api[\s_-]*key|api key not valid)\b/iu;
+
+/** Project only declared model errors. Neither model IDs nor upstream bodies leave the private boundary. */
+export function codexModelRejection(status: number | undefined, ...diagnostics: unknown[]): "user_model_access_denied" | "model_not_found" | undefined {
+  const texts = diagnostics.flatMap(value => typeof value === "string" ? [value.slice(0, 8192)] : []);
+  const textStatus = texts.map(text => NATIVE_HTTP_STATUS.exec(text)?.[1]).find(Boolean);
+  const effective = status ?? (textStatus === undefined ? undefined : Number(textStatus));
+  if (effective !== undefined && ![400, 403, 404].includes(effective)
+    || texts.some(text => AUTH_DIAGNOSTIC.test(text) || isProviderRefusalError(text))) return;
+  for (const text of texts) {
+    if (effective === 403 && /\buser not allowed to access model\b/iu.test(text)) return "user_model_access_denied";
+    if (effective !== 403 && /\bThe '[^'\r\n]{1,128}' model is not supported when using Codex with a ChatGPT account\b/iu.test(text)) {
+      return "model_not_found";
+    }
+    const start = text.indexOf("{"), end = text.lastIndexOf("}");
+    if (start < 0 || end < start) continue;
+    try {
+      const body = objectRecord(JSON.parse(text.slice(start, end + 1)));
+      const error = objectRecord(body?.["error"] ?? body);
+      if (error?.["code"] === "user_model_access_denied" || error?.["type"] === "user_model_access_denied") {
+        return effective === 403 ? "user_model_access_denied" : "model_not_found";
+      }
+      if (effective !== 403 && error?.["code"] === "model_not_found") return "model_not_found";
+    } catch { /* An incomplete diagnostic supplies no structured error. */ }
+  }
+  return;
+}
+
 /** Only the category crosses the public boundary, including the untagged rejection from older servers. */
 export function publicNativeTurnError(error: unknown, observed?: "server_error" | "eof"): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
@@ -46,6 +75,9 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
   const networkTag = tag === "httpConnectionFailed" || tag === "responseStreamConnectionFailed" || tag === "responseStreamDisconnected";
   const rawStatus = networkTag || tag === "responseTooManyFailedAttempts" ? details?.["httpStatusCode"] : undefined;
   const status = typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+  const modelFailure = (info == null || networkTag || tag === "responseTooManyFailedAttempts" || tag === "other" || tag === "badRequest")
+    && (rawStatus == null || status !== undefined)
+    ? codexModelRejection(status, record?.["message"], record?.["additionalDetails"]) : undefined;
   const noDetails = record?.["additionalDetails"] == null || record["additionalDetails"] === "";
   const serverError = observed === "server_error" && (info == null || tag === "other") && noDetails
     && record?.["message"] === "stream disconnected before completion: The response stream failed before completion.";
@@ -57,6 +89,8 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     : tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
     : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
+    : modelFailure === "user_model_access_denied" ? "CODEX_MODEL_ACCESS_DENIED"
+    : modelFailure === "model_not_found" ? "CODEX_MODEL_UNAVAILABLE"
     : tag === "badRequest" || status === 400 || status === 413 || status === 422 ? "INVALID_REQUEST"
     : tag === "sandboxError" ? "SANDBOX_ERROR"
     : tag === "unauthorized" || status === 401 || status === 403 ? "AUTH_REQUIRED"
@@ -73,6 +107,8 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     CONTENT_POLICY: "The model service declined the request under its content policy.",
     SANDBOX_ERROR: "The native runtime could not execute within its sandbox.",
     AUTH_REQUIRED: "Codex authentication is required.",
+    CODEX_MODEL_ACCESS_DENIED: "This connection cannot access the selected model.",
+    CODEX_MODEL_UNAVAILABLE: "The selected model is unavailable on this connection.",
     QUOTA_EXCEEDED: "The active Codex account reached its usage limit.",
     SESSION_BUDGET_EXCEEDED: "The Codex task reached its session budget.",
     BILLING_ERROR: "The Codex account requires billing attention.",
@@ -83,13 +119,15 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     NETWORK_ERROR: "Codex could not maintain its provider connection.",
     CODEX_TURN_FAILED: "The Codex turn failed."
   };
+  const changeModel = code === "CODEX_MODEL_ACCESS_DENIED" || code === "CODEX_MODEL_UNAVAILABLE";
   return {
     code,
     message: messages[code],
     phase: "stream",
-    retryable: !["AUTH_REQUIRED", "CONTEXT_OVERFLOW", "INVALID_REQUEST", "CONTENT_POLICY", "SANDBOX_ERROR", "SESSION_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code),
+    retryable: !changeModel && !["AUTH_REQUIRED", "CONTEXT_OVERFLOW", "INVALID_REQUEST", "CONTENT_POLICY", "SANDBOX_ERROR", "SESSION_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code),
     stateMayHaveChanged: true,
-    recovery: code === "AUTH_REQUIRED"
+    recovery: changeModel ? "Choose an available model and retry the original input."
+      : code === "AUTH_REQUIRED"
       ? "Sign in to the Codex account and explicitly retry the queued input."
       : "Inspect the durable timeline and explicitly retry only if another native turn is safe."
   };
