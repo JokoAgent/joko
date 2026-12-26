@@ -2112,7 +2112,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     };
     const selectedMessage = (item: TimelineItemView | undefined) => {
       if (item === undefined || item.sourceEventId !== pending.eventId || (item.messageId ?? item.id) !== pending.messageId) return undefined;
-      const target = historyTarget ? resolveHistoryForkMessage(item) : resolveMessageForkTarget(item);
+      const target = historyTarget ? resolveHistoryForkMessage(item) : nativeForkTarget(item);
       return target !== undefined && (historyTarget || target.entryId === pending.nativeEntryId) ? { item, target } : undefined;
     };
     const findMessage = (items: readonly TimelineItemView[]) => items.find((item) => item.id === pending.itemId);

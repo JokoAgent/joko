@@ -10,21 +10,24 @@ import { emptySnapshot, type BackendView, type ModelView, type SessionView, type
 import { SessionPane } from "./SessionPane.js";
 
 vi.mock("./Composer.js", () => ({ Composer: () => <button>Message input</button> }));
-vi.mock("./Timeline.js", () => ({
-  Timeline: ({ items, onForkMessage }: {
-    readonly items: readonly TimelineItemView[];
-    readonly onForkMessage?: (item: TimelineItemView) => void;
-  }) => onForkMessage === undefined ? null : <button type="button" data-testid="message-fork" onClick={() => onForkMessage(items[0]!)}>Fork message</button>,
-  StreamingMarkdown: () => null
-}));
 vi.mock("./ModelPicker.js", async load => {
   const actual = await load<typeof import("./ModelPicker.js")>();
   return { ModelPicker: (props: import("./ModelPicker.js").ModelPickerProps) => props.className === "control-select" ? null : <actual.ModelPicker {...props} /> };
 });
 const roots: Root[] = [];
-beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("requestAnimationFrame", () => 0); });
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  // Give the real virtualized Timeline a viewport. A pane-level fork
+  // handler alone cannot say which retained rows have an available action.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains("timeline") ? 640 : 80;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(656);
+});
 afterEach(async () => {
   await act(async () => roots.splice(0).forEach((root) => root.unmount()));
+  vi.restoreAllMocks();
   document.body.replaceChildren(); document.body.className = ""; Reflect.deleteProperty(window.navigator, "clipboard"); vi.unstubAllGlobals();
 });
 const model: ModelView = { backendId: "backend", providerId: "provider", providerName: "Provider", modelId: "model", name: "Model", available: true, supportsImages: false,
@@ -45,7 +48,7 @@ describe("session gamepad actions", () => {
     const retained = mode !== "manual";
     const source = { ...session, generation: retained ? 2n : 1n, historyForkSourceAllowed: true };
     const prompt = { ...message, kind: "user" as const, text: "Resume this prompt", sourceSessionGeneration: 1n,
-      nativeEntryId: retained ? message.nativeEntryId : undefined };
+      nativeEntryId: retained ? message.nativeEntryId : undefined, nativeParentEntryId: retained ? "original-parent" : undefined };
     const destination = { ...backend, id: "hosted-approved", name: "Pi · Design Computer",
       capabilities: new Map(["input.text", "model.switch", "model.remote_execution"].map(name => [name, { name, supported: true, options: [] }])) };
     const selectedModel = { ...model, backendId: destination.id, providerId: "studio", providerName: "Studio", modelId: "m2", name: "Studio Model",
@@ -61,7 +64,7 @@ describe("session gamepad actions", () => {
     if (mode === "retained") view.api.readHistoryForkSource.mockResolvedValueOnce(hint);
     if (mode === "late") view.api.readHistoryForkSource.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
     await view.render(source, sourceBackend, false, { snapshot: available }, [prompt]);
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click());
+    await act(async () => view.host.querySelector<HTMLButtonElement>('button[aria-label="timeline.forkFromHere"]')!.click());
     const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
     const confirm = dialog.querySelector<HTMLButtonElement>('[data-message-fork-confirm]')!;
     expect(dialog.querySelector('[aria-label="timeline.forkMethod"]')?.textContent).toContain("timeline.forkHistory");
@@ -90,8 +93,16 @@ describe("session gamepad actions", () => {
       sourceGeneration: source.generation.toString(), backendId: source.backendId, targetId: source.targetId, nativeEntryId: "", eventId: prompt.sourceEventId,
       messageId: prompt.id, historyTarget: expect.objectContaining({ backendId: destination.id, providerId: "studio", modelId: "m2", fastMode: false }),
       draft: expect.objectContaining({ text: "Resume this prompt" }) }), expect.any(Function), false);
-    await view.render({ ...source, historyForkSourceAllowed: undefined }, sourceBackend, false, { snapshot: available }, [prompt]);
-    expect(view.host.querySelector('[data-testid="message-fork"]')).toBeNull();
+    const revoked = { ...source, historyForkSourceAllowed: undefined };
+    await view.render(revoked, sourceBackend, false, { snapshot: { ...available, sessions: [revoked] } }, [prompt]);
+    expect(view.host.querySelector('button[aria-label="timeline.forkFromHere"]')).toBeNull();
+    await view.action("fork-task");
+    expect(document.querySelector("[data-message-fork-confirm]")).toBeNull();
+    expect(view.api.forkMessage).toHaveBeenCalledTimes(1);
+    if (retained) {
+      await view.render(revoked, sourceBackend, false, {}, [{ ...prompt, sourceSessionGeneration: revoked.generation }]);
+      expect(view.host.querySelector('button[aria-label="timeline.forkFromHere"]')).not.toBeNull();
+    }
   });
 
   it("applies bounded reasoning and Fast changes to the current model and prevents overlapping model updates", async () => {
@@ -233,16 +244,17 @@ describe("session gamepad actions", () => {
     expect(view.api.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "forked" });
   });
 
-  it.each(["event", "message", "boundary", "missing"] as const)("rejects a cold fork when the history read changes its %s", async (change) => {
+  it.each(["event", "message", "boundary", "generation", "missing"] as const)("rejects a cold fork when the history read changes its %s", async (change) => {
     const view = await mount();
     const coldMessage = { ...message, messageId: "original-message" };
     const history = change === "missing" ? [] : [{
       ...coldMessage,
       ...(change === "event" ? { sourceEventId: "other-event" } : {}),
       ...(change === "message" ? { messageId: "other-message" } : {}),
+      ...(change === "generation" ? { sourceSessionGeneration: 1n } : {}),
       ...(change === "boundary" ? { nativeEntryId: "other-boundary" } : {})
     }];
-    await view.render(session, backend, false, {}, [coldMessage], []);
+    await view.render(change === "generation" ? { ...session, generation: 2n } : session, backend, false, {}, [coldMessage], []);
     view.api.loadSessionTimelineAround.mockResolvedValueOnce(history);
 
     await view.derive("fork");
@@ -272,7 +284,7 @@ describe("session gamepad actions", () => {
   it.each(["confirmation", "history read"] as const)("retires a cold message fork when its connection changes during %s", async (boundary) => {
     const view = await mount();
     await view.render(session, backend, false, {}, [message], []);
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click());
+    await act(async () => view.host.querySelector<HTMLButtonElement>('button[aria-label="timeline.forkFromHere"]')!.click());
     const confirm = document.querySelector<HTMLButtonElement>("[data-message-fork-confirm='true']")!;
     let finishHistory!: (items: readonly TimelineItemView[]) => void;
     view.api.loadSessionTimelineAround.mockImplementationOnce(() => new Promise((resolve) => { finishHistory = resolve; }));
@@ -380,7 +392,7 @@ describe("session gamepad actions", () => {
 
     await view.render(isolatedSession, backend);
     expect(view.menuLabels()).not.toContain("session.clone");
-    expect(view.host.querySelector('[data-testid="message-fork"]')).toBeNull();
+    expect(view.host.querySelector('button[aria-label="timeline.forkFromHere"]')).toBeNull();
     await view.action("fork-task");
     expect(document.querySelector("[data-message-fork-confirm='true']")).toBeNull();
     expect(view.api.forkMessage).not.toHaveBeenCalled();
@@ -394,7 +406,7 @@ describe("session gamepad actions", () => {
     };
     await view.render(isolatedSession, derivingBackend);
     expect(view.menuLabels()).toContain("session.clone");
-    expect(view.host.querySelector('[data-testid="message-fork"]')).not.toBeNull();
+    expect(view.host.querySelector('button[aria-label="timeline.forkFromHere"]')).not.toBeNull();
 
     await act(async () => view.menuButton("session.clone").click());
     await view.flush();
@@ -404,7 +416,7 @@ describe("session gamepad actions", () => {
     });
     expect(view.api.navigate).toHaveBeenCalledWith({ kind: "session", sessionId: "cloned" });
 
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click());
+    await act(async () => view.host.querySelector<HTMLButtonElement>('button[aria-label="timeline.forkFromHere"]')!.click());
     expect(document.querySelector("[data-message-fork-confirm='true']")).not.toBeNull();
   });
 
@@ -465,7 +477,7 @@ describe("session gamepad actions", () => {
 
     await view.render(remoteSession, derivingBackend, false, {}, [message], [message], project);
     expect(view.menuLabels()).not.toContain("session.clone");
-    expect(view.host.querySelector('[data-testid="message-fork"]')).not.toBeNull();
+    expect(view.host.querySelector('button[aria-label="timeline.forkFromHere"]')).not.toBeNull();
     expect(view.api.cloneSession).not.toHaveBeenCalled();
 
     await view.render(remoteSession, derivingBackend, false, {}, [message], [message],
@@ -533,7 +545,7 @@ describe("session gamepad actions", () => {
 
   it("does not dispatch a cancelled fork confirmation", async () => {
     const view = await mount();
-    await act(async () => view.host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click());
+    await act(async () => view.host.querySelector<HTMLButtonElement>('button[aria-label="timeline.forkFromHere"]')!.click());
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>(".modal button")].find((button) => button.textContent === "common.cancel")!.click());
     expect(view.api.forkMessage).not.toHaveBeenCalled();
     expect(view.api.navigate).not.toHaveBeenCalled();
@@ -579,7 +591,7 @@ async function mount(overrides: AppShortcutOverrides = {}) {
   return { api, archive, copy, render, pending, host,
     derive: async (action: "fork" | "clone" | "learn") => {
       await act(async () => {
-        if (action === "fork") host.querySelector<HTMLButtonElement>('[data-testid="message-fork"]')!.click();
+        if (action === "fork") host.querySelector<HTMLButtonElement>('button[aria-label="timeline.forkFromHere"]')!.click();
         else [...host.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((candidate) => candidate.textContent?.trim() === (action === "clone" ? "session.clone" : "skills.learning.fromSession"))!.click();
       });
       if (action === "fork") await act(async () => document.querySelector<HTMLButtonElement>("[data-message-fork-confirm='true']")!.click());

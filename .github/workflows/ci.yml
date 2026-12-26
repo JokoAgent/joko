@@ -1066,13 +1066,17 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'installed Pi request limit|recovers an installed-Pi context overflow'
-      - name: Confirm the original history fork model on Web and mobile
+      - name: Confirm the original history fork model and message eligibility on Web
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/message-search.test.ts -t 'resolves retained model hints'
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/history-fork.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionPane.gamepad.test.tsx src/gateway.message-history-fork.test.ts
+      - name: Confirm the original history fork model on mobile
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileTaskDerivationSheet.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'restricts a retained fork suggestion|recovers a selected computer and model'
       - name: Verify atomic runtime adoption and original consumption receipts
