@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
-import { closeCompactNavigationDrawer, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitForMountedConnection } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import { conditionTimeoutMs } from "./test-deadlines.js";
 
@@ -228,8 +228,14 @@ mountedIt("previews and undoes idle task archiving while a second paired owner p
     // Prevent any timer from firing while Chromium is pairing. The UI must explicitly enable the feature.
     await peer.clients.taskActivity.controlTaskArchive({ generation: first.generation, requestId: "before-pairing", expectedRevision: 0n,
       action: { case: "update", value: { enabled: false, days: 7 } } });
-    await page.goto(`${fixture.baseUrl}/#/settings/about`);
+    // A disconnected /settings/about is deliberately the standalone version
+    // page. Enter through the node chooser before visiting owner settings.
+    await routeFixtureDiscovery(page.context(), fixture.baseUrl);
+    await page.goto(`${fixture.baseUrl}/#/settings/general`);
     await pairMountedNode(page, fixture, "Desktop archive owner");
+    await waitForMountedConnection(page);
+    const originalDevice = store.listDevices().find(row => row.name === "Desktop archive owner")!;
+    expect(originalDevice.state).toBe("active");
     await page.evaluate(() => { location.hash = "#/settings/about"; });
     const section = page.getByTestId("task-archive-settings");
     await section.waitFor({ timeout: 20_000 });
@@ -247,13 +253,23 @@ mountedIt("previews and undoes idle task archiving while a second paired owner p
     await section.getByText(/^0 eligible · \d+ kept$/u).waitFor();
     await capture("protected-remote");
     // A real reload obtains the original setting and starts a fresh readiness interval.
-    await page.reload();
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    await page.locator(".theme-picker").waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
+    await page.evaluate(() => { location.hash = "#/settings/about"; });
     await section.waitFor({ timeout: 20_000 });
+    expect(store.listDevices().filter(row => row.name === originalDevice.name).map(row => row.id)).toEqual([originalDevice.id]);
     expect(await custom.inputValue()).toBe("12");
+    await section.getByText(/^0 eligible · \d+ kept$/u).waitFor();
+    // Preview the default while 12 days is still committed. Saving it may
+    // start a real scan immediately if the warmup elapsed on a slow runner.
+    await custom.fill("7");
+    await section.getByText(/^1 eligible · \d+ kept$/u).waitFor({ timeout: 10_000 });
+    expect(taskArchive?.state().settings?.days).toBe(12);
+    await capture("one-eligible");
     await section.getByRole("button", { name: "Reset to defaults", exact: true }).click();
     await expect.poll(() => taskArchive?.state().settings?.days).toBe(7);
-    await section.getByText(/^1 eligible · \d+ kept$/u).waitFor({ timeout: 10_000 });
-    await capture("one-eligible");
     await page.getByText("Archived 1 idle task", { exact: true }).waitFor({ timeout: 50_000 });
     expect(store.getSession("idle").descriptor.archived).toBe(true);
     for (const id of ["viewed", "with-draft", "pinned"]) expect(store.getSession(id).descriptor.archived).toBe(false);
