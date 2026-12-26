@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { OperationalStore } from "@joko/store";
@@ -19,7 +20,7 @@ import { mkdtemp } from "./test-paths.js";
 type FixtureBody = string | ((turnMetadata: string | undefined) => string);
 
 async function fixture(
-  nativeProbe: false | "environment" | "image" = false,
+  nativeProbe: false | "environment" | "image" | "audio" = false,
   protocol: "openai-responses" | "openai-completions" | "anthropic-messages" = "openai-responses",
   providerId = "provider",
   configuredPath?: string | null,
@@ -73,7 +74,7 @@ async function fixture(
       return;
     }
     response.writeHead(200, { "content-type": fixtureResponseContentType });
-    if (nativeProbe === "environment") {
+    if (nativeProbe === "environment" || nativeProbe === "audio") {
       const index = received.length;
       const toolOutput = protocol === "openai-completions" && Array.isArray(body.messages)
         ? body.messages.find((item: Record<string, unknown>) => item.role === "tool" && item.tool_call_id === "check-tool-environment")?.content
@@ -84,7 +85,7 @@ async function fixture(
         else if (toolOutput.includes("TOKEN_PRESENT")) toolOutcome = "present";
         else if (toolOutput.includes("TOKEN_ABSENT")) toolOutcome = "absent";
       }
-      const item = index === 1
+      const item = index === 1 && nativeProbe === "environment"
         ? { id: `item-${index}`, type: "function_call", status: "completed", call_id: "check-tool-environment", name: "exec_command", arguments: JSON.stringify({
             cmd: process.platform === "win32"
               ? "if (Test-Path Env:JOKO_PROVIDER_PROXY_TOKEN) { Write-Output 'TOKEN_PRESENT' } else { Write-Output 'TOKEN_ABSENT' }"
@@ -160,6 +161,7 @@ async function fixture(
   const baseUrl = officialRoute?.baseUrl ?? (configuredPath === null ? `${endpoint}/v1` : endpoint);
   const catalogModels = [
     { id: owner.modelId, ...(officialRoute?.supportsFastMode === undefined ? {} : { supportsFastMode: officialRoute.supportsFastMode }),
+      ...(nativeProbe === "audio" ? { declaredInputModalities: ["text", "audio"] } : {}),
       input: nativeProbe === "image" ? ["text", "image"] as const : ["text"] as const, contextWindow: 64_000, maxTokens: 4_000 },
     { id: "child-model", input: ["text"] as const, contextWindow: 128_000, maxTokens: 8_000 }
   ];
@@ -1290,6 +1292,42 @@ describe("Managed Provider native proxy", () => {
     const target: TargetDescriptor = { id: "target", backendId: "runtime", displayName: "Isolated target", workspaceRoot, managed: true, trusted: true };
     return { adapter, profile, target };
   }
+
+  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server with local audio on the declared Responses model", async () => {
+    const f = await fixture("audio");
+    const { adapter, target } = await installedCodex(f);
+    const events: EventPayload[] = [];
+    const selection = { providerId: f.owner.providerId, modelId: f.owner.modelId };
+    const context: AdapterContext = {
+      sessionId: f.owner.sessionId, generation: f.owner.sessionGeneration, backendInstanceGeneration: 3, target,
+      modelSelection: selection, operationId: "create", signal: new AbortController().signal,
+      emit: async event => { events.push(event); }, requestInteraction: async () => ({ kind: "cancelled" }),
+      artifactCapacityBytes: 16_384, storeArtifact: async () => { throw new Error("Unexpected output artifact."); }
+    };
+    try {
+      const fileName = "local-silence.wav";
+      const bytes = Buffer.concat([Buffer.from("52494646a406000057415645666d74201000000001000100401f0000803e0000020010006461746180060000", "hex"),
+        Buffer.alloc(1_664)]);
+      await writeFile(join(target.workspaceRoot, fileName), bytes, { flag: "wx" });
+      const blob = { id: "original-wave", fileName, mimeType: "audio/wav", byteLength: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex") };
+      const models = await adapter.listModels();
+      expect(models.find(model => model.providerId === selection.providerId && model.modelId === selection.modelId)?.supportsAudio).toBe(true);
+      expect(models.find(model => model.providerId === selection.providerId && model.modelId === "child-model")?.supportsAudio).toBeUndefined();
+      const binding = await adapter.createSession({ target, ...selection, permissionMode: "auto", fastMode: false }, context);
+      await adapter.send({ disposition: "prompt", text: "Describe this recording.", images: [], files: [{ blob, workspacePath: fileName }],
+        mentions: [] }, { ...context, binding, operationId: "listen" });
+      await vi.waitFor(() => expect(events.filter(event => event.type === "done")).toEqual([{ type: "done", outcome: "completed" }]),
+        { timeout: 20_000 });
+      expect(f.receivedBodies).toHaveLength(1);
+      expect(f.receivedBodies[0]).toMatchObject({ model: selection.modelId, input: expect.arrayContaining([expect.objectContaining({
+        role: "user", content: expect.arrayContaining([expect.objectContaining({
+          type: "input_audio", audio_url: `data:audio/wav;base64,${bytes.toString("base64")}`
+        })])
+      })]) });
+      expect(JSON.stringify(f.receivedBodies)).not.toContain(fileName);
+    } finally { await adapter.dispose(); await f.dispose(); }
+  }, 60_000);
 
   it.skipIf(nativeFixtureCommand === undefined).each(["server error", "clean EOF"] as const)(
     "runs the installed native app-server through a managed %s after one image read", async ending => {

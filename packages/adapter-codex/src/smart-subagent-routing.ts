@@ -455,6 +455,7 @@ function upgradedRecord(record: CatalogRecord, model: ProviderModel, native = fa
       maxOutputTokens: model.maxOutputTokens,
       thinkingLevels: model.thinkingLevels,
       supportsImages: model.supportsImages,
+      supportsAudio: model.supportsAudio,
       ...(templateInstructions === undefined ? {} : { instructions: templateInstructions }),
       multiAgentV2: true,
       visibility: "list"

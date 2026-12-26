@@ -35,6 +35,7 @@ export interface NativeCodexFallbackModelOptions {
   readonly maxOutputTokens?: number;
   readonly thinkingLevels?: readonly string[];
   readonly supportsImages?: boolean;
+  readonly supportsAudio?: boolean;
   readonly multiAgentV2?: boolean;
   readonly visibility?: "list" | "none";
   readonly priority?: number;
@@ -99,9 +100,9 @@ export function nativeCodexFallbackModel(
     ...(typeof options.maxOutputTokens === "number" && Number.isSafeInteger(options.maxOutputTokens) && options.maxOutputTokens > 0
       ? { max_output_tokens: options.maxOutputTokens }
       : {}),
-    ...(options.supportsImages === undefined
+    ...(options.supportsImages === undefined && !options.supportsAudio
       ? {}
-      : { input_modalities: options.supportsImages ? ["text", "image"] : ["text"] }),
+      : { input_modalities: ["text", ...(options.supportsImages ? ["image"] : []), ...(options.supportsAudio ? ["audio"] : [])] }),
     effective_context_window_percent: 95,
     experimental_supported_tools: [],
     ...(options.multiAgentV2 === true
@@ -223,6 +224,7 @@ export async function prepareCodexCustomContextCatalog(params: {
     ...(params.model?.displayName ? { displayName: params.model.displayName } : {}),
     ...(params.model?.maxOutputTokens ? { maxOutputTokens: params.model.maxOutputTokens } : {}),
     ...(params.model?.thinkingLevels ? { thinkingLevels: params.model.thinkingLevels } : {}),
+    ...(params.model?.supportsAudio && !shared ? { supportsAudio: true } : {}),
     ...(params.model?.supportsImages !== undefined ? { supportsImages: params.model.supportsImages } : {})
   };
   const effectiveWindow = validPositiveInt(params.contextWindow) ?? validPositiveInt(params.model?.contextWindow);
@@ -273,7 +275,10 @@ export async function prepareCodexCustomContextCatalog(params: {
     const withTiers: CodexCatalogModelRecord = addedTiers.length > 0
       ? { ...entry, service_tiers: [...tiers, ...addedTiers] }
       : entry;
-    return withBudget(withTiers, effectiveWindow, params.compactionPct);
+    const selected = params.model?.supportsAudio === undefined || shared ? withTiers
+      : { ...withTiers, input_modalities: ["text", ...(params.model.supportsImages ? ["image"] : []),
+          ...(params.model.supportsAudio ? ["audio"] : [])] };
+    return withBudget(selected, effectiveWindow, params.compactionPct);
   });
 
   let catalog: CodexModelCatalog = { ...patched, models };

@@ -74,6 +74,7 @@ async function publicationFixture(now = Date.now) {
 
 describe("ArtifactStore publication", () => {
   it.each([
+    ["WAV", "audio/wav", ".wav", Buffer.from("RIFF fixture")],
     ["PDF", "application/pdf", ".pdf", Buffer.from("%PDF-1.7\nA fixed PDF attachment byte fixture\n%%EOF\n")],
     ["GIF", "image/gif", ".gif", Buffer.from("47494638396101000100800000000000ffffff21f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b", "hex")]
   ] as const)("presents an immutable %s through a durable native suffix until its last storage reference expires", async (_label, mimeType, suffix, bytes) => {
@@ -82,8 +83,9 @@ describe("ArtifactStore publication", () => {
     const uploaded = await f.artifacts.ingestBytes(bytes, { fileName: `fixture${suffix}`, mimeType, expiresAt: 2_000 });
     const shared = await f.artifacts.ingestBytes(bytes, { fileName: "retained.bin", mimeType: "application/octet-stream", expiresAt: 3_000 });
     const original = await f.artifacts.resolveBlobPath(uploaded);
-    expect(await f.artifacts.resolveNativeInputFile(shared, mimeType)).toBe(original);
-    const paths = await Promise.all([f.artifacts.resolveNativeInputFile(uploaded, mimeType), f.artifacts.resolveNativeInputFile(uploaded, mimeType)]);
+    const format = mimeType === "audio/wav" ? "audio" : mimeType;
+    expect(await f.artifacts.resolveNativeInputFile({ ...shared, fileName: uploaded.fileName }, format)).toBe(original);
+    const paths = await Promise.all([f.artifacts.resolveNativeInputFile(uploaded, format), f.artifacts.resolveNativeInputFile(uploaded, format)]);
     const nativeFile = `${await realpath(original)}${suffix}`;
     expect(paths).toEqual([nativeFile, nativeFile]);
     expect(await readFile(nativeFile)).toEqual(bytes);
@@ -92,7 +94,7 @@ describe("ArtifactStore publication", () => {
     expect(await readdir(join(f.directory, "artifacts", "incoming"))).toEqual([]);
 
     await writeFile(nativeFile, Buffer.alloc(bytes.length));
-    await expect(f.artifacts.resolveNativeInputFile(uploaded, mimeType)).rejects.toThrow(/content changed/u);
+    await expect(f.artifacts.resolveNativeInputFile(uploaded, format)).rejects.toThrow(/content changed/u);
     await writeFile(nativeFile, bytes);
     now = 2_500;
     expect(await f.artifacts.garbageCollect()).toBe(0);

@@ -2030,9 +2030,8 @@ export function toProtoModelDescriptor(backendId: string, model: ProviderModel):
     family: (model.logicalId ?? model.modelId).split(/[/:]/u)[0] ?? model.modelId,
     contextWindowTokens: unsignedBigInt(model.contextWindow, "model.context_window"),
     maximumOutputTokens: unsignedBigInt(model.maxOutputTokens, "model.maximum_output_tokens"),
-    inputModalities: model.supportsImages
-      ? [ModelInputModality.TEXT, ModelInputModality.IMAGE]
-      : [ModelInputModality.TEXT],
+    inputModalities: [ModelInputModality.TEXT, ...(model.supportsImages ? [ModelInputModality.IMAGE] : []),
+      ...(model.supportsAudio ? [ModelInputModality.AUDIO] : [])],
     outputModalities: (model.outputModalities ?? ["text"] as const)
       .filter(output => output !== "text" || contract.supportsConversationOutput(model))
       .map(output => output === "text" ? ModelOutputModality.TEXT

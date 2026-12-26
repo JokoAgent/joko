@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { isWithin } from "@joko/core/policy";
-import type { BlobRef } from "@joko/core";
+import { NATIVE_PROMPT_AUDIO_SUFFIXES, nativePromptAudioSuffix, type BlobRef } from "@joko/core";
 import { workspaceMediaTypeForPath as inferMediaType } from "./workspace-file-media.js";
 
 export interface ArtifactRecord extends BlobRef {
@@ -335,13 +335,14 @@ export class ArtifactStore {
   }
 
   /** Some native inputs need the original registered bytes behind a format-specific path. */
-  async resolveNativeInputFile(blob: BlobRef, format: keyof typeof nativeInputSuffixes): Promise<string> {
-    if (blob.mimeType.toLowerCase() !== format || this.dispatchInputArtifact(blob.id) !== undefined) {
+  async resolveNativeInputFile(blob: BlobRef, format: keyof typeof nativeInputSuffixes | "audio"): Promise<string> {
+    if ((format !== "audio" && blob.mimeType.toLowerCase() !== format) || this.dispatchInputArtifact(blob.id) !== undefined) {
       return this.resolveBlobPath(blob);
     }
     const artifact = await this.requireArtifact(blob.id);
     assertBlobIdentity(blob, artifact);
-    const suffix = nativeInputSuffixes[format];
+    const suffix = format === "audio" ? nativePromptAudioSuffix(artifact) : nativeInputSuffixes[format];
+    if (suffix === undefined) return this.resolveBlobPath(blob);
     const key = `${artifact.storagePath}${suffix}`;
     const operation = this.#nativeInputPublications.get(key) ?? this.withBlobStorage(artifact.storagePath, async () => {
       const current = await this.requireArtifact(blob.id);
@@ -761,8 +762,8 @@ export class ArtifactStore {
 }
 
 const nativeInputSuffixes = { "application/pdf": ".pdf", "image/gif": ".gif" } as const;
-type NativeInputSuffix = (typeof nativeInputSuffixes)[keyof typeof nativeInputSuffixes];
-const artifactInputFileSuffixes = Object.values(nativeInputSuffixes);
+const artifactInputFileSuffixes = [...Object.values(nativeInputSuffixes), ...NATIVE_PROMPT_AUDIO_SUFFIXES];
+type NativeInputSuffix = (typeof artifactInputFileSuffixes)[number];
 
 export function originalArtifactStoragePath(path: string): string {
   const suffix = artifactInputFileSuffixes.find(value => path.endsWith(value));

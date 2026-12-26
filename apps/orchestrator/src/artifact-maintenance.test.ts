@@ -28,12 +28,16 @@ afterEach(async () => {
 });
 
 describe("ArtifactMaintenance", () => {
-  it.each(["application/pdf", "image/gif"] as const)("keeps a native %s input with its original and reclaims both after expiry", async mimeType => {
+  it.each([
+    ["application/pdf", ".pdf"], ["image/gif", ".gif"], ["audio", ".wav"], ["audio", ".mp3"],
+    ["audio", ".m4a"], ["audio", ".webm"], ["audio", ".ogg"]
+  ] as const)("keeps a native %s input with its original and reclaims both after expiry (%s)", async (format, suffix) => {
+    const mimeType = format === "audio" ? "application/octet-stream" : format;
     const fixture = await createFixture(1_000);
     const bytes = Buffer.from(`native input bytes for ${mimeType}`);
-    const original = await fixture.artifacts.ingestBytes(bytes, { mimeType, expiresAt: 1_500 });
-    const nativePath = await fixture.artifacts.resolveNativeInputFile(original, mimeType);
-    expect(nativePath).toBe(`${original.storagePath}${mimeType === "application/pdf" ? ".pdf" : ".gif"}`);
+    const original = await fixture.artifacts.ingestBytes(bytes, { mimeType, fileName: `attachment${suffix}`, expiresAt: 1_500 });
+    const nativePath = await fixture.artifacts.resolveNativeInputFile(original, format);
+    expect(nativePath).toBe(`${original.storagePath}${suffix}`);
     await expect(fixture.maintenance.reconcile()).resolves.toMatchObject({ healthy: true, unsafeEntryCount: 0 });
     await expect(stat(nativePath)).resolves.toMatchObject({ size: bytes.length });
 

@@ -4,6 +4,7 @@ import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   JokoError,
   NATIVE_PROMPT_IMAGE_MEDIA_TYPES,
+  nativePromptAudioSuffix,
   redactCodexMemoryToolEvent,
   redactSecrets,
   validInputMentionRanges,
@@ -17,6 +18,7 @@ import {
   type PromptInput,
   type UsageSnapshot
 } from "@joko/core";
+import { hasAudioWebmTracks, WEBM_PREFIX_LIMIT } from "./local-audio.js";
 import { prepareWorkspaceDirectoryReference } from "@joko/runtime-governance";
 import { adapterError, nativeTurnErrorTag, publicNativeTurnError } from "./errors.js";
 import {
@@ -54,7 +56,7 @@ export interface ResolvedCodexSkill {
 
 export interface CodexInputResolvers {
   readonly readBlob?: (blob: BlobRef) => Promise<ResolvedBlob>;
-  readonly resolveFile?: (blob: BlobRef, context: AdapterContext) => Promise<string>;
+  readonly resolveFile?: (blob: BlobRef, context: AdapterContext, format?: "audio") => Promise<string>;
   readonly resolveArtifactMention?: ArtifactMentionResolver;
   readonly resolveSkillMention?: (mention: Extract<PromptInput["mentions"][number], { readonly kind: "resource" }>, context: AdapterContext) => Promise<ResolvedCodexSkill>;
   readonly resolveLeadingSkill?: (name: string) => Promise<ResolvedCodexSkill | undefined>;
@@ -112,7 +114,8 @@ export interface PreparedCodexPrompt {
 export async function translatePromptInput(
   input: PromptInput,
   context: AdapterContext,
-  resolvers: CodexInputResolvers
+  resolvers: CodexInputResolvers,
+  supportsLocalAudio = false
 ): Promise<PreparedCodexPrompt> {
   for (const mention of input.mentions) {
     if (mention.kind === "workspace_file" && mention.lineRange === undefined) continue;
@@ -193,7 +196,7 @@ export async function translatePromptInput(
     positiveBound(context.artifactCapacityBytes, DEFAULT_MAXIMUM_FILE_BYTES, "Artifact capacity")
   );
   const mentionAuthorities: Array<() => void> = [];
-  const mentionFileProofs: Array<(signal: AbortSignal) => Promise<void>> = [];
+  const fileProofs: Array<(signal: AbortSignal) => Promise<void>> = [];
   const appendSkill = (resolved: ResolvedCodexSkill, assertCurrent: () => void): void => {
     if (resolved.name.trim().length === 0 || resolved.name.length > 256 || /[\u0000-\u001f\u007f]/u.test(resolved.name)
       || !isAbsolute(resolved.path) || resolved.path.length > 4_096 || /[\u0000-\u001f\u007f]/u.test(resolved.path)) {
@@ -201,7 +204,7 @@ export async function translatePromptInput(
     }
     assertCurrent();
     mentionAuthorities.push(assertCurrent);
-    mentionFileProofs.push(resolved.assertFilesCurrent);
+    fileProofs.push(resolved.assertFilesCurrent);
     result.push({ type: "skill", name: resolved.name, path: resolved.path });
   };
   const leadingSkill = resolvers.resolveLeadingSkill && leadingCommand && input.disposition === "prompt"
@@ -280,7 +283,7 @@ export async function translatePromptInput(
       // original GIF available as an ordinary attachment in the same turn.
       const path = await resolveManagedFile(image.blob, context, resolvers);
       await verifyFileContent(path, image.blob, context.signal);
-      mentionFileProofs.push(signal => verifyFileContent(path, image.blob, signal));
+      fileProofs.push(signal => verifyFileContent(path, image.blob, signal));
       textParts.push(`Attached file: ${JSON.stringify({ name: image.blob.fileName ?? basename(path), path })}`);
     }
     result.push({
@@ -290,10 +293,26 @@ export async function translatePromptInput(
   }
   for (const file of input.files) {
     validateFileBlob(file.blob, maximumFileBytes, "CODEX_FILE_REFERENCE_INVALID");
-    const path = file.workspacePath === undefined
-      ? await resolveManagedFile(file.blob, context, resolvers)
-      : await resolveWorkspacePath(context.target.workspaceRoot, file.workspacePath);
-    await verifyFileContent(path, file.blob, context.signal);
+    const candidate = supportsLocalAudio && context.target.remoteWorkspace === undefined && context.hostedExecution === undefined
+      && context.runtimePolicy !== "review_read_only"
+      ? nativePromptAudioSuffix({ ...file.blob, fileName: file.workspacePath ?? file.blob.fileName })
+      : undefined;
+    const resolvePath = () => file.workspacePath === undefined
+      ? resolveManagedFile(file.blob, context, resolvers, candidate === undefined ? undefined : "audio")
+      : resolveWorkspacePath(context.target.workspaceRoot, file.workspacePath);
+    const path = await resolvePath();
+    const audio = candidate !== undefined && nativePromptAudioSuffix({ ...file.blob, fileName: path }) === candidate;
+    const header = audio && candidate === ".webm" && !file.blob.mimeType.trim().toLowerCase().startsWith("audio/")
+      ? Buffer.alloc(Math.min(WEBM_PREFIX_LIMIT, file.blob.byteLength)) : undefined;
+    await verifyFileContent(path, file.blob, context.signal, header);
+    if (audio && (header === undefined || hasAudioWebmTracks(header, file.blob.byteLength))) {
+      fileProofs.push(async signal => {
+        if (await resolvePath() !== path) throw fileIntegrityError();
+        await verifyFileContent(path, file.blob, signal);
+      });
+      result.push({ type: "localAudio", path });
+      continue;
+    }
     textParts.push(`Attached file: ${JSON.stringify({
       name: file.blob.fileName ?? basename(path),
       path
@@ -403,7 +422,7 @@ export async function translatePromptInput(
   return { input: result, assertCurrent, assertFilesCurrent: async (signal) => {
     signal.throwIfAborted();
     assertCurrent();
-    for (const proof of mentionFileProofs) { await proof(signal); signal.throwIfAborted(); assertCurrent(); }
+    for (const proof of fileProofs) { await proof(signal); signal.throwIfAborted(); assertCurrent(); }
   } };
 }
 
@@ -1314,7 +1333,7 @@ function permissionTarget(path: JsonValue | undefined): string | undefined {
   }
 }
 
-async function resolveManagedFile(blob: BlobRef, context: AdapterContext, resolvers: CodexInputResolvers): Promise<string> {
+async function resolveManagedFile(blob: BlobRef, context: AdapterContext, resolvers: CodexInputResolvers, format?: "audio"): Promise<string> {
   if (resolvers.resolveFile === undefined) {
     throw adapterError({
       code: "CODEX_FILE_RESOLVER_MISSING",
@@ -1323,7 +1342,7 @@ async function resolveManagedFile(blob: BlobRef, context: AdapterContext, resolv
       recovery: "Restore the file in the workspace or configure the managed file resolver."
     });
   }
-  const path = await resolvers.resolveFile(blob, context).catch(() => {
+  const path = await (format ? resolvers.resolveFile(blob, context, format) : resolvers.resolveFile(blob, context)).catch(() => {
     throw adapterError({
       code: "CODEX_FILE_UNAVAILABLE",
       message: "A file attachment could not be resolved.",
@@ -1427,7 +1446,7 @@ function validateFileBlob(blob: BlobRef, maximumBytes: number, code: string): vo
   }
 }
 
-async function verifyFileContent(path: string, blob: BlobRef, signal: AbortSignal): Promise<void> {
+async function verifyFileContent(path: string, blob: BlobRef, signal: AbortSignal, prefix?: Buffer): Promise<void> {
   const handle = await open(path, "r").catch(() => {
     throw adapterError({
       code: "CODEX_FILE_UNAVAILABLE",
@@ -1447,6 +1466,7 @@ async function verifyFileContent(path: string, blob: BlobRef, signal: AbortSigna
       signal.throwIfAborted();
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
+      if (prefix && total < prefix.length) buffer.copy(prefix, total, 0, bytesRead);
       total += bytesRead;
       if (total > blob.byteLength) throw fileIntegrityError();
       hash.update(buffer.subarray(0, bytesRead));

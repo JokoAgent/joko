@@ -213,6 +213,15 @@ export const NATIVE_PROMPT_IMAGE_MEDIA_TYPES: readonly string[] = Object.freeze(
   "image/png", "image/jpeg", "image/gif", "image/webp"
 ]);
 
+export const NATIVE_PROMPT_AUDIO_SUFFIXES = Object.freeze([".wav", ".mp3", ".m4a", ".webm", ".ogg"] as const);
+
+export function nativePromptAudioSuffix(file: Pick<BlobRef, "fileName" | "mimeType" | "byteLength">) {
+  if (!file.fileName || /^https?:\/\//iu.test(file.fileName) || file.mimeType.trim().toLowerCase().startsWith("video/")
+    || !Number.isSafeInteger(file.byteLength) || file.byteLength <= 0 || file.byteLength > 50 * 1024 * 1024) return undefined;
+  const name = file.fileName.split(/[\\/]/u).at(-1)!.toLowerCase();
+  return NATIVE_PROMPT_AUDIO_SUFFIXES.find(suffix => name.length > suffix.length && name.endsWith(suffix));
+}
+
 export interface ImageInput {
   readonly blob: BlobRef;
   readonly alt?: string;
@@ -470,6 +479,8 @@ export interface ProviderModel {
   readonly contextWindowDisplayOnly?: true;
   readonly maxOutputTokensSource?: "declared" | "estimated";
   readonly supportsImages: boolean;
+  /** Verified native file input on the current Backend and model route. */
+  readonly supportsAudio?: boolean;
   /** Outputs delivered by this route. Native chat adapters default to text. */
   readonly outputModalities?: readonly ("text" | "image" | "audio")[];
   /** Explicit catalog denial used by tool-dependent routing; absence remains unknown. */

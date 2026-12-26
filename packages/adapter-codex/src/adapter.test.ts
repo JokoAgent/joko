@@ -21,7 +21,7 @@ import type {
   ProviderModel,
   TargetDescriptor
 } from "@joko/core";
-import { CAPABILITIES, modelTokenPricesAt } from "@joko/core";
+import { CAPABILITIES, modelTokenPricesAt, nativePromptAudioSuffix } from "@joko/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CodexBackendAdapter,
@@ -1548,6 +1548,75 @@ describe("CodexBackendAdapter", () => {
     });
     expect(persist).toHaveBeenCalledTimes(1);
     expect(setup.fake.transport?.requests.filter(request => request.method === "turn/start")).toEqual([]);
+  });
+
+  it("admits local audio only on the exact native route and rechecks both start and steer", async () => {
+    let path = "";
+    const bytes = Buffer.from("native wav test");
+    const blob = { id: "audio-artifact", fileName: "voice.WAV", mimeType: "audio/wav", byteLength: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex") };
+    const resolveFile = vi.fn(async () => path);
+    const { adapter, target, fake } = await createSetup(7, { resolveFile });
+    fake.modelList = fake.modelList.map(model => ({ ...model, inputModalities: ["text", "audio"] }));
+    await adapter.describe();
+    expect((await adapter.listModels()).find(model => model.modelId === "gpt-test")).toMatchObject({ supportsAudio: true });
+    path = join(target.workspaceRoot, "managed.wav");
+    await writeFile(path, bytes);
+    const base = context(target, [], { backendInstanceGeneration: 7 });
+    const binding = await adapter.createSession(sessionInput(target), base);
+    const input = { ...prompt("Transcribe."), files: [{ blob }] };
+    const bound = { ...base, binding, operationId: "local-audio-start" };
+    await adapter.send(input, bound);
+    await adapter.send({ ...input, disposition: "steer" }, { ...bound, operationId: "local-audio-steer" });
+    expect(resolveFile).toHaveBeenCalledTimes(4);
+    expect(resolveFile).toHaveBeenCalledWith(blob, expect.objectContaining({ binding }), "audio");
+    for (const method of ["turn/start", "turn/steer"]) {
+      expect(fake.transport!.requests.filter(request => request.method === method)).toMatchObject([
+        { params: { input: [{ type: "text", text: "Transcribe." }, { type: "localAudio", path }] } }
+      ]);
+    }
+    resolveFile.mockResolvedValueOnce(path).mockImplementationOnce(async () => {
+      await writeFile(path, Buffer.alloc(bytes.length));
+      return path;
+    });
+    await expect(adapter.send({ ...input, disposition: "steer" }, { ...bound, operationId: "local-audio-changed" }))
+      .rejects.toMatchObject({ publicError: { code: "CODEX_FILE_INTEGRITY_FAILED" } });
+    expect(fake.transport!.requests.filter(request => request.method === "turn/steer")).toHaveLength(1);
+  });
+
+  it.each([
+    ["old", "voice.wav", "audio/wav", false], ["different", "voice.m4a", "audio/mp4", false],
+    ["video", "clip.webm", "video/webm", false], ["generic", "clip.webm", "application/octet-stream", true],
+    ["mixed", "clip.webm", "application/octet-stream", false], ["truncated", "clip.webm", "application/octet-stream", false],
+    ["unknown", "voice.opus", "audio/opus", false], ["supported", "voice.mp3", "audio/mpeg", true],
+    ["explicit", "voice.webm", "audio/webm", true], ["ogg", "voice.ogg", "audio/ogg", true]
+  ] as const)("preserves local audio file semantics for %s", async (scenario, fileName, mimeType, native) => {
+    const { adapter, target, fake } = await createSetup();
+    if (scenario === "old") fake.userAgent = "codex/0.166.0";
+    fake.modelList = fake.modelList.map(model => ({ ...model, inputModalities: scenario === "different" ? ["text"] : ["text", "audio"] }));
+    await adapter.describe();
+    const prefix = "1a45dfa3874282847765626d18538067ff1654ae6b";
+    const bytes = Buffer.from(prefix + (scenario === "mixed" ? "8aae83838102ae83838101"
+      : scenario === "truncated" || scenario === "explicit" ? "85ae838381" : "85ae83838102"), "hex");
+    const blob = { id: "voice", fileName, mimeType, byteLength: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const path = join(target.workspaceRoot, fileName);
+    await writeFile(path, bytes);
+    const base = context(target, [], { backendInstanceGeneration: 7 });
+    const binding = await adapter.createSession(sessionInput(target), base);
+    await adapter.send({ ...prompt("Read."), files: [{ blob, workspacePath: fileName }] }, { ...base, binding, operationId: "voice-" + scenario });
+    const start = fake.transport!.requests.find(request => request.method === "turn/start")!.params as JsonObject;
+    expect(start["input"]).toEqual(native
+      ? [{ type: "text", text: "Read.", text_elements: [] }, { type: "localAudio", path }]
+      : [{ type: "text", text: `Read.\n\nAttached file: ${JSON.stringify({ name: fileName, path })}`, text_elements: [] }]);
+  });
+
+  it("keeps local audio bounds inclusive and refuses disguised paths", () => {
+    const file = { fileName: "speech.m4a", mimeType: "application/octet-stream", byteLength: 50 * 1024 * 1024 };
+    expect(nativePromptAudioSuffix(file)).toBe(".m4a");
+    for (const byteLength of [0, -1, file.byteLength + 1]) expect(nativePromptAudioSuffix({ ...file, byteLength })).toBeUndefined();
+    for (const fileName of [".wav", "https://example.test/a.mp3", "voice.mp3.exe"]) {
+      expect(nativePromptAudioSuffix({ ...file, fileName })).toBeUndefined();
+    }
   });
 
   it("carries the full original two-frame GIF as a file alongside its native image preview", async () => {

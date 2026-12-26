@@ -2305,6 +2305,18 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         recovery: "Retry through the durable Joko Queue so the native client message can be reconciled."
       });
     }
+    const { providerId: audioProvider, modelId: audioModel } = runtime;
+    const acceptsAudio = () => {
+      if (!input.files.length || runtime.runtimePolicy !== "standard" || runtime.remote || this.#hosted
+        || context.hostedExecution || context.target.remoteWorkspace
+        || versionFromUserAgent(runtime.host.initializeResult?.userAgent) !== CODEX_APP_SERVER_VERSION
+        || !audioModel || !audioProvider || audioModel !== runtime.modelId || audioProvider !== runtime.providerId
+        || (context.modelSelection && (context.modelSelection.providerId !== runtime.providerId
+          || context.modelSelection.modelId !== runtime.modelId))) return false;
+      const models = runtime.providerId === this.#providerId ? this.#models : this.#managedProviders?.listModels();
+      return models?.some(model => model.providerId === runtime.providerId && model.modelId === runtime.modelId
+        && this.#supportsAudio(model)) === true;
+    };
     const richAnswerLiteral = isRichAnswerOperationId(context.operationId);
     const nativeInput = await waitForDispatchPreparation(translatePromptInput(input, context, {
       ...this.#resolvers,
@@ -2314,10 +2326,15 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       ...(this.#resolveNativeSkills === undefined ? {} : {
         resolveSkillMention: (mention, dispatchContext) => this.#resolveSkillMention(runtime, mention, dispatchContext)
       })
-    }), dispatchSignal);
+    }, acceptsAudio()), dispatchSignal);
+    const sendsAudio = nativeInput.input.some(part => part.type === "localAudio");
     const assertNativeDispatchReady = (): void => {
       assertDispatchReady();
       nativeInput.assertCurrent();
+      if (sendsAudio && !acceptsAudio()) {
+        throw adapterError({ code: "CODEX_AUDIO_ROUTE_CHANGED", message: "The selected model's audio input changed during dispatch.",
+          phase: "dispatch", recovery: "Refresh the model catalog and retry the attachment." });
+      }
       context.nativeToolAuthorization?.assertCurrent(nativePolicyRevision);
     };
     assertNativeDispatchReady();
@@ -2329,10 +2346,13 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       inputFingerprint: codexNativeDispatchFingerprint(nativeInput.input),
       nativeHistory: projectCodexNativeHistory(durableHistory.thread, { maximumEvents: this.#maximumHistoryEvents })
     };
-    const beforeDispatchAsync = persistFence !== undefined || nativeInput.input.some(part => part.type === "skill")
+    const beforeDispatchAsync = persistFence !== undefined || sendsAudio || nativeInput.input.some(part => part.type === "skill")
       ? async (signal: AbortSignal) => {
           assertNativeDispatchReady(); await nativeInput.assertFilesCurrent(signal); durableHistory?.assertCurrent();
-          if (persistFence !== undefined && preparation !== undefined) await persistFence(preparation);
+          if (persistFence !== undefined && preparation !== undefined) {
+            await persistFence(preparation);
+            if (sendsAudio) await nativeInput.assertFilesCurrent(signal);
+          }
           durableHistory?.assertCurrent(); assertNativeDispatchReady();
         }
       : undefined;
@@ -4349,6 +4369,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     return resumed;
   }
 
+  #supportsAudio(model: ProviderModel): boolean {
+    return this.#hosted === undefined && versionFromUserAgent(this.#host.initializeResult?.userAgent) === CODEX_APP_SERVER_VERSION
+      && model.api === "openai-responses" && model.declaredInputModalities?.includes("audio") === true;
+  }
+
   #withManagedModels(models: readonly ProviderModel[]): readonly ProviderModel[] {
     const managed = (this.#managedProviders?.listModels() ?? []).map((model) => {
       const mapping = (() => {
@@ -4364,7 +4389,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       return { ...rest, thinkingLevels, ...(defaultEffort && thinkingLevels.includes(defaultEffort) ? { defaultEffort } : {}) };
     });
     if (managed.some((model) => model.providerId === this.#providerId)) throw managedRouteUnavailable();
-    const available = [...models.filter((model) => model.providerId === this.#providerId), ...managed];
+    const available = [...models.filter((model) => model.providerId === this.#providerId), ...managed].map(model => {
+      const { supportsAudio: _previous, ...rest } = model;
+      return this.#supportsAudio(model) ? { ...rest, supportsAudio: true } : rest;
+    });
     const execution = this.#hosted?.execution;
     if (execution?.trust !== "guest") return available;
     const allowed = new Set(execution.modelIds);
@@ -4466,6 +4494,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       ? undefined
       : {
           ...rawModel,
+          supportsAudio: this.#supportsAudio(rawModel),
           thinkingLevels: codexManagedThinkingLevels(
             rawModel.thinkingLevels,
             (() => {

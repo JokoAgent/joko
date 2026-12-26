@@ -2084,7 +2084,7 @@ export async function createOrchestratorApplication(
               }
             },
             readBlob: (blob) => artifacts.readBlob(blob),
-            resolveFile: (blob) => artifacts.resolveNativeInputFile(blob, "image/gif"),
+            resolveFile: (blob, _context, format) => artifacts.resolveNativeInputFile(blob, format ?? "image/gif"),
             maximumBlobBytes: artifacts.maximumBlobBytes,
             resolveArtifactMention: createArtifactMentionResolver({
               store, artifacts,

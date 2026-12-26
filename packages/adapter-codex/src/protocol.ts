@@ -91,7 +91,7 @@ export interface CommandApprovalAvailability {
 const MAX_COMMAND_APPROVAL_DECISIONS = 16;
 
 export interface NativeUserInput extends JsonObject {
-  readonly type: "text" | "image" | "localImage" | "mention" | "skill";
+  readonly type: "text" | "image" | "localImage" | "localAudio" | "mention" | "skill";
 }
 
 export function objectValue(value: JsonValue | unknown, label = "value"): JsonObject {
