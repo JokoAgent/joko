@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileTaskCloneControls, MobileTaskCloneResult } from "./mobile-client";
 
-const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(state: string) => void>() }));
+const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(state: string) => void>(),
+  platform: { OS: "ios" }, dismiss: vi.fn() }));
 vi.mock("react-native", () => {
   const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box, ScrollView: box, Text: ({ children }: { children?: ReactNode }) => createElement("span", {}, children),
@@ -17,6 +18,7 @@ vi.mock("react-native", () => {
       children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; disabled?: boolean
     }) => createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, disabled }, children),
     StyleSheet: { create: (value: unknown) => value },
+    Platform: native.platform, Keyboard: { dismiss: native.dismiss },
     AppState: { get currentState() { return native.state; }, addEventListener: (_event: string, listener: (state: string) => void) => {
       native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) };
     } }
@@ -35,6 +37,7 @@ const clone = vi.fn<(authorityKey: string, name: string, signal: AbortSignal) =>
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   native.state = "active"; close.mockReset(); open.mockReset(); error.mockReset(); clone.mockReset();
+  native.platform.OS = "ios"; native.dismiss.mockReset();
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
 });
 afterEach(async () => {
@@ -117,6 +120,7 @@ describe("native task derivation confirmation", () => {
   });
 
   it.each(["manual", "retained", "late"])("confirms the computer and model before creating a history branch (%s)", async mode => {
+    if (mode === "late") native.platform.OS = "android";
     const hint = { backendId: "paired", providerId: "provider", modelId: "chat", fastMode: false };
     let resolve!: (target: typeof hint) => void;
     const readSourceModel = vi.fn((_key: string, _signal: AbortSignal) =>
@@ -147,6 +151,8 @@ describe("native task derivation confirmation", () => {
       await click("Chat, Workstation · Provider");
       const apply = Array.from(host.querySelectorAll("button")).find(node => node.textContent === "Apply model settings")!;
       await act(async () => apply.click());
+      if (mode === "manual") expect(native.dismiss).toHaveBeenCalled();
+      else expect(native.dismiss).not.toHaveBeenCalled();
     }
     expect(button("Create branch").disabled).toBe(false);
     await click("Create branch");
