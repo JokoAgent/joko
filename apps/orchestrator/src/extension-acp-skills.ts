@@ -5,8 +5,11 @@ import type { PromptInput } from "@joko/core";
 
 export interface AcpBriefingSkill {
   readonly name: string;
+  readonly aliases?: readonly string[];
   readonly description?: string;
   readonly path: string;
+  /** Resolved while checking containment. Never sent to the engine as a second path. */
+  readonly resolvedFile?: string;
   readonly scope: "user" | "repo";
   readonly managed?: boolean;
 }
@@ -37,16 +40,41 @@ export function defaultAcpGlobalSkillDirs(extraDirs: readonly string[] = []): re
   return out;
 }
 
+function skillIdentity(skill: AcpBriefingSkill): string {
+  const file = skill.resolvedFile ?? skill.path;
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/iu.test(file);
+  const paths = windows ? path.win32 : path.posix;
+  const normalized = paths.normalize(file);
+  const id = paths.basename(normalized).toLowerCase() === "skill.md" ? paths.dirname(normalized) : normalized;
+  return windows ? id.toLowerCase() : id;
+}
+
 export function mergeAcpBriefingSkills(
   managed: readonly AcpBriefingSkill[],
   discovered: readonly AcpBriefingSkill[]
 ): readonly AcpBriefingSkill[] {
   const seen = new Set<string>();
+  const entries = new Map<string, number>();
   const out: AcpBriefingSkill[] = [];
   for (const skill of [...managed, ...discovered]) {
     const key = skill.name.trim().toLowerCase();
-    if (!key || key === EXCLUDED_SKILL_NAME || seen.has(key)) continue;
+    if (!key || !skill.path.trim() || key === EXCLUDED_SKILL_NAME) continue;
+    const identity = skillIdentity(skill);
+    const index = entries.get(identity);
+    if (index !== undefined) {
+      const primary = out[index]!;
+      const aliases = [...(primary.aliases ?? [])];
+      for (const name of [skill.name, ...(skill.aliases ?? [])]) {
+        const folded = name.trim().toLowerCase();
+        if (folded && folded !== EXCLUDED_SKILL_NAME && !seen.has(folded)
+          && !aliases.some(alias => alias.toLowerCase() === folded)) aliases.push(name);
+      }
+      if (aliases.length) out[index] = { ...primary, aliases };
+      continue;
+    }
+    if (seen.has(key)) continue;
     seen.add(key);
+    entries.set(identity, out.length);
     out.push(skill);
   }
   return out;
@@ -135,7 +163,7 @@ async function isSymlinkPath(target: string): Promise<boolean> {
   }
 }
 
-async function readContainedPrefixUtf8(candidatePath: string, realRoot: string): Promise<string | null> {
+async function readContainedPrefixUtf8(candidatePath: string, realRoot: string) {
   let realFile: string;
   try {
     realFile = await realpath(candidatePath);
@@ -149,7 +177,7 @@ async function readContainedPrefixUtf8(candidatePath: string, realRoot: string):
     if (!stat.isFile() || stat.size <= 0) return null;
     const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_FRONTMATTER_READ_BYTES));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    return { raw: buffer.subarray(0, bytesRead).toString("utf8"), resolvedFile: realFile };
   } finally {
     await handle.close();
   }
@@ -160,14 +188,14 @@ async function readSkillEntry(
   entryName: string,
   isDir: boolean,
   realRoot: string
-): Promise<{ readonly mdPath: string; readonly raw: string } | null> {
+) {
   const candidates = isDir
     ? SKILL_ENTRY_FILES.map(file => path.join(absDir, entryName, file))
     : [path.join(absDir, entryName)];
   for (const mdPath of candidates) {
     try {
-      const raw = await readContainedPrefixUtf8(mdPath, realRoot);
-      if (raw) return { mdPath, raw };
+      const entry = await readContainedPrefixUtf8(mdPath, realRoot);
+      if (entry?.raw) return { mdPath, ...entry };
     } catch {
       continue;
     }
@@ -179,6 +207,7 @@ export async function listAcpWorkspaceSkills(
   workspaceRoot: string,
   options?: {
     readonly managedSkillDirs?: readonly string[];
+    readonly hosted?: boolean;
     readonly globalSkillDirs?: readonly string[];
     readonly includeAncestors?: boolean;
     readonly ancestorStopRoot?: string;
@@ -206,21 +235,23 @@ export async function listAcpWorkspaceSkills(
     const pushSkill = (
       relEntryDir: string,
       fallbackName: string,
-      loaded: { readonly mdPath: string; readonly raw: string }
+      loaded: NonNullable<Awaited<ReturnType<typeof readSkillEntry>>>
     ): void => {
       if (!fallbackName || fallbackName.toLowerCase() === EXCLUDED_SKILL_NAME) return;
       const meta = parseFrontmatterMetadata(loaded.raw);
       const fmName = meta.name?.trim() ?? "";
       if (fmName.toLowerCase() === EXCLUDED_SKILL_NAME) return;
-      const managed = defaultScope === "repo" && managedSet.has(normalizeRelativeDir(relEntryDir));
-      const name = managed && fmName ? fmName : (fmName || fallbackName);
+      const managed = baseRoot === workspaceRoot && managedSet.has(normalizeRelativeDir(relEntryDir));
+      const name = !managed && options?.hosted ? fallbackName : fmName || fallbackName;
       const key = name.toLowerCase();
       if (!key || key === EXCLUDED_SKILL_NAME) return;
       const target = managed ? managedSkills : customSkills;
       target.push({
         name,
+        ...(!managed && name !== fallbackName ? { aliases: [fallbackName] } : {}),
         ...(meta.description ? { description: oneLine(meta.description) } : {}),
         path: loaded.mdPath,
+        resolvedFile: loaded.resolvedFile,
         scope: managed ? "user" : defaultScope,
         ...(managed ? { managed: true } : {})
       });
@@ -328,15 +359,7 @@ export async function listAcpWorkspaceSkills(
     }
   }
 
-  const seenNames = new Set<string>();
-  const skills: AcpBriefingSkill[] = [];
-  for (const skill of [...managedSkills, ...customSkills]) {
-    const key = skill.name.toLowerCase();
-    if (seenNames.has(key)) continue;
-    seenNames.add(key);
-    skills.push(skill);
-  }
-  return skills;
+  return mergeAcpBriefingSkills(managedSkills, customSkills);
 }
 
 export function formatAcpSkillBriefing(skills: readonly AcpBriefingSkill[]): string | undefined {
@@ -347,20 +370,27 @@ export function formatAcpSkillBriefing(skills: readonly AcpBriefingSkill[]): str
     "When a request matches a Skill, read its SKILL.md with your file tools before starting and follow it.",
     "Read only the Skills that apply."
   ].join("\n");
-  const lines: string[] = [header];
-  let budget = header.length + "\n</available_skills>".length;
-  for (const skill of skills.slice(0, SKILL_LIST_MAX_ITEMS)) {
+  const rank = (s: AcpBriefingSkill) => s.managed ? 0 : s.scope === "repo" ? 1 : 2;
+  const ordered = mergeAcpBriefingSkills([], [...skills].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)));
+  const names = new Set(ordered.flatMap(s => [s.name, ...(s.aliases ?? [])]).map(name => name.trim().toLowerCase()));
+  const lines: string[] = [];
+  for (const skill of ordered.slice(0, SKILL_LIST_MAX_ITEMS)) {
     const description = skill.description
-      ? `: ${oneLine(skill.description).slice(0, SKILL_DESCRIPTION_MAX_CHARS)}`
+      ? ": " + oneLine(skill.description).slice(0, SKILL_DESCRIPTION_MAX_CHARS)
+        .replace(/(^|[\s(\x60])\/([a-z][\w-]*(?::[a-z][\w-]*)?)(?=$|[\s,!?;)\x60]|\.(?!\w))/giu,
+          (match: string, before: string, name: string) => name.includes(":") || names.has(name.toLowerCase()) ? before + name : match)
       : "";
-    const line = `- ${oneLine(skill.name)} (${skill.path})${description}`;
-    if (budget + line.length + 1 > SKILL_LIST_CHAR_BUDGET) break;
-    lines.push(line);
-    budget += line.length + 1;
+    lines.push("- " + oneLine(skill.name) + " (" + JSON.stringify(skill.path) + ")" + description);
   }
-  if (lines.length === 1) return undefined;
-  lines.push("</available_skills>");
-  return lines.join("\n");
+  while (lines.length) {
+    const omitted = ordered.length - lines.length;
+    const notice = omitted ? ["Omitted " + omitted + " additional skill" + (omitted === 1 ? "" : "s") +
+      " due to the list limit. Managed and project skills appear first."] : [];
+    const result = [header, ...lines, ...notice, "</available_skills>"].join("\n");
+    if (result.length <= SKILL_LIST_CHAR_BUDGET) return result;
+    lines.pop();
+  }
+  return undefined;
 }
 
 export function findInvokedAcpSkill(
@@ -377,6 +407,11 @@ export function findInvokedAcpSkill(
   for (const candidate of candidates) {
     const wanted = candidate.toLowerCase();
     const skill = skills.find(item => item.path && item.name.trim().toLowerCase() === wanted);
+    if (skill) return { skill, args: text.slice(end).trim() };
+  }
+  for (const candidate of candidates) {
+    const wanted = candidate.toLowerCase();
+    const skill = skills.find(item => item.path && item.aliases?.some(alias => alias.trim().toLowerCase() === wanted));
     if (skill) return { skill, args: text.slice(end).trim() };
   }
   return undefined;
@@ -403,7 +438,8 @@ export async function expandAcpSkillInvocation(
   const hit = findInvokedAcpSkill(text, skills);
   if (!hit) return null;
   try {
-    const body = await readSkillBody(hit.skill.path);
+    if (hit.skill.resolvedFile && await realpath(hit.skill.path) !== hit.skill.resolvedFile) return null;
+    const body = await readSkillBody(hit.skill.resolvedFile ?? hit.skill.path);
     if (!body) return null;
     const block = `<skill name="${hit.skill.name.trim()}" location="${hit.skill.path}">\nReferences are relative to ${path.dirname(hit.skill.path)}.\n\n${body}\n</skill>`;
     return hit.args ? `${block}\n\n${hit.args}` : block;

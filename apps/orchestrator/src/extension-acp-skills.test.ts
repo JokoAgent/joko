@@ -1,12 +1,14 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   expandAcpSkillInvocation,
+  findInvokedAcpSkill,
   formatAcpMentionsContext,
   formatAcpSkillBriefing,
-  listAcpWorkspaceSkills
+  listAcpWorkspaceSkills,
+  mergeAcpBriefingSkills
 } from "./extension-acp-skills.js";
 
 const tempRoots: string[] = [];
@@ -18,6 +20,55 @@ afterEach(() => {
 });
 
 describe("extension-acp-skills", () => {
+  it("keeps a single approved source for hosted aliases, with primary names winning over an alias", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-acp-alias-"));
+    tempRoots.push(root);
+    const shadow = join(root, "shadow");
+    const managed = join(shadow, ".agents", "skills", "approved-7");
+    const links = join(shadow, ".claude", "skills");
+    const outside = join(root, "outside");
+    for (const dir of [managed, links, outside]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(managed, "SKILL.md"), "---\nname: Publish\ndescription: Use /release or https://example.com/release\n---\nApproved");
+    writeFileSync(join(outside, "SKILL.md"), "Outside");
+    const link = (dir: string, name: string) => symlinkSync(dir, join(links, name), process.platform === "win32" ? "junction" : "dir");
+    link(managed, "release");
+    link(outside, "forbidden");
+    link(managed, "cua-driver");
+    const options = { hosted: true, managedSkillDirs: [".agents/skills/approved-7"] };
+    const skills = await listAcpWorkspaceSkills(shadow, options);
+    expect(skills).toMatchObject([{ managed: true, name: "Publish", path: join(managed, "SKILL.md"), aliases: ["release"] }]);
+    const briefing = formatAcpSkillBriefing(skills)!;
+    expect(briefing.match(/^- /gmu)).toHaveLength(1);
+    expect(briefing).toContain("Use release or https://example.com/release");
+    expect(briefing).not.toContain(".claude");
+    expect(await expandAcpSkillInvocation("/skill:RELEASE staging", skills)).toContain("Approved\n</skill>\n\nstaging");
+    const independent = { name: "RELEASE", path: join(shadow, "other.md"), scope: "repo" as const };
+    expect(findInvokedAcpSkill("/release", [...skills, independent])?.skill).toBe(independent);
+    expect(await expandAcpSkillInvocation("/forbidden", skills)).toBeNull();
+    unlinkSync(join(links, "release"));
+    link(outside, "release");
+    expect(await expandAcpSkillInvocation("/release", skills)).toContain("Approved");
+    expect(await expandAcpSkillInvocation("/release", await listAcpWorkspaceSkills(shadow, options))).toBeNull();
+  });
+
+  it("ranks managed and project skills before globals and counts only unique paths within both limits", () => {
+    const user = { name: "duplicate", path: "C:\\Root\\tools\\..\\publish", scope: "user" as const };
+    const managed = { name: "publish", path: "c:/root/PUBLISH/SKILL.md", scope: "user" as const, managed: true };
+    const project = { name: "workspace", path: "/repo/SKILL.md", scope: "repo" as const };
+    const globals = Array.from({ length: 123 }, (_, i) => ({ ...user, name: "a" + i, path: "/global/" + i + ".md" }));
+    expect(mergeAcpBriefingSkills([managed], [user])).toMatchObject([{ ...managed, aliases: ["duplicate"] }]);
+    const skills = [...globals, user, project, managed];
+    const lines = formatAcpSkillBriefing(skills)!.split("\n").filter(line => line.startsWith("- "));
+    expect(lines).toHaveLength(120);
+    expect(lines[0]).toContain("publish");
+    expect(lines[1]).toContain("workspace");
+    expect(formatAcpSkillBriefing(skills)).toContain("Omitted 5 additional skills");
+    const limited = formatAcpSkillBriefing(skills.map(skill => ({ ...skill, description: "x".repeat(900) })))!;
+    expect(limited.length).toBeLessThanOrEqual(24_000);
+    expect(limited).toContain("Omitted " + (125 - limited.match(/^- /gmu)!.length) + " additional skills");
+    expect(limited.endsWith("</available_skills>")).toBe(true);
+  });
+
   it("discovers workspace and ancestor skills with managed-first dedup and excludes cua-driver", async () => {
     const root = mkdtempSync(join(tmpdir(), "joko-acp-skills-"));
     tempRoots.push(root);

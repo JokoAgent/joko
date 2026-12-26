@@ -1200,6 +1200,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...hostedManagedSkillDirs(this.options.hosted.execution.workspace.contextFiles, skillsRoot)
       ];
       return listAcpWorkspaceSkills(skillsRoot, {
+        hosted: true,
         includeAncestors: false,
         ...(managedDirs.length === 0 ? {} : { managedSkillDirs: managedDirs })
       });

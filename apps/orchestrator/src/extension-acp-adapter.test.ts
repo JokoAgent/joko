@@ -3,7 +3,7 @@ import { isAssistantStreamBlock } from "@joko/contracts";
 import type { AdapterContext, HostedExecution, TargetDescriptor } from "@joko/core";
 import type { PersistedSessionEvent } from "@joko/store";
 import { expect, it, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpContextSnapshots } from "./extension-acp-context.js";
@@ -2076,6 +2076,10 @@ it("wires managed and global skills on local ACP adapters and uses materialized 
     assertCurrent: () => undefined
   });
 
+  const aliases = join(shadowWorkspace, ".claude", "skills");
+  mkdirSync(aliases, { recursive: true });
+  symlinkSync(join(shadowWorkspace, ".agents", "skills", "approved-deadbeef"), join(aliases, "source-alias"),
+    process.platform === "win32" ? "junction" : "dir");
   const hostedExecution: HostedExecution = {
     trust: "owner",
     workspace: { root: shadowWorkspace, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [], contextFiles: materialized },
@@ -2124,17 +2128,26 @@ it("wires managed and global skills on local ACP adapters and uses materialized 
       target: hostedTarget, providerId: "ext:hosted-skills", modelId: "default", permissionMode: "ask", fastMode: false
     }, hostedContext);
     hostedContext = { ...hostedContext, binding };
-    await hostedAdapter.send({ text: "/shadowed-skill run", disposition: "prompt", images: [], files: [], mentions: [] }, hostedContext);
-    await vi.waitFor(() => expect(seenPrompts.length).toBe(2));
+    emit.mockClear();
+    await hostedAdapter.send({ text: "/source-alias run", disposition: "prompt", images: [], files: [], mentions: [] }, hostedContext);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    expect(seenPrompts).toHaveLength(2);
     const hostedBlocks = seenPrompts[1]!.split("\n---\n");
     const skillsBriefing = hostedBlocks.find(block => block.includes("<available_skills>")) ?? "";
     const expandedSkill = hostedBlocks.find(block => block.includes("<skill ")) ?? "";
     expect(skillsBriefing).toContain("approved-deadbeef");
+    expect(skillsBriefing).not.toContain("source-alias");
     expect(skillsBriefing).toContain("team-ancestor");
     expect(skillsBriefing).not.toContain("global-audit");
     expect(skillsBriefing).not.toContain("host-leaked-skill");
     expect(expandedSkill).toContain("SOURCE_MANAGED_BODY");
     expect(expandedSkill).not.toContain("REPO_COPY_BODY");
+    emit.mockClear();
+    await hostedAdapter.send({ text: "/shadowed-skill again", disposition: "prompt", images: [], files: [], mentions: [] }, hostedContext);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    expect(seenPrompts).toHaveLength(3);
+    expect(seenPrompts[2]).toContain("SOURCE_MANAGED_BODY");
+    expect(seenPrompts[2]).not.toContain("REPO_COPY_BODY");
   } finally {
     await hostedAdapter.dispose();
     rmSync(root, { recursive: true, force: true });
