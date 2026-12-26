@@ -18579,7 +18579,7 @@ export class SessionHost {
     if (backend.adapterKind !== "pi" || backend.capabilities.get("model.remote_execution")?.supported || remoteWorkspace
       || next.disposition !== "prompt" || next.body.nativeSteerTarget || next.body.backgroundCommandContinuation
       || /^\s*(?:\/|\[UI_ACTION_TRIGGER\])/u.test(next.body.text) || hasTurnRouteOverrides(next.executionOverrides)) return;
-    const tail = store.listEvents({ sessionId: id, order: "desc", limit: 1, contextRecoveryTailOnly: true })[0];
+    const tail = piRequestLimitTail(store, stored.descriptor);
     if (!tail || tail.payload.type !== "error" || !tail.payload.terminal || !isPiRequestLimit(tail.payload.error.code)
       || !tail.runId || tail.generation !== binding.generation || tail.backendId !== backendId || tail.targetId !== targetId) return;
     const source = store.findQueueItemByRunId(id, tail.runId);
@@ -24563,6 +24563,51 @@ function canReplayFreshCatalogInput(store: OperationalStore, item: QueueItemReco
     }
     if (events.length < 128) return true;
     afterCursor = events[events.length - 1]!.globalCursor;
+  }
+}
+
+/** Settlement may hydrate a complete native turn after the live rejection.
+ * Walk only its verified lineage, back to that same attempt's user input.
+ * New output, navigation and unrelated hydration must remain boundaries. */
+function piRequestLimitTail(store: OperationalStore, session: SessionDescriptor): PersistedEvent | undefined {
+  const { id, binding, backendId, targetId } = session;
+  const query = { sessionId: id, order: "desc", contextRecoveryTailOnly: true } as const;
+  const [marker, assistant] = store.listEvents({ ...query, limit: 2 });
+  if (marker?.payload.type !== "native_session_changed") return marker;
+  if (marker.payload.opaqueRef !== binding.opaqueRef || marker.payload.nativeSessionId !== binding.nativeSessionId
+    || !marker.payload.leafId || marker.metadata?.fields["activeLeaf"] !== true
+    || marker.metadata.fields["leafId"] !== marker.payload.leafId || !marker.id.startsWith("native-leaf-")
+    || assistant?.payload.type !== "message_complete" || assistant.payload.role !== "assistant" || assistant.payload.blocks.length
+    || assistant.metadata?.fields["nativeTerminalOutcome"] !== "failed" || assistant.pi?.entryId !== marker.payload.leafId
+    || !assistant.runId || !assistant.attemptId || !assistant.operationId || !assistant.pi.parentEntryId) return;
+  const { operationId, runId, attemptId } = assistant;
+  const fingerprint = nativeBindingFingerprint(binding.opaqueRef);
+  const hydrated = (event: PersistedEvent) => event.traceId === `native-history:${event.id}`
+    && event.operationId === operationId && event.generation === binding.generation
+    && event.backendId === backendId && event.targetId === targetId
+    && event.metadata?.namespace === "pi.native_history" && event.metadata.fields["nativeHydration"] === true;
+  const inTurn = (event: PersistedEvent) => hydrated(event) && event.runId === runId
+    && event.id.startsWith("native-event-") && event.metadata?.fields[NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD] === fingerprint;
+  if (!hydrated(marker) || !inTurn(assistant)) return;
+  let beforeCursor = assistant.globalCursor;
+  let entryId: string | undefined, parentId: string | undefined = assistant.pi.parentEntryId;
+  let inputFound = false;
+  for (;;) {
+    const page = store.listEvents({ ...query, limit: 16, beforeCursor });
+    for (const event of page) {
+      if (inputFound) return event.payload.type === "error" && event.operationId === operationId
+        && event.runId === runId && event.attemptId === attemptId ? event : undefined;
+      if (!inTurn(event) || !event.pi?.entryId || event.pi.entryId !== entryId && event.pi.entryId !== parentId
+        || event.pi.entryId === entryId && event.pi.parentEntryId !== parentId) return;
+      entryId = event.pi.entryId;
+      parentId = event.pi.parentEntryId;
+      inputFound = event.payload.type === "message_complete" && event.payload.role === "user";
+      if (event.attemptId !== attemptId && !(inputFound && event.attemptId === undefined)) return;
+      if (!inputFound && (!parentId || event.metadata?.fields["nativeTerminalOutcome"] !== undefined
+        || !["message_complete", "text_delta", "tool_start", "tool_result"].includes(event.payload.type))) return;
+    }
+    if (page.length < 16) return;
+    beforeCursor = page[page.length - 1]!.globalCursor;
   }
 }
 

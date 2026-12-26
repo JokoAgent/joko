@@ -2251,6 +2251,53 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     expect((await clients.run.getRun({ runId: failed.runId })).run?.state).toBe(RunState.FAILED);
   });
 
+  it("keeps an installed Pi request limit behind completed tools without replaying them or crossing a branch change", { timeout: 120_000 }, async () => {
+    let path = "";
+    fixture = await RealPiSystemFixture.start({ enableInternalServer: true, piSettings: { compaction: { enabled: false } },
+      providerResponder: ({ requestNumber }) => requestNumber === 1
+        ? { kind: "tool", name: "read", arguments: { path } }
+        : requestNumber === 2 || requestNumber === 4 ? { kind: "requestBodyLimit" } : { kind: "text", text: "Covered part " + requestNumber } });
+    path = join(fixture.workspaceDirectory, "chapter.txt");
+    await writeFile(path, "The lighthouse was green.");
+    const { store } = fixture.application;
+    const target = store.getTarget("workspace-real-pi");
+    store.upsertTarget({ ...target.descriptor, trusted: true }, target.metadata);
+    const { clients, connectionId } = await fixture.pair("Pi tool owner");
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({
+      backendId: "pi", targetId: target.descriptor.id, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+      permissionMode: PermissionMode.BYPASS_PERMISSIONS
+    })));
+    const generation = () => BigInt(store.getSession(sessionId).descriptor.binding.generation);
+    const send = async (text: string) => {
+      const input = await submit(clients.operation, connectionId, sendInputMutation(sessionId, generation(), text));
+      const runId = queueRunIdFrom(input);
+      return (await waitForRealSystem(() => clients.run.getRun({ runId }),
+        result => result.run?.state === RunState.FAILED || result.run?.state === RunState.SUCCEEDED, "installed Pi after tools", 30_000)).run!;
+    };
+    const first = await send("Read chapter.txt once.");
+    expect(first).toMatchObject({ state: RunState.FAILED, error: { code: "PI_REQUEST_BODY_LIMIT" } });
+    expect(fixture.providerRequests).toHaveLength(2);
+    expect(JSON.stringify(fixture.providerRequests[1]!.body["messages"])).toContain("The lighthouse was green.");
+    const rebuilt = () => store.listEvents({ sessionId }).filter(event => event.payload.type === "context_rebuild");
+    expect(rebuilt()).toHaveLength(0);
+    expect((await send("What colour was the lighthouse?")).state).toBe(RunState.SUCCEEDED);
+    expect(rebuilt().map(event => event.payload)).toEqual([expect.objectContaining({ sourceRunId: first.runId, replayScheduled: false })]);
+    const wire = JSON.stringify(fixture.providerRequests[2]!.body["messages"]);
+    for (const part of ["Read chapter.txt once.", "The lighthouse was green.", "What colour was the lighthouse?"]) {
+      expect(wire.split(part), part).toHaveLength(2);
+    }
+    const parent = store.findCompletedSessionAssistantOrigin(sessionId)!;
+    expect(parent.nativeEntryId).toBeTruthy();
+    expect(await send("Skip this page.")).toMatchObject({ state: RunState.FAILED, error: { code: "PI_REQUEST_BODY_LIMIT" } });
+    const navigation = await submit(clients.operation, connectionId, navigateMutation(sessionId,
+      create(NativeNavigationTargetSchema, { kind: { case: "nativeEntryId", value: parent.nativeEntryId } }), generation()));
+    expect(navigation.state, navigation.error?.message).toBe(OperationState.SUCCEEDED);
+    expect((await send("Continue from the previous page.")).state).toBe(RunState.SUCCEEDED);
+    expect(rebuilt()).toHaveLength(1);
+    expect(fixture.providerRequests).toHaveLength(5);
+    expect(JSON.stringify(fixture.providerRequests[4]!.body["messages"])).not.toContain("Skip this page.");
+  });
+
   it("recovers an installed-Pi context overflow through compaction and one retry", { timeout: 90_000 }, async () => {
     const historySummary = "Fixture checkpoint of the previous turn.";
     const pendingInputSummary = "Fixture checkpoint of the input that overflowed.";
