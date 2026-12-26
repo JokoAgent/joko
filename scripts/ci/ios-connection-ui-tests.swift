@@ -112,11 +112,12 @@ final class JokoConnectionUITests: XCTestCase {
                        "Connection control at line \(line) did not satisfy: \(predicate)", file: file, line: line)
     }
 
-    // WKWebView can publish a text node before it has a usable activation
+    // Both WebKit and native views can publish text before it has a usable activation
     // point. Asking XCTest for hittability during that interval fails the test
     // immediately, even when the next layout exposes the real glyph bounds.
-    private func waitForStableLayout(_ element: XCUIElement, requireButton: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
-        let deadline = Date().addingTimeInterval(10)
+    private func waitForStableLayout(_ element: XCUIElement, requireButton: Bool = false, timeout: TimeInterval = 10,
+                                     file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(timeout)
         var previous: CGRect?
         repeat {
             let frame = element.exists ? element.frame : .null
@@ -1606,7 +1607,9 @@ final class JokoConnectionUITests: XCTestCase {
             let titleId = (kind == "local" ? "partnerGroups.title." : "partnerNetwork.hostedTitle.") + id
             let titles = app.descendants(matching: .any).matching(NSPredicate(
                 format: "identifier == %@ AND label == %@", titleId, name))
-            wait(titles.firstMatch, "exists == true AND hittable == true", timeout: 25)
+            let title = titles.firstMatch
+            waitForStableLayout(title, timeout: 25)
+            wait(title, "exists == true AND hittable == true", timeout: 25)
             XCTAssertEqual(titles.count, 1, "The original \(kind) title must be unique.")
             tapModelControl(app.buttons["Group settings"].firstMatch, "Settings for the original \(kind) group")
             tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
