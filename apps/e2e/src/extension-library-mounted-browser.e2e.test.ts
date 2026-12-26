@@ -434,12 +434,23 @@ describe("mounted Extension Library main-view bridge", () => {
         type: "extension_card_changed", card: { sessionId, html: expect.stringContaining(uri), height: 600 }
       });
       const media = fromBinary(ExtensionCardServiceReadMediaRequestSchema, (await mediaRead).postDataBuffer()!);
-      const poster = page.locator("iframe.extension-card__poster").first();
-      const lateImage = page.frameLocator("iframe.extension-card__poster").first().locator('img[alt="Late workspace image"][data-joko-image]');
-      await lateImage.waitFor({ timeout: 12_000 });
-      expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
+      expect(media).toMatchObject({ sessionId, uri });
+      const poster = page.getByRole("main", { name: "Original card task", exact: true }).locator("iframe.extension-card__poster");
+      const lateImage = poster.contentFrame().locator('img[alt="Late workspace image"][data-joko-image]');
+      // Chromium can expose the image inside a replaced or hidden outer frame.
+      // Keep the response blocked until the same task's poster is laid out.
+      const showPendingPoster = async () => {
+        await poster.waitFor({ state: "visible", timeout: 12_000 });
+        await poster.scrollIntoViewIfNeeded({ timeout: 12_000 });
+        await lateImage.waitFor({ timeout: 12_000 });
+        expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
+      };
+      await showPendingPoster();
       const settledHeights = () => page.evaluate(() => JSON.parse(localStorage.getItem("joko.extensionCardHeights.v1") ?? "[]") as [string, number][]);
-      const displayedHeight = () => poster.evaluate(node => Math.round(node.getBoundingClientRect().height));
+      const displayedHeight = () => poster.evaluate(node => {
+        if (!node.isConnected) throw new Error("The card poster retired before measurement.");
+        return Math.round(node.getBoundingClientRect().height);
+      });
       expect(await settledHeights()).toEqual([]);
       expect(await displayedHeight()).toBeGreaterThanOrEqual(600);
       releaseImage();
@@ -458,15 +469,14 @@ describe("mounted Extension Library main-view bridge", () => {
       await reconnectSavedMountedNode(page, pi.baseUrl);
       if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
       await page.getByRole("main", { name: "Original card task", exact: true }).waitFor();
-      await lateImage.waitFor({ timeout: 12_000 });
-      await poster.scrollIntoViewIfNeeded({ timeout: 12_000 });
+      await showPendingPoster();
       await reloadMedia;
       expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
       expect(await displayedHeight()).toBeGreaterThanOrEqual(narrow[0]![1]);
       expect(await settledHeights()).toEqual(narrow);
       await page.goto(pi.baseUrl + "/#/tasks/" + alternateId);
       await page.getByRole("main", { name: "Task without a card", exact: true }).waitFor();
-      await poster.waitFor({ state: "detached" });
+      await page.locator("iframe.extension-card__poster").waitFor({ state: "detached" });
       releaseImage();
       expect(await settledHeights()).toEqual(narrow);
       expect(await header.getByRole("button", { name: "Verify installed card" }).count()).toBe(0);
@@ -481,7 +491,7 @@ describe("mounted Extension Library main-view bridge", () => {
       await shortcut.focus();
       const before = initialRunCount();
       await shortcut.press("Enter");
-      const applied = page.frameLocator("iframe.extension-card__poster").first().getByText("Applied once 1", { exact: true });
+      const applied = poster.contentFrame().getByText("Applied once 1", { exact: true });
       await applied.waitFor();
       await shortcut.waitFor({ state: "detached" });
       expect(records).toHaveLength(1);
