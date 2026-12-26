@@ -6,6 +6,7 @@
   "build": {
     "preview": {
       "distribution": "internal",
+      "env": { "JOKO_MOBILE_CARPLAY": "0" },
       "environment": "preview",
       "channel": "stable",
       "node": "24.19.0",
@@ -19,6 +20,7 @@
     },
     "production": {
       "distribution": "store",
+      "env": { "JOKO_MOBILE_CARPLAY": "0" },
       "environment": "production",
       "channel": "stable",
       "node": "24.19.0",
@@ -29,6 +31,23 @@
       "ios": {
         "resourceClass": "m-medium"
       }
+    },
+    "testflight": {
+      "extends": "production",
+      "node": "24.19.0",
+      "pnpm": "11.22.0"
+    },
+    "testflight-carplay": {
+      "extends": "testflight",
+      "env": { "JOKO_MOBILE_CARPLAY": "1" },
+      "node": "24.19.0",
+      "pnpm": "11.22.0"
+    },
+    "production-carplay": {
+      "extends": "production",
+      "env": { "JOKO_MOBILE_CARPLAY": "1" },
+      "node": "24.19.0",
+      "pnpm": "11.22.0"
     }
   }
 }

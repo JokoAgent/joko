@@ -14,6 +14,33 @@ import mobileExpoConfig, {
 describe("mobile update build configuration", () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it("only requests the car scene in explicitly opted-in store builds", () => {
+    const directory = dirname(fileURLToPath(import.meta.url));
+    const { expo } = JSON.parse(readFileSync(resolve(directory, "../app.json"), "utf8")) as { expo: ConfigContext["config"] };
+    const { build } = JSON.parse(readFileSync(resolve(directory, "../eas.json"), "utf8"));
+    expect(build.testflight.extends).toBe("production");
+    const withFlag = (flag: string | undefined) => {
+      vi.stubEnv("JOKO_MOBILE_CARPLAY", flag);
+      return mobileExpoConfig({ config: expo } as ConfigContext);
+    };
+    const disabled = withFlag(undefined);
+    expect(disabled.plugins).not.toContainEqual(["./plugins/with-carplay.cjs", { enabled: true }]);
+    for (const name of ["preview", "production", "testflight"]) {
+      const base = build[name];
+      const flag = base.env?.JOKO_MOBILE_CARPLAY ?? build[base.extends]?.env?.JOKO_MOBILE_CARPLAY;
+      expect(flag).toBe("0");
+      expect(withFlag(flag)).toEqual(disabled);
+      if (name === "preview") continue;
+      const car = build[name + "-carplay"];
+      expect(car.extends).toBe(name);
+      expect(car.env.JOKO_MOBILE_CARPLAY).toBe("1");
+      expect(withFlag(car.env.JOKO_MOBILE_CARPLAY)).toEqual({
+        ...disabled,
+        plugins: [...(disabled.plugins ?? []), ["./plugins/with-carplay.cjs", { enabled: true }]],
+      });
+    }
+  });
+
   it("retains iOS view controller status-bar ownership through the resolved Expo configuration", () => {
     const directory = dirname(fileURLToPath(import.meta.url));
     const { expo } = JSON.parse(readFileSync(resolve(directory, "../app.json"), "utf8")) as { expo: ConfigContext["config"] };
