@@ -22,6 +22,7 @@ import {
 } from './index.js';
 
 import { parseOpenCodeMessage } from './sources/opencode.js';
+import { expandSessionHome } from './sources/common.js';
 
 const tempDirs: string[] = [];
 
@@ -61,6 +62,41 @@ function syntheticScan() {
 }
 
 describe('session-import 21-harness catalog, safety limits, and deduplication', () => {
+  it('resolves Pi session roots literally on the original platform and keeps real Markdown prompts', async () => {
+    const homeDir = join(await makeTempDir(), 'user$&$1');
+    const agent = join(homeDir, '.pi', 'agent');
+    const root = join(homeDir, 'custom');
+    await mkdir(agent, { recursive: true });
+    await mkdir(root);
+    for (const platform of ['win32', 'linux'] as const) {
+      expect(expandSessionHome('~', homeDir, platform)).toBe(homeDir);
+      expect(expandSessionHome('~other', homeDir, platform)).toBe('~other');
+      expect(expandSessionHome('~/custom', homeDir, platform)).toBe(homeDir + '/custom');
+      expect(expandSessionHome('~\\custom', homeDir, platform))
+        .toBe(platform === 'win32' ? homeDir + '\\custom' : '~\\custom');
+    }
+    await writeFile(join(agent, 'settings.json'), JSON.stringify({ sessionDir: process.platform === 'win32' ? '~\\custom' : '~/custom' }));
+    const heading = '# AGENTS.md instructions';
+    const prompt = heading + '  \r\n\n  Review the packaging notes.';
+    const rows = [heading, heading + ' for /work\nprivate instructions', heading + '\n  <INSTRUCTIONS>private</INSTRUCTIONS>', prompt];
+    await writeFile(join(root, 'task.jsonl'), [
+      { type: 'session', id: 'markdown', cwd: homeDir, version: 3 },
+      ...rows.map((content, index) => ({ type: 'message', id: String(index + 1), parentId: index ? String(index) : null,
+        message: { role: 'user', content } }))
+    ].map(row => JSON.stringify(row)).join('\n'));
+    const scan = await scanImportableSessions({
+      homeDir, env: {}, adapters: SOURCE_ADAPTERS.filter(adapter => adapter.id === 'pi'),
+      classifyEnv: { ...defaultClassifyEnv({ homeDir }), tempRoots: [] }
+    });
+    const { candidate, session } = scan.byKey.get('pi:markdown')!;
+    expect(candidate.title).toBe(heading + ' Review the packaging notes.');
+    const messages = await collectParsedSessionMessages(session);
+    expect(messages.map(message => message.content)).toEqual([prompt]);
+    const handoff = buildSessionHandoffContext(messages, { sourceLabel: 'Pi', title: candidate.title });
+    expect(handoff).toContain('Review the packaging notes.');
+    expect(handoff).not.toContain('private');
+  });
+
   it('keeps Pi host context out of the title, visible history and handoff without losing images or assistant output', async () => {
     const homeDir = await makeTempDir();
     const root = join(homeDir, '.pi', 'agent', 'sessions');

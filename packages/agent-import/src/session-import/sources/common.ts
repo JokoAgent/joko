@@ -349,10 +349,17 @@ export function decodeDashedPath(
   return platform === 'win32' ? path.win32.normalize(best) : best;
 }
 
-export function envDir(name: string, homeDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+export function expandSessionHome(raw: string, homeDir: string, platform = process.platform): string {
+  if (raw === '~' || raw.startsWith('~/') || platform === 'win32' && raw.startsWith('~\\')) {
+    return homeDir + raw.slice(1);
+  }
+  return raw;
+}
+
+export function envDir(name: string, homeDir: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | null {
   const raw = env[name]?.trim();
   if (!raw) return null;
-  return path.resolve(raw.replace(/^~(?=$|[\\/])/, homeDir));
+  return path.resolve(expandSessionHome(raw, homeDir, platform));
 }
 
 export function isJokoManagedRoot(candidateDir: string, ctx: ScanContext): boolean {

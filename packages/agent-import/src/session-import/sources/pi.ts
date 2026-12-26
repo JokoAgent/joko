@@ -15,6 +15,7 @@ import {
   blocksText,
   cleanUserText,
   envDir,
+  expandSessionHome,
   firstNonEmpty,
   hasJokoInjection,
   hasJokoToolCall,
@@ -36,14 +37,14 @@ export interface PiLocator {
 function piSessionRoots(ctx: ScanContext): string[] {
   const env = ctx.env ?? process.env;
   const roots = new Set<string>();
-  const explicit = envDir('PI_CODING_AGENT_SESSION_DIR', ctx.homeDir, env);
+  const explicit = envDir('PI_CODING_AGENT_SESSION_DIR', ctx.homeDir, env, ctx.platform);
   if (explicit) roots.add(explicit);
   const agentDir = path.join(ctx.homeDir, '.pi', 'agent');
   roots.add(path.join(agentDir, 'sessions'));
   try {
     const settings = JSON.parse(readFileSync(path.join(agentDir, 'settings.json'), 'utf-8')) as unknown;
     if (isRecord(settings) && typeof settings.sessionDir === 'string' && settings.sessionDir) {
-      roots.add(path.resolve(agentDir, settings.sessionDir.replace(/^~(?=$|[\\/])/, ctx.homeDir)));
+      roots.add(path.resolve(agentDir, expandSessionHome(settings.sessionDir, ctx.homeDir, ctx.platform)));
     }
   } catch {
     // Optional settings.json
@@ -112,6 +113,9 @@ function piText(content: unknown): string {
 
 function visibleUserText(raw: string): string {
   const text = cleanUserText(raw).trim();
+  // A standalone Markdown heading followed by prose can be the user's
+  // actual prompt. Host context uses a path suffix or an XML envelope.
+  if (/^# AGENTS\.md instructions[ \t]*\r?\n\s*[^\s<]/u.test(text)) return text;
   return isInjectedContextText(text) ? '' : text;
 }
 

@@ -1236,10 +1236,13 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
       { id: "original-fallback", text: "The original fallback transcript discusses quartz.", mode: "handoff", invalidRow: "invalid JSON\n" }
     ] as const;
     const upstreamBytes = new Map<string, string>();
+    const markdown = "# AGENTS.md instructions\n\nCompare the release notes.";
     for (const example of matrix) {
       const bytes = [JSON.stringify({ type: "session", version: 3, id: example.id, timestamp, cwd: fixture.workspaceDirectory }),
         JSON.stringify({ type: "message", id: "original-user", parentId: null, timestamp,
-          message: { role: "user", content: example.text, timestamp: Date.parse(timestamp) } })].join("\n") + "\n" + example.invalidRow;
+          message: { role: "user", content: example.text, timestamp: Date.parse(timestamp) } }),
+        JSON.stringify({ type: "message", id: "markdown-user", parentId: "original-user", timestamp,
+          message: { role: "user", content: markdown, timestamp: Date.parse(timestamp) } })].join("\n") + "\n" + example.invalidRow;
       upstreamBytes.set(example.id, bytes);
       await writeFile(join(upstream, `${example.id}.jsonl`), bytes);
     }
@@ -1256,7 +1259,7 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     expect(fixture.providerRequests).toHaveLength(0);
     for (const example of matrix) {
       const item = job!.items.find(row => row.key === `pi:${example.id}`)!;
-      expect(item).toMatchObject({ status: "ready", mode: example.mode, messagesWritten: 1 });
+      expect(item).toMatchObject({ status: "ready", mode: example.mode, messagesWritten: 2 });
       const sessionId = item.sessionId;
       if (!sessionId) throw new Error("The imported Pi history returned no task ID.");
       const binding = store.getSession(sessionId).descriptor.binding;
@@ -1264,7 +1267,9 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
         expect(binding.nativeSessionId).toBeTruthy();
         expect(binding.nativeSessionId).not.toBe(example.id);
         expect(binding.opaqueRef).not.toBe(join(upstream, `${example.id}.jsonl`));
-        expect(await readFile(binding.opaqueRef, "utf8")).toContain(example.text);
+        const copy = await readFile(binding.opaqueRef, "utf8");
+        expect(copy).toContain(example.text);
+        expect(copy.split("\n").slice(1)).toEqual(upstreamBytes.get(example.id)!.split("\n").slice(1));
       } else {
         expect(item.issue).toBe("native-unloadable");
         expect(binding.opaqueRef).toBe(`import:${sessionId}`);
@@ -1275,6 +1280,7 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
         `the first real Pi turn from ${example.mode} history`, 30_000);
       const body = JSON.stringify(fixture.providerRequests.at(-1)?.body);
       expect(body).toContain(example.text);
+      expect(body).toContain("Compare the release notes.");
       expect(body.includes("Session handoff · internal context")).toBe(example.mode === "handoff");
       const timeline = await clients.session.listSessionTimeline({ sessionId });
       const markers = timeline.events.flatMap(event => event.payload?.kind.case === "externalHistoryImportBoundary"
@@ -1283,6 +1289,8 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
       const originalRows = timeline.events.filter(event => event.payload?.kind.case === "messageStarted"
         && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === example.text));
       expect(originalRows).toHaveLength(1);
+      expect(timeline.events.filter(event => event.payload?.kind.case === "messageStarted"
+        && event.payload.kind.value.userInput?.parts.some(part => part.content.case === "text" && part.content.value === markdown))).toHaveLength(1);
       expect(await readFile(join(upstream, `${example.id}.jsonl`), "utf8")).toBe(upstreamBytes.get(example.id));
     }
     expect(fixture.providerRequests).toHaveLength(2);
