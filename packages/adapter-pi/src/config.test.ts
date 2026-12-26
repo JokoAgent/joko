@@ -16,6 +16,47 @@ import { copilotModelsUrl } from "./copilot-account.js";
 import { mkdtemp } from "./test-paths.js";
 
 describe("managed Pi catalog", () => {
+  it("limits Command Code session affinity to verified Chat and Messages endpoints in the published runtime", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-affinity-"));
+    const root = "https://api.commandcode.ai/provider";
+    const official = { id: "custom", baseUrl: root + "/v1/", api: "openai-completions" as const, keyless: true,
+      models: [{ id: "chat", compat: { supportsStore: false } }, { id: "messages", api: "anthropic-messages" as const },
+        { id: "responses", api: "openai-responses" as const, compat: { supportsLongCacheRetention: false } },
+        { id: "other", baseUrl: root + "/beta" },
+        { id: "disabled", compat: { sendSessionAffinityHeaders: false } }] };
+    const others = ["https://sub.api.commandcode.ai/provider/v1", "https://api.commandcode.ai.example/provider",
+      "http://api.commandcode.ai/provider", root + "/v2", root + "/v1//", root + "/extra/v1"];
+    const result = await provisionManagedCatalog(home, [
+      official, { ...official, id: "routed", requestPath: "/custom/chat" },
+      { ...official, id: "manual", baseUrl: "https://api.commandcode.ai/relay",
+        models: [{ id: "chat", baseUrl: root }, { id: "messages", api: "anthropic-messages", baseUrl: root + "/" }] },
+      ...others.map((baseUrl, index) => ({ id: "command-code-" + index, api: official.api, keyless: true, baseUrl, models: [{ id: "chat" }] }))
+    ]);
+    const runtime = await ModelRuntime.create({ modelsPath: join(home, "models.json"), modelsStorePath: join(home, "library"),
+      allowModelNetwork: false, refreshOnCreate: false,
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} } });
+    for (const id of ["custom", "manual"]) for (const model of ["chat", "messages"]) {
+      expect(runtime.getModel(id, model)).toMatchObject({ compat: { sendSessionAffinityHeaders: true } });
+    }
+    expect(runtime.getModel("custom", "chat")).toMatchObject({ compat: { supportsStore: false } });
+    expect(runtime.getModel("custom", "responses")).toMatchObject({ compat: { supportsLongCacheRetention: false } });
+    expect(runtime.getModel("custom", "disabled")).toMatchObject({ compat: { sendSessionAffinityHeaders: false } });
+    const excluded = [["custom", "responses"], ["custom", "other"], ["routed", "chat"], ["routed", "messages"],
+      ...others.map((_, index) => ["command-code-" + index, "chat"] as const)] as const;
+    for (const [id, model] of excluded) {
+      expect(runtime.getModel(id, model)!.compat ?? {}).not.toHaveProperty("sendSessionAffinityHeaders");
+    }
+    for (const model of ["chat", "messages", "other", "disabled"]) {
+      const observed: (string | null)[] = [];
+      await runtime.completeSimple(runtime.getModel("custom", model)!, { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+        { env: result.keylessEnvironment, sessionId: "fixture-session", fetch: async (input, init) => {
+          observed.push(new Request(input, init).headers.get("x-session-affinity"));
+          return Response.json({ error: { message: "Captured request" } }, { status: 400 });
+        } });
+      expect(observed, model).toEqual([model === "chat" || model === "messages" ? "fixture-session" : null]);
+    }
+  });
+
   it("uses adaptive M4 effort on the selected official Messages route and caps only mainland output", async () => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-m4-"));
     const model = { id: "MiniMax-M4", maxTokens: 400_000, contextWindow: 1_000_000 };

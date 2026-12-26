@@ -1072,6 +1072,59 @@ describe("ProviderCatalogManager", () => {
     expect(read("main")?.defaultEffort).toBe("low");
   });
 
+  it("requires Magpie evidence for the entire Pi route before model grants, and retires it on refresh", async () => {
+    const { root, store, credentials } = await fixture();
+    const catalog = () => {
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      providers.initialize();
+      return providers;
+    };
+    let providers = catalog();
+    const baseUrl = "http://127.0.0.1:3425/v1";
+    const entries = [
+      { id: "chat", compat: { supportsStore: false } }, { id: "messages", api: "anthropic-messages" as const },
+      { id: "responses", api: "openai-responses" as const }
+    ];
+    const source = entries.map(({ id }) => ({ id, magpie_label: id, owned_by: "upstream" }));
+    const refresh = (data: unknown[], extra = {}) => providers.discoverProviderModels("pi", "relay", async () => Response.json({ data, ...extra }));
+    const snapshot = async (onlyChat = false) => {
+      const result = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(root, "snapshots"),
+        modelEnabled: (_, id) => !onlyChat || id === "chat" });
+      return JSON.parse(await readFile(join(result.agentHome, "models.json"), "utf8")).providers.relay.models;
+    };
+    try {
+      await providers.upsert({ backendId: "pi", credentialOrigin: "", displayName: "Magpie", enabled: true,
+        kind: "local_keyless", credentialBindings: {}, supportsLogin: false, supportsLogout: false, supportsRefresh: false,
+        provider: { id: "relay", baseUrl, api: "openai-completions", keyless: true, models: entries } });
+      const plain = { id: "responses", magpie_label: "Missing owner" };
+      await refresh([source[0], source[1], plain]);
+      expect((await snapshot(true))[0].compat).toEqual({ supportsStore: false });
+      await refresh([...source, plain]);
+      expect((await snapshot(true))[0].compat).toEqual({ supportsStore: false });
+      await refresh(source);
+      providers = catalog();
+      const [chat, messages, responses] = await snapshot();
+      expect(chat.compat).toEqual({ supportsStore: false, sendSessionAffinityHeaders: true });
+      expect(messages.compat).toEqual({ sendSessionAffinityHeaders: true });
+      expect(responses.compat).toBeUndefined();
+      expect(JSON.stringify([chat, messages, responses])).not.toContain("magpieBaseUrl");
+      await refresh(source.slice(0, 2), { has_more: true });
+      expect((await snapshot(true))[0].compat.sendSessionAffinityHeaders).toBe(true);
+      await refresh(source.slice(0, 2));
+      expect((await snapshot(true))[0].compat).toEqual({ supportsStore: false });
+      await refresh(source);
+      await refresh([source[0], source[1], plain]);
+      expect((await snapshot(true))[0].compat).toEqual({ supportsStore: false });
+      await refresh(source);
+      const previous = providers.get("pi", "relay");
+      const models = previous.provider.models.map(model => model.id === "messages" ? { ...model, baseUrl: baseUrl + "/other" } : model);
+      await providers.upsertConfiguration({ providerId: "relay", kind: "local_keyless", displayName: "Magpie", enabled: true,
+        expectedVersion: previous.version, runtimes: [{ backendId: "pi", credentialOrigin: "", credentialBindings: {},
+          provider: { ...previous.provider, models } }] });
+      expect((await snapshot(true))[0].compat).toEqual({ supportsStore: false });
+    } finally { store.close(); }
+  });
+
   it("persists newly discovered capabilities through restart and the actual native generation without changing declared models", async () => {
     const { root, store, credentials } = await fixture();
     const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" }); providers.initialize();

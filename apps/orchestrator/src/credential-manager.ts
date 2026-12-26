@@ -2270,17 +2270,19 @@ export class ProviderCatalogManager {
           && current.nativeCredentialReferenceId === undefined && Object.keys(current.credentialBindings).length > 0
           && this.#store.listBackends().some(({ descriptor }) => descriptor.id === current.backendId
             && (descriptor.adapterKind === "codex" || descriptor.adapterKind === "claude-code" || descriptor.adapterKind === "claude-agent-sdk-stdio"));
+        const magpieBaseUrl = current.backendId === this.#nativeBackendId ? spec.baseUrl : undefined;
         const additions = discovered.filter(model => !known.has(model.id))
-          .map(model => discoveredManagedModel(model, customPiApi, managedTokenPrices ? model.tokenQuote : undefined))
+          .map(model => discoveredManagedModel(model, customPiApi, managedTokenPrices ? model.tokenQuote : undefined, magpieBaseUrl))
           .filter(model => isManagedChatModel(model) || isManagedSpeechModel(model) || realtimeModelAllowed(model, spec.baseUrl, current.credentialOrigin,
           { preset: current.provider.catalogPresetId, verified: glmAccess === "available" }));
         const updatedModelIds: string[] = [];
         const retained = current.provider.models.map(model => {
           const update = updates.get(model.id);
-          if (update === undefined) return model;
-          const next = refreshDiscoveredModel(model, { ...update.metadata,
-            ...(managedTokenPrices && (complete || update.tokenQuote) ? { tokenQuote: update.tokenQuote } : {}),
-            ...(update.contextWindow === undefined ? {} : { contextWindow: update.contextWindow }) });
+          if (!update && !(complete && model.discoveredMetadata?.magpieBaseUrl)) return model;
+          const next = refreshDiscoveredModel(model, { ...update?.metadata,
+            magpieBaseUrl: update?.magpie ? magpieBaseUrl : undefined,
+            ...(managedTokenPrices && update && (complete || update.tokenQuote) ? { tokenQuote: update.tokenQuote } : {}),
+            ...(update?.contextWindow === undefined ? {} : { contextWindow: update.contextWindow }) });
           if (JSON.stringify(next) !== JSON.stringify(model)) updatedModelIds.push(model.id);
           return next;
         });
@@ -3038,12 +3040,25 @@ export class ProviderCatalogManager {
         ) return [];
         const responsesModel = input.hosted === true || this.#nativeEntries.has(entry.provider.id)
           ? undefined : automaticOpenCodeGoResponsesModel(entry);
+        // Check the whole configured route before narrowing the snapshot to a
+        // task's grants. Hiding an unverified model must not establish identity.
+        const baseUrl = comparableCatalogEndpoint(entry.provider.baseUrl ?? "");
+        const magpie = baseUrl !== "" && entry.provider.models.every(model =>
+          comparableCatalogEndpoint(model.discoveredMetadata?.magpieBaseUrl ?? "") === baseUrl
+          && comparableCatalogEndpoint(model.baseUrl ?? baseUrl) === baseUrl
+          && entry.provider.modelOverrides?.[model.id]?.["baseUrl"] === undefined
+          && entry.provider.modelOverrides?.[model.id]?.["api"] === undefined);
         const models = entry.provider.models.filter((model) => this.#modelEnabled(entry.backendId, entry.provider.id, model.id)
           && input.modelEnabled?.(entry.provider.id, model.id) !== false).flatMap((model): PiManagedModel[] => {
             const projected = this.#publicModelDefaults(entry, model, "pi");
             if (!projected || !isManagedChatModel(projected)) return [];
-            if (model !== responsesModel) return [projected];
-            return [{ ...projected, api: "openai-responses" }];
+            if (model === responsesModel) return [{ ...projected, api: "openai-responses" }];
+            const api = projected.api ?? entry.provider.api ?? "openai-completions";
+            if (magpie && comparableCatalogEndpoint(projected.baseUrl ?? baseUrl) === baseUrl
+              && (api === "openai-completions" || api === "anthropic-messages")) {
+              return [{ ...projected, compat: { sendSessionAffinityHeaders: true, ...entry.provider.compat, ...projected.compat } }];
+            }
+            return [projected];
           });
         if (models.length === 0) return [];
         let routeEnvironment: [string, string][];
@@ -3770,7 +3785,7 @@ function assertLeasedNativeCredentialAccount(current: NativePiCredential, next: 
 }
 
 export function discoveredManagedModel(model: DiscoveredProviderModel, customPiApi: PiManagedProvider["api"],
-  tokenQuote?: DiscoveredProviderModel["tokenQuote"]): PiManagedModel {
+  tokenQuote?: DiscoveredProviderModel["tokenQuote"], magpieBaseUrl?: string): PiManagedModel {
   const metadata = model.metadata;
   const defaultVisible = customPiApi !== undefined
     && isManagedChatModel({ id: model.id, discoveredMetadata: metadata })
@@ -3778,7 +3793,8 @@ export function discoveredManagedModel(model: DiscoveredProviderModel, customPiA
     && (metadata?.inputModalities?.includes("text") ?? true)
     && (metadata?.outputModalities?.includes("text") ?? true);
   return materializeDiscoveredModel({ id: model.id, defaultVisible, metadataOverrides: [], discoveredMetadata: {
-    ...metadata, ...(tokenQuote && { tokenQuote }), ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow })
+    ...metadata, ...(tokenQuote && { tokenQuote }), ...(model.magpie && magpieBaseUrl ? { magpieBaseUrl } : {}),
+    ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow })
   } });
 }
 

@@ -16,6 +16,8 @@ export type PiSupportedApi =
 
 /** Host-owned discovery facts. Undefined inherits; false, null and [] replace. */
 export interface PiModelDiscoveryMetadata {
+  /** Inference endpoint that produced this model's Magpie identity. */
+  readonly magpieBaseUrl?: string;
   readonly tokenQuote?: { readonly baseUrl: string; readonly prices: ModelTokenPrices };
   readonly mode?: string;
   readonly name?: string;
@@ -732,6 +734,12 @@ export function rootForV1Endpoint(baseUrl: string): string | undefined {
   }
 }
 
+function officialCommandCodeEndpoint(endpoint: string | undefined): boolean {
+  const url = endpoint === undefined ? null : URL.parse(endpoint);
+  return url?.origin === "https://api.commandcode.ai" && /^\/provider(?:\/v1)?\/?$/u.test(url.pathname)
+    && !url.username && !url.password && !url.search && !url.hash;
+}
+
 function officialGoogleApiPath(endpoint: string | undefined): string | undefined {
   const url = endpoint === undefined ? null : URL.parse(endpoint);
   if (url?.origin !== "https://generativelanguage.googleapis.com"
@@ -801,7 +809,12 @@ function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManag
   const resolvedBaseUrl = managedPiModelBaseUrl(provider, model);
   if (resolvedBaseUrl !== undefined) piModel.baseUrl = resolvedBaseUrl;
   if (provider.requestPath === undefined && endpoint !== undefined) {
-    if (model.id === "step-5" && api === "anthropic-messages"
+    const override = provider.modelOverrides?.[model.id];
+    if ((api === "openai-completions" || api === "anthropic-messages")
+      && override?.["baseUrl"] === undefined && override?.["api"] === undefined
+      && officialCommandCodeEndpoint(model.baseUrl ?? provider.baseUrl)) {
+      piModel.compat = { sendSessionAffinityHeaders: true, ...provider.compat, ...model.compat };
+    } else if (model.id === "step-5" && api === "anthropic-messages"
       && /^https:\/\/api\.stepfun\.com(?:\/step_plan)?(?:\/v1)?$/u.test(endpoint)) {
       piModel.compat = { forceAdaptiveThinking: true, ...provider.compat, ...model.compat };
       if (piModel.compat.forceAdaptiveThinking === true && model.thinkingLevelMap) {
@@ -858,8 +871,13 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   if (metadata === undefined) return;
   if (!hasPlainObjectPrototype(metadata) || model.metadataOverrides === undefined) invalid();
   const keys = ["mode", "name", "contextWindow", "contextWindowMax", "maxOutputTokens", "description", "nativeApi", "inputModalities",
-    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsTools", "supportsFastMode", "tokenQuote"];
+    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsTools", "supportsFastMode", "tokenQuote", "magpieBaseUrl"];
   if (Object.keys(metadata).some(key => !keys.includes(key))) invalid();
+  if (metadata.magpieBaseUrl !== undefined) {
+    const url = typeof metadata.magpieBaseUrl === "string" && URL.parse(metadata.magpieBaseUrl);
+    if (!url || url.username || url.password || url.search || url.hash
+      || !(url.protocol === "https:" || url.protocol === "http:" && isLoopbackHostname(url.hostname))) invalid();
+  }
   const quote = metadata.tokenQuote;
   if (quote !== undefined) {
     if (!hasPlainObjectPrototype(quote) || typeof quote.baseUrl !== "string" || !URL.canParse(quote.baseUrl)) invalid();

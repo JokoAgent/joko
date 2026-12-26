@@ -5,6 +5,7 @@ import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./voice-conversation/realtime-
 export interface DiscoveredProviderModel {
   readonly id: string;
   readonly name: string;
+  readonly magpie?: true;
   readonly contextWindow?: number;
   readonly metadata?: DiscoveredProviderModelMetadata;
   readonly tokenQuote?: PiModelDiscoveryMetadata["tokenQuote"];
@@ -419,6 +420,7 @@ export async function fetchProviderModelCatalog(
   const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
   const signal = spec.signal === undefined ? timeout : AbortSignal.any([spec.signal, timeout]);
   const listedIds = new Set<string>();
+  const magpieIds = new Set<string>();
   const models = new Map<string, DiscoveredProviderModel>();
   const visited = new Set<string>([sourceUrl]);
   const bounds = { pages: 0, models: 0 };
@@ -459,8 +461,11 @@ export async function fetchProviderModelCatalog(
       const isGoogleResource = isRecord(item) && typeof item["name"] === "string"
         && item["name"].startsWith("models/") && Array.isArray(item["supportedGenerationMethods"]);
       const id = modelIdentity(item, isGoogleProtocol || isGoogleResource);
-      if (!validIdentity(id)) validListing = false;
-      else if (!listedIds.has(id)) pageIds.add(id);
+      if (!validIdentity(id)) { validListing = false; continue; }
+      // Check every occurrence before aliases and repeated pages are merged.
+      if (!isRecord(item) || !isMagpieRecord(item)) magpieIds.delete(id);
+      else if (!listedIds.has(id) && !pageIds.has(id)) magpieIds.add(id);
+      if (!listedIds.has(id)) pageIds.add(id);
     }
     if (listedIds.size + pageIds.size > MAXIMUM_DISCOVERED_MODELS) {
       if (count === 1) throw new ProviderModelDiscoveryError("invalid_response");
@@ -543,7 +548,7 @@ export async function fetchProviderModelCatalog(
     }
   }
   return {
-    models: [...models.values()],
+    models: [...models.values()].map(model => magpieIds.has(model.id) ? { ...model, magpie: true as const } : model),
     listedIds,
     complete: !commandCode && !filteredAccount && complete && endpoint.href === sourceUrl,
     ...(commandCode ? { protocolFiltered: true as const } : {}),

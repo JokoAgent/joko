@@ -77,6 +77,7 @@ function catalogDefaults(model: PiManagedModel, endpoint: string | undefined, ba
 export function refreshDiscoveredModel(model: PiManagedModel, update: PiModelDiscoveryMetadata): PiManagedModel {
   const discoveredMetadata = { ...model.discoveredMetadata, ...update };
   if (Object.hasOwn(update, "tokenQuote") && !update.tokenQuote) delete discoveredMetadata.tokenQuote;
+  if (Object.hasOwn(update, "magpieBaseUrl") && !update.magpieBaseUrl) delete discoveredMetadata.magpieBaseUrl;
   if (update.efforts !== undefined && update.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
   if (update.supportsImages === false && update.inputModalities === undefined && discoveredMetadata.inputModalities !== undefined) {
     discoveredMetadata.inputModalities = discoveredMetadata.inputModalities.filter(value => value !== "image");
