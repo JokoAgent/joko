@@ -12,6 +12,26 @@ import { TaskModelGroups } from "./task-model-groups.js";
 import { testProviderEndpointConnection } from "./provider-connection-test.js";
 
 describe("testProviderEndpointConnection", () => {
+  it.each([
+    ["https://open.bigmodel.cn/api/paas/v4", 429, { error: { code: 1113 } }, "quota_exceeded"],
+    ["https://open.bigmodel.cn/api/coding/paas/v4", 429, { error: { code: "1113" } }, "quota_exceeded"],
+    ["https://open.bigmodel.cn/api/paas/v4", 429, { code: "1113" }, "rate_limited"],
+    ["https://open.bigmodel.cn/api/paas/v4", 429, { error: { message: "1113" } }, "rate_limited"],
+    ["https://open.bigmodel.cn/api/paas/v4", 429, { error: { code: "11130" } }, "rate_limited"],
+    ["https://open.bigmodel.cn:9443/api/paas/v4", 429, { error: { code: "1113" } }, "rate_limited"],
+    ["https://open.bigmodel.cn.example/api/paas/v4", 429, { error: { code: "1113" } }, "rate_limited"],
+    ["https://api.z.ai/api/paas/v4", 429, { error: { code: 1113 } }, "rate_limited"],
+    ["https://open.bigmodel.cn/api/paas/v4", 403, { error: { code: 1113 } }, "forbidden"]
+  ] as const)("checks the exact Zhipu origin and quota code (%s %s %j)", async (baseUrl, status, body, code) => {
+    const result = await testProviderEndpointConnection({ baseUrl, api: "openai-completions", modelId: "glm", apiKey: "test-key" },
+      async () => new Response(JSON.stringify(body), { status, headers: { "retry-after": "5" } }));
+    expect(result).toMatchObject({ ok: false, code, httpStatus: status });
+    if (code === "quota_exceeded") {
+      expect(result).not.toHaveProperty("retryAfterMs");
+      expect(result.detail).toBe("Zhipu 1113");
+    }
+  });
+
   it("probes anthropic-messages, openai-responses, and openai-completions with expected endpoints and headers", async () => {
     const seen: { url: string; method: string; headers: Record<string, string>; body: string }[] = [];
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {

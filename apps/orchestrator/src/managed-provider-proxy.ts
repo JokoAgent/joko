@@ -16,7 +16,7 @@ import { ManagedClaudeChildUsage, type ClaudeUsageObserver } from "./managed-cla
 import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
-import { isKeyBillingLimit, parseRetryAfterMs } from "./provider-connection-test.js";
+import { isKeyBillingLimit, isZhipuQuotaExceeded, parseRetryAfterMs } from "./provider-connection-test.js";
 import { managedProviderFailure, readManagedProviderResponse } from "./managed-provider-response.js";
 import { createManagedResponsesSseRepair, createManagedSseRepair, type ManagedResponsesObserver } from "./managed-responses-sse-repair.js";
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
@@ -726,10 +726,11 @@ export class ManagedProviderProxy {
       this.#assertSmartOperation(state, operation);
       if (selected.route?.api === "openai-completions") {
         if (path !== "/responses") { fail(response, 404); return; }
+        if (singleHeader(request, "thread-id") === state.rootThreadId) attempt = operation.responses.begin(request, selected.route);
         await this.#handleChat(response, parsed as Record<string, unknown>, selected.route, signal, () => {
           this.#assertSmartOperation(state, operation);
           selected.assertCurrent?.();
-        });
+        }, attempt);
         return;
       }
       const nativeAuthorization = selected.native ? singleHeader(request, "authorization") : "";
@@ -777,7 +778,7 @@ export class ManagedProviderProxy {
       const assertCurrent = () => { this.#assertSmartOperation(state, operation); selected.assertCurrent?.(); };
       assertCurrent();
       if (!upstream.ok || upstream.body === null) {
-        await writeUpstreamFailure(upstream, response, signal, assertCurrent, false,
+        await writeUpstreamFailure(upstream, endpoint, response, signal, assertCurrent, false, attempt,
           path === "/responses" && !selected.native && selected.route ? { providers: this.#providers, route: selected.route } : undefined);
         return;
       }
@@ -880,10 +881,11 @@ export class ManagedProviderProxy {
         return;
       }
       if (route.api === "openai-completions") {
+        if (subtask === undefined && suffix === "") attempt = operation.responses.begin(request, route);
         await this.#handleChat(response, parsed as Record<string, unknown>, route, signal, () => {
           if (subtask === undefined) this.#assertOperation(state, operation);
           else this.#assertSubtask(state, operation, subtask);
-        });
+        }, attempt);
         return;
       }
       const base = new URL(route.baseUrl.endsWith("/") ? route.baseUrl : `${route.baseUrl}/`);
@@ -940,7 +942,7 @@ export class ManagedProviderProxy {
       };
       assertCurrent();
       if (!upstream.ok || upstream.body === null) {
-        await writeUpstreamFailure(upstream, response, signal, assertCurrent, state.protocol === "anthropic-messages",
+        await writeUpstreamFailure(upstream, endpoint, response, signal, assertCurrent, state.protocol === "anthropic-messages", attempt,
           suffix === "" && route.api === "openai-responses" ? { providers: this.#providers, route } : undefined);
         return;
       }
@@ -1025,7 +1027,7 @@ export class ManagedProviderProxy {
     assertCurrent();
     signal.throwIfAborted();
     if (!upstream.ok || upstream.body === null) {
-      await writeUpstreamFailure(upstream, response, signal, assertCurrent, true);
+      await writeUpstreamFailure(upstream, endpoint, response, signal, assertCurrent, true);
       return;
     }
     await writeClaudeResponse({ upstream, response, model: route.modelId, signaturePrefix, streaming: parsed.stream === true, signal, assertCurrent, chat: translated });
@@ -1033,7 +1035,7 @@ export class ManagedProviderProxy {
 
   async #handleChat(
     response: ServerResponse, parsed: Record<string, unknown>, route: ProviderInferenceRoute,
-    signal: AbortSignal, assertCurrent: () => void
+    signal: AbortSignal, assertCurrent: () => void, attempt?: ResponsesAttempt
   ): Promise<void> {
     const base = new URL(route.baseUrl.endsWith("/") ? route.baseUrl : `${route.baseUrl}/`);
     const endpoint = route.requestPath === undefined
@@ -1066,7 +1068,7 @@ export class ManagedProviderProxy {
     signal.throwIfAborted();
     assertCurrent();
     if (!upstream.ok || upstream.body === null) {
-      await writeUpstreamFailure(upstream, response, signal, assertCurrent);
+      await writeUpstreamFailure(upstream, endpoint, response, signal, assertCurrent, false, attempt);
       return;
     }
     await writeResponsesFromChat({ prepared, upstream, response, signal, assertCurrent });
@@ -1076,12 +1078,12 @@ export class ManagedProviderProxy {
 interface ResponsesIdentity {
   readonly threadId: string;
   readonly turnId: string;
-  observation?: { readonly kind: "server_error" | "eof" | "completed"; readonly at: number };
+  observation?: { readonly kind: "server_error" | "eof" | "completed" | "quota"; readonly at: number };
   completion?: Pick<ProviderInferenceRoute, "providerId" | "modelId" | "generationId">;
 }
 
 interface ResponsesAttempt {
-  readonly observe: ManagedResponsesObserver;
+  readonly observe: (signal: Parameters<ManagedResponsesObserver>[0] | "quota") => void;
   readonly end: () => void;
 }
 
@@ -1102,7 +1104,7 @@ class ManagedResponsesAttempts {
         if (settled || identity === undefined || this.#latest !== identity) return;
         if (signal === "created" && !started) { started = true; return; }
         settled = true;
-        if (signal === "server_error" || (signal === "eof" && started)) {
+        if (signal === "server_error" || signal === "quota" || (signal === "eof" && started)) {
           identity.observation = { kind: signal, at: performance.now() };
         } else if (signal === "completed" && started) {
           identity.observation = { kind: signal, at: performance.now() };
@@ -1125,6 +1127,7 @@ class ManagedResponsesAttempts {
       release,
       completedResponse: (threadId, turnId) => observed(threadId, turnId) === "completed" ? this.#latest?.completion : undefined,
       hasUpstreamServerError: (threadId, turnId) => observed(threadId, turnId) === "server_error",
+      hasUpstreamQuotaExceeded: (threadId, turnId) => observed(threadId, turnId) === "quota",
       hasUpstreamStreamInterruption: (threadId, turnId) => observed(threadId, turnId) === "eof"
     };
   }
@@ -1358,10 +1361,12 @@ function unavailable(): Error { return new Error("The exact managed Provider rou
 
 async function writeUpstreamFailure(
   upstream: Response,
+  endpoint: URL,
   response: ServerResponse,
   signal: AbortSignal,
   assertCurrent: () => void,
   anthropic = false,
+  attempt?: ResponsesAttempt,
   account?: { providers: ProviderCatalogManager; route: ProviderInferenceRoute }
 ): Promise<void> {
   const upstreamStatus = upstream.status;
@@ -1375,6 +1380,12 @@ async function writeUpstreamFailure(
         body: upstream.body, sse: false, maximumBytes: UPSTREAM_ERROR_BODY_BYTES, signal: readSignal, assertCurrent
       })) {
         const root: unknown = JSON.parse(text);
+        if (isZhipuQuotaExceeded(upstreamStatus, endpoint, root)) {
+          billing = true;
+          error = { type: anthropic ? "billing_error" : "insufficient_quota", message: "The model provider quota is exhausted.",
+            ...(anthropic ? {} : { code: "insufficient_quota" }) };
+          break;
+        }
         if (upstreamStatus === 429) billing = isKeyBillingLimit(root);
         const modelFailure = !anthropic && codexModelRejection(upstreamStatus, text);
         if (modelFailure) {
@@ -1395,6 +1406,7 @@ async function writeUpstreamFailure(
   }
   signal.throwIfAborted();
   assertCurrent();
+  if (error?.code === "insufficient_quota") attempt?.observe("quota");
   if (account && [401, 402, 429, 529].includes(upstreamStatus)) {
     const delay = parseRetryAfterMs(upstream.headers.get("retry-after"), Date.now());
     account.providers.observeKeyRejection(account.route,

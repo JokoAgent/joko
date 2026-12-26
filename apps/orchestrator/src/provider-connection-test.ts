@@ -170,6 +170,12 @@ function extractErrorDetail(bodyText: string): string {
 const KEY_BILLING_CODES = new Set(["credit_balance_exhausted", "organization_spend_limit_exceeded",
   "project_spend_limit_exceeded", "organization_usage_limit_exceeded", "insufficient_quota"]);
 
+/** This provider-specific code is meaningful only on the dispatch origin. */
+export function isZhipuQuotaExceeded(status: number, endpoint: URL, body: unknown): boolean {
+  return status === 429 && endpoint.origin === "https://open.bigmodel.cn"
+    && object(body) && object(body.error) && (body.error.code === 1113 || body.error.code === "1113");
+}
+
 /** HTTP 429 can indicate a hard billing block. Free-form details never establish a durable hold. */
 export function isKeyBillingLimit(value: unknown): boolean {
   if (!object(value)) return false;
@@ -418,6 +424,13 @@ export async function testProviderEndpointConnection(
       };
     }
     const rawBody = await readBoundedErrorText(response);
+    if (response.status === 429) {
+      try {
+        if (isZhipuQuotaExceeded(response.status, targetUrl, JSON.parse(rawBody))) {
+          return { ok: false, code: "quota_exceeded", httpStatus: response.status, latencyMs, detail: "Zhipu 1113", modelId };
+        }
+      } catch { /* No complete structured quota code. */ }
+    }
     const code = classifyHttpFailure(response.status, rawBody, spec.requireGeneration);
     const retryAfterMs = code === "rate_limited"
       ? parseRetryAfterMs(response.headers.get("retry-after"), now())

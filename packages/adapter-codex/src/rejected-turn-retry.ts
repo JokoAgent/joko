@@ -20,7 +20,8 @@ export function nextRejectedTurnRetryClientId(previous: unknown, next: unknown):
 }
 
 /** Only exact native rejections qualify for an outer retry of the original input. */
-export function codexRejectedTurnKind(error: JsonValue | undefined): CodexRejectedTurnKind | undefined {
+export function codexRejectedTurnKind(error: JsonValue | undefined, quotaExceeded = false): CodexRejectedTurnKind | undefined {
+  if (quotaExceeded) return undefined;
   if (!isJsonObject(error)) return undefined;
   const tag = nativeTurnErrorTag(error);
   if (isCodexCapacityRejection(error)) return "capacity";

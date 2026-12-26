@@ -5621,6 +5621,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
               ? []
               : this.#translator.translate(method, params, runtime.state, {
                 hasUpstreamServerError: runtime.managedOperation?.lease?.hasUpstreamServerError,
+                hasUpstreamQuotaExceeded: runtime.managedOperation?.lease?.hasUpstreamQuotaExceeded,
                 hasUpstreamStreamInterruption: runtime.managedOperation?.lease?.hasUpstreamStreamInterruption,
                 observeNativeReconnect: !runtime.remote && runtime.runtimePolicy === "standard"
                   && runtime.pendingTurnStart === undefined && runtime.yieldContinuation === undefined
@@ -6282,8 +6283,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (method === "turn/started" && retry.startingNativeTurn && retry.turnId === undefined) retry.turnId = turnId;
     if (method === "error" && runtime.state.terminalTurnIds.has(turnId) && codexRejectedTurnKind(params["error"])) return "hold-error";
     if (retry.turnId !== turnId) return undefined;
+    const quotaExceeded = (method === "error" || method === "turn/completed")
+      && runtime.managedOperation?.lease?.hasUpstreamQuotaExceeded?.(runtime.threadId, turnId);
     if (method === "error" && (params["willRetry"] === false || params["willRetry"] === undefined)) {
-      const kind = codexRejectedTurnKind(params["error"]);
+      const kind = codexRejectedTurnKind(params["error"], quotaExceeded);
       if (kind && retry.confirmed && !retry.unsafe && (retry.kind === undefined || retry.kind === kind)) {
         retry.failure = kind;
         return "hold-error";
@@ -6296,7 +6299,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         return undefined;
       }
       const turn = parseTurn(params["turn"]);
-      const kind = codexRejectedTurnKind(turn.error);
+      const kind = codexRejectedTurnKind(turn.error, quotaExceeded);
       const backoff = kind === undefined ? undefined : codexRejectedTurnBackoff(kind, retry.attempts + 1);
       if (turn.status === "failed" && kind && retry.failure === kind
         && turn.items.every(item => item.type === "userMessage") && !runtime.nativeTasks.hasActiveTasks()

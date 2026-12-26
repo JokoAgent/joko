@@ -36,6 +36,8 @@ export interface ManagedProviderOperationLease {
   readonly claudeChildRequests?: (sessionId: string, taskId: string) => readonly ManagedClaudeChildRequest[];
   /** Private, short-lived evidence for the original Codex turn. Never a retry grant. */
   readonly hasUpstreamServerError?: (threadId: string, turnId: string) => boolean;
+  /** A provider-specific quota refusal on this root request excludes an outer rate-limit retry. */
+  readonly hasUpstreamQuotaExceeded?: (threadId: string, turnId: string) => boolean;
   /** A completed root Responses request may corroborate a successful native turn. */
   readonly completedResponse?: (threadId: string, turnId: string) => {
     readonly providerId: string; readonly modelId: string; readonly generationId: string;

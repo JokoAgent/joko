@@ -68,7 +68,7 @@ export function codexModelRejection(status: number | undefined, ...diagnostics: 
 }
 
 /** Only the category crosses the public boundary, including the untagged rejection from older servers. */
-export function publicNativeTurnError(error: unknown, observed?: "server_error" | "eof"): PublicError {
+export function publicNativeTurnError(error: unknown, observed?: "server_error" | "eof" | "quota"): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
   const tag = nativeTurnErrorTag(error);
   const details = variant !== undefined && tag !== undefined ? objectRecord(variant[tag]) : undefined;
@@ -85,8 +85,9 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
   // message alone is not evidence: an explicit provider error can copy it.
   const cleanEof = observed === "eof" && info === "other" && noDetails
     && record?.["message"] === "stream disconnected before completion: stream closed before response.completed";
+  const providerQuota = observed === "quota" && (status === 429 || tag === "usageLimitExceeded" || tag === "rateLimitExceeded");
   const code = isCodexPolicyRejection(error) ? "CONTENT_POLICY"
-    : tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
+    : providerQuota || tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
     : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
     : modelFailure === "user_model_access_denied" ? "CODEX_MODEL_ACCESS_DENIED"
@@ -109,7 +110,7 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     AUTH_REQUIRED: "Codex authentication is required.",
     CODEX_MODEL_ACCESS_DENIED: "This connection cannot access the selected model.",
     CODEX_MODEL_UNAVAILABLE: "The selected model is unavailable on this connection.",
-    QUOTA_EXCEEDED: "The active Codex account reached its usage limit.",
+    QUOTA_EXCEEDED: providerQuota ? "The model provider quota is exhausted." : "The active Codex account reached its usage limit.",
     SESSION_BUDGET_EXCEEDED: "The Codex task reached its session budget.",
     BILLING_ERROR: "The Codex account requires billing attention.",
     RATE_LIMITED: "The Codex provider temporarily limited requests.",
@@ -124,9 +125,10 @@ export function publicNativeTurnError(error: unknown, observed?: "server_error" 
     code,
     message: messages[code],
     phase: "stream",
-    retryable: !changeModel && !["AUTH_REQUIRED", "CONTEXT_OVERFLOW", "INVALID_REQUEST", "CONTENT_POLICY", "SANDBOX_ERROR", "SESSION_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code),
+    retryable: !providerQuota && !changeModel && !["AUTH_REQUIRED", "CONTEXT_OVERFLOW", "INVALID_REQUEST", "CONTENT_POLICY", "SANDBOX_ERROR", "SESSION_BUDGET_EXCEEDED", "BILLING_ERROR"].includes(code),
     stateMayHaveChanged: true,
-    recovery: changeModel ? "Choose an available model and retry the original input."
+    recovery: code === "QUOTA_EXCEEDED" && providerQuota ? "Check the provider quota or choose another available model."
+      : changeModel ? "Choose an available model and retry the original input."
       : code === "AUTH_REQUIRED"
       ? "Sign in to the Codex account and explicitly retry the queued input."
       : "Inspect the durable timeline and explicitly retry only if another native turn is safe."

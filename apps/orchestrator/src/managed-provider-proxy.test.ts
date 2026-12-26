@@ -1604,6 +1604,43 @@ describe("Managed Provider native proxy", () => {
     } finally { await adapter.dispose(); await f.dispose(); }
   }, 60_000);
 
+  it.each(["openai-responses", "openai-completions", "anthropic-messages"] as const)(
+    "preserves bounded upstream error categories for Zhipu quota only on the dispatch origin (%s)", async protocol => {
+      const claude = protocol === "anthropic-messages";
+      for (const host of ["open.bigmodel.cn", "open.bigmodel.cn.example"]) {
+        const f = await fixture(false, protocol, "glm", null, claude ? "anthropic-messages" : undefined,
+          { baseUrl: "https://" + host + "/api/paas/v4", modelId: "model" });
+        try {
+          const binding = await f.port.prepare(f.owner);
+          const lease = await binding.activate({ operationId: "quota", signal: new AbortController().signal, assertCurrent() {} });
+          const request = async (code: number, delegated = false) => {
+            f.reject(429, JSON.stringify({ error: { code, message: "private account details" } }));
+            const response = await fetch(binding.baseUrl + (claude ? "/v1/messages" : "/responses"), {
+              method: "POST", headers: { authorization: "Bearer " + f.token, "content-type": "application/json",
+                "thread-id": "thread", "x-codex-turn-metadata": JSON.stringify({ thread_id: "thread", turn_id: "turn", request_kind: "turn" }),
+                ...(delegated ? { "x-openai-subagent": "other" } : {}) },
+              body: JSON.stringify(claude ? { model: "model", messages: [{ role: "user", content: "q" }], max_tokens: 4 }
+                : { model: "model", input: "q" })
+            });
+            expect(response.status).toBe(429);
+            const body = await response.text();
+            expect(body).not.toContain("private");
+            return JSON.parse(body).error;
+          };
+          const official = host === "open.bigmodel.cn";
+          expect(await request(1113)).toMatchObject(official ? { type: claude ? "billing_error" : "insufficient_quota" } : { type: "api_error" });
+          expect(lease.hasUpstreamQuotaExceeded?.("thread", "turn")).toBe(official && !claude);
+          expect(lease.hasUpstreamQuotaExceeded?.("thread", "other")).toBe(false);
+          expect(await request(1302)).toMatchObject({ type: "api_error" });
+          expect(lease.hasUpstreamQuotaExceeded?.("thread", "turn")).toBe(false);
+          await request(1113, true);
+          expect(lease.hasUpstreamQuotaExceeded?.("thread", "turn")).toBe(false);
+          lease.release();
+          binding.dispose();
+        } finally { await f.dispose(); }
+      }
+    });
+
   it.each([
     ["openai-responses", undefined, "/responses"],
     ["openai-completions", undefined, "/responses"],

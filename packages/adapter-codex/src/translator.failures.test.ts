@@ -28,6 +28,21 @@ const failures: readonly [string, JsonValue, string][] = [
 ];
 
 describe("native failure signals at the public event boundary", () => {
+  it("uses only the active root request to distinguish quota exhaustion from a retryable 429", () => {
+    const translator = new CodexEventTranslator();
+    const evidence = { hasUpstreamQuotaExceeded: (thread: string, turn: string) => thread === "thread" && turn === "original" };
+    const error = { message: "private HTTP 429", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } };
+    for (const id of ["original", "later"]) {
+      const state = createTranslatorState("thread");
+      state.activeTurnId = id;
+      const result = translator.translate("turn/completed", { threadId: "thread", turn: { id, status: "failed", items: [], error } }, state, evidence);
+      expect(result[0]).toMatchObject({ type: "error", error: id === "original"
+        ? { code: "QUOTA_EXCEEDED", retryable: false } : { code: "RATE_LIMITED", retryable: true } });
+      expect(JSON.stringify(result)).not.toContain("private");
+      expect(codexRejectedTurnKind(error, id === "original")).toBe(id === "original" ? undefined : "rate-limit");
+    }
+  });
+
   it.each([
     [403, '{"error":{"code":"user_model_access_denied"}}', "CODEX_MODEL_ACCESS_DENIED"],
     [403, "User not allowed to access model private", "CODEX_MODEL_ACCESS_DENIED"],

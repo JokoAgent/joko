@@ -435,14 +435,15 @@ function unsupportedMention(): Error {
   });
 }
 
-type ManagedResponsesEvidence = Pick<ManagedProviderOperationLease, "hasUpstreamServerError" | "hasUpstreamStreamInterruption">;
+type ManagedResponsesEvidence = Pick<ManagedProviderOperationLease, "hasUpstreamServerError" | "hasUpstreamStreamInterruption" | "hasUpstreamQuotaExceeded">;
 
 function observedResponseFailure(
   state: TranslatorState, threadId: unknown, turnId: unknown, evidence: ManagedResponsesEvidence
-): "server_error" | "eof" | undefined {
+): "server_error" | "eof" | "quota" | undefined {
   if (typeof threadId !== "string" || threadId !== state.threadId
     || typeof turnId !== "string" || turnId !== state.activeTurnId) return undefined;
   if (evidence.hasUpstreamServerError?.(threadId, turnId)) return "server_error";
+  if (evidence.hasUpstreamQuotaExceeded?.(threadId, turnId)) return "quota";
   return evidence.hasUpstreamStreamInterruption?.(threadId, turnId) ? "eof" : undefined;
 }
 
