@@ -1134,7 +1134,12 @@ describe("session host, durable events, and reconnect semantics", () => {
     await search.press("Enter");
     await page.waitForFunction(sessionId => decodeURIComponent(location.hash).includes(sessionId), pinnedId);
 
-    await page.locator(".sidebar__collapse").click();
+    const collapse = page.locator(".sidebar__collapse");
+    expect(await collapse.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })).toBe(true);
+    await collapse.click();
     const railTrigger = page.locator("[data-sidebar-rail-trigger='projects']");
     const railProjects = page.locator(".sidebar-rail-panel[data-sidebar-rail-panel-level='1']");
     const railProject = railProjects.locator("[data-project-header]").filter({ hasText: displayName });

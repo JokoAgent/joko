@@ -111,6 +111,12 @@ export function SidebarHoverCard<TElement extends HTMLElement>({
     const panel = panelRef.current;
     const ownerWindow = anchor?.ownerDocument.defaultView;
     if (anchor === null || panel === null || ownerWindow === null || ownerWindow === undefined) return;
+    // Search keeps the list mounted to restore its scroll position. Its portal
+    // must not follow the hidden row's empty rect onto the navigation controls.
+    if (anchor.closest("[hidden]")) {
+      close();
+      return;
+    }
     const anchorRect = anchor.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
     const panelWidth = panelRect.width || panel.offsetWidth;
@@ -132,7 +138,7 @@ export function SidebarHoverCard<TElement extends HTMLElement>({
       left: Math.max(VIEWPORT_PADDING, Math.min(left, ownerWindow.innerWidth - VIEWPORT_PADDING - panelWidth)),
       top: Math.max(VIEWPORT_PADDING, Math.min(top, ownerWindow.innerHeight - VIEWPORT_PADDING - panelHeight))
     });
-  }, [placement]);
+  }, [close, placement]);
 
   useLayoutEffect(() => {
     if (!open) {
