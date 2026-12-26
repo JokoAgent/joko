@@ -20147,6 +20147,101 @@ describe("SessionHost", () => {
     ]);
   });
 
+  it.each(["body_limit", "item_limit"] as const)("rebuilds a Pi request limit once at the next fresh prompt (%s)", async failure => {
+    const adapter = new NativeContextRecoveryFakeAdapter([failure, "success", "success"]);
+    vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
+    const { host, store, connection } = await createFixture(adapter);
+    const { sessionId } = (await host.createSession({ operationId: "create-size", connection, targetId: "target-one",
+      title: "Request size", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const send = (operationId: string, text: string) => host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const first = send("size-source", "Inspect both pages");
+    await eventually(() => store.getQueueItem(first.queueItemId).state === "failed");
+    const original = store.getSession(sessionId).descriptor.binding;
+    expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+    expect(adapter.sequence).toEqual(["send:Inspect both pages"]);
+    const next = send("size-next", "Finish page two");
+    await eventually(() => store.getQueueItem(next.queueItemId).state === "completed");
+    expect(adapter.rebuildInputs).toHaveLength(1);
+    const handoff = adapter.rebuildInputs[0]!.handoff;
+    expect(handoff).toContain("Inspect both pages");
+    expect(handoff).not.toContain("Finish page two");
+    if (failure === "item_limit") {
+      expect(handoff).toContain("report.txt");
+      expect(handoff).toContain("Page one done");
+    }
+    expect(store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(original.generation);
+    expect(store.listEvents({ sessionId }).filter(event => event.payload.type === "context_rebuild").map(event => event.payload))
+      .toEqual([expect.objectContaining({ sourceRunId: first.runId, replayScheduled: false, handoff })]);
+    const later = send("size-later", "New topic");
+    await eventually(() => store.getQueueItem(later.queueItemId).state === "completed");
+    expect(store.getQueueItem(first.queueItemId).state).toBe("failed");
+    expect(adapter.sequence).toEqual(["send:Inspect both pages", "rebuild", "send:Finish page two", "send:New topic"]);
+  });
+
+  it.each(["cancel", "revoke", "restart"])("rechecks the Pi request limit and its queue owner before publishing (%s)", async scenario => {
+    const adapter = new NativeContextRecoveryFakeAdapter(["item_limit", "success"]);
+    vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
+    const { host, artifacts, store, connection } = await createFixture(adapter);
+    const { sessionId } = (await host.createSession({ operationId: "create-size", connection, targetId: "target-one",
+      title: "Request size", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const send = (operationId: string, text: string) => host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const first = send("size-source", "Inspect both pages");
+    await eventually(() => store.getQueueItem(first.queueItemId).state === "failed");
+    const original = store.getSession(sessionId).descriptor.binding;
+    const rebuild = adapter.rebuildContext.bind(adapter);
+    const gate = new AsyncGate();
+    vi.spyOn(adapter, "rebuildContext").mockImplementationOnce(async (input, context) => {
+      gate.enter();
+      await gate.wait;
+      if (scenario === "restart") throw new Error("Temporary preparation failure.");
+      return rebuild(input, context);
+    });
+    const next = send("size-next", "Finish page two");
+    await gate.entered;
+    if (scenario === "cancel") store.cancelQueueItem({ queueItemId: next.queueItemId, connectionId: connection.id, traceId: "stop" });
+    if (scenario === "revoke") store.revokeConnection(connection.id);
+    gate.release();
+    await eventually(() => !store.findPendingContextRebuild(sessionId));
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(original);
+    expect(store.listEvents({ sessionId }).some(event => event.payload.type === "context_rebuild")).toBe(false);
+    expect(adapter.sequence).not.toContain("send:Finish page two");
+    if (scenario !== "restart") return;
+    expect(store.getQueueItem(next.queueItemId).state).toBe("accepted");
+    await host.dispose();
+    const cold = new NativeContextRecoveryFakeAdapter(["success"]);
+    vi.spyOn(cold, "describe").mockResolvedValue({ ...await cold.describe(), adapterKind: "pi" });
+    const resumed = new SessionHost(store, artifacts, [cold]);
+    cleanups.push(() => resumed.dispose());
+    await resumed.initialize();
+    resumed.requestQueueDrain(sessionId);
+    await eventually(() => store.getQueueItem(next.queueItemId).state === "completed");
+    expect(cold.sequence).toEqual(["rebuild", "send:Finish page two"]);
+    expect(cold.rebuildInputs[0]?.handoff).toContain("Page one done");
+  });
+
+  it.each(["answered", "command", "other engine", "another error"])("ignores an unrelated Pi request limit (%s)", async scenario => {
+    const adapter = new NativeContextRecoveryFakeAdapter(["body_limit", "success"]);
+    if (scenario !== "other engine") vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
+    const { host, store, connection } = await createFixture(adapter);
+    const { sessionId } = (await host.createSession({ operationId: "create-size", connection, targetId: "target-one",
+      title: "Request size", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const send = (operationId: string, text: string) => host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const first = send("size-source", "Inspect both pages");
+    await eventually(() => store.getQueueItem(first.queueItemId).state === "failed");
+    if (scenario === "answered") appendSessionEvent(store, sessionId, "answered", Date.now(),
+      { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Done" }] });
+    if (scenario === "another error") appendSessionEvent(store, sessionId, "later-error", Date.now(),
+      { type: "error", terminal: false, error: { ...store.getRun(first.runId).descriptor.error!, code: "ANOTHER_ERROR" } });
+    const next = send("size-next", scenario === "command" ? "/help" : "Next page");
+    await eventually(() => store.getQueueItem(next.queueItemId).state === "completed");
+    expect(adapter.rebuildInputs).toHaveLength(0);
+    expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+  });
+
   it("does not automatically replay a context failure after assistant output", async () => {
     const adapter = new NativeContextRecoveryFakeAdapter(["context_overflow_with_output", "success"]);
     const fixture = await createFixture(adapter);
@@ -22051,6 +22146,8 @@ class HeldMessageDeleteFakeAdapter extends MessageDeleteFakeAdapter {
 }
 
 type NativeContextRecoveryBehavior =
+  | "body_limit"
+  | "item_limit"
   | "context_overflow"
   | "context_overflow_with_output"
   | "prompt_timeout"
@@ -22086,6 +22183,10 @@ class NativeContextRecoveryFakeAdapter extends MessageDeleteFakeAdapter {
       role: "user",
       blocks: [{ kind: "text", text: input.text }]
     });
+    if (behavior === "item_limit") {
+      await context.emit({ type: "tool_start", callId: "inspect", name: "read", input: '{"path":"report.txt"}' });
+      await context.emit({ type: "tool_result", callId: "inspect", name: "read", output: "Page one done", isError: false });
+    }
     if (behavior === "context_overflow_with_output") {
       await context.emit({ type: "text_delta", blockId: "partial-overflow-output", delta: "partial observable answer" });
       await context.emit({
@@ -22098,7 +22199,7 @@ class NativeContextRecoveryFakeAdapter extends MessageDeleteFakeAdapter {
       type: "error",
       terminal: true,
       error: {
-        code: "CONTEXT_OVERFLOW",
+        code: behavior === "body_limit" ? "PI_REQUEST_BODY_LIMIT" : behavior === "item_limit" ? "PI_INPUT_ITEM_LIMIT" : "CONTEXT_OVERFLOW",
         message: "The provider rejected a request beyond the context window.",
         phase: "stream",
         retryable: false,

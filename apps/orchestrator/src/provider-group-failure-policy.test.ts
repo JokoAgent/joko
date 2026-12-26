@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import { decideProviderGroupFailure } from "./provider-group-failure-policy.js";
 
+it.each(["PI_REQUEST_BODY_LIMIT", "PI_INPUT_ITEM_LIMIT"])("keeps a Pi request limit on the original route (%s)", code => {
+  expect(decideProviderGroupFailure({ code, message: "Too many items." }, "run")).toEqual({ action: "stay", why: "context" });
+});
+
 it.each([
   ["UPSTREAM_OVERLOADED", "overload"], ["SERVER_OVERLOADED", "overload"], ["RATE_LIMITED", "usage-limit"], ["QUOTA_EXCEEDED", "usage-limit"],
   ["BILLING_ERROR", "usage-limit"], ["AUTH_REQUIRED", "auth"]

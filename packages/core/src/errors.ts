@@ -1,5 +1,10 @@
 import type { PublicError } from "./types.js";
 
+/** Unlike a token overflow these rejections never authorize prompt replay. */
+export function isPiRequestLimit(code: string | undefined): boolean {
+  return code === "PI_REQUEST_BODY_LIMIT" || code === "PI_INPUT_ITEM_LIMIT";
+}
+
 export class JokoError extends Error {
   readonly publicError: PublicError;
 

@@ -21,13 +21,14 @@ import { PI_OUTPUT_LIMIT, PiAdapterError, piError, redactManagedSecrets, redacte
 import { isPiCompactionNoopEvent } from "./compaction.js";
 import type { PiNativeHistoryEntry } from "./native-history.js";
 import { isRecord, type PiRpcEvent } from "./protocol.js";
+import { piRequestLimit, type RequestLimit } from "./request-limit.js";
 import { projectMessageGenerationTiming, projectMessageUsage } from "./message-usage.js";
 import { isPrivateMemoryToolName, privatePiToolInput, PRIVATE_MEMORY_RESULT } from "./private-tool-content.js";
 import { projectPiSubagentActivity, type ProjectedPiSubagentActivity } from "./subagent-progress.js";
 
 const INLINE_OUTPUT_LIMIT = 256 * 1024;
 
-type ProviderFailureKind = "content_policy" | "context_overflow" | "stream_interrupted" | "upstream_overload" | "tls_certificate_error" | "generic";
+type ProviderFailureKind = RequestLimit | "content_policy" | "context_overflow" | "stream_interrupted" | "upstream_overload" | "tls_certificate_error" | "generic";
 
 const COMPACTION_IDENTITY_STATUS_KEY = "joko-compaction-identity/v1";
 
@@ -441,10 +442,12 @@ export class PiEventTranslator {
           const diagnostic = typeof record.finalError === "string" && record.finalError.trim() !== ""
             ? record.finalError : pending?.message ?? "Pi retry attempts were exhausted";
           const finalMessage = redactManagedSecrets(diagnostic, this.#redactValues);
-          const finalKind = classifyProviderFailure(finalMessage, diagnostic);
+          const finalKind = classifyProviderFailure(finalMessage, diagnostic, this.#context.modelSelection?.providerId);
           terminalFailure = {
             message: finalMessage,
-            kind: finalKind === "generic" && pending !== undefined ? pending.kind : finalKind
+            kind: finalKind === "generic" && pending !== undefined
+              && (pending.kind !== "input_item_limit" && pending.kind !== "request_body_limit" || diagnostic === pending.message)
+              ? pending.kind : finalKind
           };
         }
         const exhaustedError = terminalFailure === undefined
@@ -611,7 +614,7 @@ export class PiEventTranslator {
         this.#pendingAssistantError = {
           message,
           metadata,
-          kind: refusal ? "content_policy" : classifyProviderFailure(message, diagnostic)
+          kind: refusal ? "content_policy" : classifyProviderFailure(message, diagnostic, this.#context.modelSelection?.providerId)
         };
       } else {
         this.#pendingAssistantError = undefined;
@@ -1209,8 +1212,10 @@ export function isTlsCertificateProviderError(message: string): boolean {
 const RESPONSE_STREAM_INTERRUPTED_RE = /Response API in-stream error/iu;
 const UPSTREAM_OVERLOAD_RE = /\bat capacity\b|\boverloaded_error\b|\b529\b/iu;
 
-function classifyProviderFailure(message: string, diagnostic = message): ProviderFailureKind {
+function classifyProviderFailure(message: string, diagnostic = message, providerId?: string): ProviderFailureKind {
   if (isProviderRefusalError(diagnostic)) return "content_policy";
+  const limit = piRequestLimit(diagnostic, providerId);
+  if (limit) return limit;
   if (isContextOverflowProviderError(message)) return "context_overflow";
   if (RESPONSE_STREAM_INTERRUPTED_RE.test(message)) return "stream_interrupted";
   if (UPSTREAM_OVERLOAD_RE.test(message)) return "upstream_overload";
@@ -1634,6 +1639,12 @@ function classifiedProviderError(
 ): PublicError {
   if (kind === "content_policy") {
     return publicError("CONTENT_POLICY", "The model provider declined this response.", phase, false);
+  }
+  if (kind === "request_body_limit" || kind === "input_item_limit") {
+    const error = kind === "request_body_limit"
+      ? publicError("PI_REQUEST_BODY_LIMIT", "The provider rejected the size of the request body.", phase, false)
+      : publicError("PI_INPUT_ITEM_LIMIT", "The provider rejected the number of input items.", phase, false);
+    return { ...error, recovery: "Send a new prompt with fewer attachments. Inspect completed work before repeating any actions." };
   }
   const code = kind === "context_overflow"
     ? "CONTEXT_OVERFLOW"

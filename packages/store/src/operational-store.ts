@@ -19,6 +19,7 @@ import { guardOperationalDatabase, isOperationalSqliteCorruption } from "./opera
 import { TaskShareStore, taskShareQueueLockOwner, type TaskShareGuestProof } from "./task-share-store.js";
 import {
   CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION,
+  isPiRequestLimit,
   isInternalContinuation,
   captureModelPriceReference,
   matchExplicitConversationSearchText,
@@ -14029,6 +14030,20 @@ export class OperationalStore {
     ).changes) === 1);
   }
 
+  /** A request limit is re-derived from the terminal event before a fresh
+   * prompt. A cancelled prompt must not leave the task locked for deletion,
+   * manual restart or the next owner. Never discard an in-flight claim. */
+  retireRequestLimitPreparation(sessionId: string, sourceRunId: string): boolean {
+    return this.write(() => {
+      const current = this.findPendingContextRebuild(sessionId);
+      if (current?.state !== "pending" || current.reason !== "context_overflow" || current.replaySafe
+        || current.sourceInputPending || current.sourceRunId !== sourceRunId
+        || !isPiRequestLimit(this.getRun(sourceRunId).descriptor.error?.code)) return false;
+      return Number(this.database.prepare("DELETE FROM session_context_rebuilds WHERE session_id = ? AND revision = ?")
+        .run(sessionId, asSqlInteger(current.revision)).changes) === 1;
+    });
+  }
+
   completePendingContextRebuild(input: {
     readonly sessionId: string;
     readonly claimToken: string;
@@ -14066,8 +14081,11 @@ export class OperationalStore {
           && current.descriptor.remoteWorkspace === undefined
           && this.getTarget(current.descriptor.targetId).descriptor.remoteWorkspace === undefined
           && this.getBackend(current.descriptor.backendId).descriptor.adapterKind === "pi";
-        if (pending.reason !== "message_deletion" || (input.restoreRuntimeHandoff !== true && !piNativeHandoff)) {
-          throw new StoreError("Retained context history requires its exact message deletion rebuild.");
+        const requestRecovery = pending.reason === "context_overflow" && !pending.replaySafe && !pending.sourceInputPending
+          && pending.sourceRunId !== undefined && isPiRequestLimit(this.getRun(pending.sourceRunId).descriptor.error?.code)
+          && piNativeHandoff;
+        if (!requestRecovery && (pending.reason !== "message_deletion" || (input.restoreRuntimeHandoff !== true && !piNativeHandoff))) {
+          throw new StoreError("Retained context history requires its exact native rebuild.");
         }
         this.saveRetainedSessionContextCursors(input.sessionId, input.retainContextEventCursors, at);
       }
@@ -14643,6 +14661,11 @@ export class OperationalStore {
       params.push(query.emittedBefore);
     }
     if (query.includeTombstoned !== true) clauses.push("tombstone.event_id IS NULL");
+    if (query.contextRecoveryTailOnly) {
+      clauses.push("(json_extract(event.payload_json, '$.payload.type') IN " +
+        "('message_complete', 'text_delta', 'error', 'context_rebuild', 'native_session_changed', 'runtime_handoff', 'tool_start', 'tool_result') " +
+        "OR (json_extract(event.payload_json, '$.payload.type') = 'done' AND json_extract(event.payload_json, '$.payload.outcome') <> 'failed'))");
+    }
     if (query.messageHttpsOnly === true) {
       const message = `json_extract(event.payload_json, '$.payload.type') = 'message_complete' AND event.payload_json LIKE '%https://%' AND EXISTS (
         SELECT 1 FROM json_each(event.payload_json, '$.payload.blocks') AS block

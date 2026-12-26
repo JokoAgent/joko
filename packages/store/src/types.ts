@@ -1570,6 +1570,8 @@ export interface EventQuery {
   readonly activeNativeTimeline?: boolean;
   /** Select complete messages before applying the page limit. */
   readonly messageCompleteOnly?: boolean;
+  /** Latest conversation boundary, ignoring bookkeeping and queue admission. */
+  readonly contextRecoveryTailOnly?: boolean;
   /** Select candidate HTTPS references in complete message text before paging. */
   readonly messageHttpsOnly?: boolean;
   /** Include card replacements in the same cursor scan used for task PR discovery. */

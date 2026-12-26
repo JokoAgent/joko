@@ -4,7 +4,7 @@ import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, supportsConversationOutput, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
-import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
+import { isPiRequestLimit, MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_OBSERVED_ASSISTANT_FIELD,
   parseNativeModelUsage, parseNativeUsageRequests, VOICE_DICTATION_INPUT_NOTE, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
@@ -18518,13 +18518,73 @@ export class SessionHost {
     return binding;
   }
 
-  private async rebuildPendingContextBeforeDispatch(sessionId: string): Promise<boolean> {
-    const pending = this.#store.findPendingContextRebuild(sessionId);
+  /** Byte and item limits are properties of the previous native history, not
+   * evidence that repeating its last request would be safe or useful. */
+  #piLimitSource(stored: StoredSession, next: QueueItemRecord): QueueItemRecord | undefined {
+    const store = this.#store;
+    const { id, binding, backendId, targetId, remoteWorkspace } = stored.descriptor;
+    const backend = store.getBackend(backendId).descriptor;
+    if (backend.adapterKind !== "pi" || backend.capabilities.get("model.remote_execution")?.supported || remoteWorkspace
+      || next.disposition !== "prompt" || next.body.nativeSteerTarget || next.body.backgroundCommandContinuation
+      || /^\s*(?:\/|\[UI_ACTION_TRIGGER\])/u.test(next.body.text) || hasTurnRouteOverrides(next.executionOverrides)) return;
+    const tail = store.listEvents({ sessionId: id, order: "desc", limit: 1, contextRecoveryTailOnly: true })[0];
+    if (!tail || tail.payload.type !== "error" || !tail.payload.terminal || !isPiRequestLimit(tail.payload.error.code)
+      || !tail.runId || tail.generation !== binding.generation || tail.backendId !== backendId || tail.targetId !== targetId) return;
+    const source = store.findQueueItemByRunId(id, tail.runId);
+    const failed = store.getRun(tail.runId).descriptor;
+    if (!source || source.state !== "failed" || source.disposition !== "prompt" || source.attemptId !== tail.attemptId
+      || failed.state !== "failed" || failed.activeAttemptId !== tail.attemptId || failed.error?.code !== tail.payload.error.code
+      || store.getRun(next.runId).descriptor.parentRunId || store.findRunByParentId(tail.runId)
+      || store.findMessagingInboundRequestByRunId(tail.runId)?.protectedContent
+      || store.findMessagingInboundRequestByRunId(next.runId)?.protectedContent
+      || store.findObjective(id) || store.findCollaborationWorkerBySession(id) || store.findActiveCollaborationGoalByLeadSession(id)
+      || store.findPendingSessionLifecycleCleanup(id) || isExtensionTaskControlled(store, id)
+      || new TaskShareStore(store).list().some(share => share.sessionId === id && share.status === "active")
+      || this.#runtimeHandoffs.read(id)?.pending || this.#providerGroupRecoveries.has(id)
+      || this.#hasHeldProviderGroupRecovery(id) || this.hasLocalAgentVisibleRuntime(id)
+      || store.hasActiveSessionBackgroundTasks(id) || this.#backgroundTasks.get(id)?.size || this.#nativeCompactions.has(id)
+      || store.listToolLeases({ sessionId: id, activeOnly: true }).length || !this.#engineAccountQueueCurrent(id, next.id)) return;
+    const target = store.getTarget(targetId);
+    if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)) return;
+    const partner = store.sessionCreationServiceKind(id) === "partner" && this.#partnerSessionPolicy(id)?.status === "ready";
+    if (!partner && !this.isOrdinaryLocalSession(stored)) return;
+    const owned = (item: QueueItemRecord) => {
+      if (partner && this.#trustedMessageInput(item)) return true;
+      const owner = store.getOperation(item.operationId).connectionId;
+      return owner !== undefined && store.getConnection(owner).state === "active" && this.isOwnerRunInput(item)
+        && !store.findSetting("session", id, `mcp_app_queue:${item.id}`)
+        && !store.findSetting("session", id, `extension_card_queue:${item.id}`);
+    };
+    if (!owned(source) || !owned(next) || contextRecoveryEvidence(store, id, tail.runId).hasExternalDispatchOwner) return;
+    return source;
+  }
+
+  private async rebuildPendingContextBeforeDispatch(sessionId: string, next?: QueueItemRecord): Promise<boolean> {
+    let pending = this.#store.findPendingContextRebuild(sessionId);
+    const resumeLimit = pending?.reason === "context_overflow" && pending.sourceRunId !== undefined
+      && isPiRequestLimit(this.#store.getRun(pending.sourceRunId).descriptor.error?.code);
+    const limitInput = next && (pending === undefined || resumeLimit) ? next : undefined;
+    const limitSource = limitInput && this.#piLimitSource(this.#store.getSession(sessionId), limitInput);
+    if (resumeLimit && (!limitSource || limitSource.id !== pending?.sourceQueueItemId)) {
+      if (!pending?.sourceRunId || !this.#store.retireRequestLimitPreparation(sessionId, pending.sourceRunId)) return false;
+      pending = undefined;
+    }
+    if (!pending && limitSource) {
+      pending = this.#store.armPendingContextRebuild({
+        sessionId, reason: "context_overflow", sourceRunId: limitSource.runId, sourceQueueItemId: limitSource.id,
+        operationId: limitSource.operationId, replaySafe: false, sourceInputPending: false
+      });
+    }
     if (pending === undefined) return true;
     if (pending.state !== "pending") return false;
     if (pending.replaySafe && !this.ensureContextOverflowReplay(sessionId)) return false;
     const claim = this.#store.claimPendingContextRebuild(sessionId);
     if (claim === undefined) return false;
+    const releaseClaim = () => this.#store.transaction(store => {
+      if (store.releasePendingContextRebuild(sessionId, claim.claimToken) && limitSource) {
+        store.retireRequestLimitPreparation(sessionId, limitSource.runId);
+      }
+    });
     const active = this.#active.get(sessionId);
     const stored = this.#store.getSession(sessionId);
     let sideEffectLease: ActiveBackendSideEffectLease | undefined;
@@ -18549,7 +18609,7 @@ export class SessionHost {
     } catch {
       sideEffectLease?.release();
       releaseBackendAdmission?.();
-      this.#store.releasePendingContextRebuild(sessionId, claim.claimToken);
+      releaseClaim();
       return false;
     }
     try {
@@ -18565,7 +18625,10 @@ export class SessionHost {
       if (rebuild === undefined && claim.reason !== "manual_restart" && !deletionHandoff) {
         throw new StoreError("The Backend cannot replace an unhealthy native context.");
       }
-      const { retainedEventCursors, ...rebuildInput } = contextRebuildInput(this.#store, sessionId, claim);
+      const limitContext = limitSource
+        ? this.contextFor(stored, undefined, undefined, claim.latestDeletionOperationId, undefined, backendInstanceGeneration) : undefined;
+      const { retainedEventCursors, ...rebuildInput } = contextRebuildInput(this.#store, sessionId, claim, undefined,
+        limitContext && limitInput && { prompt: limitInput.body.text, window: this.#runtimeHandoffWindow(limitContext, limitContext.modelSelection) });
       if (deletionHandoff) assertMessageDeletionHandoffBound(rebuildInput.handoff);
       const nextBinding = prepareRestart !== undefined
         ? await prepareRestart.call(adapter, { ...this.contextFor(stored, undefined, undefined,
@@ -18591,6 +18654,10 @@ export class SessionHost {
       );
       if (sideEffectLease !== undefined) this.assertActiveBackendSideEffectLease(sideEffectLease);
       else this.assertCurrentAdapterGeneration(stored.descriptor.backendId, adapter, backendInstanceGeneration);
+      if (limitSource && limitInput && (this.#store.getQueueItem(limitInput.id).revision !== limitInput.revision
+        || this.#piLimitSource(this.#store.getSession(sessionId), limitInput)?.id !== claim.sourceQueueItemId)) {
+        throw new StoreError("The original request limit or its recovery owner changed.");
+      }
       if (
         nextBinding.opaqueRef === stored.descriptor.binding.opaqueRef ||
         nextBinding.generation <= stored.descriptor.binding.generation
@@ -18609,7 +18676,7 @@ export class SessionHost {
           handoff: rebuildInput.handoff,
           restoreRuntimeHandoff: prepareRestart !== undefined || rebuild === undefined,
           // Pi carries the surviving history in a hidden native handoff, not hydrated Product rows.
-          ...(deletionHandoff || localPiDeletion ? { retainContextEventCursors: retainedEventCursors } : {}),
+          ...(deletionHandoff || localPiDeletion || limitSource ? { retainContextEventCursors: retainedEventCursors } : {}),
           replayScheduled: claim.replaySafe && this.hasContextOverflowReplay(claim),
           traceId: `context-rebuild:${claim.latestDeletionOperationId}`
         });
@@ -18644,7 +18711,7 @@ export class SessionHost {
       }
       this.#nativeCompactions.delete(sessionId);
       this.clearTurnOverrideLeases(sessionId);
-      this.#store.releasePendingContextRebuild(sessionId, claim.claimToken);
+      releaseClaim();
       this.recordFailure("native_context_rebuild", error);
       return false;
     } finally {
@@ -19063,7 +19130,7 @@ export class SessionHost {
         // The accepted prompt remains durable while the old native context is
         // replaced. A failed rebuild releases only its claim and exits; the
         // queue item is never moved to dispatching or dropped.
-        if (!await this.rebuildPendingContextBeforeDispatch(sessionId)) return;
+        if (!await this.rebuildPendingContextBeforeDispatch(sessionId, pending)) return;
         if (this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return;
         pending = this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0];
         if (pending === undefined) return;
@@ -24446,7 +24513,8 @@ function contextRebuildInput(
   store: OperationalStore,
   sessionId: string,
   pending: Pick<PendingContextRebuild, "reason" | "latestDeletionOperationId" | "sourceInputPending" | "sourceRunId" | "replaySafe">,
-  excluded?: ReadonlySet<string>
+  excluded?: ReadonlySet<string>,
+  requestLimit?: { readonly prompt: string; readonly window?: number }
 ): ContextRebuildInput & { readonly retainedEventCursors: readonly bigint[] } {
   const binding = store.getSession(sessionId).descriptor.binding;
   const retained = store.getRetainedSessionContextCursors(sessionId);
@@ -24469,6 +24537,21 @@ function contextRebuildInput(
   const survivingTimeline = sourceBoundary < 0
     ? activeTimeline
     : activeTimeline.slice(0, sourceBoundary);
+  if (requestLimit) {
+    const shares = new TaskShareStore(store);
+    const projected = sessionHandoffMessages(survivingTimeline, {
+      findInteraction: id => store.findInteraction(id),
+      isGuest: event => event.operationId !== undefined && shares.getAuthorForOperation(event.operationId)?.sessionId === sessionId
+    }).filter(row => row.role !== "error" || row.providerRefusal);
+    if (!projected.some(row => row.role === "user")) throw new StoreError("The rejected prompt has no surviving user history.");
+    const label = store.getBackend(store.getSession(sessionId).descriptor.backendId).descriptor.displayName;
+    const limits = { sessionId, targetContextWindow: requestLimit.window, maxUtf8Bytes: 512 * 1024 };
+    const note = buildSessionHandoff(projected, { ...limits, fromLabel: label, toLabel: label, mode: "full", includeToolResults: true });
+    const handoff = fitSessionHandoffForInput(note.handoff, { ...limits, input: requestLimit.prompt });
+    if (!handoff) throw new StoreError("The request leaves no room for a safe handoff.");
+    return { reason: pending.reason, messages: [], handoff,
+      retainedEventCursors: survivingTimeline.filter(event => event.payload.type !== "native_session_changed").map(event => event.globalCursor) };
+  }
   const messages: ContextRebuildInput["messages"][number][] = survivingTimeline
     .filter((event): event is PersistedEvent & {
       readonly payload: Extract<PersistedEvent["payload"], { readonly type: "message_complete" }>;

@@ -1,3 +1,4 @@
+import { isPiRequestLimit } from "@joko/core";
 import { isAcpTransientEntityNotFoundError, isAcpTransientInvalidArgumentError } from "./session-runtime-recovery.js";
 
 export interface ProviderGroupFailureSignals {
@@ -52,7 +53,7 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   if (code === "SESSION_CLOSED_MID_TURN" || code === "HOSTED_AGENT_LOCAL_ADMISSION") return stay("local");
   if (phase !== "run" && code && TASK_STATE.has(code)) return stay("task-state");
   const known = STAY.get(reason) ?? CODEX_STAY.get(signals.codexErrorInfo ?? "") ?? PUBLIC_STAY.get(code ?? ""); if (known) return stay(known);
-  if (signals.sdkError === "max_output_tokens" || code === "CONTEXT_OVERFLOW" || code === "OUTPUT_LIMIT"
+  if (signals.sdkError === "max_output_tokens" || code === "CONTEXT_OVERFLOW" || code === "OUTPUT_LIMIT" || isPiRequestLimit(code)
     || /context.{0,20}(?:length|window|limit|overflow|too long)|maximum context|prompt is too long|history.{0,20}(?:too large|oversized)/iu.test(message)) return stay("context");
   if (signals.toolLoop) return stay("tool-loop");
   if (/\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/iu.test(message)

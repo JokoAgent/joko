@@ -2208,6 +2208,44 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     expect(await readFile(marker, "utf8")).toBe("executed");
   });
 
+  it.each(["requestBodyLimit", "inputItemLimit"] as const)("rebuilds the installed Pi request limit on a fresh input only (%s)", { timeout: 100_000 }, async kind => {
+    // Exercise the final rejection without asking native auto-compaction to
+    // consume it first. Normal token overflow has a separate, enabled test.
+    fixture = await RealPiSystemFixture.start({ piSettings: { compaction: { enabled: false } },
+      providerResponder: ({ requestNumber }) => requestNumber === 2 ? { kind } : { kind: "text", text: "Recorded page " + requestNumber } });
+    const { clients, connectionId } = await fixture.pair("Pi size owner");
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+    })));
+    const binding = async () => (await clients.session.getSession({ sessionId })).session!.nativeBinding!;
+    const send = async (text: string) => {
+      const sent = await submit(clients.operation, connectionId, sendInputMutation(sessionId, (await binding()).runtimeGeneration, text));
+      const runId = queueRunIdFrom(sent);
+      return (await waitForRealSystem(() => clients.run.getRun({ runId }),
+        result => result.run?.state === RunState.FAILED || result.run?.state === RunState.SUCCEEDED, "installed Pi size turn", 30_000)).run!;
+    };
+    expect((await send("Inspect the title page.")).state).toBe(RunState.SUCCEEDED);
+    const original = await binding();
+    const failed = await send("Read the appendices.");
+    expect(failed).toMatchObject({ state: RunState.FAILED, error: {
+      code: kind === "requestBodyLimit" ? "PI_REQUEST_BODY_LIMIT" : "PI_INPUT_ITEM_LIMIT", retryable: false } });
+    expect((await binding()).runtimeGeneration).toBe(original.runtimeGeneration);
+    expect(fixture.providerRequests).toHaveLength(2);
+    const fresh = await send("Summarize the progress.");
+    expect(fresh).toMatchObject({ state: RunState.SUCCEEDED });
+    expect((await binding()).runtimeGeneration).toBeGreaterThan(original.runtimeGeneration);
+    expect(fixture.providerRequests).toHaveLength(3);
+    const wire = JSON.stringify(fixture.providerRequests[2]!.body["messages"]);
+    for (const text of ["Inspect the title page.", "Recorded page 1", "Read the appendices.", "Summarize the progress."]) {
+      expect(wire.split(text), text).toHaveLength(2);
+    }
+    const rebuilt = fixture.application.store.listEvents({ sessionId }).filter(event => event.payload.type === "context_rebuild");
+    expect(rebuilt).toHaveLength(1);
+    expect(rebuilt[0]!.payload).toMatchObject({ sourceRunId: failed.runId, replayScheduled: false });
+    expect(JSON.stringify(rebuilt[0]!.payload)).not.toContain("Summarize the progress.");
+    expect((await clients.run.getRun({ runId: failed.runId })).run?.state).toBe(RunState.FAILED);
+  });
+
   it("recovers an installed-Pi context overflow through compaction and one retry", { timeout: 90_000 }, async () => {
     const historySummary = "Fixture checkpoint of the previous turn.";
     const pendingInputSummary = "Fixture checkpoint of the input that overflowed.";

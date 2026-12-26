@@ -1053,6 +1053,17 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'sets the first explicit runtime model|keeps a temporary route when the owner|hands off at the next send|keeps a closed provider turn out of full and parked runtime handoffs|reserves the assembled prompt before consuming a runtime handoff|discards parked bindings and unsent runtime handoff text when clearing context|clears context in place while switching|fails closed on native reset failure|chooses a fresh runtime or bounded delta for a parked binding|creates a fresh full handoff only when a parked binding|rewinds only the visible conversation|dialogue rewind|atomically rebuilds context and queues an edited latest user message' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
+      - name: Verify the Pi request limit and the next fresh prompt
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'Pi request limit|explicit provider context-window'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/provider-group-failure-policy.test.ts -t 'Pi request limit|does not automatically replay a context failure|leaves an external dispatch owner|defers prompt-timeout rebuilding'
+      - name: Verify installed Pi native request size recovery against a loopback provider
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'installed Pi request limit|recovers an installed-Pi context overflow'
       - name: Confirm the original history fork model on Web and mobile
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

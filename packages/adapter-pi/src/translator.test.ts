@@ -8,6 +8,7 @@ import type { PiRpcEvent } from "./protocol.js";
 import { JOKO_SUBAGENT_ACTIVITY_MARKER } from "./subagent-progress.js";
 import { projectPiNativeHistory } from "./native-history.js";
 import { isContextOverflowProviderError, isTlsCertificateProviderError, PiEventTranslator } from "./translator.js";
+import { piRequestLimit } from "./request-limit.js";
 import { mkdtemp } from "./test-paths.js";
 
 describe("PiEventTranslator", () => {
@@ -916,6 +917,60 @@ describe("PiEventTranslator", () => {
       error: { code: "PI_PROVIDER_RESPONSE_FAILED", message },
       terminal: true
     });
+  });
+
+  it("accepts only a precise Pi request limit from the selected provider", () => {
+    const item = "Invalid input: Maximum of 1000 items allowed in input.";
+    const envelope = JSON.stringify({ error: {
+      message: "InvalidParameter: The parameter \x60input\x60 specified in the request are not valid: " + item + " Request id: private-id"
+    } });
+    for (const diagnostic of [item, "HTTP 400 " + item, "400: " + envelope, "OpenAI API error (400): " + envelope,
+      "Azure OpenAI API error (400): " + envelope, "gateway API error (400): 400 " + item]) {
+      expect(piRequestLimit(diagnostic, "gateway"), diagnostic).toBe("input_item_limit");
+    }
+    for (const diagnostic of ["413 request_too_large: too many bytes", "HTTP 413 Payload Too Large",
+      "413 Failed to buffer the request body: length limit exceeded", '413 {"error":{"type":"request_too_large"}}',
+      '413 {"type":"proxy_error","reason":"recovered_body_too_large"}', "PI_REQUEST_BODY_RECOVERY_EXHAUSTED: failed"]) {
+      expect(piRequestLimit(diagnostic), diagnostic).toBe("request_body_limit");
+    }
+    for (const diagnostic of ["tool failure: HTTP 413 request_too_large", "413", "413 file upload failed", "429 request_too_large",
+      '413 {"error":{"type":"proxy_error","reason":"attachment_recovery_storage_exhausted"}}', "400 {",
+      "other API error (400): " + envelope, "tool failed: gateway API error (400): " + envelope, "400 invalid parameter",
+      "gateway API error (500): 400 " + item, "429 " + item, item + " unexpected text", "400 " + JSON.stringify({ details: item })]) {
+      expect(piRequestLimit(diagnostic, "gateway"), diagnostic).toBeUndefined();
+    }
+  });
+
+  it("settles a Pi request limit only after final failure without reusing a stale rejection or exposing provider details", async () => {
+    const events: EventPayload[] = [];
+    const translator = new PiEventTranslator({
+      context: { ...context(tmpdir(), events, []), modelSelection: { providerId: "gateway", modelId: "sample" } },
+      artifactDirectory: tmpdir(), wasAbortRequested: () => false
+    });
+    const reject = async (errorMessage: string) => {
+      await translator.translate({ type: "agent_start" } as PiRpcEvent);
+      await translator.translate({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage } } as unknown as PiRpcEvent);
+      expect(events.some(event => event.type === "error")).toBe(false);
+    };
+    const item = "gateway API error (400): 400 Invalid input: Maximum of 1000 items allowed in input. Request id: private-id";
+    await reject(item);
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.filter(event => event.type === "error")).toEqual([{ type: "error", terminal: true,
+      error: expect.objectContaining({ code: "PI_INPUT_ITEM_LIMIT", retryable: false, stateMayHaveChanged: true }) }]);
+    expect(JSON.stringify(events)).not.toContain("private-id");
+    events.length = 0;
+    await reject("HTTP 413 Payload Too Large");
+    await translator.translate({ type: "auto_retry_end", success: true } as PiRpcEvent);
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.some(event => event.type === "error")).toBe(false);
+    events.length = 0;
+    await reject(item);
+    await translator.translate({ type: "auto_retry_end", success: false, finalError: "500 Other error" } as PiRpcEvent);
+    expect(events.find(event => event.type === "error")?.error.code).toBe("PI_RETRY_EXHAUSTED");
+    events.length = 0;
+    await reject("HTTP 413 Payload Too Large");
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.find(event => event.type === "error")?.error.code).toBe("PI_REQUEST_BODY_LIMIT");
   });
 
   it("classifies only explicit provider context-window failures as a terminal overflow", async () => {

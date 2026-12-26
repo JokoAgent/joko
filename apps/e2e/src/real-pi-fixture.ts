@@ -37,6 +37,8 @@ export type RealPiProviderReply =
   | { readonly kind: "text"; readonly text: string; readonly reportedModel?: string; readonly outputLimited?: boolean; readonly thinking?: string; readonly holdAfterThinking?: Promise<void>;
       readonly textDeltas?: AsyncIterable<string> }
   | { readonly kind: "contextOverflow" }
+  | { readonly kind: "requestBodyLimit" }
+  | { readonly kind: "inputItemLimit" }
   | { readonly kind: "invalidRequest" }
   | { readonly kind: "rateLimit"; readonly resetAt: number }
   | {
@@ -493,6 +495,14 @@ export async function startLocalProvider(
       if (reply.kind === "invalidRequest") {
         response.writeHead(400, { "content-type": "application/json; charset=utf-8" });
         response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "The configured inference route rejected this request." } }));
+        return;
+      }
+      if (reply.kind === "requestBodyLimit" || reply.kind === "inputItemLimit") {
+        const body = reply.kind === "requestBodyLimit";
+        response.writeHead(body ? 413 : 400, { "content-type": "application/json; charset=utf-8" });
+        response.end(JSON.stringify({ error: body
+          ? { type: "request_too_large", message: "Payload Too Large" }
+          : { type: "invalid_request_error", message: "Invalid input: Maximum of 1000 items allowed in input." } }));
         return;
       }
       if (reply.kind === "contextOverflow") {
