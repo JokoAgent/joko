@@ -1260,6 +1260,22 @@ async function connectSavedAndroidNode(): Promise<void> {
   }
 }
 
+async function tapAndroidPdfControl(mode: "pdf-field" | "pdf-open"): Promise<void> {
+  // Keep the accessibility connection alive until the WebView publishes the
+  // secure input and its submit button together. Re-read after the IME moves.
+  const report = await adb("shell", "am", "instrument", "-w", "-r", "-e", "mode", mode, readerPackage + "/.TerminalReader");
+  const value = (key: string) => {
+    const entries = report.split(/\r?\n/u).filter(line => line.startsWith(`INSTRUMENTATION_RESULT: ${key}=`));
+    return entries.length === 1 ? entries[0]!.split("=")[1] : undefined;
+  };
+  const center = /^([1-9]\d{0,4}),([1-9]\d{0,4})$/u.exec(value("center") ?? "");
+  if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || value("webView") !== "true" || value("control") !== mode
+    || value("secureFields") !== "1" || value("openButtons") !== "1" || !center) {
+    throw new Error(`Missing the protected PDF form for ${mode} (WebView ${value("webView")}, enabled secure fields ${value("secureFields")}, Open buttons ${value("openButtons")}).`);
+  }
+  await adb("shell", "input", "tap", center[1]!, center[2]!);
+}
+
 async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessionId: string): Promise<void> {
   await beginStep("unlock-protected-workspace-pdf");
   await returnToAndroidTasks();
@@ -1294,16 +1310,19 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
     throw error;
   }
   const enterPassword = async (value: "incorrect-reader-code" | "reader-demo") => {
-    const field = await waitNode(node => node.enabled && node.password === true && node.className === "android.widget.EditText",
-      "the Workspace PDF secure password field").catch(async error => {
+    await interaction("text-entry", async () => {
+      try {
+        if (readerInstalled) await tapAndroidPdfControl("pdf-field");
+        else await tapNode(await waitNode(node => node.enabled && node.password === true && node.className === "android.widget.EditText",
+          "the Workspace PDF secure password field"));
+      } catch (error) {
         if (value === "incorrect-reader-code") await screenshot("protected-pdf-entry-error").catch(() => undefined);
         throw error;
-      });
-    await interaction("text-entry", async () => {
-      await tapNode(field);
+      }
       await adb("shell", "input", "text", value);
     });
-    await tap("Open");
+    if (readerInstalled) await interaction("tap", () => tapAndroidPdfControl("pdf-open"));
+    else await tap("Open");
   };
   await enterPassword("incorrect-reader-code");
   await assertAndroidWebViewText("Incorrect password. Try again.", "protected-pdf-rejected-password");
