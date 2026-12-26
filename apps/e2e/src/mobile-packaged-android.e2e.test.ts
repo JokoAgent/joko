@@ -1332,13 +1332,40 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
   expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(connectionId);
   const timelineInput = (item: AndroidUiNode) => item.resourceId?.endsWith("message.userBody") === true && shows(item, recoveryInput);
   const persistedReceipt = (item: AndroidUiNode) => item.resourceId?.endsWith("task.pending-send.accepted-receipt") === true && shows(item, "Accepted by Joko");
-  const nudgeTimeline = async (items: readonly AndroidUiNode[], earlier: boolean): Promise<void> => {
-    const timeline = items.find(item => item.resourceId?.endsWith("task.timeline") && item.enabled && item.scrollable);
-    if (!timeline) return;
-    const { x1, x2, y1, y2 } = timeline.bounds;
-    const x = Math.round(x1 + (x2 - x1) * 0.028), mid = Math.round((y1 + y2) / 2);
-    const distance = Math.round((y2 - y1) * (earlier ? 0.16 : -0.16));
-    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(mid), String(x), String(mid + distance), "460"));
+  // A paused Queue can reduce the list to a single card. Find both parts in
+  // the *same* visible list. Avoid Android's edge gesture area and re-read
+  // the viewport after each movement, including keyboard/Queue relayouts.
+  const seekRecoveryPair = async (after: (item: AndroidUiNode) => boolean, earlier: boolean, label: string,
+    verify: (items: readonly AndroidUiNode[]) => boolean) => {
+    let moves = 0, repeated = 0, last = "";
+    const visible = await waitFor(async () => {
+      const current = await nodes();
+      const lists = current.filter(item => item.resourceId?.endsWith("task.timeline") && item.enabled
+        && item.bounds.x2 > item.bounds.x1 && item.bounds.y2 > item.bounds.y1);
+      const list = lists.length === 1 ? lists[0] : undefined;
+      if (!list || !current.some(item => shows(item, recoveryTitle))) return undefined;
+      const { x1, x2, y1, y2 } = list.bounds;
+      const items = current.filter(({ bounds: box }) => Math.min(box.y2, y2) > Math.max(box.y1, y1)
+        && Math.min(box.x2, x2) > Math.max(box.x1, x1));
+      const input = items.find(timelineInput), target = items.find(after);
+      if (input && target) return verify(current) && verify(items) ? items : undefined;
+      if (!list.scrollable) return undefined;
+      const preceding = items.some(item => shows(item, recoverySeed) || shows(item, recoveryPreviousReply));
+      const state = JSON.stringify(items.map(node => [node.resourceId, node.bounds.y1, node.bounds.y2]));
+      repeated = last === state ? repeated + 1 : 0;
+      last = state;
+      if (input || target) earlier = !!target;
+      else if (preceding) earlier = false;
+      else if (repeated >= 2) { earlier = !earlier; repeated = 0; }
+      const inset = input || target ? 0.39 : 0.18;
+      const x = Math.round(x1 + (x2 - x1) * [0.14, 0.72, 0.46][moves++ % 3]!);
+      const top = Math.round(y1 + (y2 - y1) * inset), bottom = Math.round(y2 - (y2 - y1) * inset);
+      const [start, end] = earlier ? [top, bottom] : [bottom, top];
+      await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), "455"));
+      return undefined;
+    }, items => items !== undefined, label, 58_000);
+    if (!visible) throw new Error("Missing the original recovery pair.");
+    return visible;
   };
   const acceptedPosition = async (frame: "persisted-accepted-input" | "recovered-accepted-input"): Promise<void> => {
     const previousReply = (item: AndroidUiNode) => shows(item, recoveryPreviousReply);
@@ -1348,20 +1375,10 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
         && visible.some(item => item.resourceId?.endsWith("task.timeline") === true)
         && visible.some(item => previousReply(item) || shows(item, recoverySeed) || timelineInput(item)
           || shows(item, "workspace Diff Produced")), "the loaded original task timeline", 40_000);
-      // The durable row is anchored after its predecessor. On a cold open,
-      // later activity cards can fill the viewport below that anchor.
-      await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn",
-        frame === "recovered-accepted-input" ? "earlier" : "later", "task.timeline", true, true);
-      const items = await waitFor(async () => {
-        const visible = await nodes();
-        const input = visible.some(timelineInput);
-        const receipt = visible.some(persistedReceipt);
-        // The clipped receipt can be visible while the input above it is offscreen.
-        if (input !== receipt) await nudgeTimeline(visible, receipt);
-        return visible;
-      }, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
-        && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
-      "the original accepted input in the native timeline", 25_000);
+      const items = await seekRecoveryPair(persistedReceipt, frame === "recovered-accepted-input",
+        "the persistent receipt below the previous turn", visible => visible.filter(timelineInput).length === 1
+          && visible.filter(persistedReceipt).length === 1
+          && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true));
       const input = items.find(timelineInput)!;
       expect(input.bounds.y1).toBeLessThan(items.find(persistedReceipt)!.bounds.y2);
       await screenshot(frame);
@@ -1403,19 +1420,12 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
   await beginStep("settle-restored-input");
   expect((await submit(manager.clients.operation, manager.connectionId, resumeQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
   await waitFor(() => manager.clients.run.getRun({ runId: admitted.runId }), result => result.run?.state === RunState.SUCCEEDED, "the same Run after resuming the recovery queue");
-  await scrollToNode(item => shows(item, recoveryReply), "the single reply after the original acceptance", "later", "task.timeline", true, true);
-  // A swipe to the reply can clip the preceding row. Move only a fraction of
-  // the timeline, never settle for snapshots of the two rows taken separately.
-  await waitFor(async () => {
-    const items = await nodes();
-    const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
-    if (inputs.length + replies.length === 1) await nudgeTimeline(items, replies.length === 1);
-    return items;
-  }, items => {
-    const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
-    return inputs.length === 1 && replies.length === 1 && inputs[0]!.bounds.y1 < replies[0]!.bounds.y1
-      && !items.some(item => shows(item, "Accepted by Joko") || item.resourceId?.endsWith("task.pending-send"));
-  }, "one canonical native input followed by its own reply", 25_000);
+  await seekRecoveryPair(item => shows(item, recoveryReply), false,
+    "one canonical native input followed by its own reply", items => {
+      const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
+      return inputs.length === 1 && replies.length === 1 && inputs[0]!.bounds.y1 < replies[0]!.bounds.y1
+        && !items.some(item => shows(item, "Accepted by Joko") || item.resourceId?.endsWith("task.pending-send"));
+    });
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);
   expect(current.adapter(backendId).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
   await screenshot("recovered-canonical-input");
