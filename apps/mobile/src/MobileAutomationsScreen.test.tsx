@@ -519,6 +519,26 @@ describe("MobileAutomationsScreen", () => {
     expect(onOpenTask).not.toHaveBeenCalled();
   });
 
+  it("keeps the original unsent catalog receipt visible and the repeated failure unread", async () => {
+    native.width = 900;
+    const client = mobileClient();
+    const first: MobileAutomationRun = { ...interruptedRun, state: "failed", error: "First catalog lookup failed",
+      preRun: { ...interruptedRun.preRun!, checkSucceeded: true, recheckPending: true, transientQuiet: true } };
+    const repeated: MobileAutomationRun = { ...interruptedRun, triggerId: "next-check", runId: "later-run", state: "failed",
+      scheduledFor: 8_000, triggeredAt: 9_000, finishedAt: 10_000, error: "Repeated catalog lookup failed", readAt: undefined,
+      preRun: { ...interruptedRun.preRun!, checkSucceeded: true } };
+    const { container, rerender } = mount(mobileState({ history: [repeated, first] }), client);
+    expect(container.textContent).toContain(first.error);
+    expect(container.textContent).toContain(repeated.error);
+    expect(container.textContent?.match(/No request was sent\. The next scheduled check will revisit this work\./gu)).toHaveLength(1);
+    rerender(mobileState({ history: [repeated] }));
+    expect(container.textContent).not.toContain("No request was sent.");
+    expect(container.textContent).toContain(repeated.error);
+    expect(client.markAutomationRunRead).not.toHaveBeenCalled();
+    await act(async () => button(container, "Mark read").click());
+    expect(client.markAutomationRunRead).toHaveBeenCalledExactlyOnceWith(projectSchedule.scheduleId, repeated.triggerId);
+  });
+
   it("shows the captured script, code and streak for the failed precheck in history", () => {
     native.width = 900;
     const failed: MobileAutomationRun = { ...interruptedRun, state: "failed", preRun: { ...interruptedRun.preRun!,
