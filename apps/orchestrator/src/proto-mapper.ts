@@ -3187,6 +3187,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       return protoPayload("deviceChanged", message<contract.DeviceChangedEvent>("joko.v1.DeviceChangedEvent", {
         device: toProtoDeviceContent(payload.device)
       }));
+    case "target_catalog_changed":
     case "extension_catalog_changed":
     case "schedule_history_changed":
       return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {

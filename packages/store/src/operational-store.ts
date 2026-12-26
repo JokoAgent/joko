@@ -3258,7 +3258,11 @@ export class OperationalStore {
         now,
         asSqlInteger(this.requireActiveRevision())
       );
-      return this.getTarget(descriptor.id);
+      const saved = this.getTarget(descriptor.id);
+      if (existingRow !== undefined && targetVisibility(targetFromRow(existingRow).metadata) !== targetVisibility(saved.metadata)) {
+        this.appendOwnerEvent("target-catalog-changed", now, { type: "target_catalog_changed" });
+      }
+      return saved;
     });
   }
 
@@ -13005,6 +13009,9 @@ export class OperationalStore {
       if (input.payload.type === "device_changed") {
         throw new StoreError("Device content observations are owned by the Store, not Session adapters.");
       }
+      if (input.payload.type === "target_catalog_changed") {
+        throw new StoreError("Target catalog events require the service owner.");
+      }
       if (input.payload.type === "extension_catalog_changed") {
         throw new StoreError("Plugin catalog events require the service owner.");
       }
@@ -13055,7 +13062,7 @@ export class OperationalStore {
         && (payload.role !== "assistant" || !validModelSubstitution(payload.modelSubstitution))) {
         throw new StoreError("A model substitution requires an exact assistant completion and bounded model identities.");
       }
-      if (payload.type === "device_changed" || payload.type === "extension_catalog_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
+      if (payload.type === "device_changed" || payload.type === "target_catalog_changed" || payload.type === "extension_catalog_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
         throw new StoreError("Owner events cannot use Session routing.");
       }
       if (payload.type === "resource_usage" && (
@@ -23939,6 +23946,12 @@ function backendFromRow(row: Row): StoredBackend {
   };
 }
 
+function targetVisibility(metadata: unknown): "active" | "archived" | "deleted" {
+  if (!isRecord(metadata)) return "active";
+  if (metadata["deletedAt"] !== undefined) return "deleted";
+  return metadata["state"] === "archived" ? "archived" : "active";
+}
+
 function targetFromRow(row: Row): StoredTarget {
   const remoteWorkspace = remoteWorkspaceFromRow(row, "Target");
   return {
@@ -25882,7 +25895,7 @@ function replayEventFromRow(row: Row): PersistedEvent {
   )) {
     throw new StoreError("Stored message Run usage does not match its exact completion identity.");
   }
-  if (payload.type === "device_changed" || payload.type === "extension_catalog_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
+  if (payload.type === "device_changed" || payload.type === "target_catalog_changed" || payload.type === "extension_catalog_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
     if (row["backend_id"] !== null || row["target_id"] !== null || row["session_id"] !== null
       || row["run_id"] !== null || row["attempt_id"] !== null || row["operation_id"] !== null
       || row["generation"] !== 0 || row["namespace"] !== null || row["metadata_json"] !== null
@@ -25890,6 +25903,9 @@ function replayEventFromRow(row: Row): PersistedEvent {
       ? "Stored Device event routing is invalid." : "Stored owner event routing is invalid.");
     if (payload.type === "schedule_history_changed" && Object.keys(payload).length !== 1) {
       throw new StoreError("Stored schedule history event payload is invalid.");
+    }
+    if (payload.type === "target_catalog_changed" && Object.keys(payload).length !== 1) {
+      throw new StoreError("Stored target catalog event payload is invalid.");
     }
     if (payload.type === "extension_catalog_changed" && Object.keys(payload).length !== 1) {
       throw new StoreError("Stored plugin catalog event payload is invalid.");

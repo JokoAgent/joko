@@ -49,6 +49,28 @@ afterEach(() => {
 });
 
 describe("OperationalStore", () => {
+  it("replays target visibility changes only after commit without publishing a workspace or task identity", () => {
+    const { store } = createFixture();
+    const target = store.getTarget("target-1").descriptor;
+    const before = store.listEvents().at(-1)?.globalCursor ?? 0n;
+    const events = () => store.listEvents({ afterCursor: before });
+    expect(() => store.transaction(tx => {
+      tx.upsertTarget(target, { state: "archived" });
+      throw new Error("cancel archive");
+    })).toThrow("cancel archive");
+    expect(events()).toEqual([]);
+    const archived = store.upsertTarget(target, { state: "archived" });
+    store.upsertTarget(target, { state: "archived", archivedAt: 123 });
+    const restored = store.upsertTarget(target, { state: "active" });
+    const deleted = store.upsertTarget(target, { state: "archived", deletedAt: 456 });
+    expect(events().map(event => event.revision)).toEqual([archived.revision, restored.revision, deleted.revision]);
+    for (const event of events()) {
+      expect(event).toMatchObject({ sessionId: "", backendId: "", targetId: "", generation: 0 });
+      expect(event.payload).toEqual({ type: "target_catalog_changed" });
+    }
+    expect(store.listEvents({ sessionId: "session-1", afterCursor: before })).toEqual([]);
+  });
+
   it.each([
     ["before composer drafts", additiveSchemaBaselines.beforeComposerDrafts, false, false, false, false],
     ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false, false, false],

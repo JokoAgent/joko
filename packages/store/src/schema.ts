@@ -313,12 +313,14 @@ CREATE TABLE events (
         CHECK (
           (backend_id IS NOT NULL AND target_id IS NOT NULL AND session_id IS NOT NULL
             AND json_extract(payload_json, '$.payload.type') IS NOT 'device_changed'
+            AND json_extract(payload_json, '$.payload.type') IS NOT 'target_catalog_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_catalog_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_oauth_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'schedule_history_changed')
           OR
           (backend_id IS NULL AND target_id IS NULL AND session_id IS NULL
             AND (json_extract(payload_json, '$.payload.type') IS 'device_changed'
+              OR json_extract(payload_json, '$.payload.type') IS 'target_catalog_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'extension_catalog_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'extension_oauth_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'schedule_history_changed')

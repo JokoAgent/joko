@@ -177,8 +177,10 @@ mountedIt.each(["archiveTarget", "deleteTarget"] as const)("sends the retained d
     expect(store.getOperation(item!.operationId).connectionId).toBe(owner.id);
     const { session } = await manager.clients.session.getSession({ sessionId });
     const original = store.getSession(sessionId).descriptor;
-    expect(session?.projectId).toBeUndefined();
-    expect(session?.targetId).not.toBe(targetId);
+    // The Store uses the new managed target as the dialogue's navigation owner.
+    expect(original.targetId).not.toBe(targetId);
+    expect(original.projectId).toBe(original.targetId);
+    expect(session?.projectId).toBe(original.targetId);
     expect(session).toMatchObject({ backendId: PI_LIKE_PROFILE.id, targetId: original.targetId, nativeBinding: {
       backendId: PI_LIKE_PROFILE.id, opaqueReference: original.binding.opaqueRef, runtimeGeneration: BigInt(original.binding.generation)
     } });
