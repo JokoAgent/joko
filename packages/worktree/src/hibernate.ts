@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, open, readdir, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { WorktreeServiceError } from "./errors.js";
 import { runGit } from "./git.js";
-import { assertTrackedCheckoutBytes } from "./include-files.js";
+import { assertTrackedCheckoutBytes, ordinaryParents, safeRelativePath } from "./include-files.js";
 import { verifyLfsArchive } from "./lfs-recovery.js";
 import { checkoutRegistration, needsOperationCheckout } from "./operation-checkout.js";
 import { operationPinPresent, readGitStateFile, recoveryPinCommit, writeOperationPin } from "./operation-pins.js";
 import type { WorktreeOperationControl } from "./operation.js";
-import { attachedWorktreeBranch, hasUnsafeTrackedIndexFlags, worktreeHeadCommit } from "./repository.js";
-import { requireSparseProfile } from "./sparse-profiles.js";
+import { absentOutsideSparseCheckout, attachedWorktreeBranch, hasUnsafeTrackedIndexFlags, worktreeHeadCommit } from "./repository.js";
+import { assertSparseCheckout, requireSparseProfile } from "./sparse-profiles.js";
 import { samePath, type HibernationHistory, type ManagedWorktreeEntry } from "./state.js";
 
 const historyNames = ["logs/HEAD", "ORIG_HEAD", "FETCH_HEAD"] as const;
@@ -66,10 +66,27 @@ async function historyPin(entry: ManagedWorktreeEntry, head: string, files: Hibe
   return recoveryPinCommit(entry.repositoryRoot, objects, "Hibernated checkout " + digest, control);
 }
 
-async function inspectAdmin(entry: ManagedWorktreeEntry, control: WorktreeOperationControl) {
+export function wakeLockReason(entry: ManagedWorktreeEntry) {
+  const history = hibernationHistory(entry);
+  return history && "Joko wake " + entry.id + " " + history.pinSha;
+}
+
+async function ownsWakeLock(entry: ManagedWorktreeEntry, admin: string) {
+  const reason = wakeLockReason(entry);
+  if (!reason) throw changed();
+  const file = await readHistoryFile(join(admin, "locked"), 512);
+  if (file === null) return false;
+  const bytes = Buffer.from(file, "base64");
+  if (!bytes.equals(Buffer.from(reason + "\n")) && !bytes.equals(Buffer.from(reason + "\r\n"))) throw changed();
+  return true;
+}
+
+async function inspectAdmin(entry: ManagedWorktreeEntry, control: WorktreeOperationControl, waking = false) {
   const { admin, gitDirectoryId, registered } = await checkoutRegistration(entry.repositoryRoot, entry.path, control);
   if (!samePath(registered, join(entry.path, ".git"))) throw changed();
   const allowed = new Set(["gitdir", "commondir", "HEAD", "index", ...historyNames]);
+  const locked = waking && await ownsWakeLock(entry, admin);
+  if (locked) allowed.add("locked");
   const sparse = entry.source.sparseProfile;
   if (sparse) {
     await requireSparseProfile(entry.repositoryRoot, sparse, control);
@@ -93,7 +110,7 @@ async function inspectAdmin(entry: ManagedWorktreeEntry, control: WorktreeOperat
       }
     }
   }
-  return { admin, gitDirectoryId };
+  return { admin, gitDirectoryId, locked };
 }
 
 async function checkAttributes(path: string, names: ReadonlySet<string>, control: WorktreeOperationControl) {
@@ -203,36 +220,104 @@ export async function releasePrivateHistory(entry: ManagedWorktreeEntry, control
   }
 }
 
-/** Only a checkout just created for this lease may have its initial history
- * replaced. A pre-existing checkout must already match the archived history. */
-export async function restorePrivateHistory(entry: ManagedWorktreeEntry, created: boolean, control: WorktreeOperationControl) {
+/** The worktree, index, and untracked tree can hold different versions.
+ * A merge or reset here could write AUTO_MERGE, ORIG_HEAD, and the reflog.
+ * Only resume an interrupted write from the two recorded index trees. */
+export async function restoreHibernatedEdits(entry: ManagedWorktreeEntry, snapshot: string,
+  clean: boolean, control: WorktreeOperationControl) {
+  const root = entry.path, profile = entry.source.sparseProfile;
+  const archive = entry.archiveSnapshot;
+  if (archive?.kind !== "dirty" || archive.sha !== snapshot || !archive.history
+    || archive.lfsReceipt || await needsOperationCheckout(root, control) || await hasUnsafeTrackedIndexFlags(root, control, profile)
+    || await attachedWorktreeBranch(root, control) !== entry.branch
+    || await worktreeHeadCommit(root, control) !== archive.branchHeadSha) throw changed();
+  await restorePrivateHistory(entry, false, control);
+  const [work, staged] = (await runGit(["rev-parse", snapshot + "^{tree}", snapshot + "^2^{tree}"], root, control))
+    .stdout.trim().split(/\s+/u);
+  const indexTree = async () => (await runGit(["write-tree"], root, control)).stdout.trim();
+  if (clean) {
+    await assertTrackedCheckoutBytes(root, archive.branchHeadSha, control, profile, true);
+    // Two-tree update preserves unrelated edits and refuses a late conflict.
+    await runGit(["read-tree", "-m", "-u", "--no-recurse-submodules", "HEAD", snapshot], root, control);
+  }
+  const index = await indexTree();
+  if (!staged || !work || index !== work && index !== staged) throw changed();
+  await assertTrackedCheckoutBytes(root, snapshot, control, profile, true);
+  if (index !== staged) {
+    if (await indexTree() !== work) throw changed();
+    await runGit(["read-tree", "-m", "--no-recurse-submodules", snapshot + "^2"], root, control);
+  }
+  if (await indexTree() !== staged) throw changed();
+  if (profile) {
+    const cones = await assertSparseCheckout(root, profile, control);
+    const paths = (await runGit(["ls-files", "-z"], root, control)).stdout.split("\0").filter(Boolean);
+    const outside = [];
+    for (const path of paths) {
+      if (await absentOutsideSparseCheckout(root, path, cones, control)) outside.push(path);
+    }
+    if (outside.length) await runGit(["update-index", "--skip-worktree", "-z", "--stdin"], root, control,
+      { input: outside.join("\0") + "\0" });
+  }
+  if ((await runGit(["rev-list", "--parents", "-1", snapshot], root, control)).stdout.trim().split(/\s+/u).length !== 4) return;
+  const temp = await mkdtemp(join(dirname(root), ".hibernate-untracked-"));
+  try {
+    const indexFile = join(temp, "index");
+    await runGit(["read-tree", snapshot + "^3"], root, control, { indexFile });
+    const missing = (await runGit(["ls-files", "--deleted", "-z"], root, control, { indexFile })).stdout.split("\0").filter(Boolean);
+    for (const name of missing) {
+      if (!safeRelativePath(name) || name.includes("\uFFFD")) throw changed();
+      await ordinaryParents(root, join(root, name), true);
+    }
+    if (missing.length) await runGit(["checkout-index", "-z", "--stdin"], root, control,
+      { indexFile, input: missing.join("\0") + "\0" });
+  } finally { await rm(temp, { recursive: true, force: true, maxRetries: 3 }); }
+}
+
+/** The exact Git lock survives a stop immediately after worktree add. Never
+ * replace existing history, even on a checkout registered by this wake. */
+export async function restorePrivateHistory(entry: ManagedWorktreeEntry, waking: boolean, control: WorktreeOperationControl) {
   const history = hibernationHistory(entry);
   if (!history) return;
   await verifyPrivateHistory(entry, control);
-  const { admin, gitDirectoryId } = await inspectAdmin(entry, control);
+  const { admin, gitDirectoryId, locked } = await inspectAdmin(entry, control, waking);
   const existing = await readHistory(admin);
-  if (JSON.stringify(existing) === JSON.stringify(history.files)) return;
-  if (!created) throw changed();
+  if (!locked) {
+    if (JSON.stringify(existing) !== JSON.stringify(history.files)) throw changed();
+    return;
+  }
+  if (existing.some((file, i) => file !== null && file !== history.files[i])
+    || await worktreeHeadCommit(entry.path, control) !== entry.archiveSnapshot?.branchHeadSha
+    || await attachedWorktreeBranch(entry.path, control) !== entry.branch) throw changed();
   for (const [i, name] of historyNames.entries()) {
     const bytes = history.files[i];
     if (bytes === existing[i]) continue;
     const target = join(admin, name), lock = target + ".lock";
     if (i === 0) await mkdir(join(admin, "logs")).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
     const file = await open(lock, "wx", 0o600);
-    let consumed = false;
     try {
-      if (bytes != null) { await file.writeFile(Buffer.from(bytes, "base64")); await file.sync(); }
+      if (bytes == null) throw changed();
+      await file.writeFile(Buffer.from(bytes, "base64")); await file.sync();
       await file.close();
       const current = await checkoutRegistration(entry.repositoryRoot, entry.path, control);
       if (current.gitDirectoryId !== gitDirectoryId || !samePath(current.registered, join(entry.path, ".git"))
-        || await readHistoryFile(target, 2 * 1024 * 1024) !== existing[i]) throw changed();
+        || !await ownsWakeLock(entry, admin)) throw changed();
       control.check();
-      if (bytes == null) await unlink(target);
-      else { await rename(lock, target); consumed = true; }
+      await link(lock, target);
     } finally {
       await file.close();
-      if (!consumed) await unlink(lock);
+      await unlink(lock);
     }
   }
   if (JSON.stringify(await readHistory(admin)) !== JSON.stringify(history.files)) throw changed();
+  if (!entry.archiveSnapshot || entry.archiveSnapshot.kind === "operation") throw changed();
+  if (!entry.archiveSnapshot.lfsReceipt && !await fileInfo(join(admin, "index"))) {
+    const names = await readdir(entry.path);
+    if (names.length !== 1 || names[0] !== ".git") throw changed();
+    await runGit(["read-tree", "-m", "-u", "--no-recurse-submodules", "HEAD"], entry.path, control);
+  }
+  const original = await checkoutRegistration(entry.repositoryRoot, entry.path, control);
+  if (original.gitDirectoryId !== gitDirectoryId || !samePath(original.registered, join(entry.path, ".git"))
+    || !await ownsWakeLock(entry, admin)) throw changed();
+  await runGit(["worktree", "unlock", entry.path], entry.repositoryRoot, control);
+  await restorePrivateHistory(entry, false, control);
 }

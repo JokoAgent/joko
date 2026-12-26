@@ -6,8 +6,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
 import { restoreMissingWorktreeBranch, runGit } from "./git.js";
 import {
-  hibernationHistory, inspectHibernationSource, keepPrivateHistory, releasePrivateHistory, restorePrivateHistory,
-  verifyHibernateBytes, verifyPrivateHistory
+  hibernationHistory, inspectHibernationSource, keepPrivateHistory, releasePrivateHistory, restoreHibernatedEdits, restorePrivateHistory,
+  verifyHibernateBytes, verifyPrivateHistory, wakeLockReason
 } from "./hibernate.js";
 import {
   applySparseProfile, assertSparseCheckout, inheritedSparseSelection, listSparseProfiles, requireSparseProfile, sameSparseProfile, validSparseSelection
@@ -1570,7 +1570,12 @@ export class EphemeralWorktreeService {
         current = { ...current, status: "restoring", checkoutRemoval: undefined, updatedAt: this.#now() };
         await store.set(current, control);
       }
-      const add = ["-c", "core.longpaths=true", "worktree", "add", ...(profile || lfs ? ["--no-checkout"] : []), current.path, current.branch];
+      // Create no private reflog on a wake. Only the exact locked registration
+      // may fill missing fields on a subsequent authorized recovery.
+      const lock = wakeLockReason(current);
+      const add = ["-c", "core.longpaths=true", ...(lock ? ["-c", "core.logAllRefUpdates=false"] : []),
+        "worktree", "add", ...(lock ? ["--lock", "--reason", lock] : []),
+        ...(profile || lfs || lock ? ["--no-checkout"] : []), current.path, current.branch];
       await checkReferences();
       await runGit(add, current.repositoryRoot, control);
     }
@@ -1595,7 +1600,7 @@ export class EphemeralWorktreeService {
         const empty = current.archiveSnapshot && await isEmptySparseSlot(current, repository.gitCommonDirectory, control);
         if (empty && checkout.headCommit === current.archiveSnapshot?.branchHeadSha) {
           const selected = profile ?? await requireSparseProfile(current.repositoryRoot, selection, control);
-          await applySparseProfile(current.path, selected, control, undefined, !!lfs);
+          await applySparseProfile(current.path, selected, control, undefined, !!lfs || !!hibernationHistory(current));
           await requireSparseProfile(current.repositoryRoot, selection, control);
         } else await assertSparseCheckout(current.path, selection, control);
       }
@@ -1607,7 +1612,7 @@ export class EphemeralWorktreeService {
       if (branchWasMissing && await worktreeHeadCommit(current.path, control) !== current.archiveSnapshot?.branchHeadSha) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The restored Session worktree does not use the archived commit.");
       }
-      await restorePrivateHistory(current, !pathAvailable, control);
+      await restorePrivateHistory(current, true, control);
       if (lfs) {
         if (current.status === "restoring") {
           await checkReferences();
@@ -1625,11 +1630,14 @@ export class EphemeralWorktreeService {
         );
       }
       if (current.status !== "restored" && snapshotSha !== undefined) {
-        if (!lfs && await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile)) {
+        const clean = !lfs && await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile);
+        const hibernated = !lfs && hibernationHistory(current);
+        if (clean || hibernated && current.status === "restoring") {
           recoveryRecord = { ...current, status: "restoring", updatedAt: this.#now() };
           await store.set(recoveryRecord, control);
           await checkReferences();
-          await runGit(["stash", "apply", "--index", snapshotSha], current.path, control);
+          if (hibernated) await restoreHibernatedEdits(recoveryRecord, snapshotSha, clean, control);
+          else await runGit(["stash", "apply", "--index", snapshotSha], current.path, control);
         }
         if (!(await this.#snapshotMatchesWorktree(current, snapshotSha, control))) {
           throw new WorktreeServiceError(

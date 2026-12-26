@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import {
   link,
@@ -41,13 +41,14 @@ afterEach(async () => {
 });
 
 describe("EphemeralWorktreeService", () => {
-  test.each(["clean", "dirty", "sparse"] as const)("hibernates an exact live %s lease across restart without losing the index, checkout or private HEAD history",
+  test.each(["clean", "dirty", "sparse", "sparse-dirty"] as const)("hibernates an exact live %s lease across restart without losing the index, checkout or private HEAD history",
     { timeout: 100_000 }, async kind => {
     const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot, recycle: true });
     unwrap(await service.initialize());
     await git(root, ["config", "core.autocrlf", "false"]);
-    const sparseProfile = kind === "sparse" ? await addSparseProfile(root, service) : undefined;
+    const dirty = kind.endsWith("dirty");
+    const sparseProfile = kind.startsWith("sparse") ? await addSparseProfile(root, service) : undefined;
     const sessionId = "active-hibernation", request = { sessionId, cwd: root, sparseProfile };
     const { lease } = unwrap(await service.acquire(request));
     const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
@@ -60,7 +61,7 @@ describe("EphemeralWorktreeService", () => {
     const checkReferences = vi.fn(async () => true);
     const input = join(lease.path, "tracked.txt"), extra = join(lease.path, "src", "extra.bin");
     const binary = Buffer.from([255, 246, 0, 10, 50, 80]);
-    if (kind === "dirty") {
+    if (dirty) {
       await writeFile(input, "staged\n");
       await git(lease.path, ["add", "tracked.txt"]);
       await writeFile(input, "unstaged\n");
@@ -70,8 +71,8 @@ describe("EphemeralWorktreeService", () => {
       expect(service.listRecycleStatus()).toEqual([]);
     }
     const before = await git(lease.path, ["status", "--porcelain=v1", "--untracked-files=all"]);
-    const result = unwrap(await service.hibernateExact(exact, { checkReferences, requireClean: kind !== "dirty" }));
-    expect(result).toEqual({ snapshotHead: head, alreadyHibernated: false, dirtyArchived: kind === "dirty" });
+    const result = unwrap(await service.hibernateExact(exact, { checkReferences, requireClean: !dirty }));
+    expect(result).toEqual({ snapshotHead: head, alreadyHibernated: false, dirtyArchived: dirty });
     expect(checkReferences.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(service.snapshot().active).toEqual([]);
     expect(service.isHibernatingExact(exact)).toBe(true);
@@ -87,7 +88,7 @@ describe("EphemeralWorktreeService", () => {
     expectFailure(await reopened.acquire(request), "SESSION_CONFLICT");
     expect(existsSync(lease.path)).toBe(false);
     expect(unwrap(await reopened.hibernateExact(exact, { checkReferences }))).toEqual({ ...result, alreadyHibernated: true });
-    if (kind === "dirty") expectFailure(await reopened.hibernateExact(exact, { checkReferences, requireClean: true }), "SESSION_CONFLICT");
+    if (dirty) expectFailure(await reopened.hibernateExact(exact, { checkReferences, requireClean: true }), "SESSION_CONFLICT");
     await git(root, ["gc", "--prune=now"]);
     const restored = unwrap(await reopened.acquire(request, { expectedLease: exact }));
     expect(reopened.isHibernatingExact(exact)).toBe(false);
@@ -96,7 +97,8 @@ describe("EphemeralWorktreeService", () => {
     expect(await git(lease.path, ["rev-parse", "HEAD"])).toBe(head + "\n");
     const freshAdmin = (await git(lease.path, ["rev-parse", "--absolute-git-dir"])).trim();
     expect(await Promise.all(files.map(name => readFile(join(freshAdmin, name))))).toEqual(history);
-    if (kind === "dirty") {
+    expect(existsSync(join(freshAdmin, "AUTO_MERGE"))).toBe(false);
+    if (dirty) {
       expect(await readFile(input, "utf8")).toBe("unstaged\n");
       expect(await git(lease.path, ["show", ":tracked.txt"])).toBe("staged\n");
       expect(await readFile(extra)).toEqual(binary);
@@ -223,6 +225,81 @@ describe("EphemeralWorktreeService", () => {
     expect(await readFile(input)).toEqual(edits);
     expect(await readFile(extra)).toEqual(payload);
     expect(await git(lease.path, ["status", "--porcelain"])).toContain("MM tracked.bin");
+  });
+
+  test("hibernation recognizes only its own interrupted worktree registration and never replaces an intervening Git lock",
+    { timeout: 95_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    await git(cwd, ["config", "core.autocrlf", "false"]);
+    const request = { sessionId: "interrupted-registration", cwd };
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire(request));
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    const admin = async () => (await git(lease.path, ["rev-parse", "--absolute-git-dir"])).trim();
+    const log = await readFile(join(await admin(), "logs/HEAD"));
+    unwrap(await service.hibernateExact(exact, { checkReferences: async () => true }));
+    expectFailure(await service.acquire(request, { expectedLease: exact,
+      checkRestoreReferences: async () => existsSync(lease.path) ? "in-use" : "clear" }), "SESSION_CONFLICT");
+    const lock = join(await admin(), "locked");
+    const original = await readFile(lock);
+    expect(original.toString()).toContain(leaseId);
+    expect(existsSync(join(lease.path, "tracked.txt"))).toBe(false);
+    service.dispose();
+    const reopened = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await reopened.initialize({ retainSessionIds: [request.sessionId] }));
+    await writeFile(lock, "Owner is here\n");
+    expectFailure(await reopened.acquire(request, { expectedLease: exact }), "SESSION_CONFLICT");
+    expect(await readFile(lock, "utf8")).toBe("Owner is here\n");
+    expect(existsSync(join(lease.path, "tracked.txt"))).toBe(false);
+    await writeFile(lock, original);
+    expect(unwrap(await reopened.acquire(request, { expectedLease: exact })).lease).toEqual(lease);
+    expect(existsSync(lock)).toBe(false);
+    expect(await readFile(join(await admin(), "logs/HEAD"))).toEqual(log);
+    expect(await readFile(join(lease.path, "tracked.txt"), "utf8")).toBe("initial\n");
+    reopened.dispose();
+  });
+
+  test("hibernation resumes a cancelled wake between tracked edits and the original index without merging a late write",
+    { timeout: 100_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    await git(cwd, ["config", "core.autocrlf", "false"]);
+    const request = { sessionId: "interrupted-wake", cwd };
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire(request));
+    const { id: leaseId, ...rest } = lease, exact = { ...rest, leaseId };
+    const path = lease.path, tracked = join(path, "tracked.txt"), extra = join(path, "again.txt");
+    await writeFile(tracked, "original index\n");
+    await git(path, ["add", "tracked.txt"]);
+    await writeFile(tracked, "original working copy\n");
+    await writeFile(extra, "private note\n");
+    const adminFile = async (name: string) => join((await git(path, ["rev-parse", "--absolute-git-dir"])).trim(), name);
+    const history = await readFile(await adminFile("logs/HEAD"));
+    unwrap(await service.hibernateExact(exact, { checkReferences: async () => true }));
+    const controller = new AbortController();
+    const first = await service.acquire(request, { expectedLease: exact, signal: controller.signal, assertCurrent: () => {
+      if (existsSync(tracked) && readFileSync(tracked, "utf8") === "original working copy\n") controller.abort();
+    } });
+    expect(controller.signal.aborted).toBe(true);
+    expectFailure(first, "ABORTED");
+    expect(service.isHibernatingExact(exact)).toBe(true);
+    expect(existsSync(extra)).toBe(false);
+    service.dispose();
+    const reopened = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await reopened.initialize({ retainSessionIds: [request.sessionId] }));
+    await writeFile(extra, "new untracked note\n");
+    expectFailure(await reopened.acquire(request, { expectedLease: exact }), "SESSION_CONFLICT");
+    expect(await readFile(extra, "utf8")).toBe("new untracked note\n");
+    await unlink(extra);
+    const recovered = unwrap(await reopened.acquire(request, { expectedLease: exact }));
+    expect(recovered.lease).toEqual(lease);
+    expect(await readFile(tracked, "utf8")).toBe("original working copy\n");
+    expect(await git(path, ["show", ":tracked.txt"])).toBe("original index\n");
+    expect(await readFile(extra, "utf8")).toBe("private note\n");
+    expect(await readFile(await adminFile("logs/HEAD"))).toEqual(history);
+    expect(existsSync(await adminFile("AUTO_MERGE"))).toBe(false);
+    reopened.dispose();
   });
 
   test("hibernation fences private history tampering before claiming success or restoring a checkout", { timeout: 70_000 }, async () => {
