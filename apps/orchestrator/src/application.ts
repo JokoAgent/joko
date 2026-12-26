@@ -2524,6 +2524,7 @@ export async function createOrchestratorApplication(
       await projectGitBootstrap.ensure(input);
     },
     freezeToolPolicies: (sessionId, targetId) => { toolPolicies.freezeSession(sessionId, targetId); },
+    includeToolPolicy: (sessionId, targetId, id) => toolPolicies.enabledForSession(sessionId, targetId, id),
     assertPrewarmResources: target => {
       if (!target.trusted || target.remoteWorkspace !== undefined) throw new Error("Agent prewarm requires an approved local project.");
       const resources = piResources.list({ backendId: target.backendId, targetId: target.id });

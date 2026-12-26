@@ -1357,6 +1357,7 @@ export class SessionHost {
   readonly #workspaceCapture: WorkspaceRunCapture | undefined;
   readonly #prepareProjectGit: ((input: { readonly workspaceRoot: string; readonly assertCurrent: () => void }) => Promise<void>) | undefined;
   readonly #freezeToolPolicies: ((sessionId: string, targetId: string) => void) | undefined;
+  readonly #includeToolPolicy: ((sessionId: string, targetId: string, policyId: string) => boolean) | undefined;
   readonly #onSessionRuntimeClosed: ((sessionId: string) => void) | undefined;
   readonly #closeSessionTerminals: ((sessionId: string) => Promise<void>) | undefined;
   readonly #hasSessionTerminals: ((sessionId: string) => boolean) | undefined;
@@ -1540,6 +1541,7 @@ export class SessionHost {
       readonly partnerLearning?: PartnerLearningHostPort;
       readonly registerPartnerLearningToolAuthority?: (authority: PartnerLearningToolAuthority) => string;
       readonly freezeToolPolicies?: (sessionId: string, targetId: string) => void;
+      readonly includeToolPolicy?: (sessionId: string, targetId: string, policyId: string) => boolean;
       /** Pure approval snapshot. This callback must never execute/discover project resources. */
       readonly assertPrewarmResources?: (target: TargetDescriptor) => string;
       readonly onSessionRuntimeClosed?: (sessionId: string) => void;
@@ -1659,6 +1661,7 @@ export class SessionHost {
     this.#workspaceCapture = options.workspaceCapture;
     this.#prepareProjectGit = options.prepareProjectGit;
     this.#freezeToolPolicies = options.freezeToolPolicies;
+    this.#includeToolPolicy = options.includeToolPolicy;
     this.#assertPrewarmResources = options.assertPrewarmResources;
     this.#onSessionRuntimeClosed = options.onSessionRuntimeClosed;
     this.#closeSessionTerminals = options.closeSessionTerminals;
@@ -19635,6 +19638,7 @@ export class SessionHost {
     };
     const turn = new ProjectCheckoutTurn({
       store: this.#store, worktrees, item, session, attemptId, signal: AbortSignal.any([signal, this.#lifetime.signal]),
+      artifacts: this.#artifactStore, includeToolPolicy: id => this.#includeToolPolicy?.(sessionId, target.descriptor.id, id) === true,
       connectionId: owner.connection.id, requiresConsent: backend.adapterKind === "claude-agent-sdk-stdio",
       assertCurrent, confirm: (request, consentSignal) => this.requestOwnerToolApproval(request, consentSignal)
     });

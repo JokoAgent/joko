@@ -5,6 +5,7 @@ export type SnapshotReadOperation = typeof reads[number];
 
 export type ProjectSnapshotRequest =
   | { readonly kind: "checkout"; readonly callId: string; readonly confirmation?: "task" | "external_read" }
+  | { readonly kind: "document"; readonly callId: string; readonly args: Readonly<Record<string, unknown>> }
   | { readonly kind: "query"; readonly callId: string; readonly operation: SnapshotReadOperation;
       readonly args: Readonly<Record<string, unknown>> };
 
@@ -49,10 +50,13 @@ export function projectSnapshotTools(): {
         + "snapshot_list accepts an optional path. snapshot_read requires a relative file path in path. "
         + "snapshot_search takes a literal query and optional path. snapshot_log lists history, snapshot_show lists changes "
         + "against the first parent and snapshot_branches lists containing local branches. Only these last three take "
-        + "an optional sha (full lowercase hash of the pin or an ancestor). Use limit and offset to page through results.",
+        + "an optional sha (full lowercase hash of the pin or an ancestor). Use limit and offset to page through results. "
+        + "snapshot_document requests explicit approval to attach a document to this task without checking out files. "
+        + "Pass format (docx, md or txt), content (plain text or Markdown without links, images or HTML) and optional title. "
+        + "The attachment appears in the conversation. Refer to it by file name.",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["operation", "arguments_json"],
-        properties: { operation: { type: "string", enum: [...reads] }, arguments_json: { type: "string", maxLength: 16_384 } }
+        properties: { operation: { type: "string", enum: [...reads, "snapshot_document"] }, arguments_json: { type: "string", maxLength: 16_384 } }
       }
     },
     {
@@ -82,9 +86,11 @@ function decode(name: unknown, callId: unknown, input: unknown, confirmCheckout:
   if (name !== snapshotQueryName || keys.length !== 2 || !keys.includes("operation") || !keys.includes("arguments_json")) return undefined;
   const operation = reads.find(item => item === input["operation"]);
   const text = input["arguments_json"];
-  if (!operation || typeof text !== "string" || text.length > 16_384) return undefined;
+  if (typeof text !== "string" || text.length > 16_384) return undefined;
   const args: unknown = JSON.parse(text);
-  if (record(args)) return { kind: "query", callId, operation, args };
+  if (!record(args)) return undefined;
+  if (input["operation"] === "snapshot_document") return { kind: "document", callId, args };
+  if (operation) return { kind: "query", callId, operation, args };
   return undefined;
 }
 

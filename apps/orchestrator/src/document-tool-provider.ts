@@ -8,6 +8,7 @@ import { DocumentDeliveryError, DocumentOutputDelivery, type DocumentFormat, typ
 import type { BridgeToolCallContext, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
 
 export { DOCUMENT_TOOL_PROVIDER_ID };
+export const DOCUMENT_TOOL_POLICY_ID = "joko-document-tools-policy";
 
 const TOOLS: readonly McpToolDescriptor[] = Object.freeze([{
   serverId: DOCUMENT_TOOL_PROVIDER_ID,
@@ -192,7 +193,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
   readonly available = true;
   readonly tools: readonly McpToolDescriptor[];
   readonly configurablePolicy = Object.freeze({
-    id: "joko-document-tools-policy",
+    id: DOCUMENT_TOOL_POLICY_ID,
     displayName: "Document tools",
     description: "Create and inspect documents for a trusted local task.",
     productDefaultEnabled: true

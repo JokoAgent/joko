@@ -1,4 +1,5 @@
 export { markdownToDocxBuffer, type MarkdownToDocxOptions } from "./markdownToDocx.js";
+export { prepareTaskAttachment } from "./task-attachment.js";
 export { prepareDocumentOutput, publishDocumentOutput, DocumentOutputError } from "./output.js";
 export { DOCS_THEME_NAMES, type DocsThemeName } from "./themes.js";
 export { readDocumentInput, DocumentInputError } from "./input.js";

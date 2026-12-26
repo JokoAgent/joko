@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { ProjectSnapshotAccess, ProjectSnapshotRequest, TargetDescriptor } from "@joko/core";
 import { StoreError, type OperationalStore, type QueueItemRecord, type StoredSession } from "@joko/store";
+import type { ArtifactStore } from "./artifact-store.js";
+import { attachProjectDocument } from "./project-task-attachment.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { persistedLocale } from "./service-locale.js";
 
@@ -8,8 +10,10 @@ export function supportsProjectCheckout(target: TargetDescriptor, adapterKind: s
   return target.trusted && !target.managed && !target.remoteWorkspace && ["pi", "codex", "claude-agent-sdk-stdio"].includes(adapterKind);
 }
 
-interface TurnAuthority {
+export interface ProjectTurnAuthority {
   readonly store: OperationalStore;
+  readonly artifacts: ArtifactStore;
+  readonly includeToolPolicy: (policyId: string) => boolean;
   readonly worktrees: SessionWorktreeCoordinator;
   readonly session: StoredSession;
   readonly item: QueueItemRecord;
@@ -27,16 +31,17 @@ interface TurnAuthority {
 /** One capability per native turn. Finishing the turn invalidates outstanding
  * reads and approvals immediately, even before native acceptance is recorded. */
 export class ProjectCheckoutTurn {
-  readonly #owner: TurnAuthority;
+  readonly #owner: ProjectTurnAuthority;
   readonly #calls = new Set<string>();
   readonly #ended = new AbortController();
   #requested = false;
   #asked = false;
+  #attaching = false;
 
-  constructor(owner: TurnAuthority) { this.#owner = owner; }
+  constructor(owner: ProjectTurnAuthority) { this.#owner = owner; }
   get requested(): boolean { return this.#requested; }
   get ended(): boolean { return this.#ended.signal.aborted; }
-  get source(): TurnAuthority { return this.#owner; }
+  get source(): ProjectTurnAuthority { return this.#owner; }
 
   finish(): void { this.#ended.abort(); }
 
@@ -63,7 +68,13 @@ export class ProjectCheckoutTurn {
       assertCurrent();
       return JSON.stringify(result);
     }
-    if (this.#asked || owner.requiresConsent !== (request.confirmation !== undefined)) {
+    if (request.kind === "document") {
+      if (this.#attaching || this.#asked) throw new StoreError("A project action is already pending.");
+      this.#attaching = true;
+      try { return await attachProjectDocument(owner, request, signal, assertCurrent); }
+      finally { this.#attaching = false; }
+    }
+    if (this.#attaching || this.#asked || owner.requiresConsent !== (request.confirmation !== undefined)) {
       throw new StoreError("This turn cannot request a checkout again.");
     }
     this.#asked = true;

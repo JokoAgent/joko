@@ -9,6 +9,7 @@ import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
+import { DOCUMENT_TOOL_POLICY_ID } from "./document-tool-provider.js";
 import { SessionHost } from "./session-host.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { readProvisionalSession } from "./session-prewarm.js";
@@ -81,6 +82,7 @@ async function createWorktreePrewarmFixture(kind = "pi") {
     ingestRoots: [root]
   });
   const workspaces = new WorkspaceService();
+  await artifacts.initialize();
   const worktrees = new SessionWorktreeCoordinator({
     store,
     workspaces,
@@ -90,8 +92,10 @@ async function createWorktreePrewarmFixture(kind = "pi") {
 
   const adapter = new PrewarmWorktreeAdapter(PI_LIKE_PROFILE);
   adapter.kind = kind;
+  const documentPolicy = { enabled: true };
   const host = new SessionHost(store, artifacts, [adapter], {
     worktrees,
+    includeToolPolicy: (_sessionId, targetId, id) => targetId === "target-git" && id === DOCUMENT_TOOL_POLICY_ID && documentPolicy.enabled,
     assertPrewarmResources: () => "approved"
   });
   await host.initialize();
@@ -117,7 +121,7 @@ async function createWorktreePrewarmFixture(kind = "pi") {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  return { root, repo, store, host, worktrees, adapter, connection, model: PI_LIKE_PROFILE.models[0]! };
+  return { root, repo, store, host, worktrees, adapter, connection, artifacts, documentPolicy, model: PI_LIKE_PROFILE.models[0]! };
 }
 
 describe("Provisional worktree precreation and discard reclamation", () => {
@@ -237,6 +241,75 @@ describe("Provisional worktree precreation and discard reclamation", () => {
       expect(await pathExists(join(lease.path, "README.md"))).toBe(false);
       expect(f.store.listAttempts(runId)).toHaveLength(1);
       expect(send).toHaveBeenCalledOnce();
+    });
+
+  it.each(["allow_once", "deny_once", "revoked", "replaced"] as const)(
+    "attaches an on-demand document only to the same approved owner turn (%s)", { timeout: 45_000 }, async scenario => {
+      const f = await createWorktreePrewarmFixture();
+      const other = f.store.createConnection({ id: "another-device", name: "Other", authKeyDigest: "other-digest" });
+      const sessionId = (await f.host.createSession({
+        operationId: "create-document", connection: f.connection, targetId: "target-git", title: "Notes",
+        providerId: f.model.providerId, modelId: f.model.modelId, permissionMode: "bypassPermissions", planMode: false, fastMode: false,
+        worktree: { sourceRef: "main", refreshRemote: false, onDemand: true }
+      })).value.sessionId;
+      const worktree = f.store.findSessionWorktree(sessionId)!;
+      const args = { format: "md", content: "Original text", title: "Report" };
+      let reply: string | undefined;
+      const ingest = vi.spyOn(f.artifacts, "ingestBytes");
+      if (scenario === "revoked") {
+        const ingestBytes = ArtifactStore.prototype.ingestBytes.bind(f.artifacts);
+        ingest.mockImplementationOnce(async (...params) => {
+          const staged = await ingestBytes(...params);
+          f.documentPolicy.enabled = false;
+          return staged;
+        });
+      }
+      vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
+        const invoke = context.projectSnapshot!.invoke!;
+        const request = { kind: "document", callId: "attach", args } as const;
+        await expect(invoke({ ...request, callId: "bad", args: { ...args, path: "file.md" } }, context.signal)).rejects.toThrow();
+        const result = invoke(request, context.signal);
+        if (scenario === "allow_once") reply = await result;
+        else await expect(result).rejects.toThrow();
+        await expect(invoke(request, context.signal)).rejects.toThrow("already handled");
+        await context.emit({ type: "done", outcome: "completed" });
+      });
+      const { runId } = f.host.enqueueInput({ sessionId, connection: f.connection, operationId: "write-note",
+        prompt: { text: "Attach a report", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      const opened = await vi.waitFor(() => {
+        const row = f.store.listInteractions({ sessionId, status: "open" })[0];
+        if (!row) throw new Error("Missing attachment permission");
+        return row;
+      }, { timeout: 10_000 });
+      expect(opened.payload).toMatchObject({ kind: "permission", toolName: "snapshot_document",
+        summary: expect.stringContaining("Original text"), choices: ["allow_once", "deny_once"] });
+      expect(() => f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision: "allow_once" },
+        "wrong-device", undefined, other.id)).toThrow("connection that started");
+      args.content = "Different text";
+      if (scenario === "replaced") await writeFile(join(worktree.path, "new-owner"), "preserve");
+      f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision: scenario === "deny_once" ? "deny_once" : "allow_once" },
+        "own-device", undefined, f.connection.id);
+      await vi.waitFor(() => expect(f.store.getRun(runId).descriptor.endedAt).toBeDefined(), { timeout: 15_000 });
+      expect(f.store.getRun(runId).descriptor.state).toBe("completed");
+      expect(f.store.findSessionWorktree(sessionId)?.checkoutPending).toBe(true);
+      const events = f.store.listEvents({ sessionId, limit: 500 }).filter(e => e.payload.type === "artifact");
+      expect(events).toHaveLength(scenario === "allow_once" ? 1 : 0);
+      expect(ingest).toHaveBeenCalledTimes(scenario === "allow_once" || scenario === "revoked" ? 1 : 0);
+      expect(f.store.listArtifacts({ sessionId })).toHaveLength(events.length);
+      expect(await pathExists(join(worktree.path, "document.md"))).toBe(false);
+      expect(await pathExists(join(f.repo, "document.md"))).toBe(false);
+      if (scenario === "allow_once") {
+        const blob = f.store.listArtifacts({ sessionId })[0]!.blob;
+        expect(Buffer.from((await f.artifacts.readBlob(blob)).data).toString()).toBe("# Report\n\nOriginal text");
+        expect(JSON.parse(reply!)).toEqual({ fileName: "document.md", format: "md", size: blob.byteLength, artifactId: blob.id });
+        expect(events[0]).toMatchObject({ runId, payload: { artifact: blob, purpose: "file" } });
+        const receipt = f.store.getOperation(events[0]!.operationId!);
+        expect(receipt).toMatchObject({ connectionId: f.connection.id, status: "completed", kind: "project_document" });
+        expect(JSON.stringify([receipt.body, receipt.response])).not.toContain("Original text");
+      } else if (scenario === "revoked") {
+        const staged = await ingest.mock.results[0]!.value;
+        expect(f.store.getArtifact(staged.id).metadata).toMatchObject({ expiresAt: 0 });
+      } else if (scenario === "replaced") expect(await pathExists(join(worktree.path, "new-owner"))).toBe(true);
     });
 
   it.each(["allow_once", "deny_once"] as const)("requires the original device for an on-demand Claude checkout even in bypass mode (%s)",

@@ -6,8 +6,37 @@ import { promisify } from "node:util";
 import { OperationState, PermissionMode, RunState } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
-import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+
+async function createPinnedTask(fixture: RealPiSystemFixture) {
+  const owner = await fixture.pair();
+  const root = fixture.workspaceDirectory;
+  const git = async (...args: string[]) => (await promisify(execFile)("git", args, { cwd: root, windowsHide: true })).stdout.trim();
+  await git("init", "-b", "main");
+  await git("config", "user.email", "project@example.test");
+  await git("config", "user.name", "Project test");
+  await writeFile(join(root, "README.md"), "original-boundary-4407\n");
+  await git("add", "README.md");
+  await git("commit", "-m", "original project");
+  const pin = await git("rev-parse", "HEAD");
+  const availability = await owner.clients.worktree.probeTargetWorktree({ targetId: "workspace-real-pi" });
+  expect(availability.onDemandAvailable).toBe(true);
+  const create = createSessionMutation({ backendId: "pi", targetId: "workspace-real-pi", displayName: "Pinned project",
+    providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS,
+    useWorktree: true, worktreeSourceRef: "main" });
+  if (create.payload.case !== "createSession") throw new Error("Missing task creation.");
+  create.payload.value.worktreeOnDemand = true;
+  const receipt = await submit(owner.clients.operation, owner.connectionId, create);
+  expect(receipt.state, receipt.error?.message).toBe(OperationState.SUCCEEDED);
+  const sessionId = sessionIdFrom(receipt);
+  const store = fixture.application.store;
+  const before = store.getSession(sessionId).descriptor;
+  expect(before.worktree).toMatchObject({ checkoutPending: true, sourceCommit: pin });
+  const isolated = before.worktree!.path;
+  await expect(readFile(join(isolated, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  return { owner, root, git, pin, sessionId, store, before, isolated };
+}
 
 it("moves a real Pi on-demand turn from the pinned query to a normal isolated write exactly once", { timeout: 150_000 }, async () => {
   const calls: { tools: string[]; last: string }[] = [];
@@ -24,31 +53,7 @@ it("moves a real Pi on-demand turn from the pinned query to a normal isolated wr
     return { kind: "text", text: "Wrote the result." };
   } });
   try {
-    const owner = await fixture.pair();
-    const root = fixture.workspaceDirectory;
-    const git = async (...args: string[]) => (await promisify(execFile)("git", args, { cwd: root, windowsHide: true })).stdout.trim();
-    await git("init", "-b", "main");
-    await git("config", "user.email", "project@example.test");
-    await git("config", "user.name", "Project test");
-    await writeFile(join(root, "README.md"), "original-boundary-4407\n");
-    await git("add", "README.md");
-    await git("commit", "-m", "original project");
-    const pin = await git("rev-parse", "HEAD");
-    const availability = await owner.clients.worktree.probeTargetWorktree({ targetId: "workspace-real-pi" });
-    expect(availability.onDemandAvailable).toBe(true);
-    const create = createSessionMutation({ backendId: "pi", targetId: "workspace-real-pi", displayName: "Pinned project",
-      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS,
-      useWorktree: true, worktreeSourceRef: "main" });
-    if (create.payload.case !== "createSession") throw new Error("Missing task creation.");
-    create.payload.value.worktreeOnDemand = true;
-    const receipt = await submit(owner.clients.operation, owner.connectionId, create);
-    expect(receipt.state, receipt.error?.message).toBe(OperationState.SUCCEEDED);
-    const sessionId = sessionIdFrom(receipt);
-    const store = fixture.application.store;
-    const before = store.getSession(sessionId).descriptor;
-    expect(before.worktree).toMatchObject({ checkoutPending: true, sourceCommit: pin });
-    const isolated = before.worktree!.path;
-    await expect(readFile(join(isolated, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    const { owner, root, git, pin, sessionId, store, before, isolated } = await createPinnedTask(fixture);
     await git("checkout", "-b", "later");
     await writeFile(join(root, "README.md"), "unrelated-changes\n");
     await git("commit", "-am", "advance project");
@@ -76,5 +81,48 @@ it("moves a real Pi on-demand turn from the pinned query to a normal isolated wr
     expect(store.listRuns({ sessionId })).toHaveLength(1);
     expect(store.listAttempts(runId)).toHaveLength(2);
     expect(store.listEvents({ sessionId, limit: 500 }).filter(event => event.payload.type === "done")).toHaveLength(1);
+  } finally { await fixture.close(); }
+});
+
+it("publishes the approved real Pi on-demand attachment to its original task without a checkout", { timeout: 125_000 }, async () => {
+  const calls: string[] = [];
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {
+    calls.push(JSON.stringify((request.body["messages"] as unknown[]).at(-1)));
+    if (calls.length === 1) return { kind: "tool", name: "joko_project_query", callId: randomUUID(),
+      arguments: { operation: "snapshot_document", arguments_json: JSON.stringify({ format: "md", title: "Summary", content: "Task report" }) } };
+    return { kind: "text", text: "See the attached document.md." };
+  } });
+  try {
+    const { owner, root, sessionId, store, before, isolated, git } = await createPinnedTask(fixture);
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(sessionId, BigInt(before.binding.generation), "Attach a report.")));
+    const [opened] = await waitFor(async () => store.listInteractions({ sessionId, runId, status: "open" }),
+      rows => rows.length === 1, "Document confirmation on the original device", 45_000);
+    const visible = (await owner.clients.interaction.getInteraction({ interactionId: opened!.id })).interaction;
+    expect(visible).toMatchObject({ runId, sessionId, request: { case: "permission",
+      value: { explanation: expect.stringContaining("Task report") } } });
+    expect((await owner.clients.artifact.listArtifacts({ sessionId })).artifacts).toHaveLength(0);
+    const approval = await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
+      connectionId: owner.connectionId, interactionId: opened!.id, generation: BigInt(opened!.generation)
+    }));
+    expect(approval.state, approval.error?.message).toBe(OperationState.SUCCEEDED);
+    await waitFor(async () => store.getRun(runId).descriptor, run => run.endedAt !== undefined, "Attachment delivered", 40_000);
+    expect((await owner.clients.run.getRun({ runId })).run?.state).toBe(RunState.SUCCEEDED);
+    const artifacts = (await owner.clients.artifact.listArtifacts({ sessionId })).artifacts;
+    expect(artifacts).toHaveLength(1);
+    const record = artifacts[0]!;
+    expect(record.blob?.fileName).toBe("document.md");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain(record.artifactId);
+    expect(calls[1]).not.toContain(fixture.rootDirectory);
+    const snapshot = await owner.clients.event.getSnapshot({ scope: { kind: { case: "session", value: { sessionId, recentTimelineItems: 100 } } } });
+    const files = snapshot.snapshot!.timeline.flatMap(e => e.payload?.kind.case === "artifactProduced" ? [e.payload.kind.value.artifact?.artifactId] : []);
+    expect(files).toEqual([record.artifactId]);
+    const stored = store.getArtifact(record.artifactId);
+    expect(stored).toMatchObject({ sessionId, runId });
+    expect((await fixture.application.artifacts.readBlob(stored.blob)).data).toEqual(Buffer.from("# Summary\n\nTask report"));
+    expect(store.getSession(sessionId).descriptor.worktree).toEqual(before.worktree);
+    expect(await git("status", "--porcelain")).toBe("");
+    for (const dir of [root, isolated]) await expect(readFile(join(dir, "document.md"))).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await fixture.close(); }
 });

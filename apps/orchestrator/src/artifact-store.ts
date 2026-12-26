@@ -109,6 +109,25 @@ export class ArtifactStore {
     return this.#maximumBlobBytes;
   }
 
+  /** A reserved worktree must stay empty, even when the owner selected a
+   * repository that contains the service's data directory. */
+  async assertStorageSeparateFrom(directories: readonly string[], digest: string): Promise<void> {
+    if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error("Invalid attachment digest.");
+    const root = await realpath(this.#options.rootDirectory);
+    for (const directory of directories) {
+      const project = await realpath(directory);
+      if (isWithin(root, project) || isWithin(project, root)) throw new Error("Artifact storage overlaps the project.");
+    }
+    const blobs = join(root, "blobs"), prefix = join(blobs, digest.slice(0, 2));
+    for (const path of [join(root, "incoming"), blobs, prefix, join(prefix, digest.slice(2, 4))]) {
+      const info = await lstat(path).catch(ignoreMissingArtifactFile);
+      if (info === undefined && path !== blobs && path !== join(root, "incoming")) break;
+      if (!info?.isDirectory() || info.isSymbolicLink() || await realpath(path) !== path) {
+        throw new Error("The private attachment storage directory changed.");
+      }
+    }
+  }
+
   async initialize(): Promise<void> {
     await Promise.all([
       mkdir(join(this.#options.rootDirectory, "blobs"), { recursive: true }),
