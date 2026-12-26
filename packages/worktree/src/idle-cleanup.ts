@@ -7,7 +7,6 @@ import {
   mkdtemp,
   opendir,
   readdir,
-  readFile,
   realpath,
   rm,
   stat,
@@ -21,7 +20,9 @@ import {
   type WorktreeAutoCleanupPolicy
 } from "./auto-cleanup-policy.js";
 import { WorktreeServiceError } from "./errors.js";
+import { inspectGitLink } from "./git-link.js";
 import { hasGitOperation } from "./operation-checkout.js";
+import { readGitStateFile } from "./operation-pins.js";
 import { WorktreeOperationControl } from "./operation.js";
 import { withWorktreeSourceLock } from "./source-use.js";
 
@@ -695,19 +696,15 @@ export async function resolveWorktreeGitDir(
   signal?: AbortSignal
 ): Promise<string> {
   const dotGitPath = join(wtPath, ".git");
-  const info = await lstat(dotGitPath).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  });
+  const info = await inspectGitLink(wtPath);
+  if (info === false) throw new WorktreeServiceError("PATH_UNSAFE", "The worktree .git entry could not be verified.");
 
   if (info !== null) {
-    if (info.isDirectory() && !info.isSymbolicLink()) {
+    if (info.isDirectory()) {
       return dotGitPath;
     }
-    if (info.isFile() && !info.isSymbolicLink()) {
-      const raw = (await readFile(dotGitPath, "utf8")).replace(/\r?\n$/u, "");
+    if (info.isFile()) {
+      const raw = (await readGitStateFile(dotGitPath, 32_768)).toString("utf8").replace(/\r?\n$/u, "");
       if (!raw.startsWith("gitdir: ")) {
         throw new Error(`Invalid .git pointer in ${wtPath}`);
       }
@@ -752,6 +749,7 @@ export async function hasTrackedPathsMaskedByIndex(
   wtPath: string,
   options?: DirtyFilesCheckOptions
 ): Promise<boolean> {
+  if (await inspectGitLink(wtPath) === false) return true;
   const exec = options?.execGit ?? defaultExecGit;
   const res = await exec(
     wtPath,
@@ -800,6 +798,7 @@ export async function readCleanupDirtyFiles(
   wtPath: string,
   options?: DirtyFilesCheckOptions
 ): Promise<number | null> {
+  if (await inspectGitLink(wtPath) === false) return null;
   const exec = options?.execGit ?? defaultExecGit;
   try {
     const statusRes = await exec(
@@ -868,6 +867,7 @@ export async function computeIdleDays(
   wtPath: string,
   options?: ComputeIdleDaysOptions
 ): Promise<number> {
+  if (await inspectGitLink(wtPath) === false) return 0;
   const now = options?.now ?? Date.now();
   const statLatestMs = await readWorktreeStatLatestMs(wtPath);
 
@@ -1136,7 +1136,23 @@ export interface WorktreeCleanupCandidate {
   readonly activeSessions: readonly WorktreeSessionSummary[];
 }
 
+/** Share one reporter across preview and removal for the lifetime of one cleanup owner. */
+export function createGitLinkWarningReporter() {
+  const reported = new Map<string, number>();
+  return (repository: string, code: string): void => {
+    const key = JSON.stringify([normalizeComparablePath(repository), code]);
+    const now = Date.now();
+    for (const [group, at] of reported) {
+      if (now < at || now - at >= 600_000) reported.delete(group);
+    }
+    if (reported.has(key)) return;
+    reported.set(key, now);
+    console.warn("Managed worktree check failed. Cleanup refused.", { stage: "git-link-lstat", code });
+  };
+}
+
 export interface InspectRepoWorktreeCandidatesOptions {
+  readonly reportGitLinkError?: ReturnType<typeof createGitLinkWarningReporter>;
   readonly isManagedWorktreePath: IsManagedWorktreePathFn;
   readonly inspectLiveProtection?: InspectLiveProtectionFn;
   readonly skipDiskEstimate?: boolean;
@@ -1415,15 +1431,19 @@ export async function inspectRepoWorktreeCandidates(
       const activeSessions = Object.freeze([...(liveResult.activeSessions ?? [])]);
       const hasKeepSentinel = keepCheck.hasKeepFile || liveResult.protectedReason === "keep-sentinel";
 
+      const validDir = entry.pathExists && entry.isDirectory && !entry.isSymbolicLink;
+      const unverified = validDir && liveResult.protectedReason !== "running-session"
+        && await inspectGitLink(entry.physicalPath, managed ? code => options.reportGitLinkError?.(physicalMainRepo, code) : undefined) === false;
       let protectedReason: WorktreeProtectedReason | null = null;
-      if (
+      if (liveResult.protectedReason === "running-session") {
+        protectedReason = "running-session";
+      } else if (
         entry.aliasedRegistration
+        || unverified
         || keepCheck.failed
         || liveResult.protectedReason === "check-unavailable"
       ) {
         protectedReason = "check-unavailable";
-      } else if (liveResult.protectedReason === "running-session") {
-        protectedReason = "running-session";
       } else if (liveResult.protectedReason === "active-session") {
         protectedReason = "active-session";
       } else if (hasKeepSentinel) {
@@ -1432,11 +1452,9 @@ export async function inspectRepoWorktreeCandidates(
         protectedReason = "locked";
       }
 
-      const validDir = entry.pathExists && entry.isDirectory && !entry.isSymbolicLink;
-
       if (protectedReason !== null) {
         let est: DirectoryDiskEstimate | null = null;
-        if (!options.skipDiskEstimate && !options.skipProtectedDiskEstimate && validDir) {
+        if (!options.skipDiskEstimate && !options.skipProtectedDiskEstimate && validDir && !unverified) {
           est = await estimateDisk(entry.physicalPath).catch(() => null);
         }
         return Object.freeze({
@@ -1669,6 +1687,9 @@ export async function captureDirectCleanupRecoverySnapshot(
   branch: string | null,
   options?: CaptureRecoverySnapshotOptions
 ): Promise<WorktreeRecoverySnapshot> {
+  if (await inspectGitLink(wtPhysicalPath) === false) {
+    throw new WorktreeServiceError("PATH_UNSAFE", "The worktree .git entry could not be verified.");
+  }
   const exec = options?.execGit ?? defaultExecGit;
   const tempDir = await mkdtemp(join(tmpdir(), "joko-wt-cleanup-idx-"));
   const tempIndex = join(tempDir, "index");
@@ -1832,6 +1853,7 @@ export interface WorktreeCleanupSkippedItem {
 }
 
 export interface CleanupRepoIdleWorktreesRequest {
+  readonly reportGitLinkError?: ReturnType<typeof createGitLinkWarningReporter>;
   readonly paths: readonly string[];
   readonly mode?: WorktreeCleanupMode;
   readonly allowUnpushed?: boolean;
@@ -2046,38 +2068,29 @@ export async function cleanupRepoIdleWorktrees(
           return;
         }
 
-        if (entry.locked) {
-          skipped.push(Object.freeze({ path: wtPath, reason: "locked" }));
-          return;
-        }
-
         // 4. Re-verify .worktree-keep sentinel and live session protection callback.
-        const keepCheck = await checkWorktreeKeepSentinelFile(wtPath, entry.pathExists);
-        if (keepCheck.failed) {
-          skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
-          return;
-        }
-        if (keepCheck.hasKeepFile) {
-          skipped.push(Object.freeze({ path: wtPath, reason: "keep-sentinel" }));
-          return;
-        }
-
+        let live: WorktreeLiveProtectionResult = { protectedReason: null };
         if (request.inspectLiveProtection !== undefined) {
-          let live: WorktreeLiveProtectionResult;
           try {
             live = await request.inspectLiveProtection(wtPath);
           } catch {
-            skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
-            return;
-          }
-          if (live.protectedReason !== null) {
-            skipped.push(Object.freeze({ path: wtPath, reason: live.protectedReason }));
-            return;
+            live = { protectedReason: "check-unavailable" };
           }
         }
-
-        if (entry.pathExists && (!entry.isDirectory || entry.isSymbolicLink)) {
+        if (live.protectedReason === "running-session") {
+          skipped.push(Object.freeze({ path: wtPath, reason: "running-session" }));
+          return;
+        }
+        const checkLink = () => inspectGitLink(wtPath, code => request.reportGitLinkError?.(physicalMainRepo, code));
+        if (entry.pathExists && (!entry.isDirectory || await checkLink() === false)) {
           skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
+          return;
+        }
+        const keepCheck = await checkWorktreeKeepSentinelFile(wtPath, entry.pathExists);
+        const reason = entry.locked ? "locked" : keepCheck.failed ? "check-unavailable"
+          : keepCheck.hasKeepFile ? "keep-sentinel" : live.protectedReason;
+        if (reason !== null) {
+          skipped.push(Object.freeze({ path: wtPath, reason }));
           return;
         }
 
@@ -2204,7 +2217,7 @@ export async function cleanupRepoIdleWorktrees(
           stillOnDisk = false;
         }
 
-        if (stillOnDisk !== entry.pathExists) {
+        if (stillOnDisk !== entry.pathExists || (stillOnDisk && await checkLink() === false)) {
           skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
           return;
         }

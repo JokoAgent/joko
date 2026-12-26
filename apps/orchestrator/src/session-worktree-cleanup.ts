@@ -8,6 +8,7 @@ import {
   checkoutMainBranch,
   cleanupRepoIdleWorktrees,
   computeWorktreeCleanupId,
+  createGitLinkWarningReporter,
   createJokoManagedWorktreeMatcher,
   inspectMainCheckout,
   inspectRepoWorktreeCandidates,
@@ -174,6 +175,7 @@ export class SessionWorktreeCleanupEngine {
   readonly #notifyRecycleOpportunity: (sessionId?: string) => void;
   readonly #reconciledRemovedRecycleIds: Set<string>;
   readonly #cleanupIdDirectory = new Map<string, CleanupDirectoryEntry>();
+  readonly #reportGitLinkError = createGitLinkWarningReporter();
 
   #isSessionActive: ((sessionId: string) => boolean) | undefined;
   #maintenanceStarted = false;
@@ -676,6 +678,7 @@ export class SessionWorktreeCleanupEngine {
         const inspection = await inspectRepoWorktreeCandidates(group.physicalMainRepo, {
           isManagedWorktreePath: matcher,
           inspectLiveProtection: oracle,
+          reportGitLinkError: this.#reportGitLinkError,
           skipProtectedDiskEstimate: true,
           now: () => scannedAtMs,
           signal: options?.signal
@@ -865,6 +868,7 @@ export class SessionWorktreeCleanupEngine {
       const result = await cleanupRepoIdleWorktrees(group.mainRepoRoot, {
         paths: group.paths,
         mode: "manual",
+        reportGitLinkError: this.#reportGitLinkError,
         allowUnpushed: input.allowUnpushed === true,
         ...(input.deleteMergedBranches === undefined ? {} : { deleteMergedBranches: input.deleteMergedBranches }),
         isManagedWorktreePath: matcher,
@@ -1177,6 +1181,7 @@ export class SessionWorktreeCleanupEngine {
         inspection = await inspectRepoWorktreeCandidates(group.physicalMainRepo, {
           isManagedWorktreePath: matcher,
           inspectLiveProtection: oracle,
+          reportGitLinkError: this.#reportGitLinkError,
           skipDiskEstimate: true,
           minIdleDaysForGitCheck: currentPolicy.idleDays,
           probeConcurrency: 2,
@@ -1213,6 +1218,7 @@ export class SessionWorktreeCleanupEngine {
         const cleaned = await cleanupRepoIdleWorktrees(inspection.mainRepoRoot, {
           paths: eligiblePaths,
           mode: "auto",
+          reportGitLinkError: this.#reportGitLinkError,
           allowUnpushed: false,
           isManagedWorktreePath: matcher,
           inspectLiveProtection: oracle,

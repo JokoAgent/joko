@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
+import fs, {
   mkdir,
   mkdtemp,
   readFile,
@@ -24,6 +24,7 @@ import {
   computeLinkedWorktreeKey,
   computeWorkspaceClutterTier,
   countPorcelainStatusEntries,
+  createGitLinkWarningReporter,
   createJokoManagedWorktreeMatcher,
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
   defaultExecGit,
@@ -39,6 +40,7 @@ import {
   readCleanupDirtyFiles,
   readWorkspaceClutterSummary,
   resolveMainRepoRoot,
+  resolveWorktreeGitDir,
   shouldTriggerAutoCleanupAfterPolicyChange,
   undoMainBranchCheckout,
   checkoutMainBranch,
@@ -494,6 +496,101 @@ describe("safeguards, index-flag masked files, idle days, recovery snapshots, an
       symlinkTarget
     ]) {
       expect(existsSync(preserved)).toBe(true);
+    }
+  });
+
+  it("blocks a substituted .git link after preview, during removal and on the next automatic sweep", { timeout: 40_000 }, async () => {
+    const ws = await createTempWorkspace();
+    const wt = await ws.addManagedWorktree(1, "joko/ephemeral/link-check");
+    const pointer = join(wt, ".git");
+    const saved = join(ws.root, "saved-pointer");
+    const original = await readFile(pointer, "utf8");
+    const commands: string[][] = [];
+    const execGit: GitExecFn = async (cwd, args, options) => {
+      if (cwd === wt || args[1] === "remove") commands.push([...args]);
+      if (args[1] === "remove") throw new Error("Unexpected removal");
+      return defaultExecGit(cwd, args, options);
+    };
+    const settings = { isManagedWorktreePath: ws.isManaged, execGit };
+    const request = { ...settings, paths: [wt], allowUnpushed: true };
+    const preview = await inspectRepoWorktreeCandidates(ws.repo, settings);
+    expect(preview.candidates[0]).toMatchObject({ category: "safe", dirtyFilesKnown: true });
+    const changed = await cleanupRepoIdleWorktrees(ws.repo, {
+      ...request,
+      estimateDiskBytes: async () => {
+        await rename(pointer, saved);
+        if (process.platform === "win32") await symlink(join(ws.repo, ".git"), pointer, "junction");
+        else await symlink(saved, pointer, "file");
+        return { bytes: 42, approximate: false };
+      }
+    });
+    expect(changed.skipped).toEqual([{ path: wt, reason: "check-unavailable" }]);
+    expect(commands.some(args => args[1] === "remove")).toBe(false);
+    commands.length = 0;
+    const estimateDiskBytes = vi.fn(async () => ({ bytes: 12, approximate: false }));
+    const linked = await inspectRepoWorktreeCandidates(ws.repo, { ...settings, estimateDiskBytes });
+    expect(linked.candidates[0]).toMatchObject({
+      managed: true, category: "protected", protectedReason: "check-unavailable", dirtyFilesKnown: false, estimatedBytesKnown: false
+    });
+    expect(estimateDiskBytes).not.toHaveBeenCalled();
+    const running = async () => ({ protectedReason: "running-session" as const });
+    expect((await inspectRepoWorktreeCandidates(ws.repo, { ...settings, inspectLiveProtection: running })).candidates[0])
+      .toMatchObject({ protectedReason: "running-session" });
+    expect((await cleanupRepoIdleWorktrees(ws.repo, { ...request, inspectLiveProtection: running })).skipped)
+      .toEqual([{ path: wt, reason: "running-session" }]);
+    for (const mode of ["auto", "manual"] as const) {
+      const result = await cleanupRepoIdleWorktrees(ws.repo, {
+        ...request, mode, readPolicy: () => ({ ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY, enabled: true })
+      });
+      expect(result.skipped).toEqual([{ path: wt, reason: "check-unavailable" }]);
+      expect(result.removedPaths).toEqual([]);
+    }
+    expect(await computeIdleDays(wt, { execGit })).toBe(0);
+    expect(await readCleanupDirtyFiles(wt, { execGit })).toBeNull();
+    await expect(resolveWorktreeGitDir(wt, execGit)).rejects.toMatchObject({ code: "PATH_UNSAFE" });
+    expect((await listLinkedWorktreesWithDirtyProbe(ws.repo, settings))[0]).toMatchObject({ dirtyFiles: -1 });
+    expect(commands).toEqual([]);
+    expect(await readFile(saved, "utf8")).toBe(original);
+    await unlink(pointer);
+    await rename(saved, pointer);
+    expect((await cleanupRepoIdleWorktrees(ws.repo, { ...request, execGit: defaultExecGit })).removedPaths).toEqual([wt]);
+  });
+
+  it("refuses an unreadable .git link and rate-limits only safe diagnostics per owner, repository and errno", { timeout: 40_000 }, async () => {
+    const ws = await createTempWorkspace();
+    const wt = await ws.addManagedWorktree(1, "joko/ephemeral/unreadable");
+    const wt2 = await ws.addManagedWorktree(2, "joko/ephemeral/unreadable-2");
+    const links = new Set([join(wt, ".git"), join(wt2, ".git")]);
+    const original = fs.lstat;
+    let code: unknown = "EACCES";
+    const blocked = vi.spyOn(fs, "lstat").mockImplementation(async (path, options) => {
+      if (links.has(String(path))) throw Object.assign(new Error("private directory"), { code });
+      return original(path, options);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const reportGitLinkError = createGitLinkWarningReporter();
+      const settings = { isManagedWorktreePath: ws.isManaged, reportGitLinkError, skipDiskEstimate: true };
+      await inspectRepoWorktreeCandidates(ws.repo, {
+        ...settings, inspectLiveProtection: async () => ({ protectedReason: "running-session" })
+      });
+      expect(warn).not.toHaveBeenCalled();
+      const preview = await inspectRepoWorktreeCandidates(ws.repo, settings);
+      expect(preview.candidates.map(item => item.protectedReason)).toEqual(["check-unavailable", "check-unavailable"]);
+      const result = await cleanupRepoIdleWorktrees(ws.repo, { ...settings, paths: [wt, wt2], allowUnpushed: true });
+      expect(result.skipped.map(item => item.reason)).toEqual(["check-unavailable", "check-unavailable"]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      for (code of ["EIO", "user-supplied path", 32, null]) await inspectRepoWorktreeCandidates(ws.repo, settings);
+      code = "EACCES";
+      await inspectRepoWorktreeCandidates(ws.repo, { ...settings, reportGitLinkError: createGitLinkWarningReporter() });
+      reportGitLinkError(ws.root, "EACCES");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 601_000);
+      try { reportGitLinkError(ws.repo, "EACCES"); } finally { clock.mockRestore(); }
+      expect(warn.mock.calls).toEqual(["EACCES", "EIO", "UNKNOWN", "EACCES", "EACCES", "EACCES"].map(value =>
+        ["Managed worktree check failed. Cleanup refused.", { stage: "git-link-lstat", code: value }]));
+    } finally {
+      blocked.mockRestore();
+      warn.mockRestore();
     }
   });
 

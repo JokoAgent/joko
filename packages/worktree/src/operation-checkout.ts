@@ -2,6 +2,7 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import { WorktreeServiceError } from "./errors.js";
+import { inspectGitLink } from "./git-link.js";
 import { runGit } from "./git.js";
 import { operationPinCommit, operationPinPresent, readGitStateFile, writeOperationPin } from "./operation-pins.js";
 import type { WorktreeOperationControl } from "./operation.js";
@@ -23,10 +24,8 @@ async function gitDirectory(path: string, control: WorktreeOperationControl): Pr
 export async function hasGitOperation(path: string, control: WorktreeOperationControl): Promise<boolean> {
   control.check();
   const gitfile = join(path, ".git");
-  const info = await lstat(gitfile).catch(error => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  });
+  const info = await inspectGitLink(path);
+  if (info === false) throw changed();
   let admin: string;
   if (info?.isDirectory()) admin = gitfile;
   else if (info?.isFile()) {

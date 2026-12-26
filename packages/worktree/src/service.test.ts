@@ -1432,6 +1432,30 @@ describe("EphemeralWorktreeService", () => {
     }
   );
 
+  test("rejects a .git link on a leased checkout without losing the original registration", { timeout: 40_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "linked-pointer";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    const pointer = join(lease.path, ".git");
+    const original = join(fixture.root, "pointer");
+    const bytes = await readFile(pointer);
+    const target = { sessionId, leaseId: lease.id };
+    unwrap(await service.previewRemoval(target));
+    await rename(pointer, original);
+    if (process.platform === "win32") await symlink(join(fixture.repositoryRoot, ".git"), pointer, "junction");
+    else await symlink(original, pointer, "file");
+    const registration = await git(fixture.repositoryRoot, ["worktree", "list", "--porcelain"]);
+    expectFailure(await service.previewRemoval(target), "SESSION_CONFLICT");
+    expectFailure(await service.release(sessionId), "SESSION_CONFLICT");
+    expect(await git(fixture.repositoryRoot, ["worktree", "list", "--porcelain"])).toBe(registration);
+    expect(await readFile(original)).toEqual(bytes);
+    await unlink(pointer);
+    await rename(original, pointer);
+    expect(unwrap(await service.release(sessionId)).pathRemoved).toBe(true);
+  });
+
   test("preserves an unrelated disconnected worktree registration after release", { timeout: 35_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });

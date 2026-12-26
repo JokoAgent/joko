@@ -3,6 +3,7 @@ import { readdir, realpath } from "node:fs/promises";
 import { basename } from "node:path";
 
 import { WorktreeServiceError } from "./errors.js";
+import { inspectGitLink } from "./git-link.js";
 import {
   countPorcelainStatusEntries,
   defaultExecGit,
@@ -246,6 +247,7 @@ export async function listLinkedWorktreesWithDirtyProbe(
     probeConcurrency,
     async (entry): Promise<number> => {
       try {
+        if (await inspectGitLink(entry.physicalPath) === false) return -1;
         const statusRes = await exec(
           entry.physicalPath,
           [

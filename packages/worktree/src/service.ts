@@ -2572,6 +2572,7 @@ export class EphemeralWorktreeService {
           throw new WorktreeServiceError("SESSION_CONFLICT", "A Git operation started before worktree removal.");
         }
         await beforeRemove?.();
+        await this.#validateCheckout(destroying, control);
         await runGit(["worktree", "remove", destroying.path], destroying.repositoryRoot, control);
       } catch (error) {
         if (isTerminalError(error)) throw error;
