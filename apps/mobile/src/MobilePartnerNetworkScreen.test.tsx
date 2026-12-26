@@ -64,8 +64,11 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
 }));
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const box = ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } | unknown[] }) =>
-    createElement("div", { "data-surface": (Array.isArray(style) ? Object.assign({}, ...style) : style)?.backgroundColor }, children);
+  const box = ({ children, style, accessible, accessibilityLabel, accessibilityHint }: {
+    children?: ReactNode; style?: { backgroundColor?: string } | unknown[]; accessible?: boolean;
+    accessibilityLabel?: string; accessibilityHint?: string;
+  }) => createElement("div", { "aria-label": accessible ? accessibilityLabel : undefined,
+    "aria-description": accessible ? accessibilityHint : undefined, "data-surface": (Array.isArray(style) ? Object.assign({}, ...style) : style)?.backgroundColor }, children);
   return { BackHandler: { addEventListener(event: string, handler: () => boolean) {
     if (event === "hardwareBackPress") hardware.back = handler;
     return { remove() { if (hardware.back === handler) hardware.back = undefined; } };
@@ -1737,6 +1740,43 @@ it("offers read-only-project companion authorization in mobile group settings wi
   expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({
     action: "set-access", actorId: "partner", value: "read-only-project"
   }), expect.anything());
+});
+
+it("explains the live guest grant by member without exposing another owner's private choices", async () => {
+  const f = fixture();
+  f.room.supportsGuestMemory = true;
+  f.room.members[1]!.guestRequests = create(contract.PartnerNetworkGuestRequestsSchema, { allowGuestMemory: true });
+  f.room.members.push(
+    create(contract.PartnerNetworkActorSchema, { id: "guest", kind: "human", state: "joined", name: "Alex" }),
+    ...["chat", "none", "auto", "tools", "read-only-project"].map((access, index) => create(contract.PartnerNetworkActorSchema, {
+      id: "companion-" + index, name: "Guest " + index, ownerId: "guest", kind: "partner", state: "joined", guestAccess: access,
+      guestRequests: { allowGuestMemory: true, trustedOnly: true, trustedMemberIds: ["private-member"] },
+      canRequestReply: index !== 0
+    })),
+    create(contract.PartnerNetworkActorSchema, { id: "mine", kind: "partner", name: "Lin", state: "joined", ownerId: "owner", guestAccess: "tools" }));
+  await mount(f);
+  await click("Shared room"); await click("Group settings");
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const hint = (name: string) => {
+    const row = Array.from(dialog.querySelectorAll<HTMLElement>("[aria-description]")).find(node =>
+      node.getAttribute("aria-label")?.startsWith(name + " ("))!;
+    const description = row.getAttribute("aria-description")!;
+    expect(row.textContent).toContain(description);
+    expect(row.querySelector("button")).toBeNull();
+    return description;
+  };
+  expect(hint("Nova")).toContain("without tools or access to your private files");
+  expect(hint("Nova")).toContain("You also share a read-only memory summary");
+  expect(hint("Guest 0")).toContain("cannot currently request a reply");
+  expect(hint("Guest 0")).toContain("Its owner can separately share");
+  expect(hint("Guest 0")).not.toContain("You also share");
+  expect(hint("Guest 1")).toContain("Only its owner");
+  expect(hint("Guest 2")).toContain("Full bypass does not carry over");
+  expect(hint("Guest 3")).toContain("its owner’s private information");
+  expect(hint("Guest 4")).toContain("cannot edit files");
+  expect(hint("Lin")).toContain("Revoking access cannot undo completed actions");
+  expect(dialog.textContent).not.toContain("private-member");
+  expect(f.manage).not.toHaveBeenCalled();
 });
 
 it("offers auto companion authorization in mobile group settings when supported with confirmation", async () => {

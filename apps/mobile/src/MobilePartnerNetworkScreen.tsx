@@ -11,6 +11,7 @@ import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
+import { mobileGroupAccessHint } from "./mobile-group-access";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { MobilePartnerGroupAvatar, MobilePartnerGroupAvatarSettings } from "./MobilePartnerGroupAvatar";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
@@ -1109,31 +1110,46 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {admin && !room?.singleSpeaker && room?.state !== "dissolved" && <><Text style={{ color: colors.muted }}>{m.speakingMode}</Text><View style={styles.actions}>{button(m.auto, () => { void action("speaking-mode", "", "auto"); }, busy || room?.speakingMode === "auto")}{button(m.sequential, () => { void action("speaking-mode", "", "sequential"); }, busy || room?.speakingMode === "sequential")}</View></>}
       <TextInput accessibilityLabel={m.searchMembers} placeholder={m.searchMembers} placeholderTextColor={colors.muted} value={memberQuery} onChangeText={setMemberQuery} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
       {visibleMembers.length === 0 && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{m.noMatchingMembers}</Text>}
-      {room && visibleMembers.map(actor => <View style={[styles.row, { borderColor: colors.border }]} key={actor.id}><Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(actor, room!)}</Text><Text style={{ color: colors.muted }}>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</Text>{actor.kind === "partner" && <Text style={{ color: colors.muted }}>{actor.guestAccess === "tools" ? m.accessTools : actor.guestAccess === "auto" ? m.accessAuto : actor.guestAccess === "read-only-project" ? m.accessReadOnlyProject : actor.guestAccess === "chat" ? m.accessChat : m.accessNone}</Text>}
-        {members && contract.canChangePartnerMemberPhoto(room, actor)
-          ? <MobilePartnerGroupAvatarSettings key={contract.partnerMemberPhotoKey(room, actor)}
-            m={contract.partnerMemberPhotoMessages(locale, actor.name)} colors={colors} busy={busy || !foreground || !api}
-            revision={room.revision} avatar={actor.avatarSha256} picture={memberPhoto(room, actor.id)}
-            update={(value, signal) => action("member-avatar", actor.id, "", undefined, { value, signal })} />
-          : memberPhoto(room, actor.id)}
-        {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><TextInput accessibilityLabel={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChangeText={value => setNicknames(previous => ({ ...previous, [actor.id]: value }))} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{button(m.save, () => { void action("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }, busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname)}</>}
-        {actor.kind === "partner" && actor.ownerId === room.selfId && <>{button(m.accessNone, () => { void action("set-access", actor.id, "none"); }, busy)}{button(m.accessChat, () => { void action("set-access", actor.id, "chat"); }, busy)}{button(m.accessReadOnlyProject, () => confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning), busy)}{(room.supportsAutoGuestAccess || actor.guestAccess === "auto") && button(m.accessAuto, () => confirm("set-access", actor.id, "auto", m.accessAutoWarning), busy)}{button(m.accessTools, () => confirm("set-access", actor.id, "tools", m.accessWarning), busy)}</>}
-        {api && foreground && contract.localCompanionKey(room, actor) && <MobileNetworkCompanion key={contract.localCompanionKey(room, actor)}
-          api={api} room={room} actor={actor} busy={busy} locale={locale} colors={colors} labels={m} />}
-        {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
-          && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} labels={m}
-            save={policy => { void action("set-guest-requests", actor.id, "", policy); }}
-            resume={() => { void action("resume-idle-guest-replies", actor.id); }} />}
-        {room.joinId && room.state === "active" && actor.ownerId === room.selfId && actor.homeAuthorizationRequired && <>
-          <Text style={{ color: colors.muted }}>{m.reviewHomeNotice}</Text>
-          {button(m.reviewHomeAccess, () => Alert.alert(m.reviewHomeAccess, m.reviewHomePrompt, [
-            { text: m.cancel, style: "cancel" }, { text: m.confirm, onPress: () => { void action("confirm-home-access", actor.id, actor.guestAccess, actor.guestRequests); } }
-          ]), busy)}
-        </>}
-        {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
-        {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
-        {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}
-      </View>)}{self?.state === "joined" && room?.state === "active" && (admin || room.allowMemberPartners !== false) && <><Text style={{ color: colors.muted }}>{m.addPartner}</Text>{owned.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.state === "joined" && actor.ownerId === room.selfId && actor.partnerId === partner.partnerId)).map(partner => <View key={partner.partnerId}>{button(`${m.addPartner}: ${partner.displayName}`, () => { void action("add-partner", partner.partnerId); }, busy)}</View>)}</>}
+      {room && visibleMembers.map(actor => {
+        const name = contract.partnerNetworkActorName(actor, room);
+        const role = actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member;
+        const access = actor.kind !== "partner" ? undefined : actor.guestAccess === "tools" ? m.accessTools
+          : actor.guestAccess === "auto" ? m.accessAuto : actor.guestAccess === "read-only-project" ? m.accessReadOnlyProject
+            : actor.guestAccess === "chat" ? m.accessChat : actor.guestAccess === "none" ? m.accessNone : undefined;
+        const hint = mobileGroupAccessHint(room, actor, locale);
+        return <View style={[styles.row, { borderColor: colors.border }]} key={actor.id}>
+          <View accessible accessibilityLabel={[name, role, access].filter(Boolean).join(", ")} accessibilityHint={hint} style={styles.memberInfo}>
+            <Text style={{ color: colors.ink }}>{name}</Text>
+            <Text style={{ color: colors.muted }}>{role}</Text>
+            {access && <Text style={{ color: colors.muted }}>{access}</Text>}
+            {hint && <Text style={{ color: colors.muted }}>{hint}</Text>}
+          </View>
+          {members && contract.canChangePartnerMemberPhoto(room, actor)
+            ? <MobilePartnerGroupAvatarSettings key={contract.partnerMemberPhotoKey(room, actor)}
+              m={contract.partnerMemberPhotoMessages(locale, actor.name)} colors={colors} busy={busy || !foreground || !api}
+              revision={room.revision} avatar={actor.avatarSha256} picture={memberPhoto(room, actor.id)}
+              update={(value, signal) => action("member-avatar", actor.id, "", undefined, { value, signal })} />
+            : memberPhoto(room, actor.id)}
+          {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><TextInput accessibilityLabel={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChangeText={value => setNicknames(previous => ({ ...previous, [actor.id]: value }))} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{button(m.save, () => { void action("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }, busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname)}</>}
+          {actor.kind === "partner" && actor.ownerId === room.selfId && <>{button(m.accessNone, () => { void action("set-access", actor.id, "none"); }, busy)}{button(m.accessChat, () => { void action("set-access", actor.id, "chat"); }, busy)}{button(m.accessReadOnlyProject, () => confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning), busy)}{(room.supportsAutoGuestAccess || actor.guestAccess === "auto") && button(m.accessAuto, () => confirm("set-access", actor.id, "auto", m.accessAutoWarning), busy)}{button(m.accessTools, () => confirm("set-access", actor.id, "tools", m.accessWarning), busy)}</>}
+          {api && foreground && contract.localCompanionKey(room, actor) && <MobileNetworkCompanion key={contract.localCompanionKey(room, actor)}
+            api={api} room={room} actor={actor} busy={busy} locale={locale} colors={colors} labels={m} />}
+          {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
+            && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} labels={m}
+              save={policy => { void action("set-guest-requests", actor.id, "", policy); }}
+              resume={() => { void action("resume-idle-guest-replies", actor.id); }} />}
+          {room.joinId && room.state === "active" && actor.ownerId === room.selfId && actor.homeAuthorizationRequired && <>
+            <Text style={{ color: colors.muted }}>{m.reviewHomeNotice}</Text>
+            {button(m.reviewHomeAccess, () => Alert.alert(m.reviewHomeAccess, m.reviewHomePrompt, [
+              { text: m.cancel, style: "cancel" }, { text: m.confirm, onPress: () => { void action("confirm-home-access", actor.id, actor.guestAccess, actor.guestRequests); } }
+            ]), busy)}
+          </>}
+          {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
+          {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
+          {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}
+        </View>;
+      })}
+      {self?.state === "joined" && room?.state === "active" && (admin || room.allowMemberPartners !== false) && <><Text style={{ color: colors.muted }}>{m.addPartner}</Text>{owned.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.state === "joined" && actor.ownerId === room.selfId && actor.partnerId === partner.partnerId)).map(partner => <View key={partner.partnerId}>{button(`${m.addPartner}: ${partner.displayName}`, () => { void action("add-partner", partner.partnerId); }, busy)}</View>)}</>}
       {admin && room?.state !== "dissolved" && button(room?.state === "archived" ? m.restore : m.archive, () => confirm(room?.state === "archived" ? "restore" : "archive"), busy)}{self?.role === "owner" && room?.state !== "dissolved" && button(m.dissolve, () => confirm("dissolve"), busy)}{self?.state === "joined" && (self.role !== "owner" || room!.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room!.state === "dissolved") && button(m.leave, () => confirm("leave"), busy)}{button(m.removeList, () => { void action("remove-list"); }, busy)}
     </ScrollView></MobileKeyboardAvoidingView></SafeAreaView></Modal>
     {burnHost}
@@ -1265,4 +1281,4 @@ function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?
     {manager && plan && <View style={styles.actions}>{plan.status === "proposed" && <>{control(m.start, "start")}{control(m.dismiss, "dismiss")}</>}{plan.status === "waiting" && <>{control(plan.steps[plan.currentStep]?.status === "failed" ? m.retry : talk ? n.nextSpeaker : m.next, plan.steps[plan.currentStep]?.status === "failed" ? "retry" : "continue")}{control(talk ? n.endQueue : m.stop, "stop")}</>}</View>}
   </View>;
 }
-const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 }, roomRowText: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });
+const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, memberInfo: { gap: 8 }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 }, roomRowText: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });
