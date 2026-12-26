@@ -1585,6 +1585,47 @@ describe("OperationalStore", () => {
     }
   });
 
+  it("binds an on-demand continuation to the original dispatch, owner, lease and resumed generation exactly once", () => {
+    const { store, prompt } = createFixture("pi");
+    const id = "checked-out", sourceBinding = { opaqueRef: "native/project.jsonl", generation: 1 };
+    const reservation = { checkoutPending: true as const, leaseId: "reserved", workspaceId: "worktree-checked-out",
+      path: "D:/managed/worktrees/reserved", repositoryRoot: "D:/workspace", branch: "joko/feature",
+      sourceRef: "refs/heads/main", sourceCommit: "b".repeat(40), sourceStrategy: "explicit" as const,
+      sourceRefreshed: false, state: "active" as const, acquiredAt: 3, updatedAt: 3 };
+    store.createSession({ ...store.getSession("session-1").descriptor, id, worktree: reservation, binding: sourceBinding });
+    const owner = store.createConnection({ id: "original", name: "Original", authKeyDigest: "original-digest" });
+    store.createRun({ id: "reading", sessionId: id, source: "user", state: "queued", createdAt: 4 });
+    store.createAttempt({ id: "snapshot", runId: "reading", ordinal: 1, generation: 1, startedAt: 5 });
+    store.runAuthorizedOperation(owner.id, owner.authKeyDigest, { id: "input", kind: "sendInput", body: { sessionId: id, prompt } },
+      db => db.enqueueQueueItem({ id: "original-queue", sessionId: id, runId: "reading", attemptId: "snapshot", operationId: "input", disposition: "prompt", body: prompt }));
+    store.claimNextQueueItem({ sessionId: id, backendInstanceGeneration: 0 });
+    store.updateRunState({ runId: "reading", state: "running", activeAttemptId: "snapshot", traceId: "running" });
+    const item = store.updateQueueState({ queueItemId: "original-queue", state: "backend_accepted", attemptId: "snapshot", traceId: "accepted" });
+    const params = { queueItemId: item.id, sourceAttemptId: "snapshot", bodyHash: item.bodyHash, sourceBinding, reservation, connectionId: owner.id };
+    const activation = store.claimWorktreeActivation(id, reservation, "snapshot", 1);
+    expect(() => store.claimActivatedWorktreeInput(params)).toThrow(/no longer/);
+    store.settleWorktreeActivation(id, activation.operation.id, "activated");
+    expect(() => store.claimActivatedWorktreeInput(params)).toThrow(/no longer/);
+    const current = store.getSession(id);
+    store.updateSession(id, { binding: { ...sourceBinding, generation: 2 } }, current.revision);
+    for (const change of [{ connectionId: "other" }, { bodyHash: "other" },
+      { sourceBinding: { ...sourceBinding, opaqueRef: "other" } }, { reservation: { ...reservation, sourceCommit: "a".repeat(40) } }]) {
+      expect(() => store.claimActivatedWorktreeInput({ ...params, ...change })).toThrow(/no longer/);
+    }
+    expect(store.getAttempt("snapshot").descriptor.endedAt).toBeUndefined();
+    const next = store.claimActivatedWorktreeInput(params);
+    expect(next).toMatchObject({ state: "dispatching", id: item.id, operationId: "input", bodyHash: item.bodyHash,
+      backendInstanceGeneration: 0, body: prompt, runId: "reading" });
+    expect(next.attemptId).not.toBe("snapshot");
+    expect(store.getRun("reading").descriptor).toMatchObject({ state: "running", activeAttemptId: next.attemptId });
+    expect(store.getAttempt(next.attemptId!).descriptor).toMatchObject({ generation: 2, backendInstanceGeneration: 0, ordinal: 2 });
+    expect(store.getAttempt("snapshot").descriptor.endedAt).toBeDefined();
+    expect(() => store.claimActivatedWorktreeInput(params)).toThrow(/no longer/);
+    store.recoverStartup("after-dispatch");
+    expect(store.getQueueItem(item.id).state).toBe("dispatch_unknown");
+    expect(store.claimNextQueueItem({ sessionId: id, backendInstanceGeneration: 0 })).toBeUndefined();
+  });
+
   it("publishes an on-demand lease only through its original activation across startup recovery", () => {
     const f = createFixture();
     const id = "reserved-session";

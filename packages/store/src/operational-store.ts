@@ -4335,6 +4335,56 @@ export class OperationalStore {
     });
   }
 
+  /** Continue exactly one completed snapshot turn after the same native
+   * binding has reopened at its activated lease. No accepted (and therefore
+   * editable or replayable) Queue state is exposed between native turns. */
+  claimActivatedWorktreeInput(input: {
+    readonly queueItemId: string;
+    readonly bodyHash: string;
+    readonly sourceAttemptId: string;
+    readonly sourceBinding: NativeSessionBinding;
+    readonly reservation: SessionWorktreeBinding;
+    readonly connectionId: string;
+  }): QueueItemRecord {
+    return this.write(() => {
+      const item = this.getQueueItem(input.queueItemId);
+      const session = this.getSession(item.sessionId), { binding, worktree } = session.descriptor;
+      const run = this.getRun(item.runId).descriptor;
+      const attempt = this.getAttempt(input.sourceAttemptId).descriptor;
+      const activation = this.getOperation("activate-worktree-" + operationBodyHash([item.sessionId, attempt.id]).slice(7));
+      const operation = this.getOperation(item.operationId);
+      const source = input.reservation;
+      const expected = { sessionId: item.sessionId, leaseId: source.leaseId, binding: operationBodyHash(source),
+        attemptId: attempt.id, generation: attempt.generation };
+      if (!source.checkoutPending || !worktree || worktree.checkoutPending || worktree.state !== "active"
+        || operationBodyHash({ ...worktree, updatedAt: source.updatedAt, checkoutPending: true }) !== expected.binding
+        || session.descriptor.deletedAt !== undefined || session.descriptor.archived || session.descriptor.hidden
+        || input.sourceBinding.generation !== attempt.generation || binding.generation !== attempt.generation + 1
+        || binding.opaqueRef !== input.sourceBinding.opaqueRef || binding.nativeSessionId !== input.sourceBinding.nativeSessionId
+        || activation.kind !== "activate_worktree" || activation.status !== "completed" || activation.connectionId !== undefined
+        || activation.bodyHash !== operationBodyHash(expected) || operationBodyHash(activation.body) !== activation.bodyHash
+        || item.attemptId !== attempt.id || item.state !== "backend_accepted" || item.disposition !== "prompt" || item.bodyHash !== input.bodyHash
+        || item.backendInstanceGeneration === undefined || item.backendInstanceGeneration !== attempt.backendInstanceGeneration
+        || item.backendInstanceGeneration !== this.getBackend(session.descriptor.backendId).descriptor.instanceGeneration
+        || run.source !== "user" || run.parentRunId || run.sessionId !== item.sessionId || run.activeAttemptId !== attempt.id
+        || run.state !== "running" || attempt.runId !== run.id || attempt.endedAt !== undefined
+        || operation.connectionId !== input.connectionId || operation.status !== "completed"
+        || operation.kind !== "sendInput" && operation.kind !== "send_input"
+        || this.getConnection(input.connectionId).state !== "active" || this.getQueueControl(item.sessionId).paused
+        || this.findPendingSessionLifecycleCleanup(item.sessionId)) {
+        throw new StoreError("The original worktree input can no longer continue.");
+      }
+      const at = this.now();
+      this.database.prepare(`
+        UPDATE queue_items SET state = 'dispatching', dispatched_at = ?, updated_at = ?, revision = ? WHERE id = ?
+      `).run(at, at, asSqlInteger(this.requireActiveRevision()), item.id);
+      const next = this.renewQueueAttemptGeneration({ queueItemId: item.id, generation: binding.generation, at,
+        attemptId: "attempt-checkout-" + operationBodyHash([activation.id, item.id]).slice(7) });
+      this.appendQueueEvent(next, session, "checkout:" + next.id);
+      return next;
+    });
+  }
+
   /** Hibernation and wake change the checkout projection, never the task's
    * activity timestamp or the caller's original session precondition. */
   updateLiveTaskWorktreeState(sessionId: string, state: SessionWorktreeBinding["state"]): void {
