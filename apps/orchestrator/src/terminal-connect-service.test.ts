@@ -14,6 +14,36 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe("TerminalService authority and volatile transport", () => {
+  it("reports and enforces ten simultaneous terminals per task across creation, retries and restart", async () => {
+    const f = await fixture();
+    f.store.createSession({ ...f.store.getSession("task").descriptor, id: "another",
+      binding: { opaqueRef: "native-another", generation: 0 } });
+    const start = (requestId: string, sessionId = "task") => f.service.createTerminal(
+      create(contract.CreateTerminalRequestSchema, { sessionId, requestId, initialPalette: palette }), f.context);
+    const { terminal: stopped } = await start("first");
+    await f.provider.kill({ ...f.scope, id: stopped!.id!, generation: Number(stopped!.generation) });
+    const restart = () => f.service.restartTerminal(create(contract.RestartTerminalRequestSchema, {
+      sessionId: "task", terminalId: stopped!.id, generation: stopped!.generation, requestId: "retry-restart"
+    }), f.context);
+    const running = await Promise.all(Array.from({ length: 10 }, (_, n) => start(`active-${n}`)));
+    await expect(start("eleven")).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    await expect(restart()).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    expect((await start("active-0")).terminal?.id).toBe(running[0]!.terminal!.id);
+    expect((await start("active-0", "another")).terminal?.status).toBe(contract.TerminalStatus.RUNNING);
+    expect(f.spawn).toHaveBeenCalledTimes(12);
+    await expect(f.service.getTerminalCapabilities(create(contract.GetTerminalCapabilitiesRequestSchema, { sessionId: "task" }), f.context))
+      .resolves.toMatchObject({ maximumTerminals: 10 });
+    const slot = running[0]!.terminal!;
+    await f.service.closeTerminal(create(contract.CloseTerminalRequestSchema, {
+      sessionId: "task", terminalId: slot.id, generation: slot.generation
+    }), f.context);
+    const resumed = (await restart()).terminal!;
+    expect(resumed.id).toBe(stopped!.id);
+    expect(resumed.generation).toBeGreaterThan(stopped!.generation!);
+    await expect(start("eleven")).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    expect(f.spawn).toHaveBeenCalledTimes(13);
+  });
+
   it("keeps accepting terminal starts beyond the old lifetime cap and remembers a closed original request", async () => {
     const f = await fixture();
     let active: TerminalDescriptor | undefined;

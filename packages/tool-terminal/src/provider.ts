@@ -44,6 +44,7 @@ type SerializeAddon = import("@xterm/addon-serialize").SerializeAddon;
 
 export const TERMINAL_LIMITS = Object.freeze({
   maximumTerminals: 16,
+  maximumTerminalsPerSession: 10,
   maximumSettledTerminals: 100,
   maximumInputBytes: 64 * 1024,
   maximumColumns: 500,
@@ -159,7 +160,7 @@ export class TerminalProvider {
   readonly #now: () => number;
   readonly #onActivity: (() => void) | undefined;
   readonly #maximumTerminals: number;
-  readonly #maximumTerminalsPerSession: number | undefined;
+  readonly #maximumTerminalsPerSession: number;
   readonly #maximumSettledTerminals: number;
   readonly #maximumOutputBytes: number;
   readonly #maximumOutputFrames: number;
@@ -182,8 +183,10 @@ export class TerminalProvider {
     this.#now = options.now ?? Date.now;
     this.#onActivity = options.onActivity;
     this.#maximumTerminals = integer(options.maximumTerminals ?? TERMINAL_LIMITS.maximumTerminals, 1, 64, "Terminal capacity");
-    this.#maximumTerminalsPerSession = options.maximumTerminalsPerSession === undefined ? undefined
-      : integer(options.maximumTerminalsPerSession, 1, this.#maximumTerminals, "Terminal capacity per owner");
+    this.#maximumTerminalsPerSession = integer(
+      options.maximumTerminalsPerSession ?? Math.min(TERMINAL_LIMITS.maximumTerminalsPerSession, this.#maximumTerminals),
+      1, this.#maximumTerminals, "Terminal capacity per owner"
+    );
     this.#maximumSettledTerminals = integer(options.maximumSettledTerminals ?? TERMINAL_LIMITS.maximumSettledTerminals, 0, 1000, "Retained terminal history capacity");
     this.#maximumOutputBytes = integer(options.maximumOutputBytes ?? TERMINAL_LIMITS.maximumOutputBytes, 1024, 16 * 1024 * 1024, "Output capacity");
     this.#maximumOutputFrames = integer(options.maximumOutputFrames ?? TERMINAL_LIMITS.maximumOutputFrames, 2, 8192, "Output frame capacity");
@@ -199,6 +202,8 @@ export class TerminalProvider {
     this.#assertOpen();
     return result.map((shell) => ({ ...shell, args: [...shell.args] }));
   }
+
+  get maximumTerminalsPerSession(): number { return this.#maximumTerminalsPerSession; }
 
   hasActiveTerminals(sessionId?: string): boolean {
     const active = this.#activeTerminalScopes();
@@ -226,8 +231,7 @@ export class TerminalProvider {
     if (active.size >= this.#maximumTerminals) {
       throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before starting another.");
     }
-    if (this.#maximumTerminalsPerSession !== undefined
-      && [...active.values()].filter(scope => scope.sessionId === sessionId).length >= this.#maximumTerminalsPerSession) {
+    if ([...active.values()].filter(scope => scope.sessionId === sessionId).length >= this.#maximumTerminalsPerSession) {
       throw new TerminalError("TERMINAL_LIMIT", "Terminal owner capacity reached. Close or stop an active terminal before starting another.");
     }
   }

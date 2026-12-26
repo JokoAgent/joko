@@ -222,7 +222,8 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
   return {
     getTerminalCapabilities: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
-      const limits = { maximumTerminals: TERMINAL_LIMITS.maximumTerminals, maximumInputBytes: TERMINAL_LIMITS.maximumInputBytes,
+      const limits = { maximumTerminals: dependencies.terminals?.maximumTerminalsPerSession ?? TERMINAL_LIMITS.maximumTerminalsPerSession,
+        maximumInputBytes: TERMINAL_LIMITS.maximumInputBytes,
         maximumColumns: TERMINAL_LIMITS.maximumColumns, maximumRows: TERMINAL_LIMITS.maximumRows };
       let initial: TerminalScope | undefined;
       if (dependencies.deviceAuthority) initial = scope(context, request.sessionId);
