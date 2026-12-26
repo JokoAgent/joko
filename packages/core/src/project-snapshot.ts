@@ -1,10 +1,12 @@
 import type { AdapterContext } from "./adapter.js";
+import { projectFeishuReads, projectGithubReads } from "./project-extension-reads.js";
 
 const reads = ["snapshot_list", "snapshot_read", "snapshot_search", "snapshot_log", "snapshot_show", "snapshot_branches"] as const;
 export type SnapshotReadOperation = typeof reads[number];
 const businessReads = [
   "browser_status", "browser_read", "memory_search", "memory_read", "contacts_find",
-  "contacts_get", "contacts_list", "contacts_stats", "contacts_find_duplicates"
+  "contacts_get", "contacts_list", "contacts_stats", "contacts_find_duplicates",
+  ...projectGithubReads, ...projectFeishuReads, ...projectFeishuReads.map(name => `xd_${name}` as const)
 ] as const;
 export type ProjectBusinessOperation = typeof businessReads[number];
 
@@ -72,7 +74,15 @@ export function projectSnapshotTools(): {
         + "pages on docs.github.com, developer.mozilla.org, docs.python.org, react.dev, nodejs.org and git-scm.com without query or fragment. "
         + "memory_search uses query and optional limit, memory_read uses entry_id. Set scope to project or user. "
         + "contacts_find takes query, contacts_get takes id, contacts_list accepts group_id, status and kind. "
-        + "contacts_stats uses {}, contacts_find_duplicates accepts limit. No file downloads or changes.",
+        + "contacts_stats uses {}, contacts_find_duplicates accepts limit. "
+        + "With an enabled GitHub plugin, github_info uses {}, github_list_tools accepts query or category. "
+        + "Use owner and repo, pr_number, issue_number, org or query as appropriate. "
+        + "Feishu and Lark plugins support im_read_messages(container_id), im_search_messages(query), "
+        + "docx_read(document_id), docx_read_outline(url_or_document_id), docx_search_blocks(url_or_document_id,keyword), "
+        + "wiki_list_spaces(query?), wiki_read(node_id), wiki_list_children(space_id,node_id), sheet_list_sheets(spreadsheet), "
+        + "sheet_read_range(spreadsheet,sheet?,range in A1 notation), bitable_list_tables(app_token) and "
+        + "bitable_list_fields or bitable_list_records(app_token,table_id). Only use xd_ operations for a legacy plugin. "
+        + "No file downloads, outbound messages or changes.",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["operation", "arguments_json"],
         properties: { operation: { type: "string", enum: [...reads, "snapshot_document", ...businessReads] },

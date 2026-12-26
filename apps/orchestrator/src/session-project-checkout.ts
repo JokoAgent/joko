@@ -3,7 +3,7 @@ import type { ProjectSnapshotAccess, ProjectSnapshotRequest, TargetDescriptor } 
 import { StoreError, type OperationalStore, type QueueItemRecord, type StoredSession } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { attachProjectDocument } from "./project-task-attachment.js";
-import { readProjectBusiness, type ProjectReadCall, type ProjectReadAdmission, type ProjectReadInvocation } from "./project-business.js";
+import { readProjectBusiness, type ProjectReadCall, type ProjectReadAdmission } from "./project-business.js";
 import type { McpRouter, NativeBridgeToolAdmission } from "./mcp-router.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { persistedLocale } from "./service-locale.js";
@@ -12,12 +12,12 @@ export function supportsProjectCheckout(target: TargetDescriptor, adapterKind: s
   return target.trusted && !target.managed && !target.remoteWorkspace && ["pi", "codex", "claude-agent-sdk-stdio"].includes(adapterKind);
 }
 
+export type ProjectReadTools = Pick<McpRouter, "readForProject" | "resolveProjectExtension">;
 export interface ProjectTurnAuthority {
   readonly store: OperationalStore;
   readonly artifacts: ArtifactStore;
   readonly includeToolPolicy: (policyId: string) => boolean;
-  readonly business?: {
-    readonly read: (input: ProjectReadInvocation) => ReturnType<McpRouter["readForProject"]>;
+  readonly business?: ProjectReadTools & {
     readonly authorize: (call: ProjectReadCall, signal: AbortSignal, approval: ProjectReadAdmission) => Promise<NativeBridgeToolAdmission>;
   };
   readonly worktrees: SessionWorktreeCoordinator;

@@ -18,6 +18,8 @@ import { sanitizeExtensionCardHtml } from "./sanitizer.js";
 import { MAIL_COMPOSE_RUNTIME_SOURCE } from "./mail-runtime-source.js";
 import type { CredentialVault, EncryptedCredential } from "../credential-vault.js";
 import { ExtensionNetwork } from "./network.js";
+import { projectReadRegistration } from "./project-read.js";
+import type { ProjectExtensionQuery } from "../project-extension-query.js";
 import type { ExtensionNetworkConnections } from "./network-connections.js";
 import type { ExtensionOAuthAccounts } from "./oauth-accounts.js";
 import { createExtensionMailReader, type ExtensionMailPreview, type ExtensionMailPreviewRequest } from "./mail-reader.js";
@@ -67,6 +69,7 @@ function captureCallAuthority(guard: CallGuard): () => void {
 }
 
 interface Instance {
+  readonly projectRead?: { owner: Instance; query: ProjectExtensionQuery; assertCurrent: () => void };
   readonly authority: Authority; readonly connectionId: string; readonly abort: AbortController;
   unregister: () => void; current: boolean; context?: BrowserContext; page?: Page; surface?: ExtensionMainViewSurface;
   opening?: Promise<Page>; readonly tickets: Map<string, { scope: ExtensionCardScope; assertCurrent: () => void }>;
@@ -77,6 +80,13 @@ interface Instance {
   messageHooksPending: number;
   readonly subscriptions: SubscriptionQueue;
   publishingSubscriptions: boolean;
+}
+
+function createInstance(authority: Authority, subscriptions: SubscriptionQueue, projectRead?: Instance["projectRead"]): Instance {
+  return { authority, connectionId: "extension_runtime_" + randomUUID().replaceAll("-", ""), current: true,
+    abort: new AbortController(), unregister: () => {}, tickets: new Map(), calls: new Set(), callGuards: new Map(),
+    taskViewGestures: new Map(), pending: 0, messageHookFailures: 0, messageHooksPending: 0,
+    subscriptions, publishingSubscriptions: false, ...(projectRead && { projectRead }) };
 }
 
 type SessionSubscription = "did-session-created" | "did-session-archived" | "did-session-switched";
@@ -103,7 +113,8 @@ interface Options {
   readonly catalog: Pick<ExtensionCatalogManager, "get" | "snapshot" | "onAuthorityChanged">;
   readonly resources: Pick<PiResourceManager, "get">;
   readonly store: OperationalStore; readonly vault: CredentialVault;
-  readonly projects?: Pick<ExtensionProjectPolicies, "enabledForTarget" | "assertEnabledForSession">;
+  readonly projects?: Pick<ExtensionProjectPolicies, "enabledForTarget" | "assertEnabledForSession">
+    & Partial<Pick<ExtensionProjectPolicies, "captureForTarget">>;
   readonly subscriptionTarget?: (sessionId: string, generation: bigint, archived?: boolean) => string | undefined;
   readonly subscriptionRun?: (sessionId: string, runId: string) => { readonly modelId?: string; readonly assertCurrent: () => void } | undefined;
   readonly surfaces: ExtensionMainViewManager; readonly cards: ExtensionCardsManager;
@@ -137,6 +148,7 @@ export function extensionRuntimeProviderId(extensionId: string): string { return
 
 export class ExtensionCardRuntime {
   readonly #instances = new Map<string, Instance>();
+  readonly #projectInstances = new Set<Instance>();
   readonly #pendingSubscriptions = new Map<string, { readonly authorityKey: string; readonly queue: SubscriptionQueue }>();
   #browser?: Browser; #browserOpening?: Promise<Browser>; #stopped = true; #generation = 0;
   #desktopLocale?: { readonly value: string; readonly sequence: bigint };
@@ -282,7 +294,8 @@ export class ExtensionCardRuntime {
   }
   #assert(instance: Instance): Authority {
     const id = instance.authority.surface.extensionId;
-    if (this.#stopped || !instance.current || this.#instances.get(id) !== instance) throw new Error("Extension runtime changed.");
+    if (this.#stopped || !instance.current || this.#instances.get(id) !== (instance.projectRead?.owner ?? instance)) throw new Error("Extension runtime changed.");
+    instance.projectRead?.assertCurrent();
     const current = this.#capture(id);
     if (current.key !== instance.authority.key) throw new Error("Extension runtime changed.");
     instance.abort.signal.throwIfAborted();
@@ -322,6 +335,7 @@ export class ExtensionCardRuntime {
   #retire(instance: Instance): void {
     if (!instance.current) return;
     instance.current = false; instance.abort.abort(); instance.unregister(); instance.tickets.clear(); instance.taskViewGestures.clear();
+    if (instance.projectRead) return;
     instance.subscriptions.items.length = 0;
     this.options.nodeWorkers?.retire(instance.authority.key);
     this.options.deviceSync?.invalidatePlugin(instance.authority.surface.extensionId);
@@ -344,10 +358,7 @@ export class ExtensionCardRuntime {
         const pending = this.#pendingSubscriptions.get(id);
         const subscriptions = pending?.authorityKey === authority.key ? pending.queue : { items: [], dropped: 0 };
         if (pending?.authorityKey === authority.key) this.#pendingSubscriptions.delete(id);
-        const instance: Instance = { authority, connectionId: `extension_runtime_${randomUUID().replaceAll("-", "")}`, current: true,
-          abort: new AbortController(), unregister: () => {}, tickets: new Map(), calls: new Set(), callGuards: new Map(),
-          taskViewGestures: new Map(), pending: 0, messageHookFailures: 0, messageHooksPending: 0,
-          subscriptions, publishingSubscriptions: false };
+        const instance = createInstance(authority, subscriptions);
         this.#instances.set(id, instance);
         const providerId = extensionRuntimeProviderId(id), generation = ++this.#generation;
         const ui = authority.runtime.mcpApps?.ui;
@@ -356,7 +367,12 @@ export class ExtensionCardRuntime {
           inputSchema: { ...(authority.runtime.network ? extensionFileToolSchema(tool.inputSchema) : tool.inputSchema), type: "object" },
           _meta: { ui: ui && Object.hasOwn(ui.tools, tool.name) ? ui.tools[tool.name] : { visibility: ["model"] } }
         }));
-        const provider: BridgeToolProvider = { id: providerId, generation,
+        const projectExtension = projectReadRegistration(authority.surface.packageName, authority.runtime);
+        const provider: BridgeToolProvider = { id: providerId, generation, ...(projectExtension && { projectExtension }),
+          captureProjectRead: targetId => {
+            const check = this.options.projects?.captureForTarget?.(id, targetId);
+            return () => { this.#assert(instance); check?.(); };
+          },
           get available() { return instance.current; },
           includeForTarget: targetId => this.options.projects?.enabledForTarget(id, targetId) ?? true,
           includeForSession: (sessionId, targetId) => {
@@ -490,17 +506,19 @@ export class ExtensionCardRuntime {
       try { usage.record(); } catch { /* Usage storage does not own the dispatch outcome. */ }
       return true;
     });
-    await page.addInitScript({ content: `(${EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE})(${JSON.stringify({ agent: instance.authority.runtime.agent === true, network: instance.authority.runtime.network !== undefined,
+    await page.addInitScript({ content: `(${EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE})(${JSON.stringify(instance.projectRead ? { network: true } : {
+      agent: instance.authority.runtime.agent === true, network: instance.authority.runtime.network !== undefined,
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
       form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
       liveScreens: instance.authority.liveScreensApproved })})` });
-    if (instance.authority.runtime.mail) await page.addInitScript({ content: `${MAIL_COMPOSE_RUNTIME_SOURCE}\nObject.defineProperty(window, "jokoMail", { value: jokoMail, writable: false, configurable: false });` });
+    if (!instance.projectRead && instance.authority.runtime.mail) await page.addInitScript({ content: `${MAIL_COMPOSE_RUNTIME_SOURCE}\nObject.defineProperty(window, "jokoMail", { value: jokoMail, writable: false, configurable: false });` });
     await page.goto(url.href, { waitUntil: "load", timeout: 15_000 }); this.#assert(instance);
     return page;
   }
   #localRequest(instance: Instance, path: string, method: string, body: string): unknown {
     this.#assert(instance);
     if (path === "/app-context" && method === "GET") return { ok: true, context: { locale: this.#contextLocale() } };
+    if (instance.projectRead) throw new Error("The project sandbox cannot access plugin storage.");
     if (path !== "/kv" || !["GET", "PUT"].includes(method)) throw new Error("Extension local request denied.");
     const id = instance.authority.surface.extensionId;
     const parse = (raw: string) => parseExtensionRoutingData(raw, texts => texts.some(text => this.options.redact(text) !== text));
@@ -520,6 +538,14 @@ export class ExtensionCardRuntime {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return { ok: false };
     const request = payload as Record<string, unknown>, id = instance.authority.surface.extensionId;
     const current = () => { this.#assert(instance); };
+    if (instance.projectRead) {
+      const declaration = instance.authority.runtime.network;
+      const guard = typeof request.callId === "string" && instance.callGuards.get(request.callId);
+      if (!declaration || !guard || !this.#network || request.type !== "fetch-request") return { ok: false };
+      return this.#network.request({ extensionId: id, authorityKey: instance.authority.key, declaration,
+        readOnly: true, projectRead: instance.projectRead.query, signal: guard.signal,
+        assertCurrent: () => { current(); guard.assertCurrent(); } }, request);
+    }
     switch (request.type) {
       case "form-request": {
         if (!instance.authority.runtime.form) return { ok: false, errorCode: "PERMISSION_DENIED" };
@@ -697,6 +723,48 @@ export class ExtensionCardRuntime {
     const assertCurrent = () => { current(); assertCall(); };
     assertCurrent(); return { assertCurrent, signal: AbortSignal.any([instance.abort.signal, call.signal]), sourceSessionId: scope.sessionId };
   }
+  /** Project reads get a fresh page and a single network-only request token.
+   * Never expose another call's page state, card ticket, media or task scope. */
+  async #callProject(owner: Instance, name: string, args: Readonly<Record<string, unknown>>, context: BridgeToolCallContext,
+    signal: AbortSignal | undefined, assertCurrent: () => void): Promise<BridgeToolCallResult> {
+    const query = context.projectExtension;
+    const registration = projectReadRegistration(owner.authority.surface.packageName, owner.authority.runtime);
+    if (!query || !registration || registration.service !== query.service || !registration.tools.includes(name)
+      || (name === "call_tool" ? args.name !== query.name : name !== query.name)
+      || this.#projectInstances.size >= 16) throw new Error("Project read unavailable.");
+    const instance = createInstance(owner.authority, { items: [], dropped: 0 }, { owner, query, assertCurrent });
+    const lifetime = AbortSignal.any([owner.abort.signal, instance.abort.signal, AbortSignal.timeout(120_000),
+      ...(signal ? [signal] : [])]);
+    const cancel = () => { void instance.context?.close().catch(() => undefined); };
+    const guard = () => { lifetime.throwIfAborted(); this.#assert(instance); };
+    this.#projectInstances.add(instance);
+    lifetime.addEventListener("abort", cancel, { once: true });
+    try {
+      guard();
+      const page = await this.#ensure(instance);
+      guard();
+      const callId = randomUUID(), usage = this.#captureUsage(owner, context);
+      instance.calls.add(callId);
+      instance.callGuards.set(callId, { signal: lifetime, assertCurrent: guard, ...(usage && { usage }) });
+      const value: unknown = await page.evaluate(async input => {
+        return (window as unknown as { __jokoRuntime: { tool(value: unknown): Promise<unknown> } }).__jokoRuntime.tool(input);
+      }, { name, arguments: args, callId, sessionId: context.sessionId, readOnly: true,
+        ...(usage && { usageNonce: usage.nonce }) });
+      guard();
+      validateExtensionEnvelope(value);
+      if (!value || typeof value !== "object" || Array.isArray(value) || (value as { ok?: unknown }).ok !== true) {
+        throw new Error("The project plugin did not return a result.");
+      }
+      const text = JSON.stringify((value as { result?: unknown }).result);
+      if (!text || Buffer.byteLength(text) > 128 * 1024) throw new Error("The inline project result is unavailable.");
+      return { content: [{ type: "text", text: this.options.redact(text) }], isError: false };
+    } finally {
+      lifetime.removeEventListener("abort", cancel);
+      this.#retire(instance);
+      await this.#close(instance);
+      this.#projectInstances.delete(instance);
+    }
+  }
   async #call(instance: Instance, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext): Promise<BridgeToolCallResult> {
     this.#assert(instance); signal?.throwIfAborted(); validateExtensionEnvelope(args);
     if (!instance.authority.runtime.tools.some(tool => tool.name === name) || instance.calls.size >= 16) throw new Error("Extension tool unavailable.");
@@ -704,10 +772,15 @@ export class ExtensionCardRuntime {
       this.#assert(instance); signal?.throwIfAborted(); context.assertCurrent?.();
       const session = this.options.store.getSession(context.sessionId).descriptor;
       if (session.targetId !== context.targetId || session.binding.generation !== context.generation || session.archived || session.deletedAt !== undefined) throw new Error("Extension task changed.");
+      if (!!context.projectRead !== !!session.worktree?.checkoutPending) throw new Error("The plugin checkout phase changed.");
       this.options.projects?.assertEnabledForSession(instance.authority.surface.extensionId, context.sessionId);
     };
     assertCurrent();
     const missing = instance.authority.runtime.network?.secrets?.some(secret => secret.source === "oauth") ? this.options.oauthCards?.missing(instance.authority.surface.extensionId) : undefined;
+    if (context.projectRead) {
+      if (missing) throw new Error("Connect the plugin before issuing a project query.");
+      return this.#callProject(instance, name, args, context, signal, assertCurrent);
+    }
     if (missing) {
       const callId = this.options.cards.registerCall(instance.authority.surface.extensionId, instance.authority.key, context.sessionId, null), scope = this.options.cards.cards.callInfoOf(callId)!;
       await this.options.oauthCards!.require(callId, scope, missing, assertCurrent); await this.options.cards.finalizeCall(callId);
@@ -1128,8 +1201,11 @@ export class ExtensionCardRuntime {
     }, event).catch(() => undefined);
   }
   async #close(instance: Instance): Promise<void> {
-    this.#files.retire(instance.authority.key);
-    this.#network?.retire(instance.authority.key); instance.callGuards.clear();
+    if (!instance.projectRead) {
+      this.#files.retire(instance.authority.key);
+      this.#network?.retire(instance.authority.key);
+    }
+    instance.callGuards.clear();
     const context = instance.context, surface = instance.surface;
     instance.context = undefined; instance.page = undefined; instance.surface = undefined;
     await context?.close().catch(() => undefined);
@@ -1141,12 +1217,14 @@ export class ExtensionCardRuntime {
     this.#pendingSubscriptions.clear();
     this.options.deviceSync?.setActive(false);
     for (const instance of this.#instances.values()) this.#retire(instance);
+    for (const instance of this.#projectInstances) this.#retire(instance);
     await this.#tail;
     await this.options.tasks?.drain();
     await this.options.targets?.drain();
     try { await this.options.nodeWorkers?.drain(); }
     finally {
-      await Promise.all([...this.#instances.values()].map(instance => this.#close(instance))); this.#instances.clear();
+      await Promise.all([...this.#instances.values(), ...this.#projectInstances].map(instance => this.#close(instance)));
+      this.#instances.clear(); this.#projectInstances.clear();
       await this.#browser?.close().catch(() => undefined); this.#browser = undefined;
     }
   }

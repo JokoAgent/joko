@@ -116,6 +116,19 @@ export class ExtensionProjectPolicies {
     return !this.#read(extensionProjectForTarget(target).id).ids.includes(extensionId);
   }
 
+  captureForTarget(extensionId: string, targetId: string): () => void {
+    const project = () => extensionProjectForTarget(this.store.getTarget(targetId).descriptor).id;
+    const original = project(), { revision } = this.#read(original);
+    const current = () => {
+      const state = this.#read(original);
+      if (project() !== original || revision !== state.revision || state.ids.includes(extensionId)) {
+        throw new Error("Project plugin access changed.");
+      }
+    };
+    current();
+    return current;
+  }
+
   assertEnabledForSession(extensionId: string, sessionId: string): void {
     if (!this.enabledForTarget(extensionId, this.store.getSession(sessionId).descriptor.targetId)) throw new Error("Plugin is disabled for this project.");
   }

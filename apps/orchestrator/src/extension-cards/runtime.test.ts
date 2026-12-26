@@ -37,6 +37,87 @@ it("allows the bounded image envelope only for plugin task and target sends", ()
   expect(() => validateExtensionRuntimeRequest({ type: "targets-request", kind: "resolve", attachments })).toThrow();
   expect(() => validateExtensionRuntimeRequest({ type: "card-update", kind: "send", attachments })).toThrow();
 });
+browserIt("isolates each on-demand plugin read in Chromium with no card, write, download or prior page state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-project-plugin-")), store = new OperationalStore(join(root, "store.db"));
+  const vault = await CredentialVault.open(join(root, "vault.key"));
+  store.upsertBackend({ id: "runtime", displayName: "Runtime", version: "test", health: "healthy", adapterKind: "pi", instanceGeneration: 0,
+    installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+  store.upsertTarget({ id: "target", backendId: "runtime", displayName: "Workspace", workspaceRoot: root, managed: false, trusted: true });
+  store.createSession({ id: "task", backendId: "runtime", targetId: "target", title: "Task", binding: { opaqueRef: "native", generation: 1 },
+    pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1,
+    worktree: { checkoutPending: true, leaseId: "reserve", workspaceId: "worktree-task", path: join(root, "reserved"),
+      repositoryRoot: root, branch: "joko/review", sourceRef: "refs/heads/main", sourceCommit: "a".repeat(40),
+      sourceStrategy: "explicit", sourceRefreshed: false, state: "active", acquiredAt: 1, updatedAt: 1 } });
+  const id = "extension_1123456789abcdef0123456789abcdef", revision = "sha256:" + "b".repeat(64);
+  const spec = { html: "ui/index.html", tools: [{ name: "get_issue", description: "Get issue", readOnly: true, inputSchema: { type: "object" } }],
+    card: {}, network: { hosts: ["api.github.com", "elsewhere.example.test"], secrets: [{ key: "key", label: "Key",
+      inject: { header: "Authorization", format: "Bearer {value}" } }] } };
+  const declaration = parseExtensionRuntime(spec);
+  const extension = { id, revision: 1n, name: "Issues", installed: true, enabled: true, setup: { state: "ready" },
+    owner: { kind: "resource", resourceId: "resource", resourceVersion: 1n, discoveredRevision: revision },
+    runtime: { ...declaration, extensionEntry: "extensions/main.js" } } as unknown as ExtensionCatalogDescriptor;
+  const resource = { id: "resource", kind: "package", scope: "managed", state: "installed", enabled: true, backendId: "runtime", versionNumber: 1n,
+    discoveredRevision: revision, packageIdentity: "joko-github", version: "1.0.0",
+    resourceDetails: [{ kind: "extension", entryPath: "extensions/main.js", runtime: declaration }] } as unknown as PiResourceDescriptor;
+  const surfaces = new ExtensionMainViewManager({ rootDirectory: join(root, "surfaces"), resources: {
+    acquireInstalledPackage: async (): Promise<PiInstalledPackageLease> => ({ resource,
+      assertCurrent: async () => {}, release: async () => {}, snapshotTo: async destination => {
+        await mkdir(join(destination, "extensions"), { recursive: true });
+        await mkdir(join(destination, "ui"), { recursive: true });
+        await writeFile(join(destination, "package.json"), JSON.stringify({ name: resource.packageIdentity, version: "1.0.0",
+          pi: { extensions: ["extensions/main.js"] },
+          joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "extensions/main.js", runtime: spec }] } } }));
+        await writeFile(join(destination, "extensions/main.js"), "export default function setup() {}\n");
+        await writeFile(join(destination, "ui/index.html"), '<!doctype html><script src="./read.js"></script>');
+        await writeFile(join(destination, "ui/read.js"), String.raw`
+          let count = 0;
+          joko.tools.register("get_issue", async ({ callId, readOnly }) => {
+            const url = "https://api.github.com/repos/org/project/issues/1";
+            const read = payload => joko.network.fetch({ callId, url, ...payload });
+            const denied = await Promise.all([read({method:"DELETE"}), read({as:"media"}), read({as:"file"}),
+              read({callId:"different"}), read({url:"https://elsewhere.example.test/repos/owner/repo"}),
+              joko.card.update({callId,html:"<p>No</p>"}), joko.send({type:"tasks-request",kind:"send",callId})]);
+            const result = await read({});
+            return { ok: true, result: {count: ++count, readOnly, body: result.body, denied: denied.map(r => r.ok)} };
+          });
+        `);
+        return { discoveredRevision: revision, files: 4, bytes: 2048, entries: [] };
+      } })
+  } });
+  const cards = new ExtensionCardsManager({ store, vault, authority: () => undefined, redact: text => text, dispatch: async () => {} });
+  const sent: string[] = [];
+  let provider: BridgeToolProvider | undefined;
+  const runtime = new ExtensionCardRuntime({ store, vault, cards, surfaces, projects: new ExtensionProjectPolicies(store),
+    resources: { get: () => resource }, catalog: { get: () => extension, onAuthorityChanged: () => () => {},
+      snapshot: () => ({ revision: 1n, entries: [extension], recoveredFromCorruption: false }) },
+    executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, continueTask: async () => {}, redact: text => text,
+    registerProvider: value => { provider = value; return () => { provider = undefined; }; },
+    resolveCredential: () => "project-private-key",
+    fetch: async (url, init) => {
+      sent.push(String(url));
+      expect(init?.method).toBe("GET");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer project-private-key");
+      return new Response("issue-638 project-private-key", { headers: { "content-type": "text/plain" } });
+    } });
+  try {
+    await surfaces.initialize();
+    await runtime.start();
+    expect(provider?.projectExtension).toMatchObject({ service: "github", tools: ["get_issue"] });
+    const args = { owner: "org", repo: "project", issue_number: 1 };
+    for (let i = 0; i < 2; i++) {
+      const read = await provider!.callTool("get_issue", args, undefined, { sessionId: "task", targetId: "target", generation: 1,
+        projectRead: true, projectExtension: { service: "github", name: "get_issue", args }, assertCurrent: () => {} });
+      expect(read.isError).toBe(false);
+      expect(JSON.parse((read.content[0] as { text: string }).text)).toEqual({ count: 1, readOnly: true,
+        body: "issue-638 [REDACTED]", denied: Array(7).fill(false) });
+      expect(provider?.available).toBe(true);
+    }
+    expect(sent).toEqual(Array(2).fill("https://api.github.com/repos/org/project/issues/1"));
+    expect(store.listEvents({ sessionId: "task" }).some(event => event.payload.type === "extension_card_changed")).toBe(false);
+    expect(store.listArtifacts({ sessionId: "task" })).toEqual([]);
+  } finally { await runtime.stop(); await cards.dispose(); await surfaces.close(); store.close(); await rm(root, { recursive: true, force: true }); }
+}, 60_000);
+
 browserIt("runs inspected tools in Chromium, compacts settled mail by count and bytes, preserves edits through sending and revokes a disabled source", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-card-runtime-")), store = new OperationalStore(join(root, "store.db"));
   const vault = await CredentialVault.open(join(root, "vault.key"));

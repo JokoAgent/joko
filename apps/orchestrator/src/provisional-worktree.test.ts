@@ -105,7 +105,8 @@ async function createWorktreePrewarmFixture(kind = "pi") {
     worktrees,
     includeToolPolicy: (_sessionId, targetId, id) => targetId === "target-git" &&
       (id === DOCUMENT_TOOL_POLICY_ID && documentPolicy.enabled || id === CONTACT_TOOL_POLICY_ID && projectTools.contactsEnabled),
-    projectRead: input => projectTools.router!.readForProject(input),
+    projectRead: { readForProject: input => projectTools.router!.readForProject(input),
+      resolveProjectExtension: (...args) => projectTools.router!.resolveProjectExtension(...args) },
     assertPrewarmResources: () => "approved"
   });
   await host.initialize();
@@ -201,6 +202,83 @@ describe("Provisional worktree precreation and discard reclamation", () => {
     expect(store.listArtifacts({ sessionId })).toEqual([]);
     expect(store.findSessionWorktree(sessionId)?.checkoutPending).toBe(true);
     expect(store.listInteractions({ sessionId })).toEqual([]);
+  });
+
+  it("rechecks the selected on-demand plugin across owner consent, project revocation and replacement", { timeout: 45_000 }, async () => {
+    const f = await createProjectReadFixture(), { sessionId, store } = f;
+    const calls: unknown[] = [], replies: (string | undefined)[] = [];
+    let revision = 1;
+    const provider = (id: string, service: "github" | "feishu" | "xd-feishu"): BridgeToolProvider => ({
+      id, available: true, generation: 1,
+      projectExtension: { service, packageName: "approved-" + service, tools: ["call_tool"] },
+      tools: [{ name: "call_tool", description: "Plugin", inputSchema: { type: "object" }, serverId: id, requiresPermission: false }],
+      captureProjectRead() {
+        const start = revision;
+        return () => { if (start !== revision) throw new Error("Project settings changed"); };
+      },
+      async callTool(name, args, _signal, context) {
+        context.assertCurrent!();
+        calls.push({ name, args, service: context.projectExtension?.service, read: context.projectRead });
+        if (service === "xd-feishu") revision++;
+        return { isError: false, content: [{ type: "text", text: service + " result" }] };
+      }
+    });
+    const server = provider("gh-runtime", "github");
+    const { projectExtension: _removed, ...impostor } = provider("github", "github");
+    f.router.registerBridgeToolProvider(impostor);
+    vi.spyOn(f.adapter, "send").mockImplementation(async (_, context) => {
+      const read = async (operation: string, args: object) => {
+        replies.push(await invokeProjectSnapshotTool(context, "joko_project_query", "plugin-" + replies.length,
+          { operation, arguments_json: JSON.stringify(args) }));
+      };
+      await read("github_info", {});
+      const remove = f.router.registerBridgeToolProvider(server);
+      const duplicate = f.router.registerBridgeToolProvider(provider("other-runtime", "github"));
+      await read("github_info", {});
+      duplicate();
+      await read("github_info", {});
+      await read("github_list_tools", { query: "list_pull_request" });
+      await read("get_issue", { owner: "org", repo: "project", issue_number: 1 });
+      await read("get_issue", { owner: "org", repo: "project", output_path: "file" });
+      await read("update_issue", {});
+      await read("wiki_read", { node_id: "id" });
+      f.router.registerBridgeToolProvider(provider("docs-runtime", "feishu"));
+      await read("wiki_read", { node_id: "id" });
+      await read("xd_wiki_read", { node_id: "id" });
+      f.router.registerBridgeToolProvider(provider("legacy-runtime", "xd-feishu"));
+      await read("xd_wiki_read", { node_id: "id" });
+      await read("list_issues", {});
+      remove();
+      await context.emit({ type: "done", outcome: "completed" });
+    });
+    const runId = f.send();
+    for (const action of ["github_info", "github_list_tools", "get_issue", "wiki_read", "xd_wiki_read", "list_issues"]) {
+      const opened = await vi.waitFor(() => {
+        const row = store.listInteractions({ sessionId, status: "open" })[0];
+        if (!row) throw new Error("Missing plugin permission");
+        return row;
+      }, { timeout: 10_000 });
+      expect(opened.payload).toMatchObject({ kind: "permission", toolName: action });
+      expect(JSON.stringify(opened.payload)).toContain("approved-");
+      if (action === "list_issues") f.router.registerBridgeToolProvider(provider("substitute-runtime", "github"));
+      const approve = () => f.host.resolveInteraction(opened.id, opened.generation, { kind: "permission", decision: "allow_once" },
+        "approve-" + action, undefined, f.connection.id);
+      if (action === "list_issues") expect(approve).toThrow("plugin selection changed");
+      else approve();
+    }
+    await vi.waitFor(() => expect(store.getRun(runId).descriptor.endedAt).toBeDefined(), { timeout: 12_000 });
+    expect(store.getRun(runId).descriptor.state).toBe("completed");
+    expect(replies).toEqual([undefined, undefined, expect.stringContaining("approved-github"),
+      expect.stringContaining("list_pull_request_files"), "github result", undefined, undefined, undefined,
+      "feishu result", undefined, undefined, undefined]);
+    expect(calls).toEqual([
+      { service: "github", read: true, name: "call_tool", args: { name: "get_issue", args: { owner: "org", repo: "project", issue_number: 1 } } },
+      ...["feishu", "xd-feishu"].map(service => ({ service, read: true, name: "call_tool",
+        args: { name: "wiki_read", args: { node_id: "id", max_images: 0 } } }))
+    ]);
+    expect(store.findSessionWorktree(sessionId)?.checkoutPending).toBe(true);
+    expect(store.listArtifacts({ sessionId })).toEqual([]);
+    expect(store.listInteractions({ sessionId, status: "open" })).toEqual([]);
   });
 
   it("confines on-demand documentation reads to approved URLs and discards a retired provider result", { timeout: 45_000 }, async () => {

@@ -46,6 +46,7 @@ import { nativeBindingFingerprint } from "./native-state-observation.js";
 import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { setupCredentialHttpsEndpoint, setupCredentialRevision } from "./setup-credential-exchange.js";
 import type { ProjectReadInvocation } from "./project-business.js";
+import { bindProjectExtension, type ProjectExtensionQuery, type ProjectExtensionRegistration } from "./project-extension-query.js";
 
 export const MCP_BRIDGE_RESPONSE_MAXIMUM_BYTES = 2 * 1024 * 1024;
 export const MCP_STDIO_ARGUMENT_CREDENTIAL_ERROR = "MCP command arguments cannot contain credentials. Use an environment credential binding.";
@@ -242,6 +243,9 @@ export interface McpResultArtifactStore {
  * configuration. The provider remains responsible for its own lifecycle.
  */
 export interface BridgeToolProvider {
+  /** Issued by the managed runtime, never by external MCP discovery. */
+  readonly projectExtension?: ProjectExtensionRegistration;
+  captureProjectRead?(targetId: string): () => void;
   /** Only a managed extension can expose a task-bound local MCP App. */
   appConfig?(sessionId: string): import("./mcp-apps/plugin.js").PluginAppConfig;
   readonly id: string;
@@ -330,6 +334,7 @@ export interface BridgeToolCallContext {
   readonly localProductScope?: true;
   /** One parsed read inside a pinned turn, before any filesystem checkout. */
   readonly projectRead?: true;
+  readonly projectExtension?: ProjectExtensionQuery;
   /** Check only the current native prompt's granted search tool, without invoking it. */
   readonly pluginMarketSearchAvailable?: () => boolean;
   readonly personalMemory?: true;
@@ -1099,6 +1104,11 @@ export class McpRouter {
     return JSON.parse(this.#redactText(json)) as T;
   }
 
+  resolveProjectExtension(query: ProjectExtensionQuery, sessionId: string, targetId: string) {
+    return bindProjectExtension(query, () => [...this.#bridgeToolProviders.values()].filter(provider =>
+      provider.projectExtension?.service === query.service && this.hasBridgeToolsForSession(provider.id, sessionId, targetId)));
+  }
+
   /** One parsed, owner-bound read. No bridge token, external MCP discovery,
    * downloadable result, file authority or native credential lease is issued. */
   async readForProject(input: ProjectReadInvocation): Promise<{ deliver: () => string }> {
@@ -1111,14 +1121,18 @@ export class McpRouter {
       throw new Error("The requested project tool is unavailable.");
     }
     const providerGeneration = provider.generation;
+    const catalog = call.extension?.catalog;
+    const checkProjectPlugin = call.extension && provider.captureProjectRead?.(targetId);
     const tool = (provider.toolsForSession?.(sessionId, targetId) ?? provider.tools).find(t => t.name === toolName);
-    if (!tool || tool.modelVisible === false || requiresNativeRootCall(tool, args) || tool.audioResultMapping) {
+    if (provider.projectExtension?.service !== call.extension?.query.service
+      || !catalog && (!tool || tool.modelVisible === false || requiresNativeRootCall(tool, args) || tool.audioResultMapping)) {
       throw new Error("This project tool requires a different runtime.");
     }
     let admission: NativeBridgeToolAdmission | undefined;
     const assertCurrent = () => {
       signal.throwIfAborted();
       input.assertCurrent();
+      checkProjectPlugin?.();
       this.#assertInitialized();
       const session = this.#store.getSession(sessionId).descriptor;
       const references = this.#targetReferences?.(targetId, sessionId);
@@ -1135,11 +1149,12 @@ export class McpRouter {
     };
     assertCurrent();
     admission = await input.authorize({
-      required: tool.requiresPermission,
+      required: !!call.extension || tool?.requiresPermission === true,
       confirm: guard => input.confirm(() => { assertCurrent(); guard(); })
     });
     assertCurrent();
     if (admission.inputQueueItem?.attemptId !== attemptId) throw new Error("The project input changed.");
+    if (catalog) return { deliver: () => { assertCurrent(); return this.#redactText(JSON.stringify(catalog)); } };
     const requestBodyHash = operationBodyHash({ sessionId, targetId, generation, serverId, toolName, args });
     const requestIdentity = bridgeRequestIdentity(Buffer.from(operationBodyHash([sessionId, generation, attemptId])), input.callId);
     let confirmRead: ((output: unknown) => void) | undefined;
@@ -1147,6 +1162,7 @@ export class McpRouter {
       args, signal, { sessionId, targetId, generation, providerGeneration, requestIdentity, requestBodyHash,
         effectIdentity: bridgeEffectIdentity(requestIdentity, requestBodyHash), inputQueueItem: admission.inputQueueItem,
         localProductScope: true, projectRead: true, assertCurrent,
+        ...(call.extension && { projectExtension: call.extension.query }),
         ...(admission.personalMemory && { personalMemory: true }),
         ...(admission.repositoryMemory && { repositoryMemory: true }),
         ...(admission.privateMemoryReader && { memoryReadReceipt: {

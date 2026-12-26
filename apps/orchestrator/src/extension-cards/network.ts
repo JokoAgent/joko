@@ -1,5 +1,7 @@
 import { extensionNetworkCredentialReference, extensionNetworkUrl, extensionNetworkHostMatches, type ExtensionNetworkDeclaration, type ExtensionNetworkSecret } from "./network-manifest.js";
 import { randomUUID } from "node:crypto";
+import { permitsProjectFetch } from "./project-read.js";
+import type { ProjectExtensionQuery } from "../project-extension-query.js";
 import type { ExtensionCardMedia } from "./media.js";
 import type { ExtensionCardScope } from "./service.js";
 import { sniffMediaMime } from "./media-sniff.js";
@@ -11,6 +13,7 @@ const RESPONSE_HEADERS = ["content-type", "content-length", "cache-control", "et
 const MAX_RESPONSE = 50 * 1024 * 1024;
 const MAX_EXCHANGE_CACHE = 256;
 export interface ExtensionNetworkScope {
+  readonly projectRead?: ProjectExtensionQuery;
   readonly extensionId: string; readonly authorityKey: string; readonly declaration: ExtensionNetworkDeclaration;
   readonly signal: AbortSignal; readonly readOnly: boolean; readonly assertCurrent: () => void;
   readonly task?: ExtensionCardScope;
@@ -67,10 +70,11 @@ export class ExtensionNetwork {
       const destinations = () => [...scope.declaration.hosts, ...dynamicHosts()];
       let url = extensionNetworkUrl(payload.url, destinations());
       const method = payload.method ?? "GET";
+      if (scope.projectRead && !permitsProjectFetch(scope.projectRead, url, payload)) throw new Error();
       const authAccount = payload.authAccount;
       if (authAccount !== undefined && (typeof authAccount !== "string" || !authAccount.length || authAccount.length > 64)) throw new Error();
       if (typeof method !== "string" || !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)
-        || scope.readOnly && !["GET", "HEAD"].includes(method)) throw new Error();
+        || scope.readOnly && !scope.projectRead && !["GET", "HEAD"].includes(method)) throw new Error();
       const asMedia = payload.as === "media";
       const asFile = payload.as === "file";
       if (payload.as !== undefined && payload.as !== "text" && !asMedia && !asFile || asMedia && (!this.options.media || !scope.task)
@@ -137,6 +141,7 @@ export class ExtensionNetwork {
       this.#inflight.set(scope.authorityKey, count + 1); admitted = true;
       timer = setTimeout(() => ownAbort.abort(), timeoutMs); timer.unref();
       let preparedBody: string | ArrayBuffer | undefined = payload.body as string | undefined;
+      if (scope.projectRead && typeof preparedBody === "string") preparedBody = JSON.stringify(JSON.parse(preparedBody));
       if (upload) {
         if (this.#largeResponse) throw new Error(); holdingLarge = this.#largeResponse = true;
         const boundary = `----joko-extension-${randomUUID()}`, parts: Uint8Array[] = [], files: Uint8Array[] = [], encoder = new TextEncoder(); let total = 0;
@@ -196,6 +201,7 @@ export class ExtensionNetwork {
           usedExchanges.length = 0;
           usedOAuth.clear();
           url = extensionNetworkUrl(url.href, destinations());
+          if (scope.projectRead && (currentMethod !== method || !permitsProjectFetch(scope.projectRead, url, payload))) throw new Error();
           const headers = new Headers(authorHeaders);
           if (body === undefined && currentMethod === "GET" && currentMethod !== method) { headers.delete("content-type"); headers.delete("content-encoding"); }
           for (const secret of scope.declaration.secrets ?? []) {

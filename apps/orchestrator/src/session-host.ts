@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
-import { ProjectCheckoutTurn, supportsProjectCheckout } from "./session-project-checkout.js";
+import { ProjectCheckoutTurn, supportsProjectCheckout, type ProjectReadTools } from "./session-project-checkout.js";
 import type { ProjectReadAdmission } from "./project-business.js";
 import { persistedLocale } from "./service-locale.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
@@ -1359,7 +1359,7 @@ export class SessionHost {
   readonly #prepareProjectGit: ((input: { readonly workspaceRoot: string; readonly assertCurrent: () => void }) => Promise<void>) | undefined;
   readonly #freezeToolPolicies: ((sessionId: string, targetId: string) => void) | undefined;
   readonly #includeToolPolicy: ((sessionId: string, targetId: string, policyId: string) => boolean) | undefined;
-  readonly #projectRead: import("./mcp-router.js").McpRouter["readForProject"] | undefined;
+  readonly #projectRead: ProjectReadTools | undefined;
   readonly #onSessionRuntimeClosed: ((sessionId: string) => void) | undefined;
   readonly #closeSessionTerminals: ((sessionId: string) => Promise<void>) | undefined;
   readonly #hasSessionTerminals: ((sessionId: string) => boolean) | undefined;
@@ -1544,7 +1544,7 @@ export class SessionHost {
       readonly registerPartnerLearningToolAuthority?: (authority: PartnerLearningToolAuthority) => string;
       readonly freezeToolPolicies?: (sessionId: string, targetId: string) => void;
       readonly includeToolPolicy?: (sessionId: string, targetId: string, policyId: string) => boolean;
-      readonly projectRead?: import("./mcp-router.js").McpRouter["readForProject"];
+      readonly projectRead?: ProjectReadTools;
       /** Pure approval snapshot. This callback must never execute/discover project resources. */
       readonly assertPrewarmResources?: (target: TargetDescriptor) => string;
       readonly onSessionRuntimeClosed?: (sessionId: string) => void;
@@ -13987,7 +13987,17 @@ export class SessionHost {
       if (pending.approval.connectionId !== connectionId) {
         throw new AuthorizationError("This approval belongs to the connection that started the task.");
       }
-      pending.approval.assertCurrent();
+      try { pending.approval.assertCurrent(); }
+      catch (error) {
+        // A rejected decision rolls back its Operation. Retire this exact
+        // snapshot prompt after that transaction so it cannot be resubmitted.
+        if (pending.generation === generation && pending.attemptId && this.#checkoutTurns.has(pending.attemptId)) {
+          queueMicrotask(() => {
+            if (this.#pendingInteractions.get(id) === pending) this.cancelPendingInteractionFromAdapter(id, generation);
+          });
+        }
+        throw error;
+      }
     }
     const decision = validatedInteractionDecision(interaction.payload, submission);
     if (decision.kind === "plan_review" && decision.editedPlan !== undefined) {
@@ -19644,7 +19654,8 @@ export class SessionHost {
       store: this.#store, worktrees, item, session, attemptId, signal: AbortSignal.any([signal, this.#lifetime.signal]),
       artifacts: this.#artifactStore, includeToolPolicy: id => this.#includeToolPolicy?.(sessionId, target.descriptor.id, id) === true,
       ...(this.#projectRead ? { business: {
-        read: this.#projectRead,
+        readForProject: input => this.#projectRead!.readForProject(input),
+        resolveProjectExtension: (...args) => this.#projectRead!.resolveProjectExtension(...args),
         authorize: (call, readSignal, approval) => this.#authorizeMcpTool(sessionId, call.serverId, call.toolName, call.args,
           readSignal, true, true, approval)
       } } : {}),

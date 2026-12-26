@@ -8,12 +8,19 @@ import { policySnapshotFor } from "./policy-settings.js";
 import { persistedLocale } from "./service-locale.js";
 import type { ProjectTurnAuthority } from "./session-project-checkout.js";
 import type { NativeBridgeToolAdmission } from "./mcp-router.js";
+import { projectExtensionQuery, type ProjectExtensionQuery } from "./project-extension-query.js";
 
 type BusinessRead = Extract<ProjectSnapshotRequest, { kind: "business" }>;
 export interface ProjectReadCall {
   readonly serverId: string;
   readonly toolName: string;
   readonly args: Readonly<Record<string, unknown>>;
+  readonly extension?: {
+    readonly query: ProjectExtensionQuery;
+    readonly packageName: string;
+    readonly catalog?: Readonly<Record<string, unknown>>;
+    readonly assertCurrent: () => void;
+  };
 }
 
 export interface ProjectReadAdmission {
@@ -97,7 +104,8 @@ export async function readProjectBusiness(
   const { id: sessionId, targetId, binding } = session.descriptor;
   const target = store.getTarget(targetId).descriptor;
   const zh = persistedLocale(store) === "zh-CN";
-  const call = projectReadCall(request);
+  const plugin = projectExtensionQuery(request.operation, request.args);
+  const call = plugin ? owner.business?.resolveProjectExtension(plugin, sessionId, targetId) : projectReadCall(request);
   if (!call && request.operation === "browser_read") {
     return JSON.stringify({ error: zh ? "此项目快照不支持读取该网址，未发送请求。"
       : "This URL is unavailable before checkout. No website request was sent." });
@@ -113,6 +121,7 @@ export async function readProjectBusiness(
   }
   const assertCurrent = () => {
     assertTurn();
+    call.extension?.assertCurrent();
     if (rules.some(rule => rule?.action === "deny") || policySnapshotFor(store, target).generation !== policy.generation
       || store.findWorktreeActivation(sessionId) || store.hasAdmittedTaskGuestInput(sessionId)) {
       throw new StoreError("The original project query authority changed.");
@@ -124,7 +133,7 @@ export async function readProjectBusiness(
     assertCurrent();
   };
   await verify();
-  const result = await owner.business.read({
+  const result = await owner.business.readForProject({
     call, sessionId, targetId, generation: binding.generation, attemptId, callId: request.callId, signal,
     includeToolPolicy: owner.includeToolPolicy, assertCurrent,
     authorize: approval => owner.business!.authorize(call, signal, {
@@ -134,7 +143,8 @@ export async function readProjectBusiness(
       const approved = await owner.confirm({
         id: randomUUID(), queueId: item.id, connectionId, generation: binding.generation, tool: request.operation,
         title: zh ? "允许此任务在检出前查询？" : "Allow this task to read before checkout?",
-        summary: call.serverId + "\n" + redactSecrets(JSON.stringify(call.args)), assertCurrent: guard
+        summary: (call.extension ? call.extension.packageName + " · " : "") + call.serverId + "\n"
+          + redactSecrets(JSON.stringify(call.args)), assertCurrent: guard
       }, signal);
       guard();
       if (!approved) throw new StoreError("The original device did not approve this read.");
