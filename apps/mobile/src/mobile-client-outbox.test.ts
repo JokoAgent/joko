@@ -7,7 +7,7 @@ import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
   ComposerDraftStateSchema, pairedDraftBytes, SessionInboxCompletionSchema,
   EntityKind, EntityVersionSchema, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
-  RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState,
+  RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState, SharedTaskAuthorSchema,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
   extensionCardFormDeliveryScope, releaseExtensionCardFormDelivery, trackExtensionCardFormDelivery,
   type InputContent, type Operation
@@ -1030,7 +1030,14 @@ describe("durable ordinary mobile task inputs", () => {
     const f = await fixture(), { client, drafts } = f.makeClient(); await client.start(); f.failWrite(true);
     await expect(client.send(plainTextMobileComposerDraft("Keep this input"))).rejects.toThrow("storage is full");
     expect(client.taskOutboxItems()).toEqual([]); expect(f.network.submit).not.toHaveBeenCalled();
-    expect((await drafts.readDurable({ profileId: credential.profileId, sessionId: "session" }))?.text).toBe("Keep this input");
+    const key = { profileId: credential.profileId, sessionId: "session" };
+    expect((await drafts.readDurable(key))?.text).toBe("Keep this input");
+    client.dispose(); f.failWrite(false); f.online();
+    const restarted = f.makeClient();
+    await restarted.client.start();
+    expect((await restarted.drafts.readDurable(key))?.text).toBe("Keep this input");
+    expect(restarted.client.taskOutboxItems()).toEqual([]);
+    expect(f.network.submit).not.toHaveBeenCalled();
   });
 
   it("only queries the original operation after a lost response and blocks following messages until that result is confirmed", async () => {
@@ -1246,6 +1253,79 @@ describe("durable ordinary mobile task inputs", () => {
     await restarted.client.refresh();
     expect(restarted.client.taskOutboxItems()).toEqual([]);
     expect(f.blobs.has(f.fileKey(credential.profileId, copiedId))).toBe(false);
+  });
+
+  it.each(["original mutation", "legacy receipt"] as const)(
+    "reconciles an uploaded file after a lost response and cold restart only for its own %s", async mode => {
+    const f = await fixture(), { client } = f.makeClient();
+    await client.start();
+    const bytes = new TextEncoder().encode("Exact offline file"), sha256Hex = createHash("sha256").update(bytes).digest("hex");
+    await f.files.stageOwnedBytes(credential.profileId, "source", bytes, sha256Hex);
+    const operationId = "file-then-lost-ack";
+    await client.send({ ...plainTextMobileComposerDraft("Read the copy"), attachments: [
+      { state: "local", kind: "file", fileName: "original.txt", attachmentId: "source", byteSize: bytes.byteLength,
+        mediaType: "text/plain", sha256Hex, capturedAtUnixMs: 1_000 }
+    ] }, { operationId });
+    const copyId = client.taskOutboxItems()[0]!.storageIds[0]!;
+    const retained = () => f.blobs.has(f.fileKey(credential.profileId, copyId));
+    f.network.submit.mockRejectedValueOnce(new Error("Lost response after queue admission"));
+    f.network.getOperation.mockRejectedValue(new Error("Not connected"));
+    f.online();
+    await client.refresh();
+    const mutation = f.network.submit.mock.calls[0]![2], send = mutation.payload;
+    if (send.case !== "sendInput" || !send.value.input) throw new Error("Missing file input.");
+    const input = send.value.input;
+    const upload = input.parts.find(part => part.content.case === "file")?.content;
+    if (upload?.case !== "file") throw new Error("Missing upload.");
+    expect(upload.value).toMatchObject({ fileName: "original.txt", sha256Hex, byteSize: BigInt(bytes.length) });
+    expect(client.taskOutboxItems()[0]).toMatchObject({ state: "confirming", attempted: true,
+      input: { attachments: [{ state: "uploaded", blobId: upload.value.blobId, sha256Hex }] } });
+    client.dispose();
+    const resumed = f.makeClient().client;
+    await resumed.start();
+    expect(retained()).toBe(true);
+    expect(resumed.taskOutboxItems()[0]).toMatchObject({ operationId, storageIds: [copyId], state: "confirming" });
+    const valid = receipt(operationId, OperationState.SUCCEEDED, input);
+    if (mode === "original mutation") valid.mutation = mutation;
+    const author = create(SharedTaskAuthorSchema, { shareId: "share", shareGeneration: 1n, memberId: "other-member",
+      memberGeneration: 3n, sessionId: "session", displayName: "Participant" });
+    for (const mismatch of ["operation author", "queue author", "uploaded blob"] as const) {
+      const wrong = clone(OperationSchema, valid), item = wrong.result!.payload;
+      if (item.case !== "queueItem") throw new Error("Missing queue receipt.");
+      if (mismatch === "operation author") wrong.sharedTaskAuthor = author;
+      else if (mismatch === "queue author") item.value.sharedTaskAuthor = author;
+      else {
+        const original = wrong.mutation?.payload;
+        const document = original?.case === "sendInput" ? original.value.input : item.value.input;
+        const file = document!.parts.find(part => part.content.case === "file")!.content;
+        if (file.case !== "file") throw new Error("Missing file receipt.");
+        file.value.blobId += "-other";
+      }
+      f.network.getOperation.mockResolvedValue(wrong);
+      await resumed.reconcile();
+      expect(resumed.taskOutboxItems()[0]?.state).toBe("confirming");
+      expect(retained()).toBe(true);
+    }
+    f.network.getOperation.mockResolvedValue(valid);
+    await resumed.reconcile();
+    expect(resumed.taskOutboxItems()[0]).toMatchObject({ state: "accepted", queueReceipt: {
+      queueItemId: `queue-${operationId}`, runId: `run-${operationId}` } });
+    expect(retained()).toBe(true);
+    const foreign = acceptedHistory(operationId, input, 9);
+    const start = foreign.payload!.kind;
+    if (start.case !== "messageStarted") throw new Error("Missing history.");
+    start.value.sharedTaskAuthor = author;
+    f.detail.timeline.push(foreign);
+    await resumed.refresh();
+    expect(retained()).toBe(true);
+    f.detail.timeline.pop();
+    f.publishAccepted(operationId, input);
+    await resumed.refresh();
+    expect(retained()).toBe(false);
+    expect(resumed.taskOutboxItems()).toEqual([]);
+    expect(f.network.uploadBlob).toHaveBeenCalledOnce();
+    expect(f.network.submit.mock.calls.map(call => call[1])).toEqual([operationId]);
+    expect(new Set(f.network.getOperation.mock.calls.map(call => call[1]))).toEqual(new Set([operationId]));
   });
 
   it("keeps file-before-text incoming-share ordering after making the outbox's private attachment copy", async () => {
@@ -1467,12 +1547,19 @@ describe("durable ordinary mobile task inputs", () => {
       acceptedHistory("later-b", tailInput, 151)
     ];
     f.detail.resumeCursor = create(EventCursorSchema, { opaqueToken: "event-151", generation: serviceEpoch, sequence: 151n });
-    f.network.getOperation.mockResolvedValueOnce(receipt(operationId, OperationState.SUCCEEDED, tailInput));
+    const foreign = receipt(operationId, OperationState.SUCCEEDED, tailInput);
+    foreign.connectionId = "other-connection";
+    f.detail.operations = [foreign];
+    f.network.getOperation.mockResolvedValue(foreign);
     f.online();
 
     const { client } = f.makeClient();
     await client.start();
     expect(f.network.getOperation).toHaveBeenCalledWith(credential, operationId, expect.any(AbortSignal));
+    expect(client.taskOutboxItems()[0]?.state).toBe("accepted");
+    f.detail.operations = [];
+    f.network.getOperation.mockResolvedValue(receipt(operationId, OperationState.SUCCEEDED, tailInput));
+    await client.refresh();
     expect(client.taskOutboxItems()).toEqual([]);
     const reloaded = new MobileTaskOutboxStore(f.plain);
     await reloaded.load();

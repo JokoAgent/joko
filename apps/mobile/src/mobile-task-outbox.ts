@@ -278,7 +278,7 @@ export function mobileTaskOutboxSessionMatches(record: MobileTaskOutboxRecord, s
 }
 
 export function mobileTaskOutboxQueueMatches(record: MobileTaskOutboxRecord, item: QueueItem): boolean {
-  return item.sourceId === record.operationId && item.sourceKind === QueueSourceKind.UI
+  return !item.sharedTaskAuthor && item.sourceId === record.operationId && item.sourceKind === QueueSourceKind.UI
     && item.sessionId === record.sessionId && item.backendId === record.backendId && item.targetId === record.targetId
     && validIdentity(item.queueItemId) && validIdentity(item.runId)
     && (!record.queueReceipt || item.queueItemId === record.queueReceipt.queueItemId && item.runId === record.queueReceipt.runId);
@@ -302,7 +302,7 @@ export function mobileTaskOutboxTimelineEventMatches(
 export function mobileTaskOutboxHistoryMatches(record: MobileTaskOutboxRecord, event: Event): boolean {
   const payload = event.payload?.kind;
   return mobileTaskOutboxEventMatches(record, event) && payload?.case === "messageStarted"
-    && payload.value.role === MessageRole.USER && payload.value.userInputAccepted && payload.value.userInput !== undefined;
+    && payload.value.role === MessageRole.USER && !payload.value.sharedTaskAuthor && payload.value.userInputAccepted && payload.value.userInput !== undefined;
 }
 
 export function mobileTaskOutboxHistoryDeleted(record: MobileTaskOutboxRecord, event: Event): boolean {
