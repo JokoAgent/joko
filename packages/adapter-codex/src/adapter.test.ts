@@ -674,6 +674,7 @@ describe("CodexBackendAdapter", () => {
     const entry = catalog.models.find((item) => item.slug === "deepseek-v4.1-flash")!;
     expect(entry).toMatchObject({
       slug: "deepseek-v4.1-flash",
+      tool_mode: "code_mode_only",
       context_window: 512_000,
       max_context_window: 512_000,
       auto_compact_token_limit: 435_200

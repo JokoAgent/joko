@@ -37,6 +37,7 @@ export interface NativeCodexFallbackModelOptions {
   readonly supportsImages?: boolean;
   readonly supportsAudio?: boolean;
   readonly multiAgentV2?: boolean;
+  readonly directTools?: boolean;
   readonly visibility?: "list" | "none";
   readonly priority?: number;
 }
@@ -84,7 +85,7 @@ export function nativeCodexFallbackModel(
     description: null,
     supported_reasoning_levels: reasoningLevels,
     shell_type: "unified_exec",
-    tool_mode: options.multiAgentV2 ? null : "code_mode_only",
+    tool_mode: options.multiAgentV2 || options.directTools ? null : "code_mode_only",
     visibility: options.visibility ?? "none",
     supported_in_api: true,
     priority: options.priority ?? 99,
@@ -200,6 +201,8 @@ export async function prepareCodexCustomContextCatalog(params: {
   readonly executable?: string;
   readonly modelId: string;
   readonly model?: ProviderModel;
+  /** A bridge that dispatches named tools needs the native function and MCP namespace declarations. */
+  readonly directTools?: boolean;
   readonly contextWindow?: number;
   readonly compactionPct?: number;
   readonly declareFastMode?: boolean;
@@ -221,6 +224,7 @@ export async function prepareCodexCustomContextCatalog(params: {
   let base: CodexModelCatalog = loadedBase ? normalizeNativeCodexCatalog(loadedBase) : { models: [] };
 
   const fallbackOptions: Omit<NativeCodexFallbackModelOptions, "contextWindow"> = {
+    directTools: shared !== undefined || params.directTools === true,
     ...(params.model?.displayName ? { displayName: params.model.displayName } : {}),
     ...(params.model?.maxOutputTokens ? { maxOutputTokens: params.model.maxOutputTokens } : {}),
     ...(params.model?.thinkingLevels ? { thinkingLevels: params.model.thinkingLevels } : {}),
@@ -284,7 +288,7 @@ export async function prepareCodexCustomContextCatalog(params: {
   let catalog: CodexModelCatalog = { ...patched, models };
   if (shared) {
     const byId = new Map(models.map(model => [model.slug, model]));
-    catalog = { models: [...shared].map(id => byId.get(id) ?? nativeCodexFallbackModel(id)) };
+    catalog = { models: [...shared].map(id => byId.get(id) ?? nativeCodexFallbackModel(id, { directTools: true })) };
   }
   const content = `${JSON.stringify(catalog)}\n`;
   const catalogPath = await persistCatalog(codexHome, content);

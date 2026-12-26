@@ -4544,6 +4544,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       prepared = await prepareCodexCustomContextCatalog({
         codexHome: this.#customCatalogHome,
         sharedModelIds: guest?.modelIds,
+        // Code mode replaces the tools negotiated by the Source or the managed provider bridge with exec/wait.
+        directTools: execution !== undefined || managedRoute !== undefined || smartRoute !== undefined,
         baseCatalog: smartRoute ? this.#smartModelCatalog : undefined,
         routeBudget: smartRoute ? slug => {
           const selected = smartRoute.routes.find(route => route.modelId === slug);

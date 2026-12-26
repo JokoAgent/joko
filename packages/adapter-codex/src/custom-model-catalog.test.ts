@@ -162,6 +162,21 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     expect(await readCodexModelContextCatalog(home)).toBeUndefined();
   });
 
+  it("isolates native and bridged fallback declarations for the same provider model and budget", async () => {
+    const input = { codexHome: await makeTempHome(), modelId: "custom-chat", contextWindow: 420_000 };
+    const native = await prepareCodexCustomContextCatalog(input);
+    const bridge = await prepareCodexCustomContextCatalog({ ...input, directTools: true });
+    expect(native.catalogPath).not.toBe(bridge.catalogPath);
+    for (const [result, mode] of [[native, "code_mode_only"], [bridge, null]] as const) {
+      expect(JSON.parse(await readFile(result.catalogPath, "utf8"))).toMatchObject({
+        models: [{ slug: input.modelId, tool_mode: mode, shell_type: "unified_exec", context_window: input.contextWindow }]
+      });
+    }
+    const selected = await prepareCodexCustomContextCatalog({ ...input, directTools: true,
+      baseCatalog: { models: [{ slug: input.modelId, tool_mode: "code_mode_only", base_instructions: "Template" }] } });
+    expect(JSON.parse(await readFile(selected.catalogPath, "utf8")).models[0].tool_mode).toBe("code_mode_only");
+  });
+
   it("limits a guest catalog to the current grant and never borrows account metadata or profile prompts", async () => {
     const home = await makeTempHome(), executable = join(home, "codex");
     const privateCatalog = { identity: "private-identity", models: [
@@ -177,7 +192,7 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     const contents = await readFile(catalog.catalogPath, "utf8");
     expect(contents).not.toMatch(/private-|not-shared/u);
     expect(JSON.parse(contents)).toMatchObject({ models: [
-      { slug: "gpt-5.4", base_instructions: "Public template" }, { slug: "another-shared", tool_mode: "code_mode_only" }
+      { slug: "gpt-5.4", base_instructions: "Public template" }, { slug: "another-shared", tool_mode: null }
     ] });
     const updated = await prepareCodexCustomContextCatalog({ ...input, sharedModelIds: ["gpt-5.4"] });
     expect(updated.catalogPath).not.toBe(catalog.catalogPath);
