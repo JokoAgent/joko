@@ -1482,18 +1482,12 @@ jobs:
           cache: false
       - name: Prepare Linkspan from remote main
         run: node scripts/prepare-linkspan.mjs
-      - name: Prepare generated contracts and shared client
+      - name: Build authorization service and client dependencies
         id: authorization_inputs
         run: |
           mkdir -p "$RUNNER_TEMP/device-authorization"
           pnpm install --frozen-lockfile
-          pnpm --filter @joko/contracts build
-          pnpm --filter @joko/connection-transport build
-          pnpm --filter @joko/device-peer build
-          pnpm --filter @joko/remote-desktop-sync build
-          pnpm --filter @joko/voice-speaker build
-          pnpm --filter @joko/voice-input build
-          pnpm --filter '@joko/adapter-codex...' -r build
+          pnpm --filter '@joko/orchestrator^...' --filter '@joko/web^...' --filter '@joko/mobile^...' -r --if-present build
       - name: Check authorization storage and client recovery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
@@ -1511,7 +1505,7 @@ jobs:
       - name: Check authorization RPC and permission boundaries
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run src/device-authorization-service.test.ts src/connection-entries.test.ts src/connect-services.test.ts src/connect-services.audit.test.ts src/connection-manager.test.ts 2>&1 | tee "$RUNNER_TEMP/device-authorization/service.log"
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-authorization-service.test.ts src/connection-entries.test.ts src/connect-services.test.ts src/connect-services.audit.test.ts src/connection-manager.test.ts 2>&1 | tee "$RUNNER_TEMP/device-authorization/service.log"
       - name: Check original wake receipts and paired device controls
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
