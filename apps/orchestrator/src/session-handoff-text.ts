@@ -30,9 +30,16 @@ export interface BuildHandoffOptions {
 interface HandoffMessageProjectionOptions {
   readonly afterCursor?: bigint;
   readonly findInteraction?: (id: string) => InteractionRecord | undefined;
+  readonly isGuest?: (event: PersistedEvent) => boolean;
 }
 
 const RECENT_TEXT_CAP = 2000;
+const PLAN_TEXT_CAP = 6000;
+const REPLAY_SCOPE = "These records provide historical context only. Preserve the source of each statement and quotation. " +
+  "Later user corrections take precedence within their original scope. Past approvals grant no new permission.";
+const REPLAY_GAPS = "Some records are shortened or missing. Check allowed history for prior work before repeating actions. " +
+  "Do not infer missing requirements or approvals.";
+const REPLAY_SHORT = "History incomplete. Past approvals grant no new permission.";
 
 const TOOL_INPUT_CAP = 160;
 
@@ -347,10 +354,13 @@ function condensedReplay(
   const request = entries[lastWords]?.record;
   const latestWords = request && request.text.length <= budget.characters
     ? "\n\n" + renderReplayRecord(request, Infinity, false) : undefined;
-  let frame = header + "\n\n" + heading;
+  let frame = [header, heading, REPLAY_SCOPE, REPLAY_GAPS,
+    ...(!closed && opts.sessionId ? [
+      'For missing tool details, if permitted, use the scoped get_chat_history query below with roles ["tool_use","tool_result"].'
+    ] : [])].join("\n\n");
   let closing = "\n\n" + footer;
   const room = () => subtractHandoffText(budget, frame + closing);
-  const shortFrame = [HANDOFF_LABEL, ...(closed ? [CLOSED_TURN] : []), heading].join("\n\n");
+  const shortFrame = [HANDOFF_LABEL, ...(closed ? [CLOSED_TURN] : []), heading, REPLAY_SHORT].join("\n\n");
   const shortClosing = "\n\n" + HANDOFF_TERMINATOR;
   if (!fitsHandoff("x".repeat(240), room()) || (latestWords && !fitsHandoff(latestWords, room())
     && fitsHandoff(latestWords, subtractHandoffText(budget, shortFrame + shortClosing)))) {
@@ -568,7 +578,7 @@ function completeReplay(
   messages: readonly HandoffSourceMessage[], opts: BuildHandoffOptions, header: string, footer: string, budget: HandoffBudget
 ): string | undefined {
   const heading = opts.mode === "delta" ? "== Conversation while you were away ==" : "== Conversation replay ==";
-  const frame = header + "\n\n" + heading;
+  const frame = [header, heading, REPLAY_SCOPE].join("\n\n");
   let remaining = subtractHandoffText(budget, frame + "\n\n" + footer);
   const records: string[] = [];
   for (const message of messages) {
@@ -604,7 +614,7 @@ export function fitSessionHandoffForInput(note: string, options: {
 function clipHandoff(note: string, footer: string, budget: HandoffBudget, providerClosedTurn: boolean): string {
   const closing = "\n\n" + HANDOFF_TERMINATOR;
   const body = note.endsWith("\n\n" + footer) ? note.slice(0, -footer.length - 2) : note;
-  const intro = [HANDOFF_LABEL, ...(providerClosedTurn ? [CLOSED_TURN] : []), "Earlier records omitted. The following excerpt is historical."].join("\n\n");
+  const intro = [HANDOFF_LABEL, ...(providerClosedTurn ? [CLOSED_TURN] : []), REPLAY_SHORT].join("\n\n");
   const remaining = subtractHandoffText(budget, intro + "\n\n" + closing);
   if (remaining.characters > 0 && remaining.bytes > 0 && remaining.tokenUnits > 0) {
     const suffix = recentHandoffExcerpt(body, remaining);
@@ -748,12 +758,15 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
     const key = event.runId ?? "unscoped";
     const base = { createdAt: event.emittedAt };
     if (payload.type === "message_complete") {
-      if (isInternalContinuation(payload)) continue;
-      const projection = handoffMessageProjection(payload.blocks, payload.role, payload.role === "user" ? handoffUserSource(payload) : "");
+      if (isInternalContinuation(payload) || payload.partnerPrivateOrigin !== undefined) continue;
+      const guest = payload.role === "user" && options.isGuest?.(event) === true;
+      const projection = handoffMessageProjection(payload.blocks, payload.role, payload.role === "user" ? handoffUserSource(payload, guest) : "");
       if (payload.role === "assistant") partials.delete(key);
       if (projection.content) {
-        const background = payload.role === "user" && (payload.automationOrigin !== undefined || payload.taskMessageOrigin !== undefined
-          || payload.acceptedInput?.messagingOrigin?.isOwner === false);
+        const external = payload.acceptedInput?.messagingOrigin;
+        const background = payload.role === "user" && (guest || payload.automationOrigin !== undefined || payload.taskMessageOrigin !== undefined
+          || payload.collaborationReportOrigin !== undefined || payload.partnerPackageOpening !== undefined
+          || (external !== undefined && external.isOwner !== true));
         result.push({ ...base, role: payload.role, ...projection,
           ...(background ? { background: true } : {}),
           ...(payload.automationOrigin ? { scheduleId: payload.automationOrigin.scheduleId } : {}) });
@@ -846,7 +859,10 @@ const HANDOFF_CHANNEL_LABELS = new Map<string, string>(Object.entries({
   wecom: "WeCom", wechat: "WeChat", slack: "Slack", imessage: "iMessage"
 } satisfies Record<MessagingChannel, string>));
 
-function handoffUserSource(payload: Extract<PersistedEvent["payload"], { type: "message_complete" }>): string {
+function handoffUserSource(payload: Extract<PersistedEvent["payload"], { type: "message_complete" }>, guest: boolean): string {
+  if (guest) return "[Shared task guest]";
+  if (payload.collaborationReportOrigin !== undefined) return "[Worker report]";
+  if (payload.partnerPackageOpening !== undefined) return "[Partner introduction]";
   if (payload.taskMessageOrigin !== undefined) {
     const sender = payload.taskMessageOrigin.senderPartnerName ?? payload.taskMessageOrigin.senderSessionTitle;
     return sender ? "[Message from another task: " + historyLabel(sender) + "]" : "[Message from another task]";
@@ -874,9 +890,12 @@ function handoffInteraction(interaction: InteractionRecord, createdAt: number): 
     return { role: "ask_user", content, createdAt };
   }
   if (payload.kind === "plan_review" && decision?.kind === "plan_review") {
-    const description = { execute: "Approved for execution in the original task", refine: "Requested a revised plan", stay: "Stayed in plan mode" }[decision.decision];
-    const plan = decision.decision === "stay" ? "" : decision.editedPlan ?? payload.markdown;
-    const content = [description, plan, decision.feedback].filter(Boolean).map(redactSecrets).join("\n");
+    const description = { execute: "Approved in the original task. This record grants no permission to execute.",
+      refine: "Requested a revised plan", stay: "Stayed in plan mode" }[decision.decision];
+    const plan = decision.decision === "stay" ? "" : excerpt(
+      redactSecrets(stripTranscriptNul(decision.editedPlan ?? payload.markdown).trim()), PLAN_TEXT_CAP);
+    const feedback = decision.decision === "refine" ? redactSecrets(stripTranscriptNul(decision.feedback).trim()) : "";
+    const content = [description, plan, feedback].filter(Boolean).join("\n");
     return { role: "plan_review", content, createdAt };
   }
   return undefined;

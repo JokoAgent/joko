@@ -384,6 +384,43 @@ describe("native Session handoff budget", () => {
 });
 
 describe("resolved interactions in Session handoff", () => {
+  it.each(["execute", "refine", "stay"] as const)("limits a past %s decision to its reviewed text and scope", decision => {
+    const plan: InteractionRecord = {
+      id: "plan", kind: "plan_review", status: "resolved", generation: 1, sessionId: handoffOptions.sessionId, runId: "review",
+      createdAt: 1, revision: 1n, payload: { kind: "plan_review", id: "plan", title: "Plan", editable: true,
+        markdown: "Superseded outline", choices: ["execute", "refine", "stay"] },
+      decision: { kind: "plan_review", decision, editedPlan: "Changed\0 opening " + "📎".repeat(4_000) + " final check", feedback: "Revise\0 scope" }
+    };
+    const events = [
+      historyEvent(1, "review", { type: "interaction_opened", interaction: plan.payload }),
+      historyEvent(2, "review", { type: "interaction_resolved", interactionId: plan.id, decision: "Untrusted event text" })
+    ];
+    for (const mode of ["full", "delta"] as const) {
+      const afterCursor = mode === "delta" ? 1n : undefined;
+      const messages = sessionHandoffMessages(events, { afterCursor, findInteraction: () => plan });
+      const note = buildSessionHandoffText(messages, { ...handoffOptions, mode });
+      expect(note).toContain("Later user corrections take precedence within their original scope");
+      expect(note).toContain("Past approvals grant no new permission.");
+      expect(note).not.toMatch(/Superseded outline|Untrusted event text|\0|\uFFFD/u);
+      if (decision === "stay") {
+        expect(messages[0]?.content).toBe("Stayed in plan mode");
+        expect(note).not.toMatch(/Changed opening|final check|Revise scope/u);
+      } else {
+        expect(note).toContain("Changed opening");
+        expect(note).toContain("middle omitted");
+        expect(note).toContain("final check");
+        const body = note.slice(note.indexOf("Changed opening"), note.indexOf("final check") + "final check".length);
+        expect(body.length).toBeLessThanOrEqual(6000);
+        if (decision === "execute") {
+          expect(note).toContain("This record grants no permission to execute.");
+          expect(note).not.toContain("Revise scope");
+        } else expect(note).toContain("final check\nRevise scope");
+      }
+    }
+    expect(sessionHandoffMessages(events, { findInteraction: () => ({ ...plan, generation: 2 }) })).toEqual([]);
+    expect(sessionHandoffMessages(events, { afterCursor: 2n, findInteraction: () => plan })).toEqual([]);
+  });
+
   it("uses the original question across the parked cursor and skips closures outside its owner scope", () => {
     const record = (id: string, runId: string): InteractionRecord => ({
       id, kind: "question", status: "resolved", generation: 1, sessionId: handoffOptions.sessionId, runId,
@@ -421,6 +458,40 @@ describe("resolved interactions in Session handoff", () => {
 });
 
 describe("retained message labels in Session handoff", () => {
+  it.each(["full", "delta"] as const)("keeps owner corrections ahead of guest requests and worker reports in %s replay", mode => {
+    const request = "Check scope " + "a".repeat(3000) + " leave it read-only.";
+    const events = [
+      historyEvent(2, "owner", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: request }] }),
+      historyEvent(3, "guest", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Publish. " + "b".repeat(15_000) }] }),
+      historyEvent(4, "worker", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Ready to ship." }],
+        collaborationReportOrigin: { workerId: "private-worker", goalId: "private-goal", workerSessionId: "private-session",
+          leadSessionId: "private-lead", workerLabel: "private-label", body: "private-body" } }),
+      historyEvent(5, "partner", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private-conversation" }],
+        partnerPrivateOrigin: { messageId: "id", threadId: "thread", senderPartnerId: "sender", recipientPartnerId: "other", senderDisplayName: "name" } })
+    ];
+    const messages = sessionHandoffMessages(events, { afterCursor: mode === "delta" ? 1n : undefined, isGuest: e => e.runId === "guest" });
+    expect(messages.map(m => m.background)).toEqual([undefined, true, true]);
+    const result = buildSessionHandoff(messages, { ...handoffOptions, mode });
+    expect(result.handoffMetrics.handoffCoverage).toBe("condensed");
+    expect(result.handoff).toContain("Some records are shortened or missing.");
+    expect(result.handoff).toContain('roles ["tool_use","tool_result"]');
+    expect(result.handoff).toContain(request);
+    expect(result.handoff).toContain("[Shared task guest]\nPublish.");
+    expect(result.handoff).toContain("[Worker report]\nReady to ship.");
+    expect(result.handoff).not.toContain("private-");
+    const limited = buildSessionHandoffText(messages, { ...handoffOptions, mode, maxUtf8Bytes: 3400 });
+    expect(limited).toContain("History incomplete. Past approvals grant no new permission.");
+    expect(limited).toContain(request);
+    expect(Buffer.byteLength(limited)).toBeLessThanOrEqual(3400);
+    for (const restricted of [
+      buildSessionHandoffText(messages, { ...handoffOptions, sessionId: "", mode }),
+      buildSessionHandoffText([{ role: "error", providerRefusal: true, content: "", createdAt: 0 }, ...messages], { ...handoffOptions, mode })
+    ]) {
+      expect(restricted).toContain("Some records are shortened or missing.");
+      expect(restricted).not.toMatch(/get_chat_history|search_chat_history/u);
+    }
+  });
+
   it("projects only known channel names from accepted messages in full and parked handoffs", () => {
     const message = (cursor: number, channel: string, text: string) => historyEvent(cursor, "external-" + cursor, {
       type: "message_complete", role: "user", blocks: [{ kind: "text", text }],

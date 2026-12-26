@@ -1723,6 +1723,10 @@ describe("SessionHost", () => {
     expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
     await expect(rewind("rewind-owner", ownerAnchor)).resolves.toMatchObject({ value: { accepted: true } });
     expect(rebuild).toHaveBeenCalledOnce();
+    const retained = rebuild.mock.calls[0]![0];
+    expect(retained.messages[0]).toEqual({ role: "user", blocks: [{ kind: "text", text: "[Shared task guest]\nThe same request" }] });
+    expect(retained.handoff).toContain("[Shared task guest]\nThe same request");
+    expect(retained.handoff).not.toMatch(/reader-home|reader-device|Reader|rewind-share/u);
     expect(store.findEvent(guestAnchor.eventId)).toBeDefined();
     expect(store.findEvent(ownerAnchor.eventId)).toBeUndefined();
     expect(send).not.toHaveBeenCalled();

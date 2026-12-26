@@ -8412,8 +8412,11 @@ export class SessionHost {
         const parkedCandidate = pending.fresh || nativeProvider ? undefined : record!.parked.find(row => row.backendId === profile.backendId)
           ?? (origin.backendId === profile.backendId ? origin : undefined);
         const events = this.#store.readSessionRuntimeHandoffHistory(sessionId);
-        const findInteraction = (id: string) => this.#store.findInteraction(id);
-        const all = sessionHandoffMessages(events, { findInteraction });
+        const projection = {
+          findInteraction: (id: string) => this.#store.findInteraction(id),
+          isGuest: (event: PersistedEvent) => taskShareEventAuthor(this.#store, event) !== undefined
+        };
+        const all = sessionHandoffMessages(events, projection);
         const generation = origin.binding.generation + 1;
         const workerResourceEpoch = this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId) ? this.#resourceCatalogEpoch : undefined;
         const target = { ...this.targetForSession(stored), backendId: profile.backendId };
@@ -8431,7 +8434,7 @@ export class SessionHost {
           (parkedCandidate.providerId === undefined || parkedCandidate.providerId === profile.providerId) &&
           !shouldReplaceParkedHandoff(targetContextWindow, parkedCandidate.contextTokens) ? parkedCandidate : undefined;
         const handoff = (resumed: boolean) => buildSessionHandoff(resumed && parked
-          ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), findInteraction }) : all,
+          ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), ...projection }) : all,
           { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
             mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true,
@@ -24230,7 +24233,9 @@ function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, 
   // Apply the original provider refusal fence, and never inject tool calls,
   // private reasoning, unfinished output or the selected user input.
   const history = sessionHandoffMessages(prefix.filter(event => event.payload.type === "message_complete"
-    || event.payload.type === "run_state" || event.payload.type === "error"));
+    || event.payload.type === "run_state" || event.payload.type === "error"), {
+    isGuest: event => taskShareEventAuthor(store, event) !== undefined
+  });
   const messages = history.flatMap((row): ContextRebuildInput["messages"][number][] =>
     (row.role === "user" || row.role === "assistant") && typeof row.content === "string"
       ? [{ role: row.role, blocks: [{ kind: "text", text: row.content }] }] : []);
