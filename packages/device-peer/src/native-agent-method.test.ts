@@ -10,6 +10,39 @@ const command = (method: HostedAgentPeerMethod, effect: DevicePeerEffectKind) =>
   capability: DevicePeerCapabilityKind.NATIVE_AGENTS, effect, controllerDeviceId: "authenticated-controller",
   action: { case: "invokeHostedAgent", value: { method, requestBytes: new Uint8Array() } }
 });
+it("refuses task mutations on a history or generic agent grant and requires the side-effect channel", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-task-peer-")), invoke = vi.fn(async () => new Uint8Array()), retire = async () => {};
+  const make = (supportsTaskControl: boolean) => new NodeDevicePeerAgentExecutor({
+    recentDirectoriesPath: join(root, String(supportsTaskControl)), nativeAgents: { invoke, retire, supportsHistoryRead: true, supportsTaskControl }
+  });
+  const reader = make(false), controller = make(true);
+  try {
+    const signal = new AbortController().signal, emit = vi.fn();
+    const request = command(HostedAgentPeerMethod.TASK_CONTROL, DevicePeerEffectKind.SIDE_EFFECT);
+    for (const capability of [DevicePeerCapabilityKind.NATIVE_AGENTS, DevicePeerCapabilityKind.HISTORY_READ]) {
+      request.capability = capability;
+      await expect(controller.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    }
+    request.capability = DevicePeerCapabilityKind.TASK_CONTROL;
+    await expect(reader.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.CAPABILITY_UNAVAILABLE });
+    request.effect = DevicePeerEffectKind.READ_ONLY;
+    await expect(controller.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    request.effect = DevicePeerEffectKind.SIDE_EFFECT;
+    const large = clone(DevicePeerCommandSchema, request);
+    if (large.action.case !== "invokeHostedAgent") throw new Error("Missing agent.");
+    large.action.value.requestBytes = new Uint8Array(32 * 1024 + 1);
+    await expect(controller.execute(large, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    expect(invoke).not.toHaveBeenCalled();
+    await controller.execute(request, signal, emit);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(HostedAgentPeerMethod.TASK_CONTROL, new Uint8Array(), expect.any(AbortSignal),
+      { controllerDeviceId: "authenticated-controller" });
+  } finally {
+    await reader.retire(); await controller.retire();
+    if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup.");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("keeps encrypted plugin exchange behind its independent advertised capability", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-plugin-peer-capability-")), invoke = vi.fn(async () => new Uint8Array()), retire = async () => {};
   const basic = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "basic.json"), nativeAgents: { invoke, retire } });

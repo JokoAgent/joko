@@ -334,6 +334,9 @@ export async function createPublicServer(application: OrchestratorApplication, o
     ...(application.pairedWorkerExecution && application.pairedWorkers && { workers: { owner: application.pairedWorkerExecution, controller: application.pairedWorkers } }),
     ...(application.remoteDesktop === undefined ? {} : { media: application.remoteDesktop }),
     ...(application.executeRemoteHistoryQuery === undefined ? {} : { historyQuery: application.executeRemoteHistoryQuery }),
+    ...(application.executeRemoteTaskChange && application.devicePeers && {
+      taskControl: { execute: application.executeRemoteTaskChange, peers: application.devicePeers }
+    }),
     ...(application.providerGroups ? { groupOptions: application.providerGroups.connectOptions(() => { throw new Error("A current Device route is required."); }) } : {})
   });
   if (application.nativeInputHandoff) await registerInputHandoffNativeHost(server, application.nativeInputHandoff);

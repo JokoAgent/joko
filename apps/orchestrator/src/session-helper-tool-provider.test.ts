@@ -1295,6 +1295,11 @@ function fixture(
   });
   const hostState = {
     abort,
+    isOwnerInboxToolTask: () => true,
+    prepareHelperTaskArchive: async (before: ReturnType<typeof store.getSession>, check: () => void) => () => {
+      check();
+      return store.updateSession(before.descriptor.id, { archived: true }, before.revision).revision;
+    },
     createServiceSession,
     enqueueServiceInput,
     getSessionRuntimeControl,

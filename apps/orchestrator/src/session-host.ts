@@ -14516,6 +14516,17 @@ export class SessionHost {
     return this.#prepareTaskArchive(stored, "idle-archive:", task => this.canArchiveIdleTask(task) && stillIdle(task));
   }
 
+  async prepareHelperTaskArchive(stored: StoredSession, assertCurrent: () => void) {
+    return this.#prepareTaskArchive(stored, "helper-archive:", current => {
+      assertCurrent();
+      const { id, worktree } = current.descriptor;
+      if (!this.isOwnerInboxToolTask(current) || worktree || this.#store.findMessagingConversationBySessionId(id)
+        || this.#store.readSessionArchiveSchedules(id).count) return false;
+      this.assertInboxToolIdle(current);
+      return true;
+    });
+  }
+
   /** Preparation may await the native owner. The returned commit revalidates the
    * original task and can join a single synchronous, authorized batch. */
   async #prepareTaskArchive(stored: StoredSession, prefix: string, eligible: (current: StoredSession) => boolean) {

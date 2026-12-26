@@ -412,6 +412,7 @@ import {
 import { PhoneDiagnosticRequests } from "./phone-diagnostic-requests.js";
 import { ExternalSessionImportManager } from "./external-session-import.js";
 import { createDevicePeerHistoryRemote, type HistoryQueryTool } from "./history-peer.js";
+import { createTaskControlCapture, type ExecutePeerTaskChange } from "./task-control-peer.js";
 import { SessionHost, withSessionReferenceCapability } from "./session-host.js";
 import { configuredSessionRuntimeFallback } from "./session-runtime-fallback.js";
 import { readSilentStopAutoResumeEnabled } from "./silent-stop-auto-resume-settings.js";
@@ -549,6 +550,7 @@ export interface OrchestratorApplication {
   readonly sessionHost: SessionHost;
   readonly externalSessionImport?: ExternalSessionImportManager;
   readonly executeRemoteHistoryQuery?: (tool: HistoryQueryTool, args: Readonly<Record<string, unknown>>, signal?: AbortSignal) => Promise<Readonly<Record<string, unknown>>>;
+  readonly executeRemoteTaskChange?: ExecutePeerTaskChange;
   /** Session-scoped isolated workspace owner; never exposes a repository path as target identity. */
   readonly sessionWorktrees: SessionWorktreeCoordinator;
   /** Content-free authority used to preserve the unattended-update quiet period. */
@@ -1504,6 +1506,7 @@ export async function createOrchestratorApplication(
     messageSearch: () => messageSearchForHelperTools,
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
+    taskControl: createTaskControlCapture(devicePeers),
     artifacts,
     sharedProgress: taskSharingHome,
     sharingHost: () => taskSharingHost,
@@ -4693,6 +4696,7 @@ export async function createOrchestratorApplication(
     sessionHost,
     externalSessionImport,
     executeRemoteHistoryQuery: (tool, args, signal) => sessionHelperProvider.executeRemoteHistoryQuery(tool, args, signal),
+    executeRemoteTaskChange: (id, change, assertCurrent) => sessionHelperProvider.executeRemoteTaskChange(id, change, assertCurrent),
     sessionWorktrees,
     runtimeActivity,
     runtimeGovernance,

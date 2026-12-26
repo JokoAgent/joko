@@ -367,7 +367,7 @@ export class DevicePeerOwner {
     let stopRevocation: (() => void) | undefined;
     try {
       let signal = input.signal;
-      if ((input.capability === "files" && input.action === "renameFile" || input.capability === "desktop_setup_settings"
+      if ((input.capability === "files" && input.action === "renameFile" || input.capability === "desktop_setup_settings" || input.capability === "task_control"
         || input.action === "requestRemoteDesktopConsent" || input.action === "wakePeerNetwork" || input.action === "readMachineStatus")
         && this.#onDeviceRevoked !== undefined) {
         const revoked = new AbortController();

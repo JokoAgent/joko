@@ -56,6 +56,45 @@ enum HostedAgentPeerMethod {
   // Read-only owner history discovery, listing, search, and message read.
   HOSTED_AGENT_PEER_METHOD_HISTORY_QUERY = 28;
   HOSTED_AGENT_PEER_METHOD_PROVIDER_SCRIPT_READ = 29;
+  HOSTED_AGENT_PEER_METHOD_TASK_CONTROL = 30;
+}
+
+// A Device command carries exactly one local task mutation. The authenticated
+// route supplies the controller and target. No nested device addresses.
+message TaskControlPeerRequest {
+  string request_id = 1;
+  string session_id = 2;
+  oneof change {
+    bool archived = 3;
+    bool complete = 4;
+  }
+}
+
+message TaskControlPeerReceipt {
+  TaskControlPeerRequest original = 1;
+  oneof result {
+    TaskControlPeerChange changed = 2;
+    TaskControlPeerFailure failure = 3;
+  }
+}
+
+message TaskControlPeerChange {
+  optional string title = 1;
+  string working_directory = 2;
+  oneof applied {
+    bool archived = 3;
+    uint64 inbox_handled_at_ms = 4;
+  }
+}
+
+enum TaskControlPeerFailure {
+  TASK_CONTROL_PEER_FAILURE_UNSPECIFIED = 0;
+  TASK_CONTROL_PEER_FAILURE_INVALID_ARGS = 1;
+  TASK_CONTROL_PEER_FAILURE_NOT_FOUND = 2;
+  TASK_CONTROL_PEER_FAILURE_PERMISSION_DENIED = 3;
+  TASK_CONTROL_PEER_FAILURE_PRECONDITION_FAILED = 4;
+  TASK_CONTROL_PEER_FAILURE_HOST_NOT_READY = 5;
+  TASK_CONTROL_PEER_FAILURE_RESULT_UNKNOWN = 6;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

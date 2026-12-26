@@ -7,6 +7,7 @@ export function devicePeerNativeAgentMethodCapability(method: HostedAgentPeerMet
     || method === HostedAgentPeerMethod.WORKER_SETTLEMENT) return DevicePeerCapabilityKind.COLLABORATION_WORKERS;
   if (method === HostedAgentPeerMethod.EXTENSION_SYNC) return DevicePeerCapabilityKind.EXTENSION_SYNC;
   if (method === HostedAgentPeerMethod.HISTORY_QUERY) return DevicePeerCapabilityKind.HISTORY_READ;
+  if (method === HostedAgentPeerMethod.TASK_CONTROL) return DevicePeerCapabilityKind.TASK_CONTROL;
   if (method === HostedAgentPeerMethod.PROVIDER_SCRIPT_READ) return DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ;
   return DevicePeerCapabilityKind.NATIVE_AGENTS;
 }
@@ -31,6 +32,7 @@ export function devicePeerNativeAgentMethodEffect(method: HostedAgentPeerMethod)
     case HostedAgentPeerMethod.READ_ARTIFACT:
     case HostedAgentPeerMethod.HISTORY_QUERY: return "read_only";
     case HostedAgentPeerMethod.UPDATE_SETTINGS:
+    case HostedAgentPeerMethod.TASK_CONTROL:
     case HostedAgentPeerMethod.WORKER_COMMAND:
     case HostedAgentPeerMethod.GROUP_PICK:
     case HostedAgentPeerMethod.GROUP_COOL:

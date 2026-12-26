@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
-import { MODEL_REASONING_EFFORTS } from "@joko/contracts";
+import { MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
@@ -59,6 +59,9 @@ import {
   type HistoryQueryTool,
   type SessionHelperHistoryRemote
 } from "./history-peer.js";
+import {
+  appliedTaskChange, TaskControlError, type CaptureTaskControl, type TaskChange, type TaskChangeResult
+} from "./task-control-peer.js";
 
 export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
 export const COLLABORATION_TOOL_POLICY_ID = "joko-collaboration-tools";
@@ -504,22 +507,22 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "complete_sessions",
     "control",
-    "Mark 1–50 tasks done in the Inbox. Ordinary tasks are archived reversibly. Worktrees, pinned tasks, active IM conversations and tasks following enabled schedules stay open. Check the returned per-task mode and handled time. A new activity or a busy task stops the batch with changed, failed_session_id and remaining_session_ids. Use IDs from one computer only.",
+    "Mark 1–50 tasks done in the Inbox. Ordinary tasks are archived reversibly. Worktrees, pinned tasks, active IM conversations and tasks following enabled schedules stay open. Check the returned per-task mode and handled time. A new activity or a busy task stops the batch with changed, failed_session_id and remaining_session_ids. Use IDs from one computer only. For deviceId::sessionId the original device must have control. After REMOTE_RESULT_UNKNOWN check state before retrying.",
     objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 } }, ["session_ids"]),
     false
   ),
   nestedTool(
     "archive_sessions",
     "control",
-    "Archive up to 50 tasks, preserving history. The current task cannot archive itself. By default this is atomic. Local only_if_safe skips busy, pending, open, pinned, drafted, managed, shared, automated, worktree, failed or user-taken-over tasks with a reason for each.",
-    objectSchema({ session_ids: idArraySchema(50), only_if_safe: { type: "boolean" } }, ["session_ids"]),
+    "Archive up to 50 tasks, preserving history. The current task cannot archive itself. Local batches are atomic by default. Local only_if_safe skips busy, pending, open, pinned, drafted, managed, shared, automated, worktree, failed or user-taken-over tasks with a reason for each. Use deviceId::sessionId for one authorized remote computer. Remote writes stop at the first failure. Check changed, failed_session_id and remaining_session_ids. After REMOTE_RESULT_UNKNOWN check state before retrying.",
+    objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 }, only_if_safe: { type: "boolean" } }, ["session_ids"]),
     false
   ),
   nestedTool(
     "unarchive_sessions",
     "control",
-    "Atomically restore up to 50 archived tasks without reviving deleted tasks.",
-    objectSchema({ session_ids: idArraySchema(50) }, ["session_ids"]),
+    "Restore up to 50 archived tasks without reviving deleted tasks or resuming past work. Local batches are atomic. Use deviceId::sessionId for one authorized remote computer. Remote writes stop at the first failure. Check changed, failed_session_id and remaining_session_ids. After REMOTE_RESULT_UNKNOWN check state before retrying.",
+    objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 } }, ["session_ids"]),
     false
   ),
   nestedTool(
@@ -852,7 +855,8 @@ type HelperHost = Pick<
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
 > & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
-  | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask">>;
+  | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
+  | "prepareHelperTaskArchive" | "captureOwnerInputConnection">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -865,6 +869,7 @@ export interface SessionHelperToolProviderOptions {
   readonly sharedProgress?: Pick<TaskSharingHome, "progress">;
   readonly taskHistory?: TaskHistoryContext;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
+  readonly taskControl?: CaptureTaskControl;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
   readonly requestPhoneDiagnostics?: (context: BridgeToolCallContext, purpose: string) => string;
@@ -947,6 +952,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #sharedProgress: SessionHelperToolProviderOptions["sharedProgress"];
   readonly #taskHistory: TaskHistoryContext;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
+  readonly #taskControl: CaptureTaskControl | undefined;
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
   readonly #requestPhoneDiagnostics: SessionHelperToolProviderOptions["requestPhoneDiagnostics"];
@@ -970,6 +976,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#sharedProgress = options.sharedProgress;
     this.#taskHistory = options.taskHistory ?? {};
     this.#historyRemote = options.historyRemote ?? (() => undefined);
+    this.#taskControl = options.taskControl;
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
     this.#requestPhoneDiagnostics = options.requestPhoneDiagnostics;
@@ -2436,6 +2443,99 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
+  /** Receives one request from a control-authorized route. No nested remote
+   * ID, caller identity or fallback route is accepted at this boundary. */
+  async executeRemoteTaskChange(id: string, change: TaskChange, assertCurrent: () => void): Promise<TaskChangeResult> {
+    const reject = (value: PeerFailure): TaskChangeResult => ({ case: "failure", value });
+    const host = this.#host();
+    if (!host?.isOwnerInboxToolTask) return reject(PeerFailure.HOST_NOT_READY);
+    if (!id || id.includes("::")) return reject(PeerFailure.INVALID_ARGS);
+    const check = () => {
+      assertCurrent();
+      if (this.#host() !== host) throw new SessionHelperError("HOST_NOT_READY", "The original task host retired.");
+    };
+    try {
+      check();
+      if (!host.isOwnerInboxToolTask(this.#store.getSession(id), change.case === "complete")
+        || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) return reject(PeerFailure.PERMISSION_DENIED);
+      if (change.case === "complete") {
+        const [item] = (await this.#completeLocalInboxTasks([id], host, check)).changed;
+        if (!item) return reject(PeerFailure.RESULT_UNKNOWN);
+        check();
+        return appliedTaskChange(item, item.inbox_handled_at !== undefined
+          ? { case: "inboxHandledAtMs", value: BigInt(Date.parse(item.inbox_handled_at)) }
+          : { case: "archived", value: true });
+      }
+      const [item] = (await this.#setLocalArchived([id], change.value, check)).changed;
+      if (!item) return reject(PeerFailure.RESULT_UNKNOWN);
+      check();
+      return appliedTaskChange(item, { case: "archived", value: item.status === "archived" });
+    } catch (error) {
+      if (error instanceof NotFoundError) return reject(PeerFailure.NOT_FOUND);
+      if (error instanceof RevisionConflictError) return reject(PeerFailure.PRECONDITION_FAILED);
+      if (error instanceof SessionHelperError) {
+        switch (error.code) {
+          case "NOT_FOUND": return reject(PeerFailure.NOT_FOUND);
+          case "INVALID_ARGS": return reject(PeerFailure.INVALID_ARGS);
+          case "PERMISSION_DENIED": return reject(PeerFailure.PERMISSION_DENIED);
+          case "PRECONDITION_FAILED": return reject(PeerFailure.PRECONDITION_FAILED);
+          case "HOST_NOT_READY": return reject(PeerFailure.HOST_NOT_READY);
+        }
+      }
+      return reject(PeerFailure.RESULT_UNKNOWN);
+    }
+  }
+
+  async #controlRemote(device: string, ids: readonly string[], change: TaskChange, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal) {
+    const host = this.#requireHost();
+    if (!this.#taskControl || !host.captureOwnerInputConnection) {
+      throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote task control is unavailable on this host.");
+    }
+    const deny = () => new SessionHelperError("PERMISSION_DENIED", "The original device's local owner task input is required.");
+    if (!context.localProductScope || !context.assertCurrent || !context.inputQueueItem) throw deny();
+    const capture = () => {
+      try { return host.captureOwnerInputConnection!(caller.id, context.inputQueueItem!); }
+      catch { throw deny(); }
+    };
+    const owner = capture();
+    const check = () => {
+      signal?.throwIfAborted();
+      context.assertCurrent!();
+      owner.assertCurrent();
+      const task = this.#requireCaller(context);
+      if (this.#host() !== host || task.id !== caller.id || !host.isOwnerInboxToolTask?.(this.#store.getSession(task.id))
+        || this.#taskHistory.partnerLink?.(task.id) || this.#isPartnerCanonicalTask(task.id)) throw deny();
+    };
+    const qualify = (id: string) => device + "::" + id;
+    const changed: Record<string, unknown>[] = [];
+    let remote: ReturnType<CaptureTaskControl> | undefined;
+    for (const [index, id] of ids.entries()) {
+      let dispatched = false;
+      try {
+        check();
+        remote ??= this.#taskControl(owner.connection, device);
+        dispatched = true;
+        const receipt = await remote.apply(id, change, signal);
+        check();
+        const task = { session_id: qualify(id), title: receipt.title ?? null, working_dir: receipt.workingDirectory };
+        changed.push(change.case === "archived" ? { ...task, status: change.value ? "archived" : "active" }
+          : receipt.applied.case === "inboxHandledAtMs"
+            ? { ...task, mode: "handled", inbox_handled_at: new Date(Number(receipt.applied.value)).toISOString() }
+            : { ...task, mode: "archived" });
+      } catch (error) {
+        signal?.throwIfAborted();
+        const failure = error instanceof TaskControlError ? error
+          : new TaskControlError(dispatched ? "REMOTE_RESULT_UNKNOWN" : "REMOTE_ACCESS_REVOKED");
+        throw new SessionHelperError(failure.code, failure.message, {
+          partial: changed.length > 0 || failure.code === "REMOTE_RESULT_UNKNOWN", changed, failed_session_id: qualify(id),
+          remaining_session_ids: ids.slice(index + 1).map(qualify)
+        });
+      }
+    }
+    return { ...(change.case === "archived" && { status: change.value ? "archived" : "active" }), count: changed.length, changed };
+  }
+
   async #completeInboxTasks(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
     context: BridgeToolCallContext, signal?: AbortSignal): Promise<unknown> {
     assertKeys(input, ["session_ids"]);
@@ -2452,7 +2552,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }
     };
     assertCurrent();
-    if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote inbox controls are unavailable on this host.");
+    if (device !== "local") return this.#controlRemote(device, ids, { case: "complete", value: true }, caller, context, signal);
     return this.#completeLocalInboxTasks(ids, host, assertCurrent, caller.id);
   }
 
@@ -2539,12 +2639,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   ): Promise<unknown> {
     assertKeys(input, archived ? ["session_ids", "only_if_safe"] : ["session_ids"]);
     const safeOnly = optionalBoolean(input["only_if_safe"], "only_if_safe") === true;
-    const sessionIds = requiredIdArray(input["session_ids"], "session_ids", 50)
-      .map(id => id.startsWith("local::") ? id.slice(7) : id);
-    if (sessionIds.some(id => !id.trim() || id.includes("::"))) {
-      throw new SessionHelperError("INVALID_ARGS", "Use unqualified local task IDs for this archive operation.");
-    }
-    assertUnique(sessionIds, "session_ids");
+    const { device, ids: sessionIds } = inboxBatchIds(input["session_ids"], true);
     const assertCurrent = () => {
       signal?.throwIfAborted(); context.assertCurrent?.();
       const active = this.#requireCaller(context);
@@ -2553,6 +2648,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }
     };
     assertCurrent();
+    if (device !== "local") {
+      if (safeOnly) throw new SessionHelperError("INVALID_ARGS", "only_if_safe requires local tasks.");
+      return this.#controlRemote(device, sessionIds, { case: "archived", value: archived }, caller, context, signal);
+    }
     if (archived && sessionIds.includes(caller.id)) {
       throw new SessionHelperError("INVALID_ARGS", "The authenticated current task cannot archive itself.");
     }
@@ -2566,7 +2665,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           session_id: descriptor.id, title: descriptor.title, working_dir: effectiveWorkdir(this.#store, descriptor), status: "archived"
         })) };
     }
-    const current = sessionIds.map((sessionId) => {
+    return this.#setLocalArchived(sessionIds, archived, assertCurrent);
+  }
+
+  async #setLocalArchived(sessionIds: readonly string[], archived: boolean, assertCurrent: () => void) {
+    const host = this.#requireHost();
+    const inspect = (sessionId: string) => {
       const session = this.#store.getSession(sessionId);
       if (session.descriptor.deletedAt !== undefined) {
         throw new SessionHelperError("PRECONDITION_FAILED", `Task ${sessionId} is deleted.`);
@@ -2591,22 +2695,42 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           }
         } catch { throw new SessionHelperError("PRECONDITION_FAILED", "Wait for all tasks to be idle before archiving."); }
       }
-      if (archived && this.#isPartnerCanonicalTask(sessionId)) {
-        throw new SessionHelperError("PRECONDITION_FAILED", "Use Partner settings to archive this Partner.");
+      if (this.#isPartnerCanonicalTask(sessionId) || this.#taskHistory.partnerLink?.(sessionId)
+        || !host.isOwnerInboxToolTask?.(session)
+        || archived && (session.descriptor.worktree || this.#store.readSessionArchiveSchedules(sessionId).count)
+        || !archived && session.descriptor.worktree?.state === "preserved") {
+        throw new SessionHelperError("PRECONDITION_FAILED", "Use the task's own controls to review its lifecycle before changing it.");
       }
       return session;
-    });
+    };
+    const current = sessionIds.map(inspect);
+    const commits = new Map<string, () => bigint | undefined>();
+    for (const session of current) {
+      if (!archived || session.descriptor.archived) continue;
+      assertCurrent();
+      if (!host.prepareHelperTaskArchive) throw new SessionHelperError("HOST_NOT_READY", "Task archive controls are unavailable.");
+      const commit = await host.prepareHelperTaskArchive(session, assertCurrent);
+      if (!commit) throw new SessionHelperError("PRECONDITION_FAILED", "The task changed before archival.");
+      commits.set(session.descriptor.id, commit);
+    }
     const changed = this.#store.transaction((store) => {
       assertCurrent();
-      return current.map(session => store.updateSession(session.descriptor.id,
-        { archived, ...(!archived && { preserveActivityOnRestore: true }) }, session.revision, this.#now()));
+      if (this.#host() !== host) throw new SessionHelperError("HOST_NOT_READY", "The original task host retired.");
+      return current.map(session => {
+        const id = session.descriptor.id;
+        if (inspect(id).revision !== session.revision) throw new SessionHelperError("PRECONDITION_FAILED", "The task changed during preparation.");
+        if (archived === session.descriptor.archived) return session;
+        if (!archived) return store.updateSession(id, { archived: false, preserveActivityOnRestore: true }, session.revision, this.#now());
+        if (commits.get(id)?.() === undefined) throw new SessionHelperError("PRECONDITION_FAILED", "The task is no longer ready for archival.");
+        return store.getSession(id);
+      });
     });
     return {
       status: archived ? "archived" : "active",
       count: changed.length,
       changed: changed.map((session) => ({
         session_id: session.descriptor.id,
-        title: session.descriptor.title,
+        title: session.descriptor.title ?? null,
         working_dir: effectiveWorkdir(this.#store, session.descriptor),
         status: session.descriptor.archived ? "archived" : "active"
       }))
@@ -3897,14 +4021,15 @@ function optionalId(value: unknown, key: string): string | undefined {
   return value === undefined ? undefined : requiredId({ [key]: value }, key);
 }
 
-function inboxBatchIds(value: unknown) {
+function inboxBatchIds(value: unknown, strict = false) {
+  if (strict && !Array.isArray(value)) throw new SessionHelperError("INVALID_ARGS", "session_ids must be an array.");
   const raw = isRecord(value) ? value["item"] : value;
-  const items = Array.isArray(raw) ? raw.flat(1) : [raw];
+  const items = Array.isArray(raw) ? strict ? raw : raw.flat(1) : [raw];
   if (!items.length || items.length > 50) throw new SessionHelperError("INVALID_ARGS", "Choose 1 to 50 tasks.");
   const ids = new Set<string>();
   let device: string | undefined;
   for (const item of items) {
-    if (typeof item !== "string" || item.length > 514 || item.includes("\0")) {
+    if (typeof item !== "string" || item.length > 514 || /[\u0000-\u001f\u007f]/u.test(item)) {
       throw new SessionHelperError("INVALID_ARGS", "Invalid task identifier.");
     }
     const parts = item.split("::").map(part => part.trim());
@@ -3914,6 +4039,7 @@ function inboxBatchIds(value: unknown) {
     const next = parts.length === 2 ? parts[0]! : "local";
     if (device !== undefined && device !== next) throw new SessionHelperError("INVALID_ARGS", "Choose tasks from one computer at a time.");
     device = next;
+    if (strict && ids.has(parts.at(-1)!)) throw new SessionHelperError("INVALID_ARGS", "session_ids contains duplicate task IDs.");
     ids.add(parts.at(-1)!);
   }
   return { device: device!, ids: [...ids] };

@@ -16,6 +16,8 @@ import type { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import type { ProviderGroupConnectOptions } from "./provider-group-connect-service.js";
 import { withHistoryReadPeerPort, type HistoryQueryTool } from "./history-peer.js";
+import { withTaskControlPeerPort, type ExecutePeerTaskChange } from "./task-control-peer.js";
+import type { DevicePeerOwner } from "./device-peer-owner.js";
 
 const FORMAT = 1;
 interface DesktopAuthority {
@@ -41,6 +43,7 @@ export interface HostedAgentDesktopServiceOptions {
   readonly workers?: { owner: PairedWorkerExecution; controller: PairedWorkerController };
   readonly media?: { readonly localUdpRetirementRequired: boolean; retireLocalMedia(connection: ConnectionRecord, leaseId: string, attemptId: string): Promise<void> };
   readonly historyQuery?: (tool: HistoryQueryTool, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<Readonly<Record<string, unknown>>>;
+  readonly taskControl?: { readonly execute: ExecutePeerTaskChange; readonly peers: DevicePeerOwner };
 }
 
 /** Each committed Main-process route owns a distinct native authority. The
@@ -107,8 +110,19 @@ export class HostedAgentDesktopDelegates {
             } });
           const grouped = this.options.groupOptions
             ? withProviderGroupPeerPort(native, this.options.groupOptions, () => this.#assertAuthority(authority)) : native;
-          const port = this.options.historyQuery
+          const history = this.options.historyQuery
             ? withHistoryReadPeerPort(grouped, { execute: this.options.historyQuery, assertCurrent: () => this.#assertAuthority(authority) }) : grouped;
+          const control = this.options.taskControl;
+          const port = control ? withTaskControlPeerPort(history, control.execute, controllerDeviceId => {
+            const route = control.peers.captureBinding(controllerDeviceId, authority.connection.deviceId, ["task_control"]);
+            return () => {
+              this.#assertAuthority(authority);
+              route.assertCurrent(["task_control"]);
+              if (control.peers.localDesktopRouteConnectionId(route.identity) !== authority.connection.id) {
+                throw new ConnectError("The Desktop control route changed.", Code.PermissionDenied);
+              }
+            };
+          }) : history;
           let captured!: Delegate;
           const unsubscribe = this.options.connections.onRevoked(authority.connection.id, () => {
             void this.#retire(captured).catch(() => {});
@@ -119,7 +133,8 @@ export class HostedAgentDesktopDelegates {
         return create(contract.OpenDesktopHostedAgentDelegateResponseSchema, { format: FORMAT, delegateId: entry.id, serverId: this.options.serverId,
           supportsExtensionSync: entry.port.supportsExtensionSync === true, supportsCollaborationWorkers: entry.port.supportsCollaborationWorkers === true,
           supportsProviderScriptRead: entry.port.supportsProviderScriptRead === true,
-          supportsHistoryRead: entry.port.supportsHistoryRead === true });
+          supportsHistoryRead: entry.port.supportsHistoryRead === true,
+          supportsTaskControl: entry.port.supportsTaskControl === true });
       }),
       invokeDesktopHostedAgentDelegate: (request, context) => invoke(request.format, context, async authority => {
         const entry = this.#entry(authority, request.delegateId);

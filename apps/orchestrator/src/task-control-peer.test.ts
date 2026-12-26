@@ -1,0 +1,113 @@
+import { randomUUID } from "node:crypto";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
+  TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
+} from "@joko/contracts";
+import type { ConnectionRecord } from "@joko/store";
+import { expect, it, vi } from "vitest";
+import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { appliedTaskChange, createTaskControlCapture, withTaskControlPeerPort } from "./task-control-peer.js";
+
+const controller = { deviceId: "owner", id: "original" } as ConnectionRecord;
+const archive = { case: "archived", value: true } as const;
+const changed = appliedTaskChange({ title: "remote", working_dir: "/remote" }, archive);
+
+function route() {
+  let allowed = true;
+  const assertCurrent = () => { if (!allowed) throw new Error("retired"); };
+  const capture = vi.fn(() => ({ assertCurrent }));
+  const encode = (original: TaskControlPeerRequest) =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original, result: changed }));
+  const response = vi.fn(encode);
+  const dispatch = vi.fn(async (_authority: unknown, command: { requestId: string; payload: DevicePeerCommand }) => {
+    const action = command.payload.action;
+    if (action.case !== "invokeHostedAgent" || action.value.method !== HostedAgentPeerMethod.TASK_CONTROL) throw new Error("unexpected method");
+    const original = fromBinary(TaskControlPeerRequestSchema, action.value.requestBytes);
+    return { outcome: "completed", requestId: command.requestId, value: {
+      case: "hostedAgent", value: create(DevicePeerHostedAgentResultSchema, { responseBytes: response(original) })
+    } };
+  });
+  const methods = {
+    capture, dispatch, hasActiveRelation: () => allowed, isLocalDesktopRoute: () => false,
+    listForCapabilities: () => [{ targetDeviceId: "remote", capabilities: ["task_control"] }]
+  };
+  return { methods, response, encode, revoke() { allowed = false; },
+    open: () => createTaskControlCapture(methods as unknown as DevicePeerOwner)(controller, "remote") };
+}
+
+it("captures a single authorized route and checks it on every task even when another route becomes available", async () => {
+  const f = route(), remote = f.open();
+  await expect(remote.apply("first", archive)).resolves.toMatchObject({ title: "remote", applied: archive });
+  expect(f.methods.capture).toHaveBeenCalledWith(controller, expect.objectContaining({ targetDeviceId: "remote" }), ["task_control"]);
+  expect(f.methods.dispatch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ capability: "task_control", effectKind: "side_effect" }));
+  f.revoke();
+  await expect(remote.apply("next", archive)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
+  expect(f.methods.capture).toHaveBeenCalledTimes(1);
+});
+
+it("requires a live remote control route, independent of history, generic agent and local desktop rights", () => {
+  const f = route();
+  f.methods.listForCapabilities = () => [];
+  expect(f.open).toThrow(expect.objectContaining({ code: "REMOTE_DEVICE_OFFLINE" }));
+  f.methods.listForCapabilities = () => [{ targetDeviceId: "remote", capabilities: ["history_read", "native_agents"] }];
+  expect(f.open).toThrow(expect.objectContaining({ code: "REMOTE_UNSUPPORTED" }));
+  f.methods.listForCapabilities = () => [{ targetDeviceId: "remote", capabilities: ["task_control"] }];
+  f.methods.isLocalDesktopRoute = () => true;
+  expect(f.open).toThrow(expect.objectContaining({ code: "REMOTE_UNSUPPORTED" }));
+  f.revoke();
+  expect(f.open).toThrow(expect.objectContaining({ code: "REMOTE_DISABLED" }));
+  expect(f.methods.capture).not.toHaveBeenCalled();
+});
+
+it.each(["request", "task", "effect", "intent", "revoke", "lost", "trailing", "rejected"] as const)(
+  "never replays a side effect and checks the full typed receipt for %s", async kind => {
+    const f = route(), remote = f.open();
+    f.response.mockImplementation(original => {
+      if (kind === "request") original.requestId = randomUUID();
+      if (kind === "task") original.sessionId = "other";
+      if (kind === "intent") original.change = { case: "complete", value: true };
+      if (kind === "effect") return toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+        original, result: appliedTaskChange({ title: "remote", working_dir: "/remote" }, { case: "archived", value: false })
+      }));
+      if (kind === "trailing") return new Uint8Array([...f.encode(original), 0x78, 0x01]);
+      if (kind === "rejected") return toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+        original, result: { case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED }
+      }));
+      if (kind === "lost") throw new Error("private diagnostic");
+      if (kind === "revoke") f.revoke();
+      return f.encode(original);
+    });
+    await expect(remote.apply("first", archive)).rejects.toMatchObject({
+      code: kind === "rejected" ? "PRECONDITION_FAILED" : "REMOTE_RESULT_UNKNOWN"
+    });
+    expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+it("binds the write to the authenticated controller and retires a delayed result with the receiving port", async () => {
+  const base = { invoke: vi.fn(), retire: vi.fn() };
+  const owner = vi.fn(), capture = vi.fn(() => owner);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const execute = vi.fn(async () => { await wait; return changed; });
+  const port = withTaskControlPeerPort(base, execute, capture);
+  const command = (sessionId: string, change: TaskControlPeerRequest["change"] = archive) =>
+    port.invoke(HostedAgentPeerMethod.TASK_CONTROL, toBinary(TaskControlPeerRequestSchema, create(TaskControlPeerRequestSchema, {
+      sessionId, change, requestId: randomUUID()
+    })), new AbortController().signal, { controllerDeviceId: "source" });
+  await expect(command("target::other")).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(command("task", { case: "complete", value: false })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(execute).not.toHaveBeenCalled();
+  const attempt = command("task");
+  expect(capture).toHaveBeenCalledWith("source");
+  expect(owner).toHaveBeenCalled();
+  expect(execute).toHaveBeenCalledTimes(1);
+  await port.retire();
+  release();
+  await expect(attempt).rejects.toThrow();
+  await expect(command("later")).rejects.toThrow();
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(base.invoke).not.toHaveBeenCalled();
+  expect(base.retire).toHaveBeenCalledTimes(1);
+});

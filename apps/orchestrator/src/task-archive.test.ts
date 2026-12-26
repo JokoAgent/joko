@@ -290,6 +290,65 @@ it("revalidates every prepared task and the original caller before committing a 
   expect(f.archived("left")).toBe(false); expect(f.archived("right")).toBe(true);
 });
 
+it("closes idle runtimes before a single archive commit and rolls back a changed second target", async () => {
+  const f = await fixture();
+  for (const id of ["caller", "one", "two"]) f.add(id, 0);
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host });
+  const call = (session_ids: unknown, name = "archive_sessions", extra = {}) => helper.callTool("call_tool", {
+    name, args: { session_ids, ...extra }
+  }, undefined, { sessionId: "caller", targetId: "target", generation: 1, localProductScope: true, assertCurrent: () => {} });
+  const close = f.host.closeIfActive.bind(f.host);
+  const closed = vi.spyOn(f.host, "closeIfActive").mockImplementation(async id => {
+    await close(id);
+    if (id === "two") f.store.updateSession(id, { title: "replacement" });
+  });
+  for (const bad of [["local::one", "one"], ["peer::x", "peer::x"], ["one", "peer::x"], ["peer::one", "other::two"],
+    ["peer::one", "peer::two::x"], ["one", ["two"]], ["peer::one", "peer::\u0002"], "one"]) {
+    expect((await call(bad)).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect((await call(["peer::x"], "archive_sessions", { only_if_safe: true })).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect(closed).not.toHaveBeenCalled();
+  expect((await call(["one", "two"])).structuredContent).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(closed.mock.calls.map(args => args[0])).toEqual(["one", "two"]);
+  for (const id of ["one", "two"]) {
+    expect(f.archived(id)).toBe(false);
+    expect(f.store.findPendingSessionLifecycleCleanup(id)).toBeUndefined();
+  }
+  closed.mockRestore();
+  expect((await call(["one", "local::two"])).structuredContent).toMatchObject({ ok: true, data: { count: 2, status: "archived" } });
+  expect(f.archived("one") && f.archived("two")).toBe(true);
+  const before = f.store.getSession("two").descriptor.updatedAt;
+  f.time.now += 1000;
+  expect((await call(["one", "two"], "unarchive_sessions")).structuredContent).toMatchObject({ ok: true, data: { count: 2, status: "active" } });
+  expect(f.store.getSession("two").descriptor).toMatchObject({ archived: false, updatedAt: before, title: "replacement" });
+  expect(f.store.listRuns({ sessionId: "one" })).toEqual([]);
+});
+
+it("rejects remote controls without an original owner input and refuses private targets at the receiving host", async () => {
+  const f = await fixture();
+  for (const id of ["caller", "shared", "private"]) f.add(id, 0);
+  new TaskShareStore(f.store).create({ shareId: "active", sessionId: "shared", invitationSha256Hex: "3".repeat(64) });
+  f.store.updateSession("private", { hidden: true, title: "unavailable title" });
+  const capture = vi.fn(() => { throw new Error("should not capture"); });
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, taskControl: capture });
+  for (const name of ["archive_sessions", "unarchive_sessions", "complete_sessions"]) {
+    for (const inputQueueItem of [undefined, { id: "absent", runId: "retired", attemptId: "attempt" }]) {
+      expect((await helper.callTool("call_tool", { name, args: { session_ids: ["peer::target"] } }, undefined, {
+        sessionId: "caller", targetId: "target", generation: 1, localProductScope: true, assertCurrent: () => {}, inputQueueItem
+      })).structuredContent).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    }
+  }
+  expect(capture).not.toHaveBeenCalled();
+  for (const id of ["private", "shared"]) {
+    for (const change of [{ case: "archived", value: true }, { case: "complete", value: true }] as const) {
+      const result = await helper.executeRemoteTaskChange(id, change, () => {});
+      expect(result.case).toBe("failure");
+      expect(JSON.stringify(result)).not.toContain("unavailable title");
+      expect(f.archived(id)).toBe(false);
+    }
+  }
+});
+
 async function inboxFixture() {
   const f = await fixture();
   for (const id of ["caller", "one", "two", "three", "prior"]) f.add(id, 0);

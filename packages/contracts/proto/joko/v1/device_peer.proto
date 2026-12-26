@@ -44,6 +44,8 @@ enum DevicePeerCapabilityKind {
   DEVICE_PEER_CAPABILITY_KIND_DESKTOP_SETUP_SETTINGS = 9;
   DEVICE_PEER_CAPABILITY_KIND_HISTORY_READ = 10;
   DEVICE_PEER_CAPABILITY_KIND_PROVIDER_SCRIPT_READ = 11;
+  // Owner-only task mutations. HISTORY_READ and NATIVE_AGENTS never grant it.
+  DEVICE_PEER_CAPABILITY_KIND_TASK_CONTROL = 12;
 }
 
 // Exact authority snapshot selected by a controller. All unary peer requests
