@@ -12,6 +12,8 @@ import type { DevicePeerOwner } from "./device-peer-owner.js";
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type TaskChange = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
+export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
+export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
 export type ExecutePeerTaskChange = (sessionId: string, change: TaskChange, assertCurrent: () => void) => Promise<TaskChangeResult>;
 export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string) => {
@@ -49,14 +51,18 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
   const { sessionId, change } = request;
   return !request.$unknown?.length && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(request.requestId)
     && sessionId.length > 0 && sessionId.length <= 256 && sessionId.trim() === sessionId && !/::|[\u0000-\u001f\u007f]/u.test(sessionId)
-    && (change.case === "archived" || change.case === "complete" && change.value);
+    && (change.case === "archived" || change.case === "pinned"
+      || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
+      || change.case === "snoozedUntilMs" && change.value > 0n && change.value <= 8_640_000_000_000_000n);
 }
 
 function confirmed(request: TaskChange, result: TaskControlPeerChange): boolean {
   const applied = result.applied;
+  if (request.case === "pinned") return !result.$unknown?.length && applied.case === "pinned" && applied.value === request.value
+    && result.title === undefined && result.workingDirectory === "";
   if (result.$unknown?.length || (result.title?.length ?? 0) > 8192 || result.title?.includes("\0")
     || !result.workingDirectory || result.workingDirectory.includes("\0") || result.workingDirectory.length > 32768) return false;
-  if (request.case === "archived") return applied.case === "archived" && applied.value === request.value;
+  if (request.case !== "complete") return applied.case === request.case && applied.value === request.value;
   return applied.case === "archived" && applied.value
     || applied.case === "inboxHandledAtMs" && applied.value > 0n && applied.value <= 8_640_000_000_000_000n;
 }
@@ -141,8 +147,8 @@ export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute
   };
 }
 
-export function appliedTaskChange(task: { title: string | null; working_dir: string }, applied: TaskControlPeerChange["applied"]): TaskChangeResult {
-  return { case: "changed", value: create(TaskControlPeerChangeSchema, {
-    title: task.title ?? undefined, workingDirectory: task.working_dir, applied
+export function appliedTaskChange(task: { title: string | null; working_dir: string }, applied: TaskControlPeerChange["applied"]) {
+  return { case: "changed" as const, value: create(TaskControlPeerChangeSchema, {
+    ...(applied.case !== "pinned" && { title: task.title ?? undefined, workingDirectory: task.working_dir }), applied
   }) };
 }

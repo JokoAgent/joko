@@ -31,10 +31,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(55);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(55);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(58);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(58);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(26);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(29);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -47,13 +47,13 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 26 },
+        { name: "control", tool_count: 29 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 }
       ],
-      hint: expect.any(String)
+      hint: expect.stringMatching(/pin_sessions.*unpin_sessions.*snooze_sessions.*deviceId::sessionId/u)
     });
     const control = resultData(await provider.callTool(
       "list_tools",
@@ -82,6 +82,9 @@ describe("SessionHelperToolBridgeProvider", () => {
       "complete_sessions",
       "archive_sessions",
       "unarchive_sessions",
+      "pin_sessions",
+      "unpin_sessions",
+      "snooze_sessions",
       "update_session_queued_message",
       "cancel_session_queued_message",
       "steer_session",

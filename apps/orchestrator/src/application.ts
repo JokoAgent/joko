@@ -1435,6 +1435,7 @@ export async function createOrchestratorApplication(
   const listExtensionImageModels = () => imageGenerationBridge.listModels();
   const unregisterImageGenerationBridge = mcpRouter.registerBridgeToolProvider(imageGenerationBridge);
   let sessionHostForHelperTools: SessionHost | undefined;
+  let navigationForHelperTools: SessionNavigationCoordinator | undefined;
   let startupTaskArchive: TaskArchiveManager | undefined;
   let idleTaskWorktrees: IdleTaskWorktreeMaintenance | undefined;
   const unregisterVideoGenerationBridge = mcpRouter.registerBridgeToolProvider(new VideoGenerationBridgeToolProvider({
@@ -1507,6 +1508,7 @@ export async function createOrchestratorApplication(
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
     taskControl: createTaskControlCapture(devicePeers),
+    refreshPinnedSummary: id => navigationForHelperTools?.refreshSummary(id, true),
     artifacts,
     sharedProgress: taskSharingHome,
     sharingHost: () => taskSharingHost,
@@ -3752,7 +3754,7 @@ export async function createOrchestratorApplication(
       return { id: profile.id, name: profile.displayName, description: profile.description, canonicalSessionId: profile.canonicalSessionId, revision: profile.revision };
     } });
   const promptPrediction = new PromptPredictionService({ store, auxiliary: auxiliaryText });
-  const sessionNavigation = new SessionNavigationCoordinator({ store, auxiliary: auxiliaryText, credentials });
+  const sessionNavigation = navigationForHelperTools = new SessionNavigationCoordinator({ store, auxiliary: auxiliaryText, credentials });
   let browser: BrowserProvider | undefined;
   let browserTransfers: BrowserTransferCoordinator | undefined;
   let browserSettings: BrowserSettingsController | undefined;

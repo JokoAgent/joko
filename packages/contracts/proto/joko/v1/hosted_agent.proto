@@ -67,6 +67,10 @@ message TaskControlPeerRequest {
   oneof change {
     bool archived = 3;
     bool complete = 4;
+    bool pinned = 5;
+    uint64 snoozed_until_ms = 6;
+    bool snoozed_indefinitely = 7;
+    bool wake = 8;
   }
 }
 
@@ -84,6 +88,10 @@ message TaskControlPeerChange {
   oneof applied {
     bool archived = 3;
     uint64 inbox_handled_at_ms = 4;
+    bool pinned = 5;
+    uint64 snoozed_until_ms = 6;
+    bool snoozed_indefinitely = 7;
+    bool wake = 8;
   }
 }
 

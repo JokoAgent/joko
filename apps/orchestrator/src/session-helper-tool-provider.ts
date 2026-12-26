@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
-import { MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure } from "@joko/contracts";
+import { MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, type TaskControlPeerChange } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
@@ -60,7 +60,7 @@ import {
   type SessionHelperHistoryRemote
 } from "./history-peer.js";
 import {
-  appliedTaskChange, TaskControlError, type CaptureTaskControl, type TaskChange, type TaskChangeResult
+  appliedTaskChange, TaskControlError, type CaptureTaskControl, type OrganizerChange, type SnoozeChange, type TaskChange, type TaskChangeResult
 } from "./task-control-peer.js";
 
 export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
@@ -115,6 +115,8 @@ const ID_SCHEMA = {
   maxLength: 256,
   description: "A task identifier returned by list_sessions or send_to_session."
 } as const;
+
+const TASK_BATCH_SCHEMA = { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 } as const;
 
 const HISTORY_FILTER_PROPERTIES = {
   session_ids: {
@@ -508,21 +510,43 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     "complete_sessions",
     "control",
     "Mark 1–50 tasks done in the Inbox. Ordinary tasks are archived reversibly. Worktrees, pinned tasks, active IM conversations and tasks following enabled schedules stay open. Check the returned per-task mode and handled time. A new activity or a busy task stops the batch with changed, failed_session_id and remaining_session_ids. Use IDs from one computer only. For deviceId::sessionId the original device must have control. After REMOTE_RESULT_UNKNOWN check state before retrying.",
-    objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 } }, ["session_ids"]),
+    objectSchema({ session_ids: TASK_BATCH_SCHEMA }, ["session_ids"]),
     false
   ),
   nestedTool(
     "archive_sessions",
     "control",
     "Archive up to 50 tasks, preserving history. The current task cannot archive itself. Local batches are atomic by default. Local only_if_safe skips busy, pending, open, pinned, drafted, managed, shared, automated, worktree, failed or user-taken-over tasks with a reason for each. Use deviceId::sessionId for one authorized remote computer. Remote writes stop at the first failure. Check changed, failed_session_id and remaining_session_ids. After REMOTE_RESULT_UNKNOWN check state before retrying.",
-    objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 }, only_if_safe: { type: "boolean" } }, ["session_ids"]),
+    objectSchema({ session_ids: TASK_BATCH_SCHEMA, only_if_safe: { type: "boolean" } }, ["session_ids"]),
     false
   ),
   nestedTool(
     "unarchive_sessions",
     "control",
     "Restore up to 50 archived tasks without reviving deleted tasks or resuming past work. Local batches are atomic. Use deviceId::sessionId for one authorized remote computer. Remote writes stop at the first failure. Check changed, failed_session_id and remaining_session_ids. After REMOTE_RESULT_UNKNOWN check state before retrying.",
-    objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 } }, ["session_ids"]),
+    objectSchema({ session_ids: TASK_BATCH_SCHEMA }, ["session_ids"]),
+    false
+  ),
+  nestedTool(
+    "pin_sessions",
+    "control",
+    "Pin 1–50 tasks, including this task. Existing pins keep their order. Choose one computer and use deviceId::sessionId for remote tasks. Stops at the first failure. Check changed, failed_session_id and remaining_session_ids and re-read pinned after REMOTE_RESULT_UNKNOWN.",
+    objectSchema({ session_ids: TASK_BATCH_SCHEMA }, ["session_ids"]),
+    false
+  ),
+  nestedTool(
+    "unpin_sessions",
+    "control",
+    "Unpin 1–50 tasks, including this task, clearing their pinned summaries. Choose one computer and use deviceId::sessionId for remote tasks. Stops at the first failure. Check changed, failed_session_id and remaining_session_ids and re-read pinned after REMOTE_RESULT_UNKNOWN.",
+    objectSchema({ session_ids: TASK_BATCH_SCHEMA }, ["session_ids"]),
+    false
+  ),
+  nestedTool(
+    "snooze_sessions",
+    "control",
+    "Snooze or wake 1–50 tasks. Use an ISO 8601 deadline with a time zone within the next year, indefinite, or cancel to wake. New messages wake a task early. Pins stay pinned, execution and schedules continue. Local targets are checked together. Use deviceId::sessionId for one authorized remote computer. Writes stop at the first failure. Check state after REMOTE_RESULT_UNKNOWN.",
+    objectSchema({ session_ids: TASK_BATCH_SCHEMA,
+      until: { type: "string", minLength: 1, maxLength: 128 } }, ["session_ids", "until"]),
     false
   ),
   nestedTool(
@@ -870,6 +894,7 @@ export interface SessionHelperToolProviderOptions {
   readonly taskHistory?: TaskHistoryContext;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly taskControl?: CaptureTaskControl;
+  readonly refreshPinnedSummary?: (id: string) => void;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
   readonly requestPhoneDiagnostics?: (context: BridgeToolCallContext, purpose: string) => string;
@@ -953,6 +978,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #taskHistory: TaskHistoryContext;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #taskControl: CaptureTaskControl | undefined;
+  readonly #refreshPinnedSummary: SessionHelperToolProviderOptions["refreshPinnedSummary"];
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
   readonly #requestPhoneDiagnostics: SessionHelperToolProviderOptions["requestPhoneDiagnostics"];
@@ -977,6 +1003,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#taskHistory = options.taskHistory ?? {};
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#taskControl = options.taskControl;
+    this.#refreshPinnedSummary = options.refreshPinnedSummary;
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
     this.#requestPhoneDiagnostics = options.requestPhoneDiagnostics;
@@ -1446,7 +1473,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }));
       return toolResult({
         categories,
-        hint: "Call list_tools with one category to inspect exact nested tool schemas."
+        hint: "Call list_tools with one category to inspect exact nested tool schemas. In control, pin_sessions, unpin_sessions and snooze_sessions support local tasks or one authorized remote computer using deviceId::sessionId."
       });
     }
     if (!isHelperCategory(categoryValue)) {
@@ -1503,6 +1530,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "complete_sessions": return this.#completeInboxTasks(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
+      case "pin_sessions": case "unpin_sessions": case "snooze_sessions":
+        return this.#organizeTasks(name, input, caller, context, signal);
       case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
       case "cancel_session_queued_message": return this.#cancelQueuedMessage(input, caller);
       case "get_shared_task_state": return this.#manageSharing("state", input, context);
@@ -2443,6 +2472,73 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
+  #organizerTarget(id: string, change: OrganizerChange, host: HelperHost) {
+    const row = this.#store.getSession(id);
+    if (!host.isOwnerInboxToolTask?.(row) || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)
+      || change.case !== "pinned" && !host.canSnoozeSession?.(row)) {
+      throw new SessionHelperError("PRECONDITION_FAILED", "This task cannot be changed from the current inbox.");
+    }
+    return row;
+  }
+
+  #applyOrganizerChange(id: string, change: OrganizerChange, host: HelperHost, assertCurrent: () => void) {
+    const result = this.#store.transaction(store => {
+      assertCurrent();
+      const { descriptor: task, revision } = this.#organizerTarget(id, change, host);
+      const info = { title: task.title ?? null, working_dir: effectiveWorkdir(store, task) };
+      if (change.case === "pinned") {
+        const update = task.pinned !== change.value || !change.value && task.summary !== undefined;
+        const pinned = update ? store.updateSession(id, { pinned: change.value }, revision, this.#now()).descriptor.pinned : task.pinned;
+        if (pinned !== change.value) throw new SessionHelperError("PRECONDITION_FAILED", "The pin changed again.");
+        return { refresh: update && pinned && !task.archived, receipt: appliedTaskChange(info, { case: "pinned", value: pinned }) };
+      }
+      const now = this.#now();
+      const choice = change.case === "wake" ? "wake" : change.case === "snoozedIndefinitely" ? "indefinitely" : Number(change.value);
+      if (typeof choice === "number") assertSnoozeDeadline(choice, now);
+      store.setSessionSnooze(id, choice, now);
+      const saved = store.getSession(id).descriptor.snooze;
+      if (choice === "wake" ? saved !== undefined : !saved || saved.setAt !== now || saved.until !== (choice === "indefinitely" ? undefined : choice)) {
+        throw new SessionHelperError("PRECONDITION_FAILED", "The snooze changed again.");
+      }
+      return { refresh: false, receipt: appliedTaskChange(info, change) };
+    });
+    if (result.refresh) this.#refreshPinnedSummary?.(id);
+    return result.receipt;
+  }
+
+  async #organizeTasks(name: "pin_sessions" | "unpin_sessions" | "snooze_sessions", input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    assertKeys(input, name === "snooze_sessions" ? ["session_ids", "until"] : ["session_ids"]);
+    const change: OrganizerChange = name === "snooze_sessions"
+      ? snoozeChange(requiredText(input, "until", 128), this.#now())
+      : { case: "pinned", value: name === "pin_sessions" };
+    const { device, ids } = inboxBatchIds(input["session_ids"], true);
+    if (device !== "local") return this.#controlRemote(device, ids, change, caller, context, signal);
+    const host = this.#requireHost();
+    const assertCurrent = this.#inboxOwnerGuard(host, caller, context, signal);
+    assertCurrent();
+    // Snooze validates the whole selection before touching the first task.
+    // Pinning is explicitly sequential, including a failure to find an ID.
+    if (change.case !== "pinned") this.#store.readConsistent(() => {
+      for (const id of ids) this.#organizerTarget(id, change, host);
+    });
+    const changed: Record<string, unknown>[] = [];
+    for (const [index, id] of ids.entries()) {
+      try {
+        const result = this.#applyOrganizerChange(id, change, host, assertCurrent);
+        changed.push(organizerItem(id, change, result.value));
+      } catch (error) {
+        assertCurrent();
+        const failure = classifyError(error);
+        throw new SessionHelperError(failure.code, failure.message, {
+          partial: changed.length > 0, changed, failed_session_id: id, remaining_session_ids: ids.slice(index + 1)
+        });
+      }
+    }
+    assertCurrent();
+    return { ...organizerHeader(change), count: changed.length, changed };
+  }
+
   /** Receives one request from a control-authorized route. No nested remote
    * ID, caller identity or fallback route is accepted at this boundary. */
   async executeRemoteTaskChange(id: string, change: TaskChange, assertCurrent: () => void): Promise<TaskChangeResult> {
@@ -2466,6 +2562,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           ? { case: "inboxHandledAtMs", value: BigInt(Date.parse(item.inbox_handled_at)) }
           : { case: "archived", value: true });
       }
+      if (change.case !== "archived") return this.#applyOrganizerChange(id, change, host, check);
       const [item] = (await this.#setLocalArchived([id], change.value, check)).changed;
       if (!item) return reject(PeerFailure.RESULT_UNKNOWN);
       check();
@@ -2518,6 +2615,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         dispatched = true;
         const receipt = await remote.apply(id, change, signal);
         check();
+        if (change.case !== "archived" && change.case !== "complete") {
+          changed.push(organizerItem(qualify(id), change, receipt));
+          continue;
+        }
         const task = { session_id: qualify(id), title: receipt.title ?? null, working_dir: receipt.workingDirectory };
         changed.push(change.case === "archived" ? { ...task, status: change.value ? "archived" : "active" }
           : receipt.applied.case === "inboxHandledAtMs"
@@ -2533,7 +2634,21 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         });
       }
     }
-    return { ...(change.case === "archived" && { status: change.value ? "archived" : "active" }), count: changed.length, changed };
+    return { ...(change.case === "archived" ? { status: change.value ? "archived" : "active" }
+      : change.case === "complete" ? {} : organizerHeader(change)), count: changed.length, changed };
+  }
+
+  #inboxOwnerGuard(host: HelperHost, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    return () => {
+      signal?.throwIfAborted();
+      context.assertCurrent?.();
+      const task = this.#requireCaller(context);
+      if (this.#host() !== host || !context.localProductScope || !context.assertCurrent || task.id !== caller.id
+        || !host.isOwnerInboxToolTask?.(this.#store.getSession(task.id)) || this.#taskHistory.partnerLink?.(task.id)
+        || this.#isPartnerCanonicalTask(task.id)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Only the original local owner can manage tasks in the inbox.");
+      }
+    };
   }
 
   async #completeInboxTasks(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
@@ -2541,16 +2656,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertKeys(input, ["session_ids"]);
     const { device, ids } = inboxBatchIds(input["session_ids"]);
     const host = this.#requireHost();
-    const assertCurrent = () => {
-      signal?.throwIfAborted();
-      context.assertCurrent?.();
-      const task = this.#requireCaller(context);
-      if (this.#host() !== host || !context.localProductScope || !context.assertCurrent || task.id !== caller.id
-        || !host.isOwnerInboxToolTask?.(this.#store.getSession(task.id)) || this.#taskHistory.partnerLink?.(task.id)
-        || this.#isPartnerCanonicalTask(task.id)) {
-        throw new SessionHelperError("PERMISSION_DENIED", "Only the original local owner can complete tasks.");
-      }
-    };
+    const assertCurrent = this.#inboxOwnerGuard(host, caller, context, signal);
     assertCurrent();
     if (device !== "local") return this.#controlRemote(device, ids, { case: "complete", value: true }, caller, context, signal);
     return this.#completeLocalInboxTasks(ids, host, assertCurrent, caller.id);
@@ -4019,6 +4125,34 @@ function requiredId(input: Readonly<Record<string, unknown>>, key: string): stri
 
 function optionalId(value: unknown, key: string): string | undefined {
   return value === undefined ? undefined : requiredId({ [key]: value }, key);
+}
+
+function assertSnoozeDeadline(at: number, now: number): void {
+  if (!Number.isSafeInteger(at) || at <= now || at - now > 366 * 86_400_000) {
+    throw new SessionHelperError("INVALID_ARGS", "Choose a future snooze deadline within the next year.");
+  }
+}
+
+function snoozeChange(until: string, now: number): SnoozeChange {
+  const value = until.trim();
+  if (value === "cancel") return { case: "wake", value: true };
+  if (value === "indefinite") return { case: "snoozedIndefinitely", value: true };
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/iu.test(value)) {
+    throw new SessionHelperError("INVALID_ARGS", "Supply a time zone with the ISO 8601 deadline, or choose indefinite or cancel.");
+  }
+  const at = Date.parse(value);
+  assertSnoozeDeadline(at, now);
+  return { case: "snoozedUntilMs", value: BigInt(at) };
+}
+
+function organizerHeader(change: OrganizerChange) {
+  return change.case === "pinned" ? {} : { snoozed_until: change.case === "wake" ? null
+    : change.case === "snoozedIndefinitely" ? "indefinite" : new Date(Number(change.value)).toISOString() };
+}
+
+function organizerItem(session_id: string, change: OrganizerChange, receipt: TaskControlPeerChange) {
+  return change.case === "pinned" ? { session_id, pinned: change.value }
+    : { session_id, title: receipt.title ?? null, working_dir: receipt.workingDirectory, ...organizerHeader(change) };
 }
 
 function inboxBatchIds(value: unknown, strict = false) {

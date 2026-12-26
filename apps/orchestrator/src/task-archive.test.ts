@@ -349,6 +349,73 @@ it("rejects remote controls without an original owner input and refuses private 
   }
 });
 
+it("keeps pin order and summary on a repeated pin and returns the committed prefix before an absent task", async () => {
+  const f = await fixture();
+  for (const id of ["caller", "one", "two"]) f.add(id, 0);
+  const refreshPinnedSummary = vi.fn();
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, refreshPinnedSummary, now: f.now });
+  const call = (name: string, session_ids: string[]) => helper.callTool("call_tool", { name, args: { session_ids } }, undefined, {
+    sessionId: "caller", targetId: "target", generation: 1, localProductScope: true, assertCurrent: () => {}
+  });
+  expect((await call("pin_sessions", ["local::caller", "one", "absent", "two"])).structuredContent).toMatchObject({
+    errorCode: "NOT_FOUND", data: { partial: true, changed: [{ session_id: "caller", pinned: true }, { session_id: "one", pinned: true }],
+      failed_session_id: "absent", remaining_session_ids: ["two"] }
+  });
+  expect(f.store.getSession("two").descriptor.pinned).toBe(false);
+  expect(refreshPinnedSummary.mock.calls).toEqual([["caller"], ["one"]]);
+  const original = f.store.updateGeneratedSessionSummary({ sessionId: "one", summary: "Current pin", sourceCursor: 1n,
+    expectedRevision: f.store.getSession("one").revision });
+  expect(original?.descriptor.summary).toBe("Current pin");
+  f.time.now += 60_000;
+  expect((await call("pin_sessions", ["one"])).structuredContent).toEqual({ ok: true, data: {
+    count: 1, changed: [{ session_id: "one", pinned: true }]
+  } });
+  expect(f.store.getSession("one")).toEqual(original);
+  expect((await call("unpin_sessions", ["one"])).structuredContent).toEqual({ ok: true, data: {
+    count: 1, changed: [{ session_id: "one", pinned: false }]
+  } });
+  expect(f.store.getSession("one").descriptor.summary).toBeUndefined();
+  expect(refreshPinnedSummary).toHaveBeenCalledTimes(2);
+});
+
+it("prechecks snooze batches, normalizes deadlines, and wakes pinned or active tasks without stopping them", async () => {
+  const f = await fixture();
+  for (const id of ["caller", "one", "two", "deleted"]) f.add(id, 0, id === "one");
+  f.store.updateSession("deleted", { archived: true, deletedAt: f.now() });
+  f.store.createRun({ id: "in-flight", sessionId: "caller", state: "running", source: "user", createdAt: f.now() });
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, now: f.now });
+  const call = (session_ids: string[], until: string) => helper.callTool("call_tool", {
+    name: "snooze_sessions", args: { session_ids, until }
+  }, undefined, { sessionId: "caller", targetId: "target", generation: 1, localProductScope: true, assertCurrent: () => {} });
+  const iso = (ms: number) => new Date(ms).toISOString();
+  for (const invalid of ["", "later", "forever", iso(f.now() + DAY).slice(0, -1), iso(f.now()), iso(f.now() + 366 * DAY + 1)]) {
+    expect((await call(["one"], invalid)).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  for (const id of ["deleted", "missing", "local::one", "peer::two"]) {
+    expect((await call(["one", id], "indefinite")).structuredContent).toMatchObject({ ok: false });
+    expect(f.store.getSession("one").descriptor.snooze).toBeUndefined();
+  }
+  const at = f.now() + 366 * DAY;
+  const zoned = iso(at + 8 * 3_600_000).replace(/Z$/u, "+08:00");
+  expect((await call(["local::caller", "one"], zoned)).structuredContent).toMatchObject({
+    ok: true, data: { count: 2, snoozed_until: iso(at), changed: [
+      { session_id: "caller", snoozed_until: iso(at) }, { session_id: "one", snoozed_until: iso(at) }
+    ] }
+  });
+  expect(f.store.getSession("one").descriptor).toMatchObject({ pinned: true, archived: false, snooze: { until: at } });
+  expect(f.store.getRun("in-flight").descriptor.state).toBe("running");
+  expect((await call(["one"], "indefinite")).structuredContent).toMatchObject({ ok: true, data: {
+    snoozed_until: "indefinite", changed: [{ session_id: "one", snoozed_until: "indefinite" }]
+  } });
+  expect(f.store.getSession("one").descriptor.snooze?.until).toBeUndefined();
+  expect(f.store.getSession("one").descriptor.snooze?.setAt).toBe(f.now());
+  expect((await call(["one"], "cancel")).structuredContent).toMatchObject({ ok: true, data: { snoozed_until: null } });
+  expect(f.store.getSession("one").descriptor.snooze).toBeUndefined();
+  expect(f.store.getSession("caller").descriptor.snooze?.until).toBe(at);
+  f.store.wakeSessionAfterAcceptedInput("caller", f.now() + 1);
+  expect(f.store.getSession("caller").descriptor.snooze).toBeUndefined();
+});
+
 async function inboxFixture() {
   const f = await fixture();
   for (const id of ["caller", "one", "two", "three", "prior"]) f.add(id, 0);

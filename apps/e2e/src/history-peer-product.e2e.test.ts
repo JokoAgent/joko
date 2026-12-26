@@ -196,7 +196,6 @@ it("controls tasks on the original authorized service in order and never resends
     const first = await createTask(there, sameTitle), pinned = await createTask(there, "Keep open");
     const later = await createTask(there, "Must stay open"), unknown = await createTask(there, "Private late result");
     const store = remote.application.store;
-    await setPeerAccess(there, create(OperationMutationSchema, { payload: { case: "pinSession", value: { sessionId: pinned, pinned: true } } }));
     const q = (id: string) => peer.deviceId + "::" + id;
     const dispatch = peers.dispatch.bind(peers);
     const issued: string[] = [];
@@ -212,11 +211,17 @@ it("controls tasks on the original authorized service in order and never resends
       }
       return reply;
     });
+    const deadline = new Date(Date.now() + 86_400_000).toISOString();
     calls = [
       tool("archive_sessions", { session_ids: [untouched, q(first)] }),
       tool("archive_sessions", { session_ids: [q(first)], only_if_safe: true }),
       tool("archive_sessions", { session_ids: [q(first), q("missing"), q(later)] }),
       tool("unarchive_sessions", { session_ids: [q(first)] }),
+      tool("pin_sessions", { session_ids: [q(pinned), q(first)] }),
+      tool("unpin_sessions", { session_ids: [q(first), q("missing"), q(pinned)] }),
+      tool("snooze_sessions", { session_ids: [q(pinned)], until: "indefinite" }),
+      tool("snooze_sessions", { session_ids: [q(later)], until: deadline }),
+      tool("snooze_sessions", { session_ids: [q(later)], until: "cancel" }),
       tool("complete_sessions", { session_ids: [q(pinned), q(first), q(pinned)] }),
       tool("complete_sessions", { session_ids: [q(unknown), q(later)] }),
       tool("archive_sessions", { session_ids: [q(later)] })
@@ -230,20 +235,32 @@ it("controls tasks on the original authorized service in order and never resends
     expect(replies[2]).toMatchObject({ ok: false, errorCode: "NOT_FOUND", data: { partial: true,
       changed: [{ session_id: q(first), title: sameTitle, status: "archived" }], failed_session_id: q("missing"), remaining_session_ids: [q(later)] } });
     expect(replies[3]).toMatchObject({ ok: true, data: { count: 1, changed: [{ session_id: q(first), status: "active" }] } });
-    expect(replies[4]).toMatchObject({ ok: true, data: { count: 2, changed: [
+    expect(replies[4]).toEqual({ ok: true, data: { count: 2, changed: [
+      { session_id: q(pinned), pinned: true }, { session_id: q(first), pinned: true }
+    ] } });
+    expect(replies[5]).toMatchObject({ errorCode: "NOT_FOUND", data: { partial: true,
+      changed: [{ session_id: q(first), pinned: false }], failed_session_id: q("missing"), remaining_session_ids: [q(pinned)] } });
+    expect(replies[6]).toMatchObject({ ok: true, data: { snoozed_until: "indefinite", changed: [{ session_id: q(pinned), snoozed_until: "indefinite" }] } });
+    expect(replies[7]).toMatchObject({ ok: true, data: { snoozed_until: deadline, changed: [{ session_id: q(later), snoozed_until: deadline }] } });
+    expect(replies[8]).toMatchObject({ ok: true, data: { snoozed_until: null, changed: [{ session_id: q(later), snoozed_until: null }] } });
+    expect(replies[9]).toMatchObject({ ok: true, data: { count: 2, changed: [
       { session_id: q(pinned), mode: "handled", inbox_handled_at: new Date(store.findInboxHandling(pinned)!.handledAt).toISOString() },
       { session_id: q(first), mode: "archived" }
     ] } });
-    expect(replies[5]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: {
+    expect(replies[10]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: {
       partial: true, changed: [], failed_session_id: q(unknown), remaining_session_ids: [q(later)]
     } });
-    expect(replies[6]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED", data: { partial: false, changed: [] } });
+    expect(replies[11]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED", data: { partial: false, changed: [] } });
     expect(JSON.stringify(replies)).not.toContain("Private late result");
-    expect(issued).toHaveLength(6);
-    expect(new Set(issued).size).toBe(6);
+    expect(issued).toHaveLength(13);
+    expect(new Set(issued).size).toBe(13);
     expect(local.application.store.getSession(untouched).descriptor.archived).toBe(false);
     for (const id of [first, unknown]) expect(store.getSession(id).descriptor.archived).toBe(true);
-    for (const id of [pinned, later]) expect(store.getSession(id).descriptor.archived).toBe(false);
+    for (const id of [pinned, later]) {
+      expect(store.getSession(id).descriptor.archived).toBe(false);
+      expect(store.getSession(id).descriptor.snooze).toBeUndefined();
+    }
+    expect(store.getSession(pinned).descriptor.pinned).toBe(true);
     expect(store.listRuns({ sessionId: first })).toEqual([]);
   } finally {
     vi.restoreAllMocks();
