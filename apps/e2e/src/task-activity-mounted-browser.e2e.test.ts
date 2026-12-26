@@ -196,3 +196,85 @@ mountedIt("tracks real task panes across shared-owner tabs and revokes only the 
     }
   }
 });
+
+mountedIt("previews and undoes idle task archiving while a second paired owner protects open tasks and drafts", { timeout: 125_000 }, async () => {
+  if (!browserPath || !webDirectory || !isAbsolute(browserPath) || !isAbsolute(webDirectory)) throw new Error("Absolute production Web and browser paths are required.");
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, idleTaskArchive: true });
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const evidence = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "joko-web-evidence", "task-archive");
+  const capture = async (label: string) => {
+    if (!evidence) return;
+    await mkdir(evidence, { recursive: true });
+    await page.screenshot({ path: join(evidence, label + ".png"), animations: "disabled",
+      mask: [page.locator(".device-authorization__qr:visible, .pair-form:visible")] });
+  };
+  const signal = new AbortController();
+  try {
+    const { store, taskArchive } = fixture.application;
+    const peer = await fixture.pair("Partner device");
+    const at = Date.now() - 8 * 86_400_000;
+    for (const id of ["idle", "viewed", "with-draft", "pinned"]) {
+      store.createSession({ id, title: id, backendId: fixture.adapter().id, targetId: fixture.targetId(), binding: { opaqueRef: `native/${id}`, generation: 1 },
+        createdAt: at, updatedAt: at, archived: false, pinned: id === "pinned", fastMode: false, permissionMode: "ask", planMode: false });
+    }
+    const second = peer.clients.taskActivity.watchTaskActivity({ viewedSessionIds: ["viewed"],
+      archiveProtection: { ready: true, draftSessionIds: ["with-draft"] } }, { signal: signal.signal })[Symbol.asyncIterator]();
+    const first = (await second.next()).value!.state!;
+    expect(first.taskArchive?.settings).toMatchObject({ enabled: true, days: 7 });
+    expect(JSON.stringify(first.activeDevices)).not.toContain("with-draft");
+    // Prevent any timer from firing while Chromium is pairing. The UI must explicitly enable the feature.
+    await peer.clients.taskActivity.controlTaskArchive({ generation: first.generation, requestId: "before-pairing", expectedRevision: 0n,
+      action: { case: "update", value: { enabled: false, days: 7 } } });
+    await page.goto(`${fixture.baseUrl}/#/settings/about`);
+    await pairMountedNode(page, fixture, "Desktop archive owner");
+    await page.evaluate(() => { location.hash = "#/settings/about"; });
+    const section = page.getByTestId("task-archive-settings");
+    await section.waitFor({ timeout: 20_000 });
+    await section.getByText("Automatic archiving is off", { exact: true }).waitFor();
+    await section.getByRole("combobox", { name: "Days idle" }).click();
+    await page.getByRole("option", { name: "Custom", exact: true }).click();
+    const custom = section.getByRole("textbox", { name: "Custom days" });
+    await custom.fill("366");
+    expect(await section.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
+    expect(await section.getByRole("switch").isDisabled()).toBe(true);
+    await custom.fill("12");
+    await section.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => taskArchive?.state().settings?.days).toBe(12);
+    await section.getByRole("switch").click();
+    await section.getByText(/^0 eligible · \d+ kept$/u).waitFor();
+    await capture("protected-remote");
+    // A real reload obtains the original setting and starts a fresh readiness interval.
+    await page.reload();
+    await section.waitFor({ timeout: 20_000 });
+    expect(await custom.inputValue()).toBe("12");
+    await section.getByRole("button", { name: "Reset to defaults", exact: true }).click();
+    await expect.poll(() => taskArchive?.state().settings?.days).toBe(7);
+    await section.getByText(/^1 eligible · \d+ kept$/u).waitFor({ timeout: 10_000 });
+    await capture("one-eligible");
+    await page.getByText("Archived 1 idle task", { exact: true }).waitFor({ timeout: 50_000 });
+    expect(store.getSession("idle").descriptor.archived).toBe(true);
+    for (const id of ["viewed", "with-draft", "pinned"]) expect(store.getSession(id).descriptor.archived).toBe(false);
+    const notice = taskArchive!.state().notice!;
+    expect(notice.count).toBe(1);
+    await capture("archive-notice");
+    await page.locator(".task-archive-notice").getByRole("button", { name: "Undo" }).click();
+    await expect.poll(() => store.getSession("idle").descriptor.archived).toBe(false);
+    await page.locator(".task-archive-notice").waitFor({ state: "hidden" });
+    expect(store.taskArchiveGuard("idle").restoredAt).toBeGreaterThan(at);
+    const duplicate = await peer.clients.taskActivity.controlTaskArchive({ requestId: "late-peer", generation: first.generation,
+      action: { case: "undoBatchId", value: notice.batchId } });
+    expect(duplicate.restored).toBe(0);
+    expect(duplicate.state?.notice).toBeUndefined();
+    expect((await peer.clients.taskActivity.getTaskArchivePreview({ generation: first.generation, days: 7 })).candidateCount).toBe(0);
+    expect(errors).toEqual([]);
+  } catch (error) {
+    await capture("failure").catch(() => undefined);
+    throw error;
+  } finally {
+    signal.abort();
+    try { await browser.close(); } finally { await fixture.close(); }
+  }
+});

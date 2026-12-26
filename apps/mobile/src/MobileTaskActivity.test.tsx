@@ -2,11 +2,12 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { TaskActivityStateSchema, type TaskActivityState } from "@joko/contracts";
+import { ControlTaskArchiveResponseSchema, TaskActivityStateSchema, type TaskActivityState } from "@joko/contracts";
 import type { TaskActivityPort } from "@joko/connection-transport";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileState } from "./mobile-client";
 const native = vi.hoisted(() => ({ alert: vi.fn() }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "archive-request" }));
 vi.mock("react-native", () => ({
   Alert: { alert: native.alert },
   View: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
@@ -19,10 +20,10 @@ let root: Root, host: HTMLDivElement;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.alert.mockClear(); host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); });
 const colors = { ink: "#111", surface: "#fff", accent: "#985100", border: "#ccc" };
-function fixture() {
+function fixture(archive?: TaskActivityPort["archive"]) {
   const subscribers = new Set<{ pending?: TaskActivityState; wake?: () => void; closed: boolean }>();
   const views: Array<{ ids: readonly string[]; signal: AbortSignal }> = [];
-  const port: TaskActivityPort = { watch: async function* (ids, signal) {
+  const port: TaskActivityPort = { archive, watch: async function* (ids, signal) {
     views.push({ ids, signal }); const subscriber: { pending?: TaskActivityState; wake?: () => void; closed: boolean } = { closed: signal.aborted };
     const close = () => { subscriber.closed = true; subscribers.delete(subscriber); subscriber.wake?.(); };
     signal.addEventListener("abort", close, { once: true }); subscribers.add(subscriber);
@@ -38,7 +39,14 @@ function fixture() {
       generation: 1n, revision: 1n, activeDevices: ids.map(deviceId => ({ deviceId, displayName: `Name ${deviceId}` }))
     }); subscriber.wake?.(); }
   });
-  return { port, client, state, views, push, manage: vi.fn() };
+  const announce = async (batchId: string, remainingMs: number) => act(async () => {
+    for (const subscriber of subscribers) {
+      subscriber.pending = create(TaskActivityStateSchema, { generation: 1n, revision: 3n,
+        taskArchive: { revision: 4n, notice: { batchId, count: 2, remainingMs } } });
+      subscriber.wake?.();
+    }
+  });
+  return { port, client, state, views, push, announce, manage: vi.fn() };
 }
 function Pane({ id }: { id: string }) { useMobileTaskActivityView(id); return <MobileTaskActivityBanner sessionId={id} />; }
 async function render(f: ReturnType<typeof fixture>, foreground = true, id?: string, locale = "en") { await act(async () => root.render(
@@ -49,6 +57,22 @@ async function click(label: string) { await act(async () => host.querySelector<H
 function confirmButton() { return (native.alert.mock.calls.at(-1)?.[2] as Array<{ style?: string; onPress?: () => void }>).find(button => button.style === "destructive")!; }
 
 describe("Mobile task activity", () => {
+  it("reuses the original batch receipt across an unconfirmed mobile undo and drops an expired notice", async () => {
+    const control = vi.fn<NonNullable<TaskActivityPort["archive"]>["control"]>()
+      .mockRejectedValueOnce(new Error("receipt unavailable")).mockResolvedValueOnce(create(ControlTaskArchiveResponseSchema, { restored: 2 }));
+    const f = fixture({ control, preview: vi.fn() });
+    await render(f, true, undefined, "zh-CN");
+    await f.announce("batch-one", 60_000);
+    expect(host.textContent).toContain("已自动归档 2 个闲置任务");
+    await click("撤回");
+    expect(host.textContent).toContain("无法确认撤回");
+    await click("撤回");
+    expect(control.mock.calls).toEqual(Array(2).fill([1n, 4n, "archive-request", { case: "undoBatchId", value: "batch-one" }]));
+    expect(host.textContent).toBe("");
+    await f.announce("batch-two", 0);
+    expect(host.textContent).toBe("");
+    expect(control).toHaveBeenCalledTimes(2);
+  });
   it.each([false, true])("renders the connection page before there is an authenticated owner (foreground=%s)", async foreground => {
     const f = fixture(); let owner: string | undefined;
     f.client.taskActivityOwnerKey = () => owner;

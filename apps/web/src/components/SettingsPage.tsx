@@ -131,6 +131,7 @@ import { resetWindowLayout } from "../layout-reset-orchestration.js";
 import { readVoiceInputPreferences } from "../voice-input-preferences.js";
 import { SettingsSearchBox } from "./SettingsSearchBox.js";
 import { HelpAssistant } from "./HelpAssistant.js";
+import { TaskArchiveSettings } from "./TaskArchive.js";
 import { WorktreeRecycleSettings } from "./WorktreeRecycleSettings.js";
 import { StorageCompositionBar } from "./StorageCompositionBar.js";
 import { PersonalDevelopmentSettings } from "./PersonalDevelopmentSettings.js";
@@ -2752,6 +2753,7 @@ function AboutSettings({ controller, snapshot, t }: { readonly controller?: AppC
         <Button onClick={() => controller.navigate({ kind: "productFeedback" })}>{controller.state.effectiveLocale === "zh-CN" ? "打开反馈" : "Open feedback"}</Button>
       </div>}
     </section>
+    {controller !== undefined && <TaskArchiveSettings t={t} />}
     {controller !== undefined && <TaskHistoryMaintenanceCard controller={controller} t={t} />}
     {controller !== undefined && <ArtifactStorageSettingsCard controller={controller} snapshot={snapshot} t={t} />}
     <DesktopBetaChannelSetting t={t} />

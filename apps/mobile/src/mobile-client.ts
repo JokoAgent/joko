@@ -2965,9 +2965,31 @@ export class MobileClient {
     const current = () => { ownerSignal.throwIfAborted(); if (this.taskActivityOwnerKey() !== ownerKey || this.#credential !== credential)
       throw new Error("The task activity connection changed."); };
     const read = this.network.streamTaskActivity!.bind(this.network);
-    return { watch: async function* (ids, signal) {
+    const drafts = this.composerDrafts;
+    return {
+      archive: this.network.taskArchive?.(credential, ownerSignal, current),
+      ...(drafts && { archiveDrafts: {
+        read: async () => {
+          current();
+          const protectedIds = await drafts.protectedTaskIds(credential.profileId);
+          current();
+          for (const row of this.#state.taskOutbox ?? []) {
+            if (row.state !== "settled" && mobileTaskOutboxOwnerMatches(row.owner, credential)) protectedIds.push(row.sessionId);
+          }
+          return protectedIds;
+        },
+        subscribe: (changed: () => void) => {
+          const stop = drafts.observeArchiveDrafts(changed);
+          let outbox = this.#state.taskOutbox;
+          const unsubscribe = this.subscribe(state => {
+            if (state.taskOutbox !== outbox) { outbox = state.taskOutbox; changed(); }
+          });
+          return () => { stop(); unsubscribe(); };
+        }
+      } }),
+      watch: async function* (ids, signal, protection) {
       current(); const combined = AbortSignal.any([signal, ownerSignal]);
-      for await (const value of read(credential, ids, combined)) { combined.throwIfAborted(); current(); yield value; }
+      for await (const value of read(credential, ids, combined, protection)) { combined.throwIfAborted(); current(); yield value; }
     }, revoke: async deviceId => {
       current(); if (!await this.revokeDevice(deviceId)) throw new Error("Device revocation could not be confirmed."); current();
     } };

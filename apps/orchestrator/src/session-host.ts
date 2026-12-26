@@ -14279,6 +14279,55 @@ export class SessionHost {
       && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
   }
 
+  /** System archives are narrower than a user-confirmed archive and never settle pending work. */
+  canArchiveIdleTask(stored: StoredSession): boolean {
+    this.#assertOpen();
+    const { id, targetId, pinned, snooze, worktree } = stored.descriptor;
+    if (pinned || snooze || worktree || this.#sessionLifecycleFences.has(id) || this.#sessionLifecycleBackendAdmissions.has(id)
+      || !this.isProjectArchiveMember(stored) || this.isReviewReadOnlySession(id) || !this.canEnterSessionArchive(id)) return false;
+    const store = this.#store, target = store.getTarget(targetId), objective = store.findObjective(id);
+    return target.descriptor.trusted && !isTargetDeleted(target) && !isPersonalDevelopmentTarget(target)
+      && !readWorkerWorkspaceBinding(store, id) && !isCollaborationWorkerSession(store, id) && !isExtensionTaskControlled(store, id)
+      && !store.hasSessionRunOwner(id, "group-assistant-runs.v1")
+      && !store.findActiveCollaborationGoalByLeadSession(id) && (!objective || objective.status === "complete")
+      && !store.findPendingSessionLifecycleCleanup(id) && !store.findPendingScheduleDeletionCleanupForSession(id)
+      && !store.findPendingContextRebuild(id) && !this.#runtimeHandoffs.read(id)?.pending
+      && !store.hasActiveSessionBackgroundTasks(id) && !store.findMessagingConversationBySessionId(id)
+      && store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length === 0
+      && store.readSessionArchiveSchedules(id).count === 0
+      && !new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active");
+  }
+
+  async archiveIdleTask(stored: StoredSession, stillIdle: (current: StoredSession) => boolean): Promise<bigint | undefined> {
+    const { id, backendId } = stored.descriptor;
+    const current = this.#store.getSession(id);
+    if (current.revision !== stored.revision || !this.canArchiveIdleTask(current) || !stillIdle(current)) return;
+    const operationId = "idle-archive:" + randomUUID();
+    const release = this.beginBackendAdmissionEffect(backendId);
+    this.#sessionLifecycleBackendAdmissions.set(id, { backendId, operationId, release });
+    this.#sessionLifecycleFences.set(id, operationId);
+    try {
+      // Only close an idle native runtime. A new protection or edit during close
+      // must leave no durable, restartable archive intent.
+      await this.closeIfActive(id);
+      if (this.#sessionLifecycleFences.get(id) !== operationId) return;
+      this.#sessionLifecycleFences.delete(id);
+      this.#sessionLifecycleBackendAdmissions.delete(id);
+      return this.#store.transaction(store => {
+        const latest = store.getSession(id);
+        if (latest.revision !== stored.revision || this.#active.has(id) || !this.canArchiveIdleTask(latest) || !stillIdle(latest)) return;
+        store.prepareSessionLifecycleCleanup({ operationId, sessionId: id, disposition: "archive" });
+        store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
+        store.finalizeSessionLifecycleCleanup({ operationId });
+        return store.getSession(id).revision;
+      });
+    } finally {
+      if (this.#sessionLifecycleFences.get(id) === operationId) this.#sessionLifecycleFences.delete(id);
+      if (this.#sessionLifecycleBackendAdmissions.get(id)?.operationId === operationId) this.#sessionLifecycleBackendAdmissions.delete(id);
+      release();
+    }
+  }
+
   isProjectArchiveMember(stored: StoredSession): boolean {
     const session = stored.descriptor;
     return this.isOrdinarySession(stored, false, true) && session.remoteWorkspace === undefined

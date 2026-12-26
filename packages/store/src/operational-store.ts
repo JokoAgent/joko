@@ -571,6 +571,7 @@ const ACTIVE_MOBILE_PUSH_DEVICE_SQL = `
 const STORE_SCAN_PAGE_SIZE = 100_000;
 const NATIVE_BLANK_RECOVERY_SETTING_KEY = "runtime.native_blank_recovery";
 const SESSION_SNOOZE_SETTING_KEY = "task_inbox.snooze";
+const TASK_RESTORE_SETTING_KEY = "task-archive.last-restored";
 const MESSAGE_REWIND_CONTINUATION_SETTING_KEY = "runtime.message_rewind_continuation";
 const CATALOG_ROLLOUT_HISTORY_NAMESPACE = "codex.catalog_rollout_history";
 const RETAINED_CONTEXT_EVENTS_KEY = "runtime.retained_context_events";
@@ -8829,6 +8830,53 @@ export class OperationalStore {
         ? "collaboration" : row["kind"] === "create_messaging_session" ? "messaging" : "learning";
   }
 
+  /** Keyset scan. A read-only archive preview never expires or loads a draft body. */
+  listActiveTaskArchivePage(afterId: string, limit = 128): { id: string; updatedAt: number }[] {
+    this.assertOpen();
+    return (this.database.prepare(`
+      SELECT id, updated_at FROM product_sessions WHERE archived = 0 AND deleted_at IS NULL AND id > ?
+      ORDER BY id LIMIT ?
+    `).all(afterId, normalizeLimit(limit, 128)) as Row[]).map(row => ({
+      id: stringValue(row["id"]), updatedAt: numberValue(row["updated_at"])
+    }));
+  }
+
+  hasSessionRunOwner(sessionId: string, scope: string): boolean {
+    this.assertOpen();
+    return this.database.prepare(`SELECT 1 FROM runs r JOIN settings owner
+      ON owner.scope_type = 'service' AND owner.scope_id = ? AND owner.key = r.id
+      WHERE r.session_id = ? AND json_extract(owner.value_json, '$') = r.session_id LIMIT 1`).get(scope, sessionId) !== undefined;
+  }
+
+  taskArchiveGuard(sessionId: string): { readonly restoredAt?: number; readonly draft: boolean; readonly partnerId?: string } {
+    this.assertOpen();
+    const restored = this.findSetting("service", sessionId, TASK_RESTORE_SETTING_KEY);
+    if (restored && (typeof restored.value !== "number" || !Number.isSafeInteger(restored.value) || restored.value < 0)) {
+      throw new StoreError("Invalid task restore timestamp.");
+    }
+    const draft = this.database.prepare(`SELECT 1 FROM composer_drafts
+      WHERE session_id = ? AND body IS NOT NULL AND updated_at > ?`).get(sessionId, this.now() - COMPOSER_DRAFT_TTL_MS);
+    // Only the first accepted message of a new handoff can prove Partner creation.
+    // A later direct user Run always returns the task to the normal retention window.
+    const source = this.database.prepare(`
+      SELECT json_extract(op.body_json, '$.taskMessageOrigin.senderPartnerId') AS partner_id
+      FROM queue_items item JOIN operations op ON op.id = item.operation_id
+      WHERE item.session_id = ? AND item.rowid = (SELECT MIN(rowid) FROM queue_items WHERE session_id = ?)
+        AND op.kind = 'service_send_input' AND op.status = 'completed' AND op.connection_id IS NULL
+        AND json_type(op.body_json, '$.taskMessageOrigin.senderPartnerId') = 'text'
+        AND json_extract(op.body_json, '$.taskMessageOrigin.senderSessionId') = json_extract(op.body_json, '$.originSessionId')
+        AND NOT EXISTS (SELECT 1 FROM runs WHERE session_id = item.session_id AND source = 'user' AND parent_run_id IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM session_reset_boundaries WHERE session_id = item.session_id)
+        AND EXISTS (SELECT 1 FROM operations created WHERE created.kind = 'create_session_handoff'
+          AND created.status = 'completed' AND created.connection_id IS NULL
+          AND json_extract(created.body_json, '$.serviceKind') = 'session_handoff'
+          AND json_extract(created.response_json, '$.sessionId') = item.session_id)
+    `).get(sessionId, sessionId);
+    return { draft: draft !== undefined,
+      ...(typeof restored?.value === "number" ? { restoredAt: restored.value } : {}),
+      ...(typeof source?.["partner_id"] === "string" ? { partnerId: source["partner_id"] } : {}) };
+  }
+
   findNativeCatalogCreation(sessionId: string): OperationRecord | undefined {
     this.assertOpen();
     const row = this.database.prepare(`SELECT * FROM operations
@@ -9998,7 +10046,11 @@ export class OperationalStore {
       if (patch.deletedAt !== undefined || patch.hidden === true || patch.archived === true || patch.archived === false && descriptor.archived) {
         this.deleteSetting("session", id, SESSION_SNOOZE_SETTING_KEY);
       }
+      if (patch.archived === false && descriptor.archived && patch.deletedAt === undefined) {
+        this.setSetting("service", id, TASK_RESTORE_SETTING_KEY, now, now);
+      }
       if (patch.deletedAt !== undefined) {
+        this.deleteSetting("service", id, TASK_RESTORE_SETTING_KEY);
         this.deleteSetting("session", id, SESSION_MODEL_INTERFACES_SETTING_KEY);
       }
       const pushRetirement = patch.deletedAt !== undefined ? "TASK_DELETED"

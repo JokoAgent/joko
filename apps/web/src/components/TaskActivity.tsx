@@ -6,6 +6,7 @@ import { followTaskActivity, type TaskActivityPort } from "@joko/connection-tran
 import type { AppController } from "../controller.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal } from "./ui.js";
+import { TaskArchiveContext, TaskArchiveNotice } from "./TaskArchive.js";
 import "./task-activity.css";
 
 interface ActivityContext {
@@ -59,13 +60,13 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
     const abort = new AbortController();
     const scopedPort: TaskActivityPort = {
       ...port,
-      async *watch(ids, signal) {
-        try { yield* port.watch(ids, signal); }
+      async *watch(ids, signal, protection) {
+        try { yield* port.watch(ids, signal, protection); }
         catch (error) {
           if (!ids.length || !(error instanceof ConnectError) || error.code !== Code.NotFound) throw error;
           // An already-mounted task can disappear before the catalog observes its deletion.
           signal.throwIfAborted();
-          yield* port.watch([], signal);
+          yield* port.watch([], signal, protection);
         }
       }
     };
@@ -97,10 +98,16 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
     } catch { if (ownerRef.current === target.owner && flight.current === token) setError(true); }
     finally { if (ownerRef.current === target.owner && flight.current === token) { flight.current = undefined; setBusy(false); } }
   };
+  const archive = projection?.owner === owner ? projection?.value?.taskArchive : undefined;
+  const archiveOwner = owner && port?.archive && archive ? { owner, port: port.archive, state: archive,
+    generation: state.snapshot.generation, chinese: state.effectiveLocale === "zh-CN" } : undefined;
   return <Activity.Provider value={{ view, preferenceKey, devices, activeCollaborationLeadSessionIds, inlineCount, inline,
     locale: state.effectiveLocale, manage: () => controller.navigate({ kind: "settings" }, { exactHash: "#/settings/connections" }),
     confirm: device => { if (port && owner) { setConfirmation({ owner, port, device: { ...device } }); setError(false); } } }}>
-    {children}
+    <TaskArchiveContext.Provider value={archiveOwner}>
+      {children}
+      <TaskArchiveNotice />
+    </TaskArchiveContext.Provider>
     <Modal open={currentConfirmation !== undefined} title={m.title} description={m.body(currentConfirmation?.device.displayName ?? "")}
       onClose={() => { if (!busy) setConfirmation(undefined); }} dialogRole="alertdialog" size="small">
       {error && <p role="alert">{m.failed}</p>}

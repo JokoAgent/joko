@@ -66,7 +66,7 @@ import {
   type OrchestratorConfig
 } from "@joko/orchestrator";
 import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner, PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
-  PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime } from "@joko/orchestrator/testing";
+  PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime, TaskArchiveManager } from "@joko/orchestrator/testing";
 import { TerminalProvider } from "@joko/tool-terminal";
 import { ContactStore, OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, VoiceDictionaryPeerStore } from "@joko/store";
 import {
@@ -116,6 +116,7 @@ export interface FixtureOptions {
   /** Bind explicitly enabled private-LAN HTTP to one fixture-owned host interface. */
   readonly publicLanHost?: string;
   readonly terminals?: OrchestratorApplication["terminals"];
+  readonly idleTaskArchive?: boolean;
   readonly deviceTerminals?: boolean;
   readonly observeDeviceTerminal?: (method: string, status?: number) => void;
   readonly codeHostProviders?: OrchestratorApplication["codeHostProviders"];
@@ -615,7 +616,13 @@ export class OrchestratorE2eFixture {
     const serverAccess = accessCredentials && new ServerAccessManager({ config, serverId, store, credentials: accessCredentials, connections });
     const serverAccessMedia = accessCredentials && new ServerAccessMedia({ config, serverId, store, credentials: accessCredentials,
       fallbackIce: { getConfiguration: async () => [] }, fetch, isLocalDesktopRoute: identity => devicePeers.isLocalDesktopRoute(identity) });
+    const taskArchive = options.idleTaskArchive ? new TaskArchiveManager({
+      store, host: sessionHost, activity: connections.taskActivity,
+      hasTerminal: id => options.terminals?.hasActiveTerminals(id) ?? false,
+      activePartner: id => partnerStore.getPartner(id).lifecycle === "active"
+    }) : undefined;
     const application: OrchestratorApplication = {
+      taskArchive,
       codeHostProviders: options.codeHostProviders,
       config,
       store,
@@ -687,6 +694,7 @@ export class OrchestratorE2eFixture {
         const attempt = async (cleanup: () => unknown): Promise<void> => {
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
+        await attempt(() => taskArchive?.close());
         for (const cleanup of serviceCleanups) await attempt(cleanup);
         await attempt(() => deviceTerminals?.dispose());
         await attempt(() => serverAccess?.close());

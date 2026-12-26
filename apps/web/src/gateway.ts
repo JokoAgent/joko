@@ -107,7 +107,7 @@ import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
-import { createTaskShortcutAccess, createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
+import { taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
@@ -1757,11 +1757,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope();
     const current = () => { scope.signal.throwIfAborted(); if (this.#transport !== scope.transport) throw new GatewayError("The task activity connection changed."); };
     return {
-      watch: async function* (ids, signal) {
+      archive: taskArchivePort(scope.transport, scope.signal, current),
+      watch: async function* (ids, signal, protection) {
         current();
         const { streamTaskActivity } = await import('@joko/connection-transport');
         const combined = AbortSignal.any([scope.signal, signal]);
-        for await (const state of streamTaskActivity(scope.transport, ids, combined)) { current(); yield state; }
+        for await (const state of streamTaskActivity(scope.transport, ids, combined, protection)) { current(); yield state; }
       },
       revoke: async deviceId => { current(); await this.revokeDevice(deviceId); current(); }
     };

@@ -39,11 +39,40 @@ export class MobileComposerDraftStore {
   readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #operations = new Map<string, Promise<void>>();
   readonly #listeners = new Set<MobileComposerDraftErrorListener>();
+  readonly #archiveListeners = new Set<() => void>();
   readonly #revisions = new Map<string, number>();
   readonly #replayOwners = new Map<string, string>();
   readonly #retiredProfiles = new Set<string>();
 
   constructor(readonly driver: MobilePlainStorageDriver) {}
+
+  observeArchiveDrafts(changed: () => void): () => void {
+    this.#archiveListeners.add(changed);
+    return () => this.#archiveListeners.delete(changed);
+  }
+
+  async protectedTaskIds(profileId: string): Promise<string[]> {
+    assertLocalId(profileId, "connection profile");
+    if (!this.driver.getAllKeys || this.#retiredProfiles.has(profileId)) throw new Error("Task draft coverage unavailable.");
+    const prefix = storagePrefix + "." + profileId + ".";
+    const ids = new Set<string>();
+    for (const key of await this.driver.getAllKeys()) {
+      if (!key.startsWith(prefix)) continue;
+      const sessionId = key.slice(prefix.length);
+      if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(sessionId)) continue; // excludes retained operation inputs
+      const identity = { profileId, sessionId };
+      if (this.#memory.has(identityKey(identity)) || this.#cleared.has(identityKey(identity))) continue;
+      const raw = await this.driver.getItem(key);
+      if (raw && hasDraftContent(readRecord(raw, identity).draft)) ids.add(sessionId);
+    }
+    for (const exact of this.#identities.values()) if (exact.profileId === profileId) {
+      const key = identityKey(exact);
+      if (!this.#memory.has(key) && !this.#cleared.has(key)) continue;
+      if (this.readSync(exact)) ids.add(exact.sessionId);
+      else ids.delete(exact.sessionId);
+    }
+    return [...ids];
+  }
 
   subscribeErrors(listener: MobileComposerDraftErrorListener): () => void {
     this.#listeners.add(listener);
@@ -136,6 +165,10 @@ export class MobileComposerDraftStore {
     const value = normalizeMobileComposerDraft(draft);
     const serialized = hasDraftContent(value) || replayOwner !== undefined ? serializeRecord(exact, value, replayOwner) : undefined;
     const key = identityKey(exact);
+    const previous = this.#memory.get(key);
+    if (!previous || hasDraftContent(previous) !== hasDraftContent(value)) {
+      queueMicrotask(() => { for (const changed of this.#archiveListeners) changed(); });
+    }
     this.#cancelTimer(key);
     this.#bumpRevision(key);
     this.#identities.set(key, exact);
@@ -170,6 +203,7 @@ export class MobileComposerDraftStore {
     this.#cleared.add(key);
     this.#dirty.add(key);
     this.#identities.set(key, exact);
+    for (const changed of this.#archiveListeners) changed();
     await this.#removeIfCurrent(exact);
   }
 

@@ -15,7 +15,12 @@ interface TaskActivityAuthority {
   readonly local: (connection: Authority) => boolean;
   readonly onRevoked: (connectionId: string, listener: () => void) => () => void;
 }
+export interface TaskArchiveProtection {
+  readonly ready: boolean;
+  readonly draftSessionIds: readonly string[];
+}
 interface View {
+  readonly protection?: TaskArchiveProtection;
   readonly authority: Authority;
   readonly deviceId: string;
   readonly sessions: Set<string>;
@@ -32,6 +37,7 @@ export class TaskActivityRegistry {
   readonly #sessionViews = new Map<string, Set<symbol>>();
   readonly #listeners = new Set<() => void>();
   #detachStore?: () => void;
+  #protectionChanged?: () => void;
   #observeCollaboration?: (changed: (leadSessionIds: readonly string[]) => void) => () => void;
   #stopObservingCollaboration?: () => void;
   #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, activeDevices: Object.freeze([]), activeCollaborationLeadSessionIds: Object.freeze([]) });
@@ -44,15 +50,42 @@ export class TaskActivityRegistry {
   setCollaborationObserver(observe: (changed: (leadSessionIds: readonly string[]) => void) => () => void): void {
     this.#observeCollaboration = observe;
   }
+  observeArchiveProtection(listener: () => void): () => void {
+    this.#protectionChanged = listener;
+    return () => { if (this.#protectionChanged === listener) this.#protectionChanged = undefined; };
+  }
+  archiveChanged(): void {
+    this.#publish(this.#snapshot.activeDevices, this.#snapshot.activeCollaborationLeadSessionIds, true);
+  }
+  /** This union is private to the service. Missing or stale coverage blocks unattended writes. */
+  archiveProtection(): { ready: boolean; protectedIds: ReadonlySet<string> } {
+    let ready = this.#views.size > 0;
+    const protectedIds = new Set<string>();
+    for (const view of this.#views.values()) {
+      try { this.#authority.current(view.authority); }
+      catch { ready = false; continue; }
+      if (!view.protection?.ready) ready = false;
+      for (const id of view.sessions) protectedIds.add(id);
+      for (const id of view.protection?.draftSessionIds ?? []) protectedIds.add(id);
+    }
+    return { ready, protectedIds };
+  }
   close(): void {
+    this.#protectionChanged = undefined;
+    for (const token of this.#views.keys()) this.#remove(token);
     this.#stopObservingCollaboration?.();
     this.#stopObservingCollaboration = undefined;
     this.#detachStore?.();
     this.#detachStore = undefined;
     this.#listeners.clear();
   }
-  open(connection: Authority, sessionIds: readonly string[]): () => void {
+  open(connection: Authority, sessionIds: readonly string[], protection?: TaskArchiveProtection): () => void {
     const current = this.#authority.current(connection);
+    if (protection && (typeof protection.ready !== "boolean" || !Array.isArray(protection.draftSessionIds)
+      || protection.draftSessionIds.length > 4096 || protection.draftSessionIds.some(id =>
+        typeof id !== "string" || !id || id.length > 512 || /[\0\r\n]/u.test(id)))) {
+      throw new TaskActivityRequestError("invalid", "Invalid task draft protection.");
+    }
     if (!Array.isArray(sessionIds) || sessionIds.length > 16 || sessionIds.some(id => typeof id !== "string"
       || !id || id.length > 512 || /[\0\r\n]/u.test(id)) || new Set(sessionIds).size !== sessionIds.length) {
       throw new TaskActivityRequestError("invalid", "Task activity requires a bounded set of specific task identities.");
@@ -66,7 +99,8 @@ export class TaskActivityRegistry {
       if (this.#remove(token)) this.#refresh();
     };
     const detach = this.#authority.onRevoked(current.id, release);
-    this.#views.set(token, { authority, deviceId: current.deviceId, sessions: new Set(sessionIds), detach });
+    this.#views.set(token, { authority, deviceId: current.deviceId, sessions: new Set(sessionIds), detach,
+      ...(protection && { protection: { ready: protection.ready, draftSessionIds: [...new Set(protection.draftSessionIds)] } }) });
     this.#connectionCounts.set(current.id, connectionCount + 1);
     for (const sessionId of sessionIds) {
       const views = this.#sessionViews.get(sessionId) ?? new Set<symbol>();
@@ -176,11 +210,12 @@ export class TaskActivityRegistry {
     }
     const activeDevices = [...devices.values()].sort((a, b) => a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
     this.#publish(activeDevices, this.#snapshot.activeCollaborationLeadSessionIds);
+    this.#protectionChanged?.();
   }
 
-  #publish(activeDevices: TaskActivitySnapshot["activeDevices"], activeCollaborationLeadSessionIds: readonly string[]): void {
+  #publish(activeDevices: TaskActivitySnapshot["activeDevices"], activeCollaborationLeadSessionIds: readonly string[], force = false): void {
     const projection = JSON.stringify([activeDevices, activeCollaborationLeadSessionIds]);
-    if (projection === this.#projection) return;
+    if (!force && projection === this.#projection) return;
     this.#projection = projection;
     this.#snapshot = Object.freeze({ revision: this.#snapshot.revision + 1n, activeDevices: Object.freeze(activeDevices),
       activeCollaborationLeadSessionIds: Object.freeze(activeCollaborationLeadSessionIds) });

@@ -17,17 +17,75 @@ message TaskActivityState {
   repeated TaskActivityDevice active_devices = 3;
   // Owner task rows with a live local or paired Worker. Independent of the Lead's own Run.
   repeated string active_collaboration_lead_session_ids = 4;
+  // Owner-only policy and short-lived receipt. Never projects draft or viewed task identities.
+  TaskArchiveState task_archive = 5;
 }
 
 message WatchTaskActivityRequest {
   // Only task pages actually held by this caller. An empty list observes the
   // global activity without claiming that the caller is viewing any task.
   repeated string viewed_session_ids = 1;
+  TaskArchiveProtection archive_protection = 2;
 }
 message WatchTaskActivityResponse { TaskActivityState state = 1; }
+
+message TaskArchiveProtection {
+  // False while the caller cannot account for its local drafts.
+  bool ready = 1;
+  repeated string draft_session_ids = 2;
+}
+
+message TaskArchiveSettings {
+  bool enabled = 1;
+  uint32 days = 2;
+}
+
+message TaskArchiveNotice {
+  string batch_id = 1;
+  uint32 count = 2;
+  int64 expires_at_ms = 3;
+  uint32 remaining_ms = 4;
+}
+
+message TaskArchiveState {
+  TaskArchiveSettings settings = 1;
+  uint64 revision = 2;
+  optional int64 last_check_at_ms = 3;
+  TaskArchiveNotice notice = 4;
+}
+
+message GetTaskArchivePreviewRequest {
+  uint64 generation = 1;
+  optional uint32 days = 2;
+}
+
+message GetTaskArchivePreviewResponse {
+  TaskArchiveState state = 1;
+  uint32 candidate_count = 2;
+  uint32 kept_count = 3;
+  bool protection_ready = 4;
+}
+
+message ControlTaskArchiveRequest {
+  uint64 generation = 1;
+  string request_id = 2;
+  uint64 expected_revision = 3;
+  oneof action {
+    TaskArchiveSettings update = 4;
+    bool reset = 5;
+    string undo_batch_id = 6;
+  }
+}
+
+message ControlTaskArchiveResponse {
+  TaskArchiveState state = 1;
+  uint32 restored = 2;
+}
 
 service TaskActivityService {
   // The initial state and subsequent changes share this authenticated lifetime.
   // Closing it retires only this stream's task-view contribution.
   rpc WatchTaskActivity(WatchTaskActivityRequest) returns (stream WatchTaskActivityResponse);
+  rpc GetTaskArchivePreview(GetTaskArchivePreviewRequest) returns (GetTaskArchivePreviewResponse);
+  rpc ControlTaskArchive(ControlTaskArchiveRequest) returns (ControlTaskArchiveResponse);
 }

@@ -557,6 +557,12 @@ export interface ComposerDraftSnapshot {
   readonly draft?: ComposerDraft;
 }
 
+function protectsTaskDraft(draft: PersistedComposerDraft | undefined): boolean {
+  return !!draft && (!!draft.text || !!draft.attachments?.length || !!draft.browserComments?.length
+    || !!draft.mentions?.length || !!draft.replyQuote || !!draft.todoQuote || !!draft.builtinSkillIntent
+    || !!draft.extraDirectoryIds?.length || !!draft.editorDocument && !composerDocumentIsEmpty(draft.editorDocument));
+}
+
 interface ComposerDraftRecord {
   readonly revision: number;
   readonly draft: PersistedComposerDraft;
@@ -832,6 +838,76 @@ function validSessionDraftSurface(surface: string): surface is SessionDraftSurfa
 
 export class LocalState {
   readonly pairedDraftChanges = new EventTarget();
+  readonly #archiveChanges = new Set<() => void>();
+  #archiveChannel?: BroadcastChannel;
+
+  #draftProtectionChanged() {
+    for (const refresh of this.#archiveChanges) refresh();
+    this.#archiveChannel?.postMessage("refresh");
+  }
+
+  taskArchiveDrafts(profile: ConnectionProfile): import("@joko/connection-transport").ArchiveDraftSource {
+    return {
+      read: () => this.#protectedTaskIds(profile),
+      subscribe: changed => {
+        this.#archiveChanges.add(changed);
+        if (!this.#archiveChannel && typeof BroadcastChannel !== "undefined") {
+          try {
+            this.#archiveChannel = new BroadcastChannel("joko.task-draft-presence");
+            this.#archiveChannel.onmessage = () => { for (const refresh of this.#archiveChanges) refresh(); };
+          } catch { /* Each window also owns its independent authenticated activity stream. */ }
+        }
+        this.offlineTaskInputChanges.addEventListener("change", changed);
+        return () => {
+          this.offlineTaskInputChanges.removeEventListener("change", changed);
+          this.#archiveChanges.delete(changed);
+          if (!this.#archiveChanges.size) { this.#archiveChannel?.close(); this.#archiveChannel = undefined; }
+        };
+      }
+    };
+  }
+
+  async #protectedTaskIds(profile: ConnectionProfile): Promise<string[]> {
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE]), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE), owner = JSON.stringify([profile.serverId, profile.id]).slice(0, -1) + ",";
+    const range = (prefix: string) => IDBKeyRange.bound(prefix, prefix + "\uffff");
+    const ids = new Set<string>();
+    const retain = (key: string, index: number) => {
+      const row = JSON.parse(key) as unknown;
+      if (!Array.isArray(row) || !validConnectionIdentity(row[index], 512)) throw new Error("Unrecognized task draft identity.");
+      ids.add(row[index]);
+    };
+    // Visit one body at a time. Attachment bytes never leave the device.
+    const drafts = new Promise<void>((resolve, reject) => {
+      const cursor = store.openCursor(range(owner));
+      cursor.onerror = () => reject(cursor.error);
+      cursor.onsuccess = () => {
+        try {
+          const item = cursor.result;
+          if (!item) { resolve(); return; }
+          if (protectsTaskDraft(currentDraftRecord(item.value)?.draft)) retain(String(item.key), 2);
+          item.continue();
+        } catch (error) { reject(error); }
+      };
+    });
+    const admission = taskInputProfilePrefix(profile);
+    const pending = ["message-edit-v1:", "history-rewind-v1:", admission, "[\"side-chat-v1\",", "[\"message-fork-v1\","].map(async prefix => {
+      const nested = prefix.startsWith("[");
+      const keys = await requestResult(store.getAllKeys(range(prefix + (nested ? owner.slice(1) : owner))));
+      for (const raw of keys) {
+        const key = String(raw);
+        if (nested) retain(key, 3);
+        else if (prefix !== admission) retain(key.slice(prefix.length), 2);
+        else {
+          const [identity, operation] = key.slice(prefix.length).split("\u0000");
+          if (identity && operation) retain(identity, 2);
+        }
+      }
+    });
+    const [current] = await Promise.all([requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)), drafts, done, ...pending]);
+    if (!current || extensionSettingsProfileKey(current) !== extensionSettingsProfileKey(profile)) throw new Error("The original draft profile changed.");
+    return [...ids];
+  }
   readonly offlineTaskInputChanges = new EventTarget();
   readonly queuedTaskCreationChanges = new EventTarget();
   readonly #volatileMachineCaches = new Map<string, MachineCacheView>();
@@ -1539,6 +1615,7 @@ export class LocalState {
     const claimed = existing === undefined && retired === undefined;
     if (claimed) store.add(row, key);
     await done;
+    if (claimed) this.#draftProtectionChanged();
     return claimed;
   }
 
@@ -1551,6 +1628,7 @@ export class LocalState {
     }
     if (existing !== undefined) store.delete(key);
     await done;
+    if (existing !== undefined) this.#draftProtectionChanged();
   }
 
   async listTaskDeletions(profile: ConnectionProfile): Promise<readonly PendingTaskDeletion[]> {
@@ -1601,6 +1679,7 @@ export class LocalState {
       } else store.delete("paired-outbox:" + key);
     }
     await done;
+    if (protectsTaskDraft(currentDraftRecord(existing)?.draft) !== protectsTaskDraft(persisted)) this.#draftProtectionChanged();
     if (paired && surface === "application") this.pairedDraftChanges.dispatchEvent(new Event("pending"));
     return revision + 1;
   }
@@ -1711,6 +1790,7 @@ export class LocalState {
       store.add({ record, draft: saved, position, ...(consumesComposer ? { sourceRevision: currentDraftRecord(prior)?.revision ?? 0 } : {}) }, key);
     }
     await done;
+    if (staged) this.#draftProtectionChanged();
     return staged;
   }
 
@@ -1761,6 +1841,7 @@ export class LocalState {
       store.delete(key);
     }
     await done;
+    if (saved) this.#draftProtectionChanged();
     if (pairedClearPending) this.pairedDraftChanges.dispatchEvent(new Event("pending"));
     if (record.offline && saved?.record.mutationDigest === record.mutationDigest) {
       this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
@@ -1781,6 +1862,7 @@ export class LocalState {
     const staged = !retired && pending === undefined && (currentDraftRecord(draft)?.revision ?? 0) === expectedDraftRevision;
     if (staged) store.add(record, key);
     await done;
+    if (staged) this.#draftProtectionChanged();
     return staged;
   }
 
@@ -1806,6 +1888,7 @@ export class LocalState {
       store.delete(key);
     }
     await done;
+    this.#draftProtectionChanged();
     return restored;
   }
 
@@ -1829,7 +1912,7 @@ export class LocalState {
     if (raw !== undefined && current === undefined) throw new Error("The saved Side Chat recovery is invalid.");
     if (JSON.stringify(current) !== JSON.stringify(before)) { await done; return false; }
     if (after === undefined) store.delete(key); else store.put(after, key);
-    await done; return true;
+    await done; this.#draftProtectionChanged(); return true;
   }
 
   /** The exact pending receipt and child draft are adopted in one local transaction. */
@@ -1854,7 +1937,7 @@ export class LocalState {
       store.put({ revision: revision + 1, draft: { ...(previous ?? { deliveryMode: "prompt", attachments: [], browserComments: [], mentions: [] }),
         text: composerDocumentPlainText(editorDocument), editorDocument } }, childKey);
     }
-    store.delete(pendingKey); await done; return "adopted";
+    store.delete(pendingKey); await done; this.#draftProtectionChanged(); return "adopted";
   }
 
   async readPendingMessageFork(serverId: string, profileId: string, sessionId: string, eventId: string, surface: SessionDraftSurface): Promise<PendingMessageFork | undefined> {
@@ -1870,6 +1953,7 @@ export class LocalState {
     const previous = readMessageFork(await requestResult<unknown>(store.get(key)), sourceSessionId, eventId);
     if (previous === undefined) store.put(next, key);
     await done;
+    if (previous === undefined) this.#draftProtectionChanged();
     return previous ?? next;
   }
 
@@ -1893,6 +1977,7 @@ export class LocalState {
     }
     store.delete(key);
     await done;
+    this.#draftProtectionChanged();
     return true;
   }
 

@@ -200,8 +200,11 @@ export class TerminalProvider {
     return result.map((shell) => ({ ...shell, args: [...shell.args] }));
   }
 
-  hasActiveTerminals(): boolean {
-    return this.#activeTerminalScopes().size > 0;
+  hasActiveTerminals(sessionId?: string): boolean {
+    const active = this.#activeTerminalScopes();
+    if (sessionId === undefined) return active.size > 0;
+    for (const scope of active.values()) if (scope.sessionId === sessionId) return true;
+    return false;
   }
 
   #isActiveRecord(record: TerminalRecord): boolean {

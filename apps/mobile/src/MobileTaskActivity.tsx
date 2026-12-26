@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
+import { randomUUID } from "expo-crypto";
 import { taskActivityMessages, type TaskActivityDevice, type TaskActivityState } from "@joko/contracts";
 import { followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
 import type { MobileClient, MobileState } from "./mobile-client";
@@ -71,9 +72,47 @@ export function MobileTaskActivityProvider({ client, state, foreground, locale, 
       } }
     ]);
   };
+  const archive = projection?.owner === owner ? projection?.value?.taskArchive : undefined;
   return <Activity.Provider value={{ port, generation, preferenceKey, devices, activeCollaborationLeadSessionIds, inlineCount, inline, locale, colors, busy, manage: onManage, confirm }}>
     {children}
+    {owner && port?.archive && archive?.notice && <MobileArchiveNotice key={owner + archive.notice.batchId}
+      archive={archive} port={port.archive} generation={generation} colors={colors} zh={locale === "zh-CN"} />}
   </Activity.Provider>;
+}
+
+function MobileArchiveNotice({ archive, port, generation, colors, zh }: {
+  archive: NonNullable<TaskActivityState["taskArchive"]>; port: NonNullable<TaskActivityPort["archive"]>;
+  generation: bigint; colors: Colors; zh: boolean;
+}) {
+  const { remainingMs, count, batchId } = archive.notice!;
+  const [closed, setClosed] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(false);
+  const flight = useRef(false), request = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const timeout = setTimeout(() => setClosed(true), remainingMs);
+    return () => clearTimeout(timeout);
+  }, [remainingMs]);
+  if (closed || !remainingMs) return null;
+  const undo = async () => {
+    if (flight.current) return;
+    flight.current = true; setBusy(true); setError(false);
+    try {
+      await port.control(generation, archive.revision, request.current ??= randomUUID(), { case: "undoBatchId", value: batchId });
+      setClosed(true);
+    } catch { setError(true); }
+    finally { flight.current = false; setBusy(false); }
+  };
+  const button = (label: string, press: () => void) => <Pressable accessibilityRole="button" accessibilityLabel={label}
+    disabled={busy} onPress={press} style={{ minWidth: 44, minHeight: 44, paddingHorizontal: 8, justifyContent: "center" }}>
+    <Text style={{ color: colors.accent }}>{label}</Text>
+  </Pressable>;
+  return <View style={{ position: "absolute", bottom: 86, left: 16, right: 16, zIndex: 21, alignItems: "center",
+    flexDirection: "row", paddingHorizontal: 8, borderRadius: mobileRadius.panel, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+    <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: colors.ink }}>{error
+      ? (zh ? "无法确认撤回，请重试。" : "Could not confirm undo. Try again.")
+      : zh ? `已自动归档 ${count} 个闲置任务` : `Archived ${count} idle ${count === 1 ? "task" : "tasks"}`}</Text>
+    {button(zh ? "撤回" : "Undo", () => { void undo(); })}
+    {button(zh ? "关闭" : "Dismiss", () => setClosed(true))}
+  </View>;
 }
 
 export function useMobileActiveCollaborationLeads(): ReadonlySet<string> {

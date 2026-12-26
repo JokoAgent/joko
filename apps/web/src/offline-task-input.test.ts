@@ -103,3 +103,32 @@ it("keeps the original Operation when the network drops before the host receives
   expect(await cold.listOfflineTaskInputs(profile)).toEqual([]);
   expect(restored).not.toHaveBeenCalled();
 });
+
+it("protects drafts in other task windows and unresolved offline admission on the original node only", async () => {
+  const local = await LocalState.open();
+  const other = { ...profile, id: "another-profile", deviceId: "another-device" };
+  await local.saveProfile(profile, "paired");
+  await local.saveProfile(other, "other-credential");
+  const source = local.taskArchiveDrafts(profile);
+  const changed = vi.fn(), stop = source.subscribe(changed);
+  try {
+    await local.saveDraft(other.serverId, other.id, "foreign", draft("Other node"));
+    await local.saveDraft(profile.serverId, profile.id, "empty", draft(""));
+    await local.saveDraft(profile.serverId, profile.id, "pane", draft("Visible only in the other window"), "task-window:9");
+    await local.saveDraft(profile.serverId, profile.id, "pane", draft("Partner draft"), "partner-window");
+    expect(await source.read()).toEqual(["pane"]);
+    await local.saveDraft(profile.serverId, profile.id, "pane", draft(""), "task-window:9");
+    expect(await source.read()).toEqual(["pane"]);
+    const binding = bindTaskInputRecovery(profile, local,
+      { surface: async () => "application", send: vi.fn(), read: vi.fn(), restored: vi.fn(), current() {} },
+      { local, sessionKey: () => "original-task-binding" });
+    await binding.queue!("queued", draft("Queued and unconfirmed"), 3n, 0);
+    expect([...await source.read()].sort()).toEqual(["pane", "queued"]);
+    await local.saveDraft(profile.serverId, profile.id, "pane", draft(""), "partner-window");
+    const cold = await LocalState.open();
+    expect(await cold.taskArchiveDrafts(profile).read()).toEqual(["queued"]);
+    expect(await cold.taskArchiveDrafts(other).read()).toEqual(["foreign"]);
+    await expect(cold.taskArchiveDrafts({ ...profile, deviceId: "replaced" }).read()).rejects.toThrow("profile changed");
+    expect(changed).toHaveBeenCalled();
+  } finally { stop(); }
+});

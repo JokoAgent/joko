@@ -3538,7 +3538,9 @@ export function useAppController(): AppController {
   }, [state.profiles, updatePreferences]);
   const taskActivity = useCallback(() => {
     const port = gateway().taskActivity?.();
-    return port && { ...port, revoke: async (deviceId: string) => { await port.revoke(deviceId); await finishDeviceRevocation(deviceId); } };
+    const profile = activeProfileRef.current;
+    return port && { ...port, ...(profile && { archiveDrafts: localRef.current?.taskArchiveDrafts(profile) }),
+      revoke: async (deviceId: string) => { await port.revoke(deviceId); await finishDeviceRevocation(deviceId); } };
   }, [gateway, finishDeviceRevocation]);
   const revokeDevice = useCallback(async (deviceId: string): Promise<void> => {
     await gateway().revokeDevice(deviceId); await finishDeviceRevocation(deviceId);

@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/task_activity.proto.
  */
 export const file_joko_v1_task_activity: GenFile = /*@__PURE__*/
-  fileDesc("Chtqb2tvL3YxL3Rhc2tfYWN0aXZpdHkucHJvdG8SB2pva28udjEiPQoSVGFza0FjdGl2aXR5RGV2aWNlEhEKCWRldmljZV9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkinQEKEVRhc2tBY3Rpdml0eVN0YXRlEhIKCmdlbmVyYXRpb24YASABKAQSEAoIcmV2aXNpb24YAiABKAQSMwoOYWN0aXZlX2RldmljZXMYAyADKAsyGy5qb2tvLnYxLlRhc2tBY3Rpdml0eURldmljZRItCiVhY3RpdmVfY29sbGFib3JhdGlvbl9sZWFkX3Nlc3Npb25faWRzGAQgAygJIjYKGFdhdGNoVGFza0FjdGl2aXR5UmVxdWVzdBIaChJ2aWV3ZWRfc2Vzc2lvbl9pZHMYASADKAkiRgoZV2F0Y2hUYXNrQWN0aXZpdHlSZXNwb25zZRIpCgVzdGF0ZRgBIAEoCzIaLmpva28udjEuVGFza0FjdGl2aXR5U3RhdGUycwoTVGFza0FjdGl2aXR5U2VydmljZRJcChFXYXRjaFRhc2tBY3Rpdml0eRIhLmpva28udjEuV2F0Y2hUYXNrQWN0aXZpdHlSZXF1ZXN0GiIuam9rby52MS5XYXRjaFRhc2tBY3Rpdml0eVJlc3BvbnNlMAFiBnByb3RvMw");
+  fileDesc("Chtqb2tvL3YxL3Rhc2tfYWN0aXZpdHkucHJvdG8SB2pva28udjEiPQoSVGFza0FjdGl2aXR5RGV2aWNlEhEKCWRldmljZV9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkizgEKEVRhc2tBY3Rpdml0eVN0YXRlEhIKCmdlbmVyYXRpb24YASABKAQSEAoIcmV2aXNpb24YAiABKAQSMwoOYWN0aXZlX2RldmljZXMYAyADKAsyGy5qb2tvLnYxLlRhc2tBY3Rpdml0eURldmljZRItCiVhY3RpdmVfY29sbGFib3JhdGlvbl9sZWFkX3Nlc3Npb25faWRzGAQgAygJEi8KDHRhc2tfYXJjaGl2ZRgFIAEoCzIZLmpva28udjEuVGFza0FyY2hpdmVTdGF0ZSJyChhXYXRjaFRhc2tBY3Rpdml0eVJlcXVlc3QSGgoSdmlld2VkX3Nlc3Npb25faWRzGAEgAygJEjoKEmFyY2hpdmVfcHJvdGVjdGlvbhgCIAEoCzIeLmpva28udjEuVGFza0FyY2hpdmVQcm90ZWN0aW9uIkYKGVdhdGNoVGFza0FjdGl2aXR5UmVzcG9uc2USKQoFc3RhdGUYASABKAsyGi5qb2tvLnYxLlRhc2tBY3Rpdml0eVN0YXRlIkEKFVRhc2tBcmNoaXZlUHJvdGVjdGlvbhINCgVyZWFkeRgBIAEoCBIZChFkcmFmdF9zZXNzaW9uX2lkcxgCIAMoCSI0ChNUYXNrQXJjaGl2ZVNldHRpbmdzEg8KB2VuYWJsZWQYASABKAgSDAoEZGF5cxgCIAEoDSJhChFUYXNrQXJjaGl2ZU5vdGljZRIQCghiYXRjaF9pZBgBIAEoCRINCgVjb3VudBgCIAEoDRIVCg1leHBpcmVzX2F0X21zGAMgASgDEhQKDHJlbWFpbmluZ19tcxgEIAEoDSK0AQoQVGFza0FyY2hpdmVTdGF0ZRIuCghzZXR0aW5ncxgBIAEoCzIcLmpva28udjEuVGFza0FyY2hpdmVTZXR0aW5ncxIQCghyZXZpc2lvbhgCIAEoBBIdChBsYXN0X2NoZWNrX2F0X21zGAMgASgDSACIAQESKgoGbm90aWNlGAQgASgLMhouam9rby52MS5UYXNrQXJjaGl2ZU5vdGljZUITChFfbGFzdF9jaGVja19hdF9tcyJOChxHZXRUYXNrQXJjaGl2ZVByZXZpZXdSZXF1ZXN0EhIKCmdlbmVyYXRpb24YASABKAQSEQoEZGF5cxgCIAEoDUgAiAEBQgcKBV9kYXlzIpABCh1HZXRUYXNrQXJjaGl2ZVByZXZpZXdSZXNwb25zZRIoCgVzdGF0ZRgBIAEoCzIZLmpva28udjEuVGFza0FyY2hpdmVTdGF0ZRIXCg9jYW5kaWRhdGVfY291bnQYAiABKA0SEgoKa2VwdF9jb3VudBgDIAEoDRIYChBwcm90ZWN0aW9uX3JlYWR5GAQgASgIIsIBChlDb250cm9sVGFza0FyY2hpdmVSZXF1ZXN0EhIKCmdlbmVyYXRpb24YASABKAQSEgoKcmVxdWVzdF9pZBgCIAEoCRIZChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoBBIuCgZ1cGRhdGUYBCABKAsyHC5qb2tvLnYxLlRhc2tBcmNoaXZlU2V0dGluZ3NIABIPCgVyZXNldBgFIAEoCEgAEhcKDXVuZG9fYmF0Y2hfaWQYBiABKAlIAEIICgZhY3Rpb24iWAoaQ29udHJvbFRhc2tBcmNoaXZlUmVzcG9uc2USKAoFc3RhdGUYASABKAsyGS5qb2tvLnYxLlRhc2tBcmNoaXZlU3RhdGUSEAoIcmVzdG9yZWQYAiABKA0yugIKE1Rhc2tBY3Rpdml0eVNlcnZpY2USXAoRV2F0Y2hUYXNrQWN0aXZpdHkSIS5qb2tvLnYxLldhdGNoVGFza0FjdGl2aXR5UmVxdWVzdBoiLmpva28udjEuV2F0Y2hUYXNrQWN0aXZpdHlSZXNwb25zZTABEmYKFUdldFRhc2tBcmNoaXZlUHJldmlldxIlLmpva28udjEuR2V0VGFza0FyY2hpdmVQcmV2aWV3UmVxdWVzdBomLmpva28udjEuR2V0VGFza0FyY2hpdmVQcmV2aWV3UmVzcG9uc2USXQoSQ29udHJvbFRhc2tBcmNoaXZlEiIuam9rby52MS5Db250cm9sVGFza0FyY2hpdmVSZXF1ZXN0GiMuam9rby52MS5Db250cm9sVGFza0FyY2hpdmVSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * An authenticated remote Device with at least one specific task view open.
@@ -65,6 +65,13 @@ export type TaskActivityState = Message<"joko.v1.TaskActivityState"> & {
    * @generated from field: repeated string active_collaboration_lead_session_ids = 4;
    */
   activeCollaborationLeadSessionIds: string[];
+
+  /**
+   * Owner-only policy and short-lived receipt. Never projects draft or viewed task identities.
+   *
+   * @generated from field: joko.v1.TaskArchiveState task_archive = 5;
+   */
+  taskArchive?: TaskArchiveState | undefined;
 };
 
 /**
@@ -85,6 +92,11 @@ export type WatchTaskActivityRequest = Message<"joko.v1.WatchTaskActivityRequest
    * @generated from field: repeated string viewed_session_ids = 1;
    */
   viewedSessionIds: string[];
+
+  /**
+   * @generated from field: joko.v1.TaskArchiveProtection archive_protection = 2;
+   */
+  archiveProtection?: TaskArchiveProtection | undefined;
 };
 
 /**
@@ -112,6 +124,242 @@ export const WatchTaskActivityResponseSchema: GenMessage<WatchTaskActivityRespon
   messageDesc(file_joko_v1_task_activity, 3);
 
 /**
+ * @generated from message joko.v1.TaskArchiveProtection
+ */
+export type TaskArchiveProtection = Message<"joko.v1.TaskArchiveProtection"> & {
+  /**
+   * False while the caller cannot account for its local drafts.
+   *
+   * @generated from field: bool ready = 1;
+   */
+  ready: boolean;
+
+  /**
+   * @generated from field: repeated string draft_session_ids = 2;
+   */
+  draftSessionIds: string[];
+};
+
+/**
+ * Describes the message joko.v1.TaskArchiveProtection.
+ * Use `create(TaskArchiveProtectionSchema)` to create a new message.
+ */
+export const TaskArchiveProtectionSchema: GenMessage<TaskArchiveProtection> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 4);
+
+/**
+ * @generated from message joko.v1.TaskArchiveSettings
+ */
+export type TaskArchiveSettings = Message<"joko.v1.TaskArchiveSettings"> & {
+  /**
+   * @generated from field: bool enabled = 1;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: uint32 days = 2;
+   */
+  days: number;
+};
+
+/**
+ * Describes the message joko.v1.TaskArchiveSettings.
+ * Use `create(TaskArchiveSettingsSchema)` to create a new message.
+ */
+export const TaskArchiveSettingsSchema: GenMessage<TaskArchiveSettings> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 5);
+
+/**
+ * @generated from message joko.v1.TaskArchiveNotice
+ */
+export type TaskArchiveNotice = Message<"joko.v1.TaskArchiveNotice"> & {
+  /**
+   * @generated from field: string batch_id = 1;
+   */
+  batchId: string;
+
+  /**
+   * @generated from field: uint32 count = 2;
+   */
+  count: number;
+
+  /**
+   * @generated from field: int64 expires_at_ms = 3;
+   */
+  expiresAtMs: bigint;
+
+  /**
+   * @generated from field: uint32 remaining_ms = 4;
+   */
+  remainingMs: number;
+};
+
+/**
+ * Describes the message joko.v1.TaskArchiveNotice.
+ * Use `create(TaskArchiveNoticeSchema)` to create a new message.
+ */
+export const TaskArchiveNoticeSchema: GenMessage<TaskArchiveNotice> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 6);
+
+/**
+ * @generated from message joko.v1.TaskArchiveState
+ */
+export type TaskArchiveState = Message<"joko.v1.TaskArchiveState"> & {
+  /**
+   * @generated from field: joko.v1.TaskArchiveSettings settings = 1;
+   */
+  settings?: TaskArchiveSettings | undefined;
+
+  /**
+   * @generated from field: uint64 revision = 2;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: optional int64 last_check_at_ms = 3;
+   */
+  lastCheckAtMs?: bigint | undefined;
+
+  /**
+   * @generated from field: joko.v1.TaskArchiveNotice notice = 4;
+   */
+  notice?: TaskArchiveNotice | undefined;
+};
+
+/**
+ * Describes the message joko.v1.TaskArchiveState.
+ * Use `create(TaskArchiveStateSchema)` to create a new message.
+ */
+export const TaskArchiveStateSchema: GenMessage<TaskArchiveState> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 7);
+
+/**
+ * @generated from message joko.v1.GetTaskArchivePreviewRequest
+ */
+export type GetTaskArchivePreviewRequest = Message<"joko.v1.GetTaskArchivePreviewRequest"> & {
+  /**
+   * @generated from field: uint64 generation = 1;
+   */
+  generation: bigint;
+
+  /**
+   * @generated from field: optional uint32 days = 2;
+   */
+  days?: number | undefined;
+};
+
+/**
+ * Describes the message joko.v1.GetTaskArchivePreviewRequest.
+ * Use `create(GetTaskArchivePreviewRequestSchema)` to create a new message.
+ */
+export const GetTaskArchivePreviewRequestSchema: GenMessage<GetTaskArchivePreviewRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 8);
+
+/**
+ * @generated from message joko.v1.GetTaskArchivePreviewResponse
+ */
+export type GetTaskArchivePreviewResponse = Message<"joko.v1.GetTaskArchivePreviewResponse"> & {
+  /**
+   * @generated from field: joko.v1.TaskArchiveState state = 1;
+   */
+  state?: TaskArchiveState | undefined;
+
+  /**
+   * @generated from field: uint32 candidate_count = 2;
+   */
+  candidateCount: number;
+
+  /**
+   * @generated from field: uint32 kept_count = 3;
+   */
+  keptCount: number;
+
+  /**
+   * @generated from field: bool protection_ready = 4;
+   */
+  protectionReady: boolean;
+};
+
+/**
+ * Describes the message joko.v1.GetTaskArchivePreviewResponse.
+ * Use `create(GetTaskArchivePreviewResponseSchema)` to create a new message.
+ */
+export const GetTaskArchivePreviewResponseSchema: GenMessage<GetTaskArchivePreviewResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 9);
+
+/**
+ * @generated from message joko.v1.ControlTaskArchiveRequest
+ */
+export type ControlTaskArchiveRequest = Message<"joko.v1.ControlTaskArchiveRequest"> & {
+  /**
+   * @generated from field: uint64 generation = 1;
+   */
+  generation: bigint;
+
+  /**
+   * @generated from field: string request_id = 2;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: uint64 expected_revision = 3;
+   */
+  expectedRevision: bigint;
+
+  /**
+   * @generated from oneof joko.v1.ControlTaskArchiveRequest.action
+   */
+  action: {
+    /**
+     * @generated from field: joko.v1.TaskArchiveSettings update = 4;
+     */
+    value: TaskArchiveSettings;
+    case: "update";
+  } | {
+    /**
+     * @generated from field: bool reset = 5;
+     */
+    value: boolean;
+    case: "reset";
+  } | {
+    /**
+     * @generated from field: string undo_batch_id = 6;
+     */
+    value: string;
+    case: "undoBatchId";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message joko.v1.ControlTaskArchiveRequest.
+ * Use `create(ControlTaskArchiveRequestSchema)` to create a new message.
+ */
+export const ControlTaskArchiveRequestSchema: GenMessage<ControlTaskArchiveRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 10);
+
+/**
+ * @generated from message joko.v1.ControlTaskArchiveResponse
+ */
+export type ControlTaskArchiveResponse = Message<"joko.v1.ControlTaskArchiveResponse"> & {
+  /**
+   * @generated from field: joko.v1.TaskArchiveState state = 1;
+   */
+  state?: TaskArchiveState | undefined;
+
+  /**
+   * @generated from field: uint32 restored = 2;
+   */
+  restored: number;
+};
+
+/**
+ * Describes the message joko.v1.ControlTaskArchiveResponse.
+ * Use `create(ControlTaskArchiveResponseSchema)` to create a new message.
+ */
+export const ControlTaskArchiveResponseSchema: GenMessage<ControlTaskArchiveResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_task_activity, 11);
+
+/**
  * @generated from service joko.v1.TaskActivityService
  */
 export const TaskActivityService: GenService<{
@@ -125,6 +373,22 @@ export const TaskActivityService: GenService<{
     methodKind: "server_streaming";
     input: typeof WatchTaskActivityRequestSchema;
     output: typeof WatchTaskActivityResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.TaskActivityService.GetTaskArchivePreview
+   */
+  getTaskArchivePreview: {
+    methodKind: "unary";
+    input: typeof GetTaskArchivePreviewRequestSchema;
+    output: typeof GetTaskArchivePreviewResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.TaskActivityService.ControlTaskArchive
+   */
+  controlTaskArchive: {
+    methodKind: "unary";
+    input: typeof ControlTaskArchiveRequestSchema;
+    output: typeof ControlTaskArchiveResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_task_activity, 0);

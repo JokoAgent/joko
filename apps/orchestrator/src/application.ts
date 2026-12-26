@@ -181,6 +181,7 @@ import { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import { ExtensionLibraryManager } from "./extension-library-manager.js";
 import { PluginViewRetention } from "./plugin-view-retention.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
+import { TaskArchiveManager } from "./task-archive.js";
 import { ExtensionTaskViewDispatcher, extensionTaskViewInstallation, localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
 import { ExtensionLiveScreens } from "./extension-live-screens.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
@@ -671,6 +672,7 @@ export interface OrchestratorApplication {
   readonly extensionLibraries?: ExtensionLibraryManager;
   readonly extensionMainViews?: ExtensionMainViewManager;
   readonly extensionTaskViews?: ExtensionTaskViewDispatcher;
+  readonly taskArchive?: TaskArchiveManager;
   readonly extensionLiveScreens?: ExtensionLiveScreens;
   readonly extensionSettings?: ExtensionSettingsManager;
   readonly extensionImageModels?: () => ReturnType<ImageGenerationBridgeToolProvider["listModels"]>;
@@ -2209,6 +2211,7 @@ export async function createOrchestratorApplication(
     throw error;
   });
   let startupSessionHost: SessionHost | undefined;
+  let startupTaskArchive: TaskArchiveManager | undefined;
   let desktopVoiceConversation: DesktopVoiceConversationManager | undefined;
   let startupSessionWorktrees: SessionWorktreeCoordinator | undefined;
   let startupHistoryMaintenance: HistoryMaintenance | undefined;
@@ -3071,6 +3074,18 @@ export async function createOrchestratorApplication(
   });
   const pairedWorkers = new PairedWorkerController(store, devicePeers, collaborationGoals, () => runtimeGovernance.collaboration(), serverId, sessionHost);
   connections.taskActivity.setCollaborationObserver(publish => observeCollaborationLeadActivity(store, pairedWorkers, publish));
+  let lastArchiveWarning = 0;
+  const taskArchive = startupTaskArchive = new TaskArchiveManager({
+    store, activity: connections.taskActivity, host: sessionHost,
+    hasTerminal: id => terminals.hasActiveTerminals(id),
+    activePartner: id => partnerStore.getPartner(id).lifecycle === "active",
+    warn: () => {
+      if (Date.now() - lastArchiveWarning < 60_000) return;
+      lastArchiveWarning = Date.now();
+      store.appendDiagnostic({ severity: "warning", component: "task-archive", code: "TASK_ARCHIVE_SKIPPED",
+        message: "An idle task could not be verified and was left in place.", details: {} });
+    }
+  });
   const pairedWorkerExecution = new PairedWorkerExecution(serverId, hostedAgents.settings, sessionHost, (controllerDeviceId, desktopDeviceId) => {
     const route = pairedWorkers.captureDesktop(controllerDeviceId, desktopDeviceId);
     return async (request, signal) => {
@@ -4512,6 +4527,7 @@ export async function createOrchestratorApplication(
       try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
     };
     closed = true;
+    await attempt(() => startupTaskArchive?.close());
     await attempt(() => providerAccountResets?.dispose());
     await attempt(closePersonalDevelopment);
     await attempt(() => taskSharingHome.dispose());
@@ -4765,6 +4781,7 @@ export async function createOrchestratorApplication(
     extensionLibraries,
     extensionMainViews,
     extensionTaskViews,
+    taskArchive,
     extensionLiveScreens,
     extensionSettings,
     extensionImageModels: listExtensionImageModels,
@@ -4847,6 +4864,7 @@ export async function createOrchestratorApplication(
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
         const cleanups = [...serviceCleanups];
+        await attempt(() => taskArchive.close());
         await attempt(() => providerAccountResets?.dispose());
         serviceCleanups.clear();
         deferredBackendRestarts?.dispose();
@@ -5000,6 +5018,7 @@ export async function createOrchestratorApplication(
     const attempt = async (cleanup: () => unknown): Promise<void> => {
       try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
     };
+    await attempt(() => startupTaskArchive?.close());
     await attempt(() => providerAccountResets?.dispose());
     await attempt(() => startupPartnerImports?.close());
     await attempt(() => startupPartnerHomes?.close());

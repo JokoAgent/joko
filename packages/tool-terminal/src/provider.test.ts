@@ -295,6 +295,8 @@ describe("TerminalProvider", () => {
       const closing = fixture.provider.closeSession(fixture.scope.sessionId);
       const closingExpectation = confirmed ? closing : expect(closing).rejects.toMatchObject({ code: "CLEANUP_UNKNOWN" });
       expect(fixture.provider.hasActiveTerminals()).toBe(true);
+      expect(fixture.provider.hasActiveTerminals(fixture.scope.sessionId)).toBe(true);
+      expect(fixture.provider.hasActiveTerminals("unrelated")).toBe(false);
       const late = new FakePty();
       late.kill = () => {
         late.killCalls += 1;
@@ -305,6 +307,7 @@ describe("TerminalProvider", () => {
       await closingExpectation;
       expect(late.killCalls).toBe(1);
       expect(fixture.provider.hasActiveTerminals()).toBe(!confirmed);
+      expect(fixture.provider.hasActiveTerminals(fixture.scope.sessionId)).toBe(!confirmed);
       if (!confirmed) await expect(fixture.provider.create({ ...fixture.scope, id: "remote-cancel" })).rejects.toMatchObject({ code: "CLEANUP_UNKNOWN" });
     } finally {
       if (confirmed) await fixture.provider.dispose();

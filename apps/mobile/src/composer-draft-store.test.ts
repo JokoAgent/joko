@@ -391,3 +391,27 @@ describe("mobile composer draft store", () => {
     expect(values.get(mobileComposerDraftTesting.storageKey(first))).toContain('"text":"kept"');
   });
 });
+
+it("protects only current node drafts including unflushed text and cold drafts known just by a checkpoint", async () => {
+  const memory = memoryDriver();
+  const driver = { ...memory.driver, getAllKeys: async () => [...memory.values.keys()] };
+  const writer = new MobileComposerDraftStore(driver);
+  writer.save(first, plainTextMobileComposerDraft("Stored private input"));
+  writer.save({ profileId: "other", sessionId: "other-task" }, plainTextMobileComposerDraft("Different node"));
+  await writer.retainOperationInput(second, "prior-operation", plainTextMobileComposerDraft("Prior input"));
+  await writer.flush();
+  const reader = new MobileComposerDraftStore(driver);
+  await reader.pairedDraftCheckpoint(first);
+  expect(await reader.protectedTaskIds(first.profileId)).toEqual([first.sessionId]);
+  const changed = vi.fn(), stop = reader.observeArchiveDrafts(changed);
+  try {
+    reader.save(second, plainTextMobileComposerDraft("Unsaved text"));
+    expect(new Set(await reader.protectedTaskIds(first.profileId))).toEqual(new Set([first.sessionId, second.sessionId]));
+    reader.save(first, emptyMobileComposerDraft(), "paired");
+    expect(await reader.protectedTaskIds(first.profileId)).toEqual([second.sessionId]);
+    expect(changed).toHaveBeenCalled();
+    await reader.flush();
+    expect(await new MobileComposerDraftStore(driver).protectedTaskIds(first.profileId)).toEqual([second.sessionId]);
+    await expect(new MobileComposerDraftStore(memory.driver).protectedTaskIds(first.profileId)).rejects.toThrow("unavailable");
+  } finally { stop(); await reader.flush(); }
+});

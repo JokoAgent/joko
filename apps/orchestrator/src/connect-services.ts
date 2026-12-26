@@ -20,6 +20,7 @@ import { createTaskSharingRuntime } from "./task-sharing-runtime.js";
 import { createTaskSharingConnectService, createTaskSharingGuestConnectService } from "./task-sharing-connect-service.js";
 import { readTaskBackgroundOutput } from "./background-task-output.js";
 import { createAppDefaultModelConnectService } from "./app-default-model-connect-service.js";
+import type { TaskArchiveManager } from "./task-archive.js";
 import { TaskActivityRequestError } from "./task-activity.js";
 import { createHelpConnectService } from "./help-connect-service.js";
 import { createPiReleaseConnectService } from "./pi-release-connect-service.js";
@@ -692,6 +693,7 @@ export interface ConnectServiceDependencies {
   readonly extensionLibraries?: ExtensionLibraryManager;
   readonly extensionMainViews?: ExtensionMainViewManager;
   readonly extensionTaskViews?: ExtensionTaskViewDispatcher;
+  readonly taskArchive?: TaskArchiveManager;
   readonly extensionLiveScreens?: ExtensionLiveScreens;
   readonly extensionSettings?: ExtensionSettingsManager;
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
@@ -1584,6 +1586,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.extensionProjects === undefined ? {} : { extensionProjects: application.extensionProjects }),
     ...(application.extensionLibraries === undefined ? {} : { extensionLibraries: application.extensionLibraries }),
     ...(application.extensionMainViews === undefined ? {} : { extensionMainViews: application.extensionMainViews }),
+    ...(application.taskArchive === undefined ? {} : { taskArchive: application.taskArchive }),
     ...(application.extensionTaskViews === undefined ? {} : { extensionTaskViews: application.extensionTaskViews }),
     ...(application.extensionLiveScreens === undefined ? {} : { extensionLiveScreens: application.extensionLiveScreens }),
     ...(application.extensionSettings === undefined ? {} : { extensionSettings: application.extensionSettings }),
@@ -2361,7 +2364,23 @@ export function createConnectServices(application: OrchestratorApplication, proj
     }
   } satisfies ServiceImpl<typeof contract.EventService>;
 
+  const requireTaskArchive = (requested: bigint) => {
+    if (!dependencies.taskArchive) throw new ConnectError("Task archiving is unavailable.", Code.Unimplemented);
+    if (generation !== requested) throw new ConnectError("The task archive service changed.", Code.Aborted);
+    return dependencies.taskArchive;
+  };
   const taskActivity = {
+    getTaskArchivePreview: async (request, context) => {
+      const connection = authenticate(context);
+      return requireTaskArchive(request.generation).preview(request.days, () => {
+        context.signal.throwIfAborted(); projectionShutdownSignal?.throwIfAborted(); dependencies.connections.fence(connection);
+      });
+    },
+    controlTaskArchive: async (request, context) => {
+      const connection = authenticate(context);
+      context.signal.throwIfAborted(); projectionShutdownSignal?.throwIfAborted();
+      return requireTaskArchive(request.generation).control(connection, request);
+    },
     watchTaskActivity: async function* (request, context) {
       const authenticated = authenticate(context);
       const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
@@ -2375,7 +2394,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         // The first projection and subsequent updates have one lifetime; there
         // is no asynchronous initial read that can overwrite a newer update.
         unsubscribe = registry.subscribe(() => { queue.push("changed"); });
-        try { release = registry.open(authenticated, request.viewedSessionIds); }
+        try { release = registry.open(authenticated, request.viewedSessionIds, request.archiveProtection); }
         catch (error) {
           if (error instanceof TaskActivityRequestError) throw new ConnectError(error.message,
             error.reason === "invalid" ? Code.InvalidArgument : error.reason === "unavailable" ? Code.NotFound : Code.ResourceExhausted);
@@ -2388,6 +2407,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           if (observed !== snapshot.revision) {
             observed = snapshot.revision;
             yield { state: create(contract.TaskActivityStateSchema, { generation, revision: snapshot.revision,
+              ...(dependencies.taskArchive && { taskArchive: dependencies.taskArchive.state() }),
               activeDevices: snapshot.activeDevices.map(device => create(contract.TaskActivityDeviceSchema, device)),
               activeCollaborationLeadSessionIds: [...snapshot.activeCollaborationLeadSessionIds] }) };
           }

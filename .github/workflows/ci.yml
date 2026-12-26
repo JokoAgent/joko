@@ -514,6 +514,35 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'original local engine model choice'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'remote Worker|archived collaboration Worker'
+      - name: Verify idle task protection, daily retention and exact batch undo
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-archive.test.ts src/connect-services.task-activity.test.ts
+          pnpm --filter @joko/tool-terminal exec vitest run --reporter=verbose src/provider.test.ts -t 'preserves scope ownership until a cancelled remote spawn'
+      - name: Check client draft protection and mobile archive receipts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/task-activity.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/MobileTaskActivity.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-input.test.ts src/components/TaskActivity.test.tsx
+      - name: Exercise automatic task archive settings and undo across two owner connections
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
+          test -x "$JOKO_BROWSER_EXECUTABLE"
+          test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-activity-mounted-browser.e2e.test.ts -t 'previews and undoes idle task archiving'
+      - name: Retain idle task archiving evidence
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-archive-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/joko-web-evidence/task-archive/
+          if-no-files-found: error
+          retention-days: 3
   orchestrator-regressions:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions

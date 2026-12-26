@@ -134,7 +134,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...group("about", "settings.backends", ["settings.backends", "settings.defaultPermission", "settings.planMode"], { subsection: "backends", aliases: ["backend", "runtime", "permission", "执行器", "权限"] }),
   ...group("about", "settings.diagnostics", [
     "settings.diagnostics", "settings.diagnosticLevel", "settings.retention", "settings.performanceMetrics",
-    "settings.backendPayloads", "settings.operationalDiagnostics", "settings.taskHistoryTitle", "settings.taskHistoryRetention",
+    "settings.backendPayloads", "settings.operationalDiagnostics", "settings.taskArchiveTitle", "settings.taskHistoryTitle", "settings.taskHistoryRetention",
     "settings.taskHistoryIncludeActive", "settings.taskHistoryBackup", "settings.artifactStorageTitle"
   ], { subsection: "diagnostics", aliases: ["diagnostic", "log", "cleanup", "storage", "history", "诊断", "日志", "清理", "存储", "历史"] }),
   ...group("about", "settings.processUsage.title", ["settings.processUsage.title"], { subsection: "runtime", aliases: ["process", "cpu", "ram", "memory usage", "进程", "内存"] })

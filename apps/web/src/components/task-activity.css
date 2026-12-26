@@ -6,3 +6,8 @@
 .task-activity__chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-12); }
 .task-activity__chip > button { flex-shrink: 0; }
 .task-activity-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.task-archive-days { width: 7ch; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.task-archive-days[aria-invalid=true] { border-color: var(--red); }
+.task-archive-notice { display: flex; gap: 8px; align-items: center; position: fixed; left: 50%; transform: translateX(-50%); bottom: max(72px, env(safe-area-inset-bottom)); z-index: 46; width: max-content; max-width: calc(100vw - 32px); padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: var(--text-13); }
+.task-archive-notice > span { min-width: 0; overflow-wrap: anywhere; }
+.task-archive-notice > button { flex-shrink: 0; }

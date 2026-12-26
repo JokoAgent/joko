@@ -1,3 +1,4 @@
+export { TaskArchiveManager } from "./task-archive.js";
 export { SOURCE_ADAPTERS } from "@joko/agent-import";
 export { BoundedCommandRunner, ComputerRuntime, ComputerToolProvider } from "@joko/tool-computer";
 export { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
