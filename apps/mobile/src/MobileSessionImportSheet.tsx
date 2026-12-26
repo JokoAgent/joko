@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { ExternalSessionImportCandidate, ExternalSessionImportJob, ScanExternalSessionsResponse } from "@joko/contracts";
 import { followExternalSessionImport, type ExternalSessionImportClient } from "@joko/connection-transport";
@@ -194,6 +194,48 @@ function formatSize(bytes: number): string {
   return `${bytes} B`;
 }
 
+const ImportCandidateRow = memo(function ImportCandidateRow({
+  candidate: c, checked, disabled, separated, duplicate, copy, colors, onToggle
+}: {
+  candidate: ExternalSessionImportCandidate;
+  checked: boolean;
+  disabled: boolean;
+  separated: boolean;
+  duplicate: boolean;
+  copy: ReturnType<typeof copyFor>;
+  colors: MobileSettingsColors;
+  onToggle: (key: string) => void;
+}) {
+  const status = c.unsupportedVersion ? copy.unsupported : c.archived ? copy.archived : "";
+  const detail = duplicate ? [c.sourceLabel !== c.title && c.sourceLabel, status].filter(Boolean).join(", ") : "";
+  return (
+    <Pressable
+      testID={`mobile-session-import-row-${c.key}`}
+      accessibilityRole="checkbox"
+      accessibilityLabel={c.title}
+      accessibilityValue={detail ? { text: detail } : undefined}
+      accessibilityState={{ checked, disabled }}
+      disabled={disabled}
+      onPress={() => onToggle(c.key)}
+      style={[styles.row, separated && { borderTopWidth: 1, borderTopColor: colors.border }]}
+    >
+      <View style={[styles.check, {
+        borderColor: checked ? colors.accent : colors.border,
+        backgroundColor: checked ? colors.accent : "transparent"
+      }]}>
+        {checked && <Text style={{ color: mobileAccentInk, fontSize: 11, fontWeight: "700" }}>✓</Text>}
+      </View>
+      <View style={styles.fill}>
+        <Text numberOfLines={1} style={[styles.rowTitle, { color: disabled ? colors.muted : colors.ink }]}>{c.title}</Text>
+        <Text style={[styles.caption, { color: colors.muted }]}>
+          {c.sourceLabel} · {formatSize(Number(c.sizeBytes))}
+          {status ? ` · ${status}` : ""}
+        </Text>
+      </View>
+    </Pressable>
+  );
+});
+
 export function MobileSessionImportSheet({
   api,
   colors,
@@ -350,10 +392,19 @@ export function MobileSessionImportSheet({
   }, [visibleItems]);
 
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map(c => [c.key, c] as const)), [scan]);
+  const duplicateTitles = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { title } of byKey.values()) {
+      if (seen.has(title)) duplicates.add(title);
+      else seen.add(title);
+    }
+    return duplicates;
+  }, [byKey]);
   const picked = useMemo(() => [...selected].map(k => byKey.get(k)).filter((c): c is ExternalSessionImportCandidate => c !== undefined), [selected, byKey]);
   const pickedBytes = useMemo(() => picked.reduce((acc, c) => acc + Number(c.sizeBytes), 0), [picked]);
 
-  const toggle = (key: string) => {
+  const toggle = useCallback((key: string) => {
     setConfirming(false);
     setSelected(prev => {
       const next = new Set(prev);
@@ -361,7 +412,7 @@ export function MobileSessionImportSheet({
       else if (next.size < MAX_KEYS) next.add(key);
       return next;
     });
-  };
+  }, []);
 
   const start = async () => {
     if (starting.current || scanning.current || loading || busy || !online || api.scanScope?.aborted || picked.length === 0) return;
@@ -544,30 +595,8 @@ export function MobileSessionImportSheet({
                     const checked = selected.has(c.key);
                     const disabled = busy || loading || Boolean(c.unsupportedVersion) || (!checked && picked.length >= MAX_KEYS);
                     return (
-                      <Pressable
-                        key={c.key}
-                        testID={`mobile-session-import-row-${c.key}`}
-                        accessibilityRole="checkbox"
-                        accessibilityLabel={c.title}
-                        accessibilityState={{ checked, disabled }}
-                        disabled={disabled}
-                        onPress={() => toggle(c.key)}
-                        style={[styles.row, idx > 0 && { borderTopWidth: 1, borderTopColor: colors.border }]}
-                      >
-                        <View style={[styles.check, {
-                          borderColor: checked ? colors.accent : colors.border,
-                          backgroundColor: checked ? colors.accent : "transparent"
-                        }]}>
-                          {checked && <Text style={{ color: accentText, fontSize: 11, fontWeight: "700" }}>✓</Text>}
-                        </View>
-                        <View style={styles.fill}>
-                          <Text numberOfLines={1} style={[styles.rowTitle, { color: disabled ? colors.muted : colors.ink }]}>{c.title}</Text>
-                          <Text style={[styles.caption, { color: colors.muted }]}>
-                            {c.sourceLabel} · {formatSize(Number(c.sizeBytes))}
-                            {c.unsupportedVersion ? ` · ${copy.unsupported}` : c.archived ? ` · ${copy.archived}` : ""}
-                          </Text>
-                        </View>
-                      </Pressable>
+                      <ImportCandidateRow key={c.key} candidate={c} checked={checked} disabled={disabled}
+                        separated={idx > 0} duplicate={duplicateTitles.has(c.title)} copy={copy} colors={colors} onToggle={toggle} />
                     );
                   })}
                 </View>

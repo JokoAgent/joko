@@ -24,6 +24,7 @@ vi.mock("react-native", async () => {
     accessibilityLabel,
     accessibilityRole,
     accessibilityState,
+    accessibilityValue,
     testID,
     onPress,
     disabled,
@@ -35,6 +36,7 @@ vi.mock("react-native", async () => {
     children?: React.ReactNode;
     accessibilityLabel?: string;
     accessibilityRole?: string;
+    accessibilityValue?: { text: string };
     accessibilityState?: { checked?: boolean; disabled?: boolean };
     testID?: string;
     onPress?: () => void;
@@ -43,6 +45,7 @@ vi.mock("react-native", async () => {
     ...props,
     ...(testID ? { "data-testid": testID } : {}),
     ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
+    ...(accessibilityValue ? { "aria-valuetext": accessibilityValue.text } : {}),
     ...(accessibilityRole ? { role: accessibilityRole } : {}),
     ...(accessibilityState?.checked === undefined ? {} : { "aria-checked": accessibilityState.checked }),
     ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
@@ -136,7 +139,7 @@ function makeCandidate(overrides: Partial<{
     dialogue: overrides.dialogue ?? false,
     missingDir: overrides.missingDir ?? false,
     unsupportedVersion: overrides.unsupportedVersion ?? "",
-    archived: false
+    archived: overrides.archived ?? false
   });
 }
 
@@ -183,6 +186,36 @@ async function renderSheet(props: Partial<Parameters<typeof MobileSessionImportS
 }
 
 describe("MobileSessionImportSheet", () => {
+  it.each([["en", "Archived", "Unsupported format"], ["zh-CN", "已归档", "暂不支持此格式"]])(
+    "distinguishes duplicate titles across projects and filters while selecting by original key (%s)", async (locale, archived, unsupported) => {
+      const title = "Shared title";
+      const scan = create(ScanExternalSessionsResponseSchema, {
+        candidates: [
+          makeCandidate({ key: "claude:first", title, archived: true }),
+          makeCandidate({ key: "pi:second", title, groupKey: "/work/beta", groupName: "beta", source: "pi", sourceLabel: "Pi" }),
+          makeCandidate({ key: "pi:third", title, source: "pi", sourceLabel: "Pi", unsupportedVersion: "newer" }),
+          makeCandidate({ key: "claude:unique", title: "Only once" })
+        ],
+        sources: [create(ExternalSessionImportSourceSummarySchema, { id: "pi", label: "Pi", count: 2 })]
+      });
+      const { host, client } = await renderSheet({ locale, client: makeClient({ scan: async () => scan }) });
+      const row = (key: string) => host.querySelector<HTMLButtonElement>(`[data-testid="mobile-session-import-row-${key}"]`)!;
+      expect(row("claude:first").getAttribute("aria-label")).toBe(title);
+      expect(row("claude:first").getAttribute("aria-valuetext")).toBe(`Claude Code, ${archived}`);
+      expect(row("pi:third").getAttribute("aria-valuetext")).toBe(`Pi, ${unsupported}`);
+      expect(row("pi:third").disabled).toBe(true);
+      expect(row("claude:unique").hasAttribute("aria-valuetext")).toBe(false);
+      await act(async () => row("claude:first").click());
+      expect(row("pi:second").getAttribute("aria-checked")).toBe("false");
+      await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "Pi (2)")!.click());
+      expect(row("claude:first")).toBeNull();
+      expect(row("pi:second").getAttribute("aria-valuetext")).toBe("Pi");
+      await act(async () => row("pi:second").click());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-start"]')!.click());
+      expect(client.start).toHaveBeenCalledWith(["claude:first", "pi:second"]);
+    }
+  );
+
   it.each(["same", "other-device", "other-scope", "other-language", "expired", "imported"] as const)(
     "previews a recent scan only for its live owner while refreshing (%s)", async mode => {
       const session = new AbortController();
