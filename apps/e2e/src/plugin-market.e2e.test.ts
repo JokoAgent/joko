@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Code } from "@connectrpc/connect";
 import { OperationState, PermissionDecisionKind, PermissionMode } from "@joko/contracts";
@@ -92,7 +92,7 @@ it("requires the original controller and exact package release for plugin change
       if (result?.payload.type !== "tool_result") throw new Error("Missing " + name + " tool result");
       expect(result.payload.output).not.toContain("private-market-location");
       return JSON.parse(result.payload.output) as {
-        ok: boolean; items: { pluginId: string; releaseId: string; actions: string[] }[]; operationId: string;
+        ok: boolean; items: { pluginId: string; releaseId: string; sourceId: string; actions: string[] }[]; operationId: string;
       };
     };
     const search = async (action: string) => {
@@ -134,9 +134,26 @@ it("requires the original controller and exact package release for plugin change
     expect(await invoke("update_plugin", update, approve)).toMatchObject({ ok: true, status: "updated" });
     expect(resource()).toMatchObject({ version: "2.0.0", extensionSource: { sourceRevision: source.revision } });
     expect(await invoke("uninstall_plugin", exact)).toMatchObject({ ok: false, errorCode: "INVALID_SELECTION" });
-    const removed = await invoke("uninstall_plugin", await search("uninstall"), approve);
+    const current = await search("uninstall");
+    const mirror = join(fixture.rootDirectory, "private-market-location-mirror");
+    await cp(root, mirror, { recursive: true });
+    const copy = await extensionSources!.add({ kind: "local", path: mirror }, extensionSources!.snapshot().revision);
+    const duplicates = await invoke("search_plugins", { query: "review" });
+    expect(duplicates.items).toHaveLength(2);
+    const originalItem = duplicates.items.find(item => item.sourceId === source.id);
+    const otherItem = duplicates.items.find(item => item.sourceId === copy.id);
+    expect(originalItem).toMatchObject({ ...current, installed: true, enabled: false, installedVersion: "2.0.0", actions: ["uninstall"] });
+    expect(otherItem).toMatchObject({ installed: false, enabled: false, availableVersion: "2.0.0", actions: ["install"] });
+    expect(otherItem!.pluginId).not.toBe(current.pluginId);
+    expect(await invoke("uninstall_plugin", { pluginId: current.pluginId, releaseId: otherItem!.releaseId }))
+      .toMatchObject({ ok: false, errorCode: "INVALID_SELECTION" });
+    expect(resource()).toMatchObject({ version: "2.0.0", extensionSource: { sourceId: source.id } });
+    const removed = await invoke("uninstall_plugin", current, approve);
     expect(removed).toMatchObject({ ok: true, status: "uninstalled" });
     expect(store.findOperation(removed.operationId)).toMatchObject({ kind: "removeExtensionPackage", connectionId, status: "completed" });
     expect(piResources!.get(resourceId).state).toBe("removed");
+    const remaining = await invoke("search_plugins", { query: "review" });
+    expect(remaining.items.find(item => item.sourceId === copy.id)).toEqual(otherItem);
+    expect(remaining.items.find(item => item.sourceId === source.id)).toMatchObject({ installed: false, actions: ["install"] });
   } finally { await fixture.close({ removeRoot: true }); }
 });
