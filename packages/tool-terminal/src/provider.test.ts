@@ -1,6 +1,6 @@
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { delimiter, dirname, join, posix, win32 } from "node:path";
 import { Terminal } from "@xterm/headless";
 import { describe, expect, test, vi } from "vitest";
 import { TERMINAL_UNICODE_CORPUS } from "./i18n/unicode.test-fixture.js";
@@ -748,6 +748,7 @@ describe("TerminalProvider", () => {
       const selected = shells.find((candidate) => candidate.id === (process.platform === "win32" ? "cmd" : "sh"));
       expect(selected).toBeDefined();
       const descriptor = await provider.create({ ...scope, initialPalette: palette, id: "real", shellId: selected!.id });
+      expect(descriptor.pid).toBeGreaterThan(0);
       const reference = ref(scope, descriptor);
       const stream = provider.stream({ ...reference, appearance: appearance() });
       await stream.next();
@@ -763,12 +764,45 @@ describe("TerminalProvider", () => {
         expect((await provider.snapshot(reference)).terminal).toMatchObject({ status: "exited", exitCode: 7 });
       }, { timeout: 5000, interval: 50 });
       const restarted = await provider.restart(reference);
+      expect(restarted.pid).toBeGreaterThan(0);
       expect(restarted).toMatchObject({ cols: 92, rows: 28, shellId: selected!.id });
       expect(provider.hasActiveTerminals()).toBe(true);
       await provider.close(ref(scope, restarted));
       expect(provider.hasActiveTerminals()).toBe(false);
     } finally { await provider.dispose(); await rm(workspace, { recursive: true, force: true }); }
   }, 25_000);
+
+  test.runIf(process.platform === "win32")("keeps actual ConPTY process ids and output separate through interleaved starts and restarts", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "joko-conpty-"));
+    const scope = { sessionId: "owner", targetId: "local", workspaceRoot: await realpath(workspace) };
+    const provider = new TerminalProvider();
+    const start = (id: string) => provider.create({ ...scope, id, initialPalette: palette, program: {
+      command: process.execPath, args: ["-e", "console.log(process.argv[1] + ':' + process.pid); setTimeout(() => {}, 25000)", id]
+    } });
+    const verify = async (group: TerminalDescriptor[]) => {
+      expect(new Set(group.map(job => job.pid)).size).toBe(group.length);
+      for (const job of group) {
+        expect(job.pid).toBeGreaterThan(0);
+        await vi.waitFor(async () => {
+          const output = await provider.readOutput(scope, job.id);
+          expect(output.data).toContain(`${job.id}:${job.pid}`);
+          for (const other of group) if (other !== job) expect(output.data).not.toContain(`${other.id}:${other.pid}`);
+        }, { timeout: 8000 });
+      }
+    };
+    try {
+      const [a, b, c] = await Promise.all([start("first"), start("second"), start("third")]);
+      await verify([a, b, c]);
+      await provider.kill(ref(scope, a));
+      const [replacement, fresh] = await Promise.all([
+        provider.restart(ref(scope, a)), start("fourth"), provider.close(ref(scope, c))
+      ]);
+      expect(replacement.generation).toBeGreaterThan(a.generation);
+      await verify([replacement, b, fresh]);
+      await provider.closeSession(scope.sessionId);
+      expect(provider.hasActiveTerminals()).toBe(false);
+    } finally { await provider.dispose(); await rm(workspace, { recursive: true, force: true }); }
+  }, 45_000);
 
   test("waits for cancelled asynchronous creation and restart hosts to close before releasing a task", async () => {
     const fixture = await setup();
@@ -928,7 +962,7 @@ describe("TerminalProvider", () => {
   });
 
   test("spawns direct programs without shell interpolation and rejects direct programs on remote scopes", async () => {
-    const fixture = await setup();
+    const fixture = await setup({ environment: { PATH: dirname(process.execPath) } });
     try {
       const created = await fixture.provider.create({
         ...fixture.scope,
@@ -937,12 +971,15 @@ describe("TerminalProvider", () => {
       });
       expect(created.shellId).toBe("program");
       expect(fixture.spawn).toHaveBeenCalledWith(
-        "node",
+        await realpath(process.execPath),
         ["-e", "console.log('hi; $(not-shell)')"],
         expect.objectContaining({ cwd: fixture.scope.workspaceRoot }),
         expect.any(AbortSignal)
       );
       expect(fixture.shells).not.toHaveBeenCalled();
+      await fixture.provider.kill(ref(fixture.scope, created));
+      await fixture.provider.restart(ref(fixture.scope, created));
+      expect(fixture.spawn.mock.calls[1]![0]).toBe(await realpath(process.execPath));
     } finally {
       await fixture.dispose();
     }
@@ -957,6 +994,21 @@ describe("TerminalProvider", () => {
     } finally {
       await remote.provider.dispose();
     }
+  });
+
+  test("does not search the workspace, relative PATH entries or the service environment for missing programs", async () => {
+    const fixture = await setup({ environment: { PATH: ["", ".", "child"].join(delimiter) } });
+    try {
+      const local = join(fixture.scope.workspaceRoot, process.platform === "win32" ? "node.exe" : "node");
+      await writeFile(local, "fixture", { mode: 0o755 });
+      const program = { command: "node", args: [] };
+      await expect(fixture.provider.create({ ...fixture.scope, id: "missing", program }))
+        .rejects.toMatchObject({ code: "SPAWN_FAILED", stateMayHaveChanged: false });
+      expect(fixture.spawn).not.toHaveBeenCalled();
+      expect(fixture.provider.hasActiveTerminals()).toBe(false);
+      await fixture.provider.create({ ...fixture.scope, id: "explicit", program: { ...program, command: "./node" } });
+      expect(fixture.spawn.mock.calls[0]![0]).toBe(await realpath(local));
+    } finally { await fixture.dispose(); }
   });
 
   test("reads bounded output non-destructively by cursor, signals reset on eviction or generation change, and retains output after kill", async () => {

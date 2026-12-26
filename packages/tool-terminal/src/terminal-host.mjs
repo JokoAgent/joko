@@ -107,7 +107,11 @@ process.on("disconnect", () => {
 process.on("message", (message) => {
   if (!object(message) || !string(message.type, 32)) { fail(); return; }
   if (message.type === "init") {
-    if (pty || stopping || !exact(message, ["type", "executable", "args", "cwd", "cols", "rows", "env"]) || !string(message.executable, 8192) || !isAbsolute(message.executable) || !Array.isArray(message.args) || message.args.length > 64 || !message.args.every((arg) => string(arg, 8192)) || !string(message.cwd, 8192) || !isAbsolute(message.cwd) || !integer(message.cols, 2, 500) || !integer(message.rows, 1, 200) || !validEnvironment(message.env)) { fail(); return; }
+    if (pty || stopping || !exact(message, ["type", "executable", "args", "cwd", "cols", "rows", "env"])
+      || !string(message.executable, 8192) || !isAbsolute(message.executable)
+      || !Array.isArray(message.args) || message.args.length > 256 || !message.args.every((arg) => string(arg, 16_384))
+      || !string(message.cwd, 8192) || !isAbsolute(message.cwd) || !integer(message.cols, 2, 500)
+      || !integer(message.rows, 1, 200) || !validEnvironment(message.env)) { fail(); return; }
     try {
       const native = require("node-pty");
       // Recheck after IPC startup, immediately before the synchronous native spawn.

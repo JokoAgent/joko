@@ -6,7 +6,7 @@ import XtermSerialize from "@xterm/addon-serialize";
 import type { IPtyForkOptions, IWindowsPtyForkOptions } from "node-pty";
 import { spawnTerminalHost } from "./host-pty.js";
 import { TerminalOutputFramer, terminalDisplayOutput } from "./output-framer.js";
-import { discoverTerminalShells, terminalEnvironment } from "./shells.js";
+import { discoverTerminalShells, resolveTerminalProgram, terminalEnvironment } from "./shells.js";
 import { TERMINAL_COLOR_OSC_IDENTIFIERS, TerminalColorState, copyTerminalPalette } from "./terminal-color-state.js";
 import { serializeTerminalScreen } from "./terminal-snapshot-links.js";
 import {
@@ -603,10 +603,18 @@ export class TerminalProvider {
   async #create(scope: TerminalScope, id: string, key: string, cwd: string, shellId: string, program: TerminalProgramInput | undefined, fallbackToDefaultShell: boolean, cols: number, rows: number, initialPalette: TerminalPalette, signal: AbortSignal, beforeSpawn?: () => void): Promise<TerminalDescriptor> {
     signal.throwIfAborted();
     const runtime = await this.#runtime(scope, signal);
-    const shell: TerminalShell = program !== undefined
-      ? { id: "program", label: basename(program.command) || program.command, executable: program.command, args: [...program.args], isDefault: false }
-      : await this.#selectShell(runtime, shellId, signal, fallbackToDefaultShell);
-    const directory = await abortable(runtime.canonicalDirectory(scope.workspaceRoot, cwd), signal);
+    const resolveDirectory = () => abortable(runtime.canonicalDirectory(scope.workspaceRoot, cwd), signal);
+    let directory: string;
+    let shell: TerminalShell;
+    if (program) {
+      directory = await resolveDirectory();
+      const executable = await abortable(resolveTerminalProgram(program.command, directory, this.#environment.PATH ?? ""), signal);
+      if (!executable) throw new TerminalError("SPAWN_FAILED", "The requested terminal program is unavailable.");
+      shell = { id: "program", label: basename(program.command), executable, args: [...program.args], isDefault: false };
+    } else {
+      shell = await this.#selectShell(runtime, shellId, signal, fallbackToDefaultShell);
+      directory = await resolveDirectory();
+    }
     signal.throwIfAborted();
     this.#assertOpen();
     const record = await this.#spawnRecord(runtime, scope, id, key, directory, shell, cols, rows, initialPalette, signal, beforeSpawn);
@@ -994,8 +1002,8 @@ function validateProgramInput(program: TerminalProgramInput, scope: TerminalScop
   if (!program || typeof program !== "object" || typeof program.command !== "string") {
     throw new TerminalError("INVALID_ARGUMENT", "Program command must be a non-empty string.");
   }
-  const command = program.command.trim();
-  if (command.length === 0 || command.length > 4096 || /[\u0000-\u001f\u007f]/u.test(command)) {
+  const command = program.command;
+  if (!command.trim() || command.length > 4096 || /[\u0000-\u001f\u007f]/u.test(command)) {
     throw new TerminalError("INVALID_ARGUMENT", "Program command is invalid.");
   }
   if (!Array.isArray(program.args) || program.args.length > 256) {

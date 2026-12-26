@@ -1,5 +1,5 @@
 import { access, constants, readlink, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, win32 } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import type { TerminalShell } from "./types.js";
 
 const ENVIRONMENT_KEYS = [
@@ -37,6 +37,25 @@ function windowsSearchPath(path: string): string[] {
     if (!directories.has(key)) directories.set(key, dir);
   }
   return [...directories.values()];
+}
+
+/** Resolve a direct command using only the captured terminal PATH. Never let
+ * the native host search its own working directory or choose a shell shim. */
+export async function resolveTerminalProgram(command: string, cwd: string, path: string): Promise<string | undefined> {
+  const windows = process.platform === "win32";
+  if (windows && !localWindowsPath(command) && (/^[\\/]/u.test(command) || command.includes(":"))) return undefined;
+  const explicit = command.includes("/") || windows && command.includes("\\");
+  const directories = explicit ? [cwd] : windows ? windowsSearchPath(path) : path.split(delimiter).filter(isAbsolute);
+  const file = windows && win32.extname(command) === "" ? command + ".exe" : command;
+  if (windows && !/\.(exe|com)$/iu.test(file)) return undefined;
+  for (const directory of directories) {
+    const candidate = resolve(directory, file);
+    if (await firstExecutable([candidate], process.platform, {})) {
+      // Invocations through symlinks can depend on argv[0].
+      return candidate;
+    }
+  }
+  return undefined;
 }
 
 async function findInteractiveGitBash(directories: readonly string[], hooks: TerminalShellDiscoveryHooks): Promise<string | undefined> {

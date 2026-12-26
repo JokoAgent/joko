@@ -1,9 +1,9 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { OperationalStore } from "@joko/store";
-import { TerminalProvider, type TerminalPty, type TerminalPtyFactory, type TerminalShell } from "@joko/tool-terminal";
+import { TerminalProvider, terminalEnvironment, type TerminalPty, type TerminalPtyFactory, type TerminalShell } from "@joko/tool-terminal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
@@ -66,6 +66,7 @@ function parseStructured(result: McpCallResult): Readonly<Record<string, unknown
 }
 
 async function createFixture(options: {
+  readonly native?: boolean;
   readonly permissionMode?: "ask" | "acceptEdits" | "auto" | "bypassPermissions";
   readonly planMode?: boolean;
   readonly approve?: (tool: "terminal_start" | "terminal_write", summary: string) => Promise<boolean>;
@@ -181,7 +182,8 @@ async function createFixture(options: {
     isDefault: true
   };
   const terminals = new TerminalProvider({
-    spawn,
+    ...(!options.native && { spawn }),
+    environment: { ...terminalEnvironment(), PATH: dirname(process.execPath) },
     shells: async () => [testShell]
   });
   openProviders.push(terminals);
@@ -214,6 +216,29 @@ async function createFixture(options: {
 }
 
 describe("SessionHelperToolBridgeProvider terminal_* tools", () => {
+  it("runs a PATH program through the real host with literal arguments and the original task directory", async () => {
+    const f = await createFixture({ native: true, permissionMode: "ask", approve: async () => true });
+    const script = [
+      "const args = process.argv.slice(1)",
+      "const ok = args.length === 70 && args[0] === 'a b & $HOME' && args[69].length === 8300",
+      "console.log('RESULT:' + process.pid + ':' + require('node:path').basename(process.cwd()) + ':' + ok)"
+    ].join(";");
+    const result = parseStructured(await f.call("terminal_start", {
+      cwd: "sub", program: { command: "node", args: ["-e", script, "a b & $HOME", ...Array(68).fill("a"), "z".repeat(8300)] }
+    }));
+    expect(result).toMatchObject({ ok: true, data: { scope: "local", job: { cwd: f.subdir, shellId: "program" } } });
+    const { id, pid } = (result["data"] as { job: { id: string; pid: number } }).job;
+    expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(async () => {
+      const read = parseStructured(await f.call("terminal_read", { id }));
+      expect(read).toMatchObject({ ok: true, data: {
+        job: { exitConfirmed: true, exitCode: 0 }, data: expect.stringContaining(`RESULT:${pid}:sub:true`)
+      } });
+    }, { timeout: 12_000 });
+    expect(f.approvals.map(item => item.tool)).toEqual(["terminal_start"]);
+    expect(parseStructured(await f.call("terminal_forget", { id }))).toMatchObject({ ok: true });
+  }, 20_000);
+
   it("rechecks command permissions after resolving the workspace and after owner approval", async () => {
     const f = await createFixture({ permissionMode: "auto" });
     const opening = f.call("terminal_start", {});
@@ -271,7 +296,7 @@ describe("SessionHelperToolBridgeProvider terminal_* tools", () => {
     expect(startData.job.cols).toBe(100);
     expect(startData.job.rows).toBe(30);
     expect(f.spawn).toHaveBeenCalledWith(
-      "node",
+      await realpath(process.execPath),
       ["-e", "console.log('ok')"],
       expect.objectContaining({ cwd: f.subdir, cols: 100, rows: 30 }),
       expect.any(AbortSignal)
