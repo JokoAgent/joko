@@ -21,12 +21,14 @@ mountedIt("retains a sparse profile in the production editor and sends the first
   await sessionHost.registerTarget({ ...store.getTarget(targetId).descriptor, managed: false }, { workspaceId: "workspace-main" });
   await git(repository, "init", "-b", "main");
   for (const dir of [".joko", "docs", "src"]) await mkdir(join(repository, dir), { recursive: true });
+  // Keep the fixture byte-exact even when the runner checks out text with autocrlf.
+  await writeFile(join(repository, ".gitattributes"), "*.txt text eol=lf\n");
   await writeFile(join(repository, "docs", "readme.txt"), "selected content\n");
   await writeFile(join(repository, "src", "main.txt"), "source content\n");
   await writeFile(join(repository, ".joko", "worktree-profiles.json"), JSON.stringify({ schema_version: 1, default_profile: "code",
     profiles: { code: { label: "Source", sparse_paths: ["src"] },
       docs: { label: "Documentation", summary: "Project guides and reference material", sparse_paths: ["docs"] } } }));
-  await git(repository, "add", ".joko/worktree-profiles.json", "docs", "src");
+  await git(repository, "add", ".gitattributes", ".joko/worktree-profiles.json", "docs", "src");
   await git(repository, "-c", "user.name=Profile owner", "-c", "user.email=owner@example.test", "commit", "-m", "checkout scopes");
   browser = await chromium.launch({ executablePath: browserPath!, headless: true });
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
@@ -92,6 +94,7 @@ mountedIt("retains a sparse profile in the production editor and sends the first
   const binding = store.findSessionWorktree(sent()[0]!.descriptor.id)!;
   expect(binding).toMatchObject({ state: "active", sparseProfile: selection });
   expect(await git(binding.path, "sparse-checkout", "list")).toBe("docs");
+  expect(await git(binding.path, "check-attr", "eol", "--", "docs/readme.txt")).toBe("docs/readme.txt: eol: lf");
   expect(await readFile(join(binding.path, "docs", "readme.txt"), "utf8")).toBe("selected content\n");
   await expect(readFile(join(binding.path, "src", "main.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(repository, "src", "main.txt"), "utf8")).toBe("source content\n");
