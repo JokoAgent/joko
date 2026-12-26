@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
 
-import { OrchestratorE2eFixture, routeFixtureDiscovery, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim()
@@ -187,7 +187,12 @@ mountedIt("pans the mounted task image with trackpad, Space and middle button wh
     expect(store.listQueueItems({ sessionId })).toHaveLength(0);
     // Sending an annotation from the gallery inserts an editable draft, without
     // flattening its source or starting a run.
-    await trigger.click();
+    // The wide shell's open panels become drawers on this viewport. Close
+    // them after verifying focus restoration and before re-opening the image.
+    await closeCompactNavigationDrawer(page);
+    const details = page.locator(".inspector-dock-group[data-edge]").getByRole("button", { name: "Close details", exact: true });
+    if (await details.isVisible()) await details.click();
+    await trigger.tap();
     await overlay.getByRole("button", { name: "Annotate", exact: true }).tap();
     await drag("left", 60, 15);
     await overlay.getByRole("button", { name: "Send to chat", exact: true }).tap();
@@ -196,6 +201,7 @@ mountedIt("pans the mounted task image with trackpad, Space and middle button wh
     await waitFor(() => tray.locator(".annotated-image path").count(), count => count === 2, "the editable gallery mark");
     const bytes = await tray.locator("img").evaluate(async image => [...new Uint8Array(await (await fetch((image as HTMLImageElement).src)).arrayBuffer())]);
     expect(Buffer.from(bytes)).toEqual(imageBytes);
+    await capture("narrow-dark-editable-gallery-insertion");
     await tray.locator("button.attachment-chip__content").click();
     await overlay.getByRole("button", { name: "Annotate", exact: true }).tap();
     await overlay.getByRole("button", { name: "Undo last stroke", exact: true }).tap();
