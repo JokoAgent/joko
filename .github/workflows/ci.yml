@@ -2091,13 +2091,39 @@ jobs:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
 
-      - name: Verify editable image marks, paired storage and the actual sent crop (Linux)
-        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
+      - name: Check Web image marks, draft replay and offline first delivery (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 6
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/image-mark-editor.test.ts src/components/WorkspaceImageLightbox.test.tsx src/components/workspace-image-annotations.test.ts src/image-attachment.test.ts src/paired-composer-draft.test.ts src/offline-task-creation.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-image-annotation.test.ts src/mobile-image-output.test.ts src/MobileImageLightbox.test.tsx src/paired-composer-draft.test.ts
-          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/image-lightbox-mounted-browser.e2e.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/image-mark-editor.test.ts src/components/WorkspaceImageLightbox.test.tsx src/components/workspace-image-annotations.test.ts src/image-attachment.test.ts src/paired-composer-draft.test.ts src/offline-task-creation.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/editable-image-web.log"
+
+      - name: Check mobile image marks, draft replay and burned-in output (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-image-annotation.test.ts src/mobile-image-output.test.ts src/MobileImageLightbox.test.tsx src/paired-composer-draft.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/editable-image-mobile.log"
+
+      - name: Verify editable image marks and the actual sent crop in mounted Chromium (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          test -x "$JOKO_BROWSER_EXECUTABLE"
+          test -s "$JOKO_MOUNTED_WEB_DIR/index.html"
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/image-lightbox-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/editable-image-browser.log"
+
+      - name: Upload image editing checks and mounted screenshots
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-image-editing-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/joko-ci-logs/editable-image-*.log
+            ${{ runner.temp }}/joko-web-evidence/image-lightbox/
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Verify mounted Pi navigation, Partner, region capture and task copy (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
