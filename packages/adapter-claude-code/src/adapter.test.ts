@@ -5474,13 +5474,15 @@ describe("ClaudeCodeAdapter", () => {
     }
   });
 
-  test.each(["missing", "partial", "complete", "before notification", "different parent"])(
+  test.each(["missing", "partial", "complete", "before notification", "different parent", "estimated prompt"])(
     "joins a managed child request once before its original Result (%s)", async mode => {
       const managed = managedProviderFixture();
       const model = "configured-model";
       const receipt = { modelId: model, requestId: "msg-private", requestedAt: 1_750_000_000_000, fastMode: false,
         inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1, cacheWrite1hTokens: 1, totalTokens: 18 };
-      const read = vi.fn(() => [receipt]);
+      const read = vi.fn(() => [mode === "estimated prompt" ? { ...receipt, promptEstimate: {
+        inputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0
+      } } : receipt]);
       const port: ManagedProviderRuntimePort = { ...managed.port, prepare: async owner => {
         const route = await managed.port.prepare(owner);
         return { ...route, activate: async input => ({ ...await route.activate(input), claudeChildRequests: read }) };
@@ -5503,8 +5505,9 @@ describe("ClaudeCodeAdapter", () => {
         } else if (mode === "before notification") {
           query.push(taskStarted(session, "original-task", tool, { taskType: "remote_agent", description: "Checking" }));
         } else if (mode !== "missing") {
-          const child = childAssistantMessage(session, "fragment", mode === "partial" ? tool : "sibling", [], model);
-          query.push({ ...child, message: { ...child.message, id: receipt.requestId, usage } });
+          const child = childAssistantMessage(session, "fragment", mode === "different parent" ? "sibling" : tool, [], model);
+          query.push({ ...child, message: { ...child.message, id: receipt.requestId, usage: mode === "estimated prompt"
+            ? { ...usage, input_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : usage } });
         }
         if (mode !== "before notification") query.push({ ...taskNotification(session, "original-task", tool, {
           status: "completed", summary: "Done", outputFile: "", totalTokens: 0, toolUses: 0, durationMs: 111
@@ -5524,6 +5527,7 @@ describe("ClaudeCodeAdapter", () => {
         else {
           expect(reports[0]!.usage).toMatchObject({ totalTokens: 18, cost: 0.02 });
           expect(requests).toHaveLength(1);
+          expect(requests![0]).not.toHaveProperty("promptEstimate");
           expect(requests![0]).toMatchObject({ requestId: receipt.requestId, totalTokens: 18,
             ...(mode === "complete" ? {} : { requestedAt: receipt.requestedAt, cacheWrite1hTokens: 1 }) });
         }

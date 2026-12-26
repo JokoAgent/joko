@@ -9,6 +9,71 @@ const assistant = (id: string, name: string, input: number, output: number) => (
 } });
 
 describe("native Query accounting", () => {
+  it.each(["wrong model", "wrong child", "different input", "different split", "different speed", "later result", "multiple dispatches",
+    "output regression", "different read", "different write", "same request"])(
+    "accepts a correction only for the original assistant estimate (%s)", mode => {
+      const query = new NativeQueryUsage(true);
+      const promptEstimate = { inputTokens: 32, cacheReadTokens: 1, cacheWriteTokens: 5, cacheWrite1hTokens: 3 };
+      const frame = { parent_tool_use_id: "agent", message: { id: "request", model: "child", usage: {
+        input_tokens: 32, output_tokens: 2, cache_read_input_tokens: 1, cache_creation_input_tokens: 5,
+        cache_creation: { ephemeral_1h_input_tokens: 3, ephemeral_5m_input_tokens: 2 }, speed: "standard"
+      } } };
+      query.observeAssistant(frame);
+      if (mode === "later result") query.observeResult({});
+      const receipt = { requestId: "request", modelId: mode === "wrong model" ? "other" : "child", fastMode: mode === "different speed",
+        requestedAt: 111, inputTokens: 0, outputTokens: mode === "output regression" ? 1 : 4, cacheReadTokens: 30, cacheWriteTokens: 4,
+        cacheWrite1hTokens: 4, totalTokens: mode === "output regression" ? 35 : 38,
+        ...(mode === "multiple dispatches" ? {} : { promptEstimate: {
+          ...promptEstimate, ...({
+            "different input": { inputTokens: 33 }, "different split": { cacheWrite1hTokens: 0 },
+            "different read": { cacheReadTokens: 0 }, "different write": { cacheWriteTokens: 6 }
+          } as Record<string, Partial<typeof promptEstimate>>)[mode]
+        } })
+      };
+      const correct = mode === "same request";
+      expect(query.observeManagedChild(mode === "wrong child" ? "sibling" : "agent", receipt)).toBe(correct);
+      query.observeAssistant(frame);
+      if (correct) expect(query.observeManagedChild("agent", receipt)).toBe(false);
+      const result = query.observeResult({ modelUsage: { child: { ...model(0, 4, 0.02), cacheReadInputTokens: 30, cacheCreationInputTokens: 4 } } });
+      if (correct) {
+        expect(result).toMatchObject({ totalTokens: 38, cost: 0.02, nativeAccounting: { requests: [
+          { inputTokens: 0, outputTokens: 4, cacheReadTokens: 30, cacheWriteTokens: 4, requestedAt: 111 }
+        ] } });
+        expect(result!.nativeAccounting!.requests![0]).not.toHaveProperty("promptEstimate");
+      } else expect(result?.nativeAccounting?.requests).toBeUndefined();
+    });
+
+  it.each([
+    { name: "cache hit", start: [120, 0, 0], final: [4, 110, 6], expected: [4, 110, 6] },
+    { name: "fully cached", start: [120, 0, 0], final: [0, 120, 0], expected: [0, 120, 0] },
+    { name: "partial delta", start: [120, 3, 5], final: [0], expected: [120, 3, 5] },
+    { name: "missing initial counters", start: [], final: [2, 20, 1], expected: [2, 20, 1] },
+    { name: "write correction", start: [120, 0, 6], final: [3, 100, 4], expected: [3, 100, 4] }
+  ])("reconciles an estimated prompt once on a closed child stream ($name)", ({ start, final, expected }) => {
+    const query = new NativeQueryUsage(true);
+    const calls: number[][] = [];
+    const emit = (event: unknown) => query.observeStream({ parent_tool_use_id: "agent", event }, {
+      fastMode: false, requestedAt: () => 55, onChildRequest: (_tool, _request, prompt, output) => calls.push([prompt, output])
+    });
+    const frame = ([input_tokens, cache_read_input_tokens, cache_creation_input_tokens]: number[], output_tokens: number) =>
+      ({ input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens });
+    const message = { id: "request", model: "child", usage: frame(start, 0) };
+    emit({ type: "message_start", message });
+    emit({ type: "message_delta", usage: { output_tokens: 2 } });
+    emit({ type: "message_delta", usage: frame(final, 8) });
+    emit({ type: "message_start", message });
+    emit({ type: "message_delta", usage: { input_tokens: start[0] } });
+    emit({ type: "message_delta", usage: frame(final, 8) });
+    emit({ type: "message_stop" });
+    const [input, read, write] = expected as [number, number, number];
+    expect(calls).toEqual([[input + read + write, 8]]);
+    const result = query.observeResult({ modelUsage: { child: { ...model(input, 8, 0.02),
+      cacheReadInputTokens: read, cacheCreationInputTokens: write } } })!;
+    const counts = { inputTokens: input, outputTokens: 8, cacheReadTokens: read, cacheWriteTokens: write, totalTokens: input + read + write + 8 };
+    expect(result).toMatchObject({ ...counts, cost: 0.02, nativeAccounting: { tokensComplete: true, costComplete: true,
+      requests: [{ ...counts, requestId: "request", requestedAt: 55 }] } });
+  });
+
   it.each([undefined, {}, { root: model(0, 0, 0) }])("preserves the prior cumulative totals across an empty gateway result (%j)", modelUsage => {
     const query = new NativeQueryUsage(true);
     expect(query.observeResult({ modelUsage: { root: model(80, 20, 1) }, total_cost_usd: 1 }))

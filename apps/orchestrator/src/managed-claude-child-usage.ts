@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
-import type { NativeUsageRequest } from "@joko/core";
+import type { ManagedClaudeChildRequest } from "@joko/core";
+import { ClaudeMessageUsage } from "@joko/adapter-claude-code";
 import { createManagedSseRepair } from "./managed-responses-sse-repair.js";
 
 const counter = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
@@ -11,53 +12,55 @@ const object = (value: unknown): Record<string, unknown> | undefined =>
 interface Receipt {
   readonly session: string;
   readonly task: string;
-  readonly usage: NativeUsageRequest;
+  readonly usage: ManagedClaudeChildRequest;
+}
+
+export interface ClaudeUsageObserver {
+  write(chunk: Uint8Array): void;
+  finish(): void;
 }
 
 /** Operation-local evidence. No request prompts, tools or response text leave the observer. */
 export class ManagedClaudeChildUsage {
   readonly #receipts = new Map<string, Receipt | null>();
+  readonly #dispatches = new Map<string, number>();
 
-  requests(session: string, task: string): NativeUsageRequest[] {
-    const matched: NativeUsageRequest[] = [];
+  requests(session: string, task: string): ManagedClaudeChildRequest[] {
+    const matched: ManagedClaudeChildRequest[] = [];
+    const single = this.#dispatches.get(JSON.stringify([session, task])) === 1;
     for (const receipt of this.#receipts.values()) {
-      if (receipt?.session === session && receipt.task === task) matched.push({ ...receipt.usage });
+      if (receipt?.session !== session || receipt.task !== task) continue;
+      const { promptEstimate, ...usage } = receipt.usage;
+      matched.push(single && promptEstimate ? { ...usage, promptEstimate: { ...promptEstimate } } : usage);
     }
     return matched;
   }
 
-  observe(request: IncomingMessage, requestedAt: number, requestedFast: boolean, contentType: string | null) {
+  dispatch(request: IncomingMessage, requestedAt: number, requestedFast: boolean) {
     const session = request.headers["x-claude-code-session-id"];
     const task = request.headers["x-claude-code-agent-id"];
-    if (!identity(session) || !identity(task) || this.#receipts.size >= 4096) return;
-    let message: { id: string; model: string } | undefined;
+    if (!identity(session) || !identity(task)) return;
+    const owner = JSON.stringify([session, task]);
+    if (this.#dispatches.size >= 4096 && !this.#dispatches.has(owner)) return;
+    this.#dispatches.set(owner, (this.#dispatches.get(owner) ?? 0) + 1);
+    return (contentType: string | null) => this.#observe(session, task, requestedAt, requestedFast, contentType);
+  }
+
+  #observe(session: string, task: string, requestedAt: number, requestedFast: boolean, contentType: string | null): ClaudeUsageObserver | undefined {
+    if (this.#receipts.size >= 4096) return;
+    let message: { id: string; model: string; counts: ClaudeMessageUsage } | undefined;
     let invalid = false, stopped = false, outputConfirmed = false;
-    const counts: Record<string, number> = {};
-    let speed: boolean | undefined;
-    const merge = (raw: unknown, final: boolean) => {
-      const usage = object(raw);
-      if (!usage) { invalid = true; return; }
-      const split = object(usage["cache_creation"]);
-      for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
-        "ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"]) {
-        const value = key.startsWith("ephemeral_") ? split?.[key] : usage[key];
-        if (value == null) continue;
-        if (!counter(value) || value < (counts[key] ?? 0)) { invalid = true; return; }
-        counts[key] = value;
-      }
-      if (final && counter(usage["output_tokens"])) outputConfirmed = true;
-      if (usage["service_tier"] != null && usage["service_tier"] !== "standard") invalid = true;
-      if (usage["speed"] != null) {
-        const fast = usage["speed"] === "fast";
-        if (!fast && usage["speed"] !== "standard" || speed !== undefined && speed !== fast) invalid = true;
-        speed = fast;
-      }
-    };
     const start = (raw: unknown, final: boolean) => {
       const value = object(raw);
-      if (message || !identity(value?.["id"]) || !identity(value["model"]) || value["error"] != null) { invalid = true; return; }
-      message = { id: value["id"], model: value["model"] };
-      merge(value["usage"], final);
+      const usage = object(value?.["usage"]);
+      if (!identity(value?.["id"]) || !identity(value["model"]) || value["error"] != null || !usage) { invalid = true; return; }
+      if (message) {
+        if (value["id"] !== message.id || value["model"] !== message.model) { invalid = true; return; }
+        message.counts.replay(usage);
+      } else {
+        message = { id: value["id"], model: value["model"], counts: new ClaudeMessageUsage(usage) };
+      }
+      if (final && counter(usage["output_tokens"])) outputConfirmed = true;
     };
     const event = (raw: unknown) => {
       const value = object(raw);
@@ -65,7 +68,12 @@ export class ManagedClaudeChildUsage {
       if (!value || stopped || value["type"] === "error" || value["error"] != null) invalid = true;
       else if (value["type"] === "message_start") start(value["message"], false);
       else if (!message) invalid = true;
-      else if (value["type"] === "message_delta" && value["usage"] != null) merge(value["usage"], true);
+      else if (value["type"] === "message_delta" && value["usage"] != null) {
+        const usage = object(value["usage"]);
+        if (!usage) { invalid = true; return; }
+        message.counts.delta(usage);
+        if (counter(usage["output_tokens"])) outputConfirmed = true;
+      }
       else if (value["type"] === "message_stop") stopped = true;
     };
     const stream = createManagedSseRepair(contentType, raw => { event(raw); return undefined; });
@@ -92,8 +100,13 @@ export class ManagedClaudeChildUsage {
           } catch { return; }
         }
         if (invalid || !message || !stopped || !outputConfirmed || this.#receipts.size >= 4096) return;
+        const usage = message.counts.snapshot();
+        if (!usage || message.counts.priceConflict || usage.service_tier != null && usage.service_tier !== "standard"
+          || usage.speed != null && usage.speed !== "fast" && usage.speed !== "standard") return;
+        const promptEstimate = message.counts.estimate();
         const { input_tokens: inputTokens, output_tokens: outputTokens, cache_read_input_tokens: cacheReadTokens,
-          cache_creation_input_tokens: cacheWriteTokens, ephemeral_1h_input_tokens: hour, ephemeral_5m_input_tokens: minutes } = counts;
+          cache_creation_input_tokens: cacheWriteTokens, cache_creation: {
+            ephemeral_1h_input_tokens: hour, ephemeral_5m_input_tokens: minutes } } = usage;
         if (!counter(inputTokens) || !counter(outputTokens) || !counter(cacheReadTokens) || !counter(cacheWriteTokens)) return;
         const totalTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
         if (!counter(totalTokens)) return;
@@ -101,7 +114,8 @@ export class ManagedClaudeChildUsage {
           : hour !== undefined && hour + (minutes ?? 0) === cacheWriteTokens ? hour : undefined;
         // Ambiguous message IDs cannot authorize either owner's request.
         this.#receipts.set(message.id, this.#receipts.has(message.id) ? null : { session, task, usage: {
-          requestId: message.id, modelId: message.model, requestedAt, fastMode: speed ?? requestedFast,
+          requestId: message.id, modelId: message.model, requestedAt, fastMode: usage.speed == null ? requestedFast : usage.speed === "fast",
+          ...(promptEstimate ? { promptEstimate } : {}),
           inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens,
           ...(cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens })
         } });

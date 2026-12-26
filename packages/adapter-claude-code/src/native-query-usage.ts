@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { NativeUsageRequest, UsageSnapshot } from "@joko/core";
+import type { ManagedClaudeChildRequest, NativeUsageRequest, UsageSnapshot } from "@joko/core";
+import { ClaudeMessageUsage } from "./message-usage.js";
 
 interface Tokens {
   readonly inputTokens: number;
@@ -35,7 +36,7 @@ interface StreamRequest {
   readonly epoch: number;
   readonly fastMode?: boolean;
   readonly requestedAt: number;
-  usage: Record<string, unknown>;
+  readonly usage: ClaudeMessageUsage;
   invalid: boolean;
 }
 
@@ -55,7 +56,8 @@ export class NativeQueryUsage {
   #previous = new Map<string, ModelUsage>();
   #uncertainModels = new Set<string>();
   #observed = new Map<string, RequestObservation>();
-  #requests = new Map<string, { readonly model: string; readonly tokens: ObservedTokens; readonly parent?: string; readonly ambiguous?: boolean }>();
+  #requests = new Map<string, { readonly model: string; readonly tokens: ObservedTokens; readonly parent?: string; readonly ambiguous?: boolean;
+    readonly hour?: number; readonly speed?: unknown; readonly sealed?: boolean }>();
   #total: Tokens = emptyTokens();
   #modelTotals = new Map<string, Tokens & { readonly costMicros: number }>();
   #costMicros = 0;
@@ -74,15 +76,37 @@ export class NativeQueryUsage {
   }
 
   observeAssistant(envelope: unknown): void {
+    this.#recordAssistant(envelope);
+  }
+
+  #recordAssistant(envelope: unknown, closed?: {
+    source: "sdk" | "proxy";
+    estimate: ManagedClaudeChildRequest["promptEstimate"];
+    fastMode?: boolean;
+  }): boolean {
     const message = record(record(envelope)?.["message"]);
     const model = message?.["model"];
     const requestId = message?.["id"];
-    const observed = nativeTokens(message?.["usage"]);
-    if (!identity(model) || !identity(requestId) || observed === undefined) return;
+    const usage = record(message?.["usage"]);
+    const observed = nativeTokens(usage);
+    if (!identity(model) || !identity(requestId) || !observed) return false;
     const previous = this.#requests.get(requestId);
-    if (previous !== undefined && (previous.model !== model || tokenKeys.some(key =>
-      tokenKnown(observed, key) && tokenKnown(previous.tokens, key) && observed[key] < previous.tokens[key]))) return;
-    if (this.#requests.size >= 65_536 && previous === undefined) return;
+    const parent = record(envelope)?.["parent_tool_use_id"] ?? undefined;
+    const pending = this.#observed.get(requestId);
+    if (previous?.sealed || previous && previous.model !== model || this.#requests.size >= 65_536 && !previous) return false;
+    const ambiguous = previous?.ambiguous || previous !== undefined && previous.parent !== parent;
+    // The SDK can omit a parent on a placeholder block. A monotonic close
+    // from that same SDK stream still owns it. A proxy join needs exact scope.
+    if (previous && closed && (!pending || pending.baseline || previous.ambiguous
+      || ambiguous && (closed.source === "proxy" || previous.parent !== undefined))) return false;
+    if (previous && tokenKeys.some(key => tokenKnown(observed, key) && tokenKnown(previous.tokens, key) && observed[key] < previous.tokens[key])) {
+      const estimate = closed?.estimate;
+      if (ambiguous || !estimate || !previous.tokens.cacheReadKnown || !previous.tokens.cacheWriteKnown
+        || previous.tokens.inputTokens !== estimate.inputTokens || previous.tokens.outputTokens > observed.outputTokens
+        || previous.tokens.cacheReadTokens !== estimate.cacheReadTokens || previous.tokens.cacheWriteTokens !== estimate.cacheWriteTokens
+        || previous.hour !== (estimate.cacheWrite1hTokens ?? 0)
+        || previous.speed != null && previous.speed !== (closed.fastMode ? "fast" : "standard")) return false;
+    }
     const tokens = {
       ...observed,
       cacheReadTokens: observed.cacheReadKnown ? observed.cacheReadTokens : previous?.tokens.cacheReadTokens ?? 0,
@@ -90,31 +114,27 @@ export class NativeQueryUsage {
       cacheReadKnown: observed.cacheReadKnown || (previous?.tokens.cacheReadKnown ?? false),
       cacheWriteKnown: observed.cacheWriteKnown || (previous?.tokens.cacheWriteKnown ?? false)
     };
-    const pending = this.#observed.get(requestId);
     const baseline = pending === undefined ? previous?.tokens : pending.baseline;
     this.#observed.set(requestId, { model, baseline, delta: {
       ...difference(tokens, baseline ?? emptyTokens()),
       cacheReadKnown: tokens.cacheReadKnown && (baseline === undefined || baseline.cacheReadKnown),
       cacheWriteKnown: tokens.cacheWriteKnown && (baseline === undefined || baseline.cacheWriteKnown)
     } });
-    const parent = record(envelope)?.["parent_tool_use_id"];
-    this.#requests.set(requestId, { model, tokens, parent: identity(parent) ? parent : undefined,
-      ambiguous: previous?.ambiguous || previous !== undefined && previous.parent !== (parent ?? undefined) });
+    const hour = record(usage?.["cache_creation"])?.["ephemeral_1h_input_tokens"];
+    this.#requests.set(requestId, { model, tokens, parent: identity(parent) ? parent : undefined, ambiguous,
+      hour: hour == null ? 0 : counter(hour), speed: usage?.["speed"], sealed: closed !== undefined });
+    return true;
   }
 
   /** Supplement a missing child stream only inside the same Query and accounting epoch. */
-  observeManagedChild(toolId: string, receipt: NativeUsageRequest): boolean {
+  observeManagedChild(toolId: string, { promptEstimate, ...receipt }: ManagedClaudeChildRequest): boolean {
     const { requestId, modelId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = receipt;
     if (this.#referenceRequests.has(requestId) || this.#closed.has(requestId) || this.#closed.size >= 4096
       || [...this.#streams.values()].some(stream => stream.requestId === requestId)) return false;
-    const previous = this.#requests.get(requestId);
-    if (previous && (!this.#observed.has(requestId) || previous.ambiguous || previous.parent !== toolId
-      || previous.model !== modelId || tokenKeys.some(key => previous.tokens[key] > receipt[key]))) return false;
-    this.observeAssistant({ parent_tool_use_id: toolId, message: { id: requestId, model: modelId, usage: {
+    if (!this.#recordAssistant({ parent_tool_use_id: toolId, message: { id: requestId, model: modelId, usage: {
       input_tokens: inputTokens, output_tokens: outputTokens, cache_read_input_tokens: cacheReadTokens,
       cache_creation_input_tokens: cacheWriteTokens
-    } } });
-    if (!this.#observed.has(requestId)) return false;
+    } } }, { source: "proxy", estimate: promptEstimate, fastMode: receipt.fastMode })) return false;
     this.#closed.set(requestId, receipt);
     return true;
   }
@@ -133,18 +153,21 @@ export class NativeQueryUsage {
       if (!identity(requestId) || !identity(modelId) || !usage || this.#referenceRequests.has(requestId) || this.#closed.has(requestId)
         || !this.#streams.has(scope) && this.#streams.size >= 256) return;
       const existing = this.#streams.get(scope);
-      if (existing?.requestId === requestId) return;
+      if (existing?.requestId === requestId) {
+        if (existing.modelId !== modelId) existing.invalid = true;
+        else existing.usage.replay(usage);
+        return;
+      }
       const requestedAt = context.requestedAt();
       if (counter(requestedAt) === undefined || requestedAt > 8_640_000_000_000_000) return;
-      const startCache = mergeCacheCreation(undefined, usage["cache_creation"]);
       this.#streams.set(scope, {
         requestId,
         modelId,
-        usage: { ...usage, ...(startCache.value === undefined ? {} : { cache_creation: startCache.value }) },
+        usage: new ClaudeMessageUsage(usage),
         epoch: this.#epoch,
         fastMode: context.fastMode,
         requestedAt,
-        invalid: startCache.invalid
+        invalid: false
       });
       return;
     }
@@ -152,38 +175,28 @@ export class NativeQueryUsage {
     if (!request) return;
     if (event["type"] === "message_delta") {
       const usage = record(event["usage"]);
-      if (!usage) return;
-      for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]) {
-        if (usage[key] !== undefined && usage[key] !== null && (counter(usage[key]) === undefined
-          || counter(request.usage[key]) !== undefined && (usage[key] as number) < (request.usage[key] as number))) request.invalid = true;
-      }
-      const mergedCache = mergeCacheCreation(request.usage["cache_creation"], usage["cache_creation"]);
-      if (mergedCache.invalid) request.invalid = true;
-      request.usage = {
-        ...request.usage,
-        ...Object.fromEntries(Object.entries(usage).filter(([key, value]) => key !== "cache_creation" && value != null)),
-        ...(mergedCache.value === undefined ? {} : { cache_creation: mergedCache.value })
-      };
+      if (usage) request.usage.delta(usage);
       return;
     }
+    if (event["type"] === "error") request.invalid = true;
     if (event["type"] !== "message_stop") return;
     this.#streams.delete(scope);
-    const tokens = nativeTokens(request.usage);
-    if (request.invalid || !tokens) return;
-    // Per-block assistant frames can carry placeholder output counts. The raw
-    // closed request supplies the independent final count before Result joins it.
-    this.observeAssistant({ parent_tool_use_id: parent, message: { id: request.requestId, model: request.modelId, usage: request.usage } });
+    const usage = request.usage.snapshot();
+    const tokens = nativeTokens(usage);
+    if (request.invalid || !tokens || !usage || request.epoch !== this.#epoch) return;
+    const speed = usage.speed, tier = usage.service_tier;
+    const fastMode = speed === "fast" ? true : speed === "standard" ? false : request.fastMode;
+    if (!this.#recordAssistant({ parent_tool_use_id: parent, message: { id: request.requestId, model: request.modelId, usage } },
+      { source: "sdk", estimate: request.usage.estimate(), fastMode })) return;
     const { cacheReadKnown, cacheWriteKnown, ...counts } = tokens;
     if (typeof parent === "string" && cacheReadKnown && cacheWriteKnown && request.epoch === this.#epoch) {
       const prompt = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens;
       if (Number.isSafeInteger(prompt)) context.onChildRequest?.(parent, request.requestId, prompt, counts.outputTokens);
     }
-    const speed = request.usage["speed"], tier = request.usage["service_tier"];
-    const fastMode = speed === "fast" ? true : speed === "standard" ? false : request.fastMode;
-    if (!cacheReadKnown || !cacheWriteKnown || request.epoch !== this.#epoch || typeof fastMode !== "boolean" || this.#closed.size >= 4096
+    if (!cacheReadKnown || !cacheWriteKnown || request.usage.priceConflict || typeof fastMode !== "boolean" || this.#closed.size >= 4096
       || speed !== undefined && speed !== null && speed !== "fast" && speed !== "standard"
       || tier !== undefined && tier !== null && tier !== "standard") return;
-    const cache = record(request.usage["cache_creation"]);
+    const cache = usage.cache_creation;
     const oneHour = counter(cache?.["ephemeral_1h_input_tokens"]);
     const fiveMinutes = counter(cache?.["ephemeral_5m_input_tokens"]);
     // A lone one-hour bucket proves the split only if it accounts for every write.
@@ -452,38 +465,6 @@ function add(left: Tokens, right: Tokens): Tokens {
 
 function totalTokens(tokens: Tokens): number {
   return tokenKeys.reduce((sum, key) => safeAdd(sum, tokens[key]), 0);
-}
-
-function mergeCacheCreation(
-  previousRaw: unknown,
-  nextRaw: unknown
-): { readonly value: Record<string, unknown> | undefined; readonly invalid: boolean } {
-  let invalid = false;
-  if (previousRaw !== undefined && previousRaw !== null && record(previousRaw) === undefined) invalid = true;
-  if (nextRaw !== undefined && nextRaw !== null && record(nextRaw) === undefined) invalid = true;
-  const previous = record(previousRaw);
-  const next = record(nextRaw);
-  if (previous === undefined && next === undefined) return { value: undefined, invalid };
-  const merged: Record<string, unknown> = {
-    ...previous,
-    ...(next === undefined ? {} : Object.fromEntries(Object.entries(next).filter(([, value]) => value != null)))
-  };
-  for (const field of ["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"] as const) {
-    const prevValue = previous?.[field];
-    const nextValue = next?.[field];
-    if (prevValue !== undefined && prevValue !== null && counter(prevValue) === undefined) invalid = true;
-    if (nextValue !== undefined && nextValue !== null && counter(nextValue) === undefined) invalid = true;
-    const prevCount = counter(prevValue);
-    const nextCount = counter(nextValue);
-    if (prevCount !== undefined && nextCount !== undefined) {
-      merged[field] = Math.max(prevCount, nextCount);
-    } else if (prevCount !== undefined) {
-      merged[field] = prevCount;
-    } else if (nextCount !== undefined) {
-      merged[field] = nextCount;
-    }
-  }
-  return { value: merged, invalid };
 }
 
 function safeAdd(left: number, right: number): number {

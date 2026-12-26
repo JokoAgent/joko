@@ -26,9 +26,14 @@ export interface ManagedProviderRouteOwner {
   readonly sessionGeneration: number;
 }
 
+/** Only for joining an SDK assistant frame to a single live Messages request. */
+export interface ManagedClaudeChildRequest extends NativeUsageRequest {
+  readonly promptEstimate?: Pick<NativeUsageRequest, "inputTokens" | "cacheReadTokens" | "cacheWriteTokens" | "cacheWrite1hTokens">;
+}
+
 export interface ManagedProviderOperationLease {
   /** Confirmed Messages receipts for one native Claude task on this live operation. */
-  readonly claudeChildRequests?: (sessionId: string, taskId: string) => readonly NativeUsageRequest[];
+  readonly claudeChildRequests?: (sessionId: string, taskId: string) => readonly ManagedClaudeChildRequest[];
   /** Private, short-lived evidence for the original Codex turn. Never a retry grant. */
   readonly hasUpstreamServerError?: (threadId: string, turnId: string) => boolean;
   /** A completed root Responses request may corroborate a successful native turn. */

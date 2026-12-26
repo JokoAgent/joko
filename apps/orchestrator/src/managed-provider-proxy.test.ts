@@ -560,6 +560,41 @@ describe("Managed Provider native proxy", () => {
     } finally { await f.dispose(); }
   });
 
+  it("scopes Claude child usage corrections to one dispatched request, including replayed estimates", async () => {
+    const f = await fixture(false, "anthropic-messages", "claude-messages-provider", null, "anthropic-messages");
+    try {
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "corrected", signal: new AbortController().signal, assertCurrent() {} });
+      const initial = { input_tokens: 80, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 6,
+        cache_creation: { ephemeral_1h_input_tokens: 6 } };
+      const final = { input_tokens: 1, output_tokens: 9, cache_read_input_tokens: 76, cache_creation_input_tokens: 4,
+        cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 3 } };
+      const send = async (id: string, agent: string, replayId: string, closed = true) => {
+        const start = (key: string) => chatEvent({ type: "message_start", message: { id: key, model: f.owner.modelId, usage: initial } });
+        const confirmation = chatEvent({ type: "message_delta", usage: final });
+        const payload = start(id) + confirmation + start(replayId) + chatEvent({ type: "message_delta", usage: { input_tokens: 80 } })
+          + confirmation + (closed ? chatEvent({ type: "message_stop" }) : "");
+        f.respondWith(payload, "text/event-stream; charset=utf-8");
+        const response = await fetch(binding.baseUrl + "/v1/messages", {
+          method: "POST", headers: { "content-type": "application/json", "x-api-key": f.token, "x-claude-code-session-id": "s1",
+            "x-claude-code-agent-id": agent },
+          body: JSON.stringify({ model: f.owner.modelId, messages: [{ role: "user", content: "private" }], max_tokens: 10 })
+        });
+        expect(await response.text()).toBe(payload);
+      };
+      await send("a", "child", "a");
+      const receipt = { requestId: "a", modelId: f.owner.modelId, requestedAt: expect.any(Number), fastMode: false,
+        inputTokens: 1, outputTokens: 9, cacheReadTokens: 76, cacheWriteTokens: 4, cacheWrite1hTokens: 1, totalTokens: 90 };
+      expect(lease.claudeChildRequests?.("s1", "child")).toEqual([{ ...receipt,
+        promptEstimate: { inputTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 6, cacheWrite1hTokens: 6 } }]);
+      await send("b", "sibling", "other");
+      expect(lease.claudeChildRequests?.("s1", "sibling")).toEqual([]);
+      await send("c", "child", "c", false);
+      expect(lease.claudeChildRequests?.("s1", "child")).toEqual([receipt]);
+      lease.release();
+    } finally { await f.dispose(); }
+  });
+
   it.each(["json", "sse"])("scopes Claude child usage to the original native session and live lease (%s)", async format => {
     const f = await fixture(false, "anthropic-messages", "claude-messages-provider", null, "anthropic-messages");
     try {

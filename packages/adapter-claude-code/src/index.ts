@@ -135,3 +135,4 @@ export {
   type ClaudeMcpCallResult
 } from "./mcp-bridge.js";
 export { portableClaudeTranscript } from "./portable-transcript.js";
+export { ClaudeMessageUsage } from "./message-usage.js";

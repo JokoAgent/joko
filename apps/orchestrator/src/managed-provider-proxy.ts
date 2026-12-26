@@ -11,7 +11,7 @@ import type {
 } from "@joko/core";
 import type { BackendInstanceSnapshot } from "./backend-instance-registry.js";
 import type { ProviderCatalogManager, ProviderDescriptor, ProviderInferenceRoute } from "./credential-manager.js";
-import { ManagedClaudeChildUsage } from "./managed-claude-child-usage.js";
+import { ManagedClaudeChildUsage, type ClaudeUsageObserver } from "./managed-claude-child-usage.js";
 import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
@@ -929,7 +929,9 @@ export class ManagedProviderProxy {
       if (subtask === undefined && route.api === "openai-responses" && suffix === "") {
         attempt = operation.responses.begin(request, route);
       }
-      const requestedAt = Date.now();
+      const observeClaude = state.runtime.clientProtocol === "anthropic-messages" && route.api === "anthropic-messages"
+        && suffix === "" && subtask === undefined
+        ? operation.claudeUsage.dispatch(request, Date.now(), messagesRequest["speed"] === "fast") : undefined;
       const upstream = await fetchUpstream(endpoint, { method: "POST", headers, body: upstreamBody, redirect: "manual", signal });
       const assertCurrent = () => {
         if (subtask === undefined) this.#assertOperation(state, operation);
@@ -947,10 +949,7 @@ export class ManagedProviderProxy {
         response,
         signal,
         assertCurrent,
-        claudeUsage: state.runtime.clientProtocol === "anthropic-messages" && route.api === "anthropic-messages"
-          && suffix === "" && subtask === undefined && upstream.status === 200
-          ? operation.claudeUsage.observe(request, requestedAt, messagesRequest["speed"] === "fast", upstream.headers.get("content-type"))
-          : undefined,
+        claudeUsage: upstream.status === 200 ? observeClaude?.(upstream.headers.get("content-type")) : undefined,
         repair: toolIds === undefined
           ? createManagedResponsesSseRepair({
             protocol: state.protocol, contentType: upstream.headers.get("content-type"),
@@ -1150,7 +1149,7 @@ async function relayUpstreamBody(input: {
   readonly signal: AbortSignal;
   readonly assertCurrent: () => void;
   readonly repair: ReturnType<typeof createManagedResponsesSseRepair>;
-  readonly claudeUsage?: ReturnType<ManagedClaudeChildUsage["observe"]>;
+  readonly claudeUsage?: ClaudeUsageObserver;
 }): Promise<void> {
   const reader = input.body.getReader();
   const write = async (chunk: Uint8Array): Promise<void> => {
