@@ -11223,6 +11223,48 @@ describe("SessionHost", () => {
     }
   });
 
+  it.each([
+    { baseline: "persistent", effort: "medium", limit: 30 * 60_000, override: undefined },
+    { baseline: "medium", effort: "persistent", limit: 24 * 60 * 60_000, override: undefined },
+    { baseline: "persistent", effort: "persistent", limit: 24 * 60 * 60_000, override: undefined },
+    { baseline: "persistent", effort: "persistent", limit: 100, override: 100 }
+  ])("times Codex silence on the effective $effort turn from $baseline with limit $limit", async ({ baseline, effort, limit, override }) => {
+    vi.useFakeTimers();
+    try {
+      const adapter = new RunSilenceFakeAdapter({ ...PI_LIKE_PROFILE, streamDelayMs: 28 * 60 * 60_000,
+        models: [{ ...PI_LIKE_PROFILE.models[0]!, api: "openai-responses", thinkingLevels: ["medium", "persistent"] }] });
+      const describe = adapter.describe.bind(adapter);
+      vi.spyOn(adapter, "describe").mockImplementation(async () => ({ ...await describe(), adapterKind: "codex" }));
+      const fixture = await createFixture(adapter, { monotonicNow: Date.now, ...(override === undefined ? {} : { runSilenceTimeoutMs: override }) });
+      const sessionId = (await fixture.host.createSession({ operationId: "create-codex-silence", connection: fixture.connection,
+        targetId: "target-one", title: "Native reasoning", providerId: "test", modelId: "text", effort: baseline, fastMode: false,
+        permissionMode: "ask", planMode: false })).value.sessionId;
+      const queued = fixture.host.enqueueInput({ operationId: "codex-silence", connection: fixture.connection, sessionId,
+        ...(baseline === effort ? {} : { overrides: { effort } }),
+        prompt: { text: "wait for native progress", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("backend_accepted");
+      if (effort === "medium") {
+        await adapter.tool("first", true);
+        await adapter.tool("second", true);
+        await adapter.tool("first", false);
+        await vi.advanceTimersByTimeAsync(limit + 1);
+        expect(adapter.abortCalls).toBe(0);
+        await adapter.tool("second", false);
+      }
+      await vi.advanceTimersByTimeAsync(Math.min(60_000, limit / 2));
+      await adapter.delta();
+      await vi.advanceTimersByTimeAsync(limit - 1);
+      expect(adapter.abortCalls).toBe(0);
+      expect(fixture.store.getRun(queued.value.runId).descriptor.state).toBe("running");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(adapter.abortCalls).toBe(1);
+      expect(fixture.store.getRun(queued.value.runId).descriptor).toMatchObject({
+        state: "failed", error: { code: "BACKEND_RUN_SILENCE_TIMEOUT" }
+      });
+    } finally { vi.useRealTimers(); }
+  }, 30_000);
+
   it("extends the accepted watchdog on stream deltas without scanning all runs", async () => {
     vi.useFakeTimers();
     try {
@@ -22541,8 +22583,13 @@ class RunSilenceFakeAdapter extends FakeBackendAdapter {
   abortLeavesRuntimeBusy = false;
   #context: AdapterContext | undefined;
 
-  constructor() {
-    super({ ...PI_LIKE_PROFILE, id: "run-silence-fake", streamDelayMs: 60_000 });
+  constructor(profile: FakeAdapterProfile = { ...PI_LIKE_PROFILE, id: "run-silence-fake", streamDelayMs: 60_000 }) {
+    super(profile);
+  }
+
+  async tool(callId: string, start: boolean): Promise<void> {
+    await this.context().emit(start ? { type: "tool_start", callId, name: "command", input: "{}" }
+      : { type: "tool_result", callId, name: "command", output: "done", isError: false });
   }
 
   override async send(input: PromptInput, context: AdapterContext): Promise<void> {

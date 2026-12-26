@@ -281,6 +281,8 @@ const NATIVE_SESSION_CATALOG_TTL_MS = 30_000;
 const NATIVE_SESSION_CATALOG_SNAPSHOT_TTL_MS = 10 * 60_000;
 const MAXIMUM_NATIVE_SESSION_CATALOG_SNAPSHOTS = 32;
 const DEFAULT_RUN_SILENCE_TIMEOUT_MS = 45 * 60_000;
+const CODEX_UPSTREAM_SILENCE_MS = 30 * 60_000;
+const CODEX_PERSISTENT_SILENCE_MS = 24 * 60 * 60_000;
 const DEFAULT_BACKEND_RETIREMENT_TIMEOUT_MS = 10_000;
 // The original native workspace lookup and deletion share this cleanup claim.
 const NATIVE_DERIVATION_CLEANUP_TIMEOUT_MS = 10_000;
@@ -320,6 +322,8 @@ interface ActiveSession {
   readonly adapter: BackendAdapter;
   readonly sessionId: string;
   readonly targetId: string;
+  /** Only the original live Codex attempt can pause its upstream idle clock. */
+  codexToolCalls?: { readonly generation: number; readonly attemptId: string; readonly ids: Set<string> };
   /** Private prompt identity applied when this runtime handle was activated. */
   readonly appendSystemPromptDigest: string;
   /** The index actually admitted by this runtime, even when a refresh is deferred. */
@@ -437,6 +441,7 @@ interface PendingInteraction {
 interface RunSilenceWatchdog {
   readonly sessionId: string;
   readonly generation: number;
+  readonly timeoutMs: number;
   remainingMs: number;
   sliceStartedAt: number;
   progressAt?: number;
@@ -592,6 +597,7 @@ interface CapturedModelSettings { readonly tokens: number | undefined; readonly 
 
 interface TurnOverrideLease {
   readonly fastSuppressed: boolean;
+  readonly selectedEffort?: string;
   readonly runId: string;
   readonly sessionId: string;
   readonly generation: number;
@@ -1403,7 +1409,7 @@ export class SessionHost {
     readonly interactionId: string;
   }) => Promise<void> | void) | undefined;
   readonly #monotonicNow: () => number;
-  readonly #runSilenceTimeoutMs: number;
+  readonly #runSilenceTimeoutMs: number | undefined;
   readonly #backendRetirementTimeoutMs: number;
   readonly extraDirectories: ExtraDirectoryManager;
   #scheduledWorktreeReconciliation: Promise<void> | undefined;
@@ -1679,7 +1685,7 @@ export class SessionHost {
     if (!Number.isSafeInteger(runSilenceTimeoutMs) || runSilenceTimeoutMs < 0) {
       throw new Error("Run silence timeout must be a non-negative safe integer.");
     }
-    this.#runSilenceTimeoutMs = runSilenceTimeoutMs;
+    this.#runSilenceTimeoutMs = options.runSilenceTimeoutMs;
     const backendRetirementTimeoutMs = options.backendRetirementTimeoutMs
       ?? DEFAULT_BACKEND_RETIREMENT_TIMEOUT_MS;
     if (!Number.isSafeInteger(backendRetirementTimeoutMs) || backendRetirementTimeoutMs < 1) {
@@ -1707,7 +1713,7 @@ export class SessionHost {
     this.#stopObservingVolatileStateRetirement = store.subscribe(event => this.#retireVolatileState(event));
   }
 
-  get runSilenceTimeoutMs(): number { return this.#runSilenceTimeoutMs; }
+  get runSilenceTimeoutMs(): number { return this.#runSilenceTimeoutMs ?? DEFAULT_RUN_SILENCE_TIMEOUT_MS; }
 
   get store(): OperationalStore {
     return this.#store;
@@ -10739,8 +10745,13 @@ export class SessionHost {
     const permissionModeChanged = overrides.permissionMode !== undefined &&
       overrides.permissionMode !== stored.descriptor.permissionMode;
     const planModeChanged = overrides.planMode !== undefined && overrides.planMode !== stored.descriptor.planMode;
+    const selectedEffort = overrides.effort ?? (modelChanged && stored.descriptor.effort !== undefined
+      && !this.#store.getBackend(stored.descriptor.backendId).descriptor.models.some(model => model.providerId === overrides.providerId
+        && model.modelId === overrides.modelId && model.thinkingLevels.includes(stored.descriptor.effort!))
+      ? undefined : stored.descriptor.effort);
     const lease: TurnOverrideLease = {
       fastSuppressed,
+      selectedEffort,
       runId: item.runId,
       sessionId: stored.descriptor.id,
       generation: stored.descriptor.binding.generation,
@@ -13327,14 +13338,28 @@ export class SessionHost {
       return;
     }
     const generation = stored.descriptor.binding.generation;
-    if (
-      this.acceptedRunsAwaitingProgress(sessionId).length === 0 ||
-      this.runSilenceWatchdogPaused(sessionId, generation)
-    ) return;
+    const runs = this.acceptedRunsAwaitingProgress(sessionId);
+    if (!runs.length || this.runSilenceWatchdogPaused(sessionId, generation)) return;
+    let timeoutMs = this.runSilenceTimeoutMs;
+    // The standalone supervisor owns its declared stall policy, including zero.
+    if (this.#runSilenceTimeoutMs === undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex") {
+      const tools = this.#active.get(sessionId)?.codexToolCalls;
+      const executing = tools?.generation === generation && tools.ids.size > 0
+        && runs.some(run => run.descriptor.activeAttemptId === tools.attemptId);
+      const profile = this.#sessionRuntimeControl.snapshot(sessionId, sessionRuntimeBaseline(stored.descriptor)).effective;
+      // Do not shorten the supervision window while a native tool is working.
+      const persistent = runs.some(run => {
+        const lease = this.#turnOverrideLeases.get(run.descriptor.id);
+        return (lease?.generation === generation ? lease.selectedEffort : profile?.effort) === "persistent";
+      });
+      if (persistent) timeoutMs = CODEX_PERSISTENT_SILENCE_MS;
+      else if (!executing) timeoutMs = CODEX_UPSTREAM_SILENCE_MS;
+    }
     const watchdog: RunSilenceWatchdog = {
       sessionId,
       generation,
-      remainingMs: this.#runSilenceTimeoutMs,
+      timeoutMs,
+      remainingMs: timeoutMs,
       sliceStartedAt: this.#monotonicNow()
     };
     this.#runSilenceWatchdogs.set(sessionId, watchdog);
@@ -13383,7 +13408,7 @@ export class SessionHost {
     }
     if (watchdog.progressAt === undefined) watchdog.remainingMs -= Math.max(sliceMs, elapsedMs);
     else {
-      watchdog.remainingMs = this.#runSilenceTimeoutMs - Math.max(0, now - watchdog.progressAt);
+      watchdog.remainingMs = watchdog.timeoutMs - Math.max(0, now - watchdog.progressAt);
       delete watchdog.progressAt;
     }
     if (watchdog.remainingMs > 0) {
@@ -20319,6 +20344,20 @@ export class SessionHost {
             this.touchActiveSession(sessionId);
             if (payload.type === "background_task") {
               this.trackBackgroundTask(sessionId, generation, payload, runId, attemptId, operationId);
+            }
+            if (backend.adapterKind === "codex" && attemptId && (payload.type === "tool_start" || payload.type === "tool_result")) {
+              const active = this.#active.get(sessionId);
+              if (active && !payload.nativeHistory && payload.name !== "update_plan") {
+                if (payload.type === "tool_start") {
+                  if (active.codexToolCalls?.attemptId !== attemptId || active.codexToolCalls.generation !== generation) {
+                    active.codexToolCalls = { attemptId, generation, ids: new Set() };
+                  }
+                  active.codexToolCalls.ids.add(payload.callId);
+                } else if (active.codexToolCalls?.attemptId === attemptId && active.codexToolCalls.generation === generation) {
+                  active.codexToolCalls.ids.delete(payload.callId);
+                  if (!active.codexToolCalls.ids.size) delete active.codexToolCalls;
+                }
+              }
             }
             if (streamingDelta) this.noteRunSilenceProgress(sessionId, generation);
             else this.refreshRunSilenceWatchdog(sessionId);
