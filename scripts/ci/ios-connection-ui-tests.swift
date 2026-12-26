@@ -1428,14 +1428,16 @@ final class JokoConnectionUITests: XCTestCase {
         // original file and a visible system activity before checking its lease.
         let sharedFiles = app.descendants(matching: .any).matching(NSPredicate(
             format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#))
-        let files = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label == %@ OR identifier == %@", "Save to Files", "com.apple.DocumentManagerUICore.SaveToFiles")).firstMatch
+        let savePredicate = NSPredicate(format: "label == %@ OR identifier IN %@", "Save to Files",
+            ["com.apple.DocumentManagerUICore.SaveToFiles", "com.apple.UIKit.activity.SaveToFiles"])
+        var files = app.descendants(matching: .any).matching(savePredicate).firstMatch
         // The compact sheet can retain a zero-sized Save to Files group even
         // after its real activity rows have settled. Check actual controls in
         // both rows under the PDF header, without opening any destination.
-        let activities = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label IN %@ OR identifier == %@", ["Preview", "Save to Files", "Markup", "Print", "Copy"],
-            "com.apple.DocumentManagerUICore.SaveToFiles"))
+        let activityPredicate = NSCompoundPredicate(orPredicateWithSubpredicates: [
+            savePredicate, NSPredicate(format: "label IN %@", ["Preview", "Markup", "Print", "Copy"])
+        ])
+        var activities = app.descendants(matching: .any).matching(activityPredicate)
         let window = app.windows.firstMatch
         let bounds = window.frame
         func screenFrame(_ element: XCUIElement) -> CGRect? {
@@ -1457,18 +1459,51 @@ final class JokoConnectionUITests: XCTestCase {
         }
         var observedHeader: XCUIElement?
         var observedActivity: XCUIElement?
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            for file in sharedFiles.allElementsBoundByIndex.reversed() {
-                guard let frame = screenFrame(file) else { continue }
-                let activity = activityBelow(frame)
-                guard activity != nil || actionable(close), screenFrame(file) == frame else { continue }
-                observedHeader = file
-                observedActivity = activity
-                return true
+        func observeSheet(timeout: TimeInterval) -> Bool {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                for file in sharedFiles.allElementsBoundByIndex.reversed() {
+                    guard let frame = screenFrame(file) else { continue }
+                    let activity = activityBelow(frame)
+                    guard activity != nil || actionable(close), screenFrame(file) == frame else { continue }
+                    observedHeader = file
+                    observedActivity = activity
+                    return true
+                }
+                return false
+            }, object: nil)
+            return XCTWaiter.wait(for: [visible], timeout: timeout) == .completed
+        }
+        func resolveActivities() {
+            let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let owner: XCUIApplication = !app.descendants(matching: .any).matching(savePredicate).firstMatch.exists
+                && system.descendants(matching: .any).matching(savePredicate).firstMatch.exists ? system : app
+            files = owner.descendants(matching: .any).matching(savePredicate).firstMatch
+            activities = owner.descendants(matching: .any).matching(activityPredicate)
+        }
+        var visible = observeSheet(timeout: 10)
+        if !visible {
+            resolveActivities()
+            // On a compact iOS sheet accessibility can expose only the file
+            // heading. Expand that exact sheet, never a share destination.
+            // Recognition is only for the drag. The native controls, lease,
+            // dismissal and original task must still pass every check.
+            if !files.exists && !close.exists,
+               let first = protectedShareHeading(in: bounds),
+               let second = protectedShareHeading(in: bounds),
+               abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3,
+               sharedFiles.allElementsBoundByIndex.contains(where: {
+                   guard let frame = screenFrame($0) else { return false }
+                   return frame.insetBy(dx: -6, dy: -6).contains(CGPoint(x: second.midX, y: second.midY))
+               }) {
+                let top = window.coordinate(withNormalizedOffset: .zero)
+                let start = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: second.midY - bounds.minY))
+                let end = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: bounds.height * 0.22))
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+                resolveActivities()
             }
-            return false
-        }, object: nil)
-        guard XCTWaiter.wait(for: [visible], timeout: 25) == .completed, let sharedFile = observedHeader else {
+            visible = observeSheet(timeout: 25)
+        }
+        guard visible, let sharedFile = observedHeader else {
             XCTFail("The encrypted PDF must have a visible activity or Close. Headers \(sharedFiles.count), activities \(activities.count), Files \(files.exists), Close \(close.exists).")
             return
         }
@@ -1516,6 +1551,31 @@ final class JokoConnectionUITests: XCTestCase {
         wait(title, "exists == true")
         let after = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/after", method: "POST"))
         XCTAssertEqual(after["verified"], "true", "Opening, rejecting, unlocking and sharing must leave the original Runs intact.")
+    }
+
+    private func protectedShareHeading(in bounds: CGRect) -> CGRect? {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        do { try VNImageRequestHandler(cgImage: image).perform([request]) }
+        catch { return nil }
+        let lines = (request.results ?? []).compactMap { observation -> (text: String, frame: CGRect)? in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let box = observation.boundingBox
+            let frame = CGRect(x: bounds.minX + box.minX * bounds.width, y: bounds.minY + (1 - box.maxY) * bounds.height,
+                               width: box.width * bounds.width, height: box.height * bounds.height)
+            return (text, frame)
+        }
+        let headers = lines.filter { ($0.text == "protected-reading" || $0.text == "protected-reading.pdf")
+            && $0.frame.minY > bounds.midY && $0.frame.maxY < bounds.minY + bounds.height * 0.8 }
+        guard headers.count == 1, let header = headers.first?.frame,
+              let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.minY > header.maxY }),
+              lines.contains(where: { $0.text == "Save to Files" && $0.frame.minY > pdf.frame.maxY }),
+              lines.contains(where: { ["Copy", "Markup", "Print"].contains($0.text) && $0.frame.minY > pdf.frame.maxY })
+        else { return nil }
+        return header
     }
 
     private func checkOriginalGroupPhotos() throws {
