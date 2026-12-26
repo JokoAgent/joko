@@ -28,6 +28,63 @@ async function initializedRepository(prefix: string): Promise<string> {
 }
 
 describe("WorkspaceService Git Review backend", () => {
+  it("reports the original Git write while background hooks still hold commit and push pipes", async () => {
+    const root = await initializedRepository("joko-review-hook-");
+    const remote = await makeTestDirectory(join(tmpdir(), "joko-review-hook-bare-"));
+    const service = new WorkspaceService();
+    const marker = (name: string) => join(root, ".git", name);
+    const hooks = ["post-commit", "pre-push"];
+    try {
+      await git(remote, "init", "--bare", "--quiet");
+      await git(root, "remote", "add", "origin", remote);
+      await git(root, "checkout", "-b", "review");
+      await git(root, "config", "core.hooksPath", ".git/hooks");
+      await git(root, "commit", "--allow-empty", "-m", "base");
+      await writeFile(join(root, "proof.txt"), "confirmed bytes\n");
+      await git(root, "add", "--", "proof.txt");
+      for (const hook of hooks) {
+        await writeFile(marker("hooks/" + hook), [
+          "#!/bin/sh", "echo started > .git/" + hook + "-started",
+          "(", "  trap '' PIPE", "  n=0", "  while test ! -f .git/release && test $n -lt 160; do",
+          "    sleep 0.05", "    n=$((n + 1))",
+          // One child is quiet. The other exercises the upper bound on draining.
+          hook === "pre-push" ? "    echo progress >&2" : "",
+          "  done", "  echo finished > .git/" + hook + "-finished", ") </dev/null &", "exit 0", ""
+        ].join("\n"), { mode: 0o755 });
+      }
+      await service.register({ id: "hooks", root, displayName: "Hooks", trusted: true });
+      const staged = await service.gitReviewDiff("hooks", { source: "staged" });
+      await writeFile(marker("hooks/pre-commit"), "#!/bin/sh\necho declined >&2\nexit 1\n", { mode: 0o755 });
+      await expect(service.commitGitReview("hooks", { message: "denied", expectedRepositoryRevision: staged.repositoryRevision }))
+        .rejects.toMatchObject({ kind: "apply_failed" });
+      expect(await git(root, "rev-parse", "HEAD")).toBe(staged.headRevision);
+      await rm(marker("hooks/pre-commit"));
+      const commit = await service.commitGitReview("hooks", { message: "review", expectedRepositoryRevision: staged.repositoryRevision });
+      expect(await git(root, "rev-parse", "HEAD")).toBe(commit.headRevision);
+      expect((await readFile(marker("post-commit-started"), "utf8")).trim()).toBe("started");
+      await expect(readFile(marker("post-commit-finished"))).rejects.toMatchObject({ code: "ENOENT" });
+      const pushed = await service.pushGitReview("hooks", { expectedRepositoryRevision: commit.repositoryRevision,
+        expectedHeadRevision: commit.headRevision, remote: "origin", remoteRef: "refs/heads/review" });
+      expect(pushed.kind).toBe("pushed");
+      expect(await git(remote, "rev-parse", "refs/heads/review")).toBe(commit.headRevision);
+      expect((await readFile(marker("pre-push-started"), "utf8")).trim()).toBe("started");
+      await expect(readFile(marker("pre-push-finished"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await writeFile(marker("release"), "");
+      await service.close();
+      try {
+        for (const hook of hooks) {
+          if (await readFile(marker(hook + "-started")).catch(() => undefined)) {
+            await expect.poll(() => readFile(marker(hook + "-finished"), "utf8").catch(() => ""), { timeout: 5_000 })
+              .toContain("finished");
+          }
+        }
+      } finally {
+        await Promise.all([root, remote].map(path => rm(path, { recursive: true, force: true, maxRetries: 5 })));
+      }
+    }
+  }, 60_000);
+
   it("keeps local Review on its registered repository under inherited Git overrides", async () => {
     const root = await initializedRepository("joko-review-inherited-");
     const service = new WorkspaceService();

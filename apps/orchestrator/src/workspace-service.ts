@@ -2218,7 +2218,8 @@ export class WorkspaceService {
         throw new WorkspaceGitReviewError("There are no staged changes to commit.", "invalid");
       }
       try {
-        await runProcess(this.#gitExecutable, ["commit", "-F", "-"], workspace.root, 120_000, 4 * 1024 * 1024, new Set([0]), message);
+        await runProcess(this.#gitExecutable, ["commit", "-F", "-"], workspace.root, 120_000, 4 * 1024 * 1024,
+          new Set([0]), message, "git-write");
       } catch {
         throw new WorkspaceGitReviewError("Git commit failed.", "apply_failed");
       }
@@ -2288,7 +2289,7 @@ export class WorkspaceService {
           workspace.root,
           120_000,
           4 * 1024 * 1024,
-          new Set([0, 1, 128])
+          new Set([0, 1, 128]), undefined, "git-write"
         );
         if (forced.exitCode !== 0) {
           if (isForceLeaseRejection(forced)) {
@@ -2307,7 +2308,7 @@ export class WorkspaceService {
           workspace.root,
           120_000,
           4 * 1024 * 1024,
-          new Set([0, 1, 128])
+          new Set([0, 1, 128]), undefined, "git-write"
         );
         if (pushed.exitCode !== 0) {
           if (!isNonFastForwardRejection(pushed)) {
@@ -4397,7 +4398,8 @@ async function runProcess(
   timeoutMs: number,
   maximumOutput: number,
   accepted = new Set([0]),
-  stdin?: string | Buffer
+  stdin?: string | Buffer,
+  completion: "close" | "git-write" = "close"
 ): Promise<ProcessResult> {
   return new Promise((resolvePromise, reject) => {
     const isolated = isolatedLocalProcess(executable, args);
@@ -4411,11 +4413,23 @@ async function runProcess(
     const stderr: Buffer[] = [];
     let bytes = 0;
     let settled = false;
-    const fail = (error: Error): void => {
-      if (settled) return;
+    let quiet: NodeJS.Timeout | undefined;
+    let drain: (() => void) | undefined;
+    const cleanup = (): void => {
       settled = true;
       clearTimeout(timer);
-      try { child.kill(); } catch { /* ignore */ }
+      clearTimeout(quiet);
+      if (completion === "git-write") {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }
+    };
+    const fail = (error: Error): void => {
+      if (settled) return;
+      cleanup();
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill(); } catch { /* ignore */ }
+      }
       reject(error);
     };
     const collect = (target: Buffer[]) => (chunk: Buffer): void => {
@@ -4426,17 +4440,17 @@ async function runProcess(
         return;
       }
       target.push(chunk);
+      drain?.();
     };
     child.stdout?.on("data", collect(stdout));
     child.stderr?.on("data", collect(stderr));
     child.stdin?.on("error", () => undefined);
     child.on("error", (error) => fail(error));
     if (stdin !== undefined) child.stdin?.end(stdin, "utf8");
-    const timer = setTimeout(() => fail(new Error(`Process timed out after ${timeoutMs} ms.`)), timeoutMs);
-    child.on("close", (code) => {
+    let timer = setTimeout(() => fail(new Error(`Process timed out after ${timeoutMs} ms.`)), timeoutMs);
+    const finish = (code: number | null): void => {
       if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      cleanup();
       const result = {
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: Buffer.concat(stderr).toString("utf8"),
@@ -4444,6 +4458,22 @@ async function runProcess(
       };
       if (!accepted.has(result.exitCode)) reject(new Error(`${executable} failed (${result.exitCode}): ${result.stderr.trim()}`));
       else resolvePromise(result);
+    };
+    child.once("close", finish);
+    // A hook can leave its pipes open after Git has committed or published the
+    // object. Drain buffered porcelain and errors without waiting for the hook.
+    if (completion === "git-write") child.once("exit", code => {
+      if (settled) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => setImmediate(() => finish(code)), 2_000);
+      drain = () => {
+        clearTimeout(quiet);
+        const observed = bytes;
+        quiet = setTimeout(() => setImmediate(() => {
+          if (bytes === observed) finish(code);
+        }), 100);
+      };
+      drain();
     });
   });
 }
