@@ -20050,6 +20050,25 @@ export class OperationalStore {
     `).all(scheduleId, firedAt, normalizeLimit(limit, 32)) as Row[]).map(scheduleRunFromRow);
   }
 
+  /** A schedule may be executing before a Run or a Queue item exists. Include
+   * durable occurrences, unattributed history and the actual dispatched task. */
+  hasWorktreeScheduleExecution(sessionId: string): boolean {
+    this.assertOpen();
+    const id = nonBlank(sessionId, "Session ID");
+    return this.database.prepare(`
+      SELECT 1 FROM schedule_runtime_occurrences o
+      LEFT JOIN schedules s ON s.id = o.schedule_id
+      LEFT JOIN schedule_run_history h ON h.run_id = o.run_id
+      WHERE s.id IS NULL OR s.session_id = ? OR h.session_id = ?
+      UNION ALL
+      SELECT 1 FROM schedule_run_history h
+      LEFT JOIN schedules s ON s.id = h.schedule_id
+      WHERE h.finished_at IS NULL AND lower(h.status) IN ('running','queued','precheck','starting')
+        AND (s.id IS NULL OR s.session_id = ? OR h.session_id = ?)
+      LIMIT 1
+    `).get(id, id, id, id) !== undefined;
+  }
+
   listQueuedScheduleRuns(): ScheduleRunRecord[] {
     this.assertOpen();
     return (this.database.prepare(

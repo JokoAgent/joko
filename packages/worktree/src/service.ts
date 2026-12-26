@@ -786,6 +786,12 @@ export class EphemeralWorktreeService {
         await verifyHibernateBytes(original, source.head, sha, control);
         await checkSource(options.lastFileActivityCutoff);
         if (!await this.#sourceSnapshotStillCurrent(original, source.head, sha, control)) throw dirtyHibernation();
+        if (options.quiesce) {
+          await options.quiesce();
+          await checkSource(options.lastFileActivityCutoff);
+          if (!await this.#sourceSnapshotStillCurrent(original, source.head, sha, control)) throw dirtyHibernation();
+          await verifyHibernateBytes(original, source.head, sha, control);
+        }
         if (sha) {
           await this.#recordDirtyArchive(original, sha, control, undefined, source.history);
           await runGit(["update-ref", snapshotRefFor(original.sessionId), sha, ""], original.repositoryRoot, control);
@@ -2920,7 +2926,8 @@ function preservedEntry(entry: ManagedWorktreeEntry, updatedAt: number): Managed
 class RecycleInUseError extends Error {}
 
 function dirtyHibernation(): WorktreeServiceError {
-  return new WorktreeServiceError("SESSION_CONFLICT", "The checkout has uncommitted changes or could not be verified clean for hibernation.");
+  return new WorktreeServiceError("SESSION_CONFLICT", "The checkout has uncommitted changes or could not be verified clean for hibernation.",
+    { hibernation: "dirty" });
 }
 
 function recycleRecord(entry: ManagedWorktreeEntry): WorktreeRecycleRecord {

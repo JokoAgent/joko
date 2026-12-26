@@ -31,6 +31,9 @@ import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
 import { SessionHost } from "./session-host.js";
+import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { defaultScheduleExtensionSnapshot, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import {
   readWorktreeMergedRefreshNotice,
   SCHEDULED_WORKTREE_OWNER_SETTING_KEY,
@@ -46,7 +49,7 @@ afterEach(async () => {
 });
 
 describe("SessionWorktreeCoordinator lifecycle", () => {
-  async function createProjectFixture() {
+  async function createProjectFixture(hasSessionTerminals: (id: string) => boolean = () => false) {
     const root = await mkdtemp(join(tmpdir(), "joko-cancel-create-"));
     const repositoryRoot = await createRepository(join(root, "project"));
     const store = new OperationalStore(join(root, "store.db"));
@@ -56,7 +59,8 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     const service = new EphemeralWorktreeService({ storageRoot });
     const worktrees = new SessionWorktreeCoordinator({ store, workspaces, storageRoot, service });
     const adapter = new TargetCaptureAdapter();
-    const host = new SessionHost(store, artifacts, [adapter], { worktrees });
+    const host = new SessionHost(store, artifacts, [adapter], { worktrees, hasSessionTerminals });
+    worktrees.setSessionActivityProbe(id => host.isSessionActive(id));
     cleanups.push(async () => {
       await host.dispose().catch(() => undefined);
       worktrees.dispose();
@@ -91,6 +95,126 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     });
     return { client, request, auth, foreign, adapter, service, repositoryRoot, workspaces, host, worktrees, transport, store };
   }
+
+  async function hibernationFixture() {
+    const terminals = new Set<string>();
+    const f = await createProjectFixture(id => terminals.has(id));
+    const { host, store, client, request, auth, service, repositoryRoot } = f;
+    await git(repositoryRoot, ["config", "core.autocrlf", "false"]);
+    const owner = store.getConnection("owner");
+    const { sessionId: caller } = (await host.createSession({ operationId: "create-owner", connection: owner, targetId: "project",
+      title: "Owner", fastMode: false, permissionMode: "ask", planMode: false })).value;
+    const result = await client.submitOperation(request("create-hibernation", "Idle project"), auth);
+    expect(result.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const lease = service.snapshot().active[0]!, { sessionId, path } = lease;
+    const helper = new SessionHelperToolBridgeProvider({ store, host: () => host });
+    const root = { sessionId: caller, targetId: "project", generation: store.getSession(caller).descriptor.binding.generation,
+      localProductScope: true as const, assertCurrent: () => store.authorizeConnection(owner.id, owner.authKeyDigest), assertNativeRoot: () => {} };
+    const hibernate = (args: Record<string, unknown> = {}, authority: Partial<typeof root> = {}) =>
+      helper.callTool("call_tool", { name: "hibernate_task_worktree", args: { session_id: sessionId, ...args } },
+        undefined, { ...root, ...authority });
+    const schedule = {
+      id: "original-schedule", name: "Resume original", backendId: f.adapter.id, targetId: "project", sessionId, sessionMode: "bound" as const,
+      kind: "manual" as const, timezone: "UTC", enabled: true, prompt: { text: "Continue on the original checkout", images: [], files: [], mentions: [], disposition: "prompt" as const },
+      executionSnapshot: withScheduleExtensionSnapshot({ permissionMode: "ask", planMode: false, useWorktree: false,
+        refreshWorktreeRemote: false, extraDirectoryIds: [] }, defaultScheduleExtensionSnapshot()),
+      overlapPolicy: "queue" as const, misfirePolicy: "skip" as const
+    };
+    return { ...f, hibernate, lease, sessionId, path, owner, root, caller, helper, terminals, schedule };
+  }
+
+  test.each(["Connect message", "task helper", "bound schedule"])("wakes a hibernated task for the original %s without changing its branch or task",
+    { timeout: 110_000 }, async route => {
+    const { hibernate, lease, sessionId, path, store, workspaces, helper, root, host, adapter, client, auth, owner, schedule } = await hibernationFixture();
+    const initial = store.getSession(sessionId).descriptor, binding = initial.worktree!;
+    if (route === "bound schedule") store.upsertSchedule(schedule);
+    await writeFile(join(path, "tracked.txt"), "staged\n");
+    await git(path, ["add", "tracked.txt"]);
+    await writeFile(join(path, "tracked.txt"), "working\n");
+    await writeFile(join(path, "untouched.txt"), "untracked\n");
+    const closed = vi.spyOn(adapter, "closeSession");
+    await host.resume(sessionId);
+    expect((await hibernate({ require_clean: true })).structuredContent).toMatchObject({ ok: false, errorCode: "WORKTREE_DIRTY" });
+    expect(closed).not.toHaveBeenCalled();
+    const response = await hibernate();
+    expect(response.structuredContent).toMatchObject({ ok: true, data: {
+      session_id: sessionId, worktree_path: path, base_repo: lease.repositoryRoot, branch: lease.branch, source_branch: lease.source.ref,
+      snapshot_head: lease.source.commit, dirty_archived: true, already_hibernated: false, restorable: true
+    } });
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(host.isSessionActive(sessionId)).toBe(false);
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, binding: initial.binding,
+      worktree: { state: "preserved", leaseId: lease.id } });
+    expect(workspaces.listRegistrations().some(workspace => workspace.id === binding.workspaceId)).toBe(false);
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await hibernate()).structuredContent).toMatchObject({ ok: true, data: { already_hibernated: true, dirty_archived: true } });
+    expect((await hibernate({ require_clean: true })).structuredContent).toMatchObject({ ok: false, errorCode: "WORKTREE_DIRTY" });
+    expect(store.listQueueItems({ sessionId })).toHaveLength(0);
+    expect(adapter.sendRoots).toHaveLength(0);
+    if (route === "Connect message") {
+      const request = create(contract.SubmitOperationRequestSchema, {
+        operationId: "wake-original-checkout", connectionId: owner.id,
+        mutation: { preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: BigInt(initial.binding.generation) }],
+          payload: { case: "sendInput", value: { sessionId, deliveryMode: contract.QueueDeliveryMode.PROMPT,
+            input: { parts: [{ content: { case: "text", value: "continue here" } }] } } } }
+      });
+      const first = await client.submitOperation(request, auth);
+      expect(first.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect((await client.submitOperation(request, auth)).operation?.result).toEqual(first.operation?.result);
+    } else if (route === "task helper") {
+      expect((await helper.callTool("call_tool", { name: "send_to_session", args: { target_session_id: sessionId, message: "resume" } },
+        undefined, root)).structuredContent).toMatchObject({ ok: true, data: { target_session_id: sessionId, worktree_path: path } });
+    } else {
+      const scheduler = new ScheduleCoordinator(store, host);
+      cleanups.push(() => scheduler.stop());
+      const result = await scheduler.runNowWithResult(schedule.id, "wake-scheduled-task");
+      expect(result, JSON.stringify(store.findScheduleRunByRunId(result.runId)?.detail)).toMatchObject({ status: "queued", sessionId });
+    }
+    await eventually(() => adapter.observedTrackedContents.length > 0);
+    expect(adapter.sendRoots).toEqual([resolve(path)]);
+    expect(adapter.observedTrackedContents).toEqual(["working\n"]);
+    expect(await git(path, ["show", ":tracked.txt"])).toBe("staged\n");
+    expect(await readFile(join(path, "untouched.txt"), "utf8")).toBe("untracked\n");
+    expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ id: binding.workspaceId, root: resolve(path) }));
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, worktree: { state: "active", leaseId: lease.id, branch: lease.branch } });
+    expect(readWorktreeMergedRefreshNotice(store, sessionId)).toBeUndefined();
+  });
+
+  test("hibernation protects caller authority, terminals, standalone schedule aliases and writes during runtime retirement",
+    { timeout: 95_000 }, async () => {
+    const { hibernate, sessionId, path, store, host, root, caller, terminals, schedule, adapter, service, workspaces, lease } = await hibernationFixture();
+    const invoke = async (...parameters: Parameters<typeof hibernate>) => (await hibernate(...parameters)).structuredContent;
+    expect(await invoke({ session_id: caller })).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(await invoke({ session_id: "peer::" + sessionId })).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(await invoke({ require_clean: "false" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(await invoke({}, { assertNativeRoot: undefined })).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(await invoke({}, { localProductScope: undefined })).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(await invoke({}, { generation: root.generation + 1 })).toMatchObject({ errorCode: "STALE_SCOPE" });
+    terminals.add(sessionId);
+    expect(await invoke()).toMatchObject({ errorCode: "TASK_BUSY" });
+    terminals.clear();
+    const alias = join(dirname(lease.repositoryRoot), "checkout-alias");
+    await symlink(path, alias, process.platform === "win32" ? "junction" : "dir");
+    store.upsertTarget({ ...store.getTarget("project").descriptor, id: "borrowed", workspaceRoot: alias });
+    store.upsertSchedule({ ...schedule, targetId: "borrowed", sessionMode: "fresh", sessionId: undefined, enabled: false });
+    expect(await invoke()).toMatchObject({ errorCode: "WORKTREE_BUSY" });
+    store.deleteSchedule(schedule.id);
+    await workspaces.register({ id: "borrowed", root: path, trusted: true, displayName: "Other owner" });
+    expect(await invoke()).toMatchObject({ errorCode: "WORKTREE_BUSY" });
+    workspaces.unregister("borrowed");
+    await host.resume(sessionId);
+    const close = adapter.closeSession.bind(adapter);
+    vi.spyOn(adapter, "closeSession").mockImplementationOnce(async (binding, context) => {
+      await close(binding, context);
+      await writeFile(join(path, "after.txt"), "late write\n");
+    });
+    expect(await invoke({ require_clean: true })).toMatchObject({ ok: false });
+    expect(await readFile(join(path, "after.txt"), "utf8")).toBe("late write\n");
+    expect(service.snapshot().active).toEqual([lease]);
+    expect(store.getSession(sessionId).descriptor.worktree?.state).toBe("active");
+    expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ root: resolve(path) }));
+    expect(service.listRecycleStatus()).toHaveLength(0);
+  });
 
   test("binds a trusted sparse profile to the exact Connect task through archive and restore", { timeout: 65_000 }, async () => {
     const { client, request, auth, service, repositoryRoot, host, worktrees, transport, store } = await createProjectFixture();

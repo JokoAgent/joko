@@ -207,6 +207,8 @@ export interface WorktreeHibernateOptions extends WorktreeCallOptions {
   readonly requireClean?: boolean;
   /** Automatic project maintenance also protects newly changed files. */
   readonly lastFileActivityCutoff?: number;
+  /** Retire an idle runtime only after the checkout passed lossless capture preflight. */
+  readonly quiesce?: () => Promise<void>;
   /** Revalidate current task, physical aliases, pending schedules and live owners under the checkout lock. */
   readonly checkReferences: (lease: WorktreeLease) => Promise<boolean>;
 }

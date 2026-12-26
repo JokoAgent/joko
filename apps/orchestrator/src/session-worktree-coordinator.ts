@@ -243,6 +243,7 @@ export class SessionWorktreeCoordinator {
   readonly #remoteOwner: RemoteWorktreeOwnerPort | undefined;
   readonly #activeBindings = new Map<string, SessionWorktreeBinding>();
   readonly #sendRestores = new Map<string, { manualRestoreRequested: boolean }>();
+  readonly #pendingWakeRegistration = new Map<string, SessionWorktreeBinding>();
   #initialized = false;
   #recycleSafetyCheck: SessionWorktreeRecycleSafetyCheck | undefined;
   #recycleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1365,6 +1366,118 @@ export class SessionWorktreeCoordinator {
     clearWorktreeMergedRefreshNotice(this.#store, receipt.replacedSessionId);
   }
 
+  isHibernated(sessionId: string, binding: SessionWorktreeBinding | undefined): boolean {
+    if (!this.#initialized || !binding || binding.remote || binding.state !== "preserved") return false;
+    const pending = this.#pendingWakeRegistration.get(sessionId);
+    return this.#service.isHibernatingExact(exactLeaseFor(sessionId, binding))
+      || !!pending && samePersistedBinding(pending, binding)
+        && this.#service.snapshot().active.some(lease => lease.sessionId === sessionId && sameLease(lease, { ...binding, state: "active" }));
+  }
+
+  /** A bound, idle schedule wakes its original task. Independent schedules,
+   * including disabled ones, have no such guarantee. Check both name and real path. */
+  async #canHibernate(lease: WorktreeLease, binding: SessionWorktreeBinding): Promise<boolean> {
+    const { sessionId } = lease;
+    const roots = () => {
+      const directories = new Set<string>();
+      for (const schedule of this.#store.listSchedules()) {
+        if (schedule.sessionId === sessionId && schedule.sessionMode !== "fresh") continue;
+        const target = this.#store.getTarget(schedule.targetId).descriptor;
+        if (!target.remoteWorkspace) directories.add(target.workspaceRoot);
+      }
+      for (const workspace of this.#workspaces.listRegistrations()) {
+        if (workspace.id !== binding.workspaceId && !workspace.remote) directories.add(workspace.root);
+      }
+      return directories;
+    };
+    const safe = () => !this.#recycleStopped && !this.#store.hasWorktreeScheduleExecution(sessionId)
+      && !this.#store.findPendingSessionLifecycleCleanup(sessionId) && !this.#store.findPendingScheduleDeletionCleanupForSession(sessionId)
+      && !this.#store.listUnadoptedNativeSessionDerivations().some(derivation => derivation.sessionId === sessionId
+        || derivation.sourceSessionId === sessionId || derivation.worktree?.leaseId === lease.id)
+      && !this.#store.listPendingPortableReplacementCleanups().some(replacement => replacement.replacedSessionId === sessionId)
+      && !new SessionRuntimeHandoffStore(this.#store).hasOpenCreation(sessionId, lease.path);
+    if (!safe() || await this.#hasPhysicalLiveReference(lease)) return false;
+    const checked = roots(), physical = await physicalPath(lease.path);
+    for (const other of checked) {
+      if (localPathWithin(lease.path, other) || localPathWithin(physical, await physicalPath(other))) return false;
+    }
+    const result = await this.#cleanup.inspectLiveWorktreeProtection(lease.path, new Map(), { sessionId, leaseId: lease.id });
+    return result.protectedReason === null && safe() && [...roots()].every(path => checked.has(path));
+  }
+
+  async hibernate(session: StoredSession, options: WorktreeCallOptions & {
+    readonly requireClean: boolean;
+    readonly lastFileActivityCutoff?: number;
+    readonly assertEligible: () => void;
+    readonly quiesce: () => Promise<void>;
+  }) {
+    this.#requireInitialized();
+    const { id, worktree: binding, targetId } = session.descriptor;
+    const target = this.#store.getTarget(targetId);
+    const conflict = () => new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    if (!binding || binding.remote || session.descriptor.archived || session.descriptor.deletedAt !== undefined
+      || !target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)
+      || (binding.state === "active" ? this.activeWorkspacePath(id, binding) === undefined : !this.isHibernated(id, binding))) throw conflict();
+    const exact = exactLeaseFor(id, binding);
+    const sameOwner = () => {
+      const current = this.#store.findSession(id)?.descriptor;
+      return !!current && current.targetId === targetId && current.binding.generation === session.descriptor.binding.generation
+        && !current.archived && current.deletedAt === undefined && !!current.worktree && samePersistedBinding(current.worktree, binding);
+    };
+    let verifiedRevision: bigint | undefined;
+    const assertCurrent = () => {
+      options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+      if (this.#recycleStopped) throw conflict();
+      const revision = this.#store.readRevision();
+      if (verifiedRevision !== revision) {
+        if (this.#store.getTarget(targetId).revision !== target.revision || !sameOwner()) throw conflict();
+        options.assertEligible();
+        verifiedRevision = revision;
+      }
+    };
+    assertCurrent();
+    let retired = false;
+    try {
+      const result = await this.#service.hibernateExact(exact, {
+        ...options,
+        assertCurrent,
+        quiesce: async () => {
+          assertCurrent();
+          await options.quiesce();
+          assertCurrent();
+          options.assertEligible();
+          // A still-open writer must revalidate its original registration.
+          this.#workspaces.unregister(binding.workspaceId);
+          retired = true;
+        },
+        checkReferences: async lease => {
+          options.assertEligible();
+          if (!sameLease(lease, { ...binding, state: "active" }) || !await this.#canHibernate(lease, binding)) return false;
+          options.assertEligible();
+          return true;
+        }
+      });
+      assertCurrent();
+      if (!result.ok) throw new WorktreeServiceError(result.error.code, result.error.message, result.error.details);
+      return { ...result.value, binding };
+    } finally {
+      // Reconcile physical ownership even if the request was cancelled after
+      // capture. No second destructive operation is scheduled by this path.
+      if (this.#service.isHibernatingExact(exact)) {
+        const active = this.#activeBindings.get(id);
+        if (active && samePersistedBinding(active, binding)) this.#activeBindings.delete(id);
+        if (binding.state === "active" && sameOwner()) {
+          this.#store.updateSessionWorktreeState(id, "preserved");
+          clearWorktreeMergedRefreshNotice(this.#store, id);
+        }
+      } else if (retired && binding.state === "active" && sameOwner() && this.activeWorkspacePath(id, binding)
+        && !this.#recycleStopped && this.#store.getTarget(targetId).revision === target.revision) {
+        await this.#registerWorkspace(session, binding);
+      }
+    }
+  }
+
   async archive(sessionId: string): Promise<void> {
     this.#requireInitialized();
     const session = this.#store.getSession(sessionId);
@@ -1456,6 +1569,7 @@ export class SessionWorktreeCoordinator {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
     if (binding === undefined) return undefined;
+    const waking = !session.descriptor.archived && this.isHibernated(sessionId, binding);
     const target = this.#store.getTarget(session.descriptor.targetId);
     const assertCurrent = (): void => {
       options?.assertCurrent?.();
@@ -1527,11 +1641,16 @@ export class SessionWorktreeCoordinator {
         } satisfies StoredWorktreeMergedRefreshNotice);
       }
       this.#activeBindings.set(sessionId, this.#store.getSession(sessionId).descriptor.worktree!);
+      this.#pendingWakeRegistration.delete(sessionId);
       return mergedRefresh;
     } catch (error) {
       clearWorktreeMergedRefreshNotice(this.#store, sessionId);
       this.#workspaces.unregister(binding.workspaceId);
-      if (binding.remote === undefined) {
+      if (waking) {
+        // The exact checkout has already been recovered. Preserve it for an
+        // authorized registration retry instead of recapturing changed data.
+        this.#pendingWakeRegistration.set(sessionId, binding);
+      } else if (binding.remote === undefined) {
         await this.#service.release(sessionId, { retainForRestore: true }).catch(() => undefined);
       }
       this.#activeBindings.delete(sessionId);

@@ -21616,12 +21616,22 @@ async function dispatchMutation(
       const interruptedSsh = sendingSession.archived && worktree?.state === "active" && worktree.remote?.binding.kind === "ssh"
         ? { worktree, binding: worktree.remote.binding, targetRevision: dependencies.store.getTarget(sendingSession.targetId).revision }
         : undefined;
-      const needsWorkspaceRestore = sendingSession.archived && (worktree?.state === "preserved" || interruptedSsh !== undefined);
+      const waking = !sendingSession.archived && worktree?.state === "preserved"
+        && dependencies.sessionWorktrees?.isHibernated(sendingSession.id, worktree) === true;
+      const needsWorkspaceRestore = waking || sendingSession.archived && (worktree?.state === "preserved" || interruptedSsh !== undefined);
       if (starterEventId !== undefined && needsWorkspaceRestore) throw new ConnectError("The original Partner opening is no longer available.", Code.FailedPrecondition);
       const messageHooks = dependencies.extensionMessageHooks;
       const sessionId = payload.value.sessionId;
       const assertRestorable = (store: OperationalStore) => {
         host.assertArchivedSessionSendRestorable(sessionId);
+        if (waking) {
+          const current = store.getSession(sessionId).descriptor;
+          if (current.archived || current.deletedAt !== undefined || current.targetId !== sendingSession.targetId
+            || current.backendId !== sendingSession.backendId || current.worktree?.leaseId !== worktree.leaseId
+            || operationBodyHash(current.binding) !== operationBodyHash(sendingSession.binding)) {
+            throw new StoreError("The hibernated task changed before sending.");
+          }
+        }
         if (interruptedSsh === undefined) return;
         const current = store.getSession(sessionId).descriptor;
         const target = store.getTarget(sendingSession.targetId);
@@ -21691,6 +21701,10 @@ async function dispatchMutation(
             }
             await screen?.();
             assertRestorable(dependencies.store);
+            if (waking) {
+              await host.wakeHibernatedWorktree(sendingSession, assertSendCurrent);
+              return;
+            }
             if (dependencies.sessionWorktrees === undefined) throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
             await dependencies.sessionWorktrees.restore(payload.value.sessionId, {
               startFreshWhenMerged: true,

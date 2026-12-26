@@ -2655,6 +2655,7 @@ export async function createOrchestratorApplication(
     },
     onServiceInteractionOpened: (input) => { partnerGroupRuntime?.interactionChanged(input.sessionId); return messaging?.onInteractionOpened(input); },
     onServiceInteractionSettled: (input) => { partnerGroupRuntime?.interactionChanged(input.sessionId); return messaging?.onInteractionSettled(input); },
+    hasSessionTerminals: (sessionId) => terminals.hasActiveTerminals(sessionId),
     closeSessionTerminals: (sessionId) => terminals.closeSession(sessionId)
   });
   let hostedAgentAutoReview: ReturnType<typeof createHostedAgentAutoReviewer> | undefined;

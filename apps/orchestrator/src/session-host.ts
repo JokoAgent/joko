@@ -1328,6 +1328,7 @@ export class SessionHost {
   readonly #freezeToolPolicies: ((sessionId: string, targetId: string) => void) | undefined;
   readonly #onSessionRuntimeClosed: ((sessionId: string) => void) | undefined;
   readonly #closeSessionTerminals: ((sessionId: string) => Promise<void>) | undefined;
+  readonly #hasSessionTerminals: ((sessionId: string) => boolean) | undefined;
   readonly #worktrees: SessionWorktreeCoordinator | undefined;
   readonly #usageOwnerId: string;
   readonly #usageMoneyKind: (
@@ -1513,6 +1514,7 @@ export class SessionHost {
       readonly onSessionRuntimeClosed?: (sessionId: string) => void;
       /** Confirm user-owned interactive processes before releasing a Session workspace. */
       readonly closeSessionTerminals?: (sessionId: string) => Promise<void>;
+      readonly hasSessionTerminals?: (sessionId: string) => boolean;
       readonly worktrees?: SessionWorktreeCoordinator;
       readonly monotonicNow?: () => number;
       /** Consecutive accepted-Run silence before fail-closed recovery; 0 disables. */
@@ -1629,6 +1631,7 @@ export class SessionHost {
     this.#assertPrewarmResources = options.assertPrewarmResources;
     this.#onSessionRuntimeClosed = options.onSessionRuntimeClosed;
     this.#closeSessionTerminals = options.closeSessionTerminals;
+    this.#hasSessionTerminals = options.hasSessionTerminals;
     this.#worktrees = options.worktrees;
     this.#usageOwnerId = options.usageOwnerId ?? "orchestrator";
     this.#usageMoneyKind = options.usageMoneyKind ?? (() => "actual-cost");
@@ -4926,10 +4929,36 @@ export class SessionHost {
   }
 
   /** Called inside the caller's authorized Store transaction; no adapter effects run here. */
+  async wakeHibernatedWorktree(original: SessionDescriptor, assertCaller: () => void, signal?: AbortSignal): Promise<void> {
+    const { id, worktree } = original, worktrees = this.#worktrees;
+    if (!worktrees || !worktree || !worktrees.isHibernated(id, worktree)) {
+      throw new StoreError("There is no verified hibernated checkout for this task.");
+    }
+    const targetRevision = this.#store.getTarget(original.targetId).revision;
+    const check = () => {
+      this.#assertOpen(); signal?.throwIfAborted(); assertCaller();
+      const current = this.#store.getSession(id), session = current.descriptor;
+      if (!this.isLocalWorktreeOwner(current) || session.backendId !== original.backendId || session.targetId !== original.targetId
+        || this.#store.getTarget(original.targetId).revision !== targetRevision || operationBodyHash(session.binding) !== operationBodyHash(original.binding)
+        || session.worktree?.leaseId !== worktree.leaseId || session.worktree.acquiredAt !== worktree.acquiredAt
+        || this.#sessionLifecycleFences.has(id) || this.#store.findPendingSessionLifecycleCleanup(id)
+        || this.#store.findPendingScheduleDeletionCleanupForSession(id)) {
+        throw new StoreError("The original task or worktree owner changed before wake.");
+      }
+    };
+    check();
+    await worktrees.restore(id, { assertCurrent: check, signal });
+    check();
+    const active = this.#store.getSession(id).descriptor.worktree;
+    if (!active || active.state !== "active" || worktrees.activeWorkspacePath(id, active) !== worktree.path) {
+      throw new StoreError("The task's original checkout did not resume.");
+    }
+  }
+
   assertArchivedSessionSendRestorable(sessionId: string): void {
     const session = this.#store.getSession(sessionId).descriptor;
     if (session.deletedAt !== undefined) throw new StoreError("Archived or deleted tasks cannot accept input or activate a native runtime.");
-    if (!session.archived) return;
+    if (!session.archived && session.worktree?.state !== "preserved") return;
     if (session.hidden || this.#store.sessionCreationServiceKind(sessionId) !== undefined
       || this.#store.findSessionRuntimePolicy(sessionId) !== undefined
       || readPersonalDevelopmentPurpose(this.#store, sessionId) !== undefined
@@ -4947,10 +4976,14 @@ export class SessionHost {
     this.#assertOpen();
     if (store !== this.#store) throw new StoreError("Input must be committed by its owning Store.");
     const lifecycle = this.#sessionLifecycleFences.get(input.sessionId);
-    if (lifecycle !== undefined && lifecycle !== input.operationId && store.getOperation(lifecycle).kind === "sendInput") {
+    if (lifecycle !== undefined && lifecycle !== input.operationId && store.findOperation(lifecycle)?.kind === "sendInput") {
       throw new StoreError("Wait for the current message edit to finish before sending another input.");
     }
     const acceptedPrompt = this.validatePromptAdmission(input.sessionId, input.prompt);
+    if (store.getSession(input.sessionId).descriptor.worktree?.state === "preserved"
+      && this.#worktrees?.isHibernated(input.sessionId, store.getSession(input.sessionId).descriptor.worktree)) {
+      throw new StoreError("Wake the original task workspace before accepting input.");
+    }
     if (input.restoreArchived && (input.source ?? "user") === "user" && store.getSession(input.sessionId).descriptor.archived) {
       this.assertArchivedSessionSendRestorable(input.sessionId);
       const session = store.getSession(input.sessionId);
@@ -14283,6 +14316,83 @@ export class SessionHost {
   }
 
   /** System archives are narrower than a user-confirmed archive and never settle pending work. */
+  /** Manual hibernation belongs to the local task owner, never a borrowed,
+   * plugin-controlled, guest, review, bot or worker execution. */
+  isLocalWorktreeOwner(stored: StoredSession): boolean {
+    const { id, targetId, worktree } = stored.descriptor;
+    const store = this.#store, target = store.getTarget(targetId);
+    return this.isProjectArchiveMember(stored) && !worktree?.remote && !this.isReviewReadOnlySession(id)
+      && target.descriptor.trusted && !isTargetDeleted(target) && !isPersonalDevelopmentTarget(target)
+      && !readWorkerWorkspaceBinding(store, id) && !isCollaborationWorkerSession(store, id)
+      && !store.findCollaborationWorkerBySession(id) && !isExtensionTaskControlled(store, id)
+      && !store.hasSessionRunOwner(id, "group-assistant-runs.v1") && !store.findMessagingConversationBySessionId(id)
+      && !store.hasAdmittedTaskGuestInput(id)
+      && !new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active");
+  }
+
+  async hibernateTaskWorktree(stored: StoredSession, input: {
+    readonly requireClean: boolean;
+    readonly signal?: AbortSignal;
+    readonly assertCurrent: () => void;
+    readonly lastFileActivityCutoff?: number;
+  }) {
+    this.#assertOpen();
+    const { id, backendId, worktree } = stored.descriptor;
+    const store = this.#store, worktrees = this.#worktrees;
+    if (!worktrees || !worktree || !this.#hasSessionTerminals) throw new StoreError("Worktree or terminal ownership is unavailable.");
+    const operationId = "worktree-hibernate:" + randomUUID();
+    let held = false, quiesced = worktree.state === "preserved";
+    const busy = (sessionId: string) => !this.canEnterSessionArchive(sessionId)
+      || store.listInteractions({ sessionId, status: "open", limit: 1 }).length > 0
+      || store.hasActiveSessionBackgroundTasks(sessionId) || this.#hasSessionTerminals?.(sessionId) !== false
+      || store.findPendingSessionLifecycleCleanup(sessionId) || store.findPendingScheduleDeletionCleanupForSession(sessionId)
+      || store.findPendingContextRebuild(sessionId) || this.#runtimeHandoffs.read(sessionId)?.pending;
+    const assertCurrent = () => {
+      this.#assertOpen(); input.signal?.throwIfAborted(); input.assertCurrent();
+      if (this.#sessionLifecycleFences.get(id) !== (held ? operationId : undefined)
+        || this.#sessionLifecycleBackendAdmissions.get(id)?.operationId !== (held ? operationId : undefined)
+        || this.#hasSessionTerminals?.(id) !== false
+        || (quiesced || input.lastFileActivityCutoff !== undefined) && (this.#active.has(id) || this.#activating.has(id))) {
+        throw new StoreError("The original worktree runtime or its lifecycle changed.");
+      }
+    };
+    const assertEligible = () => {
+      assertCurrent();
+      const current = store.getSession(id);
+      if (stored.revision !== current.revision || !this.isLocalWorktreeOwner(current) || busy(id) || store.hasWorktreeScheduleExecution(id)) {
+        throw new StoreError("The task or its checkout is in use, or ownership changed.");
+      }
+      const goal = store.findActiveCollaborationGoalByLeadSession(id);
+      if (goal && (goal.sessionGeneration !== current.descriptor.binding.generation
+        || store.listCollaborationWorkers({ goalId: goal.id }).some(worker => !worker.sessionId
+          || this.#sessionLifecycleFences.has(worker.sessionId) || busy(worker.sessionId)))) {
+        throw new StoreError("Wait for the task's workers and their pending input to settle.");
+      }
+    };
+    assertEligible();
+    const release = this.beginBackendAdmissionEffect(backendId);
+    this.#sessionLifecycleBackendAdmissions.set(id, { backendId, operationId, release });
+    this.#sessionLifecycleFences.set(id, operationId);
+    held = true;
+    try {
+      const result = await worktrees.hibernate(stored, {
+        ...input, assertCurrent, assertEligible,
+        quiesce: async () => {
+          assertEligible();
+          await this.closeIfActive(id);
+          quiesced = true;
+          assertEligible();
+        }
+      });
+      assertCurrent();
+      return result;
+    } finally {
+      if (this.#sessionLifecycleFences.get(id) === operationId) this.#sessionLifecycleFences.delete(id);
+      if (this.#sessionLifecycleBackendAdmissions.get(id)?.operationId === operationId) this.#sessionLifecycleBackendAdmissions.delete(id);
+      release();
+    }
+  }
+
   canArchiveIdleTask(stored: StoredSession): boolean {
     return this.idleTaskArchiveBlocker(stored) === undefined;
   }

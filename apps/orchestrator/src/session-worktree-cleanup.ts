@@ -361,7 +361,8 @@ export class SessionWorktreeCleanupEngine {
 
   async inspectLiveWorktreeProtection(
     wtPhysicalPath: string,
-    pathCache = new Map<string, string>()
+    pathCache = new Map<string, string>(),
+    hibernating?: { readonly sessionId: string; readonly leaseId: string }
   ): Promise<WorktreeLiveProtectionResult> {
     if (!this.#isInitialized() || this.#isStopped()) {
       return { protectedReason: "check-unavailable" };
@@ -427,6 +428,13 @@ export class SessionWorktreeCleanupEngine {
         }
 
         const running = this.#isSessionRunning(desc.id);
+        if (hibernating && desc.id === hibernating.sessionId && matchesWorktreeBinding && !matchesWorkerBinding
+          && desc.worktree?.leaseId === hibernating.leaseId && !desc.archived && desc.deletedAt === undefined) {
+          // SessionHost fences new effects, checks pending input and active
+          // runs, and retires this exact idle runtime after Git preflight.
+          if (this.#store.listRuns({ sessionId: desc.id, activeOnly: true, limit: 1 }).length) hasRunningOwner = true;
+          continue;
+        }
 
         if (!desc.archived && desc.deletedAt === undefined) {
           hasActiveOwner = true;
@@ -471,6 +479,7 @@ export class SessionWorktreeCleanupEngine {
         if (binding.remote !== undefined) continue;
         if (await referencesWorktree(binding.path)) {
           matchingLeaseIds.add(binding.leaseId);
+          if (hibernating?.sessionId === sessionId && hibernating.leaseId === binding.leaseId) continue;
           hasActiveOwner = true;
           if (this.#isSessionRunning(sessionId)) {
             hasRunningOwner = true;
@@ -481,6 +490,7 @@ export class SessionWorktreeCleanupEngine {
       for (const lease of this.#service.snapshot().active) {
         if (await referencesWorktree(lease.path)) {
           matchingLeaseIds.add(lease.id);
+          if (hibernating?.sessionId === lease.sessionId && hibernating.leaseId === lease.id) continue;
           const stored = this.#store.findSession(lease.sessionId);
           if (
             stored === undefined

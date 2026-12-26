@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
 import { MODEL_REASONING_EFFORTS } from "@joko/contracts";
+import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
   InvalidStateTransitionError,
@@ -493,6 +494,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "hibernate_task_worktree",
+    "control",
+    "Free disk space by removing an idle local task's managed Git checkout. Keep its branch, task and verified recovery snapshot, including staged, unstaged and untracked changes. Set require_clean to refuse any changes. The next message or bound schedule restores it. Only a local parent agent can use this for another task. Busy, shared, referenced, kept or unsafe checkouts are refused.",
+    objectSchema({ session_id: ID_SCHEMA, require_clean: { type: "boolean" } }, ["session_id"]),
+    false
+  ),
+  nestedTool(
     "archive_sessions",
     "control",
     "Archive up to 50 tasks, preserving history. The current task cannot archive itself. By default this is atomic. Local only_if_safe skips busy, pending, open, pinned, drafted, managed, shared, automated, worktree, failed or user-taken-over tasks with a reason for each.",
@@ -747,6 +755,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
+    nativeRootActions: ["hibernate_task_worktree"],
     description: "Invoke one nested task helper tool after discovering its exact schema with list_tools.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },
@@ -833,7 +842,8 @@ type HelperHost = Pick<
   SessionHost,
   "abort" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl" |
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
-> & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle">>;
+> & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
+  | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -1473,6 +1483,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "remove_task_tags": return this.#setTaskTags(input, caller, false);
       case "reorder_task_tags": return this.#reorderTaskTags(input, caller);
       case "delete_task_tag": return this.#deleteTaskTag(input, caller);
+      case "hibernate_task_worktree": return this.#hibernateWorktree(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
       case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
@@ -1504,7 +1515,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "list_session_queue": return this.#listSessionQueue(input);
       case "get_chat_history": return this.#getChatHistory(input, caller, context, signal);
       case "search_chat_history": return this.#searchChatHistory(input, caller, context, signal);
-      case "send_to_session": return this.#sendToSession(input, caller, context);
+      case "send_to_session": return this.#sendToSession(input, caller, context, signal);
       case "get_pr_status":
       case "get_pr_details":
       case "get_pr_changes":
@@ -2366,6 +2377,52 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       return validTaskTagDeleteConfirmation(value) ? value : undefined;
     } catch {
       return undefined;
+    }
+  }
+
+  async #hibernateWorktree(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    assertKeys(input, ["session_id", "require_clean"]);
+    const raw = requiredId(input, "session_id"), sessionId = raw.startsWith("local::") ? raw.slice(7) : raw;
+    const requireClean = optionalBoolean(input["require_clean"], "require_clean") ?? false;
+    if (!sessionId.trim() || sessionId.includes("::")) throw new SessionHelperError("INVALID_ARGS", "Choose a local task on this node.");
+    if (caller.id === sessionId) throw new SessionHelperError("PRECONDITION_FAILED", "A task cannot hibernate its own checkout.");
+    if (!context.assertNativeRoot || !context.assertCurrent) throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to hibernate the checkout.");
+    const host = this.#requireHost();
+    if (!host.hibernateTaskWorktree || !host.isLocalWorktreeOwner) throw new SessionHelperError("HOST_NOT_READY", "Worktree hibernation is unavailable.");
+    let callerRevision: bigint | undefined;
+    const assertCurrent = () => {
+      signal?.throwIfAborted(); context.assertCurrent!(); context.assertNativeRoot!();
+      if (this.#host() !== host) throw new SessionHelperError("STALE_SCOPE", "The original task host changed.");
+      const revision = this.#store.readRevision();
+      if (callerRevision === revision) return;
+      const current = this.#requireCaller(context);
+      if (!context.localProductScope || !host.isLocalWorktreeOwner!(this.#store.getSession(current.id))
+        || isActiveIncomingPairedWorker(this.#store, current.id) || isActiveIncomingPairedWorker(this.#store, sessionId)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Only a local task owner can hibernate a managed checkout.");
+      }
+      callerRevision = revision;
+    };
+    assertCurrent();
+    const task = this.#store.getSession(sessionId);
+    if (!host.isLocalWorktreeOwner(task)) throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "Choose an unshared, local owner task.");
+    if (!task.descriptor.worktree) throw new SessionHelperError("NO_WORKTREE", "The target task has no managed checkout.");
+    try {
+      const result = await host.hibernateTaskWorktree(task, { requireClean, signal, assertCurrent });
+      assertCurrent();
+      const { binding } = result;
+      return {
+        session_id: sessionId, worktree_path: binding.path, base_repo: binding.repositoryRoot, branch: binding.branch,
+        ...(binding.sourceRef ? { source_branch: binding.sourceRef } : {}), snapshot_head: result.snapshotHead,
+        dirty_archived: result.dirtyArchived, already_hibernated: result.alreadyHibernated, restorable: true
+      };
+    } catch (error) {
+      assertCurrent();
+      if (error instanceof WorktreeServiceError) {
+        if (error.details?.["hibernation"] === "dirty") throw new SessionHelperError("WORKTREE_DIRTY", "The checkout has uncommitted changes.");
+        throw new SessionHelperError("WORKTREE_BUSY", "The original checkout is in use or its recovery state could not be verified.");
+      }
+      if (error instanceof StoreError) throw new SessionHelperError("TASK_BUSY", "The task is busy, has pending input, or changed ownership.");
+      throw error;
     }
   }
 
@@ -3476,7 +3533,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   async #sendToSession(
     input: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
-    context: BridgeToolCallContext
+    context: BridgeToolCallContext,
+    signal?: AbortSignal
   ): Promise<unknown> {
     assertKeys(input, [
       "target_session_id",
@@ -3500,6 +3558,20 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (targetSessionId !== undefined) {
       const target = this.#requireMutableTarget(targetSessionId);
       assertAgentKindMatches(agentKind, target.descriptor.backendId);
+      if (target.descriptor.worktree?.state === "preserved") {
+        if (!host.wakeHibernatedWorktree || !context.assertCurrent) throw new SessionHelperError("PRECONDITION_FAILED", "The task checkout cannot be restored.");
+        const check = () => {
+          signal?.throwIfAborted(); context.assertCurrent!();
+          const current = this.#requireCaller(context);
+          if (host !== this.#host() || !this.#canSendTaskMessage(current, targetSessionId)
+            || isExtensionTaskControlled(this.#store, current.id) || this.#store.hasAdmittedTaskGuestInput(current.id)) {
+            throw new SessionHelperError("PERMISSION_DENIED", "The original task message is no longer authorized.");
+          }
+          this.#requireMutableTarget(targetSessionId);
+        };
+        await host.wakeHibernatedWorktree(target.descriptor, check, signal);
+        check();
+      }
       const turn = activeTurn(this.#store, targetSessionId);
       const wasActive = host.isSessionActive(targetSessionId);
       const lastUserSendAt = this.#store.findLatestVisibleUserMessageAt(targetSessionId);
