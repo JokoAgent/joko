@@ -19172,10 +19172,18 @@ export class SessionHost {
         }
         const scheduleGate = scheduled ? this.#scheduleDispatchGate : undefined;
         if (scheduleGate?.acquire(pending.runId) === false) return;
-        const candidate = pending;
+        const queuedCandidate = pending;
         let claimedItem: ReturnType<OperationalStore["claimNextQueueItem"]>;
         try {
           claimedItem = this.#store.transaction((store) => {
+            // A concurrent resume can advance the binding while compaction or
+            // runtime controls await. The claim itself publishes a queue event,
+            // so renew its Attempt before projecting it under the new generation.
+            const generation = claimSession.descriptor.binding.generation;
+            const candidate = store.renewQueueAttemptGeneration({
+              queueItemId: queuedCandidate.id, generation,
+              attemptId: stableId("attempt", `${queuedCandidate.operationId}:context-rebuild-generation:${generation}`)
+            });
             // Once its native predecessor finishes, a held follow-up can start a fresh turn.
             if (!otherActive && !bypassesCompaction && claimBackend.adapterKind === "pi"
               && candidate.disposition === "follow_up" && !candidate.editLocked && !store.getQueueControl(sessionId).interactionLocked

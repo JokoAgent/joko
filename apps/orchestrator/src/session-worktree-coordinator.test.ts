@@ -359,6 +359,7 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
     expect((await hibernate({ require_clean: true })).structuredContent).toMatchObject({ ok: false, errorCode: "WORKTREE_DIRTY" });
     expect(store.listQueueItems({ sessionId })).toHaveLength(0);
     expect(adapter.sendRoots).toHaveLength(0);
+    let verifySettledReceipt: (() => Promise<void>) | undefined;
     if (route === "Connect message") {
       const request = create(contract.SubmitOperationRequestSchema, {
         operationId: "wake-original-checkout", connectionId: owner.id,
@@ -368,7 +369,25 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
       });
       const first = await client.submitOperation(request, auth);
       expect(first.operation?.state).toBe(contract.OperationState.SUCCEEDED);
-      expect((await client.submitOperation(request, auth)).operation?.result).toEqual(first.operation?.result);
+      const accepted = first.operation?.result?.payload;
+      if (accepted?.case !== "queueItem") throw new Error("Missing the original queue receipt.");
+      const { queueItemId, runId, sourceId, acceptedAt, input } = accepted.value;
+      expect(accepted.value).toMatchObject({ sessionId, sourceId: request.operationId, queueItemId: expect.any(String),
+        runId: expect.any(String), input: { parts: [{ content: { case: "text", value: "continue here" } }] } });
+      const stored = store.getOperation(request.operationId);
+      const replay = (await client.submitOperation(request, auth)).operation;
+      expect(replay).toMatchObject({ operationId: request.operationId, state: contract.OperationState.SUCCEEDED,
+        result: { payload: { case: "queueItem", value: { sessionId, queueItemId, runId, sourceId, acceptedAt, input } } } });
+      expect(store.getOperation(request.operationId)).toEqual(stored);
+      verifySettledReceipt = async () => {
+        // Queue results project current dispatch state. Compare the entire
+        // read and replay at the same revision and the immutable receipt throughout.
+        const current = (await client.getOperation({ operationId: request.operationId }, auth)).operation;
+        expect(current?.result?.payload).toMatchObject({ case: "queueItem", value: { sessionId, queueItemId, runId,
+          sourceId, acceptedAt, input, state: contract.QueueItemState.COMPLETED } });
+        expect((await client.submitOperation(request, auth)).operation).toEqual(current);
+        expect(store.getOperation(request.operationId)).toEqual(stored);
+      };
     } else if (route === "task helper") {
       expect((await helper.callTool("call_tool", { name: "send_to_session", args: { target_session_id: sessionId, message: "resume" } },
         undefined, root)).structuredContent).toMatchObject({ ok: true, data: { target_session_id: sessionId, worktree_path: path } });
@@ -379,6 +398,18 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
       expect(result, JSON.stringify(store.findScheduleRunByRunId(result.runId)?.detail)).toMatchObject({ status: "queued", sessionId });
     }
     await eventually(() => adapter.observedTrackedContents.length > 0);
+    await host.currentQueueDrain(sessionId);
+    await eventually(() => store.listQueueItems({ sessionId })[0]?.state === "completed");
+    await verifySettledReceipt?.();
+    const queued = store.listQueueItems({ sessionId });
+    expect(queued).toHaveLength(1);
+    const delivered = queued[0]!;
+    expect(delivered.state).toBe("completed");
+    const attempts = store.listAttempts(delivered.runId);
+    const liveGeneration = store.getSession(sessionId).descriptor.binding.generation;
+    expect(liveGeneration).toBeGreaterThan(initial.binding.generation);
+    expect(attempts.at(-1)?.descriptor).toMatchObject({ id: delivered.attemptId, generation: liveGeneration });
+    expect(attempts.every(attempt => attempt.descriptor.endedAt !== undefined)).toBe(true);
     expect(adapter.sendRoots).toEqual([resolve(path)]);
     expect(adapter.observedTrackedContents).toEqual(["working\n"]);
     expect(await git(path, ["show", ":tracked.txt"])).toBe("staged\n");
