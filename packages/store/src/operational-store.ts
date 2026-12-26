@@ -20140,6 +20140,17 @@ export class OperationalStore {
     return row === undefined ? undefined : parseJson<unknown>(stringValue(row["observation"]));
   }
 
+  hasScheduleFailureSinceSuccess(scheduleId: string, firedAt: number): boolean {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT lower(status) AS status FROM schedule_run_history
+      WHERE schedule_id = ? AND fired_at <= ?
+        AND lower(status) IN ('completed', 'success', 'succeeded', 'failed', 'interrupted')
+      ORDER BY fired_at DESC, finished_at DESC, id DESC LIMIT 1
+    `).get(scheduleId, firedAt) as Row | undefined;
+    return row?.["status"] === "failed" || row?.["status"] === "interrupted";
+  }
+
   markScheduleRunRead(
     scheduleId: string, id: bigint, readAt = this.now(), intent: "viewed" | "explicit" = "viewed"
   ): ScheduleRunRecord {

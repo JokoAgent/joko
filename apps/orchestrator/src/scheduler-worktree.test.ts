@@ -18,6 +18,8 @@ import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { withScheduleProjectAutomationOrigin } from "./project-automation-config.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { ScheduleCatalogReads, UnsentScheduleCatalogTimeout } from "./schedule-engine-catalog.js";
+import { toProtoSchedule } from "./proto-mapper.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
 import { SchedulerToolBridgeProvider } from "./scheduler-tool-provider.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
@@ -204,6 +206,89 @@ describe("scheduled isolated workspaces", () => {
     });
     expect(ownerSettings(fixture.store)).toEqual([]);
   });
+
+  it("only identifies a catalog request as unsent while still waiting on its own Device route", async () => {
+    const reads = new ScheduleCatalogReads(), route = {}, signal = new AbortController().signal;
+    const deadline = new AbortController(), sent = vi.fn(async () => 1);
+    let release!: () => void;
+    const occupied = reads.read(route, signal, () => {}, () => new Promise<void>(resolve => { release = resolve; }));
+    const waiting = reads.read(route, signal, () => {}, sent, deadline.signal);
+    const revoked = reads.read(route, signal, () => { throw new Error("revoked"); }, sent, deadline.signal);
+    expect(await reads.read({}, signal, () => {}, async () => 42)).toBe(42);
+    deadline.abort();
+    await expect(waiting).rejects.toBeInstanceOf(UnsentScheduleCatalogTimeout);
+    await expect(revoked).rejects.toThrow("revoked");
+    expect(sent).not.toHaveBeenCalled();
+    release();
+    await occupied;
+    const inFlight = new AbortController();
+    await expect(reads.read(route, signal, () => {}, async () => {
+      inFlight.abort(); return 1;
+    }, inFlight.signal)).rejects.not.toBeInstanceOf(UnsentScheduleCatalogTimeout);
+    expect(await reads.read(route, signal, () => {}, sent)).toBe(1);
+  });
+
+  it.each(["unsent", "sent", "revoked", "manual", "missing marker", "expired horizon", "slow cadence", "prior failure", "history unavailable", "edited"] as const)(
+    "keeps a failed bound engine check and only quiets a first unsent occurrence with a committed recheck (%s)", async mode => {
+      const { store, host } = await createFixture();
+      const id = "engine-recheck", interval = mode === "slow cadence" ? 300_001 : 60_000;
+      let now = Date.now();
+      const coordinator = () => new ScheduleCoordinator(store, host, { now: () => now,
+        executePreRunHook: async () => ({ status: "passed", decision: "run", exitCode: 0, durationMs: 1,
+          stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+          checkSucceeded: true, ...(mode !== "missing marker" && { recheckPending: true as const }) }),
+        checkScheduledEngine: async () => {
+          if (mode === "sent") throw new Error("The scheduled engine catalog read expired before dispatch.");
+          if (mode === "edited") {
+            const current = store.getSchedule(id);
+            store.upsertSchedule(worktreeSchedule(id, { ...current, enabled: false, expectedRevision: current.revision }));
+          }
+          throw new UnsentScheduleCatalogTimeout(() => { if (mode === "revoked") throw new Error("route retired"); });
+        }
+      });
+      const scheduler = coordinator();
+      store.upsertSchedule(worktreeSchedule(id, { sessionMode: "persistent",
+        executionSnapshot: withoutNewWorktree(worktreeSchedule(id).executionSnapshot) }));
+      const first = await scheduler.runNowWithResult(id, "seed-check");
+      await eventually(() => store.getRun(first.runId).descriptor.state === "completed");
+      const sessionId = first.sessionId!, current = store.getSchedule(id);
+      const execution = withoutNewWorktree(current.executionSnapshot);
+      if (mode === "prior failure") {
+        store.recordScheduleOccurrence({ scheduleId: id, runId: "previous", sessionId, status: "interrupted", firedAt: now + 1, finishedAt: now + 1 });
+        store.recordScheduleOccurrence({ scheduleId: id, runId: "skip", sessionId, status: "skipped", firedAt: now + 2, finishedAt: now + 2 });
+      }
+      if (mode === "history unavailable") vi.spyOn(store, "hasScheduleFailureSinceSuccess").mockImplementation(() => { throw new Error("not readable"); });
+      now += 1_000;
+      store.upsertSchedule(worktreeSchedule(id, { kind: "interval", expression: String(interval), anchorAt: now, nextRunAt: now,
+        sessionMode: "bound", sessionId, expectedRevision: store.getSchedule(id).revision,
+        executionSnapshot: { ...execution, scheduler: { ...(execution["scheduler"] as object),
+          ...(mode === "expired horizon" && { expireAt: now + 2 * interval }), preRunHook: { command: "node check.mjs", filePath: "" } } } }));
+      if (mode === "manual") await scheduler.runNowWithResult(id, "manual-check");
+      else await scheduler.tick();
+      await eventually(() => store.listScheduleRuns(id).some(run => run.firedAt === now && run.finishedAt !== undefined));
+      const [run] = store.listScheduleRuns(id);
+      expect(run?.status).toBe(mode === "edited" ? "aborted" : "failed");
+      expect(run?.readAt).toBe(mode === "unsent" ? now : undefined);
+      const receipt = toProtoSchedule(store.getSchedule(id), [run!]);
+      expect(receipt.recentRuns[0]?.preRun?.transientQuiet).toBe(mode === "unsent" ? true : undefined);
+      if (mode === "edited") expect(store.getSchedule(id).enabled).toBe(false);
+      if (mode === "unsent") {
+        expect(run?.sessionId).toBe(sessionId);
+        expect(receipt.unreadRunCount).toBe(0);
+        expect(store.getSchedule(id).nextRunAt).toBe(now + interval);
+        const owner = store.getSchedulerRuntimeOwner()!;
+        scheduler.stop();
+        now += interval;
+        expect(owner.leaseExpiresAt).toBeLessThanOrEqual(now);
+        const successor = coordinator();
+        await successor.tick();
+        expect(store.getSchedulerRuntimeOwner()!.generation).toBeGreaterThan(owner.generation);
+        await eventually(() => store.listScheduleRuns(id)[0]?.status === "failed" && store.listScheduleRuns(id)[0]?.firedAt === now);
+        expect(store.listScheduleRuns(id)[0]?.readAt).toBeUndefined();
+        expect(toProtoSchedule(store.getSchedule(id), store.listScheduleRuns(id).slice(0, 2)).unreadRunCount).toBe(1);
+      }
+      expect(store.listRuns({ sessionId })).toHaveLength(1);
+    });
 
   it.each(["skipped", "aborted", "failed"] as const)("returns only a skipped precheck's restored target to archive (%s)", async status => {
     const fixture = await createFixture();

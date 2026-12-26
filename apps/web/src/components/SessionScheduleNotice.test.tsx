@@ -104,6 +104,17 @@ describe("session automation history attention", () => {
     expect(markRead.mock.calls).toEqual([["schedule", "failure-storage", "viewed"], ["schedule", "failure-storage", "explicit"]]);
   });
 
+  it("hides only an owner-confirmed quiet timeout and keeps the next failure visible", async () => {
+    const preRun = { status: "passed", decision: "run", durationMs: 1, exitCode: 0, checkSucceeded: true, recheckPending: true,
+      transientQuiet: true, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+    const first = run("first", { preRun, readAt: 4 });
+    const markRead = vi.fn(async () => undefined);
+    await render("device-2", [first], markRead);
+    expect(host.textContent).not.toContain("Scheduled command failed");
+    await render("device-2", [first, run("second", { finishedAt: 8, error: "Retry failed" })], markRead);
+    expect(host.textContent).toContain("Retry failed");
+  });
+
   it("uses the owner receipt across devices without reviving an earlier failure or hiding a later one", async () => {
     const markRead = vi.fn(async () => undefined);
     const earlier = run("earlier", { readAt: 4 });

@@ -3140,6 +3140,8 @@ export interface ScheduleRunMoneyView {
 
 export interface SchedulePreRunResultView extends SchedulePrecheckContext {
   readonly checkSource?: "pr-status";
+  readonly recheckPending?: boolean;
+  readonly transientQuiet?: boolean;
   readonly checkSucceeded?: boolean;
   readonly checkDiagnosis?: import("@joko/contracts").ScheduleCheckDiagnosis;
   readonly checkPluginName?: string;

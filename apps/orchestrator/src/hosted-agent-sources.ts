@@ -15,6 +15,7 @@ import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import { DevicePeerAuthorityError, type DevicePeerOwner } from "./device-peer-owner.js";
 import type { SessionHost } from "./session-host.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
+import { ScheduleCatalogReads, type ScheduledEngineRoute } from "./schedule-engine-catalog.js";
 import type { HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
 import { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
 import { HostedAgentPoller } from "./hosted-agent-poller.js";
@@ -111,6 +112,7 @@ const runFile = promisify(execFile);
 export class HostedAgentSources {
   readonly #options: HostedAgentSourcesOptions;
   readonly #entries = new Map<string, SourceEntry>();
+  readonly #scheduledCatalogs = new ScheduleCatalogReads();
   readonly #peerSubscriptions = new Map<string, { fingerprints: Map<string, string>; assertCurrent(): void }>();
   #localSubscriptions = new Map<string, Map<string, CapturedSubscriptionFingerprint>>();
   #localSubscriptionRefresh?: Promise<void>;
@@ -182,6 +184,36 @@ export class HostedAgentSources {
     const entry = this.#entries.get(backendId);
     return entry !== undefined && entry.available && entry.record.remoteControlEnabled
       && entry.record.received === undefined && entry.catalog.nativeAdapterKind === "pi";
+  }
+  checkScheduledEngine(route: ScheduledEngineRoute, signal: AbortSignal): Promise<() => void> | undefined {
+    const entry = this.#entries.get(route.backendId);
+    if (!entry || entry.record.received || entry.catalog.nativeAdapterKind !== ACP_ENGINE_KIND) return;
+    const pool = this.#pool(entry.record.source);
+    const nativeId = entry.record.source.backendId;
+    const nativeGeneration = entry.catalog.instanceGeneration;
+    const generation = this.#options.store.getBackend(entry.id).descriptor.instanceGeneration;
+    const matches = (catalog: contract.HostedAgentBackendCatalog) => catalog.backendId === nativeId
+      && catalog.nativeAdapterKind === ACP_ENGINE_KIND && catalog.instanceGeneration === nativeGeneration
+      && catalog.providers.some(provider => provider.connected && provider.remoteInvocationEnabled
+        && provider.providerId === route.providerId && provider.models.some(model => model.key?.modelId === route.modelId));
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      pool.assertCurrent();
+      if (this.#discoveryClosed || this.#entries.get(entry.id) !== entry || !entry.available || entry.record.received
+        || !entry.record.remoteControlEnabled || !matches(entry.catalog)
+        || this.#options.store.getBackend(entry.id).descriptor.instanceGeneration !== generation) {
+        throw new Error("The paired engine route changed before schedule admission.");
+      }
+    };
+    return this.#scheduledCatalogs.read(pool, signal, assertCurrent, active => pool.client.catalog(active)).then(snapshot => {
+      assertCurrent();
+      const candidates = snapshot.backends.filter(backend => backend.backendId === nativeId);
+      if (!snapshot.remoteControlEnabled || snapshot.backends.length > 64 || candidates.length !== 1
+        || !matches(parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, candidates[0]!), nativeId))) {
+        throw new Error("The paired engine no longer offers the scheduled model.");
+      }
+      return assertCurrent;
+    });
   }
   groupCatalog(): readonly { readonly backendId: string; readonly source: HostedAgentDeviceSource; readonly name: string;
     readonly available: boolean; readonly catalog: contract.HostedAgentBackendCatalog; readonly received?: ProviderSharingReceivedIdentity }[] {

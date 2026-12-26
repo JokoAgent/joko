@@ -39,6 +39,8 @@ export interface MobileAutomationMoney {
 export interface MobileAutomationPreRun extends SchedulePrecheckContext {
   readonly checkSucceeded?: boolean;
   readonly checkSource?: "pr-status";
+  readonly recheckPending?: boolean;
+  readonly transientQuiet?: boolean;
   readonly checkDiagnosis?: ScheduleCheckDiagnosis;
   readonly checkPluginName?: string;
   readonly status: "passed" | "skipped" | "failed" | "timed_out" | "aborted";
@@ -640,6 +642,8 @@ function schedulePreRun(value: SchedulePreRunResult): MobileAutomationPreRun {
   return {
     ...(scheduleCheckSucceeded(value) ? { checkSucceeded: true } : {}),
     ...(value.checkSource === "pr-status" ? { checkSource: value.checkSource } : {}),
+    ...(scheduleCheckSucceeded(value) && value.decision === "run" && value.recheckPending
+      ? { recheckPending: true, ...(value.transientQuiet && { transientQuiet: true }) } : {}),
     ...scheduleCheckDetails(value),
     status: value.status as MobileAutomationPreRun["status"],
     decision: value.decision as MobileAutomationPreRun["decision"],

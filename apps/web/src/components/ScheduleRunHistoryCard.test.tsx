@@ -11,6 +11,13 @@ function render(patch: Partial<ScheduleRunHistoryView>, locale: "en" | "zh-CN" =
     sessionAvailable onMarkRead={() => {}} onOpenTask={() => {}} onRestart={() => {}} onDelete={() => {}} />);
 }
 
+it("keeps the failed occurrence visible with its unsent catalog recheck receipt", () => {
+  const preRun = { status: "passed", decision: "run", durationMs: 1, exitCode: 0, checkSucceeded: true, recheckPending: true,
+    transientQuiet: true, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+  expect(render({ state: "failed", preRun, readAt: 1 })).toContain("No request was sent");
+  expect(render({ state: "failed", preRun, readAt: 1 }, "zh-CN")).toContain("请求未发出");
+});
+
 it("labels an authorized PR status check separately from a hook invocation", () => {
   const preRun = { status: "skipped", decision: "skip", durationMs: 21, checkSource: "pr-status", checkSucceeded: true,
     stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;

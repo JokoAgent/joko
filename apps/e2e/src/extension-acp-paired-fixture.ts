@@ -8,7 +8,8 @@ import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit"
 import { expect } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
 import { waitFor } from "./fixture.js";
-import { archiveMutation, createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { archiveMutation, createManualScheduleMutation, createSessionMutation, pauseQueueMutation, queueRunIdFrom,
+  resumeQueueMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 const coldAssignment = "Resume the original ACP Worker after service restart.";
@@ -234,12 +235,35 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
         commandJson: Buffer.from(JSON.stringify({ kind: "state" })) });
       expect((await audit()).at(-1)).toMatchObject({ method: "session/new", account: backup.accountId, localProjectFile: false });
     } finally { await settings.closeHostedAgent({ format: 1, runId: opened.runId }); }
+    const route = { backendId: remoteBackend.backendId, providerId: backendId, modelId: "alpha" };
+    const assertEngine = await project.application.hostedAgentSources!.checkScheduledEngine(route, new AbortController().signal);
+    expect(assertEngine).toBeTypeOf("function");
+    assertEngine!();
+    const planned = await submit(owner.clients.operation, owner.connectionId, createManualScheduleMutation({
+      backendId: route.backendId, targetId, sessionId, sessionMode: contract.ScheduleSessionMode.BOUND,
+      text: "Check the original paired engine", execution: { permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS }
+    }));
+    expect(planned.state, planned.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    const scheduleId = scheduleIdFrom(planned);
+    const trigger = await submit(owner.clients.operation, owner.connectionId, triggerScheduleMutation(scheduleId));
+    expect(trigger.state, trigger.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    const history = () => owner.clients.scheduler.listScheduleRunHistory({ scheduleId });
+    await waitFor(history, value => value.history.length === 1 && value.history[0]?.outcome === contract.ScheduleRunOutcome.SUCCEEDED
+      && value.history[0].sessionId === sessionId, "one bound occurrence on the paired engine");
+    const scheduled = (await audit()).filter(row => row.method === "session/prompt");
+    expect(scheduled).toHaveLength(4);
+    expect(scheduled[3]).toMatchObject({ account: backup.accountId, id: prompts[2]!.id, prompt: expect.stringContaining("Check the original paired engine") });
     await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "provider", value: { ...provider, enabled: false } } });
     await expect(settings.openHostedAgent({ format: 1, openJson: Buffer.from(JSON.stringify({ ...member, runId: "revoked-member" })) }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
     await waitFor(async () => (await owner.clients.backend.listBackends({})).backends.find(item => item.backendId === remoteBackend.backendId),
       value => value?.health === contract.BackendHealth.UNAVAILABLE, "the source lost its revoked engine offer");
-    expect((await audit()).filter(row => row.method === "session/prompt")).toHaveLength(3);
+    expect(assertEngine).toThrow();
+    await submit(owner.clients.operation, owner.connectionId, triggerScheduleMutation(scheduleId));
+    const refused = await waitFor(history, value => value.history.length === 2, "a failed schedule after the original offer was revoked");
+    expect(refused.history[0]).toMatchObject({ outcome: contract.ScheduleRunOutcome.FAILED, sessionId });
+    expect(refused.history[0]?.readAt).toBeUndefined();
+    expect((await audit()).filter(row => row.method === "session/prompt")).toEqual(scheduled);
   } catch (error) { failure = error; throw error; }
   finally {
     const cleanup = [];

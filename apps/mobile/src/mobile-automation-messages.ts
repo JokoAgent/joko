@@ -237,6 +237,7 @@ const rows = [
   ["automation.preRun.decision.run", "run", "运行", "執行", "実行", "실행"],
   ["automation.preRun.decision.skip", "skip", "跳过", "略過", "スキップ", "건너뛰기"],
   ["automation.preRun.decision.block", "block", "阻止", "阻止", "ブロック", "차단"],
+  ["automation.check.recheck", "No request was sent. The next scheduled check will revisit this work.", "请求未发出，下次计划检查会再核对此项工作。", "要求未送出，下次排程檢查會再確認這項工作。", "リクエストは送信されませんでした。次回の定期チェックで再確認します。", "요청을 보내지 않았습니다. 다음 예약 검사에서 다시 확인합니다."],
   ["automation.check.healthy", "The pre-check reported success.", "预检报告成功。", "預檢回報成功。", "事前チェックは正常です。", "사전 확인에 성공했습니다."],
   ["automation.check.streak", "{count} consecutive failures", "连续失败 {count} 次", "連續失敗 {count} 次", "{count} 回連続で失敗", "{count}회 연속 실패"],
   ["automation.skip.githubHook", "Only the merge status was checked. Choose any status change to run the pre-check on every scheduled round.", "本轮仅检查合并状态。如需每轮定时触发都执行预检，请选择任意状态变化。", "這次僅檢查合併狀態。如需每次執行預檢，請選擇任意狀態變更。", "マージ状態のみ確認しました。毎回チェックするには、すべての状態変化を選択してください。", "병합 상태만 확인했습니다. 매번 사전 확인하려면 모든 상태 변경을 선택하세요."],

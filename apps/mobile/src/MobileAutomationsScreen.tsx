@@ -1128,6 +1128,7 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
         duration: formatMobileAutomationDuration(run.preRun.durationMs, locale)
       })}</Text>
       {run.preRun.checkSucceeded && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.check.healthy")}</Text>}
+      {run.preRun.transientQuiet && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.check.recheck")}</Text>}
       {run.preRun.stdout && <Text style={[styles.mono, { color: colors.ink }]}>{run.preRun.stdout}</Text>}
       {run.preRun.stderr && <Text style={[styles.mono, { color: colors.negative }]}>{run.preRun.stderr}</Text>}
     </View>}

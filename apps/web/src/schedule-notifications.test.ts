@@ -37,6 +37,19 @@ describe("schedule notification tracker", () => {
     expect([...observed.attentionOwnedSessionIds]).toEqual(["session-one"]);
   });
 
+  it("only quiets the first read unsent catalog timeout and announces a repeated failure", () => {
+    const tracker = new ScheduleNotificationTracker();
+    const preRun = { status: "passed", decision: "run", exitCode: 0, checkSucceeded: true, recheckPending: true,
+      durationMs: 1, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+    const first = run("1", "failed", { error: "catalog timeout", triggeredAt: 10, finishedAt: 11,
+      preRun: { ...preRun, transientQuiet: true }, readAt: 11 });
+    const second = run("2", "failed", { error: "catalog timeout", triggeredAt: 20, finishedAt: 21, preRun });
+    tracker.observe("owner", [schedule({ ...first, state: "running" })]);
+    expect(tracker.observe("owner", [schedule(first, { silentWhenIdle: true })]).notifications).toEqual([]);
+    expect(tracker.observe("owner", [schedule(second, { silentWhenIdle: true, history: [second, first] })]).notifications)
+      .toEqual([{ title: "Daily check", kind: "error", sessionId: "session-one" }]);
+  });
+
   it("suppresses the same silent failure until recovery and still owns its task notification", () => {
     const tracker = new ScheduleNotificationTracker();
     const failure = (id: string, error = "Missing credentials") => run(id, "failed", { triggeredAt: Number(id), error });

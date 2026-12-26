@@ -232,6 +232,7 @@ function isScheduleFailureAutoRetired(
   }
 ): boolean {
   const candidateIdentity = failureIdentity(record);
+  if (record.run.state === "failed" && record.run.readAt !== undefined && record.run.preRun?.transientQuiet) return true;
   if (precheckFailureRecovered(record.run, record.schedule.history)) return true;
   const newerCompletedOccurrence = record.schedule.history.some((other) =>
     other.state === "completed"

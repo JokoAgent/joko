@@ -96,6 +96,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
     {run.preRun !== undefined && <details className="schedule-history-card__pre-run">
       <summary>{t(run.preRun.checkSource === "pr-status" ? "scheduler.pullRequestCheck" : "scheduler.preRunResult")}</summary>
       {run.preRun.checkSucceeded && <p>{t("scheduler.check.healthy")}</p>}
+      {run.preRun.transientQuiet && <p>{t("scheduler.check.recheck")}</p>}
       <dl>
         <div><dt>{t("common.status")}</dt><dd>{run.preRun.status}</dd></div>
         <div><dt>{t("scheduler.preRunDecision")}</dt><dd>{run.preRun.decision}</dd></div>

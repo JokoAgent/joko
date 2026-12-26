@@ -3472,6 +3472,7 @@ export async function createOrchestratorApplication(
     maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,
+    checkScheduledEngine: (route, signal) => hostedAgentSources?.checkScheduledEngine(route, signal),
     pullRequestProviders: authorizedCodeHosts,
     onPullRequestObserved: (observation) => prMergedAutoSync.observePullRequest(observation),
     onSuspendGap: (gapMs) => sleepAware.noteClockJump(gapMs),

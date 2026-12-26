@@ -63,6 +63,7 @@ import {
   type SchedulerWaitingSchedule
 } from "./scheduler-runtime-state.js";
 import type { SessionHost } from "./session-host.js";
+import { canRecheckUnsentCatalog, UnsentScheduleCatalogTimeout, type CheckScheduledEngine } from "./schedule-engine-catalog.js";
 
 export interface ScheduleCoordinatorOptions {
   readonly resultDelivery?: ScheduleResultDelivery;
@@ -70,6 +71,7 @@ export interface ScheduleCoordinatorOptions {
   readonly misfireGraceMs?: number;
   readonly now?: () => number;
   readonly isPairedPiBackend?: (backendId: string) => boolean;
+  readonly checkScheduledEngine?: CheckScheduledEngine;
   /** Content-free transition hook for destructive-action quiet-period fencing. */
   readonly onActivityTransition?: () => void;
   readonly executePreRunHook?: (input: SchedulePreRunHookInput) => Promise<SchedulePreRunHookResult>;
@@ -166,6 +168,7 @@ export class ScheduleCoordinator {
   readonly #now: () => number;
   readonly #observeSleepDecision?: import("./sleep-aware.js").ObserveSleepDecision;
   readonly #isPairedPiBackend: (backendId: string) => boolean;
+  readonly #checkScheduledEngine: CheckScheduledEngine | undefined;
   readonly #onActivityTransition: () => void;
   readonly #executePreRunHook: (input: SchedulePreRunHookInput) => Promise<SchedulePreRunHookResult>;
   readonly #validatePreRunHookBinding: typeof validateScheduleHookScriptBinding;
@@ -209,6 +212,7 @@ export class ScheduleCoordinator {
     this.#now = options.now ?? Date.now;
     this.#observeSleepDecision = options.observeSleepDecision;
     this.#isPairedPiBackend = options.isPairedPiBackend ?? (() => false);
+    this.#checkScheduledEngine = options.checkScheduledEngine;
     this.#onActivityTransition = options.onActivityTransition ?? (() => undefined);
     this.#executePreRunHook = options.executePreRunHook ?? executeSchedulePreRunHook;
     this.#validatePreRunHookBinding = options.validatePreRunHookBinding ?? validateScheduleHookScriptBinding;
@@ -1374,7 +1378,63 @@ export class ScheduleCoordinator {
       return failed;
     }
 
-    const currentSession = this.#store.getSession(sessionId).descriptor;
+    const capturedSession = this.#store.getSession(sessionId);
+    const currentSession = capturedSession.descriptor;
+    if (this.#checkScheduledEngine && schedule.sessionMode === "bound" && schedule.sessionId === sessionId
+      && currentSession.backendId === schedule.backendId) {
+      const saved = isRecord(schedule.executionSnapshot) ? schedule.executionSnapshot : {};
+      const group = typeof saved["taskModelGroupId"] === "string";
+      const providerId = !group && typeof saved["providerId"] === "string" ? saved["providerId"] : currentSession.providerId;
+      const modelId = !group && typeof saved["modelId"] === "string" ? saved["modelId"] : currentSession.modelId;
+      let failed = false;
+      let unsent = false;
+      let assertEngine: (() => void) | undefined;
+      try {
+        const checking = this.#checkScheduledEngine({ backendId: schedule.backendId,
+          ...(providerId === undefined ? {} : { providerId }), ...(modelId === undefined ? {} : { modelId }) }, signal);
+        if (checking) assertEngine = await checking;
+      } catch (error) {
+        failed = true;
+        if (error instanceof UnsentScheduleCatalogTimeout) {
+          unsent = true;
+          assertEngine = error.assertCurrent;
+        }
+      }
+      if (failed || assertEngine) {
+        if (this.#recovery.wasForceReleased(signal) || this.#recovery.isSuperseded()) return { runId, status: "failed" };
+        if (!signal.aborted) {
+          // A slow catalog read can outlive either durable lease, just like a
+          // bound worktree restore. Check both again in the admission write.
+          assertOccurrenceCurrent = () => this.#recovery.assertRestoreOccurrenceCurrent(runId, signal);
+          assertOccurrenceCurrent();
+        }
+        const current = this.#store.findSchedule(schedule.id);
+        if (!current || this.isScheduleDeletionFenced(schedule.id)) return { runId, status: "aborted" };
+        const unchanged = current.revision === schedule.revision && !signal.aborted
+          && this.#store.findSession(sessionId)?.revision === capturedSession.revision;
+        let authorized = unchanged;
+        try { assertTriggerCurrent(); } catch { authorized = false; }
+        if (!authorized) {
+          this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt, status: "aborted",
+            ...(nextRunAt === undefined ? {} : { nextRunAt }),
+            detail: { ...preRun?.detail, reason: "The original schedule or task changed during the engine check.", costAttribution: "zero" } });
+          return { runId, status: "aborted" };
+        }
+        try { assertEngine?.(); } catch { failed = true; unsent = false; }
+        if (failed) {
+          const finishedAt = Math.max(scheduledAt, this.#now());
+          const recheck = unsent && !independentGate && (options.source === "automatic" || options.pullRequestUrl !== undefined)
+            && !options.pluginBatch && preRun?.result.recheckPending === true && preRun.result.checkSucceeded === true
+            && preRun.result.status === "passed" && preRun.result.exitCode === 0
+            && canRecheckUnsentCatalog(current, sessionId, nextRunAt, extension.expireAt, finishedAt);
+          this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt, status: "failed",
+            ...(nextRunAt === undefined ? {} : { nextRunAt }), catalogFailure: { sessionId, recheck },
+            detail: { ...preRun?.detail, reason: unsent ? "The paired engine catalog check timed out before dispatch."
+              : "The paired engine route could not be verified.", costAttribution: "zero" } }, finishedAt);
+          return { runId, sessionId, status: "failed" };
+        }
+      }
+    }
     if (options.pullRequestUrl !== undefined && !this.pullRequestTaskIdle(sessionId)) {
       discardUnusedFresh();
       return { runId, sessionId, status: "aborted" };
@@ -1532,6 +1592,7 @@ export class ScheduleCoordinator {
     readonly intervalFromFinish?: boolean;
     readonly pauseSchedule?: boolean;
     readonly quietArchive?: { readonly sessionId: string; readonly since: bigint };
+    readonly catalogFailure?: { readonly sessionId: string; readonly recheck: boolean };
     readonly status: "skipped" | "failed" | "aborted" | "interrupted";
     readonly detail: unknown;
   }, finishedAt = Math.max(input.scheduledAt, this.#now())): void {
@@ -1552,13 +1613,23 @@ export class ScheduleCoordinator {
       },
       (store) => {
         advanceScheduleWithoutSession(store, input.schedule, input.scheduledAt, input.nextRunAt, finishedAt, input);
+        let quiet = false;
+        if (input.catalogFailure?.recheck && input.nextRunAt !== undefined) {
+          const rearmed = store.getSchedule(input.schedule.id);
+          try {
+            quiet = rearmed.enabled && rearmed.nextRunAt === input.nextRunAt && rearmed.sessionId === input.catalogFailure.sessionId
+              && !store.hasScheduleFailureSinceSuccess(input.schedule.id, input.scheduledAt);
+          } catch { /* Missing continuity must leave the failure visible. */ }
+        }
+        const detail = quiet ? { ...(isRecord(input.detail) ? input.detail : {}), readAt: finishedAt, transientQuiet: true } : input.detail;
         store.recordScheduleOccurrence({
           scheduleId: input.schedule.id,
           runId: input.runId,
+          ...(input.catalogFailure ? { sessionId: input.catalogFailure.sessionId } : {}),
           firedAt: input.scheduledAt,
           finishedAt,
           status: input.status,
-          detail: pullRequestUrl === undefined ? input.detail : { ...(isRecord(input.detail) ? input.detail : {}), pullRequestUrl }
+          detail: pullRequestUrl === undefined ? detail : { ...(isRecord(detail) ? detail : {}), pullRequestUrl }
         });
         if (input.quietArchive !== undefined) {
           this.#host.trackQuietScheduleArchive(input.schedule.id, input.runId, input.quietArchive.sessionId, input.quietArchive.since, "precheck");

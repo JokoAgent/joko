@@ -1438,6 +1438,8 @@ message SchedulePreRunResult {
   optional string check_source = 19;
   // The passing gate requested a later check for this exact occurrence.
   optional bool recheck_pending = 20;
+  // Only for the first unsent catalog timeout with a committed next check.
+  optional bool transient_quiet = 21;
 }
 
 enum LocalBackendRuntimeState {

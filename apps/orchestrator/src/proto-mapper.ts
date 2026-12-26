@@ -5882,6 +5882,9 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
   const cost = scheduleHistoryMoney(detail["costMoney"], "actual-cost");
   const estimatedValue = scheduleHistoryMoney(detail["estimatedValueMoney"], "value-estimate");
   const preRun = scheduleHistoryPreRunResult(detail["preRunHook"]);
+  if (preRun?.recheckPending && record.status === "failed" && record.readAt !== undefined && detail["transientQuiet"] === true) {
+    preRun.transientQuiet = true;
+  }
   const pullRequestUrl = contract.schedulePullRequestUrl(detail["pullRequestUrl"]) ?? "";
   const pullRequestSkipReason = record.status === "skipped" && pullRequestUrl
     ? contract.schedulePullRequestSkipReason(detail["reason"]) : undefined;

@@ -59,6 +59,7 @@ export class ScheduleNotificationTracker {
         if (isNewerScheduleRun(run, latestRecency)) latestRecency = scheduleRunRecency(run);
         if (!newlyTerminal || !schedule.notifyDesktop || run.state === "skipped") continue;
         if (run.state === "completed" && run.readAt !== undefined) continue;
+        if (run.state === "failed" && run.readAt !== undefined && run.preRun?.transientQuiet) continue;
         if (precheckFailureRecovered(run, schedule.history)) continue;
         const checkFailure = schedule.silentWhenIdle && run.state === "failed" && failureSignature(run) !== undefined;
         const repeated = checkFailure ? repeatedFailureInHistory(run, schedule.history) : false;
@@ -132,7 +133,8 @@ function repeatedFailureInHistory(run: ScheduleRunHistoryView, history: readonly
   for (const prior of history) {
     if (!isNewerScheduleRun(run, scheduleRunRecency(prior)) || !isNewerScheduleRun(prior, latest)) continue;
     const recovered = recoveredByCheck(run, prior);
-    const matches = (prior.state === "failed" || prior.state === "interrupted") && failureSignature(prior) === signature;
+    const matches = !prior.preRun?.transientQuiet && (prior.state === "failed" || prior.state === "interrupted")
+      && failureSignature(prior) === signature;
     if (recovered || matches) {
       latest = scheduleRunRecency(prior);
       repeated = !recovered;
