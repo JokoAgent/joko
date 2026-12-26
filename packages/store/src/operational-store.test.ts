@@ -77,7 +77,8 @@ describe("OperationalStore", () => {
     ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true, false, false],
     ["with new composer drafts", additiveSchemaBaselines.beforeMessagingNotificationOrigins, true, true, true, false],
     ["with messaging receipts", additiveSchemaBaselines.beforeSessionCreationLookup, true, true, true, true],
-    ["with task lookup", additiveSchemaBaselines.beforeSparseProfiles, true, true, true, true]
+    ["with task lookup", additiveSchemaBaselines.beforeSparseProfiles, true, true, true, true],
+    ["with sparse profiles", additiveSchemaBaselines.beforeWorktreeReservations, true, true, true, true]
   ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer, hasMessagingReceipts) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
@@ -86,8 +87,11 @@ describe("OperationalStore", () => {
     const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
     f.store.close();
     const old = new DatabaseSync(file);
-    old.exec("DROP TABLE session_worktree_sparse_profiles");
-    if (baseline !== additiveSchemaBaselines.beforeSparseProfiles) old.exec("DROP INDEX operations_session_creation_idx");
+    old.exec("DROP TABLE session_worktree_reservations");
+    if (baseline !== additiveSchemaBaselines.beforeWorktreeReservations) {
+      old.exec("DROP TABLE session_worktree_sparse_profiles");
+      if (baseline !== additiveSchemaBaselines.beforeSparseProfiles) old.exec("DROP INDEX operations_session_creation_idx");
+    }
     if (!hasMessagingReceipts) old.exec("DROP TABLE messaging_notification_replies; DROP TABLE messaging_notification_origins");
     if (!hasNewComposer) old.exec("DROP TABLE new_composer_drafts");
     if (!hasRepositories) old.exec("DROP TABLE maker_memory_repository_entries");
@@ -1579,6 +1583,55 @@ describe("OperationalStore", () => {
     } finally {
       database.close();
     }
+  });
+
+  it("publishes an on-demand lease only through its original activation across startup recovery", () => {
+    const f = createFixture();
+    const id = "reserved-session";
+    const source = f.store.getSession("session-1").descriptor;
+    const worktree = {
+      checkoutPending: true as const, leaseId: "reserved", workspaceId: "worktree-reserved-session",
+      path: "D:/managed/worktrees/reserved", repositoryRoot: "D:/workspace", branch: "joko/feature",
+      sourceRef: "refs/heads/main", sourceCommit: "b".repeat(40), sourceStrategy: "explicit" as const,
+      sparseProfile: { id: "mobile", revision: "c".repeat(64) }, sourceRefreshed: false,
+      state: "active" as const, acquiredAt: 3, updatedAt: 3
+    };
+    const session = { ...source, id, worktree, binding: { opaqueRef: "reserved.jsonl", generation: 1 } };
+    expect(() => f.store.createSession({ ...session, archived: true })).toThrow(/reservation/);
+    expect(() => f.store.createSession({ ...session, worktree: { ...worktree, sourceCommit: "HEAD" } })).toThrow(/reservation/);
+    expect(f.store.createSession(session).descriptor.worktree).toEqual(worktree);
+    expect(() => f.store.claimWorktreeActivation(id, { ...worktree, branch: "other" }, "wrong", 1)).toThrow(/unavailable/);
+    expect(() => f.store.claimWorktreeActivation(id, worktree, "old", 0)).toThrow(/unavailable/);
+    expect(f.store.findWorktreeActivation(id)).toBeUndefined();
+    const first = f.store.claimWorktreeActivation(id, worktree, "first", 1);
+    expect(first.claimed).toBe(true);
+    expect(() => f.store.claimWorktreeActivation(id, worktree, "overlap", 1)).toThrow(/already has/);
+    expect(() => f.store.settleWorktreeActivation(id, "wrong", "activated")).toThrow(/ownership/);
+    f.store.settleWorktreeActivation(id, first.operation.id, "reserved");
+    expect(f.store.getOperation(first.operation.id).status).toBe("failed");
+    expect(f.store.findSessionWorktree(id)).toEqual(worktree);
+    const second = f.store.claimWorktreeActivation(id, worktree, "second", 1);
+    const file = f.store.filePath;
+    f.store.close();
+    f.replaceStore(new OperationalStore(file));
+    expect(f.store.recoverStartup("recover-activation").recoveredEffectOperationIds).not.toContain(second.operation.id);
+    expect(f.store.findWorktreeActivation(id)).toMatchObject({ id: second.operation.id, status: "started" });
+    expect(f.store.getSession(id).descriptor.worktree).toEqual(worktree);
+    expect(() => f.store.transaction(db => {
+      db.settleWorktreeActivation(id, second.operation.id, "activated");
+      throw Error("rollback");
+    })).toThrow("rollback");
+    expect(f.store.findWorktreeActivation(id)?.status).toBe("started");
+    expect(f.store.findSessionWorktree(id)).toEqual(worktree);
+    f.store.settleWorktreeActivation(id, second.operation.id, "activated");
+    expect(f.store.findWorktreeActivation(id)).toBeUndefined();
+    expect(f.store.findSessionWorktree(id)?.checkoutPending).toBeUndefined();
+    expect(f.store.findSessionWorktree(id)).toMatchObject({ leaseId: worktree.leaseId, sparseProfile: worktree.sparseProfile });
+    expect(f.store.claimWorktreeActivation(id, worktree, "second", 1)).toMatchObject({
+      claimed: false, value: { sessionId: id, leaseId: worktree.leaseId }
+    });
+    expect(() => f.store.claimWorktreeActivation(id, { ...worktree, branch: "other" }, "second", 1)).toThrow();
+    expect(f.store.listEvents({ sessionId: id }).filter(event => event.traceId === "worktree-activated:" + second.operation.id)).toHaveLength(1);
   });
 
   it.each([undefined, { id: "mobile", revision: "c".repeat(64) }, { id: "@inherited", revision: "d".repeat(64) }])(

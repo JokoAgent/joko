@@ -3268,7 +3268,14 @@ CREATE TABLE session_worktree_sparse_profiles (
   )
 ) STRICT;
 `;
-export const BASELINE_SCHEMA = schemaBeforeSparseProfiles + worktreeSparseProfilesSchema;
+const schemaBeforeReservations = schemaBeforeSparseProfiles + worktreeSparseProfilesSchema;
+const worktreeReservationSchema = `
+CREATE TABLE session_worktree_reservations (
+  session_id TEXT PRIMARY KEY REFERENCES session_worktrees(session_id) ON DELETE CASCADE,
+  activation_operation_id TEXT UNIQUE REFERENCES operations(id)
+) STRICT;
+`;
+export const BASELINE_SCHEMA = schemaBeforeReservations + worktreeReservationSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3281,7 +3288,8 @@ export const additiveSchemaBaselines = Object.freeze({
   beforeNewComposer: baselineId(schemaBeforeNewComposer),
   beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins),
   beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup),
-  beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles)
+  beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles),
+  beforeWorktreeReservations: baselineId(schemaBeforeReservations)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3409,6 +3417,8 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
     const previous = row?.["baseline_id"];
+    const hasProfiles = previous === additiveSchemaBaselines.beforeWorktreeReservations;
+    const hasSessionLookup = hasProfiles || previous === additiveSchemaBaselines.beforeSparseProfiles;
     const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts
       ? composerDraftSchema + memoryRepositorySchema + newComposerSchema + messagingNotificationOriginsSchema
       : previous === additiveSchemaBaselines.beforeMemoryRepositories
@@ -3417,12 +3427,12 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
           ? newComposerSchema + messagingNotificationOriginsSchema
           : previous === additiveSchemaBaselines.beforeMessagingNotificationOrigins
             ? messagingNotificationOriginsSchema
-            : previous === additiveSchemaBaselines.beforeSessionCreationLookup || previous === additiveSchemaBaselines.beforeSparseProfiles ? "" : undefined;
+            : previous === additiveSchemaBaselines.beforeSessionCreationLookup || hasSessionLookup ? "" : undefined;
     if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {
-        database.exec(upgrade + (previous === additiveSchemaBaselines.beforeSparseProfiles ? "" : sessionCreationLookupSchema)
-          + worktreeSparseProfilesSchema);
+        database.exec(upgrade + (hasSessionLookup ? "" : sessionCreationLookupSchema)
+          + (hasProfiles ? "" : worktreeSparseProfilesSchema) + worktreeReservationSchema);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");

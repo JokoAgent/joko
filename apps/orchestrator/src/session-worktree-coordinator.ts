@@ -18,6 +18,8 @@ import {
   sameSparseProfile,
   syncWorktreeBranch,
   type MainBranchCheckoutStrategy,
+  type ProjectSnapshotOperation,
+  type ProjectSnapshotPage,
   type WorktreeAcquisition,
   type WorktreeAutoCleanupPolicy,
   type WorktreeAutoCleanupPolicyPatch,
@@ -179,6 +181,7 @@ export interface TargetWorktreeProbe {
 export interface AcquireSessionWorktreeInput extends WorktreeCallOptions {
   readonly sessionId: string;
   readonly target: TargetDescriptor;
+  readonly onDemand?: boolean;
   readonly sourceRef?: string;
   readonly sparseProfile?: SessionWorktreeBinding["sparseProfile"];
   readonly refreshRemote?: boolean;
@@ -346,7 +349,25 @@ export class SessionWorktreeCoordinator {
       this.#activeBindings.set(lease.sessionId, worktreeBindingFor(lease.sessionId, lease));
     }
     for (const session of localSessions) {
-      const binding = session.descriptor.worktree!;
+      let binding = session.descriptor.worktree!;
+      if (binding.checkoutPending) {
+        const id = session.descriptor.id;
+        const operation = this.#store.findWorktreeActivation(id);
+        if (operation) {
+          const lease = active.get(id), exact = exactLeaseFor(id, binding);
+          const confirmed = lease?.checkoutPending
+            ? await this.#service.verifyReservation(exact)
+            : await this.#service.verifyActivatedReservation(exact);
+          if (!lease || !confirmed.ok) {
+            // Keep the unresolved operation and never expose an unverified path.
+            this.#activeBindings.delete(id);
+            this.#workspaces.unregister(binding.workspaceId);
+            continue;
+          }
+          this.#store.settleWorktreeActivation(id, operation.id, lease.checkoutPending ? "reserved" : "activated");
+          binding = this.#store.getSession(id).descriptor.worktree!;
+        }
+      }
       if (this.#store.findPendingSessionLifecycleCleanup(session.descriptor.id) !== undefined) {
         this.#activeBindings.delete(session.descriptor.id);
         this.#workspaces.unregister(binding.workspaceId);
@@ -461,6 +482,91 @@ export class SessionWorktreeCoordinator {
     return syncWorktreeBranch({ cwd: target.workspaceRoot, sourceRef, expectedRevision, assertCurrent, rebase });
   }
 
+  hasReservation(sessionId: string, binding: SessionWorktreeBinding): boolean {
+    const active = this.#activeBindings.get(sessionId);
+    return this.#initialized && !!active?.checkoutPending && samePersistedBinding(active, binding)
+      && !this.#store.findWorktreeActivation(sessionId)
+      && this.#service.snapshot().active.some(lease => lease.sessionId === sessionId && sameLease(lease, binding));
+  }
+
+  #reservationGuard(session: StoredSession, options: WorktreeCallOptions) {
+    this.#requireInitialized();
+    const { id, worktree, binding, targetId } = session.descriptor;
+    const target = this.#store.getTarget(targetId);
+    const conflict = () => new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    if (!worktree?.checkoutPending || !this.hasReservation(id, worktree) || !target.descriptor.trusted || target.descriptor.managed
+      || target.descriptor.remoteWorkspace || isTargetDeleted(target)
+      || !localPathWithin(worktree.repositoryRoot, target.descriptor.workspaceRoot)) throw conflict();
+    const assertCurrent = () => {
+      options.signal?.throwIfAborted();
+      options.assertCurrent?.();
+      const latest = this.#store.getSession(id).descriptor;
+      const active = this.#activeBindings.get(id);
+      if (!this.#initialized || !active || !samePersistedBinding(active, worktree)
+        || latest.archived || latest.deletedAt !== undefined || latest.binding.generation !== binding.generation
+        || latest.targetId !== targetId || latest.backendId !== session.descriptor.backendId || !latest.worktree
+        || !samePersistedBinding(latest.worktree, worktree) || this.#store.getTarget(targetId).revision !== target.revision
+        || this.#store.findPendingSessionLifecycleCleanup(id) || readWorkerWorkspaceBinding(this.#store, id)) throw conflict();
+    };
+    assertCurrent();
+    return { worktree, exact: exactLeaseFor(id, worktree), assertCurrent };
+  }
+
+  async verifyReservation(session: StoredSession, options: WorktreeCallOptions = {}): Promise<void> {
+    const { exact, assertCurrent } = this.#reservationGuard(session, options);
+    const result = await this.#service.verifyReservation(exact, { ...options, assertCurrent });
+    assertCurrent();
+    if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
+  }
+
+  async queryReservation(session: StoredSession, operation: ProjectSnapshotOperation, args: Readonly<Record<string, unknown>>,
+    options: WorktreeCallOptions = {}): Promise<ProjectSnapshotPage> {
+    const { exact, assertCurrent } = this.#reservationGuard(session, options);
+    const guard = () => {
+      assertCurrent();
+      if (this.#store.findWorktreeActivation(exact.sessionId)) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    };
+    const result = await this.#service.queryReservation(exact, operation, args, { ...options, assertCurrent: guard });
+    guard();
+    if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
+    return result.value;
+  }
+
+  async activateReservation(session: StoredSession, attemptId: string, options: WorktreeCallOptions): Promise<SessionWorktreeBinding> {
+    const { id, binding } = session.descriptor;
+    const { worktree, exact, assertCurrent } = this.#reservationGuard(session, options);
+    this.#assertCheckoutNotUnderReview(id);
+    const claim = this.#store.claimWorktreeActivation(id, worktree, attemptId, binding.generation);
+    if (!claim.claimed) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    const guard = () => {
+      assertCurrent();
+      this.#assertCheckoutNotUnderReview(id);
+      if (this.#store.findWorktreeActivation(id)?.id !== claim.operation.id) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    };
+    const result = await this.#service.activateReservation(exact, { ...options, assertCurrent: guard });
+    if (!result.ok) {
+      // Only a positively verified original marker permits a new request.
+      // An interrupted Git process remains owned by this receipt until recovery.
+      const original = await this.#service.verifyReservation(exact);
+      if (original.ok) this.#store.settleWorktreeActivation(id, claim.operation.id, "reserved");
+      throw new SessionWorktreeCoordinatorError(result.error.code);
+    }
+    const { checkoutPending: _pending, ...published } = worktree;
+    if (!sameLease(result.value, published)) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+    guard();
+    try {
+      await this.#registerWorkspace(session, published);
+      guard();
+      this.#store.settleWorktreeActivation(id, claim.operation.id, "activated");
+      const next = this.#store.getSession(id).descriptor.worktree!;
+      this.#activeBindings.set(id, next);
+      return next;
+    } catch (error) {
+      this.#workspaces.unregister(worktree.workspaceId);
+      throw error;
+    }
+  }
+
   async verifySparseLease(sessionId: string, binding: SessionWorktreeBinding, assertCurrent: () => void): Promise<void> {
     this.#requireInitialized();
     const result = await this.#service.verifySparseLease(exactLeaseFor(sessionId, binding), { assertCurrent });
@@ -470,10 +576,11 @@ export class SessionWorktreeCoordinator {
 
   async acquire(input: AcquireSessionWorktreeInput): Promise<SessionWorktreeBinding> {
     this.#requireInitialized();
-    if (input.sparseProfile && (!input.target.trusted || input.target.remoteWorkspace || input.target.managed)) {
+    if ((input.onDemand || input.sparseProfile) && (!input.target.trusted || input.target.remoteWorkspace || input.target.managed)) {
       throw new SessionWorktreeCoordinatorError("REPOSITORY_UNSAFE");
     }
     const result = await this.#pool.acquire({
+      ...(input.onDemand && { onDemand: true }),
       ...(input.sparseProfile && { sparseProfile: input.sparseProfile }),
       sessionId: input.sessionId,
       cwd: input.target.workspaceRoot,
@@ -491,13 +598,15 @@ export class SessionWorktreeCoordinator {
     try {
       input.signal?.throwIfAborted();
       input.assertCurrent?.();
-      await this.#workspaces.register({
-        id: binding.workspaceId,
-        root: binding.path,
-        displayName: `${target.displayName} · ${binding.branch}`,
-        trusted: target.trusted
-      });
-      registered = true;
+      if (!binding.checkoutPending) {
+        await this.#workspaces.register({
+          id: binding.workspaceId,
+          root: binding.path,
+          displayName: `${target.displayName} · ${binding.branch}`,
+          trusted: target.trusted
+        });
+        registered = true;
+      }
       input.signal?.throwIfAborted();
       input.assertCurrent?.();
     } catch (error) {
@@ -517,7 +626,7 @@ export class SessionWorktreeCoordinator {
     this.#requireInitialized();
     const source = this.#store.getSession(input.sourceSessionId);
     const sourceBinding = source.descriptor.worktree;
-    if (sourceBinding === undefined || sourceBinding.state !== "active") {
+    if (sourceBinding === undefined || sourceBinding.checkoutPending || sourceBinding.state !== "active") {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
     const activeLease = this.#service.snapshot().active.find((lease) => lease.sessionId === input.sourceSessionId);
@@ -792,7 +901,7 @@ export class SessionWorktreeCoordinator {
 
   activeWorkspacePath(sessionId: string, expectedBinding: SessionWorktreeBinding): string | undefined {
     if (!this.#initialized) return undefined;
-    if (expectedBinding.remote !== undefined) return undefined;
+    if (expectedBinding.remote !== undefined || expectedBinding.checkoutPending) return undefined;
     const authoritativeBinding = this.#activeBindings.get(sessionId);
     if (authoritativeBinding === undefined || !samePersistedBinding(authoritativeBinding, expectedBinding)) {
       return undefined;
@@ -832,7 +941,7 @@ export class SessionWorktreeCoordinator {
     const result = await this.#service.previewRemoval({ sessionId, leaseId: binding.leaseId }, options);
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
     const keptArchive = session.descriptor.archived && binding.state === "preserved" && result.value.state === "active"
-      && this.#isKeptArchiveCheckout(sessionId, binding);
+      && (binding.checkoutPending || this.#isKeptArchiveCheckout(sessionId, binding));
     if (result.value.state !== binding.state && !keptArchive) {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
@@ -1218,6 +1327,7 @@ export class SessionWorktreeCoordinator {
       .find((candidate) => candidate.descriptor.id === sessionId);
     const persistedBinding = session?.descriptor.worktree;
     const binding = expectedBinding ?? persistedBinding ?? this.#activeBindings.get(sessionId);
+    if (binding?.checkoutPending && this.#store.findWorktreeActivation(sessionId)) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     if (options?.parkUnadoptedLeaseId !== undefined) {
       const leaseId = options.parkUnadoptedLeaseId;
       const owner = () => this.#store.findSetting<{ readonly leaseId?: string; readonly phase?: string }>(
@@ -1328,7 +1438,7 @@ export class SessionWorktreeCoordinator {
         }
         const preview = await this.#service.previewRemoval({ sessionId, leaseId: binding.leaseId });
         if (!preview.ok) throw new SessionWorktreeCoordinatorError(preview.error.code);
-        if (preview.value.state !== "preserved") {
+        if (preview.value.state !== "preserved" && !(binding.checkoutPending && preview.value.state === "active")) {
           throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
         }
         result = await this.#service.release(sessionId, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
@@ -1494,10 +1604,12 @@ export class SessionWorktreeCoordinator {
     const session = this.#store.getSession(sessionId);
     const binding = session.descriptor.worktree;
     if (binding === undefined) return;
+    if (binding.checkoutPending && this.#store.findWorktreeActivation(sessionId)) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     const cleanup = this.#store.findPendingSessionLifecycleCleanup(sessionId);
     const retiredArchiveOperationId = cleanup?.disposition === "archive" && cleanup.releaseWorktree
       && cleanup.closeCompleted && cleanup.nativeCompleted && !cleanup.worktreeCompleted ? cleanup.operationId : undefined;
-    if (retiredArchiveOperationId === undefined && this.activeWorkspacePath(sessionId, binding) === undefined) {
+    if (retiredArchiveOperationId === undefined && (binding.checkoutPending
+      ? !this.hasReservation(sessionId, binding) : this.activeWorkspacePath(sessionId, binding) === undefined)) {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
     this.#assertCheckoutNotUnderReview(sessionId);
@@ -1524,13 +1636,14 @@ export class SessionWorktreeCoordinator {
       return;
     }
     const options = { retainForRestore: true, assertCurrent };
-    const result = retiredArchiveOperationId === undefined
+    const result = retiredArchiveOperationId === undefined && !binding.checkoutPending
       ? await this.#service.release(sessionId, options)
       : await this.#service.releaseExact(exactLeaseFor(sessionId, binding), options);
     this.notifyRecycleOpportunity(sessionId);
     assertCurrent();
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
-    const released = result.value.status === "preserved" && result.value.reason === "restorable" && result.value.pathRemoved === true;
+    const released = result.value.status === "preserved" && result.value.reason === "restorable"
+      && (binding.checkoutPending || result.value.pathRemoved === true);
     if (!released) {
       if (retiredArchiveOperationId === undefined || result.value.status !== "preserved"
         || result.value.reason !== "keep" || result.value.pathRemoved !== false) {
@@ -1681,6 +1794,7 @@ export class SessionWorktreeCoordinator {
   }
 
   async #registerWorkspace(session: StoredSession, binding: SessionWorktreeBinding): Promise<void> {
+    if (binding.checkoutPending) return;
     const target = this.#store.getTarget(session.descriptor.targetId);
     if (binding.remote !== undefined) {
       await this.#registerRemoteWorkspace(target, session.descriptor.id, binding, `${session.descriptor.title} · ${binding.branch}`);
@@ -1831,6 +1945,7 @@ function workspaceIdFor(sessionId: string): string {
 
 function exactLeaseFor(sessionId: string, binding: SessionWorktreeBinding) {
   return {
+    ...(binding.checkoutPending && { checkoutPending: true as const }),
     sessionId, leaseId: binding.leaseId, path: binding.path, repositoryRoot: binding.repositoryRoot,
     branch: binding.branch, source: leaseSourceFor(binding), acquiredAt: binding.acquiredAt
   };
@@ -1850,6 +1965,7 @@ function worktreeBindingFor(
 ): SessionWorktreeBinding {
   const now = Date.now();
   return {
+    ...(lease.checkoutPending && { checkoutPending: true as const }),
     leaseId: lease.id,
     workspaceId: workspaceIdFor(sessionId),
     path: lease.path,
@@ -1874,6 +1990,7 @@ function sameLease(
   return binding.remote === undefined
     && binding.workspaceId === workspaceIdFor(lease.sessionId)
     && binding.state === "active"
+    && lease.checkoutPending === binding.checkoutPending
     && lease.id === binding.leaseId
     && resolve(lease.path) === resolve(binding.path)
     && resolve(lease.repositoryRoot) === resolve(binding.repositoryRoot)
@@ -1891,6 +2008,7 @@ function samePersistedBinding(left: SessionWorktreeBinding, right: SessionWorktr
   if ((left.remote === undefined) !== (right.remote === undefined)) return false;
   const remote = left.remote !== undefined;
   return left.leaseId === right.leaseId
+    && left.checkoutPending === right.checkoutPending
     && left.workspaceId === right.workspaceId
     && (remote ? left.path === right.path : resolve(left.path) === resolve(right.path))
     && (remote ? left.repositoryRoot === right.repositoryRoot

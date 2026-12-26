@@ -874,6 +874,7 @@ function toProtoSessionWorktree(worktree: SessionWorktreeBinding): ProtoSessionW
     sourceRef: worktree.sourceRef,
     sourceCommit: worktree.sourceCommit,
     sourceStrategy: toProtoWorktreeSourceStrategy(worktree.sourceStrategy),
+    ...(worktree.checkoutPending && { checkoutPending: true }),
     ...(worktree.sparseProfile && { sparseProfile: { $typeName: "joko.v1.WorktreeSparseProfileSelection" as const, ...worktree.sparseProfile } }),
     sourceRefreshed: worktree.sourceRefreshed,
     ...(worktree.sourceRemote === undefined ? {} : { sourceRemote: worktree.sourceRemote }),
@@ -896,6 +897,7 @@ function fromProtoSessionWorktree(worktree: ProtoSessionWorktree): SessionWorktr
     sourceRef: requireText(worktree.sourceRef, "session.worktree.source_ref"),
     sourceCommit: requireText(worktree.sourceCommit, "session.worktree.source_commit"),
     sourceStrategy: fromProtoWorktreeSourceStrategy(worktree.sourceStrategy),
+    ...(worktree.checkoutPending && { checkoutPending: true as const }),
     ...(worktree.sparseProfile && { sparseProfile: {
       id: requireText(worktree.sparseProfile.id, "session.worktree.sparse_profile.id"),
       revision: requireText(worktree.sparseProfile.revision, "session.worktree.sparse_profile.revision")

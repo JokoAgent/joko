@@ -276,6 +276,28 @@ export class EphemeralWorktreeService {
     });
   }
 
+  /** Reconcile an activation interrupted after publishing the Git checkout
+   * but before its original task acknowledged the operation. */
+  verifyActivatedReservation(request: WorktreeExactReleaseRequest, options?: WorktreeCallOptions): Promise<WorktreeResult<void>> {
+    return this.#serialize(options, true, async control => {
+      const expected = validateExactReleaseRequest(request);
+      const entry = this.#requireStore().get(expected.leaseId);
+      if (!expected.checkoutPending || !entry || entry.status !== "active" || entry.pool || entry.recycle
+        || !sameExactReleaseLease({ ...leaseFromEntry(entry), checkoutPending: true }, expected)) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The activated checkout owner changed.");
+      }
+      await this.#validateCheckout(entry, control);
+      if (await attachedWorktreeBranch(entry.path, control) !== entry.branch
+        || await worktreeHeadCommit(entry.path, control) !== entry.source.commit) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The activated checkout moved.");
+      }
+      if (entry.source.sparseProfile) {
+        await requireSparseProfile(entry.repositoryRoot, entry.source.sparseProfile, control);
+        await assertSparseCheckout(entry.path, entry.source.sparseProfile, control);
+      }
+    });
+  }
+
   activateReservation(request: WorktreeExactReleaseRequest, options?: WorktreeCallOptions): Promise<WorktreeResult<WorktreeLease>> {
     return this.#serialize(options, true, async control => {
       const entry = this.#reserved(request);

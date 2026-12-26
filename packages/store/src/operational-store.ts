@@ -4101,6 +4101,11 @@ export class OperationalStore {
       `).run(descriptor.id, descriptor.updatedAt, asSqlInteger(this.requireActiveRevision()));
       if (descriptor.worktree !== undefined) {
         const worktree = descriptor.worktree;
+        if (worktree.checkoutPending !== undefined && (worktree.checkoutPending !== true || worktree.remote || descriptor.remoteWorkspace || !target.descriptor.trusted
+          || target.descriptor.managed || worktree.state !== "active" || descriptor.archived || descriptor.deletedAt !== undefined
+          || descriptor.automationOrigin || descriptor.derivationOrigin || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(worktree.sourceCommit))) {
+          throw new StoreError("A checkout reservation requires a fresh trusted local project.");
+        }
         this.database.prepare(`
           INSERT INTO session_worktrees(
             session_id, lease_id, workspace_id, working_path, repository_root,
@@ -4129,6 +4134,9 @@ export class OperationalStore {
           worktree.updatedAt,
           asSqlInteger(this.requireActiveRevision())
         );
+        if (worktree.checkoutPending !== undefined) {
+          this.database.prepare("INSERT INTO session_worktree_reservations(session_id) VALUES (?)").run(descriptor.id);
+        }
         if (worktree.sparseProfile !== undefined) {
           const profile = normalizeSparseProfile(worktree.sparseProfile, worktree.remote !== undefined);
           this.database.prepare(`
@@ -4260,10 +4268,71 @@ export class OperationalStore {
   findSessionWorktree(sessionId: string): SessionWorktreeBinding | undefined {
     this.assertOpen();
     const row = this.database.prepare(
-      `SELECT w.*, p.profile_id, p.profile_revision FROM session_worktrees w
+      `SELECT w.*, r.session_id AS reserved_session_id, p.profile_id, p.profile_revision FROM session_worktrees w
+       LEFT JOIN session_worktree_reservations r ON w.session_id = r.session_id
        LEFT JOIN session_worktree_sparse_profiles p ON w.session_id = p.session_id WHERE w.session_id = ?`
     ).get(sessionId) as Row | undefined;
     return row === undefined ? undefined : sessionWorktreeFromRow(row);
+  }
+
+  findWorktreeActivation(sessionId: string): OperationRecord | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT activation_operation_id FROM session_worktree_reservations
+      WHERE session_id = ? AND activation_operation_id IS NOT NULL
+    `).get(sessionId);
+    return row === undefined ? undefined : this.getOperation(stringValue(row["activation_operation_id"]));
+  }
+
+  claimWorktreeActivation(sessionId: string, expected: SessionWorktreeBinding, attemptId: string, generation: number) {
+    const body = { sessionId, leaseId: expected.leaseId, binding: operationBodyHash(expected),
+      attemptId: nonBlank(attemptId, "Checkout owner attempt"), generation };
+    const id = "activate-worktree-" + operationBodyHash([sessionId, attemptId]).slice(7);
+    return this.claimDeferredEffectOperation<{ sessionId: string; leaseId: string }>({
+      id, kind: "activate_worktree", body
+    }, store => {
+      const session = store.getSession(sessionId).descriptor;
+      const target = store.getTarget(session.targetId).descriptor;
+      if (!session.worktree?.checkoutPending || session.worktree.state !== "active" || session.worktree.remote
+        || session.archived || session.deletedAt !== undefined || !target.trusted || target.managed || target.remoteWorkspace
+        || session.binding.generation !== generation || operationBodyHash(session.worktree) !== body.binding
+        || store.findPendingSessionLifecycleCleanup(sessionId)) throw new StoreError("The original worktree reservation is unavailable.");
+      const result = store.database.prepare(`
+        UPDATE session_worktree_reservations SET activation_operation_id = ?
+        WHERE session_id = ? AND activation_operation_id IS NULL
+      `).run(id, sessionId);
+      if (result.changes !== 1) throw new StoreError("The checkout already has an activation owner.");
+    });
+  }
+
+  /** Only the recorded effect may publish or retire the verified reservation.
+   * Recovery never restarts a turn on behalf of the retired attempt. */
+  settleWorktreeActivation(sessionId: string, operationId: string, result: "activated" | "reserved"): void {
+    this.transaction(store => {
+      const operation = store.findWorktreeActivation(sessionId);
+      const session = store.getSession(sessionId), current = session.descriptor.worktree;
+      if (!operation || operation.id !== operationId || operation.kind !== "activate_worktree" || operation.connectionId
+        || operation.status !== "started" || !current?.checkoutPending || current.remote
+        || !isRecord(operation.body) || operation.body["binding"] !== operationBodyHash(current)
+        || operation.body["sessionId"] !== sessionId || operation.body["leaseId"] !== current.leaseId
+        || operationBodyHash(operation.body) !== operation.bodyHash) throw new StoreError("Worktree activation ownership changed.");
+      if (result === "reserved") {
+        store.failEffectOperation(operation.id, operation.bodyHash, new StoreError("Checkout was not activated."));
+        store.database.prepare(`
+          UPDATE session_worktree_reservations SET activation_operation_id = NULL WHERE session_id = ? AND activation_operation_id = ?
+        `).run(sessionId, operation.id);
+        return;
+      }
+      store.completeDeferredEffectOperation(operation.id, operation.bodyHash, db => {
+        const removed = db.database.prepare(`
+          DELETE FROM session_worktree_reservations WHERE session_id = ? AND activation_operation_id = ?
+        `).run(sessionId, operation.id);
+        if (removed.changes !== 1) throw new StoreError("The worktree reservation owner changed.");
+        db.updateSessionWorktreeState(sessionId, "active");
+        db.appendSessionProjectionEvent(session, "worktree-activated:" + operationId);
+        return { sessionId, leaseId: current.leaseId };
+      });
+    });
   }
 
   /** Hibernation and wake change the checkout projection, never the task's
@@ -17275,6 +17344,7 @@ export class OperationalStore {
       SELECT operation.id FROM operations AS operation
       WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
         AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
+        AND NOT EXISTS (SELECT 1 FROM session_worktree_reservations w WHERE w.activation_operation_id = operation.id)
         AND NOT (operation.kind = 'applySetupSettingsGroup' AND
           COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
         AND NOT EXISTS (
@@ -17381,6 +17451,7 @@ export class OperationalStore {
         SELECT operation.id, operation.kind FROM operations AS operation
         WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
           AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
+          AND NOT EXISTS (SELECT 1 FROM session_worktree_reservations w WHERE w.activation_operation_id = operation.id)
           AND NOT (operation.kind = 'applySetupSettingsGroup' AND
             COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
           AND NOT EXISTS (
@@ -25023,6 +25094,7 @@ function normalizeSparseProfile(value: unknown, remote: boolean): NonNullable<Se
 
 function sessionWorktreeFromRow(row: Row): SessionWorktreeBinding {
   return {
+    ...(row["reserved_session_id"] != null && { checkoutPending: true as const }),
     leaseId: stringValue(row["lease_id"]),
     workspaceId: stringValue(row["workspace_id"]),
     path: stringValue(row["working_path"]),

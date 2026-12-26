@@ -35,6 +35,7 @@ import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
 import { SessionHost } from "./session-host.js";
+import { fromProtoSession, toProtoSession } from "./proto-mapper.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { defaultScheduleExtensionSnapshot, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
@@ -97,9 +98,95 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
           useWorktree: true, worktreeSourceRef: "refs/heads/main" } }
       }
     });
-    return { client, request, auth, foreign, adapter, service, repositoryRoot, workspaces, host, worktrees, transport, store,
+    return { client, request, auth, foreign, adapter, service, repositoryRoot, storageRoot, workspaces, host, worktrees, transport, store,
       activity: application.connections.taskActivity, artifacts };
   }
+
+  async function reservedProject() {
+    const f = await createProjectFixture();
+    const target = f.store.getTarget("project").descriptor, id = "pending-checkout";
+    const binding = await f.worktrees.acquire({ sessionId: id, target, onDemand: true, sourceRef: "refs/heads/main" });
+    const owner = f.store.createSession({ id, backendId: target.backendId, targetId: target.id, title: "Snapshot",
+      binding: { opaqueRef: "native/pending", generation: 1 }, worktree: binding,
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    const registered = () => f.workspaces.listRegistrations().find(r => r.id === binding.workspaceId);
+    return { ...f, target, id, owner, binding, registered };
+  }
+
+  test("keeps an on-demand task unregistered until the original lease is activated, including archive and restore",
+    { timeout: 90_000 }, async () => {
+    const { store, service, worktrees, id, owner, target, binding, registered } = await reservedProject();
+    expect(toProtoSession(owner).worktree?.checkoutPending).toBe(true);
+    expect(fromProtoSession(toProtoSession(owner)).worktree?.checkoutPending).toBe(true);
+    expect(registered()).toBeUndefined();
+    expect(worktrees.activeWorkspacePath(id, binding)).toBeUndefined();
+    expect(worktrees.activeSourceLease(id, binding)).toBeUndefined();
+    expect(worktrees.hasReservation(id, binding)).toBe(true);
+    expect(worktrees.effectiveTarget(owner).workspaceRoot).toBe(binding.path);
+    await expect(worktrees.acquire({ sessionId: "other", target: { ...target, trusted: false }, onDemand: true }))
+      .rejects.toMatchObject({ code: "REPOSITORY_UNSAFE" });
+    await expect(worktrees.derive({ sessionId: "child", sourceSessionId: id })).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    await worktrees.verifyReservation(owner);
+    expect((await worktrees.queryReservation(owner, "snapshot_read", { path: "tracked.txt" })).items)
+      .toEqual([{ path: "tracked.txt", line: 1, text: "initial" }]);
+    await worktrees.archive(id);
+    store.updateSession(id, { archived: true }, store.getSession(id).revision);
+    expect(await worktrees.previewRemoval(id)).toEqual({ hasWorktree: true, dirty: false });
+    expect(registered()).toBeUndefined();
+    await expect(worktrees.queryReservation(owner, "snapshot_list", {})).rejects.toThrow();
+    await worktrees.restore(id);
+    store.updateSession(id, { archived: false }, store.getSession(id).revision);
+    const restored = store.getSession(id);
+    expect(restored.descriptor.worktree).toMatchObject({ leaseId: binding.leaseId, checkoutPending: true });
+    expect(registered()).toBeUndefined();
+    await expect(worktrees.activateReservation(restored, "retired", { signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(store.findWorktreeActivation(id)).toBeUndefined();
+    const activated = await worktrees.activateReservation(restored, "owner-turn", {});
+    expect(activated.checkoutPending).toBeUndefined();
+    expect(toProtoSession(store.getSession(id)).worktree?.checkoutPending).toBeUndefined();
+    expect(worktrees.activeWorkspacePath(id, activated)).toBe(binding.path);
+    expect(worktrees.activeWorkspacePath(id, binding)).toBeUndefined();
+    expect(registered()?.root).toBe(binding.path);
+    expect(store.getSession(id).descriptor.worktree).toEqual(activated);
+    expect(store.findWorktreeActivation(id)).toBeUndefined();
+    expect((await git(binding.path, ["rev-parse", "HEAD"])).trim()).toBe(binding.sourceCommit);
+    await expect(worktrees.queryReservation(restored, "snapshot_list", {})).rejects.toThrow();
+    await expect(worktrees.release(id, binding)).rejects.toThrow();
+    expect(service.snapshot().active).toHaveLength(1);
+    await worktrees.release(id, activated);
+    expect(registered()).toBeUndefined();
+  });
+
+  test.each(["reserved", "activated", "moved"])("recovers an interrupted on-demand task activation with a %s checkout without replay",
+    { timeout: 90_000 }, async phase => {
+    const { workspaces, storageRoot, worktrees, id, store, binding, service, registered } = await reservedProject();
+    const operation = store.claimWorktreeActivation(id, binding, "original-attempt", 1).operation;
+    expect(worktrees.hasReservation(id, binding)).toBe(false);
+    const { id: leaseId, ...rest } = service.snapshot().active[0]!;
+    if (phase !== "reserved") {
+      expect(await service.activateReservation({ ...rest, leaseId })).toMatchObject({ ok: true });
+      if (phase === "moved") await git(binding.path, ["commit", "--allow-empty", "-m", "unrelated"]);
+    }
+    worktrees.dispose();
+    store.recoverStartup("interrupted-activation");
+    expect(store.getOperation(operation.id).status).toBe("started");
+    const replacement = new EphemeralWorktreeService({ storageRoot });
+    const restart = new SessionWorktreeCoordinator({ store, workspaces, service: replacement, storageRoot });
+    cleanups.push(() => restart.dispose());
+    const replay = vi.spyOn(replacement, "activateReservation");
+    await restart.initialize();
+    expect(replay).not.toHaveBeenCalled();
+    const session = store.getSession(id);
+    expect(session.descriptor.worktree?.leaseId).toBe(leaseId);
+    expect(session.descriptor.worktree?.checkoutPending).toBe(phase === "activated" ? undefined : true);
+    expect(registered()?.root).toBe(phase === "activated" ? binding.path : undefined);
+    expect(store.getOperation(operation.id).status).toBe(phase === "activated" ? "completed" : phase === "reserved" ? "failed" : "started");
+    if (phase === "reserved") await restart.verifyReservation(session);
+    if (phase === "moved") {
+      await expect(restart.activateReservation(session, "replacement", {})).rejects.toThrow();
+      expect((await git(binding.path, ["log", "-1", "--format=%s"])).trim()).toBe("unrelated");
+    }
+  });
 
   async function hibernationFixture() {
     const terminals = new Set<string>();

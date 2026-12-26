@@ -933,6 +933,8 @@ export interface SessionWorktreeBinding {
   readonly sourceCommit: string;
   readonly sourceStrategy: SessionWorktreeSourceStrategy;
   readonly sourceRefreshed: boolean;
+  /** A verified reservation. Files and a branch are unavailable until the task promotes it. */
+  readonly checkoutPending?: true;
   /** Exact service-owned checkout scope, including an inherited Git cone. */
   readonly sparseProfile?: { readonly id: string; readonly revision: string };
   readonly sourceRemote?: string;
