@@ -27,9 +27,10 @@ it("requires the original controller and exact package release for plugin change
     await mkdir(join(root, ".agents", "plugins"), { recursive: true });
     await mkdir(join(pkg, "extensions"), { recursive: true });
     await writeFile(join(pkg, "review.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQYlWNQCu34jw8zjAwFAGmXf4FXBlnTAAAAAElFTkSuQmCC", "base64"));
-    await writeFile(join(root, ".agents", "plugins", "marketplace.json"), JSON.stringify({
-      name: "Original directory", plugins: [{ name: "Review", source: "review" }]
+    const writeDirectory = (path: string, name: string) => writeFile(join(path, ".agents", "plugins", "marketplace.json"), JSON.stringify({
+      name, plugins: [{ name: "Review", source: "review" }]
     }));
+    await writeDirectory(root, "Original directory");
     const write = async (version: string) => {
       await writeFile(join(pkg, "package.json"), JSON.stringify({
         name: "@sample/review", version, description: "Local package", scripts: { postinstall: "exit 1" },
@@ -137,7 +138,14 @@ it("requires the original controller and exact package release for plugin change
     const current = await search("uninstall");
     const mirror = join(fixture.rootDirectory, "private-market-location-mirror");
     await cp(root, mirror, { recursive: true });
+    const revision = extensionSources!.snapshot().revision;
+    await expect(extensionSources!.add({ kind: "local", path: mirror }, revision)).rejects.toMatchObject({ code: "SOURCE_DUPLICATE" });
+    expect(extensionSources!.snapshot().revision).toBe(revision);
+    await writeDirectory(mirror, "Independent directory");
     const copy = await extensionSources!.add({ kind: "local", path: mirror }, extensionSources!.snapshot().revision);
+    expect(copy.id).not.toBe(source.id);
+    expect(copy.entries[0]!.packageContentRevision).toBe(source.entries[0]!.packageContentRevision);
+    expect(copy.entries[0]!.resourceId).not.toBe(resourceId);
     const duplicates = await invoke("search_plugins", { query: "review" });
     expect(duplicates.items).toHaveLength(2);
     const originalItem = duplicates.items.find(item => item.sourceId === source.id);
@@ -145,6 +153,7 @@ it("requires the original controller and exact package release for plugin change
     expect(originalItem).toMatchObject({ ...current, installed: true, enabled: false, installedVersion: "2.0.0", actions: ["uninstall"] });
     expect(otherItem).toMatchObject({ installed: false, enabled: false, availableVersion: "2.0.0", actions: ["install"] });
     expect(otherItem!.pluginId).not.toBe(current.pluginId);
+    expect(otherItem!.releaseId).not.toBe(current.releaseId);
     expect(await invoke("uninstall_plugin", { pluginId: current.pluginId, releaseId: otherItem!.releaseId }))
       .toMatchObject({ ok: false, errorCode: "INVALID_SELECTION" });
     expect(resource()).toMatchObject({ version: "2.0.0", extensionSource: { sourceId: source.id } });
