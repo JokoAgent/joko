@@ -3730,6 +3730,7 @@ export class PiBackendAdapter implements
   }
 
   async rebuildContext(input: ContextRebuildInput, context: AdapterContext): Promise<NativeSessionBinding> {
+    context.assertContextRebuildCurrent?.();
     const previousOpaqueRef = context.binding?.opaqueRef;
     if (previousOpaqueRef === undefined) {
       throw piError("PI_SESSION_BINDING_REQUIRED", "Native context rebuild requires the fenced source binding", "session");
@@ -3798,11 +3799,13 @@ export class PiBackendAdapter implements
       // Start without the old binding. The generation-specific fresh ID avoids
       // resuming a large or poisoned JSONL before the managed bridge can inject
       // the hidden handoff into its final replacement Session.
+      context.assertContextRebuildCurrent?.();
       runtime = await this.#startRuntime(undefined, profile, replacementContext);
       const starter = runtime.binding;
       const local = context.target.remoteWorkspace === undefined;
       const handoffFileName = `joko-context-rebuild-${randomUUID()}.txt`;
       handoffPath = join(runtime.artifactDirectory, handoffFileName);
+      context.assertContextRebuildCurrent?.();
       await writeFile(handoffPath, handoff, { encoding: "utf8", flag: "wx", mode: 0o600 });
       const payload = Buffer.from(JSON.stringify({
         format: 1,
@@ -3812,6 +3815,7 @@ export class PiBackendAdapter implements
         ...(local ? { captureSetup: true } : {}),
         reason: input.reason
       }), "utf8").toString("base64url");
+      context.assertContextRebuildCurrent?.();
       await requestPiPromptAcceptance(
         runtime,
         { type: "prompt", message: `/joko-rebuild-context ${payload}` },
@@ -3835,7 +3839,7 @@ export class PiBackendAdapter implements
       // this command's completed setup before retiring its private directory.
       const publish = await this.#sessionStore.prepareRebuiltSession({
         binding, workspaceRoot: context.target.workspaceRoot, artifactDirectory: runtime.artifactDirectory,
-        fileName: handoffFileName, handoff, reason: input.reason
+        fileName: handoffFileName, handoff, reason: input.reason, assertCurrent: context.assertContextRebuildCurrent
       });
       await this.#stopRuntime(context.sessionId, runtime.transport.generation);
       runtime = undefined;

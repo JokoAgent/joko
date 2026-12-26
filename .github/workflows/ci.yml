@@ -1061,6 +1061,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'Pi request limit|explicit provider context-window'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'rejects a handled Pi rebuild|rebuilds deletion context through a fresh supported Pi session'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/provider-group-failure-policy.test.ts -t 'Pi request limit|does not automatically replay a context failure|leaves an external dispatch owner|defers prompt-timeout rebuilding'
       - name: Verify installed Pi native request size recovery against a loopback provider
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

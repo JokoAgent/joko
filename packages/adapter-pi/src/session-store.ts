@@ -553,6 +553,7 @@ export class PiSessionStore {
    * directory. The caller must stop that process before publishing its JSONL. */
   async prepareRebuiltSession(input: {
     readonly binding: NativeSessionBinding;
+    readonly assertCurrent?: () => void;
     readonly workspaceRoot: string;
     readonly artifactDirectory: string;
     readonly fileName: string;
@@ -602,14 +603,27 @@ export class PiSessionStore {
       const target = await this.assertManagedSessionReference(binding.opaqueRef, { requireExists: false });
       if (target !== binding.opaqueRef || !samePath(dirname(target), this.sessionsRoot)
         || !samePath(await realpath(this.sessionsRoot), this.sessionsRoot)) throw invalid();
+      let linked: Stats | undefined;
+      let observed: Stats | undefined;
       try {
-        await publishExclusiveSessionCopy(target, bytes, createHash("sha256").update(bytes).digest("hex"), {});
-        const observed = await lstat(target);
+        await publishExclusiveSessionCopy(target, bytes, createHash("sha256").update(bytes).digest("hex"), {
+          assertCurrent: input.assertCurrent, onLinked: identity => { linked = identity; }
+        });
+        observed = await lstat(target);
+        if (linked && !sameIdentity(linked, observed)) throw invalid();
         if (!ownedSessionFile(observed, bytes.length) || observed.size !== bytes.length || observed.nlink !== 1) throw invalid();
         await readOwnedSessionBytes(target, observed, (chunk, offset) => {
           if (!chunk.equals(bytes.subarray(offset, offset + chunk.length))) throw invalid();
         });
+        input.assertCurrent?.();
       } catch {
+        // A retired queue item cannot leave a discoverable handoff. Remove
+        // only our own exclusive, unchanged copy, never a pre-existing file.
+        if (linked && observed && sameIdentity(linked, observed) && observed.nlink === 1 && observed.size === bytes.length
+          && linked.mtimeMs === observed.mtimeMs) {
+          const current = await lstat(target).catch(() => undefined);
+          if (current && sameFileSnapshot(observed, current)) await unlink(target);
+        }
         throw piError("PI_CONTEXT_REBUILD_PUBLICATION_FAILED", "Pi's exact rebuilt Session could not be confirmed on disk", "session");
       }
       return binding;
@@ -1234,17 +1248,21 @@ function externalCopyId(source: PiExternalSessionSource): string {
 const PI_COPY_STAGING_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/u;
 
 async function publishExclusiveSessionCopy(target: string, bytes: Buffer, digest: string,
-  verifiedCopy?: { readonly assertCurrent?: () => void }): Promise<boolean> {
+  verifiedCopy?: { readonly assertCurrent?: () => void; readonly onLinked?: (identity: Stats) => void }): Promise<boolean> {
   const temp = join(dirname(target), randomUUID() + ".tmp");
   const handle = await open(temp, "wx", 0o600);
+  let staged: Stats | undefined;
   try {
     try {
       await handle.writeFile(bytes);
       if (verifiedCopy) await handle.sync();
+      if (verifiedCopy?.onLinked) staged = await handle.stat();
     } finally { await handle.close(); }
+    verifiedCopy?.assertCurrent?.();
     try {
       // Publish a complete copy once, including across simultaneous accepts.
       await link(temp, target);
+      if (staged) verifiedCopy?.onLinked?.(staged);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {

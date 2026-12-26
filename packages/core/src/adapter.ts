@@ -102,6 +102,9 @@ export interface AdapterContext {
   readonly runtimeCommandHandoff?: (placement: "before" | "after" | "defer") => string;
   /** Private authority of the requested Run and Attempt for an interrupt. */
   readonly assertRunControlCurrent?: () => void;
+  /** Private authority for publishing a replacement on behalf of an
+   * admitted next input. Recheck before writing the new native history. */
+  readonly assertContextRebuildCurrent?: () => void;
   /** Authorizes adopting a managed child result within this original user Run. */
   readonly canContinueManagedSubagentResult?: () => boolean;
   /** Previously persisted child usage, scoped to this native task's owning session. */

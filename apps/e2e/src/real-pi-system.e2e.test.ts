@@ -2231,9 +2231,14 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
       code: kind === "requestBodyLimit" ? "PI_REQUEST_BODY_LIMIT" : "PI_INPUT_ITEM_LIMIT", retryable: false } });
     expect((await binding()).runtimeGeneration).toBe(original.runtimeGeneration);
     expect(fixture.providerRequests).toHaveLength(2);
+    const originalTarget = fixture.application.store.getTarget("workspace-real-pi");
+    expect(originalTarget.descriptor.trusted).toBe(false);
+    if (kind === "inputItemLimit") await fixture.application.sessionHost.closeIfActive(sessionId);
     const fresh = await send("Summarize the progress.");
     expect(fresh).toMatchObject({ state: RunState.SUCCEEDED });
     expect((await binding()).runtimeGeneration).toBeGreaterThan(original.runtimeGeneration);
+    expect(fixture.application.store.getTarget("workspace-real-pi")).toEqual(originalTarget);
+    expect(fixture.application.store.getSession(sessionId).descriptor.permissionMode).toBe("ask");
     expect(fixture.providerRequests).toHaveLength(3);
     const wire = JSON.stringify(fixture.providerRequests[2]!.body["messages"]);
     for (const text of ["Inspect the title page.", "Recorded page 1", "Read the appendices.", "Summarize the progress."]) {

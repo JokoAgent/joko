@@ -4783,7 +4783,7 @@ describe("PiBackendAdapter", () => {
     await adapter.dispose();
   });
 
-  it.each(["missing", "wrong_id", "wrong_file", "wrong_handoff", "collision"] as const)(
+  it.each(["missing", "wrong_id", "wrong_file", "wrong_handoff", "collision", "retired before link", "retired after link"] as const)(
     "rejects a handled Pi rebuild without its exact exclusive setup (%s)", async rebuildFault => {
       const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-rebuild-fence-"));
       const workspaceRoot = await mkdtemp(join(tmpdir(), "joko-pi-rebuild-workspace-"));
@@ -4793,7 +4793,8 @@ describe("PiBackendAdapter", () => {
         providers: [{ id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions",
           keyless: true, models: [{ id: "test-model" }] }],
         processFactory: spec => {
-          const process = new ScriptedPiProcess(spec, { synchronousExtensionCommand: "joko-rebuild-context", rebuildFault });
+          const process = new ScriptedPiProcess(spec, { synchronousExtensionCommand: "joko-rebuild-context",
+            rebuildFault: rebuildFault === "retired before link" || rebuildFault === "retired after link" ? undefined : rebuildFault });
           processes.push(process);
           return process as unknown as PiProcessHandle;
         }
@@ -4806,11 +4807,22 @@ describe("PiBackendAdapter", () => {
           target, providerId: "local", modelId: "test-model", fastMode: false, permissionMode: "ask"
         }, context);
         const oldBytes = await readFile(binding.opaqueRef);
+        let heldAt: "before" | "after" | undefined;
         await expect(adapter.rebuildContext({
           reason: "message_rewind", handoff: "[JOKO SAFE CONTEXT HANDOFF]\nRetained text.", messages: []
-        }, { ...context, binding })).rejects.toMatchObject({ publicError: {
-          code: rebuildFault === "collision" ? "PI_CONTEXT_REBUILD_PUBLICATION_FAILED" : "PI_CONTEXT_REBUILD_RECEIPT_INVALID"
+        }, { ...context, binding, assertContextRebuildCurrent: () => {
+          const replacement = processes[1];
+          if (!replacement || replacement.exitCode !== 0) return;
+          if (rebuildFault === "retired before link") {
+            expect(existsSync(replacement.sessionFile)).toBe(false);
+            heldAt = "before";
+          }
+          if (rebuildFault === "retired after link" && existsSync(replacement.sessionFile)) heldAt = "after";
+          if (heldAt) throw new Error("The originating queue item retired.");
+        } })).rejects.toMatchObject({ publicError: {
+          code: rebuildFault === "collision" || rebuildFault.startsWith("retired") ? "PI_CONTEXT_REBUILD_PUBLICATION_FAILED" : "PI_CONTEXT_REBUILD_RECEIPT_INVALID"
         } });
+        if (rebuildFault.startsWith("retired")) expect(heldAt).toBe(rebuildFault.split(" ")[1]);
         expect(processes).toHaveLength(2);
         const replacement = processes[1]!;
         expect(replacement.exitCode).toBe(0);

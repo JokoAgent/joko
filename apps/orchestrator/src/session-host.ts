@@ -18576,7 +18576,9 @@ export class SessionHost {
       || store.hasActiveSessionBackgroundTasks(id) || this.#backgroundTasks.get(id)?.size || this.#nativeCompactions.has(id)
       || store.listToolLeases({ sessionId: id, activeOnly: true }).length || !this.#engineAccountQueueCurrent(id, next.id)) return;
     const target = store.getTarget(targetId);
-    if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)) return;
+    // A normal Pi prompt is also available in an untrusted local workspace.
+    // Preserve the exact target and its restricted launch policy throughout.
+    if (target.descriptor.backendId !== backendId || target.descriptor.remoteWorkspace || isTargetDeleted(target)) return;
     const partner = store.sessionCreationServiceKind(id) === "partner" && this.#partnerSessionPolicy(id)?.status === "ready";
     if (!partner && !this.isOrdinaryLocalSession(stored)) return;
     const owned = (item: QueueItemRecord) => {
@@ -18737,6 +18739,20 @@ export class SessionHost {
       if (rebuild === undefined && claim.reason !== "manual_restart" && !deletionHandoff) {
         throw new StoreError("The Backend cannot replace an unhealthy native context.");
       }
+      const sourceTarget = limitSource && this.#store.getTarget(stored.descriptor.targetId);
+      const assertLimitCurrent = limitSource && limitInput && sourceTarget ? () => {
+        const current = this.#store.getSession(sessionId);
+        if (this.#store.getQueueItem(limitInput.id).revision !== limitInput.revision
+          || current.descriptor.targetId !== sourceTarget.descriptor.id
+          || this.#store.getTarget(current.descriptor.targetId).revision !== sourceTarget.revision
+          || current.descriptor.permissionMode !== stored.descriptor.permissionMode
+          || current.descriptor.planMode !== stored.descriptor.planMode
+          || !sameNativeBinding(current.descriptor.binding, stored.descriptor.binding)
+          || this.#store.findPendingContextRebuild(sessionId)?.claimToken !== claim.claimToken
+          || this.#piLimitSource(current, limitInput)?.id !== claim.sourceQueueItemId) {
+          throw new StoreError("The original request limit, target or recovery owner changed.");
+        }
+      } : undefined;
       const limitContext = limitSource
         ? this.contextFor(stored, undefined, undefined, claim.latestDeletionOperationId, undefined, backendInstanceGeneration) : undefined;
       const { retainedEventCursors, ...rebuildInput } = contextRebuildInput(this.#store, sessionId, claim, undefined,
@@ -18759,6 +18775,7 @@ export class SessionHost {
             undefined,
             backendInstanceGeneration
           ),
+          ...(assertLimitCurrent && { assertContextRebuildCurrent: assertLimitCurrent }),
           // A context rebuild is a hidden boundary effect. Native bridge
           // chatter must not enter the old product generation.
           emit: async () => undefined
@@ -18766,10 +18783,7 @@ export class SessionHost {
       );
       if (sideEffectLease !== undefined) this.assertActiveBackendSideEffectLease(sideEffectLease);
       else this.assertCurrentAdapterGeneration(stored.descriptor.backendId, adapter, backendInstanceGeneration);
-      if (limitSource && limitInput && (this.#store.getQueueItem(limitInput.id).revision !== limitInput.revision
-        || this.#piLimitSource(this.#store.getSession(sessionId), limitInput)?.id !== claim.sourceQueueItemId)) {
-        throw new StoreError("The original request limit or its recovery owner changed.");
-      }
+      assertLimitCurrent?.();
       if (
         nextBinding.opaqueRef === stored.descriptor.binding.opaqueRef ||
         nextBinding.generation <= stored.descriptor.binding.generation

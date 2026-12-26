@@ -20151,6 +20151,8 @@ describe("SessionHost", () => {
     const adapter = new NativeContextRecoveryFakeAdapter([failure, "success", "success"]);
     vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
     const { host, store, connection } = await createFixture(adapter);
+    if (failure === "body_limit") store.upsertTarget({ ...store.getTarget("target-one").descriptor, trusted: false });
+    const rebuild = vi.spyOn(adapter, "rebuildContext");
     const { sessionId } = (await host.createSession({ operationId: "create-size", connection, targetId: "target-one",
       title: "Request size", fastMode: false, permissionMode: "ask", planMode: false })).value;
     const send = (operationId: string, text: string) => host.enqueueInput({ operationId, connection, sessionId,
@@ -20164,6 +20166,8 @@ describe("SessionHost", () => {
     const next = send("size-next", "Finish page two");
     await eventually(() => store.getQueueItem(next.queueItemId).state === "completed");
     expect(adapter.rebuildInputs).toHaveLength(1);
+    expect(rebuild.mock.calls[0]?.[1].target.trusted).toBe(failure !== "body_limit");
+    expect(store.getTarget("target-one").descriptor.trusted).toBe(failure !== "body_limit");
     const handoff = adapter.rebuildInputs[0]!.handoff;
     expect(handoff).toContain("Inspect both pages");
     expect(handoff).not.toContain("Finish page two");
@@ -20180,7 +20184,7 @@ describe("SessionHost", () => {
     expect(adapter.sequence).toEqual(["send:Inspect both pages", "rebuild", "send:Finish page two", "send:New topic"]);
   });
 
-  it.each(["cancel", "revoke", "restart"])("rechecks the Pi request limit and its queue owner before publishing (%s)", async scenario => {
+  it.each(["cancel", "revoke", "trust changed", "restart"])("rechecks the Pi request limit and its queue owner before publishing (%s)", async scenario => {
     const adapter = new NativeContextRecoveryFakeAdapter(["item_limit", "success"]);
     vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
     const { host, artifacts, store, connection } = await createFixture(adapter);
@@ -20193,7 +20197,7 @@ describe("SessionHost", () => {
     const original = store.getSession(sessionId).descriptor.binding;
     const rebuild = adapter.rebuildContext.bind(adapter);
     const gate = new AsyncGate();
-    vi.spyOn(adapter, "rebuildContext").mockImplementationOnce(async (input, context) => {
+    const preparation = vi.spyOn(adapter, "rebuildContext").mockImplementationOnce(async (input, context) => {
       gate.enter();
       await gate.wait;
       if (scenario === "restart") throw new Error("Temporary preparation failure.");
@@ -20203,7 +20207,10 @@ describe("SessionHost", () => {
     await gate.entered;
     if (scenario === "cancel") store.cancelQueueItem({ queueItemId: next.queueItemId, connectionId: connection.id, traceId: "stop" });
     if (scenario === "revoke") store.revokeConnection(connection.id);
-    gate.release();
+    if (scenario === "trust changed") store.upsertTarget({ ...store.getTarget("target-one").descriptor, trusted: false });
+    try {
+      if (scenario !== "restart") expect(preparation.mock.calls[0]![1].assertContextRebuildCurrent).toThrow();
+    } finally { gate.release(); }
     await eventually(() => !store.findPendingContextRebuild(sessionId));
     expect(store.getSession(sessionId).descriptor.binding).toEqual(original);
     expect(store.listEvents({ sessionId }).some(event => event.payload.type === "context_rebuild")).toBe(false);
@@ -20213,6 +20220,12 @@ describe("SessionHost", () => {
     await host.dispose();
     const cold = new NativeContextRecoveryFakeAdapter(["success"]);
     vi.spyOn(cold, "describe").mockResolvedValue({ ...await cold.describe(), adapterKind: "pi" });
+    // The test backend keeps its native catalog in memory. Restore exactly
+    // the persisted source, without sending or preparing a replacement.
+    const source = preparation.mock.calls[0]![1];
+    expect(source.binding).toEqual(original);
+    await cold.resumeSession(original, source);
+    expect(cold.sequence).toEqual([]);
     const resumed = new SessionHost(store, artifacts, [cold]);
     cleanups.push(() => resumed.dispose());
     await resumed.initialize();
@@ -20220,6 +20233,10 @@ describe("SessionHost", () => {
     await eventually(() => store.getQueueItem(next.queueItemId).state === "completed");
     expect(cold.sequence).toEqual(["rebuild", "send:Finish page two"]);
     expect(cold.rebuildInputs[0]?.handoff).toContain("Page one done");
+    const receipts = store.listEvents({ sessionId }).filter(event => event.payload.type === "context_rebuild");
+    expect(receipts.map(event => event.payload)).toEqual([expect.objectContaining({ sourceRunId: first.runId, replayScheduled: false })]);
+    expect(store.getQueueItem(first.queueItemId).state).toBe("failed");
+    expect(store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(original.generation);
   });
 
   it.each(["answered", "command", "other engine", "another error"])("ignores an unrelated Pi request limit (%s)", async scenario => {
