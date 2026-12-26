@@ -136,7 +136,7 @@
 .workspace-image-lightbox__toolbar.image-mark-tools button { color: var(--text); }
 .workspace-image-lightbox__toolbar.image-mark-tools button:hover:not(:disabled) { background: var(--surface-sunken); }
 .workspace-image-lightbox__toolbar.image-mark-tools button[aria-pressed="true"] { color: #17120a; background: #ff9800; }
-.image-mark-tools__swatch { display: block; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 2px; }
+.image-mark-tools__swatch { display: block; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .image-mark-label {
   position: fixed;
   z-index: 10001;
@@ -150,7 +150,7 @@
   width: min(460px, calc(100vw - 24px));
   background: var(--surface-raised);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius);
 }
 .image-mark-label textarea { flex: 1; min-width: 0; resize: none; }
 .workspace-image-lightbox:has(.image-mark-tools) .workspace-image-lightbox__image-wrap img { max-height: calc(100dvh - 280px); }
