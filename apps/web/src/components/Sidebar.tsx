@@ -1,4 +1,5 @@
 import { Fragment, useContext } from "react";
+import { SidebarScrollAnchor } from "./SidebarScrollAnchor.js";
 import { SidebarLocationContext, useRevealScheduleGroup, useSidebarTaskLocation } from "./sidebar-task-location.js";
 import { useProvisionalTaskPreview } from "../provisional-draft-preview.js";
 import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout.js";
@@ -2602,7 +2603,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           {renderSearchBar(props.searchInputRef, searchFilterRef, false, !railPopoverActive)}
         </div>
 
-        <nav ref={sessionListRef} data-sidebar-locating={location.current ? "" : undefined} className="sidebar__sessions" aria-label={t("a11y.sessions")} onContextMenu={(event) => {
+        <SidebarScrollAnchor list={sessionListRef} locating={!!location.current} label={t("a11y.sessions")}
+          scope={JSON.stringify([sessionSelectionOwnerKey, snapshot.generation.toString(), activeSessionId, sidebarLayout.listMode])}
+          disabled={!props.open || searchPopupOpen || !!location.current || !!paletteReveal}
+          onContextMenu={(event) => {
           if (searchPopupOpen || !(event.target instanceof Element) || event.target.closest("button, a, input, select, textarea, summary, [role='button'], [role='menu']") !== null) return;
           event.preventDefault();
           setListSettingsContextMenuRequest({ x: event.clientX, y: event.clientY });
@@ -2769,7 +2773,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           && expandedRemoteMachineTasks.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
         </SidebarLocationContext.Provider>
-        </nav>
+        </SidebarScrollAnchor>
 
         <nav className="sidebar__utility" aria-label={t("a11y.productNavigation")}>
         <button type="button" className={cx(route.kind === "taskInbox" && "is-active")} aria-current={route.kind === "taskInbox" ? "page" : undefined} onClick={() => navigateAndClose({ kind: "taskInbox" })}><Inbox aria-hidden="true" /><span>{t("inbox.title")}</span>{unreadInbox && <span className="notification-dot" />}</button>

@@ -1071,6 +1071,31 @@ describe("session host, durable events, and reconnect semantics", () => {
       expect(await list.evaluate(node => node.scrollTop)).toBe(offset);
     }
 
+    // Observe the actual row in the middle after the search scroll has settled.
+    const anchor = await list.evaluate(async node => {
+      const start = node.scrollTop, until = performance.now() + 250;
+      while (performance.now() < until) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        if (node.scrollTop !== start) throw new Error("The restored sidebar moved before the next task arrived.");
+      }
+      const bounds = node.getBoundingClientRect();
+      const row = Array.from(node.querySelectorAll<HTMLElement>(".sidebar-main-view button[data-session-id]"))
+        .find(item => item.getBoundingClientRect().top >= bounds.top + 20 && item.getBoundingClientRect().bottom < bounds.bottom);
+      if (!row) throw new Error("An original visible project row is required.");
+      return { id: row.dataset.sessionId!, top: row.getBoundingClientRect().top };
+    });
+    const incoming = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId, targetId: projectId, displayName: "Later project task" })));
+    const incomingRow = project.locator('button[data-session-id="' + incoming + '"]');
+    const originalRow = project.locator('button[data-session-id="' + anchor.id + '"]');
+    await incomingRow.waitFor({ state: "attached" });
+    await browserFrames(page);
+    expect(await list.evaluate(node => node.scrollTop)).toBeGreaterThan(offset);
+    expect(Math.abs(await originalRow.evaluate(row => row.getBoundingClientRect().top) - anchor.top)).toBeLessThanOrEqual(1);
+    expect((await submit(manager.clients.operation, manager.connectionId, archiveMutation(incoming, true))).state).toBe(OperationState.SUCCEEDED);
+    await incomingRow.waitFor({ state: "detached" });
+    await browserFrames(page);
+    expect(Math.abs(await originalRow.evaluate(row => row.getBoundingClientRect().top) - anchor.top)).toBeLessThanOrEqual(1);
     const header = project.locator("[data-project-header]");
     await header.press("Enter");
     await expect.poll(() => header.getAttribute("aria-expanded")).toBe("false");
@@ -1343,6 +1368,7 @@ describe("session host, durable events, and reconnect semantics", () => {
       const originalPin = page.locator('.session-section--pinned button[data-session-id="' + northTask + '"]:not([data-machine-profile])');
       await originalPin.click();
       await page.locator('.timeline[data-timeline-session-id="' + northTask + '"]').waitFor();
+      await page.locator(".session-section--pinned .session-section__interactive-heading").hover();
       await page.getByRole("button", { name: "Collapse pinned tasks", exact: true }).click();
       await originalPin.waitFor({ state: "detached" });
       await page.getByRole("button", { name: "Locate current task", exact: true }).click();
