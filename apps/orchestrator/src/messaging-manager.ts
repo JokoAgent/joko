@@ -4032,6 +4032,13 @@ export class MessagingManager {
       onMessagingAdmitted: (store, session) => {
         assertIdle();
         const now = this.#now();
+        // Rebinding publishes new inbox revisions for both live tasks.
+        // Archive the old service task first, in this same adoption transaction,
+        // so its revision is advanced exactly once even when it was handled.
+        if (previousId !== undefined && store.sessionCreationServiceKind(previousId) === "messaging") {
+          const previous = store.getSession(previousId);
+          store.updateSession(previousId, { archived: true }, previous.revision, now);
+        }
         store.rebindMessagingConversationLocalSession({
           conversationId: conversation.id,
           expectedRevision: conversation.revision,
@@ -4042,10 +4049,6 @@ export class MessagingManager {
           routeScopeKey: route.scopeKey,
           updatedAt: now
         });
-        if (previousId !== undefined && store.sessionCreationServiceKind(previousId) === "messaging") {
-          const previous = store.getSession(previousId);
-          store.updateSession(previousId, { archived: true }, previous.revision, now);
-        }
         settle(store, {
           notice: `Switched project to ${chosen.descriptor.displayName} (${chosen.descriptor.id}). A new conversation is ready.`
         });

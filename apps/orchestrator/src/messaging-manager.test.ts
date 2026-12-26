@@ -72,6 +72,7 @@ import {
   type MessagingManagerOptions,
   type WeComMessagingConfiguration
 } from "./messaging-manager.js";
+import { taskInboxRetention } from "./task-inbox-completion.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { parseScheduleCard } from "./schedule-task-card.js";
@@ -4703,7 +4704,7 @@ describe("MessagingManager", () => {
     expect(fixture.store.getSession(conversations[0]!.sessionId!).descriptor.permissionMode).toBe("bypassPermissions");
   });
 
-  it("merges Feishu DM-thread /session, /project, /ctr, and /exctr takeover commands onto the main DM, blocks groups, and preserves attached tasks on /new", async () => {
+  it.each([false, true])("merges Feishu DM-thread /session, /project, /ctr, and /exctr takeover commands onto the main DM, blocks groups, and preserves attached tasks on /new (interrupt=%s)", async interrupt => {
     const owner = { providerUserId: "ou_owner", displayName: "Feishu owner", username: null, isBot: false, isOwner: true };
     const mainDmAddress: MessagingAddress = {
       channel: "feishu",
@@ -4905,9 +4906,45 @@ describe("MessagingManager", () => {
     const attachedDm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!;
     expect(attachedDm.sessionId).toBe(localSessionId);
 
-    // Step 3: DM-thread /exctr restores originalDmSessionId, then /project target-two switches main DM to target-two.
+    if (interrupt) {
+      // Step 3: preserve the old DM and its exact handled receipt when adoption
+      // fails after the archive write, then switch the project with a new command.
+      transport.enqueue({
+        events: [makeFeishuMsg("fs-exctr", dmThreadAddress, "/exctr", 20)],
+        interactionReplyCandidates: [], groupObservations: [], ignored: [],
+        ownerClaimProviderUserId: null
+      });
+      await vi.waitFor(() => expect(transport.sentText.map(entry => entry.text))
+        .toContain("Detached from the local task. Returned to your direct chat."));
+      const restoredDm = fixture.store.getMessagingConversation(attachedDm.id);
+      expect(restoredDm.sessionId).toBe(originalDmSessionId);
+      const originalTask = () => fixture.store.getSession(originalDmSessionId).descriptor;
+      const { messagingBinding } = taskInboxRetention(fixture.store, originalTask());
+      expect(messagingBinding).toBeDefined();
+      const handledAt = fixture.store.markInboxHandled(originalDmSessionId, { messagingBinding });
+      let sawArchive = false;
+      const interrupted = vi.spyOn(fixture.store, "rebindMessagingConversationLocalSession").mockImplementationOnce(() => {
+        sawArchive = originalTask().archived;
+        throw new Error("Injected direct binding failure");
+      });
+      try {
+        transport.enqueue({
+          events: [makeFeishuMsg("fs-proj-interrupted", dmThreadAddress, "/project target-two", 21)],
+          interactionReplyCandidates: [], groupObservations: [], ignored: [],
+          ownerClaimProviderUserId: null
+        });
+        await vi.waitFor(() => expect(transport.sentText.map(entry => entry.text))
+          .toContain("The command result could not be confirmed. Check the task before retrying."));
+        expect(interrupted).toHaveBeenCalledOnce();
+        expect(sawArchive).toBe(true);
+        expect(originalTask().archived).toBe(false);
+        expect(fixture.store.findInboxHandling(originalDmSessionId)).toMatchObject({ messagingBinding, handledAt });
+        expect(fixture.store.getMessagingConversation(restoredDm.id)).toEqual(restoredDm);
+      } finally { interrupted.mockRestore(); }
+    }
+
     transport.enqueue({
-      events: [
+      events: interrupt ? [makeFeishuMsg("fs-proj", dmThreadAddress, "/project target-two", 22)] : [
         makeFeishuMsg("fs-exctr", dmThreadAddress, "/exctr", 20),
         makeFeishuMsg("fs-proj", dmThreadAddress, "/project target-two", 21)
       ],
@@ -4925,6 +4962,8 @@ describe("MessagingManager", () => {
     const switchedDm = fixture.store.listMessagingConversations().find((c) => c.conversationKind === "direct" && c.providerThreadId === "")!;
     expect(fixture.store.getSession(switchedDm.sessionId!).descriptor.targetId).toBe("target-two");
     expect(fixture.store.getSession(originalDmSessionId).descriptor.archived).toBe(true);
+    expect(fixture.store.findInboxHandling(originalDmSessionId)).toBeUndefined();
+    expect(fixture.store.findInboxHandling(switchedDm.sessionId!)).toBeUndefined();
 
     // Step 4: Re-attach to localSessionId, then /new detaches cleanly WITHOUT archiving localSessionId!
     transport.enqueue({
