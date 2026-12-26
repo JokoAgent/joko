@@ -1959,8 +1959,14 @@ describe("Sidebar organizer display controls", () => {
 
     const projectGroups = [...rendered.container.querySelectorAll<HTMLElement>(".project-group")];
     expect(projectGroups.find((group) => group.querySelector(".project-group__name")?.textContent === "Project B")?.textContent).toContain("Moved task");
-    expect(projectGroups.some((group) => group.querySelector(".project-group__name")?.textContent === "Project A")).toBe(false);
-    expect(projectGroups.find((group) => group.querySelector(".project-group__name")?.textContent === "nav.dialogue")?.textContent).toContain("Dialogue task");
+    const source = required(projectGroups.find(group => group.querySelector(".project-group__name")?.textContent === "Project A") ?? null);
+    expect(source.querySelector("[data-session-id]")).toBeNull();
+    expect(rendered.container.querySelectorAll("[data-session-id='session-moved']")).toHaveLength(1);
+    await rendered.rerender({ ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, hideEmptyProjects: true });
+    expect(rendered.container.querySelector("[data-project-header='project-a']")).toBeNull();
+    expect(rendered.container.querySelector("[data-project-header='project-b']")).not.toBeNull();
+    expect([...rendered.container.querySelectorAll(".project-group")].find(group =>
+      group.querySelector(".project-group__name")?.textContent === "nav.dialogue")?.textContent).toContain("Dialogue task");
 
     const row = rendered.container.querySelector<HTMLElement>("[data-session-id='session-moved']")?.closest<HTMLElement>(".session-row");
     const trigger = row?.querySelector<HTMLButtonElement>(".session-menu > button");

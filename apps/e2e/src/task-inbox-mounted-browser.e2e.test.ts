@@ -461,6 +461,8 @@ mountedIt("retains the empty project filter after reconnecting and shows the ori
   const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   try {
+    const target = fixture.targetId(), project = fixture.application.store.getTarget(target);
+    await fixture.application.sessionHost.registerTarget({ ...project.descriptor, managed: false }, project.metadata);
     const owner = await fixture.pair("Empty project inspector");
     browser = await chromium.launch({ executablePath: browserPath, headless: true });
     const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
@@ -468,7 +470,6 @@ mountedIt("retains the empty project filter after reconnecting and shows the ori
     const page = await context.newPage();
     await page.goto(fixture.baseUrl);
     await pairMountedNode(page, fixture, "Project browser");
-    const target = fixture.targetId();
     const header = page.locator('.sidebar-main-view [data-project-header="' + target + '"]');
     const openFilters = async () => {
       await page.locator(".sidebar-list-settings > button[aria-haspopup=menu]").click();
