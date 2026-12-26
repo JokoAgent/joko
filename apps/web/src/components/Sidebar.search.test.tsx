@@ -509,8 +509,14 @@ describe("Sidebar progressive conversation search", () => {
     await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [] } });
     expect(remote.mock.calls.at(-1)![3].aborted).toBe(true);
     await changeSelect(rendered.container, "plugins");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(local.mock.calls.at(-1)![2].taskSource).toBe("plugins");
     expect(results()).toContain("local needle site-3");
     await act(async () => rendered.container.querySelector<HTMLButtonElement>(".conversation-search-filter__header button")!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(local.mock.calls.at(-1)![2].taskSource).toEqual({ installations: [{ installationId: "site-1" }, { installationId: "site-2" }] });
+    expect(results()).toContain("local needle site-1");
+    expect(results()).toContain("local needle site-2");
     expect(results()).not.toContain("local needle site-3");
     await rendered.rerender({ snapshot: { ...snapshot, sessions: [snapshot.sessions[2]!] } });
     await act(async () => vi.advanceTimersByTimeAsync(900));
