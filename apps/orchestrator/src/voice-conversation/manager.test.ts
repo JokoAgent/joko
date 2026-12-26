@@ -192,7 +192,7 @@ it('keeps task voice on the original paired generation and stops it when an appr
   const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
   const partners = new PartnerStore(':memory:');
   try {
-    const profile = partners.createPartner({ requestId: 'selected-voice', expectedDirectoryRevision: partners.directoryState().revision,
+    const profile = partners.createPartner({ requestId: 'selected-car-voice-partner', expectedDirectoryRevision: partners.directoryState().revision,
       displayName: 'Ada', avatar: 'orbit', identitySource: 'You are Ada.', templateId: 'general',
       usesDirectoryDefaults: false, capabilities: { modelChain: [{ ...f.reference, effort: 'medium', fastMode: false }], permissionMode: 'ask', planMode: false, inputHandoff: true } });
     const bound = partners.bindCanonicalSession({ partnerId: profile.id, expectedRevision: profile.revision, expectedProfileVersion: profile.profileVersion, sessionId: f.base.sessionId });
