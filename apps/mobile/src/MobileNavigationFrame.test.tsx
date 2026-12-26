@@ -73,6 +73,7 @@ vi.mock("@expo/ui/swift-ui", async () => {
   const box = (props: NativeProps) => element("div", { "data-native-modifiers": JSON.stringify(props.modifiers) }, props.children);
   return {
     HStack: box, VStack: box, RNHostView: box,
+    Image: ({ systemName }: { systemName: string }) => element("span", { "data-symbol": systemName }),
     Button: (props: NativeProps) => element("button", {
       "data-inner-id": props.testID,
       "data-testid": props.modifiers?.find(item => item.name === "accessibilityIdentifier")?.args[0],
@@ -242,18 +243,27 @@ it("clears old header membership on source and foreground retirement and support
 
 it("preserves iOS SwiftUI button traits, identifier, and disabled state after accessibilityElement(ignore)", () => {
   const host = document.createElement("div"), root = createRoot(host);
-  const onFiles = vi.fn();
+  const onFiles = vi.fn(), onBack = vi.fn();
   try {
     act(() => root.render(createElement(MobileTaskHeaderButtonsIos, {
       colors: { surface: "#fff", ink: "#111", dark: false },
       buttons: [
-        { id: "back", label: "Back to Tasks", symbol: "chevron.backward", disabled: false, onPress: vi.fn() },
+        { id: "back", label: "Back to Tasks", symbol: "chevron.backward", disabled: false, onPress: onBack },
         { id: "files", label: "Files", symbol: "folder", disabled: true, onPress: onFiles },
         { id: "more", label: "Task actions", symbol: "ellipsis", disabled: false, expanded: true, onPress: vi.fn() }
       ]
     })));
     expect(host.querySelectorAll("button[data-inner-id]")).toHaveLength(0);
     expect(host.querySelectorAll('[data-testid="task.header.back"]')).toHaveLength(1);
+    const back = host.querySelector<HTMLButtonElement>('[data-testid="task.header.back"]')!;
+    const label = back.querySelector('[data-symbol="chevron.backward"]')!.parentElement!;
+    expect(JSON.parse(label.getAttribute("data-native-modifiers")!)).toEqual([
+      { name: "frame", args: [{ width: 44, height: 44 }] },
+      { name: "contentShape", args: ["rectangle"] }
+    ]);
+    act(() => label.click());
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(onFiles).not.toHaveBeenCalled();
     const filesButton = host.querySelector('[data-testid="task.header.files"]')!;
     const filesModifiers = JSON.parse(filesButton.getAttribute("data-native-modifiers")!) as { name: string; args: unknown[] }[];
     const ignoreIndex = filesModifiers.findIndex(item => item.name === "accessibilityElement");
