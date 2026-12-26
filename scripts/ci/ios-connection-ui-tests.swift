@@ -763,7 +763,7 @@ final class JokoConnectionUITests: XCTestCase {
         let backToTask = app.buttons["Back to Task"].firstMatch
         tapPresentedButton(backToTask)
         reportCheckpoint("12-native-pdf-back-to-task")
-        let composer = app.webViews.textViews["Task message"].firstMatch
+        let composer = taskMessageEditors.firstMatch
         waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
         XCTAssertTrue(title.exists, "The original task must still own the PDF paste target.")
         reportCheckpoint("12-native-pdf-task-ready")
@@ -896,7 +896,7 @@ final class JokoConnectionUITests: XCTestCase {
         press("Back")
 
         tapModelControl(task, "the second computer's task")
-        let composer = app.webViews.textViews["Task message"].firstMatch
+        let composer = taskMessageEditors.firstMatch
         waitForTaskRead(title, composer: composer, timeout: 25)
         _ = try observe("view")
         tap(composer, atCenter: true)
@@ -1285,8 +1285,8 @@ final class JokoConnectionUITests: XCTestCase {
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
         returnToPairedHome(from: "Original mobile handoff task")
         tapModelControl(task, "the already paired workspace task")
-        let composer = app.webViews.textViews["Task message"].firstMatch
-        wait(composer, "exists == true AND enabled == true", timeout: 25)
+        let composer = taskMessageEditors.firstMatch
+        waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
         wait(composer, "value == 'Quartz'", timeout: 20)
         let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
         XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
@@ -1809,13 +1809,21 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("original-runtime-handoff-closed")
     }
 
+    // Resolve the live editable WebKit descendant again after navigation.
+    // The WebView wrapper can carry the same accessibility label as the textbox.
+    private var taskMessageEditors: XCUIElementQuery {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND (elementType == %d OR elementType == %d)", "Task message",
+            XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue))
+    }
+
     private func waitForTaskRead(_ title: String, composer: XCUIElement? = nil, timeout: TimeInterval,
                                  file: StaticString = #filePath, line: UInt = #line) {
         let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard header.exists, header.label == title else { return false }
             guard let composer else { return true }
-            return composer.exists && composer.isEnabled
+            return self.taskMessageEditors.count == 1 && composer.exists && composer.isEnabled
         }, object: nil)
         if XCTWaiter.wait(for: [ready], timeout: timeout) != .completed {
             // Report only control states. Do not copy the title or draft into the log.
@@ -1824,7 +1832,11 @@ final class JokoConnectionUITests: XCTestCase {
             let identityRetry = app.buttons["task.partner-read.retry"].firstMatch.exists
             let roleRetry = app.buttons["task.header-role.retry"].firstMatch.exists
             let editorReady = composer.map { $0.exists && $0.isEnabled } ?? true
-            XCTFail("Task did not open. titleMatched=\(matched), loading=\(loading), identityRetry=\(identityRetry), roleRetry=\(roleRetry), editorReady=\(editorReady)", file: file, line: line)
+            let editors = taskMessageEditors.count
+            let webViews = app.webViews.count
+            let textViews = app.webViews.textViews.count
+            let fields = app.webViews.textFields.count
+            XCTFail("Task did not open. titleMatched=\(matched), loading=\(loading), identityRetry=\(identityRetry), roleRetry=\(roleRetry), editorReady=\(editorReady), editors=\(editors), webViews=\(webViews), textViews=\(textViews), fields=\(fields)", file: file, line: line)
         }
     }
 
