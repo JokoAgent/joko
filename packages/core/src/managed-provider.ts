@@ -77,6 +77,8 @@ export interface ManagedProviderSmartRoutingBinding {
   completeDescendant(threadId: string): void;
   activate(input: {
     readonly operationId: string;
+    /** Only for an admitted local Codex root whose exact model accepts audio. */
+    readonly allowPromptAudio?: true;
     readonly signal: AbortSignal;
     readonly assertCurrent: () => void;
   }): Promise<ManagedProviderOperationLease>;
@@ -100,6 +102,8 @@ export interface ManagedProviderRouteBinding {
   /** Capture credentials for one already admitted native operation. */
   activate(input: {
     readonly operationId: string;
+    /** Only for an admitted local Codex root whose exact model accepts audio. */
+    readonly allowPromptAudio?: true;
     readonly signal: AbortSignal;
     /** Synchronous Adapter owner check, repeated at every HTTP dispatch. */
     readonly assertCurrent: () => void;

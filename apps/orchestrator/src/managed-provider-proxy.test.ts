@@ -6,7 +6,7 @@ import { OperationalStore } from "@joko/store";
 import { providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 import { createCodexAdapter } from "@joko/adapter-codex";
 import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
-import { modelTokenPricesAt } from "@joko/core";
+import { MAX_NATIVE_PROMPT_AUDIO_BYTES, modelTokenPricesAt } from "@joko/core";
 import type { AdapterContext, EventPayload, ManagedProviderRouteOwner, NativeSessionBinding, SessionDescriptor, TargetDescriptor } from "@joko/core";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -1290,6 +1290,50 @@ describe("Managed Provider native proxy", () => {
       await f.dispose();
     }
   });
+
+  it.each(["ordinary", "smart"] as const)("budgets inline prompt audio only for the admitted %s root", async route => {
+    const f = await fixture("audio");
+    try {
+      await f.providers.discoverProviderModels(f.owner.backendId, f.owner.providerId);
+      const binding = route === "ordinary" ? await f.port.prepare(f.owner) : await f.port.prepareSmartRouting!({
+        ...f.owner, nativeProviderId: "openai", rootProviderId: f.owner.providerId, rootModelId: f.owner.modelId,
+        routes: [{ providerId: "openai", modelId: "native-worker", revision: "native-catalog", native: true }],
+        revision: "smart-catalog"
+      });
+      if ("bindRoot" in binding) binding.bindRoot({ threadId: "thread", providerId: f.owner.providerId, modelId: f.owner.modelId });
+      const activate = (operationId: string, audio: boolean) => binding.activate({
+        operationId, signal: new AbortController().signal, assertCurrent: () => undefined, ...(audio ? { allowPromptAudio: true as const } : {})
+      });
+      const post = async (role: string, type: string, bytes: number) => {
+        const recording = "data:audio/wav;base64," + Buffer.alloc(bytes).toString("base64");
+        const response = await fetch(binding.baseUrl + "/responses", {
+          method: "POST",
+          headers: {
+            [route === "smart" ? "x-joko-provider-proxy-token" : "authorization"]: route === "smart" ? f.token : "Bearer " + f.token,
+            "thread-id": "thread", "content-type": "application/json"
+          },
+          body: JSON.stringify({ model: f.owner.modelId, input: [{ role, content: [{ type, audio_url: recording }] }] })
+        });
+        await response.text();
+        return response.status;
+      };
+      const ordinaryLimit = 24 * 1024 * 1024; // Base64 alone consumes the 32 MiB request budget.
+      const prior = await activate("text", false);
+      expect(await post("user", "input_audio", ordinaryLimit)).toBe(413);
+      prior.release();
+      const lease = await activate("audio", true);
+      expect(await post("assistant", "input_audio", ordinaryLimit)).toBe(413);
+      expect(await post("user", "input_text", ordinaryLimit)).toBe(413);
+      expect(f.received).toHaveLength(0);
+      const size = route === "ordinary" ? MAX_NATIVE_PROMPT_AUDIO_BYTES : ordinaryLimit + 1;
+      expect(await post("user", "input_audio", size)).toBe(200);
+      expect(f.received).toHaveLength(1);
+      const body = f.receivedBodies[0] as { input: { content: { audio_url: string }[] }[] };
+      expect(body.input[0]!.content[0]!.audio_url.length).toBe("data:audio/wav;base64,".length + Math.ceil(size / 3) * 4);
+      lease.release();
+      binding.dispose();
+    } finally { await f.dispose(); }
+  }, 60_000);
 
   const nativeFixtureCommand = process.env.JOKO_CODEX_MANAGED_FIXTURE_COMMAND ?? process.env.JOKO_CODEX_HOSTED_TEST_BINARY;
   async function installedCodex(f: Awaited<ReturnType<typeof fixture>>) {

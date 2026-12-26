@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import { MAX_NATIVE_PROMPT_AUDIO_BYTES } from "@joko/core";
 import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
 import { codexModelEfforts } from "./codex-model-effort.js";
 import type {
@@ -20,6 +21,7 @@ import { createManagedResponsesSseRepair, createManagedSseRepair, type ManagedRe
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
 
 const BODY_LIMIT = 32 * 1024 * 1024;
+const AUDIO_ENCODED_LIMIT = Math.ceil(MAX_NATIVE_PROMPT_AUDIO_BYTES / 3) * 4;
 const ENVIRONMENT_NAME = "JOKO_PROVIDER_PROXY_TOKEN";
 const MAXIMUM_BINDINGS = 4_096;
 const MAXIMUM_SUBTASK_ROUTES = 256;
@@ -60,6 +62,7 @@ interface ActiveOperation {
   readonly claudeUsage: ManagedClaudeChildUsage;
   readonly operationId: string;
   readonly responses: ManagedResponsesAttempts;
+  readonly allowPromptAudio: boolean;
   readonly route: ProviderInferenceRoute;
   readonly abort: AbortController;
   readonly assertCurrent: () => void;
@@ -95,6 +98,7 @@ interface BindingState {
 interface ActiveSmartOperation {
   readonly operationId: string;
   readonly responses: ManagedResponsesAttempts;
+  readonly allowPromptAudio: boolean;
   readonly abort: AbortController;
   readonly assertCurrent: () => void;
   readonly release: () => void;
@@ -305,7 +309,9 @@ export class ManagedProviderProxy {
               for (const subtask of active.subtasks.values()) subtask.release();
               abort.abort();
             };
-            const active: ActiveOperation = { claudeUsage: new ManagedClaudeChildUsage(), operationId: operation.operationId, route, abort, responses: new ManagedResponsesAttempts(),
+            const active: ActiveOperation = {
+              allowPromptAudio: operation.allowPromptAudio === true && runtime.clientProtocol === undefined && route.supportsPromptAudio === true,
+              claudeUsage: new ManagedClaudeChildUsage(), operationId: operation.operationId, route, abort, responses: new ManagedResponsesAttempts(),
               assertCurrent: operation.assertCurrent, release, subtasks: new Map(),
               assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) };
             state.active = active;
@@ -497,6 +503,7 @@ export class ManagedProviderProxy {
               abort.abort();
             };
             const active: ActiveSmartOperation = {
+              allowPromptAudio: operation.allowPromptAudio === true,
               operationId: operation.operationId,
               responses: new ManagedResponsesAttempts(),
               abort,
@@ -693,13 +700,17 @@ export class ManagedProviderProxy {
     let attempt: ResponsesAttempt | undefined;
     try {
       this.#assertSmartOperation(state, operation);
+      const audioRoot = operation.allowPromptAudio && singleHeader(request, "thread-id") === state.rootThreadId
+        && singleHeader(request, "x-openai-subagent") === "" && singleHeader(request, "x-codex-parent-thread-id") === ""
+        && (operation.root.native || operation.root.route?.supportsPromptAudio === true);
+      const wireLimit = BODY_LIMIT + (audioRoot ? AUDIO_ENCODED_LIMIT : 0);
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of request) {
         if (signal.aborted) throw unavailable();
         const bytes = Buffer.from(chunk);
         size += bytes.length;
-        if (size > BODY_LIMIT) { fail(response, 413); return; }
+        if (size > wireLimit) { fail(response, 413); return; }
         chunks.push(bytes);
       }
       const body = Buffer.concat(chunks);
@@ -709,6 +720,8 @@ export class ManagedProviderProxy {
         || !validIdentity((parsed as { readonly model?: unknown }).model, 512)) { fail(response, 400); return; }
       const requestedModel = (parsed as { readonly model: string }).model;
       const selected = this.#smartRouteForRequest(state, operation, request, requestedModel);
+      const bodyLimit = BODY_LIMIT + (size > BODY_LIMIT && audioRoot ? inlinePromptAudioBytes(parsed as Record<string, unknown>) : 0);
+      if (size > bodyLimit) { fail(response, 413); return; }
       this.#assertSmartOperation(state, operation);
       if (selected.route?.api === "openai-completions") {
         if (path !== "/responses") { fail(response, 404); return; }
@@ -754,7 +767,7 @@ export class ManagedProviderProxy {
         ? normalizeAgnesResponsesSearch(parsed as Record<string, unknown>, base.origin)
         : parsed as Record<string, unknown>;
       const smartBody = smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
-      if (smartBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
+      if (smartBody.byteLength > bodyLimit) { fail(response, 413); return; }
       if (!selected.native && path === "/responses" && singleHeader(request, "thread-id") === state.rootThreadId) {
         attempt = operation.responses.begin(request, selected.route!);
       }
@@ -827,11 +840,14 @@ export class ManagedProviderProxy {
     let attempt: ResponsesAttempt | undefined;
     try {
       this.#assertOperation(state, operation);
+      const audioRoot = operation.allowPromptAudio && singleHeader(request, "x-openai-subagent") === ""
+        && singleHeader(request, "x-codex-parent-thread-id") === "";
+      const wireLimit = BODY_LIMIT + (audioRoot ? AUDIO_ENCODED_LIMIT : 0);
       const chunks: Buffer[] = []; let size = 0;
       for await (const chunk of request) {
         if (signal.aborted) throw unavailable();
         const bytes = Buffer.from(chunk); size += bytes.length;
-        if (size > BODY_LIMIT) { fail(response, 413); return; }
+        if (size > wireLimit) { fail(response, 413); return; }
         chunks.push(bytes);
       }
       const body = Buffer.concat(chunks);
@@ -840,6 +856,9 @@ export class ManagedProviderProxy {
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)
         || typeof (parsed as { model?: unknown }).model !== "string") { fail(response, 400); return; }
       const requestedModel = (parsed as { model: string }).model;
+      const bodyLimit = BODY_LIMIT + (size > BODY_LIMIT && audioRoot && requestedModel === state.modelId
+        ? inlinePromptAudioBytes(parsed as Record<string, unknown>) : 0);
+      if (size > bodyLimit) { fail(response, 413); return; }
       let route = operation.route;
       let maxOutputTokens = state.maxOutputTokens;
       let subtask: ActiveSubtaskRoute | undefined;
@@ -903,7 +922,7 @@ export class ManagedProviderProxy {
         : messagesRequest;
       const upstreamBody = appliedOutputTokens !== undefined || toolIds?.changed === true || agnesNormalized !== messagesRequest
         ? Buffer.from(JSON.stringify(agnesNormalized)) : body;
-      if (upstreamBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
+      if (upstreamBody.byteLength > bodyLimit) { fail(response, 413); return; }
       const fetchUpstream = this.#fetchForRoute?.(route) ?? this.#fetch;
       if (subtask === undefined && route.api === "openai-responses" && suffix === "") {
         attempt = operation.responses.begin(request, route);
@@ -1252,6 +1271,28 @@ function managedOutputLimit(value: number | undefined): number | undefined {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Extra bytes belong only to inline user recordings. Keep the existing JSON
+ * budget for text, tool output, unrelated data URLs and malformed base64. */
+function inlinePromptAudioBytes(body: Record<string, unknown>): number {
+  if (!Array.isArray(body["input"])) return 0;
+  let encoded = 0;
+  for (const message of body["input"]) {
+    if (!isPlainRecord(message) || message["role"] !== "user" || !Array.isArray(message["content"])) continue;
+    for (const part of message["content"]) {
+      if (!isPlainRecord(part) || part["type"] !== "input_audio" || typeof part["audio_url"] !== "string") continue;
+      const url = part["audio_url"];
+      const prefix = /^data:audio\/(?:wav|mpeg|mp4|webm|ogg);base64,/u.exec(url)?.[0];
+      if (!prefix) continue;
+      const length = url.length - prefix.length;
+      const padding = url.endsWith("==") ? 2 : url.endsWith("=") ? 1 : 0;
+      if (!length || length % 4 || /[^A-Za-z0-9+/]/u.test(url.slice(prefix.length, url.length - padding))) continue;
+      if (length / 4 * 3 - padding > MAX_NATIVE_PROMPT_AUDIO_BYTES) return 0;
+      encoded += length;
+    }
+  }
+  return Math.min(encoded, AUDIO_ENCODED_LIMIT);
 }
 
 function previewAgnesWebSearchTool(tool: unknown): unknown {

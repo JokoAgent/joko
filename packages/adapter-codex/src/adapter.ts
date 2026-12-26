@@ -2306,17 +2306,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       });
     }
     const { providerId: audioProvider, modelId: audioModel } = runtime;
-    const acceptsAudio = () => {
-      if (!input.files.length || runtime.runtimePolicy !== "standard" || runtime.remote || this.#hosted
-        || context.hostedExecution || context.target.remoteWorkspace
-        || versionFromUserAgent(runtime.host.initializeResult?.userAgent) !== CODEX_APP_SERVER_VERSION
-        || !audioModel || !audioProvider || audioModel !== runtime.modelId || audioProvider !== runtime.providerId
-        || (context.modelSelection && (context.modelSelection.providerId !== runtime.providerId
-          || context.modelSelection.modelId !== runtime.modelId))) return false;
-      const models = runtime.providerId === this.#providerId ? this.#models : this.#managedProviders?.listModels();
-      return models?.some(model => model.providerId === runtime.providerId && model.modelId === runtime.modelId
-        && this.#supportsAudio(model)) === true;
-    };
+    const acceptsAudio = () => input.files.length > 0 && audioModel === runtime.modelId && audioProvider === runtime.providerId
+      && this.#acceptsPromptAudio(runtime, context);
     const richAnswerLiteral = isRichAnswerOperationId(context.operationId);
     const nativeInput = await waitForDispatchPreparation(translatePromptInput(input, context, {
       ...this.#resolvers,
@@ -4369,6 +4360,18 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     return resumed;
   }
 
+  #acceptsPromptAudio(runtime: SessionRuntime, context: AdapterContext): boolean {
+    if (runtime.runtimePolicy !== "standard" || runtime.remote || this.#hosted
+      || context.hostedExecution || context.target.remoteWorkspace
+      || versionFromUserAgent(runtime.host.initializeResult?.userAgent) !== CODEX_APP_SERVER_VERSION
+      || !runtime.modelId || !runtime.providerId
+      || (context.modelSelection && (context.modelSelection.providerId !== runtime.providerId
+        || context.modelSelection.modelId !== runtime.modelId))) return false;
+    const models = runtime.providerId === this.#providerId ? this.#models : this.#managedProviders?.listModels();
+    return models?.some(model => model.providerId === runtime.providerId && model.modelId === runtime.modelId
+      && this.#supportsAudio(model)) === true;
+  }
+
   #supportsAudio(model: ProviderModel): boolean {
     return this.#hosted === undefined && versionFromUserAgent(this.#host.initializeResult?.userAgent) === CODEX_APP_SERVER_VERSION
       && model.api === "openai-responses" && model.declaredInputModalities?.includes("audio") === true;
@@ -5028,7 +5031,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (runtime.managedOperation !== operation || !this.#isRuntimeCurrent(runtime, runtime.hostGeneration)) throw unavailable();
     };
     try {
-      const lease = await route.activate({ operationId: operation.id, signal, assertCurrent });
+      // Follow-up requests may also contain earlier audio from the root history.
+      const lease = await route.activate({ operationId: operation.id, signal, assertCurrent,
+        ...(this.#acceptsPromptAudio(runtime, context) ? { allowPromptAudio: true as const } : {}) });
       try { assertCurrent(); } catch (error) { lease.release(); throw error; }
       operation.lease = lease;
     } catch (error) {

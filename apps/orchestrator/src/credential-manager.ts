@@ -1270,6 +1270,7 @@ export interface ProviderInferenceRoute {
   readonly authorization?: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly supportsImages: boolean;
+  readonly supportsPromptAudio?: true;
 }
 
 /** Service-only identity. Never project this credential generation into public state. */
@@ -2139,7 +2140,8 @@ export class ProviderCatalogManager {
       ...(video || entry.requestPath === undefined ? {} : { requestPath: entry.requestPath }),
       ...(authorization === undefined ? {} : { authorization }),
       headers,
-      supportsImages
+      supportsImages,
+      ...(api === "openai-responses" && model.declaredInputModalities?.includes("audio") ? { supportsPromptAudio: true } : {})
     };
   }
 

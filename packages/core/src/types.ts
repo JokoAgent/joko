@@ -213,11 +213,12 @@ export const NATIVE_PROMPT_IMAGE_MEDIA_TYPES: readonly string[] = Object.freeze(
   "image/png", "image/jpeg", "image/gif", "image/webp"
 ]);
 
+export const MAX_NATIVE_PROMPT_AUDIO_BYTES = 50 * 1024 * 1024;
 export const NATIVE_PROMPT_AUDIO_SUFFIXES = Object.freeze([".wav", ".mp3", ".m4a", ".webm", ".ogg"] as const);
 
 export function nativePromptAudioSuffix(file: Pick<BlobRef, "fileName" | "mimeType" | "byteLength">) {
   if (!file.fileName || /^https?:\/\//iu.test(file.fileName) || file.mimeType.trim().toLowerCase().startsWith("video/")
-    || !Number.isSafeInteger(file.byteLength) || file.byteLength <= 0 || file.byteLength > 50 * 1024 * 1024) return undefined;
+    || !Number.isSafeInteger(file.byteLength) || file.byteLength <= 0 || file.byteLength > MAX_NATIVE_PROMPT_AUDIO_BYTES) return undefined;
   const name = file.fileName.split(/[\\/]/u).at(-1)!.toLowerCase();
   return NATIVE_PROMPT_AUDIO_SUFFIXES.find(suffix => name.length > suffix.length && name.endsWith(suffix));
 }
