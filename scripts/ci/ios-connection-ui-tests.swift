@@ -1422,14 +1422,16 @@ final class JokoConnectionUITests: XCTestCase {
 
         let shareButton = app.buttons["Share \(name)"].firstMatch
         tapModelControl(shareButton, "Share for the original encrypted PDF")
-        let close = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@ OR label == %@",
-            "Close", "Cancel", "Close share sheet")).firstMatch
+        let closePredicate = NSPredicate(format: "label == %@ OR label == %@ OR label == %@",
+            "Close", "Cancel", "Close share sheet")
+        var close = app.buttons.matching(closePredicate).firstMatch
         // The compact system sheet can group the filename and PDF size into
         // one accessibility label and offer no Close button. Require both the
         // original file and a visible system activity before checking its lease.
-        let sharedFiles = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#))
-        let savePredicate = NSPredicate(format: "label == %@ OR identifier IN %@", "Save to Files",
+        let headerPredicate = NSPredicate(
+            format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#)
+        var sharedFiles = app.descendants(matching: .any).matching(headerPredicate)
+        let savePredicate = NSPredicate(format: "label MATCHES %@ OR identifier IN %@", #"Save\s+to\s+Files"#,
             ["com.apple.DocumentManagerUICore.SaveToFiles", "com.apple.UIKit.activity.SaveToFiles"])
         var files = app.descendants(matching: .any).matching(savePredicate).firstMatch
         // The compact sheet can retain a zero-sized Save to Files group even
@@ -1474,13 +1476,18 @@ final class JokoConnectionUITests: XCTestCase {
             }, object: nil)
             return XCTWaiter.wait(for: [visible], timeout: timeout) == .completed
         }
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         func resolveActivities() {
-            let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-            let owner: XCUIApplication = !app.descendants(matching: .any).matching(savePredicate).firstMatch.exists
-                && system.descendants(matching: .any).matching(savePredicate).firstMatch.exists ? system : app
+            let systemOwnsSheet = !app.descendants(matching: .any).matching(savePredicate).firstMatch.exists
+                && system.descendants(matching: .any).matching(savePredicate).firstMatch.exists
+            let owner: XCUIApplication = systemOwnsSheet ? system : app
+            let headers = owner.descendants(matching: .any).matching(headerPredicate)
+            sharedFiles = headers.firstMatch.exists ? headers : app.descendants(matching: .any).matching(headerPredicate)
+            close = owner.buttons.matching(closePredicate).firstMatch
             files = owner.descendants(matching: .any).matching(savePredicate).firstMatch
             activities = owner.descendants(matching: .any).matching(activityPredicate)
         }
+        var expanded = false
         var visible = observeSheet(timeout: 10)
         if !visible {
             resolveActivities()
@@ -1488,24 +1495,27 @@ final class JokoConnectionUITests: XCTestCase {
             // heading. Expand that exact sheet, never a share destination.
             // Recognition is only for the drag. The native controls, lease,
             // dismissal and original task must still pass every check.
-            if !files.exists && !close.exists,
+            if !files.exists && !actionable(close), sharedFiles.firstMatch.exists,
                let first = protectedShareHeading(in: bounds),
                let second = protectedShareHeading(in: bounds),
-               abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3,
-               sharedFiles.allElementsBoundByIndex.contains(where: {
-                   guard let frame = screenFrame($0) else { return false }
-                   return frame.insetBy(dx: -6, dy: -6).contains(CGPoint(x: second.midX, y: second.midY))
-               }) {
+               abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3 {
+                // While the remote view is attaching, the matching AX labels
+                // can still belong to the underlying Files list. Use only the
+                // measured compact header for the gesture and query AX anew.
                 let top = window.coordinate(withNormalizedOffset: .zero)
-                let start = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: second.midY - bounds.minY))
+                let start = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: second.minY - bounds.minY - 5))
                 let end = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: bounds.height * 0.22))
                 start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
-                resolveActivities()
+                expanded = true
             }
-            visible = observeSheet(timeout: 25)
+            for _ in 0..<5 {
+                resolveActivities()
+                visible = observeSheet(timeout: 5)
+                if visible { break }
+            }
         }
         guard visible, let sharedFile = observedHeader else {
-            XCTFail("The encrypted PDF must have a visible activity or Close. Headers \(sharedFiles.count), activities \(activities.count), Files \(files.exists), Close \(close.exists).")
+            XCTFail("The encrypted PDF must have a visible activity or Close. Headers \(sharedFiles.count), activities \(activities.count), Files \(files.exists), Close \(close.exists), expansion attempted \(expanded).")
             return
         }
         let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
@@ -1560,6 +1570,8 @@ final class JokoConnectionUITests: XCTestCase {
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = false
+        request.customWords = ["protected-reading", "PDF Document", "Save to Files", "Markup"]
+        request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 0.5)
         do { try VNImageRequestHandler(cgImage: image).perform([request]) }
         catch { return nil }
         let lines = (request.results ?? []).compactMap { observation -> (text: String, frame: CGRect)? in
@@ -1572,10 +1584,14 @@ final class JokoConnectionUITests: XCTestCase {
         let headers = lines.filter { ($0.text == "protected-reading" || $0.text == "protected-reading.pdf")
             && $0.frame.minY > bounds.midY && $0.frame.maxY < bounds.minY + bounds.height * 0.8 }
         guard headers.count == 1, let header = headers.first?.frame,
-              let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.minY > header.maxY }),
-              lines.contains(where: { $0.text == "Save to Files" && $0.frame.minY > pdf.frame.maxY }),
-              lines.contains(where: { ["Copy", "Markup", "Print"].contains($0.text) && $0.frame.minY > pdf.frame.maxY })
+              let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.midY > header.midY
+                  && abs($0.frame.minX - header.minX) < 12 && $0.frame.midY - header.midY < 48 })
         else { return nil }
+        // Vision can combine the bottom activity labels into a single line.
+        let labels = lines.filter { $0.frame.minY > pdf.frame.maxY }.flatMap { $0.text.split(whereSeparator: \.isWhitespace) }
+        let actions = labels.joined(separator: " ")
+        guard actions.contains("Save to Files"), labels.contains("Preview"),
+              ["Copy", "Markup", "Print"].filter({ labels.contains(Substring($0)) }).count >= 2 else { return nil }
         return header
     }
 
