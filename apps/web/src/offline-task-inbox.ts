@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { OfflineInboxJournal, offlineInboxOwner, taskSnoozeDeadline, type ApplyOfflineInboxIntentMutation, type OfflineInboxChoice, type OfflineInboxEntry, type Operation } from "@joko/contracts";
+import { OfflineInboxJournal, offlineInboxOwner, sameInboxCompletion, taskSnoozeDeadline, type ApplyOfflineInboxIntentMutation, type OfflineInboxChoice, type OfflineInboxEntry, type Operation } from "@joko/contracts";
 import type { AppController } from "./controller.js";
 import type { ConnectionProfile, InboxTaskSource, InboxTaskView } from "./model.js";
 import { remoteMachineProfileKey } from "./machine-federation.js";
@@ -21,10 +21,15 @@ function browserInboxJournal(owner: string): OfflineInboxJournal {
 
 async function queueOfflineInboxChoice(journal: OfflineInboxJournal, source: InboxTaskSource, choice: OfflineInboxChoice): Promise<void> {
   const task = source.session;
-  if (!task.inboxSnoozeAllowed || task.archived || choice === "complete" && (task.state === "running" || task.state === "retrying")) return;
-  const activityAt = choice === "complete" ? Math.max(task.updatedAt, source.unreadActivityAt ?? 0) : task.updatedAt;
+  const completing = choice === "complete" || choice === "reopen";
+  if (!(task.inboxSnoozeAllowed || completing && task.inboxCompletion?.keepOpen) || task.archived
+    || completing && (task.completionBlocked || task.state === "running" || task.state === "retrying"
+      || (choice === "reopen") !== !!task.inboxCompletion?.showCompleted)) return;
+  const activityAt = completing ? Math.max(task.updatedAt, source.unreadActivityAt ?? 0) : task.updatedAt;
   const now = Date.now();
   await journal.queue({ sessionId: task.id, backendId: task.backendId, targetId: task.targetId, generation: task.generation.toString(),
+    ...(completing && task.inboxCompletion ? { retentionKey: task.inboxCompletion.retentionKey } : {}),
+    ...(choice === "reopen" ? { handledAt: task.inboxCompletion?.handledAt } : {}),
     activityAt, userInputAt: task.lastUserInputAt, operationId: randomUuid(), createdAt: now, choice, sent: false
   }, taskSnoozeDeadline(task.snooze) > now);
 }
@@ -36,6 +41,7 @@ export function findOfflineInboxEntry(session: InboxTaskView, entries: readonly 
 
 export function projectOfflineInboxChoice<T extends InboxTaskView>(session: T, row: OfflineInboxEntry | undefined): T {
   if (!row) return session;
+  if (row.choice === "reopen" || row.choice === "complete" && session.inboxCompletion?.keepOpen) return session;
   if (row.choice === "complete") return { ...session, archived: true, pinned: false, snooze: undefined };
   return { ...session, snooze: row.choice === "wake" ? undefined : { setAt: row.createdAt, until: typeof row.choice === "number" ? row.choice : undefined } };
 }
@@ -133,7 +139,9 @@ export function useOfflineTaskInbox(controller: AppController, report: (message:
     const scope = current.current;
     if (!journal || !owner || scope.owner !== owner || !scope.permitted || scope.controller.state.connectionState !== "offline") return;
     const matches = (row: InboxTaskView) => row.id === session.id && row.generation === session.generation
-      && row.backendId === session.backendId && row.targetId === session.targetId;
+      && row.backendId === session.backendId && row.targetId === session.targetId
+      && row.updatedAt === session.updatedAt && row.lastUserInputAt === session.lastUserInputAt
+      && sameInboxCompletion(row.inboxCompletion, session.inboxCompletion);
     const sources = scope.coldSources ?? (lastSnapshotOwner.current === owner ? liveInboxSources(scope.controller.state.snapshot) : []);
     const source = sources.find(row => matches(row.session));
     if (!source) return;
@@ -192,6 +200,7 @@ export function usePairedTaskInbox(controller: AppController, report: (message: 
     const source = cachedInboxSources(scope.profile, current.current.controller.state.machineCaches ?? [])?.find(({ session, unreadActivityAt }) =>
       session.id === original.session.id && session.backendId === original.session.backendId && session.targetId === original.session.targetId
       && session.generation === original.session.generation && session.updatedAt === original.session.updatedAt
+      && sameInboxCompletion(session.inboxCompletion, original.session.inboxCompletion)
       && session.lastUserInputAt === original.session.lastUserInputAt && unreadActivityAt === original.unreadActivityAt);
     if (source) await queueOfflineInboxChoice(browserInboxJournal(scope.owner), source, choice);
   };

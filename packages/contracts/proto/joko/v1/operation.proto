@@ -849,7 +849,10 @@ message ApplyOfflineInboxIntentMutation {
     bool indefinitely = 8;
     bool wake = 9;
     bool complete = 10;
+    // The exact handled_at from the owner projection, never the client clock.
+    google.protobuf.Timestamp reopen = 11;
   }
+  optional string retention_key = 12;
 }
 
 message DeleteSessionMutation {

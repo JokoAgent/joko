@@ -3186,13 +3186,16 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     && state.snapshot.sessions.find(task => task.id === snoozeRequest?.sessionId && task.generation === snoozeRequest?.generation
       && (task.inboxSnoozeAllowed || task.partnerSnoozeAllowed && !offlineInbox.offline));
   const completeInboxTask = (session: SessionView, subscribed: boolean, observedAt: number): void => {
+    if (session.completionBlocked) return;
     if (offlineInbox.offline) {
-      if (!session.archived) runAction(`inbox-complete:${session.id}`, () => offlineInbox.queue(session, "complete"));
+      if (!session.archived) runAction(`inbox-complete:${session.id}`, () => offlineInbox.queue(session, session.inboxCompletion?.showCompleted ? "reopen" : "complete"));
       return;
     }
     if (!inboxOwner || authenticatedConnectionKey(controllerRef.current.state) !== inboxOwner) return;
-    if (session.archived || !session.pinned && !subscribed) { requestArchiveSession(session); return; }
-    runAction(`inbox-read:${session.id}`, () => controller.completeRetainedInboxTask(session.id, session.generation, observedAt));
+    if (session.archived || !session.pinned && !subscribed && !session.inboxCompletion?.keepOpen) { requestArchiveSession(session); return; }
+    runAction(`inbox-read:${session.id}`, () => session.inboxCompletion
+      ? controller.completeRetainedInboxTask(session.id, session.generation, observedAt, session.inboxCompletion)
+      : controller.completeRetainedInboxTask(session.id, session.generation, observedAt));
   };
   const requestDeleteSessions = (sessions: readonly SessionView[]): void => {
     const batch = uniqueSessions(sessions);

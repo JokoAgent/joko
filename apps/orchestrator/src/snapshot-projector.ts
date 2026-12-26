@@ -5,6 +5,7 @@ import { isCollaborationWorkerSession, sessionPairedWorkerOrigin } from "./paire
 import { readProvisionalSession } from "./session-prewarm.js";
 import { sessionTaskActivity } from "./session-task-activity.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
+import { ownerInboxStatus } from "./task-inbox-completion.js";
 import { scheduleProjectAutomationOrigin } from "./project-automation-config.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
 
@@ -218,6 +219,8 @@ export function sessionProjectionContext(
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     ...(isCollaborationWorkerSession(store, session.descriptor.id) ? { collaborationWorker: true } : {}),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
+    inboxCompletion: options.inboxSnoozeAllowed === undefined ? undefined
+      : ownerInboxStatus(store, session.descriptor, options.inboxSnoozeAllowed),
     partnerSnoozeAllowed: options.partnerSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,
     ordinaryViewedAttention: options.ordinaryViewedAttention,

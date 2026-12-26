@@ -42,7 +42,7 @@ export function ColdTaskInboxPage({ sources, onQueue, ...props }: Pick<InboxProp
   return <>
     <InboxContent {...props} sources={sources} editable navigationOpen offline
       onSnooze={session => { if (taskSnoozeDeadline(session.snooze) > Date.now()) onQueue(session, "wake"); else setSelected(session); }}
-      onDone={session => { if (!session.archived) onQueue(session, "complete"); }} />
+      onDone={session => { if (!session.archived) onQueue(session, session.inboxCompletion?.showCompleted ? "reopen" : "complete"); }} />
     {current && <TaskSnoozeDialog session={current} t={props.t} locale={props.locale} onClose={() => setSelected(undefined)}
       onChoose={choice => { setSelected(undefined); onQueue(current, choice); }} />}
   </>;
@@ -62,7 +62,9 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
   }).sort((left, right) => {
     const deadline = left.section === "snoozed" && right.section === "snoozed"
       ? taskSnoozeDeadline(left.session.snooze) - taskSnoozeDeadline(right.session.snooze) : 0;
-    return deadline || right.session.updatedAt - left.session.updatedAt || left.session.id.localeCompare(right.session.id);
+    const completed = left.section === "archived" && right.section === "archived"
+      ? (right.session.inboxCompletion?.handledAt ?? right.session.updatedAt) - (left.session.inboxCompletion?.handledAt ?? left.session.updatedAt) : 0;
+    return deadline || completed || right.session.updatedAt - left.session.updatedAt || left.session.id.localeCompare(right.session.id);
   });
   const visible = frozen === undefined ? rows : holdInboxPlacement(rows, frozen, finished);
   const unfreeze = () => { heldAction.current = null; setFrozen(undefined); setFinished(undefined); };
@@ -99,13 +101,14 @@ function InboxContent<T extends InboxTaskView>({ sources, t, locale, editable, o
                 {(session.inboxSnoozeAllowed || session.partnerSnoozeAllowed && !offline) && !session.archived && <Button disabled={!editable} onClick={() => onSnooze(session)}>
                   {t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                 </Button>}
-                {((session.archived && !session.collaborationWorker) || (!session.archived && session.inboxSnoozeAllowed)) && !(subscribed && section === "working") && <Button
-                  disabled={!editable || offline && session.archived || !session.archived && (session.state === "running" || session.state === "retrying"
-                    || (subscribed || session.pinned) && !unread)}
+                {((session.archived && !session.collaborationWorker) || (!session.archived && (session.inboxSnoozeAllowed || session.inboxCompletion?.keepOpen))) && !(subscribed && section === "working") && <Button
+                  disabled={!editable || session.completionBlocked || offline && session.archived || pendingEntries.some(item => item.sessionId === session.id && item.generation === session.generation.toString())
+                    || !session.archived && (session.state === "running" || session.state === "retrying"
+                    || !session.inboxCompletion && (subscribed || session.pinned) && !unread)}
                   onPointerEnter={event => freeze(event.currentTarget)} onPointerLeave={unfreeze}
                   onFocus={event => freeze(event.currentTarget)} onBlur={unfreeze}
                   onClick={() => { setFinished(session.id); onDone(session, subscribed, Math.max(session.updatedAt, unreadActivityAt ?? 0)); }}>
-                  {t(session.archived ? "session.unarchive" : "inbox.done")}
+                  {t(session.archived ? "session.unarchive" : session.inboxCompletion?.showCompleted ? "inbox.reopen" : "inbox.done")}
                 </Button>}
               </div>
             </li>)}

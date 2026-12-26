@@ -23,7 +23,7 @@ import { InteractionSchema, splitQuestionReferences } from "@joko/contracts";
 import { clipBareHttpAutolinkText } from "./mobile-markdown-url-boundary";
 import { clone, create, equals, fromJsonString, toBinary } from "@bufbuild/protobuf";
 import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
-import { inboxCompletionTime, retainedInboxCompletion, unreadInboxRunTimes, OfflineInboxJournal, offlineInboxOwner, SessionSnoozeSchema,
+import { inboxCompletionView, sameInboxCompletion, type InboxCompletionView, inboxCompletionTime, retainedInboxCompletion, unreadInboxRunTimes, OfflineInboxJournal, offlineInboxOwner, SessionSnoozeSchema,
   type OfflineInboxChoice, type OfflineInboxEntry } from "@joko/contracts";
 import { SetSessionSnoozeMutationSchema, type TaskSnoozeChoice } from "@joko/contracts";
 import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutboxHistoryMatches, mobileTaskOutboxModel,
@@ -18220,6 +18220,7 @@ export class MobileClient {
       const row = entries.find(item => item.sessionId === session.sessionId && item.generation === session.nativeBinding?.runtimeGeneration.toString()
         && item.backendId === session.backendId && item.targetId === session.targetId);
       if (!row) return session;
+      if (row.choice === "reopen" || row.choice === "complete" && session.inboxCompletion?.keepOpen) return session;
       if (row.choice === "complete") return { ...session, archived: true, pinned: false, snooze: undefined };
       return { ...session, snooze: row.choice === "wake" ? undefined : create(SessionSnoozeSchema, {
         setAt: timestampFromMs(row.createdAt), until: typeof row.choice === "number" ? timestampFromMs(row.choice) : undefined }) };
@@ -18239,14 +18240,18 @@ export class MobileClient {
     }
   }
 
-  async queueOfflineInbox(sessionId: string, generation: bigint | undefined, choice: OfflineInboxChoice): Promise<boolean> {
+  async queueOfflineInbox(sessionId: string, generation: bigint | undefined, choice: OfflineInboxChoice, expected?: InboxCompletionView): Promise<boolean> {
     const ctx = this.#offlineInboxContext(), task = this.#state.owner?.sessions.find(row => row.sessionId === sessionId);
-    if (!ctx || !this.canQueueOfflineInbox() || !task?.inboxSnoozeAllowed || task.archived || !task.nativeBinding
+    const completing = choice === "complete" || choice === "reopen";
+    if (!ctx || !this.canQueueOfflineInbox() || !task || !(task.inboxSnoozeAllowed || completing && task.inboxCompletion?.keepOpen) || task.archived || !task.nativeBinding
       || task.nativeBinding.runtimeGeneration !== generation || !task.lastActivityAt) return false;
-    if (choice === "complete" && (task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING)) return false;
-    const activityAt = choice === "complete" ? inboxCompletionTime(task, unreadInboxRunTimes(this.#state.owner!.schedules).get(sessionId)) : timestampMs(task.lastActivityAt);
+    if (completing && (task.worktree && !task.inboxCompletion || task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING
+      || !sameInboxCompletion(expected, inboxCompletionView(task)) || (choice === "reopen") !== !!expected?.showCompleted)) return false;
+    const activityAt = completing ? inboxCompletionTime(task, unreadInboxRunTimes(this.#state.owner!.schedules).get(sessionId)) : timestampMs(task.lastActivityAt);
     await ctx.journal.queue({ sessionId, generation: task.nativeBinding.runtimeGeneration.toString(), targetId: task.targetId,
       backendId: task.backendId, activityAt, userInputAt: task.lastUserInputAt && timestampMs(task.lastUserInputAt),
+      ...(completing && expected ? { retentionKey: expected.retentionKey } : {}),
+      ...(choice === "reopen" ? { handledAt: expected?.handledAt } : {}),
       choice, createdAt: this.now(), operationId: this.newId(), sent: false
     }, !!task.snooze && (!task.snooze.until || timestampMs(task.snooze.until) > this.now()));
     await this.#loadOfflineInbox();
@@ -18285,12 +18290,12 @@ export class MobileClient {
     } finally { if (this.#offlineInboxFlight === signal) this.#offlineInboxFlight = undefined; }
   }
 
-  async completeRetainedInboxTask(sessionId: string, generation: bigint | undefined, observedAt: number): Promise<boolean> {
+  async completeRetainedInboxTask(sessionId: string, generation: bigint | undefined, observedAt: number, expected?: InboxCompletionView): Promise<boolean> {
     const owner = this.#state.owner;
     const session = owner?.sessions.find(row => row.sessionId === sessionId);
-    const mutation = retainedInboxCompletion(session, owner?.schedules ?? [], generation, observedAt);
+    const mutation = retainedInboxCompletion(session, owner?.schedules ?? [], generation, observedAt, expected);
     if (this.#joinedTask || !mutation) throw new Error("The inbox task changed. Refresh before completing it.");
-    return this.#mutateSession(sessionId, "inbox-complete", mutation.payload, undefined, mutation.preconditions);
+    return this.#mutateSession(sessionId, expected?.showCompleted ? "inbox-reopen" : "inbox-complete", mutation.payload, undefined, mutation.preconditions);
   }
 
   async setSessionSnooze(sessionId: string, choice: TaskSnoozeChoice): Promise<boolean> {
@@ -18354,7 +18359,7 @@ export class MobileClient {
 
   async #mutateSession(
     sessionId: string,
-    kind: Extract<PendingOperation["kind"], "rename" | "pin" | "archive" | "delete" | "snooze" | "mark-unread" | "inbox-complete">,
+    kind: Extract<PendingOperation["kind"], "rename" | "pin" | "archive" | "delete" | "snooze" | "mark-unread" | "inbox-complete" | "inbox-reopen">,
     payload: OperationMutation["payload"],
     onConfirmed?: () => void,
     preconditions?: OperationMutation["preconditions"]
@@ -18363,7 +18368,7 @@ export class MobileClient {
     const revision = session?.version?.revision;
     if (!session || !revision || revision.value < 1n) throw new Error("A current task revision is required.");
     if (this.#state.pending.some((item) => item.sessionId === sessionId
-      && ["rename", "pin", "archive", "delete", "snooze", "mark-unread", "inbox-complete"].includes(item.kind))) {
+      && ["rename", "pin", "archive", "delete", "snooze", "mark-unread", "inbox-complete", "inbox-reopen"].includes(item.kind))) {
       throw new Error("A previous change to this task is still pending. Check its operation before changing it again.");
     }
     const credential = this.#ready();
@@ -18379,7 +18384,7 @@ export class MobileClient {
         })],
         payload
       });
-      if (kind === "inbox-complete" || kind === "mark-unread") {
+      if (kind === "inbox-complete" || kind === "inbox-reopen" || kind === "mark-unread") {
         const { operation } = await this.#submitTerminal(mutation, { kind, sessionId,
           sourceGeneration: session.nativeBinding?.runtimeGeneration.toString() });
         return operation?.state === OperationState.SUCCEEDED && operation.mutation !== undefined
@@ -21055,10 +21060,10 @@ export class MobileClient {
           && condition.expectedGeneration > 0n && condition.expectedGeneration.toString() === pending.sourceGeneration)
         && (operation.state !== OperationState.SUCCEEDED || operation.result?.payload.case === "sessionAttention");
     }
-    if (pending.kind === "inbox-complete") {
+    if (pending.kind === "inbox-complete" || pending.kind === "inbox-reopen") {
       const request = operation.mutation?.payload;
       const result = operation.result?.payload;
-      return request?.case === "applyOfflineInboxIntent" && request.value.sessionId === pending.sessionId && request.value.choice.case === "complete"
+      return request?.case === "applyOfflineInboxIntent" && request.value.sessionId === pending.sessionId && request.value.choice.case === (pending.kind === "inbox-reopen" ? "reopen" : "complete")
         && request.value.runtimeGeneration.toString() === pending.sourceGeneration
         && (operation.state !== OperationState.SUCCEEDED || result?.case === "session" && result.value.sessionId === pending.sessionId);
     }
@@ -21248,7 +21253,7 @@ export class MobileClient {
             return;
           }
           if (operation.state === OperationState.SUCCEEDED
-            && ["device-rename", "rename", "pin", "archive", "delete", "mark-unread", "inbox-complete", "message-delete", "queue-cancel", "queue-edit-lock",
+            && ["device-rename", "rename", "pin", "archive", "delete", "mark-unread", "inbox-complete", "inbox-reopen", "message-delete", "queue-cancel", "queue-edit-lock",
               "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry", "interaction-resolve", "interaction-dismiss",
               "session-model", "session-permission", "session-plan", "session-compact", "session-branch", "session-stop",
               "session-shell", "session-reset", "session-review", "session-clone", "session-rewind", "workspace-rewind", "task-tag", "model-favorite"].includes(pending.kind)

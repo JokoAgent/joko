@@ -457,6 +457,18 @@ message Session {
   // Structural owner permission. The operation also checks live activity,
   // the visible history and the exact attention cursor in its transaction.
   optional bool manual_unread_supported = 48;
+  // Owner-only projection. Absence preserves pre-completion clients.
+  SessionInboxCompletion inbox_completion = 49;
+}
+
+message SessionInboxCompletion {
+  // Completing this task acknowledges it without archiving the Session.
+  bool keep_open = 1;
+  google.protobuf.Timestamp handled_at = 2;
+  // A handled IM or worktree task can appear in Completed while still active.
+  bool show_completed = 3;
+  // Opaque precondition for retention changes outside the Session revision.
+  string retention_key = 4;
 }
 
 enum LocalAppToolPolicy {

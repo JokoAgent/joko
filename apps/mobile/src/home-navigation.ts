@@ -188,18 +188,21 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
     for (const item of items) {
       const session = item.session;
       const unreadRunAt = unreadRunTimes.get(session.sessionId);
-      const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: mobileTaskSnooze(session),
+      const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, inboxCompletion: session.inboxCompletion, snooze: mobileTaskSnooze(session),
         awaiting: awaiting.has(session.sessionId) || session.state === SessionState.WAITING || session.attention?.unread === true && session.attention.kind === SessionAttentionKind.ERROR,
         running: item.workerRunning === true || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
         unread: session.attention?.unread === true || unreadRunAt !== undefined, subscribed: subscribedSessions.has(session.sessionId)
           || (session.automationOrigin !== undefined && activeScheduleIds.has(session.automationOrigin.scheduleId)),
-        teammate: session.inboxSnoozeAllowed === false || session.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE
+        teammate: session.inboxSnoozeAllowed === false && !session.inboxCompletion || session.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE
       }, now);
       if (section !== undefined) grouped.get(section)!.push(unreadRunAt === undefined ? item : { ...item, unreadRunAt });
     }
     return taskInboxSections.flatMap((section): MobileHomeSection[] => {
       const items = sortHomeItems(grouped.get(section)!);
       if (items.length === 0) return [];
+      if (section === "archived") items.sort((left, right) => compareTimestamps(
+        right.session.inboxCompletion?.handledAt ?? right.session.lastActivityAt,
+        left.session.inboxCompletion?.handledAt ?? left.session.lastActivityAt));
       if (section === "snoozed") items.sort((left, right) => taskSnoozeDeadline(mobileTaskSnooze(left.session))
         - taskSnoozeDeadline(mobileTaskSnooze(right.session)));
       return [{ key: section, kind: "taskInbox", title: inboxLabels[section], items }];

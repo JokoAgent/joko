@@ -266,7 +266,7 @@ describe("managed worktree removal preflight", () => {
 
   const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
   const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
-  it.skipIf(!browserPath || !webDirectory)("uses the sidebar's optional archive and shows the original worktree in Archived tasks", { timeout: 90_000 }, async () => {
+  it.skipIf(!browserPath || !webDirectory)("uses the sidebar's optional archive and shows the archived worktree in Processed tasks", { timeout: 90_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ webDirectory });
     await initializeRepository(fixture.workspaceDirectory);
     const owner = await fixture.pair("Sidebar archive observer");
@@ -301,7 +301,7 @@ describe("managed worktree removal preflight", () => {
       await dialog.getByRole("button", { name: "Remove and archive tasks", exact: true }).press("Enter");
       await expect.poll(async () => (await owner.clients.target.getTarget({ targetId })).target?.state).toBe(TargetState.ARCHIVED);
       await page.evaluate(() => { location.hash = "#/task-inbox"; });
-      await page.getByRole("region", { name: "Archived", exact: true }).getByRole("button", { name: "Keep the project checkout" }).waitFor();
+      await page.getByRole("region", { name: "Processed", exact: true }).getByRole("button", { name: "Keep the project checkout" }).waitFor();
       expect(await readFile(note, "utf8")).toBe("The existing checkout stays here.\n");
     } finally { await browser.close(); }
   });

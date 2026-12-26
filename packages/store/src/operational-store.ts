@@ -572,6 +572,13 @@ const STORE_SCAN_PAGE_SIZE = 100_000;
 const NATIVE_BLANK_RECOVERY_SETTING_KEY = "runtime.native_blank_recovery";
 const SESSION_SNOOZE_SETTING_KEY = "task_inbox.snooze";
 const TASK_RESTORE_SETTING_KEY = "task-archive.last-restored";
+const INBOX_HANDLED_KEY = "task-inbox.handled.v1";
+interface StoredInboxHandling {
+  readonly handledAt: number;
+  readonly active: boolean;
+  readonly silentLeaseId?: string;
+  readonly messagingBinding?: string;
+}
 const MESSAGE_REWIND_CONTINUATION_SETTING_KEY = "runtime.message_rewind_continuation";
 const CATALOG_ROLLOUT_HISTORY_NAMESPACE = "codex.catalog_rollout_history";
 const RETAINED_CONTEXT_EVENTS_KEY = "runtime.retained_context_events";
@@ -7084,6 +7091,13 @@ export class OperationalStore {
           this.getMessagingConversation(current.id).revision
         );
       }
+      for (const id of new Set([current.sessionId, session.descriptor.id])) {
+        if (!id) continue;
+        const task = this.findSession(id)?.descriptor;
+        if (!task || task.archived || task.hidden || task.deletedAt !== undefined) continue;
+        this.invalidateInboxHandling(id);
+        this.publishSessionMetadataChange(id, "binding");
+      }
       return this.getMessagingConversation(current.id);
     });
   }
@@ -9697,6 +9711,7 @@ export class OperationalStore {
         throw new InvalidStateTransitionError("Session attention", "unavailable", "mark unread");
       }
       const traceId = `attention-mark:${input.operationId}`;
+      this.invalidateInboxHandling(task.id);
       const source = this.appendSessionProjectionEvent(session, traceId);
       return this.persistSessionAttention({ sessionId: task.id, sourceCursor: source.globalCursor, kind: "done",
         traceId, operationId: input.operationId, at: source.emittedAt }, true);
@@ -10045,6 +10060,8 @@ export class OperationalStore {
         .run(now, asSqlInteger(this.requireActiveRevision()), id);
       if (patch.deletedAt !== undefined || patch.hidden === true || patch.archived === true || patch.archived === false && descriptor.archived) {
         this.deleteSetting("session", id, SESSION_SNOOZE_SETTING_KEY);
+        if (patch.deletedAt !== undefined) this.deleteSetting("service", id, INBOX_HANDLED_KEY);
+        else this.invalidateInboxHandling(id);
       }
       if (patch.archived === false && descriptor.archived && patch.deletedAt === undefined) {
         this.setSetting("service", id, TASK_RESTORE_SETTING_KEY, now, now);
@@ -10535,6 +10552,51 @@ export class OperationalStore {
     });
   }
 
+  inboxHandlingRecord(sessionId: string) {
+    return this.findSetting<StoredInboxHandling>("service", sessionId, INBOX_HANDLED_KEY);
+  }
+
+  findInboxHandling(sessionId: string): StoredInboxHandling | undefined {
+    const current = this.inboxHandlingRecord(sessionId)?.value;
+    return current?.active && Number.isSafeInteger(current.handledAt) && current.handledAt > 0 ? current : undefined;
+  }
+
+  /** Only a deliberate completion writes this receipt. Reading a reminder,
+   * snoozing, or changing the Session title must not synthesize one. */
+  markInboxHandled(sessionId: string, how: Pick<StoredInboxHandling, "silentLeaseId" | "messagingBinding">, at = this.now()): number {
+    return this.write(() => {
+      const row = this.getSession(sessionId).descriptor;
+      if (row.archived || row.hidden || row.deletedAt !== undefined || !Number.isSafeInteger(at) || at < 1
+        || how.silentLeaseId && how.silentLeaseId !== row.worktree?.leaseId) throw new StoreError("Cannot complete this inbox task.");
+      const last = this.findSetting<StoredInboxHandling>("service", sessionId, INBOX_HANDLED_KEY)?.value;
+      const handledAt = Math.max(at, (last?.handledAt ?? 0) + 1);
+      this.setSetting("service", sessionId, INBOX_HANDLED_KEY, { ...how, active: true, handledAt }, at);
+      this.deleteSetting("session", sessionId, SESSION_SNOOZE_SETTING_KEY);
+      this.publishSessionMetadataChange(sessionId, "handled");
+      return handledAt;
+    });
+  }
+
+  reopenHandledInboxTask(sessionId: string, expected: number): void {
+    this.write(() => {
+      const task = this.getSession(sessionId).descriptor;
+      if (task.archived || task.hidden || task.deletedAt !== undefined || this.findInboxHandling(sessionId)?.handledAt !== expected) {
+        throw new StoreError("The original inbox completion changed.");
+      }
+      this.invalidateInboxHandling(sessionId);
+      this.publishSessionMetadataChange(sessionId, "handled");
+    });
+  }
+
+  private invalidateInboxHandling(sessionId: string): boolean {
+    const current = this.findInboxHandling(sessionId);
+    if (!current) return false;
+    // Keep only the last stamp so a second completion in the same millisecond
+    // cannot be undone by an old device's reopen intent.
+    this.setSetting("service", sessionId, INBOX_HANDLED_KEY, { active: false, handledAt: current.handledAt });
+    return true;
+  }
+
   private findSessionSnooze(sessionId: string): SessionSnooze | undefined {
     return this.findSetting<SessionSnooze>("session", sessionId, SESSION_SNOOZE_SETTING_KEY)?.value;
   }
@@ -10559,7 +10621,11 @@ export class OperationalStore {
   wakeSessionAfterAcceptedInput(sessionId: string, acceptedAt: number): void {
     this.write(() => {
       const snooze = this.findSessionSnooze(sessionId);
-      if (snooze === undefined || acceptedAt <= snooze.setAt) return;
+      const reopened = this.invalidateInboxHandling(sessionId);
+      if (snooze === undefined || acceptedAt <= snooze.setAt) {
+        if (reopened) this.publishSessionMetadataChange(sessionId, "handled");
+        return;
+      }
       this.deleteSetting("session", sessionId, SESSION_SNOOZE_SETTING_KEY);
       this.publishSessionMetadataChange(sessionId, "snooze");
     });
@@ -10572,7 +10638,7 @@ export class OperationalStore {
     this.publishSessionMetadataChange(sessionId, "access");
   }
 
-  private publishSessionMetadataChange(sessionId: string, kind: "snooze" | "access"): void {
+  private publishSessionMetadataChange(sessionId: string, kind: "snooze" | "access" | "handled" | "binding"): void {
     const revision = this.requireActiveRevision();
     this.database.prepare("UPDATE product_sessions SET revision = ? WHERE id = ?").run(asSqlInteger(revision), sessionId);
     this.appendSessionProjectionEvent(this.getSession(sessionId), `session-${kind}:${sessionId}:${revision.toString(10)}`);
@@ -13212,6 +13278,12 @@ export class OperationalStore {
       const published = projectClaudeChildMemoryInput(event);
       this.currentFrame().events.push(published);
       this.bindRunUsageCompletion(event);
+      if ((event.payload.type === "message_complete" && (event.payload.role === "user" || event.payload.role === "assistant")
+        || event.payload.type === "done" || event.payload.type === "error" && event.payload.terminal
+        || event.payload.type === "native_session_changed" || event.payload.type === "session_reset")
+        && event.generation === session.descriptor.binding.generation && this.invalidateInboxHandling(event.sessionId)) {
+        this.publishSessionMetadataChange(event.sessionId, "handled");
+      }
       if (input.holdTerminalAttention === true && !(event.payload.type === "error" && event.payload.terminal
         || event.payload.type === "done" && event.payload.outcome === "failed")) throw new StoreError("Only failed lifecycle attention can be held.");
       if (input.holdTerminalAttention === true) {

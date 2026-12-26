@@ -5833,7 +5833,7 @@ export function useAppController(): AppController {
     },
     pinSession: (sessionId, pinned) => gateway().pinSession(sessionId, pinned),
     offlineInboxOperation: (profile, id, intent, signal) => gateway().offlineInboxOperation!(profile, id, intent, signal),
-    completeRetainedInboxTask: (id, generation, observedAt) => gateway().completeRetainedInboxTask(id, generation, observedAt),
+    completeRetainedInboxTask: (id, generation, observedAt, expected) => gateway().completeRetainedInboxTask(id, generation, observedAt, expected),
     setSessionSnooze: (sessionId, choice) => gateway().setSessionSnooze(sessionId, choice),
     archiveSession: (sessionId, archived, confirmation, projectId) => gateway().archiveSession(sessionId, archived, confirmation, projectId),
     openSideChat: (...args) => gateway().openSideChat(...args),

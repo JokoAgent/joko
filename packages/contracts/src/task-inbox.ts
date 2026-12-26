@@ -27,17 +27,41 @@ export function inboxCompletionTime(session: Session, unreadRunAt?: number): num
     session.attention?.unread && session.attention.updatedAt ? timestampMs(session.attention.updatedAt) : 0, unreadRunAt ?? 0);
 }
 
-export function retainedInboxCompletion(session: Session | undefined, schedules: readonly Schedule[], generation: bigint | undefined, observedAt: number): OperationMutation | undefined {
-  if (!session?.inboxSnoozeAllowed || session.archived || !session.lastActivityAt || !generation || session.nativeBinding?.runtimeGeneration !== generation
+export interface InboxCompletionView {
+  readonly keepOpen: boolean;
+  readonly handledAt?: number;
+  readonly showCompleted: boolean;
+  readonly retentionKey: string;
+}
+
+export function inboxCompletionView(session: Session): InboxCompletionView | undefined {
+  const state = session.inboxCompletion;
+  return state && { keepOpen: state.keepOpen, showCompleted: state.showCompleted, retentionKey: state.retentionKey,
+    ...(state.handledAt ? { handledAt: timestampMs(state.handledAt) } : {}) };
+}
+
+export function sameInboxCompletion(a?: InboxCompletionView, b?: InboxCompletionView): boolean {
+  return a?.retentionKey === b?.retentionKey && a?.keepOpen === b?.keepOpen
+    && a?.showCompleted === b?.showCompleted && a?.handledAt === b?.handledAt;
+}
+
+export function retainedInboxCompletion(session: Session | undefined, schedules: readonly Schedule[], generation: bigint | undefined,
+  observedAt: number, expected?: InboxCompletionView): OperationMutation | undefined {
+  if (!session || !(session.inboxSnoozeAllowed || session.inboxCompletion?.keepOpen) || session.archived || !session.lastActivityAt || !generation || session.nativeBinding?.runtimeGeneration !== generation
     || !session.version?.revision?.value || !Number.isSafeInteger(observedAt) || observedAt < 1) return undefined;
+  const receipt = inboxCompletionView(session);
+  if (!sameInboxCompletion(receipt, expected)) return undefined;
+  if (receipt && (!receipt.keepOpen || !receipt.retentionKey || receipt.showCompleted && !receipt.handledAt)) return undefined;
   const schedule = session.pinned ? undefined : schedules.find(row => activeInboxSchedule(row)
     && (row.sessionId === session.sessionId || row.scheduleId === session.automationOrigin?.scheduleId));
-  if (!session.pinned && !schedule?.version?.revision?.value) return undefined;
+  if (!session.pinned && (!receipt && !schedule || schedule && !schedule.version?.revision?.value)) return undefined;
   return create(OperationMutationSchema, {
     preconditions: [{ entity: { kind: EntityKind.SESSION, id: session.sessionId }, expectedRevision: session.version.revision, expectedGeneration: generation },
       ...(schedule ? [{ entity: { kind: EntityKind.SCHEDULE, id: schedule.scheduleId }, expectedRevision: schedule.version?.revision }] : [])],
     payload: { case: "applyOfflineInboxIntent", value: { sessionId: session.sessionId, backendId: session.backendId, targetId: session.targetId,
-      runtimeGeneration: generation, basedOnUserInputAt: session.lastUserInputAt, basedOnActivityAt: timestampFromMs(observedAt), choice: { case: "complete", value: true } } }
+      runtimeGeneration: generation, basedOnUserInputAt: session.lastUserInputAt, basedOnActivityAt: timestampFromMs(observedAt),
+      ...(receipt ? { retentionKey: receipt.retentionKey } : {}), choice: receipt?.showCompleted
+        ? { case: "reopen", value: timestampFromMs(receipt.handledAt!) } : { case: "complete", value: true } } }
   });
 }
 
@@ -52,6 +76,7 @@ export function taskSnoozeDeadline(snooze?: { readonly until?: number }): number
 export function classifyTaskInbox(task: {
   readonly archived: boolean;
   readonly pinned?: boolean;
+  readonly inboxCompletion?: { readonly handledAt?: unknown; readonly showCompleted: boolean };
   readonly snooze?: { readonly until?: number };
   readonly awaiting: boolean;
   readonly running: boolean;
@@ -64,8 +89,12 @@ export function classifyTaskInbox(task: {
   if (task.awaiting) return "inbox";
   if (task.running) return "working";
   if (task.teammate) return undefined;
-  if (task.subscribed && !task.unread) return "working";
-  return task.pinned && !task.unread ? undefined : "inbox";
+  if (task.unread) return "inbox";
+  if (task.inboxCompletion?.showCompleted && task.inboxCompletion.handledAt) return "archived";
+  // A legacy node did not report separate handled state for followed and pinned tasks.
+  if (task.inboxCompletion && !task.inboxCompletion.handledAt) return "inbox";
+  if (task.subscribed) return "working";
+  return task.pinned ? undefined : "inbox";
 }
 
 export function taskSnoozeChoices(now: number): readonly {

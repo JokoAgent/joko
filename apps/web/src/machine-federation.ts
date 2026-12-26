@@ -202,6 +202,8 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
             && safeIdentifier(session.targetId) && cacheTime(session.updatedAt) && session.generation > 0n ? {
             inbox: { targetId: session.targetId, generation: session.generation.toString(), allowed: session.inboxSnoozeAllowed,
               subscribed: source.subscribed, teammate: source.teammate,
+              ...(session.inboxCompletion ? { completion: session.inboxCompletion } : {}),
+              ...(session.completionBlocked ? { completionBlocked: true as const } : {}),
               ...(cacheTime(source.unreadActivityAt) ? { unreadActivityAt: source.unreadActivityAt } : {}),
               ...(session.lastUserInputAt === undefined ? {} : { lastUserInputAt: session.lastUserInputAt }),
               ...(session.snooze ? { snooze: { setAt: session.snooze.setAt, ...(session.snooze.until === undefined ? {} : { until: session.snooze.until }) } } : {})
@@ -391,11 +393,23 @@ function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] 
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const data = value as Record<string, unknown>;
   const { targetId, generation, allowed, subscribed, teammate, lastUserInputAt, unreadActivityAt } = data;
-  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "lastUserInputAt", "unreadActivityAt", "snooze"].includes(key))
+  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "lastUserInputAt", "unreadActivityAt", "snooze", "completion", "completionBlocked"].includes(key))
+    || data["completionBlocked"] !== undefined && (data["completionBlocked"] !== true || data["completion"] !== undefined)
     || !safeIdentifier(targetId) || typeof generation !== "string" || !/^[1-9][0-9]{0,19}$/u.test(generation)
     || BigInt(generation) > 0xffff_ffff_ffff_ffffn || typeof allowed !== "boolean" || typeof subscribed !== "boolean"
     || typeof teammate !== "boolean" || lastUserInputAt !== undefined && !cacheTime(lastUserInputAt)
     || unreadActivityAt !== undefined && !cacheTime(unreadActivityAt)) return undefined;
+  let completion: import("@joko/contracts").InboxCompletionView | undefined;
+  if (data["completion"] !== undefined) {
+    const raw = data["completion"];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)
+      || Object.keys(raw).some(key => !["keepOpen", "showCompleted", "handledAt", "retentionKey"].includes(key))) return;
+    const { keepOpen, showCompleted, handledAt, retentionKey } = raw as Record<string, unknown>;
+    if (typeof keepOpen !== "boolean" || typeof showCompleted !== "boolean" || typeof retentionKey !== "string"
+      || !/^[a-f0-9]{64}$/u.test(retentionKey) || handledAt !== undefined && !cacheTime(handledAt)
+      || showCompleted && (!keepOpen || !handledAt)) return;
+    completion = { keepOpen, showCompleted, retentionKey, ...(handledAt === undefined ? {} : { handledAt }) };
+  }
   let snooze: { setAt: number; until?: number } | undefined;
   if (data["snooze"] !== undefined) {
     if (data["snooze"] === null || typeof data["snooze"] !== "object" || Array.isArray(data["snooze"])) return undefined;
@@ -404,7 +418,8 @@ function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] 
       || !cacheTime(raw["setAt"]) || raw["until"] !== undefined && !cacheTime(raw["until"])) return undefined;
     snooze = { setAt: raw["setAt"], ...(raw["until"] === undefined ? {} : { until: raw["until"] }) };
   }
-  return { targetId, generation, allowed, subscribed, teammate, ...(lastUserInputAt === undefined ? {} : { lastUserInputAt }),
+  return { targetId, generation, allowed, subscribed, teammate, ...(completion ? { completion } : {}),
+    ...(data["completionBlocked"] === true ? { completionBlocked: true } : {}), ...(lastUserInputAt === undefined ? {} : { lastUserInputAt }),
     ...(unreadActivityAt === undefined ? {} : { unreadActivityAt }), ...(snooze ? { snooze } : {}) };
 }
 

@@ -40,7 +40,7 @@ import {
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
-import { inboxCompletionTime, localizeWorktreeRestoreMessage, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
+import { inboxCompletionView, inboxCompletionTime, localizeWorktreeRestoreMessage, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
@@ -1724,7 +1724,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     nestedPartnerTasks,
     inboxLabels: taskInboxShown ? {
       inbox: mobileMessage(locale, "taskInbox.inbox"), working: mobileMessage(locale, "taskInbox.working"),
-      snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived")
+      snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "taskInbox.processed")
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
   }), [activeCollaborationLeadSessionIds, currentMessageMatches, display, filterNow, listSnapshot, listStatusFilter, locale,
@@ -1919,14 +1919,14 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     });
   };
   const canArchiveOffline = (session: Session | undefined): boolean => offlineInboxAvailable && session?.inboxSnoozeAllowed === true
-    && !session.archived && !session.pinned && session.state !== SessionState.RUNNING && session.state !== SessionState.RECOVERING
+    && !session.archived && !session.pinned && !session.worktree && !session.inboxCompletion?.keepOpen && session.state !== SessionState.RUNNING && session.state !== SessionState.RECOVERING
     && !mobileTaskFollowsActiveAutomation(state.owner, session);
   const inboxDisposition = (session: Session, action: () => Promise<boolean>) => inboxClear ? inboxClear.act(session.sessionId, action) : action();
   const toggleArchive = (session: Session): void => {
     if (session.archived && session.collaborationWorker) return;
     const feedback = taskActionFeedback("commit", taskActionCurrent);
     if (canArchiveOffline(session)) {
-      runMutation(() => client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, "complete").then(feedback.afterSave), true);
+      runMutation(() => client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, "complete", inboxCompletionView(session)).then(feedback.afterSave), true);
       return;
     }
     runMutation(() => session.archived
@@ -1938,9 +1938,11 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     const session = item.session, generation = session.nativeBinding?.runtimeGeneration;
     if (!offlineInboxAvailable && !keepActive) return toggleArchive(session);
     const feedback = taskActionFeedback("commit", taskActionCurrent);
-    if (offlineInboxAvailable) runMutation(() => client.queueOfflineInbox(session.sessionId, generation, "complete").then(feedback.afterSave), true);
+    const expected = inboxCompletionView(session);
+    if (offlineInboxAvailable) runMutation(() => client.queueOfflineInbox(session.sessionId, generation,
+      expected?.showCompleted ? "reopen" : "complete", ...(expected ? [expected] as const : [])).then(feedback.afterSave), true);
     else runMutation(() => inboxDisposition(session, () => client.completeRetainedInboxTask(session.sessionId, generation,
-      inboxCompletionTime(session, item.unreadRunAt)).then(feedback.afterSave)));
+      inboxCompletionTime(session, item.unreadRunAt), ...(expected ? [expected] as const : [])).then(feedback.afterSave)));
   };
   const changeSnooze = (session: Session, choice: TaskSnoozeChoice): void => {
     setSnoozeTask(undefined);
@@ -2217,7 +2219,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         const snooze = taskSnoozeDeadline(mobileTaskSnooze(item.session));
         const hasPairedDraft = item.session.sessionId !== currentSessionId && !item.session.archived
           && pairedDraftSessionIds?.has(item.session.sessionId) === true;
-        const keepActive = item.session.pinned || section.kind === "taskInbox" && mobileTaskFollowsActiveAutomation(state.owner, item.session);
+        const keepActive = item.session.inboxCompletion?.keepOpen === true || item.session.pinned || section.kind === "taskInbox" && mobileTaskFollowsActiveAutomation(state.owner, item.session);
         return <SwipeableSessionRow session={item.session} registry={swipeRegistry} colors={colors} locale={locale}
           onTogglePin={togglePin} onArchive={toggleArchive} onShowOptions={openOptions}
           onMarkRead={attention !== undefined && attentionOwnerKey !== undefined ? markSessionRead : undefined}
@@ -2255,9 +2257,11 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               <View key={row.operationId}><Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "taskInbox.pending")}</Text>
                 {!row.sent && <Action colors={colors} compact label={mobileMessage(locale, "common.cancel")}
                   onPress={() => runMutation(() => client.cancelOfflineInbox(row.operationId), true)} />}</View>)}
-            {section.kind === "taskInbox" && section.key !== "working" && !item.workerRunning && !item.session.archived && item.session.inboxSnoozeAllowed && <Action
-              colors={colors} compact label={mobileMessage(locale, "taskInbox.done")}
-              disabled={state.status !== "connected" && !offlineInboxAvailable || keepActive && !item.session.attention?.unread && item.unreadRunAt === undefined
+            {section.kind === "taskInbox" && section.key !== "working" && !item.workerRunning && !item.session.archived && (item.session.inboxSnoozeAllowed || item.session.inboxCompletion?.keepOpen) && <Action
+              colors={colors} compact label={mobileMessage(locale, item.session.inboxCompletion?.showCompleted ? "taskInbox.reopen" : "taskInbox.done")}
+              disabled={!!item.session.worktree && !item.session.inboxCompletion || state.status !== "connected" && !offlineInboxAvailable
+                || !item.session.inboxCompletion && keepActive && !item.session.attention?.unread && item.unreadRunAt === undefined
+                || pendingInbox.some(row => row.sessionId === item.session.sessionId && row.generation === item.session.nativeBinding?.runtimeGeneration.toString())
                 || item.session.state === SessionState.RUNNING || item.session.state === SessionState.RECOVERING}
               onPress={() => completeInboxTask(item, keepActive)} />}
             <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.optionsFor", {

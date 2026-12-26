@@ -880,7 +880,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       if (!session || !ownsSource(session) || listLayout.backendId !== "all" && listLayout.backendId !== session.backendId
         || cutoff !== undefined && session.lastActivityAt < cutoff) return [];
       const pending = entries && findOfflineInboxEntry(source.session, entries);
-      const retained = pending?.choice === "complete" && (source.session.pinned || source.subscribed);
+      const retained = pending?.choice === "complete" && (source.session.pinned || source.subscribed || source.session.inboxCompletion?.keepOpen);
       const task = projectOfflineInboxChoice(source.session, offlineReady && !retained ? pending : undefined);
       return [{ kind: "remote", source: { ...source, session: task }, profile, offlineReady, pending,
         row: { cache, session: task === source.session ? session : { ...session, archived: task.archived, pinned: task.pinned } } }];
@@ -911,6 +911,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     for (const [section, entries] of inboxGroups) entries.sort((left, right) => {
       const a = left.source.session, b = right.source.session;
       return (section === "snoozed" ? taskSnoozeDeadline(a.snooze) - taskSnoozeDeadline(b.snooze) : 0)
+        || (section === "archived" ? (b.inboxCompletion?.handledAt ?? b.updatedAt) - (a.inboxCompletion?.handledAt ?? a.updatedAt) : 0)
         || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
     });
   }
@@ -2321,8 +2322,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             const presence = props.machineControl?.presenceByProfile[cache.profileId] ?? "offline";
             const canAct = (presence === "online" || entry.offlineReady) && props.machineControl?.onInboxChoice !== undefined && section !== "working" && !pending;
             const canSnooze = canAct && !task.archived && task.inboxSnoozeAllowed;
-            const canFinish = canAct && (task.archived ? presence === "online" && !task.collaborationWorker : task.inboxSnoozeAllowed
-              && task.state !== "running" && task.state !== "retrying" && (!(task.pinned || entry.source.subscribed) || entry.source.unread));
+            const canFinish = canAct && !task.completionBlocked && (task.archived ? presence === "online" && !task.collaborationWorker : (task.inboxSnoozeAllowed || task.inboxCompletion?.keepOpen)
+              && task.state !== "running" && task.state !== "retrying" && (!!task.inboxCompletion || !(task.pinned || entry.source.subscribed) || entry.source.unread));
             const canCancel = pending && !pending.sent && props.machineControl?.onCancelInboxChoice !== undefined;
             return <RemoteMachineSessionRow key={remoteInboxRowKey(entry)} cache={cache} session={session} inboxDetail={detail}
               showPinnedIdentity presence={presence} locale={props.locale} t={t} sessionInfoFields={listLayout.sessionInfoFields} scheduleShortcut={remoteScheduleFor(cache, session)}
@@ -2331,9 +2332,9 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
                 {canSnooze && <IconButton className="session-row__quick-archive" label={t(section === "snoozed" ? "inbox.wake" : "inbox.snooze")}
                   onClick={() => section === "snoozed" ? chooseRemoteInbox(entry, "wake")
                     : setRemoteSnoozeKey({ owner: props.sidebarOwnerId, row: remoteInboxRowKey(entry) })}><Clock aria-hidden="true" /></IconButton>}
-                {canFinish && <IconButton className="session-row__quick-archive" label={t(task.archived ? "session.unarchive" : "inbox.done")}
-                  onClick={() => chooseRemoteInbox(entry, task.archived ? "unarchive" : "complete")}>
-                  {task.archived ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}
+                {canFinish && <IconButton className="session-row__quick-archive" label={t(task.archived ? "session.unarchive" : task.inboxCompletion?.showCompleted ? "inbox.reopen" : "inbox.done")}
+                  onClick={() => chooseRemoteInbox(entry, task.archived ? "unarchive" : task.inboxCompletion?.showCompleted ? "reopen" : "complete")}>
+                  {task.archived || task.inboxCompletion?.showCompleted ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}
                 </IconButton>}
                 {canCancel && <IconButton className="session-row__quick-archive" label={t("common.cancel")}
                   onClick={() => props.machineControl?.onCancelInboxChoice?.(entry.profile, pending.operationId)}><X aria-hidden="true" /></IconButton>}
@@ -2343,8 +2344,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           const { session, subscribed, unread, unreadActivityAt } = entry.source;
           const done = props.onCompleteInboxTask;
           const running = session.state === "running" || session.state === "retrying";
-          const canComplete = done !== undefined && !pending && section !== "working" && (session.archived ? !session.collaborationWorker && !props.inboxOffline
-            : session.inboxSnoozeAllowed && !running && (!(session.pinned || subscribed) || unread));
+          const canComplete = done !== undefined && !session.completionBlocked && !pending && section !== "working" && (session.archived ? !session.collaborationWorker && !props.inboxOffline
+            : (session.inboxSnoozeAllowed || session.inboxCompletion?.keepOpen) && !running && (!!session.inboxCompletion || !(session.pinned || subscribed) || unread));
           return <SessionRow key={session.id} session={session} active={activeSessionId === session.id} locale={props.locale} t={t}
             targetName={projectNameFor(session) ?? t("nav.dialogue")} priorityContext={priorityContext} sessionInfoFields={listLayout.sessionInfoFields}
             sessionProfileId={props.machineControl?.activeProfile.id} pairedDraftSessionIds={props.pairedDraftSessionIds}
@@ -6965,9 +6966,9 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
         onContextMenuRequestHandled={() => setContextMenuRequest(undefined)}
       />
       {inboxMode ? inboxComplete && <IconButton
-        className="session-row__quick-archive" label={t(session.archived ? "session.unarchive" : "inbox.done")}
+        className="session-row__quick-archive" label={t(session.archived ? "session.unarchive" : session.inboxCompletion?.showCompleted ? "inbox.reopen" : "inbox.done")}
         onClick={inboxComplete}
-      >{session.archived ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}</IconButton> : <IconButton
+      >{session.archived || session.inboxCompletion?.showCompleted ? <Undo2 aria-hidden="true" /> : <Check aria-hidden="true" />}</IconButton> : <IconButton
         className="session-row__quick-archive"
         label={session.archived ? t("session.unarchive") : t("session.archive")}
         disabled={archiveBlocker !== undefined}

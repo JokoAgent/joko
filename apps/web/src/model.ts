@@ -57,11 +57,13 @@ export interface MachineSessionCacheView {
     readonly targetId: string; readonly generation: string; readonly lastUserInputAt?: number; readonly unreadActivityAt?: number;
     readonly snooze?: { readonly setAt: number; readonly until?: number };
     readonly allowed: boolean; readonly subscribed: boolean; readonly teammate: boolean;
+    readonly completion?: import("@joko/contracts").InboxCompletionView;
+    readonly completionBlocked?: true;
   };
 }
 
 export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "backendId" | "targetId" | "updatedAt"
-  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "partnerSnoozeAllowed" | "collaborationWorker">;
+  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "inboxCompletion" | "completionBlocked" | "partnerSnoozeAllowed" | "collaborationWorker">;
 
 export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly session: T;
@@ -1638,6 +1640,8 @@ export interface SessionView {
   readonly historyRewindAllowed?: boolean;
   readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
+  readonly inboxCompletion?: import("@joko/contracts").InboxCompletionView;
+  readonly completionBlocked?: true;
   readonly partnerSnoozeAllowed?: boolean;
   readonly snooze?: { readonly setAt: number; readonly until?: number };
   readonly provisionalDraftId?: string;
@@ -6993,7 +6997,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   deleteTaskTag(originSessionId: string, preview: TaskTagDeletePreviewView): Promise<void>;
   suggestSessionTitle(sessionId: string, signal?: AbortSignal): Promise<SessionTitleSuggestionView>;
   pinSession(sessionId: string, pinned: boolean): Promise<void>;
-  completeRetainedInboxTask(sessionId: string, generation: bigint, observedAt: number): Promise<void>;
+  completeRetainedInboxTask(sessionId: string, generation: bigint, observedAt: number, expected?: import("@joko/contracts").InboxCompletionView): Promise<void>;
   offlineInboxOperation?(profile: ConnectionProfile, operationId: string, intent: import("@joko/contracts").ApplyOfflineInboxIntentMutation | undefined,
     signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;
   setSessionSnooze(sessionId: string, choice: import("@joko/contracts").TaskSnoozeChoice): Promise<void>;

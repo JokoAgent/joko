@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import type { AppController, ControllerState } from "./controller.js";
 import { emptySnapshot, type ConnectionProfile, type SessionView } from "./model.js";
 import { TaskInboxPage } from "./components/TaskInboxPage.js";
-import { machineCacheFromSnapshot } from "./machine-federation.js";
+import { machineCacheFromSnapshot, normalizeMachineCache } from "./machine-federation.js";
 import { cachedInboxSources, liveInboxSources } from "./task-inbox-sources.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 
@@ -60,7 +60,7 @@ it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action th
   }
 });
 
-it("keeps a paired offline receipt on its original device when that device becomes active", async () => {
+it.each(["complete", "reopen"] as const)("keeps a paired offline receipt on its original device when that device becomes active (%s)", async choice => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const oldLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
   Object.defineProperty(navigator, "locks", { configurable: true, value: { request: (_key: string, write: () => Promise<void>) => write() } });
@@ -68,10 +68,13 @@ it("keeps a paired offline receipt on its original device when that device becom
   const peer: ConnectionProfile = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Paired", origin: "https://peer.example" };
   const task = { id: "same-task", name: "Original task", backendId: "backend", targetId: "target", generation: 7n, state: "idle",
     updatedAt: 100, lastUserInputAt: 90, archived: false, pinned: false, taskTags: [], inboxSnoozeAllowed: true,
-    attention: { unread: true, updatedAt: 125 } } as unknown as SessionView;
+    ...(choice === "reopen" ? { inboxCompletion: { keepOpen: true, showCompleted: true, handledAt: 256, retentionKey: "a".repeat(64) } } : {}),
+    attention: { kind: "done", unread: true, updatedAt: 125 } } as unknown as SessionView;
   const snapshot = { ...emptySnapshot(), revision: 3n, generation: 1n, sessions: [task] };
   const caches = [machineCacheFromSnapshot(local, snapshot), machineCacheFromSnapshot(peer, snapshot)];
-  const [original] = cachedInboxSources(peer, caches)!;
+  const restored = normalizeMachineCache(JSON.parse(JSON.stringify(caches[1])))!;
+  const [original] = cachedInboxSources(peer, [restored])!;
+  expect(original!.session.inboxCompletion).toEqual(task.inboxCompletion);
   const report = vi.fn(), refresh = vi.fn(async () => {});
   const submit = vi.fn(async (profile: ConnectionProfile, id: string, intent?: ApplyOfflineInboxIntentMutation) =>
     create(OperationSchema, { operationId: id, connectionId: profile.id, state: OperationState.RUNNING,
@@ -95,9 +98,14 @@ it("keeps a paired offline receipt on its original device when that device becom
   }
   try {
     await show(local);
-    await act(async () => paired!.queue(peer, { ...original!, session: { ...original!.session, generation: 6n } }, "complete"));
+    await act(async () => paired!.queue(peer, { ...original!, session: { ...original!.session, generation: 6n } }, choice));
     expect(paired!.entries(peer)).toEqual([]);
-    await act(async () => paired!.queue(peer, original!, "complete"));
+    if (choice === "reopen") {
+      const wrong = { ...original!.session, inboxCompletion: { ...task.inboxCompletion!, handledAt: 257 } };
+      await act(async () => paired!.queue(peer, { ...original!, session: wrong }, choice));
+      expect(paired!.entries(peer)).toEqual([]);
+    }
+    await act(async () => paired!.queue(peer, original!, choice));
     const [queued] = paired!.entries(peer)!;
     expect(queued).toMatchObject({ sent: false, activityAt: 125, userInputAt: 90 });
     expect(primary!.entries).toEqual([]);
@@ -109,7 +117,10 @@ it("keeps a paired offline receipt on its original device when that device becom
     expect(submit).not.toHaveBeenCalled();
     await show(local, peer, "online");
     expect(submit.mock.calls[0]?.slice(0, 3)).toMatchObject([peer, queued!.operationId,
-      { sessionId: task.id, targetId: task.targetId, backendId: task.backendId, runtimeGeneration: 7n, choice: { case: "complete" } }]);
+      { sessionId: task.id, targetId: task.targetId, backendId: task.backendId, runtimeGeneration: 7n, choice: { case: choice } }]);
+    if (choice === "reopen") expect(submit.mock.calls[0]?.[2]).toMatchObject({
+      retentionKey: "a".repeat(64), choice: { case: "reopen", value: { seconds: 0n, nanos: 256_000_000 } }
+    });
     expect(submit.mock.calls.filter(call => call[2] !== undefined)).toHaveLength(1);
     expect(paired!.entries(peer)).toMatchObject([{ operationId: queued!.operationId, sent: true }]);
     await show(peer);

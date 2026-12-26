@@ -3,7 +3,7 @@ import { act, createElement, forwardRef, useEffect, useImperativeHandle, useLayo
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
-import { PartnerNetworkRoomSchema, SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
+import { PartnerNetworkRoomSchema, SessionInboxCompletionSchema, SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
   ScheduleRunOutcome, ScheduleSchema, ScheduleState, SessionAutomationOriginSchema,
@@ -596,6 +596,25 @@ it("wakes a Partner conversation online without offering ordinary completion or 
   await press(mobileMessage("en", "home.optionsFor", { name: "Alpha" }));
   expect(hasAction(message("taskInbox.wake"))).toBe(false);
   expect(queueOfflineInbox).not.toHaveBeenCalled();
+});
+
+it("reopens a retained worktree with the exact offline inbox receipt and never archives it", async () => {
+  const { owner } = unreadTaskProjection();
+  const task = owner.sessions.find(item => item.sessionId === "current")!;
+  const session = create(SessionSchema, { ...task, pinned: false, attention: undefined, inboxSnoozeAllowed: true,
+    nativeBinding: create(NativeSessionBindingSchema, { runtimeGeneration: 7n }), lastActivityAt: create(TimestampSchema, { seconds: 1n }),
+    inboxCompletion: create(SessionInboxCompletionSchema, { keepOpen: true, showCompleted: true, handledAt: { seconds: 20n }, retentionKey: "lease-1" }) });
+  owner.sessions = [session];
+  await render({ state: { ...state, owner }, viewState: { ...viewState, taskInbox: true } });
+  await press(message("taskInbox.reopen"));
+  const expected = { keepOpen: true, showCompleted: true, handledAt: 20_000, retentionKey: "lease-1" };
+  expect(completeRetainedInboxTask).toHaveBeenCalledExactlyOnceWith("current", 7n, 1_000, expected);
+  canQueueOfflineInbox.mockReturnValue(true);
+  await render({ state: { ...state, status: "offline" } });
+  await press(message("taskInbox.reopen"));
+  expect(queueOfflineInbox).toHaveBeenCalledExactlyOnceWith("current", 7n, "reopen", expected);
+  expect(prepareSessionArchive).not.toHaveBeenCalled();
+  expect(setSessionArchived).not.toHaveBeenCalled();
 });
 
 it("shows the inbox clearing acknowledgement only after the final Done succeeds in the same foreground view", async () => {

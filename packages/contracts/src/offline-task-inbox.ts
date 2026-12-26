@@ -4,10 +4,11 @@ import { ApplyOfflineInboxIntentMutationSchema, OperationState, type ApplyOfflin
 import { serializeLocalReceipt } from "./local-receipt-lock.js";
 import type { TaskSnoozeChoice } from "./task-inbox.js";
 
-export type OfflineInboxChoice = TaskSnoozeChoice | "complete";
+export type OfflineInboxChoice = TaskSnoozeChoice | "complete" | "reopen";
 export interface InboxTaskAnchor {
   readonly sessionId: string; readonly backendId: string; readonly targetId: string; readonly generation: string;
   readonly activityAt: number; readonly userInputAt?: number;
+  readonly retentionKey?: string; readonly handledAt?: number;
 }
 export interface OfflineInboxEntry extends InboxTaskAnchor {
   readonly operationId: string; readonly choice: OfflineInboxChoice; readonly createdAt: number; readonly sent: boolean;
@@ -31,14 +32,18 @@ function validEntry(value: unknown): value is OfflineInboxEntry {
   return validId(row.operationId) && validId(row.sessionId) && validId(row.backendId) && validId(row.targetId)
     && validGeneration(row.generation) && time(row.activityAt) && (row.userInputAt === undefined || time(row.userInputAt))
     && time(row.createdAt) && typeof row.sent === "boolean"
-    && (row.choice === "complete" || row.choice === "indefinitely" || row.choice === "wake" || time(row.choice));
+    && (row.retentionKey === undefined || validId(row.retentionKey))
+    && (row.choice === "reopen" ? time(row.handledAt) && validId(row.retentionKey)
+      : row.choice === "complete" || row.choice === "indefinitely" || row.choice === "wake" || time(row.choice));
 }
 
 export function offlineInboxMutation(row: OfflineInboxEntry): ApplyOfflineInboxIntentMutation {
   return create(ApplyOfflineInboxIntentMutationSchema, { sessionId: row.sessionId, backendId: row.backendId, targetId: row.targetId,
     runtimeGeneration: BigInt(row.generation), basedOnActivityAt: timestampFromMs(row.activityAt),
     basedOnUserInputAt: row.userInputAt === undefined ? undefined : timestampFromMs(row.userInputAt),
-    choice: typeof row.choice === "number" ? { case: "until", value: timestampFromMs(row.choice) } : { case: row.choice, value: true } });
+    ...(row.retentionKey === undefined ? {} : { retentionKey: row.retentionKey }),
+    choice: row.choice === "reopen" ? { case: "reopen", value: timestampFromMs(row.handledAt!) }
+      : typeof row.choice === "number" ? { case: "until", value: timestampFromMs(row.choice) } : { case: row.choice, value: true } });
 }
 
 export function offlineInboxDecision(intent: ApplyOfflineInboxIntentMutation, task: InboxTaskAnchor & {
@@ -48,12 +53,16 @@ export function offlineInboxDecision(intent: ApplyOfflineInboxIntentMutation, ta
     || intent.backendId !== task.backendId || intent.targetId !== task.targetId || intent.runtimeGeneration.toString() !== task.generation) return "unavailable";
   const choice = intent.choice;
   if (!choice.case || choice.case !== "until" && !choice.value) return "unavailable";
-  if (task.archived) return "unchanged";
+  if (task.archived) return choice.case === "reopen" ? "superseded" : "unchanged";
   if (!task.allowed) return "unavailable";
   const activityAt = timestampMs(intent.basedOnActivityAt);
   const inputAt = intent.basedOnUserInputAt ? timestampMs(intent.basedOnUserInputAt) : activityAt;
   const newInput = task.userInputAt !== undefined && task.userInputAt > inputAt;
-  if (choice.case === "complete") return newInput || task.activityAt > activityAt ? "superseded" : "apply";
+  if (choice.case === "complete" || choice.case === "reopen") {
+    if (newInput || task.activityAt > activityAt || intent.retentionKey !== undefined && intent.retentionKey !== task.retentionKey) return "superseded";
+    if (choice.case === "reopen" && (!intent.retentionKey || task.handledAt !== timestampMs(choice.value))) return "superseded";
+    return "apply";
+  }
   if (choice.case === "wake") return task.snooze ? "apply" : "unchanged";
   const until = choice.case === "until" ? timestampMs(choice.value) : undefined;
   if (newInput || until !== undefined && until <= now) return "superseded";

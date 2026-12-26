@@ -4,7 +4,7 @@ import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bu
 import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, inboxCompletionView, sameInboxCompletion, type InboxCompletionView, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { PiReleaseService, PiReleaseStateSchema, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
@@ -3392,10 +3392,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "pinSession", value: { sessionId, pinned } });
   }
 
-  async completeRetainedInboxTask(sessionId: string, generation: bigint, observedAt: number): Promise<void> {
+  async completeRetainedInboxTask(sessionId: string, generation: bigint, observedAt: number, expected?: InboxCompletionView): Promise<void> {
     const snapshot = this.#rawSnapshot;
     const session = snapshot?.sessions.find(row => row.sessionId === sessionId);
-    const mutation = retainedInboxCompletion(session, snapshot?.schedules ?? [], generation, observedAt);
+    const mutation = retainedInboxCompletion(session, snapshot?.schedules ?? [], generation, observedAt, expected);
     if (this.#taskSharing || mutation?.payload.case !== "applyOfflineInboxIntent") throw new GatewayError("The inbox task changed. Refresh before completing it.");
     await this.submit(mutation.payload, true, mutation.preconditions, this.captureActionScope().signal);
   }
@@ -3405,20 +3405,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const snapshot = this.#rawSnapshot, task = source.session;
     const session = snapshot?.sessions.find(row => row.sessionId === task.id);
     const revision = session?.version?.revision;
-    const observedAt = choice === "complete" ? Math.max(task.updatedAt, source.unreadActivityAt ?? 0) : task.updatedAt;
+    const completing = choice === "complete" || choice === "reopen";
+    const observedAt = completing ? Math.max(task.updatedAt, source.unreadActivityAt ?? 0) : task.updatedAt;
     if (this.#taskSharing || !session || session.hidden || session.archived !== task.archived || session.backendId !== task.backendId
       || session.targetId !== task.targetId || task.generation < 1n || session.nativeBinding?.runtimeGeneration !== task.generation
       || session.pinned !== task.pinned || !revision?.value || !Number.isSafeInteger(observedAt) || observedAt < 1
-      || (choice === "unarchive" ? !session.archived || session.collaborationWorker : session.archived || !session.inboxSnoozeAllowed)) {
+      || completing && session.worktree && !session.inboxCompletion
+      || !sameInboxCompletion(inboxCompletionView(session), task.inboxCompletion)
+      || (choice === "unarchive" ? !session.archived || session.collaborationWorker
+        : session.archived || !(session.inboxSnoozeAllowed || completing && session.inboxCompletion?.keepOpen))) {
       throw new GatewayError("The original inbox task changed. Refresh the paired node before acting.");
     }
-    if (choice === "complete") {
+    if (choice === "complete" || choice === "reopen") {
+      if ((choice === "reopen") !== !!task.inboxCompletion?.showCompleted) throw new GatewayError("The original inbox completion changed.");
       const schedules = snapshot?.schedules ?? [];
       const subscribed = schedules.some(schedule => activeInboxSchedule(schedule)
         && (schedule.sessionId === task.id || schedule.scheduleId === session.automationOrigin?.scheduleId));
       if (subscribed !== source.subscribed) throw new GatewayError("The original inbox subscription changed.");
-      if (task.pinned || subscribed) {
-        await this.completeRetainedInboxTask(task.id, task.generation, observedAt);
+      if (choice === "reopen" || task.pinned || subscribed || task.inboxCompletion?.keepOpen) {
+        await this.completeRetainedInboxTask(task.id, task.generation, observedAt, task.inboxCompletion);
         return;
       }
     }
@@ -3426,6 +3431,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ? { case: "archiveSession", value: { sessionId: task.id, archived: false } }
       : { case: "applyOfflineInboxIntent", value: { sessionId: task.id, backendId: task.backendId, targetId: task.targetId,
         runtimeGeneration: task.generation, basedOnActivityAt: timestampFromMs(observedAt),
+        ...(choice === "complete" && task.inboxCompletion ? { retentionKey: task.inboxCompletion.retentionKey } : {}),
         basedOnUserInputAt: task.lastUserInputAt === undefined ? undefined : timestampFromMs(task.lastUserInputAt),
         choice: typeof choice === "number" ? { case: "until", value: timestampFromMs(choice) } : { case: choice, value: true } } };
     await this.submit(payload, true, [{ entity: { kind: EntityKind.SESSION, id: task.id },
@@ -18117,6 +18123,8 @@ function mapSession(
     ...(sessionModels === undefined ? {} : { modelOptions: sessionModels.map(model => mapModel(model,
       providers.get(providerKey(session.backendId, model.key?.providerId ?? "")))) }),
     ...(session.inboxSnoozeAllowed === undefined ? {} : { inboxSnoozeAllowed: session.inboxSnoozeAllowed }),
+    ...(session.inboxCompletion ? { inboxCompletion: inboxCompletionView(session) }
+      : session.worktree && !session.archived ? { completionBlocked: true as const } : {}),
     ...(session.partnerSnoozeAllowed ? { partnerSnoozeAllowed: true } : {}),
     ...(session.composerDraftSync === true ? { composerDraftSync: true } : {}),
     ...(session.snooze?.setAt === undefined ? {} : { snooze: { setAt: timestampMs(session.snooze.setAt),

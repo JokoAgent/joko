@@ -5,7 +5,7 @@ import { connectionEntryCandidates, initialConnectionEntries, resolvePreparedCon
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
-  ComposerDraftStateSchema, pairedDraftBytes,
+  ComposerDraftStateSchema, pairedDraftBytes, SessionInboxCompletionSchema,
   EntityKind, EntityVersionSchema, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
   RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
@@ -413,6 +413,33 @@ describe("durable ordinary mobile task inputs", () => {
     expect(retained.map(({ draft }) => draft.input.text)).toEqual([projects[1]!.text, projects[3]!.text, projects[4]!.text]);
     await expect(client.restoreQueuedNewTask(cancelled!.operationId)).resolves.toMatchObject({ input: { text: projects[3]!.text } });
     await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(2);
+  });
+
+  it("restores a pending offline inbox reopen from cold storage and sends its exact handled time on the original connection", async () => {
+    const f = await fixture(), first = f.makeClient();
+    const view = { keepOpen: true, showCompleted: true, handledAt: 3400, retentionKey: "route" };
+    f.owner.sessions[0]!.inboxCompletion = create(SessionInboxCompletionSchema, {
+      ...view, handledAt: { seconds: 3n, nanos: 400_000_000 }
+    });
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+    await first.client.start();
+    expect(await first.client.queueOfflineInbox("session", nativeGeneration, "reopen", { ...view, handledAt: 3399 })).toBe(false);
+    expect(await first.client.queueOfflineInbox("session", nativeGeneration, "complete", view)).toBe(false);
+    expect(await first.client.queueOfflineInbox("session", nativeGeneration, "reopen", view)).toBe(true);
+    expect(first.client.offlineInboxProjection()?.sessions[0]?.archived).toBe(false);
+    const [queued] = first.client.offlineInboxEntries();
+    expect(queued).toMatchObject({ choice: "reopen", handledAt: 3400, retentionKey: "route" });
+    first.client.dispose();
+    f.network.submit.mockImplementationOnce(async (cred, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: cred.connectionId, mutation, state: OperationState.SUCCEEDED }));
+    f.online();
+    const second = f.makeClient(); await second.client.start();
+    await vi.waitFor(() => expect(f.network.submit).toHaveBeenCalledTimes(1));
+    expect(f.network.submit.mock.calls[0]?.slice(0, 3)).toMatchObject([credential, queued!.operationId, {
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId: "session", runtimeGeneration: nativeGeneration,
+        retentionKey: "route", choice: { case: "reopen", value: { seconds: 3n, nanos: 400_000_000 } } } }
+    }]);
+    await vi.waitFor(() => expect(second.client.offlineInboxEntries()).toEqual([]));
   });
 
   it("uses the guarded offline inbox mutation for an online subscribed task and refuses when its schedule is disabled", async () => {

@@ -14316,7 +14316,6 @@ export class SessionHost {
       && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
   }
 
-  /** System archives are narrower than a user-confirmed archive and never settle pending work. */
   /** Manual hibernation belongs to the local task owner, never a borrowed,
    * plugin-controlled, guest, review, bot or worker execution. */
   isLocalWorktreeOwner(stored: StoredSession): boolean {
@@ -14394,6 +14393,7 @@ export class SessionHost {
     }
   }
 
+  /** System archives are narrower than a user-confirmed archive and never settle pending work. */
   canArchiveIdleTask(stored: StoredSession): boolean {
     return this.idleTaskArchiveBlocker(stored) === undefined;
   }

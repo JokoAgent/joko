@@ -1,12 +1,16 @@
+import { execFile } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { inboxCompletionTime, OperationMutationSchema, OperationState, retainedInboxCompletion, ScheduleSessionMode, SnapshotScopeSchema } from "@joko/contracts";
+import { inboxCompletionView, inboxCompletionTime, OperationMutationSchema, OperationState, retainedInboxCompletion, ScheduleSessionMode, SnapshotScopeSchema } from "@joko/contracts";
 import { TaskShareStore } from "@joko/store";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
-import { closeCompactNavigationDrawer, OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { archiveMutation, createManualScheduleMutation, createSessionMutation, pinMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
 it("shares the exact snoozed task between paired owners and wakes it when a new prompt is accepted", async () => {
@@ -161,6 +165,7 @@ it.each(["pinned", "scheduled"] as const)("settles an offline inbox reminder for
     }
     expect((await apply(intent, operationId)).state).toBe(OperationState.SUCCEEDED);
     expect((await read()).archived).toBe(false);
+    expect((await read()).inboxCompletion).toMatchObject({ keepOpen: true, showCompleted: false, handledAt: expect.anything() });
     expect(store.getSessionAttention(sessionId)).toMatchObject({ unread: false, readThroughCursor: latest.attention!.attentionCursor!.sequence });
     if (scheduleId) {
       expect(store.getSchedule(scheduleId).enabled).toBe(true);
@@ -168,6 +173,7 @@ it.each(["pinned", "scheduled"] as const)("settles an offline inbox reminder for
       for (const id of unseenHistory) expect(store.getScheduleRun(id).readAt).toBeUndefined();
     } else expect((await read()).pinned).toBe(true);
     await send("New reminder after completion.");
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
     expect((await apply(intent, operationId)).state).toBe(OperationState.SUCCEEDED);
     expect(store.getSessionAttention(sessionId).unread).toBe(true);
     expect((await phone.clients.operation.getOperation({ operationId })).operation?.mutation).toEqual(intent);
@@ -175,7 +181,7 @@ it.each(["pinned", "scheduled"] as const)("settles an offline inbox reminder for
 
     const snapshot = (await phone.clients.event.getSnapshot({ scope })).snapshot!;
     const observed = snapshot.sessions.find(task => task.sessionId === sessionId)!;
-    const online = retainedInboxCompletion(observed, snapshot.schedules, observed.nativeBinding!.runtimeGeneration, inboxCompletionTime(observed));
+    const online = retainedInboxCompletion(observed, snapshot.schedules, observed.nativeBinding!.runtimeGeneration, inboxCompletionTime(observed), inboxCompletionView(observed));
     if (!online) throw new Error("The owner snapshot must identify the retained inbox task before the other device changes it.");
     const desktop = await fixture.pair("Inbox desktop");
     const release = scheduleId ? create(OperationMutationSchema, {
@@ -195,19 +201,23 @@ it.skipIf(!browserPath || !webDirectory)("moves a task between the live Web inbo
   const fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], webDirectory });
   try {
     const owner = await fixture.pair("Inbox service observer");
+    await initInboxProject(fixture.workspaceDirectory);
     const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
-      createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), displayName: "Review inbox delivery" })));
+      createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), useWorktree: true, displayName: "Review inbox delivery" })));
     const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Inbox Web" })).challenge!;
     const browser = await chromium.launch({ executablePath: browserPath!, headless: true });
     try {
       const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
-      await page.goto(fixture.baseUrl + "/#/task-inbox", { waitUntil: "domcontentloaded" });
+      await routeFixtureDiscovery(page.context(), fixture.baseUrl);
+      await page.goto(fixture.baseUrl, { waitUntil: "domcontentloaded" });
       await page.locator(".connection-tabs > button").nth(2).click();
       await page.locator("details.device-authorization__manual > summary").click();
       await page.getByLabel("Joko node address").fill(fixture.baseUrl);
       await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
       await page.getByLabel("Device name").fill("Inbox Web");
       await page.locator("form.pair-form button[type=submit]").click();
+      await page.locator(".app").waitFor();
+      await page.evaluate(() => { location.hash = "#/task-inbox"; });
       const inbox = page.getByRole("region", { name: "Inbox", exact: true });
       const snoozed = page.getByRole("region", { name: "Snoozed", exact: true });
       await inbox.getByRole("button", { name: "Review inbox delivery", exact: true }).waitFor();
@@ -224,6 +234,135 @@ it.skipIf(!browserPath || !webDirectory)("moves a task between the live Web inbo
       await snoozed.getByRole("button", { name: "Wake", exact: true }).click();
       await inbox.getByRole("button", { name: "Review inbox delivery", exact: true }).waitFor();
       expect(fixture.application.store.getSession(sessionId).descriptor.snooze).toBeUndefined();
+      const { store } = fixture.application, before = store.getSession(sessionId).descriptor.worktree!;
+      const untracked = join(before.path, "inbox-draft.txt");
+      await writeFile(untracked, "retain real worktree");
+      await inbox.getByRole("button", { name: "Done", exact: true }).press("Enter");
+      const completed = page.getByRole("region", { name: "Processed", exact: true }).locator("li").filter({ hasText: "Review inbox delivery" });
+      const reopen = completed.getByRole("button", { name: "Reopen", exact: true });
+      await reopen.waitFor();
+      expect(store.findInboxHandling(sessionId)).toMatchObject({ silentLeaseId: before.leaseId });
+      expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, worktree: before });
+      expect(await readFile(untracked, "utf8")).toBe("retain real worktree");
+      expect(await inbox.getByRole("button", { name: "Review inbox delivery", exact: true }).count()).toBe(0);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
+      await page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
+        .getByRole("button", { name: "Connect", exact: true }).click();
+      await page.locator(".app").waitFor();
+      await page.evaluate(() => { location.hash = "#/task-inbox"; });
+      await reopen.waitFor();
+      await closeCompactNavigationDrawer(page);
+      await reopen.click();
+      await inbox.getByRole("button", { name: "Review inbox delivery", exact: true }).waitFor();
+      expect(store.findInboxHandling(sessionId)).toBeUndefined();
+      expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, worktree: before });
+      expect(store.listRuns({ sessionId })).toHaveLength(0);
+      expect(await readFile(untracked, "utf8")).toBe("retain real worktree");
     } finally { await browser.close(); }
+  } finally { await fixture.close(); }
+});
+
+async function initInboxProject(cwd: string) {
+  const env = { ...process.env };
+  for (const key of ["GIT_COMMON_DIR", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]) delete env[key];
+  for (const args of [["init"], ["add", "README.md"], ["-c", "user.name=Inbox", "-c", "user.email=inbox@joko.invalid",
+    "commit", "-m", "inbox baseline"]]) await promisify(execFile)("git", args, { cwd, env, windowsHide: true });
+}
+
+it("retains a dirty worktree on offline inbox completion and reopens only the exact receipt across restart", { timeout: 60_000 }, async () => {
+  let fixture = await OrchestratorE2eFixture.start();
+  try {
+    await initInboxProject(fixture.workspaceDirectory);
+    const phone = await fixture.pair("Inbox phone");
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const id = sessionIdFrom(await submit(phone.clients.operation, phone.connectionId,
+      createSessionMutation({ backendId, targetId, useWorktree: true, displayName: "Retain me" })));
+    const task = fixture.application.store.getSession(id).descriptor;
+    const lease = task.worktree!, note = join(lease.path, "inbox.txt");
+    await writeFile(note, "keep dirty checkout\n");
+    const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+    const read = async () => (await fixture.clients(phone.authKey).event.getSnapshot({ scope })).snapshot!.sessions.find(t => t.sessionId === id)!;
+    const intent = async () => {
+      const row = await read(), state = inboxCompletionView(row);
+      expect(state?.keepOpen).toBe(true);
+      const full = retainedInboxCompletion(row, [], row.nativeBinding!.runtimeGeneration, inboxCompletionTime(row), state)!;
+      return create(OperationMutationSchema, { payload: full.payload });
+    };
+    const apply = (mutation: Awaited<ReturnType<typeof intent>>, operationId: string) =>
+      submit(fixture.clients(phone.authKey).operation, phone.connectionId, mutation, operationId);
+    const first = await intent();
+    const legacy = create(OperationMutationSchema, { payload: { case: "applyOfflineInboxIntent", value: {
+      sessionId: id, backendId, targetId, runtimeGeneration: (await read()).nativeBinding!.runtimeGeneration,
+      basedOnActivityAt: (await read()).lastActivityAt, choice: { case: "complete", value: true }
+    } } });
+    await expect(apply(legacy, "legacy-unknown-worktree")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
+    expect((await apply(first, "worktree-done")).state).toBe(OperationState.SUCCEEDED);
+    const handled = await read();
+    expect(handled).toMatchObject({ archived: false, inboxCompletion: { showCompleted: true, handledAt: expect.anything() } });
+    expect(fixture.application.store.findSessionLifecycleCleanup("worktree-done")).toBeUndefined();
+    const reopen = await intent();
+    const rootDirectory = fixture.rootDirectory;
+    await fixture.close({ removeRoot: false });
+    fixture = await OrchestratorE2eFixture.start({ rootDirectory });
+    expect((await read()).inboxCompletion).toEqual(handled.inboxCompletion);
+    expect((await apply(reopen, "worktree-reopen")).state).toBe(OperationState.SUCCEEDED);
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
+    expect((await apply(first, "worktree-done")).state).toBe(OperationState.SUCCEEDED);
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
+    await expect(apply(first, "old-worktree-completion")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
+    expect((await apply(await intent(), "worktree-done-again")).state).toBe(OperationState.SUCCEEDED);
+    const next = await read();
+    expect(timestampMs(next.inboxCompletion!.handledAt!)).toBeGreaterThan(timestampMs(handled.inboxCompletion!.handledAt!));
+    await expect(apply(reopen, "stale-worktree-reopen")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await read()).inboxCompletion).toEqual(next.inboxCompletion);
+    expect(fixture.application.store.getSession(id).descriptor.worktree).toMatchObject({ leaseId: lease.leaseId, path: lease.path, state: "active" });
+    expect(await readFile(note, "utf8")).toBe("keep dirty checkout\n");
+    const sent = await apply(sendInputMutation(id, next.nativeBinding!.runtimeGeneration, "The user is back."), "input-after-done");
+    expect(sent.state).toBe(OperationState.SUCCEEDED);
+    await waitFor(read, row => !row.inboxCompletion?.handledAt && !!row.lastUserInputAt, "new input reopens the original task");
+    expect(fixture.application.store.listQueueItems({ sessionId: id })).toHaveLength(1);
+    expect(await readFile(note, "utf8")).toBe("keep dirty checkout\n");
+  } finally { await fixture.close({ removeRoot: true }); }
+});
+
+it("preserves an attached conversation and rejects an offline inbox intent after rebinding, including attaching back", async () => {
+  const fixture = await OrchestratorE2eFixture.start();
+  try {
+    const phone = await fixture.pair("Inbox route owner"), { store } = fixture.application;
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const createTask = async () => sessionIdFrom(await submit(phone.clients.operation, phone.connectionId, createSessionMutation({ backendId, targetId })));
+    const id = await createTask(), other = await createTask();
+    const initial = store.createMessagingConnection({ channel: "telegram", ownerProviderUserId: "42", configuration: {} });
+    const channel = store.replaceMessagingCredential({ connectionId: initial.id, expectedRevision: initial.revision,
+      expectedGeneration: initial.generation, credentialReferenceId: "test-ref", credentialGeneration: "1".repeat(64), enable: true });
+    const conversation = store.ensureMessagingConversation({ connectionId: channel.id, expectedChannelGeneration: channel.generation,
+      providerConversationId: "42", conversationKind: "direct" });
+    const attach = (sessionId: string) => {
+      const before = store.getMessagingConversation(conversation.id);
+      store.rebindMessagingConversationLocalSession({ conversationId: conversation.id, expectedRevision: before.revision,
+        expectedChannelGeneration: channel.generation, expectedSessionId: before.sessionId,
+        sessionId, expectedSessionGeneration: store.getSession(sessionId).descriptor.binding.generation });
+    };
+    attach(id);
+    const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+    const read = async () => (await phone.clients.event.getSnapshot({ scope })).snapshot!.sessions.find(t => t.sessionId === id)!;
+    const current = await read();
+    const complete = create(OperationMutationSchema, { payload: { case: "applyOfflineInboxIntent", value: { sessionId: id, backendId, targetId,
+      retentionKey: current.inboxCompletion!.retentionKey, runtimeGeneration: current.nativeBinding!.runtimeGeneration,
+      basedOnActivityAt: current.lastActivityAt, choice: { case: "complete", value: true } } } });
+    const apply = () => submit(phone.clients.operation, phone.connectionId, complete);
+    expect((await apply()).state).toBe(OperationState.SUCCEEDED);
+    expect((await read()).inboxCompletion).toMatchObject({ showCompleted: true, handledAt: expect.anything() });
+    expect(store.getMessagingConversation(conversation.id)).toMatchObject({ status: "active", sessionId: id });
+    attach(other);
+    await expect(apply()).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    attach(id);
+    await expect(apply()).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
+    expect(store.getSession(id).descriptor.archived).toBe(false);
+    expect(store.listRuns({ sessionId: id })).toHaveLength(0);
   } finally { await fixture.close(); }
 });

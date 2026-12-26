@@ -45,7 +45,7 @@ export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "sched
       awaiting: awaiting.has(session.id) || session.state === "waiting" || session.attention?.unread === true && session.attention.kind === "error",
       unread: session.attention?.unread === true || unreadRunTimes.has(session.id),
       ...(unreadActivityAt > 0 ? { unreadActivityAt } : {}),
-      teammate: session.inboxSnoozeAllowed === false || session.taskActivity?.completionNotification === "teammate" }];
+      teammate: session.inboxSnoozeAllowed === false && !session.inboxCompletion || session.taskActivity?.completionNotification === "teammate" }];
   });
 }
 
@@ -61,7 +61,8 @@ export function cachedInboxSources(profile: ConnectionProfile, caches: readonly 
     if (!inbox || !row.backendId || row.collaborationWorker) return [];
     return [{ session: { id: row.id, name: row.name, backendId: row.backendId, targetId: inbox.targetId, generation: BigInt(inbox.generation),
       state: row.state, pinned: row.pinned, archived: row.archived, updatedAt: row.lastActivityAt,
-      lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed },
+      lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed, inboxCompletion: inbox.completion,
+      completionBlocked: inbox.completionBlocked },
       subscribed: inbox.subscribed, awaiting: row.interactionKind !== undefined || row.state === "waiting" || row.attentionUnread === true && row.attentionKind === "error",
       unread: row.attentionUnread === true || inbox.unreadActivityAt !== undefined, unreadActivityAt: inbox.unreadActivityAt, teammate: inbox.teammate }];
   });

@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { OperationSchema, OperationState } from "./gen/joko/v1/operation_pb.js";
 import { EntityKind } from "./gen/joko/v1/common_pb.js";
 import { ScheduleSchema, ScheduleState, SessionSchema } from "./gen/joko/v1/runtime_pb.js";
-import { retainedInboxCompletion } from "./task-inbox.js";
+import { classifyTaskInbox, inboxCompletionView, retainedInboxCompletion } from "./task-inbox.js";
 import { OfflineInboxJournal, offlineInboxDecision, offlineInboxMutation, offlineInboxOwner, offlineInboxProfileKeyPrefix, type OfflineInboxEntry } from "./offline-task-inbox.js";
 
 const owner = offlineInboxOwner("profile", "connection", "server", "device")!;
@@ -106,4 +106,42 @@ it("reuses the claimed ID and original body after a confirmed missing operation 
     return undefined;
   }, definitive: () => true })).toEqual({ applied: 0, rejected: 1 });
   expect((await journal.list()).map(row => row.operationId)).toEqual(["second"]);
+});
+
+it("keeps handled tasks live while a stale offline reopen cannot affect a later completion or another binding", async () => {
+  const receipt = { keepOpen: true, showCompleted: true, handledAt: timestampFromMs(110), retentionKey: "original" };
+  const task = create(SessionSchema, { sessionId: "task", backendId: "backend", targetId: "target", nativeBinding: { runtimeGeneration: 3n },
+    lastActivityAt: timestampFromMs(100), lastUserInputAt: timestampFromMs(90), version: { revision: { value: 4n } }, inboxCompletion: receipt });
+  const expected = inboxCompletionView(task);
+  const reopen = retainedInboxCompletion(task, [], 3n, 100, expected);
+  expect(reopen?.payload).toMatchObject({ case: "applyOfflineInboxIntent", value: { retentionKey: "original",
+    choice: { case: "reopen", value: timestampFromMs(110) } } });
+  expect(retainedInboxCompletion(task, [], 3n, 100, { ...expected!, handledAt: 109 })).toBeUndefined();
+  expect(retainedInboxCompletion(task, [], 3n, 100, { ...expected!, retentionKey: "rebound" })).toBeUndefined();
+  const signals = { awaiting: false, running: false, unread: false, subscribed: false, teammate: false, archived: false };
+  const classify = (other: Partial<Parameters<typeof classifyTaskInbox>[0]>) => classifyTaskInbox({ ...signals, inboxCompletion: expected, ...other }, 100);
+  expect(classify({})).toBe("archived");
+  expect(task.archived).toBe(false);
+  expect(classify({ running: true })).toBe("working");
+  expect(classify({ unread: true })).toBe("inbox");
+  expect(classify({ awaiting: true })).toBe("inbox");
+  expect(classify({ snooze: {} })).toBe("snoozed");
+  expect(classify({ teammate: true })).toBeUndefined();
+  for (const kind of ["subscribed", "pinned"]) {
+    expect(classify({ [kind]: true, inboxCompletion: { showCompleted: false } })).toBe("inbox");
+    expect(classify({ [kind]: true, inboxCompletion: { showCompleted: false, handledAt: 110 } })).toBe(kind === "pinned" ? undefined : "working");
+    expect(classify({ [kind]: true, inboxCompletion: undefined })).toBe(kind === "pinned" ? undefined : "working");
+  }
+  const driver = storage(), journal = new OfflineInboxJournal(driver, owner);
+  await expect(journal.queue({ ...entry, choice: "reopen" }, false)).rejects.toThrow();
+  const original = { ...entry, choice: "reopen" as const, handledAt: 110, retentionKey: "original" };
+  await journal.queue(original, false);
+  const [restored] = await new OfflineInboxJournal(driver, owner).list();
+  const intent = offlineInboxMutation(restored!);
+  expect(intent).toEqual(reopen?.payload.value);
+  const current = { ...anchor, handledAt: 110, retentionKey: "original" };
+  expect(offlineInboxDecision(intent, current, 500)).toBe("apply");
+  for (const patch of [{ retentionKey: "other" }, { handledAt: 111 }, { archived: true }, { userInputAt: 99 }, { activityAt: 201 }]) {
+    expect(offlineInboxDecision(intent, { ...current, ...patch }, 500)).toBe("superseded");
+  }
 });

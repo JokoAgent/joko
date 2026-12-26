@@ -534,7 +534,7 @@ mountedIt("replays a paired sidebar Inbox action on its original host after an o
     await page.locator(".sidebar-list-settings > button[aria-haspopup=menu]").click();
     await page.locator(".sidebar-list-settings__menu").getByRole("menuitemradio", { name: "Task Inbox", exact: true }).click();
     const inbox = page.locator(".sidebar-inbox-section").filter({ has: page.getByText("Inbox", { exact: true }) });
-    const archived = page.locator(".sidebar-inbox-section").filter({ has: page.getByText("Archived", { exact: true }) });
+    const archived = page.locator(".sidebar-inbox-section").filter({ has: page.getByText("Processed", { exact: true }) });
     const row = (id: string) => page.locator(".sidebar-inbox-section li").filter({ has: page.locator(`[data-session-id="${id}"]`) });
     const remoteRow = row(peerId!);
     const remoteOpen = remoteRow.locator("[data-machine-profile]");

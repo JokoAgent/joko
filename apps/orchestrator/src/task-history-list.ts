@@ -1,3 +1,4 @@
+import { taskInboxRetention } from "./task-inbox-completion.js";
 import { classifyTaskInbox, taskSnoozeDeadline } from "@joko/contracts";
 import { isInternalContinuation, redactSecrets } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
@@ -208,7 +209,8 @@ export function listHistoryTasks(
     const unread = !task.archived && (task.attention?.unread === true || store.unreadScheduleRunsForSession(sessionId, now).length > 0);
     const attention = waiting || errored || unread;
     const following = followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId);
-    const section = classifyTaskInbox({ ...task, awaiting: waiting || errored, running, unread, subscribed: following,
+    const inboxCompletion = taskInboxRetention(store, task);
+    const section = classifyTaskInbox({ ...task, inboxCompletion, awaiting: waiting || errored, running, unread, subscribed: following,
       teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate" }, now) ?? null;
     if (section) counts[section]++;
     if (attention) counts.needsAttention++;
@@ -247,8 +249,8 @@ export function listHistoryTasks(
       ...(link ? { ownerBotId: link.partnerId } : {}), ...(queuedCount ? { queuedCount } : {}),
       ...(callerId === sessionId ? { isCurrent: true } : {}), ...(action ? { action } : {}), ...(preview ? { preview } : {})
     };
-    const rank = task.archived ? 4 : waiting || errored ? 0 : running ? 2 : unread ? 1 : 3;
-    entries.push({ item, at, rank, deadline, text: [title, project, preview, action].join(" ") });
+    const rank = section === "archived" ? 4 : waiting || errored ? 0 : running ? 2 : unread ? 1 : 3;
+    entries.push({ item, at: section === "archived" ? inboxCompletion.handledAt ?? at : at, rank, deadline, text: [title, project, preview, action].join(" ") });
   }
 
   entries.sort((a, b) => a.rank - b.rank || b.at - a.at || b.item.id.localeCompare(a.item.id));
