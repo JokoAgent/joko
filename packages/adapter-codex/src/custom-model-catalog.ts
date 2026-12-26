@@ -84,6 +84,7 @@ export function nativeCodexFallbackModel(
     description: null,
     supported_reasoning_levels: reasoningLevels,
     shell_type: "unified_exec",
+    tool_mode: options.multiAgentV2 ? null : "code_mode_only",
     visibility: options.visibility ?? "none",
     supported_in_api: true,
     priority: options.priority ?? 99,
@@ -108,7 +109,6 @@ export function nativeCodexFallbackModel(
     ...(options.multiAgentV2 === true
       ? {
           use_responses_lite: false,
-          tool_mode: null,
           multi_agent_version: "v2"
         }
       : {})

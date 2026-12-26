@@ -54,6 +54,8 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     expect(entry["max_context_window"]).toBe(1_000_000);
     expect(entry["max_output_tokens"]).toBe(65_536);
     expect(entry["shell_type"]).toBe("unified_exec");
+    expect(entry["tool_mode"]).toBe("code_mode_only");
+    expect(nativeCodexFallbackModel(entry.slug, { multiAgentV2: true })["tool_mode"]).toBeNull();
     expect(String(entry["base_instructions"])).toContain(CODEX_TOOL_DECLARATION_EDIT_GUIDANCE);
     expect(String(entry["base_instructions"])).not.toContain("You have access to an `update_plan` tool");
     expect(rewriteApplyPatchEditGuidance("Header\n- Use the `apply_patch` tool to edit files cleanly")).toContain(
@@ -151,10 +153,11 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
       if (typeof messages["persistent_instructions"] === "string" && messages["persistent_instructions"].trim()) persistent++;
       const patched = data.models.find(item => item["slug"] === original.slug);
       expect(patched?.["model_messages"]).toEqual({ ...messages, instructions_template: template });
+      expect(patched?.["tool_mode"]).toEqual(original["tool_mode"]);
     }
     expect(persistent).toBeGreaterThan(0);
     expect(data.models.find(item => item["slug"] === "custom-test-model")).toMatchObject({
-      context_window: 540_000, auto_compact_token_limit: 486_000
+      context_window: 540_000, auto_compact_token_limit: 486_000, tool_mode: "code_mode_only"
     });
     expect(await readCodexModelContextCatalog(home)).toBeUndefined();
   });
@@ -174,7 +177,7 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     const contents = await readFile(catalog.catalogPath, "utf8");
     expect(contents).not.toMatch(/private-|not-shared/u);
     expect(JSON.parse(contents)).toMatchObject({ models: [
-      { slug: "gpt-5.4", base_instructions: "Public template" }, { slug: "another-shared" }
+      { slug: "gpt-5.4", base_instructions: "Public template" }, { slug: "another-shared", tool_mode: "code_mode_only" }
     ] });
     const updated = await prepareCodexCustomContextCatalog({ ...input, sharedModelIds: ["gpt-5.4"] });
     expect(updated.catalogPath).not.toBe(catalog.catalogPath);
@@ -192,13 +195,13 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
 
   it("preserves exact third-party instructions and routing metadata while changing the window", async () => {
     const home = await makeTempHome();
-    const entry = { slug: "managed-vision", multi_agent_version: "v2", base_instructions: "Use the selected image tools.",
+    const entry = { slug: "managed-vision", multi_agent_version: "v2", tool_mode: null, base_instructions: "Use the selected image tools.",
       max_context_window: 820_000, apply_patch_tool_type: "freeform", supported_reasoning_levels: [{ effort: "max" }] };
     const prepared = await prepareCodexCustomContextCatalog({
       codexHome: home, modelId: entry.slug, baseCatalog: { models: [entry] }, contextWindow: 460_000
     });
     const output = JSON.parse(await readFile(prepared.catalogPath, "utf8")).models[0];
-    expect(output).toMatchObject({ slug: entry.slug, multi_agent_version: "v2", context_window: 460_000,
+    expect(output).toMatchObject({ slug: entry.slug, multi_agent_version: "v2", tool_mode: null, context_window: 460_000,
       max_context_window: 820_000, supported_reasoning_levels: entry.supported_reasoning_levels });
     expect(output.base_instructions).toContain(entry.base_instructions);
     expect(output).not.toHaveProperty("apply_patch_tool_type");
