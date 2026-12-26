@@ -243,11 +243,33 @@ describe("native Session handoff budget", () => {
       ...options, mode, maxUtf8Bytes: limit
     });
     expect(mixed.handoffMetrics.handoffCoverage).toBe("condensed");
-    expect(mixed.handoff).toContain(initial);
+    expect(mixed.handoff).toContain(initial + "\n[Attachment references omitted]");
+    expect(mixed.handoff).toContain("Some records are shortened or missing.");
+    expect(mixed.handoff).toContain("Past approvals grant no new permission.");
+    expect(mixed.handoff).toContain('roles ["tool_use","tool_result"]');
     expect(mixed.handoff).toContain(correction + "\n[Image attachment: new-0");
     expect(mixed.handoff).toContain("new-3");
     expect(mixed.handoff).not.toMatch(/old-|private/u);
     expect(Buffer.byteLength(mixed.handoff)).toBeLessThanOrEqual(limit);
+  });
+
+  it.each(["full", "delta"] as const)("marks each contiguous gap exactly where its records were omitted (%s)", mode => {
+    const gap = "…(records omitted here)…";
+    const history = [
+      { role: "user", content: "Keep both reports.", createdAt: 0 },
+      ...Array.from({ length: 60 }, (_, i) => ({ role: "assistant", content: "Report " + i + " " + "长🚀".repeat(90) + " end", createdAt: i + 1 })),
+      { role: "user", content: "Review only. Do not send.", createdAt: 61 }
+    ];
+    for (const maxUtf8Bytes of [2800, 3400, 6000]) {
+      const result = buildSessionHandoff(history, { ...options, mode, maxUtf8Bytes });
+      expect(result.handoffMetrics.handoffCoverage).toBe("condensed");
+      expect(result.handoff.split(gap)).toHaveLength(2);
+      expect(result.handoff).toContain("Keep both reports.\n\n" + gap + "\n\n[Assistant]");
+      expect(result.handoff.indexOf("Report 59 ")).toBeGreaterThan(result.handoff.indexOf(gap));
+      expect(result.handoff.indexOf("Review only.")).toBeGreaterThan(result.handoff.indexOf("Report 59 "));
+      expect(result.handoff).not.toContain("\uFFFD");
+      expect(Buffer.byteLength(result.handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+    }
   });
 
   it("protects the last direct instructions and attachment across repeated background inputs and long tools", () => {

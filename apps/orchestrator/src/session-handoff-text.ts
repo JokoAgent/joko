@@ -37,8 +37,10 @@ const RECENT_TEXT_CAP = 2000;
 const PLAN_TEXT_CAP = 6000;
 const REPLAY_SCOPE = "These records provide historical context only. Preserve the source of each statement and quotation. " +
   "Later user corrections take precedence within their original scope. Past approvals grant no new permission.";
-const REPLAY_GAPS = "Some records are shortened or missing. Check allowed history for prior work before repeating actions. " +
-  "Do not infer missing requirements or approvals.";
+const REPLAY_GAPS = "History only. Keep attribution and scope. Later user corrections take precedence. Past approvals grant no new permission.\n\n" +
+  "Some records are shortened or missing. Check permitted history before repeating work. Never infer requirements or approval.";
+const REPLAY_GAP = "\n\n…(records omitted here)…";
+const ATTACHMENTS_OMITTED = "\n[Attachment references omitted]";
 const REPLAY_SHORT = "History incomplete. Past approvals grant no new permission.";
 
 const TOOL_INPUT_CAP = 160;
@@ -354,20 +356,23 @@ function condensedReplay(
   const request = entries[lastWords]?.record;
   const latestWords = request && request.text.length <= budget.characters
     ? "\n\n" + renderReplayRecord(request, Infinity, false) : undefined;
-  let frame = [header, heading, REPLAY_SCOPE, REPLAY_GAPS,
+  const reserved = latestWords && latestWords + REPLAY_GAP.repeat(Number(lastWords > 0) + Number(lastWords + 1 < entries.length));
+  let frame = [header, heading, REPLAY_GAPS,
     ...(!closed && opts.sessionId ? [
-      'For missing tool details, if permitted, use the scoped get_chat_history query below with roles ["tool_use","tool_result"].'
+      'If permitted, recover details via scoped get_chat_history with roles ["tool_use","tool_result"].'
     ] : [])].join("\n\n");
   let closing = "\n\n" + footer;
   const room = () => subtractHandoffText(budget, frame + closing);
   const shortFrame = [HANDOFF_LABEL, ...(closed ? [CLOSED_TURN] : []), heading, REPLAY_SHORT].join("\n\n");
   const shortClosing = "\n\n" + HANDOFF_TERMINATOR;
-  if (!fitsHandoff("x".repeat(240), room()) || (latestWords && !fitsHandoff(latestWords, room())
-    && fitsHandoff(latestWords, subtractHandoffText(budget, shortFrame + shortClosing)))) {
+  if (!fitsHandoff("x".repeat(240), room()) || (reserved && !fitsHandoff(reserved, room())
+    && fitsHandoff(reserved, subtractHandoffText(budget, shortFrame + shortClosing)))) {
     frame = shortFrame;
     closing = shortClosing;
   }
-  let remaining = room();
+  // Charge one marker per contiguous omission. Filling the last hole
+  // releases its full character, token and UTF-8 allowance.
+  let remaining = entries.length ? subtractHandoffText(room(), REPLAY_GAP) : room();
   const selected = new Map<number, string>();
   const marked = new Set<number>();
   function keep(index: number, cap: number) {
@@ -375,8 +380,11 @@ function condensedReplay(
     if (!entry || selected.has(index)) return;
     const markerOnly = entry.message.attachmentOnly === true;
     const line = "\n\n" + renderReplayRecord(entry.record, cap, markerOnly);
-    if (!fitsHandoff(line, remaining)) return;
-    remaining = subtractHandoffText(remaining, line);
+    const left = index > 0 && !selected.has(index - 1);
+    const right = index + 1 < entries.length && !selected.has(index + 1);
+    const available = left === right ? subtractHandoffText(remaining, REPLAY_GAP, left ? 1 : -1) : remaining;
+    if (!fitsHandoff(line, available)) return;
+    remaining = subtractHandoffText(available, line);
     selected.set(index, line);
     if (markerOnly) marked.add(index);
   }
@@ -447,8 +455,14 @@ function condensedReplay(
     expand(index, entries[index]!.record.compactCharacters);
     addMarker(index);
   }
-  const lines = entries.map((_, index) => selected.get(index) ?? "").join("");
-  if (!lines) return clipHandoff(frame + closing, HANDOFF_TERMINATOR, budget, closed);
+  if (!selected.size) return clipHandoff(frame + closing, HANDOFF_TERMINATOR, budget, closed);
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (!fitsHandoff(ATTACHMENTS_OMITTED, remaining)) break;
+    if (!selected.has(index) || marked.has(index) || !entries[index]!.record.marker) continue;
+    selected.set(index, selected.get(index)! + ATTACHMENTS_OMITTED);
+    remaining = subtractHandoffText(remaining, ATTACHMENTS_OMITTED);
+  }
+  const lines = entries.map((_, index) => selected.get(index) ?? (index === 0 || selected.has(index - 1) ? REPLAY_GAP : "")).join("");
   return frame + lines + closing;
 }
 
@@ -562,11 +576,11 @@ function fitsHandoff(text: string, budget: HandoffBudget): boolean {
     && (budget.tokenUnits === Infinity || countHandoffTokenUnits(text) <= budget.tokenUnits);
 }
 
-function subtractHandoffText(budget: HandoffBudget, text: string): HandoffBudget {
+function subtractHandoffText(budget: HandoffBudget, text: string, copies: 1 | -1 = 1): HandoffBudget {
   return {
-    characters: budget.characters - text.length,
-    tokenUnits: budget.tokenUnits - countHandoffTokenUnits(text),
-    bytes: budget.bytes - Buffer.byteLength(text, "utf8")
+    characters: budget.characters - copies * text.length,
+    tokenUnits: budget.tokenUnits - copies * countHandoffTokenUnits(text),
+    bytes: budget.bytes - copies * Buffer.byteLength(text, "utf8")
   };
 }
 
