@@ -32,7 +32,16 @@ export function projectSnapshotInstructions(context: AdapterContext): string | u
 export const snapshotQueryName = "joko_project_query";
 export const snapshotCheckoutName = "joko_request_worktree";
 
-export function projectSnapshotTools() {
+export function projectSnapshotTools(): {
+  name: string;
+  description: string;
+  inputSchema: {
+    type: "object";
+    additionalProperties: false;
+    required: string[];
+    properties: Record<string, { type: "string"; enum?: string[]; maxLength?: number }>;
+  };
+}[] {
   return [
     {
       name: snapshotQueryName,
@@ -49,7 +58,7 @@ export function projectSnapshotTools() {
     {
       name: snapshotCheckoutName,
       description: "Request an isolated checkout at the pinned commit for editing, builds or tests. End this turn immediately.",
-      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] as string[] }
+      inputSchema: { type: "object", additionalProperties: false, properties: {}, required: [] }
     }
   ];
 }

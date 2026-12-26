@@ -32,6 +32,11 @@ import {
   type RuntimeCommand,
   MEMORY_NATIVE_LIVE_LOCAL_OPTION,
   MEMORY_NATIVE_RESET_LOCAL_OPTION,
+  projectSnapshotInstructions,
+  projectSnapshotTools,
+  snapshotQueryName,
+  snapshotCheckoutName,
+  invokeProjectSnapshotTool,
   type AdapterContext,
   type AcceptedNativeTurnOutcome,
   type PartnerLearningTurnHandle,
@@ -1340,14 +1345,17 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const cwd = await realpath(input.target.workspaceRoot);
     const forkThreadId = input.nativeStart?.kind === "new" && input.nativeStart.parentNativeReference !== undefined
       ? nativeThreadId(input.nativeStart.parentNativeReference) : undefined;
-    const reviewWorkingDirectory = runtimePolicy === "review_read_only"
+    const snapshotPrompt = projectSnapshotInstructions(context);
+    const reviewWorkingDirectory = runtimePolicy === "review_read_only" && !snapshotPrompt
       ? await createReviewWorkingDirectory()
       : undefined;
     let reviewThreadProfile: JsonObject | undefined;
     try {
-      reviewThreadProfile = reviewWorkingDirectory === undefined
-        ? undefined
-        : await this.#buildReviewThreadProfile(cwd, reviewWorkingDirectory);
+      if (snapshotPrompt) {
+        reviewThreadProfile = snapshotThreadProfile(await this.#buildReviewThreadProfile(cwd, cwd, context.signal, scope.assertCurrent), snapshotPrompt);
+      } else if (reviewWorkingDirectory !== undefined) {
+        reviewThreadProfile = await this.#buildReviewThreadProfile(cwd, reviewWorkingDirectory);
+      }
     } catch (error) {
       if (reviewWorkingDirectory !== undefined) await removeReviewWorkingDirectory(reviewWorkingDirectory);
       throw error;
@@ -1515,7 +1523,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           modelId: observedModelId
         });
       }
-      if (runtimePolicy === "review_read_only") {
+      if (snapshotPrompt) {
+        assertReviewThreadStarted(record, thread, cwd, cwd, false);
+      } else if (runtimePolicy === "review_read_only") {
         if (reviewWorkingDirectory === undefined) throw invalidReviewProfile();
         assertReviewThreadStarted(record, thread, cwd, reviewWorkingDirectory);
       }
@@ -1593,7 +1603,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   ): Promise<NativeSessionState> {
     this.#assertOpen();
     const nativeAuthenticationEpoch = this.#nativeAuthenticationEpoch;
-    const persistentReadOnly = context.runtimePolicy === "review_read_only" && context.persistentReadOnly === "side_chat";
+    const snapshotPrompt = projectSnapshotInstructions(context);
+    const persistentReadOnly = context.runtimePolicy === "review_read_only" && (context.persistentReadOnly === "side_chat" || !!snapshotPrompt);
     if (!persistentReadOnly) assertStandardReviewContext(context, "resume native Session history");
     this.#assertContextTarget(context, context.target);
     await this.validateTarget(context.target);
@@ -1642,7 +1653,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       return stateFromRuntime(current);
     }
     if (!context.privateMemoryDisabled) await this.#prepareNativeMemory(inspection.scope, persistentReadOnly ? "review_read_only" : "standard", context.signal);
-    const readOnlyProfile: JsonObject | undefined = persistentReadOnly ? { ...await this.#buildReviewThreadProfile(inspection.workspaceRoot, inspection.workspaceRoot, context.signal, inspection.scope.assertCurrent), ephemeral: false } : undefined;
+    let readOnlyProfile: JsonObject | undefined;
+    if (persistentReadOnly) {
+      const profile = await this.#buildReviewThreadProfile(inspection.workspaceRoot, inspection.workspaceRoot, context.signal, inspection.scope.assertCurrent);
+      readOnlyProfile = snapshotPrompt ? snapshotThreadProfile(profile, snapshotPrompt) : { ...profile, ephemeral: false };
+    }
     const smartRoute = inspection.scope.remote
       ? undefined
       : await this.#prepareSmartRoute(context.modelSelection?.providerId, context.modelSelection?.modelId, context);
@@ -1678,9 +1693,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           : mcpUnavailable(inspection.scope.remote);
       }
     }
-    const mcpPending = deferLocalMcpUntilSessionCommit
+    const mcpPending = !snapshotPrompt && deferLocalMcpUntilSessionCommit
       && !inspection.scope.remote && inspection.scope.openMcpBridge !== undefined;
-    const preparedMcp = await (mcpPending
+    const preparedMcp = await (snapshotPrompt ? Promise.resolve({ mcp: undefined, nativeConfiguration: undefined }) : mcpPending
       ? this.#buildMcpConfiguration(inspection.scope, [], context.signal)
         .then((nativeConfiguration) => ({ mcp: undefined, nativeConfiguration }))
       : this.#openMcpRuntime(inspection.scope, threadId, context)).catch((error) => {
@@ -3231,7 +3246,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   }
 
   supportsDetachedSessionDeletion(context: AdapterContext): boolean {
-    return (context.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat")
+    return (context.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat" || !!context.projectSnapshot)
       && context.target.remoteWorkspace === undefined
       && context.target.backendId === this.id
       && context.backendInstanceGeneration === this.#instanceGeneration;
@@ -5744,12 +5759,20 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           if (rootRequest && rejected && rejected.turnId === turnId) rejected.unsafe = true;
           if (runtime.runtimePolicy === "review_read_only") {
             const response = method === "item/tool/call"
-              ? await executeReviewDynamicTool(runtime.targetWorkspaceRoot, params, runtime.activeTurnContext ?? runtime.context)
+              ? runtime.context.projectSnapshot
+                ? await executeSnapshotTool(params, rootRequest ? runtime.activeTurnContext : undefined)
+                : await executeReviewDynamicTool(runtime.targetWorkspaceRoot, params, runtime.activeTurnContext ?? runtime.context)
               : reviewDeniedServerRequest(method, params);
             if (!this.#isRuntimeCurrent(runtime, input.hostGeneration)
               || runtime.state.activeTurnId !== turnId
               || runtime.state.terminalTurnIds.has(turnId)) return undefined;
             return response;
+          }
+          // Some native threads remember dynamic tool names from their
+          // creation profile. A resumed writable turn has no snapshot grant.
+          if (method === "item/tool/call" && isJsonObject(params) && params["namespace"] == null
+            && (params["tool"] === snapshotQueryName || params["tool"] === snapshotCheckoutName)) {
+            return reviewToolResponse(false, "The project is already checked out. Use normal project tools.");
           }
           if (descendantRequest && method === "item/tool/requestUserInput") return { answers: {} };
           const cachedFile = method === "item/fileChange/requestApproval" && isJsonObject(params)
@@ -7373,6 +7396,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       && parseNativeReference(runtime.binding.opaqueRef).profileKey === runtime.profileKey
       && runtime.sessionGeneration === context.generation
       && runtime.runtimePolicy === (context.runtimePolicy === "review_read_only" ? "review_read_only" : "standard")
+      && runtime.context.projectSnapshot?.commit === context.projectSnapshot?.commit
       && runtime.context.privateMemoryDisabled === context.privateMemoryDisabled
       && runtime.backendInstanceGeneration === this.#instanceGeneration
       && runtime.backendInstanceGeneration === backendGeneration(context)
@@ -7521,7 +7545,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   }
 
   #assertStandardRuntime(runtime: SessionRuntime, operation: string): void {
-    if (runtime.context.persistentReadOnly === "side_chat" && operation === "read native history") return;
+    if ((runtime.context.persistentReadOnly === "side_chat" || runtime.context.projectSnapshot) && operation === "read native history") return;
     if (runtime.runtimePolicy === "standard") return;
     throw adapterError({
       code: "CODEX_REVIEW_OPERATION_DENIED",
@@ -8189,7 +8213,7 @@ function reviewRuntimePolicy(
 }
 
 function assertStandardReviewContext(context: AdapterContext, operation: string): void {
-  if (context.persistentReadOnly === "side_chat" && ["read persisted native history", "delete native Session state", "inspect native Session deletion"].includes(operation)) return;
+  if ((context.persistentReadOnly === "side_chat" || context.projectSnapshot) && ["read persisted native history", "delete native Session state", "inspect native Session deletion"].includes(operation)) return;
   if (context.runtimePolicy !== "review_read_only") return;
   throw adapterError({
     code: "CODEX_REVIEW_OPERATION_DENIED",
@@ -8335,7 +8359,8 @@ function assertReviewThreadStarted(
   response: JsonObject,
   thread: NativeThread,
   workspaceRoot: string,
-  reviewWorkingDirectory: string
+  reviewWorkingDirectory: string,
+  ephemeral = true
 ): void {
   const profile = response["activePermissionProfile"];
   const runtimeRoots = response["runtimeWorkspaceRoots"];
@@ -8355,7 +8380,7 @@ function assertReviewThreadStarted(
     || !equalNativePaths(response["cwd"], reviewWorkingDirectory)
     || thread.cwd === undefined
     || !equalNativePaths(thread.cwd, reviewWorkingDirectory)
-    || thread.ephemeral !== true
+    || thread.ephemeral !== ephemeral
     || thread.turns.length !== 0
     || (thread.parentThreadId !== undefined && thread.parentThreadId !== null)
     || (thread.agentRole !== undefined && thread.agentRole !== null)
@@ -8391,6 +8416,22 @@ function assertRewindableHistory(thread: NativeThread): void {
     throw adapterError({ code: "CODEX_REWIND_MODE_UNAVAILABLE", message: "This native Session does not use the paginated history contract required for rewind.", phase: "dispatch", recovery: "Use a newly created paginated Session. Existing native history is not converted." });
   }
   if (thread.status?.["type"] !== "idle" || thread.turns.some((turn) => turn.status === "inProgress")) throw rewindBusy();
+}
+
+function snapshotThreadProfile(profile: JsonObject, instructions: string): JsonObject {
+  return {
+    ...profile,
+    ephemeral: false,
+    developerInstructions: instructions,
+    dynamicTools: projectSnapshotTools().map(tool => ({ type: "function", ...tool }))
+  };
+}
+
+async function executeSnapshotTool(params: JsonValue, context?: AdapterContext): Promise<JsonObject> {
+  const text = context && isJsonObject(params) && params["namespace"] == null
+    ? await invokeProjectSnapshotTool(context, params["tool"], params["callId"], params["arguments"]) : undefined;
+  return text === undefined ? reviewToolResponse(false, "Project request unavailable.")
+    : { success: true, contentItems: [{ type: "inputText", text }] };
 }
 
 function reviewDynamicToolSpecs(): JsonValue[] {

@@ -5420,6 +5420,80 @@ describe("CodexBackendAdapter", () => {
       .not.toHaveProperty("sandboxPolicy");
   });
 
+  it("keeps an on-demand Codex thread persistent with only pinned tools until checkout", async () => {
+    const localMcpBridge = vi.fn(async (): Promise<never> => { throw new Error("Unrelated MCP connection"); });
+    const setup = await createSetup(7, { localMcpBridge });
+    const { target, adapter, fake } = setup;
+    const commit = "b".repeat(40);
+    const base = context(target, [], { backendInstanceGeneration: 7 });
+    const isolated: AdapterContext = { ...base, runtimePolicy: "review_read_only", privateMemoryDisabled: true, projectSnapshot: { commit } };
+    const input = { ...sessionInput(target), runtimePolicy: "review_read_only" as const };
+    await expect(adapter.createSession(input, { ...isolated, persistentReadOnly: "side_chat" })).rejects.toThrow();
+    const binding = await adapter.createSession(input, isolated);
+    const threadId = binding.nativeSessionId!;
+    const start = fake.transport!.requests.findLast(request => request.method === "thread/start")!;
+    expect(start.params).toMatchObject({
+      ephemeral: false, developerInstructions: expect.stringContaining(commit), cwd: target.workspaceRoot,
+      permissions: "joko-review-readonly", approvalPolicy: "never", environments: [],
+      dynamicTools: [{ name: "joko_project_query" }, { name: "joko_request_worktree" }]
+    });
+    const invoke = vi.fn(async () => "pinned result");
+    const active: AdapterContext = { ...isolated, projectSnapshot: { commit, invoke }, binding, operationId: "read-pin" };
+    await expect(adapter.inspectSession(binding, { ...active, projectSnapshot: { commit: "a".repeat(40) } })).rejects.toThrow();
+    await adapter.send(prompt("inspect pinned file"), active);
+    const turnId = String(fake.threads.get(threadId)!.turns.at(-1)!["id"]);
+    const query = { operation: "snapshot_read", arguments_json: '{"path":"readme.md"}' };
+    await expect(fake.requestDynamicTool(threadId, turnId, "joko_read", { path: "readme.md" })).resolves.toMatchObject({ success: false });
+    await expect(fake.requestDynamicTool(threadId, turnId, "joko_request_worktree", { path: ".." })).resolves.toMatchObject({ success: false });
+    await expect(fake.transport!.requestFromServer("item/tool/call", {
+      threadId, turnId, callId: "foreign", namespace: "plugin", tool: "joko_project_query", arguments: query
+    })).resolves.toMatchObject({ success: false });
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(fake.requestDynamicTool(threadId, turnId, "joko_project_query", query))
+      .resolves.toMatchObject({ success: true, contentItems: [{ text: "pinned result" }] });
+    expect(invoke).toHaveBeenCalledWith({ kind: "query", callId: "call-" + turnId + "-joko_project_query",
+      operation: "snapshot_read", args: { path: "readme.md" } }, active.signal);
+    await fake.completeTurn(threadId);
+    await adapter.closeSession(binding, active);
+    expect(await realpath(target.workspaceRoot)).toBe(target.workspaceRoot);
+    await expect(adapter.resumeSession(binding, { ...isolated, binding })).resolves.toMatchObject({ permissionMode: "ask", fastMode: false });
+    expect(fake.transport!.requests.findLast(request => request.method === "thread/resume")!.params).toMatchObject({
+      threadId, ephemeral: false, permissions: "joko-review-readonly", developerInstructions: expect.stringContaining(commit),
+      dynamicTools: [{ name: "joko_project_query" }, { name: "joko_request_worktree" }]
+    });
+    expect(localMcpBridge).not.toHaveBeenCalled();
+    await adapter.send(prompt("make the change"), { ...active, operationId: "needs-checkout" });
+    const next = String(fake.threads.get(threadId)!.turns.at(-1)!["id"]);
+    await expect(fake.requestDynamicTool(threadId, next, "joko_request_worktree", {})).resolves.toMatchObject({ success: true });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith({ kind: "checkout", callId: "call-" + next + "-joko_request_worktree" }, active.signal);
+    await fake.completeTurn(threadId);
+  });
+
+  it("reopens an on-demand Codex thread without retaining access to its old snapshot tools", async () => {
+    const { target, adapter, fake } = await createSetup(7);
+    const base = context(target, [], { backendInstanceGeneration: 7 });
+    const invoke = vi.fn(async () => "old");
+    const pin: AdapterContext = { ...base, runtimePolicy: "review_read_only", privateMemoryDisabled: true,
+      projectSnapshot: { commit: "a".repeat(40), invoke } };
+    const binding = await adapter.createSession({ ...sessionInput(target), runtimePolicy: "review_read_only" }, pin);
+    const threadId = binding.nativeSessionId!;
+    await adapter.send(prompt("inspect"), { ...pin, binding, operationId: "before" });
+    await fake.completeTurn(threadId);
+    await adapter.closeSession(binding, { ...pin, binding });
+    const active = { ...base, binding, operationId: "after" };
+    await adapter.resumeSession(binding, active);
+    const resumed = fake.transport!.requests.findLast(request => request.method === "thread/resume")!;
+    expect(resumed.params).toMatchObject({ threadId });
+    expect(resumed.params).not.toHaveProperty("dynamicTools");
+    expect(resumed.params).not.toHaveProperty("permissions", "joko-review-readonly");
+    await adapter.send(prompt("continue"), active);
+    const turnId = String(fake.threads.get(threadId)!.turns.at(-1)!["id"]);
+    await expect(fake.requestDynamicTool(threadId, turnId, "joko_request_worktree", {})).resolves.toMatchObject({ success: false });
+    expect(invoke).not.toHaveBeenCalled();
+    await fake.completeTurn(threadId);
+  });
+
   it("runs Review through a fresh native profile with only bounded Host-owned readers", async () => {
     const localMcpBridge = vi.fn(async (): Promise<never> => { throw new Error("Review must not open MCP"); });
     const setup = await createSetup(7, { localMcpBridge });
