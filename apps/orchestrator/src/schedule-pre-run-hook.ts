@@ -249,7 +249,7 @@ export async function executeSchedulePreRunHook(
       const output = hookOutput(stdout.text());
       const finishedAt = now();
       const nextCheckAt = status === "skipped" && !stdout.truncated ? parseNextCheckAt(output.text, finishedAt) : undefined;
-      const checkSucceeded = (status === "passed" || status === "skipped") && !stdout.truncated && output.healthy;
+      const checkSucceeded = status === "passed" || (status === "skipped" && !stdout.truncated && output.healthy);
       const hint = status === "failed" && exitCode !== null && !stdout.truncated && output.diagnosis !== undefined
         ? prCheckFailureHint(output.diagnosis) : undefined;
       const error = normalizedSpawnError ?? syntaxError ?? (
@@ -397,7 +397,7 @@ function hookOutput(raw: string): { text: string; diagnosis: string | undefined;
   const markers: string[] = [];
   let healthy = false;
   const text = raw.split("\n").filter(line => {
-    if (line === "JOKO_PRECHECK_OK" || line === "JOKO_PRECHECK_OK\r") {
+    if (/^(?:JOKO|CINDY)_PRECHECK_OK\r?$/u.test(line)) {
       healthy = true;
       return false;
     }
@@ -478,6 +478,7 @@ export function withSchedulePrecheckContext(result: SchedulePreRunHookResult, co
     const hook = detail.preRunHook;
     if (!hook || typeof hook !== "object") break;
     const prior = hook as Record<string, unknown>;
+    if (prior["checkSource"] === "pr-status") continue;
     if (prior["checkSucceeded"] === true || prior["aborted"] === true) break;
     if (status === "failed" && prior["decision"] === "block") {
       const saved = prior["precheckFailures"];

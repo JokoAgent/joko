@@ -19860,6 +19860,7 @@ function schedulePreRunResult(
   }
   return {
     ...(scheduleCheckSucceeded(value) ? { checkSucceeded: true } : {}),
+    ...(value.checkSource === "pr-status" ? { checkSource: value.checkSource } : {}),
     ...scheduleCheckDetails(value),
     status: value.status as import("./model.js").SchedulePreRunResultView["status"],
     decision: value.decision as import("./model.js").SchedulePreRunResultView["decision"],

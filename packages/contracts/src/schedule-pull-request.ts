@@ -64,7 +64,7 @@ export function schedulePrecheckSummary(result: Parameters<typeof scheduleCheckD
     .filter(Boolean).join(" · ");
 }
 
-/** Skip is also used for backoff. Only a complete, explicitly healthy probe clears a precheck failure. */
+/** A successful gate ran. A skipped gate can also mean backoff, so require a complete health receipt. */
 export function scheduleCheckSucceeded(result: {
   readonly status: unknown;
   readonly decision: unknown;
@@ -73,10 +73,15 @@ export function scheduleCheckSucceeded(result: {
   readonly timedOut?: unknown;
   readonly aborted?: unknown;
   readonly checkSucceeded?: unknown;
+  readonly checkSource?: unknown;
 }): boolean {
-  return result.checkSucceeded === true && result.stdoutTruncated === false && result.timedOut === false && result.aborted === false &&
-    ((result.status === "passed" && result.decision === "run" && result.exitCode === 0)
-      || (result.status === "skipped" && result.decision === "skip" && result.exitCode === 2));
+  if (result.checkSucceeded !== true || result.timedOut !== false || result.aborted !== false) return false;
+  if (result.checkSource === "pr-status") {
+    return result.status === "skipped" && result.decision === "skip" && result.exitCode == null && result.stdoutTruncated === false;
+  }
+  if (result.checkSource !== undefined) return false;
+  return (result.status === "passed" && result.decision === "run" && result.exitCode === 0)
+    || (result.status === "skipped" && result.decision === "skip" && result.exitCode === 2 && result.stdoutTruncated === false);
 }
 
 export interface SchedulePullRequestRule {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ScheduleHistoryPageView, SchedulePreRunResultView, ScheduleRunHistoryView, ScheduleView } from "./model.js";
-import { hasUnrecoveredScheduleFailure, ScheduleNotificationTracker } from "./schedule-notifications.js";
+import { hasUnrecoveredScheduleFailure, precheckFailureRecovered, ScheduleNotificationTracker } from "./schedule-notifications.js";
 
 describe("schedule notification tracker", () => {
   it("seeds without replay, owns the in-flight task edge, and emits one configured terminal notification", () => {
@@ -67,6 +67,28 @@ describe("schedule notification tracker", () => {
     const failedAgain = run("4", "failed", { triggeredAt: 4, error: first.error!, preRun: blocked });
     expect(tracker.observe("owner", [schedule(failedAgain, { silentWhenIdle: true, history: [failedAgain, skipped, next, first] })])
       .notifications).toHaveLength(healthy ? 1 : 0);
+  });
+
+  it("recovers a failed precheck only from its own source or a confirmed end to the follow", () => {
+    const blocked: SchedulePreRunResultView = { status: "failed", decision: "block", checkSource: "pr-status",
+      durationMs: 10, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false };
+    const failure = run("1", "failed", { triggeredAt: 1, preRun: blocked });
+    const lookup = { ...blocked, status: "skipped", decision: "skip", checkSucceeded: true } as const;
+    const later = (preRun: SchedulePreRunResultView) => run("2", "skipped", { triggeredAt: 2, preRun });
+    expect(precheckFailureRecovered(failure, [later(lookup)])).toBe(true);
+    expect(precheckFailureRecovered(failure, [later({ ...lookup, exitCode: 2 })])).toBe(false);
+    expect(precheckFailureRecovered(failure, [later({ ...blocked, checkSucceeded: true })])).toBe(false);
+    const scriptFailure = run("1", "failed", { triggeredAt: 1, preRun: { status: "failed", decision: "block",
+      durationMs: 1, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } });
+    const passed = run("3", "failed", { triggeredAt: 3, preRun: {
+      status: "passed", decision: "run", exitCode: 0, durationMs: 1, checkSucceeded: true, stdoutTruncated: true,
+      stderrTruncated: false, timedOut: false, aborted: false } });
+    expect(precheckFailureRecovered(scriptFailure, [passed])).toBe(true);
+    expect(precheckFailureRecovered(failure, [passed])).toBe(false);
+    expect(precheckFailureRecovered(scriptFailure, [later(lookup)])).toBe(false);
+    const ended = run("4", "skipped", { triggeredAt: 4, pullRequestSkipReason: "PR_FOLLOW_MERGED" });
+    expect(precheckFailureRecovered(failure, [ended])).toBe(true);
+    expect(precheckFailureRecovered(scriptFailure, [ended])).toBe(true);
   });
 
   it("checks older durable history when the owner snapshot has reached its limit", async () => {

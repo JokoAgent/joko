@@ -175,6 +175,30 @@ describe("timed GitLab work recovery", () => {
   const url = "https://git.team.example/group/project/-/merge_requests/7";
   const rule = { url, change: "any" } as const;
   const headSha = "a".repeat(40);
+  it("reports only the current authorized status read and never turns a failed lookup into a successful skip", async () => {
+    const read = vi.fn<CodeHostProvider["getPullRequest"]>()
+      .mockResolvedValueOnce(prResult({})).mockRejectedValueOnce(new Error("private provider response"))
+      .mockResolvedValueOnce(prResult({}));
+    const f = createFixture(() => [{ capability: "code-host.pull-request", supports: () => true,
+      minimumTimeToLiveMs: 60_000, getPullRequest: read }], rule, true);
+    const schedule = f.store.getSchedule("sched-pr");
+    const fire = vi.fn(async () => undefined);
+    const tick = (revision: bigint) => f.watcher.tick(new Map([[schedule.id, { revision, fire }]]));
+    await tick(schedule.revision);
+    expect(fire).toHaveBeenLastCalledWith({ succeeded: true, durationMs: 0 });
+    const edited = f.store.upsertSchedule({ ...schedule, name: "Changed", expectedRevision: schedule.revision, now: 1_000_001 });
+    await tick(edited.revision);
+    expect(fire).toHaveBeenLastCalledWith({ succeeded: false, durationMs: 0 });
+    await tick(schedule.revision);
+    expect(fire).toHaveBeenCalledTimes(2);
+    await tick(edited.revision);
+    expect(fire).toHaveBeenLastCalledWith({ succeeded: false, durationMs: 0 });
+    expect(read).toHaveBeenCalledTimes(2);
+    f.advance(60_000);
+    await tick(edited.revision);
+    expect(fire).toHaveBeenLastCalledWith({ succeeded: true, durationMs: 0 });
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
   const due = async (f: ReturnType<typeof createFixture>) => {
     const schedule = f.store.getSchedule("sched-pr");
     const fire = vi.fn(async () => schedule);

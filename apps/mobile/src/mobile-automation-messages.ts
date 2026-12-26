@@ -228,6 +228,7 @@ const rows = [
   ["automation.cost.attribution.zero", "zero", "为零", "為零", "ゼロ", "0"],
   ["automation.cost.attribution.unavailable", "unavailable", "不可用", "無法使用", "利用不可", "사용할 수 없음"],
   ["automation.preRun.summary", "Pre-run: {status} · {decision} · {duration}", "运行前：{status} · {decision} · {duration}", "執行前：{status} · {decision} · {duration}", "実行前：{status} · {decision} · {duration}", "실행 전: {status} · {decision} · {duration}"],
+  ["automation.preRun.pullRequest", "PR status check · {status} · {decision} · {duration}", "拉取请求状态检查 · {status} · {decision} · {duration}", "合併請求狀態檢查 · {status} · {decision} · {duration}", "PR 状態の確認 · {status} · {decision} · {duration}", "PR 상태 확인 · {status} · {decision} · {duration}"],
   ["automation.preRun.status.passed", "passed", "通过", "通過", "成功", "통과"],
   ["automation.preRun.status.skipped", "skipped", "已跳过", "已略過", "スキップ", "건너뜀"],
   ["automation.preRun.status.failed", "failed", "失败", "失敗", "失敗", "실패"],

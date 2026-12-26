@@ -18465,6 +18465,7 @@ export class OperationalStore {
 
   upsertSchedule(input: UpsertScheduleInput, occurrence?: "consume_one_shot" | {
     readonly kind: "pr_status_only";
+    readonly check: { readonly succeeded: boolean; readonly durationMs: number };
     readonly hookSkipped: boolean;
     readonly runId: string;
     readonly pullRequestUrl: string;
@@ -18599,14 +18600,23 @@ export class OperationalStore {
         }
         // Consume the due time and publish its receipt in this transaction.
         // The watcher uses last_run_at to reconcile a first observed merge.
+        const { succeeded, durationMs } = occurrence.check;
+        const failure = "The pull request status could not be verified. Check the connection and access to the repository.";
         this.upsertScheduleRunHistory({
           schedule: saved, runId: occurrence.runId, firedAt: existing.nextRunAt, finishedAt: now,
-          status: "skipped", historyOnly: true,
+          status: succeeded ? "skipped" : "failed", historyOnly: true,
           detail: {
-            reason: occurrence.hookSkipped ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY",
+            reason: succeeded ? (occurrence.hookSkipped ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY") : failure,
+            preRunHook: {
+              status: succeeded ? "skipped" : "failed", decision: succeeded ? "skip" : "block", checkSource: "pr-status",
+              durationMs, exitCode: null, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+              ...(succeeded ? { checkSucceeded: true } : { error: failure })
+            },
+            ...(!succeeded && saved.sessionId ? { preRunSourceSessionId: saved.sessionId } : {}),
             pullRequestUrl: occurrence.pullRequestUrl, costAttribution: "zero"
           }
         });
+        this.appendOwnerEvent("schedule-pr-status", now, { type: "schedule_history_changed" });
       }
       if (existing !== undefined) {
         const consumed = occurrence === "consume_one_shot" && saved.kind === "one_shot"

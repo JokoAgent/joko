@@ -636,7 +636,7 @@ export class ScheduleCoordinator {
           // merge can end this follow instead of starting another hook or run.
           timedPullRequests.set(schedule.id, {
             revision: schedule.revision,
-            fire: () => this.fireTimedPullRequest(schedule, extension, dueAt)
+            fire: check => this.fireTimedPullRequest(schedule, extension, dueAt, check)
           });
           continue;
         }
@@ -794,7 +794,8 @@ export class ScheduleCoordinator {
     return recorded();
   }
 
-  private async fireTimedPullRequest(schedule: ScheduleRecord, extension: ScheduleExtensionSnapshot, dueAt: number): Promise<ScheduleRecord | undefined> {
+  private async fireTimedPullRequest(schedule: ScheduleRecord, extension: ScheduleExtensionSnapshot, dueAt: number,
+    check: Parameters<TimedPullRequestCheck["fire"]>[0]): Promise<ScheduleRecord | undefined> {
     if (this.isScheduleDeletionFenced(schedule.id) || this.#activeOccurrences.get(schedule.id)?.size) return;
     const rule = timedPullRequestCheck(extension);
     if (!rule) {
@@ -808,6 +809,7 @@ export class ScheduleCoordinator {
       enabled: nextRunAt !== undefined, ...(nextRunAt === undefined ? {} : { nextRunAt }), expectedRevision: schedule.revision, now: dueAt
     }), {
       kind: "pr_status_only",
+      check,
       hookSkipped: extension.preRunHook !== undefined,
       runId: scheduledRunId(`pr-status-${occurrenceOperationId(schedule.id, schedule.nextRunAt ?? dueAt)}`),
       pullRequestUrl: rule.url

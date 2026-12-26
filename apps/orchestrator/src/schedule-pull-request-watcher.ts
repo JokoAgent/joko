@@ -18,7 +18,7 @@ const MERGE_GRACE_MS = 2 * 60 * 60_000;
 
 export interface TimedPullRequestCheck {
   readonly revision: bigint;
-  readonly fire: () => Promise<ScheduleRecord | undefined>;
+  readonly fire: (check: { readonly succeeded: boolean; readonly durationMs: number }) => Promise<ScheduleRecord | undefined>;
 }
 
 interface WatchedSchedule {
@@ -129,7 +129,7 @@ interface WatcherOptions {
 export class SchedulePullRequestWatcher {
   private readonly nextPoll = new Map<string, {
     readonly identity: string; readonly at: number; readonly baseline: boolean;
-    readonly ownerRevision: string; readonly mergedAt?: number;
+    readonly ownerRevision: string; readonly mergedAt?: number; readonly succeeded: boolean;
     readonly mergeRequest?: Observation;
   }>();
   private readonly healthyUrls = new Map<string, string>();
@@ -217,7 +217,8 @@ export class SchedulePullRequestWatcher {
       operationId: `pull-request-schedule-${randomUUID()}`, observedAt: now(), url,
       ...(followsGitLabState ? { mergeRequest: { identity, observation } } : {})
     });
-    if (poll?.identity !== watched.identity || (poll.baseline && state === undefined) || at >= poll.at) {
+    if (poll?.identity !== watched.identity || (poll.baseline && state === undefined) || at >= poll.at
+      || (timed?.revision === watched.schedule.revision && poll.ownerRevision !== ownerRevision && poll.succeeded)) {
       const read = await this.readProvider(watched, signal);
       if (!isCurrent()) return;
       let mergeRequest: Observation | undefined;
@@ -265,6 +266,7 @@ export class SchedulePullRequestWatcher {
       }
       const mergedAt = read.result?.state === "merged" ? read.result.activity?.mergedAt : undefined;
       this.nextPoll.set(scheduleId, { identity: watched.identity, ownerRevision: watched.ownerRevision,
+        succeeded: read.result !== undefined,
         ...(mergeRequest ? { mergeRequest } : {}),
         at: now() + read.delayMs, baseline: state !== undefined, ...(mergedAt === undefined ? {} : { mergedAt }) });
     }
@@ -292,7 +294,8 @@ export class SchedulePullRequestWatcher {
           store.setSetting("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, state);
         }
       }
-      const advanced = await timed.fire();
+      const succeeded = observed?.identity === identity && observed.ownerRevision === ownerRevision && observed.succeeded;
+      const advanced = await timed.fire({ succeeded, durationMs: Math.max(0, now() - at) });
       // Only our own status receipt may advance the revision used to dispatch
       // a change detected by the very same poll. An intervening edit wins.
       if (!advanced || !state?.pending || signal.aborted || !ownsScheduler()) return;

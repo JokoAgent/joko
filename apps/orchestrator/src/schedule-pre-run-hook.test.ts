@@ -166,15 +166,19 @@ describe("executeSchedulePreRunHook", () => {
     ["truncated", 2, "console.log(line);console.log('x'.repeat(9000))", false],
     ["stderr", 2, "console.error(line)", false],
     ["embedded", 2, "console.log('echo '+line)", false],
-    ["whitespace", 0, "console.log(line+' ')", false]
-  ] as const)("only accepts an explicit healthy check on complete stdout (%s)", async (_, exit, output, healthy) => {
+    ["whitespace on skip", 2, "console.log(line+' ')", false],
+    ["whitespace on pass", 0, "console.log(line+' ')", true],
+    ["passing without a marker", 0, "", true],
+    ["passing with bounded output", 0, "console.log('x'.repeat(9000))", true],
+    ["compatible marker", 2, "console.log('CINDY_PRECHECK_OK')", true]
+  ] as const)("records every passing check but requires an explicit healthy check on complete stdout when skipped (%s)", async (_, exit, output, healthy) => {
     const command = nodeEval(`const line='JOKO_PRECHECK_OK';${output};process.exitCode=${exit}`);
     const result = await executeSchedulePreRunHook({ command, stdinPayload: payload });
     expect(result.exitCode).toBe(exit);
     expect(result.checkSucceeded).toBe(healthy ? true : undefined);
     const stored = durableSchedulePreRunHookResult(result);
     expect(stored.checkSucceeded).toBe(healthy ? true : undefined);
-    if (healthy) expect(JSON.stringify(stored)).not.toContain("JOKO_PRECHECK_OK");
+    if (healthy && output !== "console.log(line+' ')") expect(JSON.stringify(stored)).not.toMatch(/(?:JOKO|CINDY)_PRECHECK_OK/u);
   });
 
   it.each([

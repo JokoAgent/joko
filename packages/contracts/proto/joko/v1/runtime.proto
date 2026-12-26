@@ -1434,6 +1434,8 @@ message SchedulePreRunResult {
   optional string precheck_code = 17;
   // Absent if the preceding failure streak cannot be determined.
   optional uint32 precheck_failures = 18;
+  // "pr-status" is an authorized status lookup. No hook process ran.
+  optional string check_source = 19;
 }
 
 enum LocalBackendRuntimeState {

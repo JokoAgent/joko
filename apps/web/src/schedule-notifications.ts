@@ -112,25 +112,26 @@ export async function hasUnrecoveredScheduleFailure(
   return false;
 }
 
-function healthyCheck(run: ScheduleRunHistoryView): boolean {
-  return (run.state === "completed" || run.state === "failed" || run.state === "skipped")
-    && run.preRun !== undefined && scheduleCheckSucceeded(run.preRun);
+function recoveredByCheck(failed: ScheduleRunHistoryView, later: ScheduleRunHistoryView): boolean {
+  if (later.state === "completed") return true;
+  if (failed.preRun?.decision !== "block" || (later.state !== "skipped" && later.state !== "failed")) return false;
+  if (later.state === "skipped" && later.pullRequestSkipReason === "PR_FOLLOW_MERGED") return true;
+  return later.preRun !== undefined && failed.preRun.checkSource === later.preRun.checkSource && scheduleCheckSucceeded(later.preRun);
 }
 
 export function precheckFailureRecovered(run: ScheduleRunHistoryView, history: readonly ScheduleRunHistoryView[]): boolean {
   return run.preRun?.decision === "block" && (run.state === "failed" || run.state === "interrupted")
-    && history.some(later => isNewerScheduleRun(later, scheduleRunRecency(run)) && (later.state === "completed" || healthyCheck(later)));
+    && history.some(later => isNewerScheduleRun(later, scheduleRunRecency(run)) && recoveredByCheck(run, later));
 }
 
 function repeatedFailureInHistory(run: ScheduleRunHistoryView, history: readonly ScheduleRunHistoryView[]): boolean | undefined {
   const signature = failureSignature(run);
   if (signature === undefined) return false;
-  const preCheckFailure = run.preRun?.decision === "block";
   let latest: ScheduleRunRecency | undefined;
   let repeated: boolean | undefined;
   for (const prior of history) {
     if (!isNewerScheduleRun(run, scheduleRunRecency(prior)) || !isNewerScheduleRun(prior, latest)) continue;
-    const recovered = prior.state === "completed" || (preCheckFailure && healthyCheck(prior));
+    const recovered = recoveredByCheck(run, prior);
     const matches = (prior.state === "failed" || prior.state === "interrupted") && failureSignature(prior) === signature;
     if (recovered || matches) {
       latest = scheduleRunRecency(prior);
@@ -142,7 +143,7 @@ function repeatedFailureInHistory(run: ScheduleRunHistoryView, history: readonly
 
 function failureSignature(run: ScheduleRunHistoryView): string | undefined {
   if (!run.error?.trim() || run.error === "Schedule execution failed." || run.preRun?.stderrTruncated === true) return undefined;
-  return JSON.stringify([run.preRun?.decision === "block", run.errorCode ?? "", run.errorPhase ?? "", run.error, run.preRun?.stderr ?? ""]);
+  return JSON.stringify([run.preRun?.decision === "block", run.preRun?.checkSource, run.errorCode ?? "", run.errorPhase ?? "", run.error, run.preRun?.stderr ?? ""]);
 }
 
 interface ScheduleRunRecency {

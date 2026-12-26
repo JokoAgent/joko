@@ -114,6 +114,11 @@ describe("mobile Automation projection", () => {
     expect(projectMobileAutomationRun(checked).preRun?.checkSucceeded).toBe(true);
     checked.preRun!.stdoutTruncated = true;
     expect(projectMobileAutomationRun(checked).preRun?.checkSucceeded).toBeUndefined();
+    const status = run("lookup", { outcome: ScheduleRunOutcome.SKIPPED, preRun: create(SchedulePreRunResultSchema,
+      { decision: "skip", status: "skipped", checkSource: "pr-status", checkSucceeded: true, duration: { seconds: 1n } }) });
+    expect(projectMobileAutomationRun(status).preRun).toMatchObject({ checkSource: "pr-status", checkSucceeded: true });
+    status.preRun!.exitCode = 2;
+    expect(projectMobileAutomationRun(status).preRun?.checkSucceeded).toBeUndefined();
   });
 
   it("keeps group and channel delivery receipts distinct and omits unavailable receipts", () => {

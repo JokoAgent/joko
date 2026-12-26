@@ -303,6 +303,11 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     ["https://github.com/jokoagent/joko/pull/17", "any", "skip-no-hook"],
     ["https://github.com/jokoagent/joko/pull/17", "merged", "skip-no-hook"],
     ["https://git.team.example/group/Sub/project/-/merge_requests/7", "any", "skip-no-hook"],
+    ["https://github.com/jokoagent/joko/pull/17", "merged", "unavailable"],
+    ["https://git.team.example/group/Sub/project/-/merge_requests/7", "any", "unavailable"],
+    ["https://github.com/jokoagent/joko/pull/17", "any", "unavailable-no-hook"],
+    ["https://github.com/jokoagent/joko/pull/17", "merged", "unavailable-no-hook"],
+    ["https://git.team.example/group/Sub/project/-/merge_requests/7", "any", "unavailable-no-hook"],
     ["https://github.com/jokoagent/joko/pull/17", "any", "run"]
   ] as const)("applies the timed PR hook policy for %s (%s): %s", { timeout: 20_000 }, async (url, change, policy) => {
     let clock = Date.now(), mergedAt: number | undefined, readableChecks = 0;
@@ -312,7 +317,10 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
         getPullRequest: async (reference, options) => {
           const grant = authority.authorize(options.sessionOwnerId, reference);
           if (!grant || !authority.isCurrent(grant, reference) || options.purpose !== "follow") throw new Error("Missing follow grant");
-          if (mergedAt === undefined) throw new Error("PR metadata unavailable");
+          if (mergedAt === undefined) {
+            if (policy === "run" || policy.startsWith("unavailable")) throw new Error("Private upstream rejection");
+            return { state: "open", draft: false, title: "Open PR", headBranch: "feature" };
+          }
           readableChecks++;
           return { state: "merged", draft: false, title: "Merged PR", headBranch: "feature", activity: { mergedAt } };
         } }] } });
@@ -320,7 +328,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     const { store, scheduler } = host.application;
     const backendId = host.adapter().id, targetId = host.targetId();
     const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
-    const withHook = policy !== "skip-no-hook";
+    const withHook = !policy.endsWith("no-hook");
     const request = createManualScheduleMutation({ backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND,
       text: "Check the merge.", execution: {
         followPullRequest: schedulePullRequestRuleToProto({ url, change }),
@@ -339,7 +347,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(advanced.nextRunAt).toBe(dueAt + 300_000);
     if (policy === "run") {
       await expect.poll(async () => (await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SUCCEEDED]);
-      expect((await history())[0]).toMatchObject({ sessionId, preRun: { decision: "run", exitCode: 0 } });
+      expect((await history())[0]).toMatchObject({ sessionId, preRun: { decision: "run", exitCode: 0, checkSucceeded: true } });
       expect(advanced.lastRunAt).toBe(dueAt);
       expect(host.adapter().sendCalls).toHaveLength(1);
       return;
@@ -347,15 +355,28 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(advanced.lastRunAt).toBeUndefined();
     const skipped = await history();
     expect(skipped).toHaveLength(1);
-    expect(skipped[0]).toMatchObject({ outcome: ScheduleRunOutcome.SKIPPED, zeroCost: true, sessionId: "",
-      pullRequestUrl: url, resultText: policy === "skip-with-hint"
-        ? expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\].*did not run.*separate watcher.*"any"/u) : "" });
     expect(skipped[0]!.finishedAt).toBeDefined();
-    expect(skipped[0]!.readAt).toEqual(skipped[0]!.finishedAt);
-    expect(skipped[0]!.preRun).toBeUndefined();
-    expect(skipped[0]!.pullRequestSkipReason).toBe(withHook ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY");
+    const unavailable = policy.startsWith("unavailable");
+    const initialOutcome = unavailable ? ScheduleRunOutcome.FAILED : ScheduleRunOutcome.SKIPPED;
+    expect(skipped[0]).toMatchObject({ outcome: initialOutcome, zeroCost: true, sessionId: "",
+      pullRequestUrl: url, preRun: { checkSource: "pr-status", stdout: "", stderr: "" } });
+    expect(skipped[0]!.preRun!.exitCode).toBeUndefined();
     const detail = store.getScheduleRun(BigInt(skipped[0]!.triggerId)).detail;
-    expect(detail).toMatchObject({ reason: withHook ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY" });
+    if (unavailable) {
+      expect(skipped[0]!.preRun).toMatchObject({ status: "failed", decision: "block", error: expect.stringContaining("could not be verified") });
+      expect(skipped[0]!.preRun!.checkSucceeded).toBeUndefined();
+      expect(skipped[0]!.preRunSourceSessionId).toBe(sessionId);
+      expect(skipped[0]!.readAt).toBeUndefined();
+      expect(skipped[0]!.pullRequestSkipReason).toBeUndefined();
+      expect(JSON.stringify(detail)).not.toContain("Private upstream rejection");
+    } else {
+      expect(skipped[0]!.resultText).toEqual(policy === "skip-with-hint"
+        ? expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\].*did not run.*separate watcher.*"any"/u) : "");
+      expect(skipped[0]!.readAt).toEqual(skipped[0]!.finishedAt);
+      expect(skipped[0]!.preRun).toMatchObject({ status: "skipped", decision: "skip", checkSucceeded: true });
+      expect(skipped[0]!.pullRequestSkipReason).toBe(withHook ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY");
+      expect(detail).toMatchObject({ reason: withHook ? "PR_HOOK_STATUS_ONLY" : "PR_STATUS_ONLY" });
+    }
     expect(detail).not.toHaveProperty("script");
     expect(store.listRuns({ sessionId })).toHaveLength(0);
 
@@ -371,7 +392,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     mergedAt = dueAt - 1;
     clock += 6_000;
     await expect.poll(async () => (await history()).map(run => run.outcome), { timeout: 8_000 })
-      .toEqual([ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED]);
+      .toEqual([ScheduleRunOutcome.SUCCEEDED, initialOutcome]);
     const merged = (await history())[0]!;
     expect(merged).toMatchObject({ sessionId, pullRequestUrl: url, resultText: "" });
     if (withHook) expect(merged.preRun).toMatchObject({ status: "passed", decision: "run", exitCode: 0 });
@@ -382,7 +403,7 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     await scheduler.tick();
     await expect.poll(() => readableChecks).toBe(2);
     expect((await history()).map(run => run.outcome)).toEqual([
-      ScheduleRunOutcome.SKIPPED, ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED
+      ScheduleRunOutcome.SKIPPED, ScheduleRunOutcome.SUCCEEDED, initialOutcome
     ]);
     const ended = (await history())[0]!;
     expect(ended).toMatchObject({ zeroCost: true, sessionId: "", pullRequestUrl: url,

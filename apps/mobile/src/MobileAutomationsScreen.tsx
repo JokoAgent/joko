@@ -1121,7 +1121,8 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
     {precheck ? <Text style={[styles.body, { color: colors.ink }]}>{precheck}</Text> : null}
     {error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>{error}</Text>}
     {run.preRun && <View style={[styles.preRun, { borderColor: colors.border }]}>
-      <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.preRun.summary", {
+      <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, run.preRun.checkSource === "pr-status"
+        ? "automation.preRun.pullRequest" : "automation.preRun.summary", {
         status: mobileAutomationPreRunStatusLabel(locale, run.preRun.status),
         decision: mobileAutomationPreRunDecisionLabel(locale, run.preRun.decision),
         duration: formatMobileAutomationDuration(run.preRun.durationMs, locale)

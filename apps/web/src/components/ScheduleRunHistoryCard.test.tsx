@@ -11,6 +11,15 @@ function render(patch: Partial<ScheduleRunHistoryView>, locale: "en" | "zh-CN" =
     sessionAvailable onMarkRead={() => {}} onOpenTask={() => {}} onRestart={() => {}} onDelete={() => {}} />);
 }
 
+it("labels an authorized PR status check separately from a hook invocation", () => {
+  const preRun = { status: "skipped", decision: "skip", durationMs: 21, checkSource: "pr-status", checkSucceeded: true,
+    stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+  expect(render({ preRun })).toContain("Pull request status check");
+  const chinese = render({ preRun }, "zh-CN");
+  expect(chinese).toContain("拉取请求状态检查");
+  expect(chinese).toContain("预检报告成功");
+});
+
 it("offers the timer workaround only for a GitHub hook skip and preserves ordinary output", () => {
   const skipped = { pullRequestSkipReason: "PR_HOOK_STATUS_ONLY" as const, resultText: "legacy hint" };
   const github = render({ ...skipped, pullRequestUrl: "https://github.com/jokoagent/joko/pull/42" }, "zh-CN");
