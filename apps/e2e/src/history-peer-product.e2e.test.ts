@@ -431,7 +431,7 @@ it("recovers a lost paired native fork and hands off a visible prefix only on th
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
-it("requires the original device every time before a real Pi rewind restores its checkpoint even in bypass mode", { timeout: 150_000 }, async () => {
+it.each(["local", "paired"])("requires the original device every time before a real Pi rewind restores its checkpoint even in bypass mode (%s)", { timeout: 150_000 }, async route => {
   let writeChanges: (() => Promise<void>) | undefined;
   let args: { session_id: string; message_client_id: string } | undefined;
   const replies: { ok: boolean; errorCode?: string; data?: { session_id: string; files_restored: number } }[] = [];
@@ -446,19 +446,23 @@ it("requires the original device every time before a real Pi rewind restores its
       if (replies.length < 2) return tool("rewind_session", args);
       return { kind: "text", text: "Rewind finished." };
     } });
-  try {
-    const owner = authorizeDesktop(fixture, "Rewind owner"), other = authorizeDesktop(fixture, "Another device");
-    const { store, sessionHost } = fixture.application;
-    const sessionId = await createTask(owner, "Checkpoint source");
-    const file = join(fixture.workspaceDirectory, "tracked-note.txt");
+  const verify = async (source: RealPiSystemFixture, owner: PairedClient, writer: PairedClient, device: string) => {
+    const other = authorizeDesktop(fixture, "Another device");
+    const { store, sessionHost } = source.application;
+    const controller = fixture.application.store;
+    const sessionId = await createTask(writer, "Checkpoint source");
+    const file = join(source.workspaceDirectory, "tracked-note.txt");
     await writeFile(file, "original");
-    const send = async (id: string, text: string) => queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
-      sendInputMutation(id, BigInt(store.getSession(id).descriptor.binding.generation), text)));
+    const send = async (on: PairedClient, id: string, text: string) => {
+      const session = await on.clients.session.getSession({ sessionId: id });
+      return queueRunIdFrom(await submit(on.clients.operation, on.connectionId,
+        sendInputMutation(id, session.session!.nativeBinding!.runtimeGeneration, text)));
+    };
     const capture = async (text: string) => {
-      const runId = await send(sessionId, text);
-      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, text, 30_000);
+      const runId = await send(writer, sessionId, text);
+      await waitFor(() => writer.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, text, 30_000);
       await sessionHost.currentQueueDrain(sessionId);
-      await waitFor(() => owner.clients.workspace.listWorkspaceChangeSets({ workspaceId: "workspace-real-pi", sessionId }),
+      await waitFor(() => writer.clients.workspace.listWorkspaceChangeSets({ workspaceId: "workspace-real-pi", sessionId }),
         result => result.changeSets.some(row => row.runId === runId && row.completeBaseline), "the original checkpoint");
     };
     await capture("Retain this turn.");
@@ -477,31 +481,47 @@ it("requires the original device every time before a real Pi rewind restores its
     const caller = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId, displayName: "Rewind caller", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
       permissionMode: PermissionMode.BYPASS_PERMISSIONS })));
-    args = { session_id: sessionId, message_client_id: selected.eventId };
-    const runId = await send(caller, "Request this rewind twice. I will reject the first and confirm the second.");
+    const qualified = device + sessionId;
+    args = { session_id: qualified, message_client_id: selected.eventId };
+    const runId = await send(owner, caller, "Request this rewind twice. I will reject the first and confirm the second.");
     const answered = new Set<string>();
     for (const decision of [PermissionDecisionKind.DENY_ONCE, PermissionDecisionKind.ALLOW_ONCE]) {
-      const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+      const open = await waitFor(async () => controller.listInteractions({ sessionId: caller, runId, status: "open" })[0],
         request => !!request && !answered.has(request.id), "the original high-risk permission", 35_000);
       expect(open!.payload).toMatchObject({ kind: "permission", toolName: "rewind_session", risk: "high",
         summary: expect.stringContaining(selected.eventId), choices: ["allow_once", "deny_once"] });
+      expect(open!.payload).toMatchObject({ summary: expect.stringContaining(qualified) });
+      if (device) expect(store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
       answered.add(open!.id);
       const answer = (device: PairedClient, value: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
         resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open!.generation), interactionId: open!.id, decision: value }));
       await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
-      expect(store.getInteraction(open!.id).status).toBe("open");
+      expect(controller.getInteraction(open!.id).status).toBe("open");
       expect(await readFile(file, "utf8")).toBe("changed");
       expect(store.findVisibleSessionMessageOrigin({ sessionId, eventId: selected.eventId })).toEqual(selected);
       expect((await answer(owner, decision)).state).toBe(OperationState.SUCCEEDED);
     }
     await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "the owner rewind", 45_000);
     expect(replies).toMatchObject([{ ok: false, errorCode: "PERMISSION_DENIED" },
-      { ok: true, data: { session_id: sessionId, files_restored: 1, stopped: false } }]);
+      { ok: true, data: { session_id: qualified, files_restored: 1, stopped: false } }]);
     expect(await readFile(file, "utf8")).toBe("original");
     expect(store.findVisibleSessionMessageOrigin({ sessionId, eventId: selected.eventId })).toBeUndefined();
-    expect((await owner.clients.session.getNativeSessionTree({ sessionId })).tree?.activeEntryId).toBe(kept.nativeEntryId);
+    expect((await writer.clients.session.getNativeSessionTree({ sessionId })).tree?.activeEntryId).toBe(kept.nativeEntryId);
     expect(store.listRuns({ sessionId })).toHaveLength(2);
-  } finally { await fixture.close(); }
+  };
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    if (route === "local") {
+      const owner = authorizeDesktop(fixture, "Rewind owner");
+      await verify(fixture, owner, owner, "");
+    } else {
+      const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: async () => {
+        await writeChanges?.();
+        return { kind: "text", text: "Checkpoint captured." };
+      } });
+      await withPairedHistory(fixture, target, async (here, there, peer) => verify(target, here, there, peer.deviceId + "::"));
+    }
+  } finally { await Promise.all([fixture.close(), remote?.close()]); }
 });
 
 it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {

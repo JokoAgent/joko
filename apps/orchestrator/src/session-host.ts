@@ -12118,7 +12118,7 @@ export class SessionHost {
       visible: events.map(row => row.id) }) };
   }
 
-  async previewMessageRewindFiles(source: HistoryForkSource, connection: ConnectionRecord, native: boolean,
+  async previewMessageRewindFiles(source: HistoryForkSource, connection: HistoryAuthority, native: boolean,
     changes: WorkspaceChangeSetService, capture: (id: string) => HistoryRewindFiles["assertWorkspace"]) {
     const { sessionId } = source;
     const session = this.#store.getSession(sessionId).descriptor;
@@ -12140,7 +12140,7 @@ export class SessionHost {
     return { files, count: plan.changeSet.changes.length };
   }
 
-  historyWorkspaceScope(source: HistoryForkSource, connection: ConnectionRecord, workspaceId: string, changeSetId: string,
+  historyWorkspaceScope(source: HistoryForkSource, connection: HistoryAuthority, workspaceId: string, changeSetId: string,
     native = false, lifecycleOperationId?: string): HistoryRewindScope {
     const scope = this.historyWorkspacePlan(source, connection, workspaceId, changeSetId, native, lifecycleOperationId);
     this.assertExclusiveHistoryWorkspace(scope);
@@ -12160,10 +12160,10 @@ export class SessionHost {
     }
   }
 
-  private historyWorkspacePlan(source: HistoryForkSource, connection: ConnectionRecord, workspaceId: string, changeSetId: string,
+  private historyWorkspacePlan(source: HistoryForkSource, connection: HistoryAuthority, workspaceId: string, changeSetId: string,
     native: boolean, lifecycleOperationId?: string): HistoryRewindScope {
     const store = this.#store;
-    store.authorizeConnection(connection.id, connection.authKeyDigest);
+    assertHistoryAuthority(store, connection);
     const stored = store.getSession(source.sessionId), session = stored.descriptor;
     this.assertHistoryRewindOwner(stored, lifecycleOperationId, native);
     const target = store.getTarget(session.targetId).descriptor;
@@ -12209,7 +12209,7 @@ export class SessionHost {
   /** No native tree target or file restore is inferred from a message anchor. */
   async rewindMessageHistory(input: {
     readonly operationId: string;
-    readonly connection: ConnectionRecord;
+    readonly connection: HistoryAuthority;
     readonly source: HistoryForkSource;
     readonly body: unknown;
     readonly precondition: (store: OperationalStore) => void;
@@ -12236,7 +12236,7 @@ export class SessionHost {
     let catalogReads: readonly Promise<void>[] | undefined;
     const assertCurrent = (store: OperationalStore, admittedCatalogReads = 0): void => {
       this.#assertOpen();
-      store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+      assertHistoryAuthority(store, input.connection);
       input.precondition(store);
       const currentSession = store.getSession(sessionId);
       this.assertHistoryRewindOwner(currentSession, lifecycleOperationId);
@@ -12319,7 +12319,7 @@ export class SessionHost {
           if (!fileScope) throw new StoreError("The workspace rewind was not authorized.");
           const scope = fileScope;
           return files.changes.commitHistoryRewind(files.previewId, input.operationId, scope, () => {
-            this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+            assertHistoryAuthority(this.#store, input.connection);
             files.assertWorkspace(scope);
             this.assertHistoryRewindOwner(this.#store.getSession(sessionId));
           }, commit);
@@ -12370,7 +12370,7 @@ export class SessionHost {
     customInstructions: string | undefined,
     expectedGeneration: number | undefined,
     authority: {
-      readonly connection: ConnectionRecord;
+      readonly connection: HistoryAuthority;
       readonly operationId: string;
       readonly sourceMessage?: { readonly messageId: string; readonly eventId: string; readonly requireLatestUser?: boolean };
       readonly files?: HistoryRewindFiles;
@@ -12408,7 +12408,7 @@ export class SessionHost {
     };
     const assertSourceMessage = (store: OperationalStore): void => {
       if (sourceMessage === undefined) return;
-      store.authorizeConnection(authority.connection.id, authority.connection.authKeyDigest);
+      assertHistoryAuthority(store, authority.connection);
       const origin = store.findVisibleSessionMessageOrigin({ sessionId, eventId: sourceMessage.eventId, role: "user", includeRetainedContext: false });
       const recorded = origin === undefined ? undefined : store.findEvent(origin.eventId);
       const source = recorded === undefined ? undefined : withObservedNativeUserPresentation(recorded, store.getSession(sessionId).descriptor.binding,
@@ -12607,7 +12607,7 @@ export class SessionHost {
             const source = { sessionId, generation: expectedGeneration!, messageId: sourceMessage!.messageId, eventId: sourceMessage!.eventId };
             const scope = this.historyWorkspaceScope(source, authority.connection, files.workspaceId, files.changeSetId, true, authority.operationId);
             const check = () => {
-              this.#store.authorizeConnection(authority.connection.id, authority.connection.authKeyDigest);
+              assertHistoryAuthority(this.#store, authority.connection);
               if (authority.protocol.kind === "connect") authority.protocol.precondition(this.#store);
               files.assertWorkspace(scope);
               this.assertExclusiveHistoryWorkspace(scope);

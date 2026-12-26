@@ -13683,8 +13683,15 @@ export class OperationalStore {
       assertCurrent();
       const { kind, body } = this.getOperation(operationId);
       if (!/^[a-f0-9]{64}$/u.test(owner) || !isRecord(body) || body["peerHistoryOwner"] !== owner
-        || !["forkSession", "fork_session", "fork_history_session"].includes(kind)) {
+        || !["forkSession", "fork_session", "fork_history_session", "navigateSessionBranch", "abortRun"].includes(kind)) {
         throw new AuthorizationError("The original task controller is required.");
+      }
+      if (kind === "navigateSessionBranch" || kind === "abortRun") {
+        const key = body["peerRewindToken"];
+        if (typeof key !== "string" || !/^[a-f0-9]{64}$/u.test(key)
+          || operationId !== "peer-rewind-" + key + (kind === "abortRun" ? "-stop" : "")) {
+          throw new AuthorizationError("The original confirmed peer rewind is required.");
+        }
       }
       if (kind === "fork_session" || kind === "fork_history_session") {
         const requestId = body["peerHistoryRequest"];

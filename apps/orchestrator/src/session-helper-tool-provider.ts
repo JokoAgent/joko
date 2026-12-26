@@ -47,7 +47,8 @@ import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-m
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
-import { rewindHistoryTask, type HelperRewindServices } from "./session-helper-rewind.js";
+import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
+import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
@@ -578,7 +579,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "rewind_session",
     "control",
-    "Rewind another task to before a specific user message from get_chat_history. The owner must confirm every request, including in bypass mode. By default do not stop an active turn and require complete workspace checkpoints. Use restore_files=false for dialogue only. After an uncertain response inspect the original task and files before retrying.",
+    "Rewind another task to before a specific user message from get_chat_history. Use deviceId::sessionId for an authorized computer. The owner must confirm every request, including in bypass mode. By default do not stop an active turn and require complete workspace checkpoints. Use restore_files=false for dialogue only. After an uncertain response inspect the original task and files before retrying.",
     rewindSessionSchema,
     false
   ),
@@ -2764,6 +2765,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           check(); this.#assertHistoryTarget(host, id);
         });
       }
+      if (change.case === "rewind") {
+        if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
+        const services = this.#historyRewind?.();
+        if (!services) return reject(PeerFailure.HOST_NOT_READY);
+        return await receivePeerRewind(this.#store, host, services, id, change.value, origin, () => {
+          check(); this.#assertHistoryTarget(host, id);
+        });
+      }
       if (change.case === "complete") {
         const [item] = (await this.#completeLocalInboxTasks([id], host, check)).changed;
         if (!item) return reject(PeerFailure.RESULT_UNKNOWN);
@@ -2783,6 +2792,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (error instanceof SessionHelperError) {
         switch (error.code) {
           case "REQUEST_CONFLICT": return reject(PeerFailure.REQUEST_CONFLICT);
+          case "TASK_BUSY": return reject(PeerFailure.TASK_BUSY);
+          case "CHECKPOINT_UNAVAILABLE": return reject(PeerFailure.CHECKPOINT_UNAVAILABLE);
+          case "REWIND_INCOMPLETE": return reject(PeerFailure.REWIND_INCOMPLETE);
           case "FORK_FAILED": return reject(PeerFailure.FORK_FAILED);
           case "MODEL_UNAVAILABLE": return reject(PeerFailure.MODEL_UNAVAILABLE);
           case "FORK_UNSUPPORTED_HISTORY": return reject(PeerFailure.FORK_UNSUPPORTED_HISTORY);
@@ -2901,14 +2913,18 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const { ids, device } = inboxBatchIds([parsed.data.session_id], true);
     const id = ids[0]!;
     const { host, connection, assertCurrent } = this.#historyControlOwner(caller, context, signal);
-    if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote history controls are unavailable.");
-    if (caller.id === id) throw new SessionHelperError("PRECONDITION_FAILED", "Rewind a different task to keep the current approval available.");
+    if (device === "local" && caller.id === id) throw new SessionHelperError("PRECONDITION_FAILED", "Rewind a different task to keep the current approval available.");
     const services = this.#historyRewind?.();
     if (!services) throw new SessionHelperError("HOST_NOT_READY", "Rewind confirmation is unavailable.");
-    return rewindHistoryTask(this.#store, host, services, { ...parsed.data, session_id: id }, connection,
-      () => { assertCurrent(); this.#assertHistoryTarget(host, id); },
-      (request, check) => services.approve({ ...request, assertCurrent: check, queueId: context.inputQueueItem!.id,
-        connectionId: connection.id, generation: caller.binding.generation }, signal), signal);
+    const approve = (request: RewindConfirmation, check: () => void) => services.approve({
+      ...request, assertCurrent: check, queueId: context.inputQueueItem!.id,
+      connectionId: connection.id, generation: caller.binding.generation
+    }, signal);
+    const args = { ...parsed.data, session_id: id };
+    if (device !== "local") return rewindPeerHistoryTask(this.#taskControl, device, args, caller.id, connection,
+      assertCurrent, approve, signal);
+    return rewindHistoryTask(this.#store, host, services, args, connection,
+      () => { assertCurrent(); this.#assertHistoryTarget(host, id); }, approve, signal);
   }
 
   #inboxOwnerGuard(host: HelperHost, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {

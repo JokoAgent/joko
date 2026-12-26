@@ -115,6 +115,7 @@ import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./sch
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCapture, type PartnerLearningHostPort } from "./session-host.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
+import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { OperationalWorkspaceSnapshotRepository } from "./operational-workspace-snapshots.js";
 import { WorkspaceChangeSetService } from "./workspace-change-set.js";
 import { DurableWorkspaceRunCapture } from "./workspace-run-capture.js";
@@ -17447,7 +17448,7 @@ describe("SessionHost", () => {
     expect(f.store.listQueueItems({ sessionId: f.sessionId })).toEqual([item]);
   });
 
-  it("adopts a replacement native binding inside the original staged file rewind", async () => {
+  it.each(["local", "paired"])("adopts a replacement native binding inside the original staged file rewind for %s control", async control => {
     const f = await messageNavigationFixture();
     const repository = new OperationalWorkspaceSnapshotRepository(f.store);
     const changes = new WorkspaceChangeSetService({ snapshotDirectory: join(f.directory, "snapshots"), repository });
@@ -17464,7 +17465,11 @@ describe("SessionHost", () => {
     const { preview } = (await changes.previewHistoryRewind(scope))!;
     const restore = { workspaceId, changeSetId: captured.id, previewId: preview.id };
     const original = f.authority.sourceMessage;
-    const operationId = "helper-rewind-" + randomUUID();
+    const peer = control === "paired" ? new PeerHistoryAuthority({
+      serverId: "service", controllerDeviceId: "device", signal: new AbortController().signal
+    }, "a".repeat(64), vi.fn()) : undefined;
+    const token = peer && historyScopeDigest([peer.id, randomUUID()]);
+    const operationId = peer ? "peer-rewind-" + token : "helper-rewind-" + randomUUID();
     const replacement = { opaqueRef: "managed://checkpoint-branch", nativeSessionId: "checkpoint-branch", generation: f.binding.generation + 1 };
     vi.spyOn(f.host, "historyWorkspaceScope").mockReturnValue(scope);
     const navigate = vi.spyOn(f.adapter, "navigateTree").mockImplementation(async (_target, _summary, _context, _instructions, authority) => {
@@ -17473,11 +17478,11 @@ describe("SessionHost", () => {
       f.adapter.history = { events: [f.before], activeEntryId: "before-original" };
       return { kind: "replacement", binding: replacement, nativeHistory: f.adapter.history };
     });
-    const body = { payload: { case: "navigateSessionBranch", value: { sessionId: f.sessionId,
+    const body = { ...(peer && { peerHistoryOwner: peer.id, peerRewindToken: token }), payload: { case: "navigateSessionBranch", value: { sessionId: f.sessionId,
       sourceMessageId: original.messageId, sourceEventId: original.eventId, generation: f.binding.generation,
       target: f.target, historyFileRestore: restore } } };
     const rewind = () => f.host.navigateTree(f.sessionId, f.target, false, undefined, f.binding.generation, {
-      ...f.authority, operationId, sourceMessage: { messageId: original.messageId, eventId: original.eventId },
+      ...f.authority, connection: peer ?? f.connection, operationId, sourceMessage: { messageId: original.messageId, eventId: original.eventId },
       files: { ...restore, changes, assertWorkspace: current => { expect(current).toEqual(scope); } },
       protocol: { kind: "connect", body, precondition: () => undefined }
     });
@@ -17487,6 +17492,7 @@ describe("SessionHost", () => {
     expect(execution.value).toMatchObject({ accepted: true, resultCase: "acknowledgement" });
     expect(f.store.getSession(f.sessionId).descriptor.binding).toEqual(replacement);
     expect(f.store.findNativeSessionDerivation(operationId)?.productAdoptedAt).toBeDefined();
+    expect(f.store.getOperation(operationId).connectionId).toBe(peer ? undefined : f.connection.id);
     expect(repository.historyCommitState(operationId, preview.id)).toBe("committed");
     expect(await readFile(path, "utf8")).toBe("before");
     expect((await rewind()).replayed).toBe(true);

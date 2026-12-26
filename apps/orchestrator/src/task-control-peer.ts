@@ -3,7 +3,8 @@ import { create, equals, fromBinary, isMessage, toBinary } from "@bufbuild/proto
 import {
   DevicePeerCapabilityKind, DevicePeerCommandSchema, DevicePeerEffectKind, DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod,
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
-  type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest
+  type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
+  type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
@@ -12,7 +13,7 @@ import type { DevicePeerOwner } from "./device-peer-owner.js";
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" }>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" }>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -20,12 +21,18 @@ export interface PeerTaskOrigin {
   readonly serverId: string;
   readonly controllerDeviceId: string;
   readonly signal: AbortSignal;
+  readonly route?: AbortSignal;
 }
 export type ExecutePeerTaskChange = (sessionId: string, change: PeerTaskCommand, assertCurrent: () => void,
   origin?: PeerTaskOrigin) => Promise<TaskChangeResult>;
 export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string) => {
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
+  rewind?: {
+    assertCurrent(): void;
+    preview(id: string, input: TaskControlPeerRewind, signal?: AbortSignal): Promise<TaskControlPeerRewindPreview>;
+    confirm(id: string, input: TaskControlPeerRewind, signal?: AbortSignal): Promise<TaskControlPeerRewindReceipt>;
+  };
 };
 
 const errors = {
@@ -38,6 +45,9 @@ const errors = {
   FORK_FAILED: "The original fork failed.",
   MODEL_UNAVAILABLE: "The selected model is unavailable on the task computer.",
   FORK_UNSUPPORTED_HISTORY: "Choose a settled native message or an explicit handoff model.",
+  TASK_BUSY: "The remote task still has active or queued work.",
+  CHECKPOINT_UNAVAILABLE: "The task computer could not confirm a complete workspace checkpoint.",
+  REWIND_INCOMPLETE: "The original turn may have stopped. Inspect the remote task and files before retrying.",
   INVALID_ARGS: "The remote computer rejected the task parameters.",
   PERMISSION_DENIED: "The task is not available for remote control.",
   NOT_FOUND: "The remote task was not found.",
@@ -59,6 +69,9 @@ function failure(code: Failure) {
     case Failure.FORK_FAILED: return new TaskControlError("FORK_FAILED");
     case Failure.MODEL_UNAVAILABLE: return new TaskControlError("MODEL_UNAVAILABLE");
     case Failure.FORK_UNSUPPORTED_HISTORY: return new TaskControlError("FORK_UNSUPPORTED_HISTORY");
+    case Failure.TASK_BUSY: return new TaskControlError("TASK_BUSY");
+    case Failure.CHECKPOINT_UNAVAILABLE: return new TaskControlError("CHECKPOINT_UNAVAILABLE");
+    case Failure.REWIND_INCOMPLETE: return new TaskControlError("REWIND_INCOMPLETE");
     default: return new TaskControlError("REMOTE_RESULT_UNKNOWN");
   }
 }
@@ -77,11 +90,18 @@ function validFork(input: TaskControlPeerFork): boolean {
       && (target.speed.case !== "ultrafast" || target.speed.value));
 }
 
+function validRewind(input: TaskControlPeerRewind): boolean {
+  return !input.$unknown?.length && /^[a-f0-9]{64}$/u.test(input.ownerScope) && identifier(input.eventId, 512)
+    && input.restoreFiles !== undefined && (input.action.case === "preview" && input.action.value
+      || input.action.case === "confirm" && uuid.test(input.action.value));
+}
+
 function validRequest(request: TaskControlPeerRequest): request is TaskControlPeerRequest & { change: PeerTaskCommand } {
   const { sessionId, change } = request;
   return !request.$unknown?.length && uuid.test(request.requestId) && localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
       || change.case === "fork" && validFork(change.value)
+      || change.case === "rewind" && validRewind(change.value)
       || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
       || change.case === "snoozedUntilMs" && change.value > 0n && change.value <= 8_640_000_000_000_000n);
 }
@@ -91,6 +111,15 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
   if (request.change.case === "fork") return result.case === "forked" && !result.value.$unknown?.length
     && localTask(result.value.sessionId) && result.value.sessionId !== request.sessionId
     && result.value.historyHandoff === !!request.change.value.target;
+  if (request.change.case === "rewind") {
+    const action = request.change.value;
+    if (action.action.case === "preview") return result.case === "rewindPreview" && !result.value.$unknown?.length
+      && uuid.test(result.value.token) && result.value.title.length <= 8192 && !result.value.title.includes("\0")
+      && result.value.emittedAtMs > 0n && result.value.emittedAtMs <= 8_640_000_000_000_000n
+      && (!result.value.stop || action.stopIfRunning) && (result.value.fileCount !== undefined) === (!!action.restoreFiles && !result.value.stop);
+    return result.case === "rewound" && !result.value.$unknown?.length && result.value.sessionId === request.sessionId
+      && (!result.value.stopped || action.stopIfRunning) && (!!action.restoreFiles || result.value.filesRestored === 0);
+  }
   return result.case === "changed" && confirmed(request.change, result.value);
 }
 
@@ -162,6 +191,24 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
         const result = await send(id, { case: "fork", value }, signal);
         if (result.case !== "forked") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
+      },
+      rewind: {
+        assertCurrent() {
+          try { authority.assertCurrent(required); }
+          catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
+        },
+        async preview(id, value, signal) {
+          if (value.action.case !== "preview") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "rewind", value }, signal);
+          if (result.case !== "rewindPreview") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
+        },
+        async confirm(id, value, signal) {
+          if (value.action.case !== "confirm") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "rewind", value }, signal);
+          if (result.case !== "rewound") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
+        }
       }
     };
   };
@@ -185,7 +232,8 @@ export function withTaskControlPeerPort(base: DevicePeerNativeAgentPort, execute
       const original = fromBinary(TaskControlPeerRequestSchema, bytes);
       if (!validRequest(original)) throw new TaskControlError("INVALID_ARGS");
       const result = await execute(original.sessionId, original.change, assertCurrent, controllerServerId ? {
-        serverId: controllerServerId, controllerDeviceId: principal.controllerDeviceId, signal: AbortSignal.any([signal, lifetime.signal])
+        serverId: controllerServerId, controllerDeviceId: principal.controllerDeviceId, route: lifetime.signal,
+        signal: AbortSignal.any([signal, lifetime.signal])
       } : undefined);
       assertCurrent();
       if (!validResult(original, result)) throw failure(Failure.RESULT_UNKNOWN);

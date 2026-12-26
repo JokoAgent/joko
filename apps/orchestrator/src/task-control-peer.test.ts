@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
-  TaskControlPeerForkSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
+  TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
 import { expect, it, vi } from "vitest";
@@ -115,6 +115,45 @@ it("binds a fork and its lookup to the original message, request, model, route a
   expect(peer.methods.dispatch).toHaveBeenCalledTimes(6);
   peer.revoke();
   await expect(fork("source", value)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+});
+
+it("binds both rewind phases to the original arguments, validates the stop and file receipts and never changes route", async () => {
+  const peer = route();
+  const review = peer.open().rewind!;
+  const token = randomUUID(), id = "target";
+  const request = create(TaskControlPeerRewindSchema, { ownerScope: "a".repeat(64), eventId: "prompt", restoreFiles: true,
+    action: { case: "preview", value: true } });
+  const confirm = create(TaskControlPeerRewindSchema, { ...request, action: { case: "confirm", value: token } });
+  const preview = { case: "rewindPreview" as const, value: { token, emittedAtMs: 2000n, title: "title", fileCount: 2 } };
+  const applied = { case: "rewound" as const, value: { sessionId: id, filesRestored: 2 } };
+  peer.response.mockImplementation(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: original.change.case === "rewind" && original.change.value.action.case === "preview" ? preview : applied
+  })));
+  await expect(review.preview(id, request)).resolves.toMatchObject(preview.value);
+  await expect(review.confirm(id, confirm)).resolves.toMatchObject(applied.value);
+  expect(peer.methods.capture).toHaveBeenCalledOnce();
+  for (const bad of [confirm, create(TaskControlPeerRewindSchema, { ...request, restoreFiles: undefined }),
+    create(TaskControlPeerRewindSchema, { ...request, action: { case: "preview", value: false } })]) {
+    await expect(review.preview(id, bad)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  }
+  await expect(review.confirm(id, request)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(peer.methods.dispatch).toHaveBeenCalledTimes(2);
+  for (const value of [{ ...preview.value, token: "invalid" }, { ...preview.value, stop: true }, { ...preview.value, fileCount: undefined }]) {
+    peer.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { ...preview, value }
+    })));
+    await expect(review.preview(id, request)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  for (const value of [{ ...applied.value, sessionId: "other" }, { ...applied.value, stopped: true }]) {
+    peer.response.mockImplementationOnce(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { ...applied, value }
+    })));
+    await expect(review.confirm(id, confirm)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  peer.revoke();
+  expect(() => review.assertCurrent()).toThrow(expect.objectContaining({ code: "REMOTE_ACCESS_REVOKED" }));
+  await expect(review.confirm(id, confirm)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+  expect(peer.methods.dispatch).toHaveBeenCalledTimes(7);
 });
 
 it("binds the write to the authenticated controller and retires a delayed result with the receiving port", async () => {

@@ -38,7 +38,7 @@ export function claimHistoryEffect<T>(store: OperationalStore, authority: Histor
   }
   authority.assertCurrent();
   if (!input.body || typeof input.body !== "object" || !("peerHistoryOwner" in input.body) || input.body.peerHistoryOwner !== authority.id
-    || !["forkSession", "fork_session", "fork_history_session"].includes(input.kind)) {
+    || !["forkSession", "fork_session", "fork_history_session", "navigateSessionBranch", "abortRun"].includes(input.kind)) {
     throw new AuthorizationError("The operation does not belong to this task controller.");
   }
   return store.claimDeferredEffectOperation<T>(input, current => { authority.assertCurrent(); validate?.(current); });

@@ -72,6 +72,7 @@ message TaskControlPeerRequest {
     bool snoozed_indefinitely = 7;
     bool wake = 8;
     TaskControlPeerFork fork = 9;
+    TaskControlPeerRewind rewind = 10;
   }
 }
 
@@ -81,6 +82,8 @@ message TaskControlPeerReceipt {
     TaskControlPeerChange changed = 2;
     TaskControlPeerFailure failure = 3;
     TaskControlPeerForkReceipt forked = 4;
+    TaskControlPeerRewindPreview rewind_preview = 5;
+    TaskControlPeerRewindReceipt rewound = 6;
   }
 }
 
@@ -110,6 +113,33 @@ message TaskControlPeerForkReceipt {
   bool history_handoff = 2;
 }
 
+// Only the originating task host asks for approval. A commit must consume
+// the same route's short-lived preview with the exact original parameters.
+message TaskControlPeerRewind {
+  string owner_scope = 1;
+  string event_id = 2;
+  bool stop_if_running = 3;
+  optional bool restore_files = 4;
+  oneof action {
+    bool preview = 5;
+    string confirm = 6;
+  }
+}
+
+message TaskControlPeerRewindPreview {
+  string token = 1;
+  string title = 2;
+  uint64 emitted_at_ms = 3;
+  bool stop = 4;
+  optional uint32 file_count = 5;
+}
+
+message TaskControlPeerRewindReceipt {
+  string session_id = 1;
+  bool stopped = 2;
+  uint32 files_restored = 3;
+}
+
 message TaskControlPeerChange {
   optional string title = 1;
   string working_directory = 2;
@@ -135,6 +165,9 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_FORK_FAILED = 8;
   TASK_CONTROL_PEER_FAILURE_MODEL_UNAVAILABLE = 9;
   TASK_CONTROL_PEER_FAILURE_FORK_UNSUPPORTED_HISTORY = 10;
+  TASK_CONTROL_PEER_FAILURE_TASK_BUSY = 11;
+  TASK_CONTROL_PEER_FAILURE_CHECKPOINT_UNAVAILABLE = 12;
+  TASK_CONTROL_PEER_FAILURE_REWIND_INCOMPLETE = 13;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

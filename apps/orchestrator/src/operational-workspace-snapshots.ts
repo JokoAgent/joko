@@ -67,7 +67,13 @@ export class OperationalWorkspaceSnapshotRepository implements WorkspaceSnapshot
 
   private historyOperation(operationId: string, previewId: string) {
     const operation = this.#store.findOperation(operationId);
-    if (operation?.kind !== "navigateSessionBranch" || !operation.connectionId || operation.completionMode !== "external_effect") return undefined;
+    if (operation?.kind !== "navigateSessionBranch" || operation.completionMode !== "external_effect") return undefined;
+    if (!operation.connectionId) {
+      const owner = operation.body as { peerHistoryOwner?: unknown; peerRewindToken?: unknown };
+      if (typeof owner?.peerHistoryOwner !== "string" || !/^[a-f0-9]{64}$/u.test(owner.peerHistoryOwner)
+        || typeof owner.peerRewindToken !== "string" || !/^[a-f0-9]{64}$/u.test(owner.peerRewindToken)
+        || operationId !== "peer-rewind-" + owner.peerRewindToken) return undefined;
+    }
     const preview = this.#store.findSetting<RewindPreviewRecord>(SCOPE, SCOPE_ID, PREVIEW_PREFIX + previewId)?.value;
     const body = operation.body as { payload?: { case?: string; value?: { sessionId?: string;
       historyFileRestore?: { workspaceId?: string; changeSetId?: string; previewId?: string } } } };

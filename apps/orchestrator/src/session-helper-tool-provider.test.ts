@@ -3,6 +3,8 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { create } from "@bufbuild/protobuf";
+import { TaskControlPeerFailure, TaskControlPeerRewindSchema, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +19,8 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
+import { PeerHistoryAuthority } from "./history-operation-authority.js";
+import { TaskControlError, type PeerTaskOrigin } from "./task-control-peer.js";
 import type { HelperRewindServices } from "./session-helper-rewind.js";
 import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
 
@@ -505,6 +509,84 @@ describe("SessionHelperToolBridgeProvider", () => {
     } finally { await sessions.dispose(); }
   });
 
+  it("redeems the original paired checkpoint once, after local consent, without borrowing a receiving connection", async () => {
+    const { store, hostState } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const approve = vi.fn<HelperRewindServices["approve"]>(async () => false);
+    const files = { workspaceId: "project", changeSetId: "checkpoint", previewId: "preview", assertWorkspace: vi.fn() };
+    const previewMessageRewindFiles = vi.fn(async () => ({ files, count: 2 }));
+    const navigateTree = vi.fn(async () => ({}));
+    let fence = "initial";
+    const host = { ...hostState, previewMessageRewindFiles, navigateTree, rewindMessageHistory: vi.fn(),
+      messageRewindBoundary: () => ({ target: { kind: "native_entry", entryId: "parent" }, fence }),
+      assertSessionLifecycleIdle: vi.fn(), mutate: vi.fn(), isOwnerRunInput: () => true,
+      captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+      route: new AbortController().signal };
+    const remote = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
+      historyRewind: () => ({ approve: () => { throw new Error("Do not ask on the receiver"); },
+        workspaces: { listRegistrations: () => [] }, changes: {} as HelperRewindServices["changes"] }) });
+    const receive = (id: string, value: TaskControlPeerRewind, source: PeerTaskOrigin = origin) =>
+      remote.executeRemoteTaskChange(id, { case: "rewind", value }, vi.fn(), source);
+    const assertCurrent = vi.fn();
+    const preview = vi.fn(async (id: string, value: TaskControlPeerRewind) => {
+      const reading = new AbortController();
+      const result = await receive(id, value, { ...origin, signal: reading.signal });
+      reading.abort();
+      if (result.case !== "rewindPreview") throw new TaskControlError("CHECKPOINT_UNAVAILABLE");
+      return result.value;
+    });
+    const confirm = vi.fn(async (id: string, value: TaskControlPeerRewind) => {
+      const result = await receive(id, value);
+      if (result.case !== "rewound") throw new TaskControlError("PRECONDITION_FAILED");
+      return result.value;
+    });
+    const taskControl = vi.fn(() => ({ apply: vi.fn(), rewind: { assertCurrent, preview, confirm } }));
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, taskControl,
+      historyRewind: () => ({ approve, workspaces: { listRegistrations: () => [] }, changes: {} as HelperRewindServices["changes"] }) });
+    appendMessage(store, "prompt", "session-a", "user", "First", NOW + 100);
+    const args = { session_id: "away::session-a", message_client_id: "prompt" };
+    const rewind = () => callNested(provider, "rewind_session", args, input);
+    expect(errorData(await rewind())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: args.session_id, eventId: "prompt",
+      generation: 7, queueId: "owner-input", connectionId: connection.id, stop: false, restoreFiles: true, fileCount: 2 }), undefined);
+    expect(approve.mock.calls[0]![0]).not.toHaveProperty("token");
+    approve.mockImplementationOnce(async () => {
+      assertCurrent.mockImplementationOnce(() => { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); });
+      return true;
+    });
+    expect(errorData(await rewind())).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(confirm).not.toHaveBeenCalled();
+    approve.mockImplementationOnce(async () => { fence = "changed"; return true; });
+    expect(errorData(await rewind())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(navigateTree).not.toHaveBeenCalled();
+    const rejected = { case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED };
+    approve.mockImplementationOnce(async () => {
+      const [id, request] = preview.mock.calls.at(-1)!;
+      const token = (await preview.mock.results.at(-1)!.value).token;
+      const value = create(TaskControlPeerRewindSchema, { ...request, action: { case: "confirm", value: token } });
+      for (const other of [{ controllerDeviceId: "other" }, { serverId: "other" }, { route: new AbortController().signal }]) {
+        expect(await receive(id, value, { ...origin, ...other })).toEqual(rejected);
+      }
+      for (const other of [{ restoreFiles: false }, { stopIfRunning: true }, { eventId: "later" }, { ownerScope: "b".repeat(64) }]) {
+        expect(await receive(id, create(TaskControlPeerRewindSchema, { ...value, ...other }))).toEqual(rejected);
+      }
+      return true;
+    });
+    expect(resultData(await rewind())).toEqual({ session_id: args.session_id, stopped: false, files_restored: 2 });
+    expect(taskControl).toHaveBeenCalledTimes(4);
+    expect(taskControl).toHaveBeenLastCalledWith(connection, "away");
+    expect(previewMessageRewindFiles).toHaveBeenCalledTimes(4);
+    expect(navigateTree).toHaveBeenCalledExactlyOnceWith("session-a", expect.objectContaining({ entryId: "parent" }), false, undefined, 7,
+      expect.objectContaining({ connection: expect.any(PeerHistoryAuthority), operationId: expect.stringMatching(/^peer-rewind-[a-f0-9]{64}$/u),
+        files: expect.objectContaining({ previewId: "preview" }) }));
+    for (const [id, request] of confirm.mock.calls) expect(await receive(id, request)).toEqual(rejected);
+    expect(navigateTree).toHaveBeenCalledOnce();
+    expect(hostState.abort).not.toHaveBeenCalled();
+  });
+
   it("confirms each rewind on the original input, fences late changes and never silently drops a requested checkpoint", async () => {
     const { store, hostState } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
@@ -541,7 +623,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     approve.mockResolvedValueOnce(true);
     expect(resultData(await rewind())).toEqual({ session_id: "session-a", stopped: false, files_restored: 2 });
     expect(navigateTree).toHaveBeenCalledExactlyOnceWith("session-a", native, false, undefined, 7,
-      expect.objectContaining({ files, connection, sourceMessage: expect.objectContaining({ eventId: "prompt" }) }));
+      expect.objectContaining({ files: { ...files, assertWorkspace: expect.any(Function) }, connection, sourceMessage: expect.objectContaining({ eventId: "prompt" }) }));
     expect(approve).toHaveBeenCalledTimes(2);
     messageRewindBoundary.mockReturnValue({ fence: "old-generation" });
     approve.mockResolvedValueOnce(true);
@@ -561,7 +643,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(approve).toHaveBeenCalledTimes(5);
   });
 
-  it("stops only the confirmed owner attempt and waits for settlement before navigating", async () => {
+  it.each(["local", "paired", "changed"])("stops only the confirmed owner attempt and waits for settlement before navigating (%s)", async mode => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const sessions = new SessionHost(store, new ArtifactStore({ rootDirectory: join(roots.base, "artifacts"),
       repository: new OperationalArtifactRepository(store), ingestRoots: [] }), []);
@@ -600,6 +682,35 @@ describe("SessionHelperToolBridgeProvider", () => {
         messageRewindBoundary: () => ({ target: { kind: "native_entry", entryId: "prior" }, fence: "current" }) };
       const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
         historyRewind: () => ({ approve, workspaces: { listRegistrations: () => [] }, changes: {} as HelperRewindServices["changes"] }) });
+      if (mode !== "local") {
+        const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+          route: new AbortController().signal };
+        const peer = (action: TaskControlPeerRewind["action"]) => provider.executeRemoteTaskChange(sessionId, {
+          case: "rewind", value: create(TaskControlPeerRewindSchema, { ownerScope: "c".repeat(64), eventId: "previous",
+            stopIfRunning: true, restoreFiles: false, action })
+        }, vi.fn(), origin);
+        const plan = await peer({ case: "preview", value: true });
+        if (plan.case !== "rewindPreview") throw new Error("Missing stop preview.");
+        expect(plan.value.stop).toBe(true);
+        expect(plan.value.fileCount).toBeUndefined();
+        expect(abort).not.toHaveBeenCalled();
+        const confirm = { case: "confirm" as const, value: plan.value.token };
+        if (mode === "changed") {
+          store.finishAttempt(attemptId);
+          store.updateQueueState({ queueItemId, state: "cancelled", traceId: "cancelled" });
+          store.updateRunState({ runId, state: "aborted", endedAt: Date.now(), traceId: "aborted" });
+          expect(await peer(confirm)).toEqual({ case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED });
+          expect(abort).not.toHaveBeenCalled();
+          expect(navigateTree).not.toHaveBeenCalled();
+        } else {
+          expect(await peer(confirm)).toMatchObject({ case: "rewound", value: { sessionId, stopped: true, filesRestored: 0 } });
+          expect(await peer(confirm)).toEqual({ case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED });
+          expect(abort).toHaveBeenCalledExactlyOnceWith(sessionId, runId, expect.any(Function), { ownerStop: true });
+          expect(navigateTree).toHaveBeenCalledOnce();
+        }
+        expect(approve).not.toHaveBeenCalled();
+        return;
+      }
       const rewind = (stop = false) => callNested(provider, "rewind_session", {
         session_id: sessionId, message_client_id: "previous", restore_files: false, ...(stop && { stop_if_running: true })
       }, input);
