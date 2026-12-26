@@ -205,22 +205,31 @@ export class TaskModelGroups {
   }
 
   localFallbacks(groupId: string): SessionRuntimeProfile[] | undefined {
+    return this.localFallbackReader()(groupId);
+  }
+
+  /** Reuse one read-only directory while projecting a whole catalog. The
+   * scheduler still checks live revisions and availability at admission. */
+  localFallbackReader(): (groupId: string) => SessionRuntimeProfile[] | undefined {
     const { groups } = this.config;
     const sources = this.options.directory.sources(), routes = this.providerRoutes(sources);
-    const route = routes.get(groupId);
-    const original = groups.find(group => group.groupId === groupId) ?? (route && routeGroup(route));
-    if (!original) return undefined;
-    const effective = scheduledGroup(original, groups, new Date(this.options.now()).getHours());
-    const reachable = new Set([original]);
-    for (const group of reachable) for (const window of group.schedules) {
-      const next = groups.find(item => item.groupId === window.useGroupId);
-      if (next) reachable.add(next);
-    }
-    return [effective, ...[...reachable].filter(group => group !== effective)].flatMap(group =>
-      candidateMembers(group, sources, routes).flatMap(members =>
-        members.flatMap(({ source, model }) => source.kind === "local" && source.available && this.modelEnabled(source, model)
-          ? [{ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false,
-            ...(model.thinkingLevels.includes(group.effortId) ? { effort: group.effortId } : {}) }] : [])));
+    const hour = new Date(this.options.now()).getHours();
+    return groupId => {
+      const route = routes.get(groupId);
+      const original = groups.find(group => group.groupId === groupId) ?? (route && routeGroup(route));
+      if (!original) return undefined;
+      const effective = scheduledGroup(original, groups, hour);
+      const reachable = new Set([original]);
+      for (const group of reachable) for (const window of group.schedules) {
+        const next = groups.find(item => item.groupId === window.useGroupId);
+        if (next) reachable.add(next);
+      }
+      return [effective, ...[...reachable].filter(group => group !== effective)].flatMap(group =>
+        candidateMembers(group, sources, routes).flatMap(members =>
+          members.flatMap(({ source, model }) => source.kind === "local" && source.available && this.modelEnabled(source, model)
+            ? [{ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false,
+              ...(model.thinkingLevels.includes(group.effortId) ? { effort: group.effortId } : {}) }] : [])));
+    };
   }
 
   save(expectedRevision: bigint, input: readonly contract.TaskModelGroup[]): contract.TaskModelGroupConfig {

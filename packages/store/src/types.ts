@@ -2438,7 +2438,7 @@ export interface RecordUsageObservationInput extends UsageTokenTotals {
   readonly priorSourceId?: string;
   readonly currencyCode?: string;
   /** Service-owned Run attribution, committed atomically with the source cursor. */
-  readonly runUsage?: { readonly runId: RunId; readonly currencyCode?: string; readonly tokensComplete?: boolean };
+  readonly runUsage?: { readonly runId: RunId; readonly currencyCode?: string; readonly tokensComplete?: boolean; readonly modelGroupId?: string };
 }
 
 export interface UsageObservationResult extends UsageTokenTotals {
@@ -2447,6 +2447,21 @@ export interface UsageObservationResult extends UsageTokenTotals {
   readonly costComplete: boolean;
   readonly estimated: boolean;
   readonly day: string;
+}
+
+export interface RunModelRoute {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly modelGroupId?: string;
+}
+
+export interface RunModelActivity {
+  readonly sessionId: SessionId;
+  readonly automated: boolean;
+  readonly at: UnixMillis;
+  readonly routes: readonly RunModelRoute[];
+  readonly incomplete: boolean;
 }
 
 export interface UsageLedgerQuery {

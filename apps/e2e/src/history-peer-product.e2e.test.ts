@@ -310,9 +310,10 @@ it("follows a real Pi helper search to the exact operation schema without perfor
   } finally { await fixture.close(); }
 });
 
-it.each(["direct", "group"] as const)("creates one real Pi task from a discovered %s option and binds its first input", { timeout: 120_000 }, async mode => {
+it.each(["direct", "group", "catalog"] as const)("creates one real Pi task from a discovered %s option and binds its first input", { timeout: 120_000 }, async mode => {
   const replies: { ok: boolean; data?: {
     tool?: { create_options?: { choices: { select: Record<string, string> }[] } };
+    choices?: { select: Record<string, string> }[];
     target_session_id?: string; queued_message_id?: string;
   } }[] = [];
   const groupId = "review-routes";
@@ -323,10 +324,12 @@ it.each(["direct", "group"] as const)("creates one real Pi task from a discovere
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content));
       else if (replies.length) return { kind: "text", text: "The selected source answered the delegated task." };
+      if (!replies.length && mode === "catalog") return tool("list_available_models", { query: REAL_PI_MODEL_ID, agent: "pi", days: 7 });
       if (!replies.length) return { kind: "tool", name: "mcp__joko_session_helper__list_tools",
         arguments: { name: "send_to_session" }, callId: `options-${randomUUID()}` };
       if (replies.length === 1) {
-        selected = replies[0]?.data?.tool?.create_options?.choices.find(({ select }) => mode === "group"
+        const choices = mode === "catalog" ? replies[0]?.data?.choices : replies[0]?.data?.tool?.create_options?.choices;
+        selected = choices?.find(({ select }) => mode === "group"
           ? select["model_group"] === groupId : select["provider_id"] === REAL_PI_PROVIDER_ID && select["model"] === REAL_PI_MODEL_ID)?.select;
         if (selected) return tool("send_to_session", { ...selected, message: "Verify my delegated work.", title: "Delegated work" });
       }
@@ -350,7 +353,10 @@ it.each(["direct", "group"] as const)("creates one real Pi task from a discovere
     expect((await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(id, generation, "Start a delegated task using a listed creation option."))).state).toBe(OperationState.SUCCEEDED);
     await waitFor(async () => replies.length, count => count > 0, "the current real model options", 30_000);
-    expect(replies[0]).toMatchObject({ ok: true, data: { tool: { create_options: { device: "local", provider_device_id: "local" } } } });
+    const location = { device: "local", provider_device_id: "local" };
+    expect(replies[0]).toMatchObject({ ok: true, data: mode === "catalog"
+      ? { ...location, query: REAL_PI_MODEL_ID, activity: { days: 7 }, members: expect.any(Object), sources: expect.any(Object) }
+      : { tool: { create_options: location } } });
     expect(selected).toEqual(mode === "group" ? { model_group: groupId }
       : { agent_kind: "pi", provider_device_id: "local", provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID });
     await waitFor(async () => replies.length, count => count === 2, "the admitted task receipt", 30_000);

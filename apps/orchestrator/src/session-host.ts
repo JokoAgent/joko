@@ -139,7 +139,7 @@ import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderGroupSessionPort, ProviderGroupRecoveryLease, ProviderGroupRecoveryHandoff } from "./provider-group-service.js";
 import type { ProviderGroupAssignment } from "./provider-group-router.js";
 import { PROVIDER_GROUP_SUPERSEDED_ERROR, ProviderGroupUnavailableError, decideProviderGroupFailure, providerGroupFailureSignals } from "./provider-group-failure-policy.js";
-import type { TaskModelGroupAssignment } from "./task-model-groups.js";
+import { boundTaskModelGroupId, type TaskModelGroupAssignment } from "./task-model-groups.js";
 import { subscriptionFastAllowed, subscriptionSpeedCatalog } from "./provider-fast-policy.js";
 import type { InputHandoffTaskScope } from "./input-handoff/coordinator.js";
 import { operationBodyHash } from "@joko/store";
@@ -22628,6 +22628,8 @@ export class SessionHost {
     // ACP usage_update describes the context window. Only the prompt receipt measures the Run.
     const contextOnly = backend.adapterKind === ACP_ENGINE_KIND && native?.sourceId === session.descriptor.binding.opaqueRef
       && usage.contextTokens !== undefined && !native.tokensComplete && usage.totalTokens === 0;
+    const modelGroupId = runUsageId && !contextOnly && boundTaskModelGroupId(store, session.descriptor.id,
+      { backendId: session.descriptor.backendId, providerId, modelId });
     const result = store.recordUsageObservation({
       ownerId: this.#usageOwnerId,
       sessionId: session.descriptor.id,
@@ -22658,6 +22660,7 @@ export class SessionHost {
         ? !unpricedReferenceDelta
         : native?.costComplete ?? childAccounting?.costComplete }),
       ...(runUsageId === undefined || contextOnly ? {} : { runUsage: { runId: runUsageId,
+        ...(modelGroupId ? { modelGroupId } : {}),
         tokensComplete: native?.tokensComplete ?? childAccounting?.tokensComplete ?? true,
         ...(runCurrencyCode === undefined ? {} : { currencyCode: runCurrencyCode }) } }),
       currencyCode

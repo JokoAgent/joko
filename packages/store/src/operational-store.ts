@@ -332,6 +332,8 @@ import type {
   TaskTagRecord,
   TaskTagSessionPage,
   RecordUsageObservationInput,
+  RunModelActivity,
+  RunModelRoute,
   UsageLedgerDailyRecord,
   UsageLedgerQuery,
   UsageLedgerSummary,
@@ -22544,8 +22546,53 @@ export class OperationalStore {
       const result = { changed, ...delta, costMicros, costComplete, estimated, day };
       if (input.runUsage !== undefined && (changed || input.runUsage.tokensComplete === false || input.observedCostComplete === false)) {
         this.recordRunUsage(input.runUsage.runId, result, input.runUsage.currencyCode, generation, input.runUsage.tokensComplete !== false);
+        if (delta.totalTokens > 0) {
+          const route = { backendId, providerId, modelId, ...(input.runUsage.modelGroupId ? { modelGroupId: input.runUsage.modelGroupId } : {}) };
+          this.recordRunModelRoute(sessionId, input.runUsage.runId, ownerId, route);
+        }
       }
       return result;
+    });
+  }
+
+  /** One metered occurrence per route per Run. A replay, a streaming update
+   * or a later Session model change must never count as a second selection. */
+  private recordRunModelRoute(sessionId: string, runId: string, ownerId: string, route: RunModelRoute): void {
+    const key = `run.models:${runId}`;
+    const saved = this.findSetting<{ version: number; ownerId: string; routes: RunModelRoute[]; incomplete: boolean }>("session", sessionId, key)?.value;
+    if (saved && (saved.version !== 1 || saved.ownerId !== ownerId || !Array.isArray(saved.routes))) return;
+    const routes = saved?.routes ?? [];
+    if (saved?.incomplete || routes.some(row => row.backendId === route.backendId && row.providerId === route.providerId
+      && row.modelId === route.modelId && row.modelGroupId === route.modelGroupId)) return;
+    const incomplete = routes.length >= 32;
+    this.setSetting("session", sessionId, key, { version: 1, ownerId, routes: incomplete ? routes : [...routes, route], incomplete });
+  }
+
+  /** Only report the metered reply still attached to its original Run.
+   * Older Runs without a model receipt cannot be inferred from today's task. */
+  listRunModelActivity(owner: string, from: number, through: number): readonly RunModelActivity[] {
+    this.assertOpen();
+    const ownerId = usageIdentity(owner, "usage owner ID", 256, false);
+    const rows = this.database.prepare(`
+      SELECT r.session_id, r.source, event.emitted_at, models.value_json
+      FROM settings AS models
+      JOIN runs AS r ON r.id = substr(models.key, 12) AND r.session_id = models.scope_id
+      JOIN product_sessions AS task ON task.id = r.session_id AND task.deleted_at IS NULL AND task.hidden = 0
+      JOIN settings AS usage ON usage.scope_type = 'session' AND usage.scope_id = r.session_id AND usage.key = 'run.usage:' || r.id
+      JOIN events AS event ON event.id = json_extract(usage.value_json, '$.completionEventId')
+        AND event.session_id = r.session_id AND event.run_id = r.id
+      LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+      WHERE models.scope_type = 'session' AND models.key GLOB 'run.models:*'
+        AND json_extract(models.value_json, '$.ownerId') = ? AND json_extract(models.value_json, '$.version') = 1
+        AND tombstone.event_id IS NULL AND event.emitted_at BETWEEN ? AND ?
+        AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'
+        AND json_extract(event.payload_json, '$.payload.role') = 'assistant'
+      ORDER BY event.emitted_at DESC, event.global_cursor DESC LIMIT 601
+    `).all(ownerId, safeUsageInteger(from, "activity start"), safeUsageInteger(through, "activity end"));
+    return rows.map(row => {
+      const { routes, incomplete } = parseJson<{ routes: RunModelRoute[]; incomplete: boolean }>(stringValue(row["value_json"]));
+      return { sessionId: stringValue(row["session_id"]), automated: row["source"] === "schedule",
+        at: numberValue(row["emitted_at"]), routes, incomplete };
     });
   }
 

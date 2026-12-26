@@ -622,6 +622,40 @@ describe("OperationalStore", () => {
     expect(f.store.recordUsageObservation({ ...migrated, measuredAt: 2002 })).toMatchObject({ changed: false });
   });
 
+  it("counts metered models once per public reply and forgets the sample after its original message is removed", () => {
+    const f = createFixture();
+    const sessionId = "session-1", runId = "run-1", ownerId = "owner-1";
+    const observe = (sourceId: string, modelId: string, count: number) => f.store.recordUsageObservation({
+      ownerId, sessionId, sourceId, generation: 0, backendId: "pi", providerId: "provider-1", modelId,
+      measuredAt: 1000 + count, inputTokens: count, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: count,
+      runUsage: { runId, ...(modelId === "first" ? { modelGroupId: "review" } : {}) }
+    });
+    const reply = (id: string, text: string) => f.store.appendEvent({ id, backendId: "pi", targetId: "target-1", sessionId, runId,
+      generation: 0, traceId: id, payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] } });
+    const read = () => f.store.listRunModelActivity(ownerId, 0, Number.MAX_SAFE_INTEGER);
+    observe("a", "first", 1);
+    observe("a", "first", 1);
+    observe("a", "first", 3);
+    reply("empty", "   ");
+    expect(read()).toEqual([]);
+    const visible = reply("visible", "Private task text");
+    observe("b", "second", 4);
+    const path = f.store.filePath;
+    f.store.close();
+    f.replaceStore(new OperationalStore(path));
+    const at = visible.emittedAt;
+    expect(f.store.listRunModelActivity("other", 0, at)).toEqual([]);
+    expect(f.store.listRunModelActivity(ownerId, at + 1, at + 2)).toEqual([]);
+    expect(f.store.listRunModelActivity(ownerId, at, at)).toEqual([{ sessionId, automated: false, at, incomplete: false, routes: [
+      { backendId: "pi", providerId: "provider-1", modelId: "first", modelGroupId: "review" },
+      { backendId: "pi", providerId: "provider-1", modelId: "second" }
+    ] }]);
+    f.store.runOperation({ id: "remove-reply", kind: "test", body: {} }, () => "ok");
+    f.store.commitMessageDeletion({ sessionId, requestedEventId: visible.id, deletedEventIds: [visible.id],
+      operationId: "remove-reply", traceId: "remove-reply" });
+    expect(read()).toEqual([]);
+  });
+
   it("keeps missing and mixed currency explicit and anchors only a public rendered completion", () => {
     const f = createFixture();
     const observe = (sourceId: string, tokens: number, currencyCode?: string, runId = "run-1") => f.store.recordUsageObservation({

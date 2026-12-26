@@ -1436,6 +1436,7 @@ export async function createOrchestratorApplication(
   const listExtensionImageModels = () => imageGenerationBridge.listModels();
   const unregisterImageGenerationBridge = mcpRouter.registerBridgeToolProvider(imageGenerationBridge);
   let sessionHostForHelperTools: SessionHost | undefined;
+  let appDefaultModels: AppDefaultModelCoordinator | undefined;
   let navigationForHelperTools: SessionNavigationCoordinator | undefined;
   let startupTaskArchive: TaskArchiveManager | undefined;
   let idleTaskWorktrees: IdleTaskWorktreeMaintenance | undefined;
@@ -1513,6 +1514,12 @@ export async function createOrchestratorApplication(
       store, providers, localModelCatalogSettings,
       ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
     }, sessionHostForHelperTools, providerGroups?.taskModels),
+    modelFacts: {
+      defaultModel: () => appDefaultModels?.current(),
+      peekUsage: (backendId, providerId) => providers.list(backendId).some(provider =>
+        provider.provider.id === providerId && provider.capabilities?.has("provider.account_usage"))
+        ? providerAccountUsage.peek(providerId) : undefined
+    },
     refreshPinnedSummary: id => navigationForHelperTools?.refreshSummary(id, true),
     artifacts,
     sharedProgress: taskSharingHome,
@@ -2964,7 +2971,6 @@ export async function createOrchestratorApplication(
   partnerGroupRuntime = new PartnerGroupSessionRuntime(partnerGroupStore, partnerStore, store, sessionHost, workspaces);
   let partnerImports: PartnerImportManager | undefined;
   const assertImportService = () => { if (closed) throw new Error("Import service is closed."); };
-  let appDefaultModels: AppDefaultModelCoordinator | undefined;
   const partners: PartnerManager = new PartnerManager({
     store: partnerStore,
     operationalStore: store,

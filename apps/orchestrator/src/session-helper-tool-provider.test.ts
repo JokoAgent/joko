@@ -31,10 +31,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(58);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(58);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(59);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(59);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(29);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(30);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -47,7 +47,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 29 },
+        { name: "control", tool_count: 30 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -89,6 +89,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "cancel_session_queued_message",
       "steer_session",
       "stop_session_turn",
+      "list_available_models",
       "get_session_runtime",
       "set_session_runtime"
     ]);
@@ -844,6 +845,69 @@ describe("SessionHelperToolBridgeProvider", () => {
     const created = resultData(await callNested(provider, "send_to_session", { message: "Verify the result", effort: "persistent" })) as Record<string, unknown>;
     expect(created).toMatchObject({ wake_kind: "created", effort: "persistent" });
     expect(store.getSession(String(created["target_session_id"])).descriptor.effort).toBe("persistent");
+  });
+
+  it("lists available models from the current input with paged groups, safe quotas, defaults and only visible metered replies", async () => {
+    const { store, hostState } = fixture();
+    store.upsertBackend({ ...store.getBackend("backend-a").descriptor, adapterKind: "pi" });
+    store.upsertTarget({ ...store.getTarget("target-b").descriptor, managed: true });
+    const route = { backendId: "backend-a", providerId: "provider-a", modelId: "model-a" };
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" } };
+    const authority = vi.fn();
+    const host = { ...hostState, captureOwnerInputConnection: vi.fn(() => ({ assertCurrent: authority })) };
+    const choice = (model: string) => ({ select: { agent_kind: "backend-a", provider_id: "provider-a", model, provider_device_id: "local" as const },
+      name: model, source: "Provider A" });
+    const options = { choices: [{ name: "Review", source: "Model group", select: { model_group: "reviews" }, sources: 1 },
+      choice("model-a"), ...Array.from({ length: 19 }, (_, i) => choice(`extra-${i}`))],
+      groups: new Map([["reviews", { kind: "custom" as const, strategy: "ordered",
+        routes: [route, { ...route, providerId: "private@example.test" }] }]]), captureDirect: () => vi.fn() };
+    const localModels = vi.fn(() => options);
+    const peekUsage = vi.fn(() => ({ providerId: "provider-a", observedAt: NOW - 1_000, planType: "private-plan",
+      primaryWindow: { usedPercent: 14, resetAt: NOW + 100_000 }, secondaryWindow: { usedPercent: 92, resetAt: NOW - 1 } }));
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, localModels, now: () => NOW,
+      modelFacts: { peekUsage, defaultModel: () => ({ ...route, effort: "medium", fastMode: false }) } });
+    const list = (args: Record<string, unknown>, caller: BridgeToolCallContext = owner) =>
+      callNested(provider, "list_available_models", args, caller);
+    for (const args of [{ query: " " }, { overview: "yes" }, { days: 13 }, { agent: "bad" }, { offset: 1.5 },
+      { device: "local", execution_device_id: "elsewhere" }, { provider_device_id: "local", agent_device_id: "elsewhere" }]) {
+      expect(errorData(await list(args))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await list({ agent_device_id: "elsewhere" }))).toMatchObject({ errorCode: "CAPABILITY_NOT_AVAILABLE" });
+    expect(errorData(await list({}, context()))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(localModels).not.toHaveBeenCalled();
+    const detail = resultData(await provider.callTool("list_tools", { key: "models.available" }, undefined, owner));
+    expect(detail).toMatchObject({ control: { operations: [{ name: "list_available_models" }] } });
+    const full = resultData(await list({ agent: "pi", execution_device_id: "local" }));
+    expect(full).toMatchObject({ total: 21, custom_routes: [{ id: "reviews", models: ["model-a"], incomplete: true }],
+      pi: expect.arrayContaining([expect.objectContaining({ id: "model-a" })]) });
+    expect(full).not.toHaveProperty("activity");
+    expect(peekUsage).not.toHaveBeenCalled();
+    const usage = vi.spyOn(store, "listRunModelActivity").mockReturnValue([
+      { sessionId: "session-b", at: NOW - 20, automated: true, routes: [route], incomplete: false },
+      { sessionId: "session-a", at: NOW - 80, automated: false, routes: [{ ...route, modelGroupId: "reviews" }], incomplete: false }
+    ]);
+    const query = resultData(await list({ agent: "pi", agent_device_id: "local", query: "MODEL-A", scenario: "project", days: 30 }));
+    expect(query).toMatchObject({ choices: [{ kind: "custom", select: { model_group: "reviews" }, members: [{ member: expect.any(String) }] },
+      { kind: "direct", select: choice("model-a").select }], defaults: { app: choice("model-a").select, task: choice("model-a").select },
+      activity: { samples: 1, frequent: [{ count: 1, model_group: "reviews", last_at: NOW - 80, origin: "unknown" }] } });
+    expect(usage).toHaveBeenLastCalledWith("orchestrator", NOW - 30 * 86_400_000, NOW);
+    expect(peekUsage).toHaveBeenCalledExactlyOnceWith("backend-a", "provider-a");
+    expect(JSON.stringify(query)).toContain('"used_percent":14');
+    expect(JSON.stringify(query)).not.toMatch(/private|@|session-a|session-b|"used_percent":92/u);
+    const page = resultData(await list({ overview: true })) as { choices: object[]; next_offset: number };
+    expect(page).toMatchObject({ next_offset: 16, activity: { samples: 2, days: 7 } });
+    const rest = resultData(await list({ offset: page.next_offset })) as { choices: object[] };
+    expect([...page.choices, ...rest.choices]).toHaveLength(21);
+    expect(rest).not.toHaveProperty("next_offset");
+    expect(resultData(await list({ agent: "codex", query: "model" }))).toMatchObject({ choices: [], total: 0 });
+    peekUsage.mockClear();
+    usage.mockClear();
+    localModels.mockImplementationOnce(() => { authority.mockImplementation(() => { throw new Error("revoked"); }); return options; });
+    expect(errorData(await list({ overview: true }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(peekUsage).not.toHaveBeenCalled();
+    expect(usage).not.toHaveBeenCalled();
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
   });
 
   it("keeps local creation choices bounded, scoped and identical from category, exact name, intent and key", async () => {

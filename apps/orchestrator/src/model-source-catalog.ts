@@ -26,11 +26,13 @@ function selectedThroughProviderGroup(dependencies: ModelSourceCatalogDependenci
  * the owning group settings. No native paths or credentials enter the view. */
 export function projectModelSource(
   dependencies: ModelSourceCatalogDependencies,
-  model: contract.ModelDescriptor
+  model: contract.ModelDescriptor,
+  catalogBackend?: BackendDescriptor
 ): contract.ModelDescriptor {
   const providerId = model.key?.providerId;
   if (!providerId) return model;
-  const backend = dependencies.store.listBackends().find(row => row.descriptor.id === model.backendId)?.descriptor;
+  const backend = catalogBackend?.id === model.backendId ? catalogBackend
+    : dependencies.store.listBackends().find(row => row.descriptor.id === model.backendId)?.descriptor;
   if (!backend) return model;
   const entry = dependencies.hostedAgentSources?.groupCatalog().find(row => row.backendId === model.backendId);
   const provider = entry?.catalog.providers.find(row => row.providerId === providerId);

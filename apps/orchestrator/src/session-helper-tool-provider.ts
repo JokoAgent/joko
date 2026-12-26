@@ -44,6 +44,7 @@ import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
+import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
@@ -599,6 +600,24 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "list_available_models",
+    "control",
+    "List available models and model groups. Use query or overview for sources, cached limits, defaults and recent measured use. Usage is not a preference. Copy one select to send_to_session. Groups can switch models. Times are milliseconds. Use next_offset to continue.",
+    objectSchema({
+      query: { type: "string", minLength: 1, maxLength: 128 },
+      overview: { type: "boolean" },
+      scenario: { type: "string", enum: ["all", "project"] },
+      days: { type: "integer", enum: [7, 30] },
+      offset: { type: "integer", minimum: 0 },
+      agent: { type: "string", enum: ["codex", "claude-code", "pi", "acp"] },
+      device: { type: "string", minLength: 1, maxLength: 128 },
+      provider_device_id: { type: "string", minLength: 1, maxLength: 128 },
+      execution_device_id: { type: "string", minLength: 1, maxLength: 128 },
+      agent_device_id: { type: "string", minLength: 1, maxLength: 128 }
+    }),
+    true
+  ),
+  nestedTool(
     "get_session_runtime",
     "control",
     "Read a content-free task lifecycle plus baseline, effective, pending, and generation-controlled runtime selection.",
@@ -913,6 +932,7 @@ export interface SessionHelperToolProviderOptions {
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly taskControl?: CaptureTaskControl;
   readonly localModels?: () => HelperModelCatalog | undefined;
+  readonly modelFacts?: HelperModelFacts;
   readonly refreshPinnedSummary?: (id: string) => void;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
@@ -998,6 +1018,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #taskControl: CaptureTaskControl | undefined;
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
+  readonly #modelFacts: HelperModelFacts | undefined;
   readonly #refreshPinnedSummary: SessionHelperToolProviderOptions["refreshPinnedSummary"];
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
@@ -1024,6 +1045,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#taskControl = options.taskControl;
     this.#localModels = options.localModels;
+    this.#modelFacts = options.modelFacts;
     this.#refreshPinnedSummary = options.refreshPinnedSummary;
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
@@ -1586,6 +1608,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }
       case "steer_session": return this.#steerSession(input, caller);
       case "stop_session_turn": return this.#stopSessionTurn(input);
+      case "list_available_models": return this.#listAvailableModels(input, caller, context, signal);
       case "get_session_runtime": return this.#getSessionRuntime(input, caller);
       case "set_session_runtime": return this.#setSessionRuntime(input, caller);
       case "scan_importable_sessions": return this.#scanImportableSessions(input, context, signal);
@@ -2053,6 +2076,58 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return catalog ? helperCreateOptions(catalog) : {};
   }
 
+  #listAvailableModels(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext,
+    signal?: AbortSignal) {
+    assertKeys(input, ["query", "overview", "days", "scenario", "agent", "offset", "device", "provider_device_id",
+      "execution_device_id", "agent_device_id"]);
+    const alias = (key: string, legacy: string) => {
+      const current = optionalText(input[key], key, 128)?.trim();
+      const old = optionalText(input[legacy], legacy, 128)?.trim();
+      if (current && old && current !== old) throw new SessionHelperError("INVALID_ARGS", `${key} and ${legacy} must agree.`);
+      return current ?? old;
+    };
+    const location = modelLocation({ device: alias("device", "execution_device_id"),
+      provider_device_id: alias("provider_device_id", "agent_device_id") });
+    const query = optionalText(input["query"], "query", 128)?.trim();
+    const overview = optionalBoolean(input["overview"], "overview");
+    const days = optionalInteger(input["days"], "days", 7, 30) ?? 7;
+    const scenario = optionalText(input["scenario"], "scenario", 32) ?? "all";
+    const agent = optionalText(input["agent"], "agent", 32);
+    const offset = optionalInteger(input["offset"], "offset", 0, Number.MAX_SAFE_INTEGER);
+    if (days !== 7 && days !== 30 || scenario !== "all" && scenario !== "project"
+      || agent && !["pi", "acp", "codex", "claude-code"].includes(agent)) {
+      throw new SessionHelperError("INVALID_ARGS", "Choose a listed agent, scenario and time range.");
+    }
+    const host = this.#requireHost();
+    const deny = () => new SessionHelperError("PERMISSION_DENIED", "The model catalog needs the original local owner input.");
+    if (!this.#canSelectModels(caller, context) || !host.captureOwnerInputConnection || !context.inputQueueItem) throw deny();
+    const capture = () => {
+      try { return host.captureOwnerInputConnection!(caller.id, context.inputQueueItem!); }
+      catch { throw deny(); }
+    };
+    const owner = capture();
+    const check = () => {
+      signal?.throwIfAborted();
+      context.assertCurrent!();
+      try { owner.assertCurrent(); } catch { throw deny(); }
+      if (host !== this.#host() || !this.#canSelectModels(this.#requireCaller(context), context)) throw deny();
+    };
+    check();
+    if (location && !location.local) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That model computer is unavailable.");
+    const catalog = this.#localModels?.();
+    if (!catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "The model catalog is not ready.");
+    check();
+    const result = helperModelDirectory(catalog, {
+      compact: !!query || !!overview || input["scenario"] !== undefined || input["days"] !== undefined || offset !== undefined,
+      days, scenario, query: query ?? "", offset: offset ?? 0, ...(agent ? { agent } : {})
+    }, { caller, store: this.#store, facts: this.#modelFacts, now: this.#now(),
+      ownerId: this.#taskHistory.serverId?.trim() || "orchestrator",
+      isOwnerTask: task => host.isOwnerInboxToolTask?.(task) === true && !this.#taskHistory.partnerLink?.(task.descriptor.id)
+        && !this.#isPartnerCanonicalTask(task.descriptor.id) });
+    check();
+    return result;
+  }
+
   #readControls(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
     assertKeys(input, ["scope", "category", "key", "toolQuery", "operation", "cursor"]);
     context.assertCurrent?.();
@@ -2085,6 +2160,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "get_shared_task_state") return localOwner;
         if (tool.name.includes("import")) return !!this.#externalSessionImport() && localOwner;
         if (tool.name === "hibernate_task_worktree") return localOwner && !!this.#host()?.hibernateTaskWorktree;
+        if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
         return true;
       }

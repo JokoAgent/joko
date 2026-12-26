@@ -32,6 +32,11 @@ interface Control {
 
 const GROUPS: readonly Control[] = [
   {
+    key: "models.available", domain: "models", title: "Available models and groups",
+    summary: "Find selectable models, groups and providers, cached quota windows, defaults and recent measured activity.",
+    names: ["list_available_models"], terms: "可用模型 模型目录 模型组 查询模型 有哪些模型 模型列表 模型额度 模型使用 供应商 近期用量 model catalog usage quota"
+  },
+  {
     key: "tasks.inbox", domain: "tasks", title: "Task inbox",
     summary: "Check pending, unread, working and snoozed tasks. Mark a task as complete.",
     names: ["list_tasks", "complete_sessions"],
