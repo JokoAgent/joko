@@ -245,6 +245,17 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
     }));
     expect(planned.state, planned.error?.message).toBe(contract.OperationState.SUCCEEDED);
     const scheduleId = scheduleIdFrom(planned);
+    releaseTask = async () => {
+      const preview = await owner.clients.worktree.getSessionWorktreeRemovalPreview({ sessionId });
+      expect(preview.sessionId).toBe(sessionId);
+      const reviewed = contract.readSessionArchivePreview(preview);
+      expect(reviewed.activeBoundScheduleCount).toBe(1);
+      expect(reviewed.activeBoundScheduleNames).toEqual(["E2E unattended schedule"]);
+      const archived = await submit(owner.clients.operation, owner.connectionId, create(contract.OperationMutationSchema, {
+        payload: { case: "archiveSession", value: { sessionId, archived: true, archiveConfirmation: reviewed.archiveConfirmation } }
+      }));
+      expect(archived.state, archived.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    };
     const trigger = await submit(owner.clients.operation, owner.connectionId, triggerScheduleMutation(scheduleId));
     expect(trigger.state, trigger.error?.message).toBe(contract.OperationState.SUCCEEDED);
     const history = () => owner.clients.scheduler.listScheduleRunHistory({ scheduleId });
@@ -263,6 +274,8 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
     const refused = await waitFor(history, value => value.history.length === 2, "a failed schedule after the original offer was revoked");
     expect(refused.history[0]).toMatchObject({ outcome: contract.ScheduleRunOutcome.FAILED, sessionId });
     expect(refused.history[0]?.readAt).toBeUndefined();
+    await expect(submit(owner.clients.operation, owner.connectionId, archiveMutation(sessionId, true)))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect((await audit()).filter(row => row.method === "session/prompt")).toEqual(scheduled);
   } catch (error) { failure = error; throw error; }
   finally {
