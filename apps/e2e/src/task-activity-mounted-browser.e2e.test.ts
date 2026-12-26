@@ -220,8 +220,16 @@ mountedIt("previews and undoes idle task archiving while a second paired owner p
       store.createSession({ id, title: id, backendId: fixture.adapter().id, targetId: fixture.targetId(), binding: { opaqueRef: `native/${id}`, generation: 1 },
         createdAt: at, updatedAt: at, archived: false, pinned: id === "pinned", fastMode: false, permissionMode: "ask", planMode: false });
     }
+    // Keep the second real client subscribed through the 30s warm-up and
+    // undo. The fixture's normal 10s unary deadline ends a stream too.
     const second = peer.clients.taskActivity.watchTaskActivity({ viewedSessionIds: ["viewed"],
-      archiveProtection: { ready: true, draftSessionIds: ["with-draft"] } }, { signal: signal.signal })[Symbol.asyncIterator]();
+      archiveProtection: { ready: true, draftSessionIds: ["with-draft"] } }, { signal: signal.signal, timeoutMs: 125_000 })[Symbol.asyncIterator]();
+    const verifyPeer = () => {
+      const protection = fixture.application.connections.taskActivity.archiveProtection();
+      expect(protection.ready).toBe(true);
+      expect(protection.drafts.has("with-draft")).toBe(true);
+      expect(protection.viewed.has("viewed")).toBe(true);
+    };
     const first = (await second.next()).value!.state!;
     expect(first.taskArchive?.settings).toMatchObject({ enabled: true, days: 7 });
     expect(JSON.stringify(first.activeDevices)).not.toContain("with-draft");
@@ -267,10 +275,12 @@ mountedIt("previews and undoes idle task archiving while a second paired owner p
     await custom.fill("7");
     await section.getByText(/^1 eligible · \d+ kept$/u).waitFor({ timeout: 10_000 });
     expect(taskArchive?.state().settings?.days).toBe(12);
+    verifyPeer();
     await capture("one-eligible");
     await section.getByRole("button", { name: "Reset to defaults", exact: true }).click();
     await expect.poll(() => taskArchive?.state().settings?.days).toBe(7);
     await page.getByText("Archived 1 idle task", { exact: true }).waitFor({ timeout: 50_000 });
+    verifyPeer();
     expect(store.getSession("idle").descriptor.archived).toBe(true);
     for (const id of ["viewed", "with-draft", "pinned"]) expect(store.getSession(id).descriptor.archived).toBe(false);
     const notice = taskArchive!.state().notice!;
@@ -284,6 +294,7 @@ mountedIt("previews and undoes idle task archiving while a second paired owner p
       action: { case: "undoBatchId", value: notice.batchId } });
     expect(duplicate.restored).toBe(0);
     expect(duplicate.state?.notice).toBeUndefined();
+    verifyPeer();
     expect((await peer.clients.taskActivity.getTaskArchivePreview({ generation: first.generation, days: 7 })).candidateCount).toBe(0);
     expect(errors).toEqual([]);
   } catch (error) {
