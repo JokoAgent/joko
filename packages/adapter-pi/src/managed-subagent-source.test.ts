@@ -296,6 +296,33 @@ describe("managed Pi subagent extension", () => {
     }
   });
 
+  it("blocks implicit native parent routing and suggests only session-authorized child routes", () => {
+    const parent = { provider: "native", id: "original", reasoning: true };
+    const other = { provider: "other", id: "plain", reasoning: false };
+    const unleased = { provider: "inactive", id: "unleased", reasoning: false };
+    const models = [parent, other, unleased, { ...parent, id: "out-of-scope" }];
+    const ctx = { model: parent, thinkingLevel: "high", modelRegistry: { getAvailable: () => models },
+      scopedModels: [parent, other, unleased].map(model => ({ model })) };
+    const route = invocationHelpers(undefined, ["native", "inactive"], ["native"]);
+    const implicit = { provider: "", model: "", thinking: "off" };
+    expect(() => route.routeFromContext(ctx, implicit)).toThrow(/explicit child model and provider\. Available provider\/model pairs: native\/original, other\/plain\.$/u);
+    expect(route.routeFromContext(ctx, { provider: "native", model: "original", thinking: "" }))
+      .toEqual({ provider: "native", model: "original", effort: "high" });
+    expect(route.routeFromContext(ctx, { provider: "other", model: "plain", thinking: "" }))
+      .toEqual({ provider: "other", model: "plain", effort: "native-default" });
+    expect(route.routeFromContext({ ...ctx, model: other, thinkingLevel: "off" }, implicit))
+      .toEqual({ provider: "other", model: "plain", effort: "off" });
+    const guest = invocationHelpers({ trust: "guest", providerId: "native", modelIds: ["original"] }, ["native"], ["native"]);
+    expect(() => guest.routeFromContext(ctx, implicit)).toThrow(/Available provider\/model pairs: native\/original\.$/u);
+    expect(() => guest.routeFromContext(ctx, { ...implicit, provider: "other", model: "plain" })).toThrow("does not allow");
+    const unavailable = invocationHelpers(undefined, ["native", "inactive"]);
+    expect(() => unavailable.routeFromContext({ ...ctx, scopedModels: [{ model: parent }] }, implicit))
+      .toThrow("No child models are available");
+    const many = Array.from({ length: 25 }, (_, i) => ({ provider: "demo", id: "m" + String(i).padStart(2, "0") }));
+    expect(() => route.routeFromContext({ model: parent, modelRegistry: { getAvailable: () => many } }, implicit))
+      .toThrow(/demo\/m23, \.\.\.$/u);
+  });
+
   it("validates the managed subagent deadline boundary", () => {
     const helpers = invocationHelpers();
     expect(helpers.timeoutMs({})).toBe(1_800_000);
@@ -665,7 +692,11 @@ function inheritedCredentialScopeHelper(): (
   };
 }
 
-function invocationHelpers(hostedExecution?: { trust: "owner" | "guest"; providerId?: string; modelIds?: string[] }): InvocationHelpers {
+function invocationHelpers(
+  hostedExecution?: { trust: "owner" | "guest"; providerId?: string; modelIds?: string[] },
+  native: string[] = [],
+  leased: string[] = []
+): InvocationHelpers {
   const constantsStart = MANAGED_SUBAGENT_SOURCE.indexOf("const MAX_TASKS");
   const constantsEnd = MANAGED_SUBAGENT_SOURCE.indexOf("\n\nconst liveChildren", constantsStart);
   const normalizationStart = MANAGED_SUBAGENT_SOURCE.indexOf("function optionalText");
@@ -674,11 +705,17 @@ function invocationHelpers(hostedExecution?: { trust: "owner" | "guest"; provide
   const timeoutEnd = MANAGED_SUBAGENT_SOURCE.indexOf("\n\nfunction availableModelsFromContext", timeoutStart);
   const routingStart = MANAGED_SUBAGENT_SOURCE.indexOf("function availableModelsFromContext");
   const routingEnd = MANAGED_SUBAGENT_SOURCE.indexOf("\n\nfunction guideText", routingStart);
+  const authStart = MANAGED_SUBAGENT_SOURCE.indexOf("function nativeAuthRequired");
+  const authEnd = MANAGED_SUBAGENT_SOURCE.indexOf("\n\nasync function nativeAuthLeaseRequest", authStart);
   for (const boundary of [constantsStart, constantsEnd, normalizationStart, normalizationEnd, timeoutStart, timeoutEnd, routingStart, routingEnd]) {
     expect(boundary).toBeGreaterThanOrEqual(0);
   }
   const body = [
     "const hostedExecution = " + JSON.stringify(hostedExecution ?? null) + ";",
+    "const configuredNativeAuthProviderIds = new Set(" + JSON.stringify(native) + ");",
+    "const configuredNativeAuthenticatedProviderIds = new Set(" + JSON.stringify(leased) + ");",
+    "const nativeAuthLeaseConfiguration = { providerIds: configuredNativeAuthProviderIds, authenticatedProviderIds: configuredNativeAuthenticatedProviderIds };",
+    MANAGED_SUBAGENT_SOURCE.slice(authStart, authEnd),
     MANAGED_SUBAGENT_SOURCE.slice(constantsStart, constantsEnd),
     "function profileNames() { return Object.keys(PROFILES).join(' | '); }",
     MANAGED_SUBAGENT_SOURCE.slice(normalizationStart, normalizationEnd),

@@ -13,6 +13,56 @@ import { mkdtemp } from "./test-paths.js";
 import { PiCacheCompatibilityStore, piCacheRouteKey } from "./request-option-compatibility.js";
 
 describe("real managed Pi subagent smoke", () => {
+  it("rejects a mixed batch before dispatch when a child implicitly inherits native authentication", { timeout: 60_000 }, async () => {
+    const requests: Record<string, unknown>[] = [];
+    const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-child-identity-"));
+    const target: TargetDescriptor = {
+      id: "real-pi-child-identity", backendId: "pi", displayName: "Real Pi child identity",
+      workspaceRoot: await mkdtemp(join(tmpdir(), "joko-pi-child-workspace-")), managed: true, trusted: false
+    };
+    const server = await startSubagentProvider(requests, "fixture", 10, "/v1", "plain-child", {
+      tasks: [
+        { agent: "scout", task: "Explicit first entry.", provider: "child", model: "plain-child" },
+        { agent: "scout", task: "Missing route.", thinking: "off" }
+      ],
+      background: true
+    });
+    const baseUrl = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/v1";
+    const adapter = createPiAdapter({
+      agentHome, sessionRoot: agentHome, nativeAuthProviderIds: ["subagent-smoke"], nativeAuthenticatedProviderIds: ["subagent-smoke"],
+      providers: [
+        { id: "subagent-smoke", baseUrl, api: "openai-completions", keyless: true,
+          models: [{ id: "subagent-smoke-model", name: "Parent", reasoning: false, contextWindow: 16_384, maxTokens: 1_024 }] },
+        { id: "child", baseUrl, api: "openai-completions", keyless: true,
+          models: [{ id: "plain-child", name: "Plain child", reasoning: false, contextWindow: 16_384, maxTokens: 1_024 }] }
+      ]
+    });
+    const sink = new SubagentEventSink();
+    const context = subagentContext(target, sink);
+    try {
+      const binding = await adapter.createSession({
+        target, providerId: "subagent-smoke", modelId: "subagent-smoke-model", effort: "off", fastMode: false, permissionMode: "ask"
+      }, context);
+      await adapter.send({
+        text: "Delegate two tasks in one batch.", images: [], files: [], mentions: [], disposition: "prompt"
+      }, { ...context, binding });
+      await sink.waitFor(event => event.type === "done", "parent completion after denied batch");
+      expect(requests.map(request => request["model"])).toEqual(["subagent-smoke-model", "subagent-smoke-model"]);
+      const messages = JSON.stringify(requests[1]!["messages"]);
+      expect(messages).toContain("Choose an explicit child model and provider");
+      expect(messages).toContain("child/plain-child");
+      expect(sink.events.some(event => event.type === "subagent_run")).toBe(false);
+      const directory = join(agentHome, "subagent-runs", managedSubagentSessionKey(context.sessionId));
+      expect(await readdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      })).toEqual([]);
+    } finally {
+      await adapter.dispose().catch(() => undefined);
+      await closeServer(server);
+    }
+  });
+
   it("delegates across models without imposing the reasoning parent's level on a plain child", { timeout: 75_000 }, async () => {
     const requests: Record<string, unknown>[] = [];
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-child-route-"));

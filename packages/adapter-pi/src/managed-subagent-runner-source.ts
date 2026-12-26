@@ -490,7 +490,7 @@ function terminateOwnedTree(child, force) {
     if (process.platform === "win32" && typeof child.pid === "number") {
       const args = ["/PID", String(child.pid), "/T"];
       if (force) args.push("/F");
-      const outcome = spawnSync("taskkill", args, { windowsHide: true, stdio: "ignore" });
+      const outcome = spawnSync("taskkill", args, { windowsHide: true, stdio: "ignore", timeout: 5_000 });
       if (outcome.error || outcome.status !== 0) child.kill(signal);
       return;
     }

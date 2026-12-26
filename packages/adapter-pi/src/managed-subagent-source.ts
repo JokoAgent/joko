@@ -1804,6 +1804,30 @@ function validateThinkingForModel(model, effort) {
   }
 }
 
+function allowedSharedRoute(provider, model) {
+  return hostedExecution?.trust !== "guest"
+    || (provider === hostedExecution.providerId && hostedExecution.modelIds.includes(model));
+}
+
+function childModelHint(ctx) {
+  let models;
+  try { models = availableModelsFromContext(ctx); }
+  catch { return " The child model catalog is unavailable."; }
+  const choices = new Set();
+  for (const model of models) {
+    if (typeof model?.provider !== "string" || typeof model.id !== "string"
+        || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(model.provider)
+        || !/^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,499}$/u.test(model.id)
+        || !allowedSharedRoute(model.provider, model.id)) continue;
+    // Validate the generation without reserving or loading any credential.
+    try { nativeAuthRequired(model.provider); } catch { continue; }
+    choices.add(model.provider + "/" + model.id);
+  }
+  return choices.size === 0 ? " No child models are available in this session."
+    : " Available provider/model pairs: " + [...choices].sort().slice(0, 24).join(", ")
+      + (choices.size > 24 ? ", ..." : ".");
+}
+
 function routeFromContext(ctx, task) {
   const currentProvider = ctx && ctx.model && typeof ctx.model.provider === "string" ? ctx.model.provider.trim() : "";
   const currentModel = ctx && ctx.model && typeof ctx.model.id === "string" ? ctx.model.id.trim() : "";
@@ -1815,6 +1839,9 @@ function routeFromContext(ctx, task) {
 
   const requestedProvider = task && task.provider ? task.provider : "";
   const requestedModel = task && task.model ? task.model : "";
+  if (!requestedProvider && !requestedModel && configuredNativeAuthProviderIds.has(currentProvider)) {
+    throw new Error("The parent uses native authentication. Choose an explicit child model and provider." + childModelHint(ctx));
+  }
   let selected = ctx.model;
   if (requestedProvider || requestedModel) {
     const available = availableModelsFromContext(ctx);
@@ -1841,7 +1868,7 @@ function routeFromContext(ctx, task) {
   const selectedProvider = routeToken(selected.provider, 128, "selected subagent provider", /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u);
   const selectedModel = routeToken(selected.id, MAX_MODEL_CHARS, "selected subagent model", /^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,499}$/u);
   if (!selectedProvider || !selectedModel) throw new Error("subagent provider/model identity is incomplete");
-  if (hostedExecution?.trust === "guest" && (selectedProvider !== hostedExecution.providerId || !hostedExecution.modelIds.includes(selectedModel))) {
+  if (!allowedSharedRoute(selectedProvider, selectedModel)) {
     throw new Error("The shared Provider does not allow this subagent model");
   }
   // A different model (including the same id on another Provider) owns its
@@ -1869,6 +1896,7 @@ function guideText() {
     "- Context: fresh delegates only the assignment; fork prepends an immutable bounded parent conversation snapshot.",
     "- Isolation: require-worktree fails unless the active directory is an authoritative linked Git worktree.",
     "- Routing: provider/model/thinking may be set globally or per task and must match the session model catalog.",
+    "- With native parent authentication, choose an explicit child model and provider. A child needs its own authorized route.",
     "- Custom roles: omit agent and pass customRole with name, prompt, and toolClass read or search.",
     "- Permission boundary: worker can read and write through the managed permission bridge; other built-in profiles and every custom role remain read-only.",
     "- Runtime controls: steer and follow_up require a live streaming child. resume requires the same retained child session after completion or abort."
