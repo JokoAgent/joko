@@ -11,7 +11,7 @@ import { CallToolResultSchema, CreateTaskResultSchema, ListToolsResultSchema, ty
 import type { Transport, FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { PiMcpBridgeOptions, PiMcpToolDescriptor, PiNativeRootQueueInput } from "@joko/adapter-pi";
 import { validateMcpEndpoint } from "@joko/adapter-pi";
-import { CONTACT_TOOL_PROVIDER_ID, contactsToolEffect, NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, redactSecrets, type BlobRef, type PolicySubjectKind, type PartnerLearningReceipt, type PartnerLearningTurnSource, type PartnerLearningToolAuthority, type SessionDescriptor } from "@joko/core";
+import { requiresNativeRootCall, CONTACT_TOOL_PROVIDER_ID, contactsToolEffect, NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, redactSecrets, type BlobRef, type PolicySubjectKind, type PartnerLearningReceipt, type PartnerLearningTurnSource, type PartnerLearningToolAuthority, type SessionDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 
@@ -134,6 +134,7 @@ export interface McpToolDescriptor {
   readonly audioResultMapping?: McpAudioResultMapping;
   readonly requiresPermission: boolean;
   readonly requiresNativeRoot?: true;
+  readonly nativeRootActions?: readonly string[];
   readonly alwaysLoad?: true;
   readonly modelVisible?: boolean;
   readonly appResourceUri?: string;
@@ -1200,6 +1201,7 @@ export class McpRouter {
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
           requiresPermission: tool.requiresPermission,
           ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
+          ...(tool.nativeRootActions ? { nativeRootActions: [...tool.nativeRootActions] } : {}),
           ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {})
         });
         if (tool.audioResultMapping !== undefined) {
@@ -1245,6 +1247,7 @@ export class McpRouter {
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
           requiresPermission: tool.requiresPermission,
           ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
+          ...(tool.nativeRootActions ? { nativeRootActions: [...tool.nativeRootActions] } : {}),
           ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {})
         });
         if (tool.audioResultMapping !== undefined) {
@@ -1422,7 +1425,7 @@ export class McpRouter {
     }
     let assertNativeRoot: (() => void) | undefined;
     let nativeRootQueueInput: PiNativeRootQueueInput | undefined;
-    const rootRequired = grant.tools.some(tool => tool.serverId === input.serverId && tool.name === input.toolName && tool.requiresNativeRoot);
+    const rootRequired = grant.tools.some(tool => tool.serverId === input.serverId && tool.name === input.toolName && requiresNativeRootCall(tool, input.arguments));
     if (rootRequired) {
       const proof = typeof input.nativeRootProof === "string" ? this.#nativeRootProofs.get(input.nativeRootProof) : undefined;
       if (!proof || proof.grant !== grant || proof.expiresAt <= this.#now() || proof.requestId !== input.requestId || proof.serverId !== input.serverId
@@ -3049,7 +3052,7 @@ export class McpRouter {
   #captureNativeRootProof(grant: BridgeGrant, input: NonNullable<PiMcpBridgeOptions["captureRootCall"]> extends (input: infer T) => string ? T : never): string {
     this.#purgeGrants(); input.assertCurrent();
     if (!grant.productScope || this.#grants.get(grant.digest.toString("hex")) !== grant || !boundedBridgeRequestId(input.requestId)
-      || !grant.tools.some(tool => tool.serverId === input.serverId && tool.name === input.toolName && tool.requiresNativeRoot)
+      || !grant.tools.some(tool => tool.serverId === input.serverId && tool.name === input.toolName && requiresNativeRootCall(tool, input.arguments))
       || this.#nativeRootProofs.size >= 1_024) throw new Error("Native root tool proof is unavailable.");
     const proof = randomBytes(32).toString("base64url");
     this.#nativeRootProofs.set(proof, { grant, requestId: input.requestId, serverId: input.serverId, toolName: input.toolName,
@@ -3509,6 +3512,7 @@ function bridgeGrantAuthorityDigest(input: {
       ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
       requiresPermission: tool.requiresPermission,
       ...(tool.requiresNativeRoot ? { requiresNativeRoot: true } : {}),
+      ...(tool.nativeRootActions ? { nativeRootActions: tool.nativeRootActions } : {}),
       ...(tool.alwaysLoad ? { alwaysLoad: true } : {})
     })),
     audioResultMappings: [...input.audioResultMappings]

@@ -140,3 +140,16 @@ export function computerToolApprovalPolicy(
   }
   return "auto-approve";
 }
+
+/** A multiplexed helper may require the native parent for specific actions.
+ * Match the same trimmed action name used by dispatch. This is a requirement,
+ * never proof. Only the original runtime can acknowledge a tool start. */
+export function requiresNativeRootCall(tool: {
+  readonly requiresNativeRoot?: true;
+  readonly nativeRootActions?: readonly string[];
+}, input: unknown): boolean {
+  if (tool.requiresNativeRoot) return true;
+  if (!tool.nativeRootActions || typeof input !== "object" || input === null || Array.isArray(input)) return false;
+  const action = (input as Record<string, unknown>)["name"];
+  return typeof action === "string" && tool.nativeRootActions.includes(action.trim());
+}

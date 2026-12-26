@@ -4,6 +4,21 @@ import type { PiMcpToolDescriptor } from "./config.js";
 const tool: PiMcpToolDescriptor = { serverId: "owner_input", name: "request_input", runtimeName: "request_owner_input", description: "Owner input", inputSchema: { type: "object" }, requiresPermission: false, requiresNativeRoot: true };
 const event = (requestId = "native-1", serverId = tool.serverId) => ({ method: "input", id: "ui-1", title: NATIVE_ROOT_REQUEST_PREFIX + Buffer.from(JSON.stringify({ requestId, serverId, toolName: tool.name })).toString("base64url") });
 describe("native root tool admission", () => {
+  it("only attributes the designated nested action to a parent ToolStart with its full original arguments", () => {
+    const { requiresNativeRoot: _, ...shared } = tool;
+    const mint = vi.fn(() => "a".repeat(43)), root = {};
+    const registry = new PiNativeRootTools([{ ...shared, nativeRootActions: ["archive"] }], mint);
+    const start = { type: "tool_execution_start", toolCallId: "native-1", toolName: shared.runtimeName };
+    registry.observe({ ...start, args: { name: "read", args: { name: "archive" } } }, root, () => true);
+    expect(registry.request(event(), root)).toMatchObject({ cancelled: true });
+    const args = { name: " archive ", args: { session_id: "original" } };
+    registry.observe({ ...start, args }, root, () => true);
+    args.args.session_id = "swapped";
+    expect(registry.request(event(), {})).toMatchObject({ cancelled: true });
+    expect(registry.request(event(), root)).toEqual({ id: "ui-1", value: "a".repeat(43) });
+    expect(mint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ arguments: { name: " archive ", args: { session_id: "original" } } }));
+    expect(registry.request(event(), root)).toMatchObject({ cancelled: true });
+  });
   it("cannot mint from an inherited bearer, forwarded UI title or another lifecycle", () => {
     const mint = vi.fn(() => "a".repeat(43)), registry = new PiNativeRootTools([tool], mint), root = {};
     expect(registry.request(event(), root)).toMatchObject({ cancelled: true });

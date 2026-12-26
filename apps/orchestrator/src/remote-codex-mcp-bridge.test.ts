@@ -240,12 +240,12 @@ describe("CodexMcpBridgeManager", () => {
     expect(() => bridge.assertCurrent()).toThrow();
   });
 
-  it("admits a protected handoff only through the native root lease, never an owned descendant on the same facade", async () => {
+  it.each(["tool", "action"])("admits a protected handoff only through the native root lease, never an owned descendant on the same facade (%s)", async mode => {
     const fixture = await createFixture();
     const calls: BridgeToolCallContext[] = [];
     const original = provider(calls);
     fixture.router.registerBridgeToolProvider({ ...original,
-      tools: original.tools.map(tool => ({ ...tool, requiresNativeRoot: true as const }))
+      tools: original.tools.map(tool => ({ ...tool, ...(mode === "tool" ? { requiresNativeRoot: true as const } : { nativeRootActions: ["handoff"] }) }))
     });
     let active = true;
     const bridge = await fixture.manager.openLocal({
@@ -261,10 +261,17 @@ describe("CodexMcpBridgeManager", () => {
     const client = new Client({ name: "root-handoff-fixture", version: "1.0.0" }, { capabilities: {} });
     cleanups.push(async () => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(bridge.routes[0]!.url)));
-    await expect(client.callTool({ name: "echo", arguments: { value: "descendant", root: true },
+    const action = mode === "tool" ? {} : { name: " handoff " };
+    if (mode === "action") {
+      expect(await client.callTool({ name: "echo", arguments: { name: "read", value: "visible" },
+        _meta: { threadId: "owned-descendant" } })).toMatchObject({ isError: false });
+      expect(calls).toHaveLength(1);
+      expect(calls.pop()!.assertNativeRoot).toBeUndefined();
+    }
+    await expect(client.callTool({ name: "echo", arguments: { ...action, value: "descendant", root: true },
       _meta: { threadId: "owned-descendant", root: true } })).rejects.toThrow();
     expect(calls).toHaveLength(0);
-    expect(await client.callTool({ name: "echo", arguments: { value: "root" },
+    expect(await client.callTool({ name: "echo", arguments: { ...action, value: "root" },
       _meta: { threadId: "native-local-root" } })).toMatchObject({ isError: false });
     expect(calls).toHaveLength(1); expect(calls[0]!.assertNativeRoot).toBeTypeOf("function");
     active = false;

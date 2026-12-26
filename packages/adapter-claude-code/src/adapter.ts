@@ -11,7 +11,7 @@ import {
   createChildRuntimeEnvironment,
   type DurableProcessOwnerOptions
 } from "@joko/runtime-governance";
-import { MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution, claudeWireModelId } from "@joko/core";
+import { requiresNativeRootCall, MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution, claudeWireModelId } from "@joko/core";
 import { assertClaudeHostedModel, claudeHostedEnvironment, claudeHostedPrompt, claudeHostedSettings, prepareClaudeHostedExecution, sameClaudeHostedExecution } from "./hosted-execution.js";
 import { CLAUDE_HOSTED_DISALLOWED_TOOLS, CLAUDE_HOSTED_EXECUTOR_SERVER, CLAUDE_HOSTED_GUEST_TOOLS, createClaudeHostedTools } from "./hosted-tools.js";
 import {
@@ -3727,8 +3727,9 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     assertCurrent();
     const signal = AbortSignal.any([options.signal, runtime.abortController.signal, turn!.mcpCallCancellation.signal]);
     signal.throwIfAborted();
-    const nativeRootCall = tool.requiresNativeRoot ? turn!.nativeMcpToolCalls.get(options.toolUseId) : undefined;
-    if (tool.requiresNativeRoot && (!nativeRootCall || nativeRootCall.claimed || !isDeepStrictEqual(nativeRootCall.input, capturedArguments))) throw new Error("The tool requires its original native root call.");
+    const rootRequired = requiresNativeRootCall(tool, capturedArguments);
+    const nativeRootCall = rootRequired ? turn!.nativeMcpToolCalls.get(options.toolUseId) : undefined;
+    if (rootRequired && (!nativeRootCall || nativeRootCall.claimed || !isDeepStrictEqual(nativeRootCall.input, capturedArguments))) throw new Error("The tool requires its original native root call.");
     if (nativeRootCall) nativeRootCall.claimed = true;
     const assertNativeRoot = (): void => {
       assertCurrent();

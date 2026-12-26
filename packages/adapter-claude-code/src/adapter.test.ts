@@ -996,7 +996,7 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.dispose();
   });
 
-  test("isolates precommit MCP and binds a committed local root turn to a frozen product catalog", async () => {
+  test.each(["tool", "action"])("isolates precommit MCP and binds a committed local root turn to a frozen product catalog (%s)", async mode => {
     const sdk = new FakeSdkRuntime();
     let committed = false;
     let released = false;
@@ -1004,7 +1004,7 @@ describe("ClaudeCodeAdapter", () => {
     let modelCall: Parameters<NonNullable<ClaudeMcpRuntimeLease["models"]>[number]["connect"]>[1] | undefined;
     const tool = {
       serverId: "approved-tools", name: "echo", description: "Echo an approved value",
-      requiresNativeRoot: true,
+      ...(mode === "tool" ? { requiresNativeRoot: true as const } : { nativeRootActions: ["handoff"] }),
       inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
       outputSchema: { type: "object", properties: { echoed: { type: "string" } }, required: ["echoed"] }
     } as const;
@@ -1040,19 +1040,20 @@ describe("ClaudeCodeAdapter", () => {
     expect(sdk.queries[1]!.params.options.mcpTools).toMatchObject([tool]);
     await sdk.queries[1]!.params.options.mcpModels![0]!.connect({ start: async () => {}, send: async () => {}, close: async () => {} });
     const toolUseId = "native-approved-call";
-    const nativeArguments = { value: "hello" };
+    const originalArguments = { value: "hello", ...(mode === "action" ? { name: "handoff" } : {}) };
+    const nativeArguments = { ...originalArguments };
     const invoke = () => modelCall!({ toolName: tool.name, arguments: nativeArguments, toolUseId, signal: new AbortController().signal, modelCallId: "original-model-request" });
     const earlyCall = invoke();
     nativeArguments.value = "changed while awaiting root owner";
     const assistantUuid = randomUUID();
     sdk.queries[1]!.push(assistantMessage(binding.nativeSessionId!, assistantUuid, [{
-      type: "tool_use", id: toolUseId, name: `mcp__joko_${createHash("sha256").update(tool.serverId).digest("hex").slice(0, 24)}__echo`, input: { value: "hello" }
+      type: "tool_use", id: toolUseId, name: `mcp__joko_${createHash("sha256").update(tool.serverId).digest("hex").slice(0, 24)}__echo`, input: originalArguments
     }]));
     await eventually(() => source.events.some((event) => event.type === "tool_start"));
     await expect(earlyCall).resolves.toMatchObject({ content: [{ type: "text", text: "approved" }], structuredContent: { echoed: "approved" } });
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.arguments).toEqual({ value: "hello" });
-    expect(calls[0]!.nativeRootCall?.arguments).toEqual({ value: "hello" });
+    expect(calls[0]!.arguments).toEqual(originalArguments);
+    expect(calls[0]!.nativeRootCall?.arguments).toEqual(originalArguments);
     calls[0]!.nativeRootCall!.assertCurrent();
     expect(calls[0]!.modelCallId).toBe("original-model-request");
     expect(source.events.find(event => event.type === "tool_start")).toMatchObject({ callId: "[REDACTED]-call", name: expect.stringMatching(/^\[REDACTED\]/u) });

@@ -1,3 +1,4 @@
+import { requiresNativeRootCall } from "@joko/core";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -371,7 +372,7 @@ export class CodexMcpBridgeManager {
       const assertCallerCurrent = () => { signal.throwIfAborted(); assertCurrent(); call.assertCurrent(); assertApproval(); };
       try {
         assertCallerCurrent();
-        const rootRequired = route.tools.some(tool => tool.name === request.params.name && tool.requiresNativeRoot);
+        const rootRequired = route.tools.some(tool => tool.name === request.params.name && requiresNativeRootCall(tool, request.params.arguments));
         if (rootRequired && !call.assertNativeRoot) throw new Error("Ask the parent agent to request owner input.");
         const nativeRootProof = rootRequired ? snapshot.mcpBridge.captureRootCall!({ requestId, serverId: route.serverId, toolName: request.params.name,
           arguments: request.params.arguments ?? {}, assertCurrent: call.assertNativeRoot! }) : undefined;

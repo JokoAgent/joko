@@ -1,3 +1,4 @@
+import { requiresNativeRootCall } from "@joko/core";
 import type { PiMcpToolDescriptor } from "./config.js";
 import type { PiMcpBridgeOptions, PiNativeRootQueueInput } from "./adapter.js";
 
@@ -16,7 +17,7 @@ export class PiNativeRootTools {
     if (event["type"] === "tool_execution_end") { if (this.#calls.get(id)?.scope === scope) this.#calls.delete(id); return; }
     if (event["type"] !== "tool_execution_start" || !scope || !current()) return;
     for (const [key, call] of this.#calls) if (call.scope !== scope || !call.current()) this.#calls.delete(key);
-    const tool = this.tools.find(candidate => candidate.requiresNativeRoot && (candidate.runtimeName ?? `mcp__${candidate.serverId}__${candidate.name}`) === event["toolName"]);
+    const tool = this.tools.find(candidate => requiresNativeRootCall(candidate, event["args"]) && (candidate.runtimeName ?? `mcp__${candidate.serverId}__${candidate.name}`) === event["toolName"]);
     const args = event["args"];
     if (!tool || !args || typeof args !== "object" || Array.isArray(args) || this.#calls.has(id)) return;
     if (this.#calls.size >= 256) return;
