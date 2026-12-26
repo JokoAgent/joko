@@ -9618,6 +9618,39 @@ export class OperationalStore {
     return row === undefined ? undefined : sessionAttentionFromRow(row);
   }
 
+  /** A mark has its own durable subject. Reusing the last completion would let
+   * an in-flight acknowledgement consume the owner's new reading reminder. */
+  markSessionUnread(input: {
+    readonly sessionId: string;
+    readonly generation: number;
+    readonly expected?: { readonly sequence: bigint; readonly generation: number };
+    readonly operationId: string;
+  }): SessionAttentionRecord {
+    return this.write(() => {
+      const session = this.getSession(input.sessionId);
+      const task = session.descriptor;
+      if (task.binding.generation !== input.generation) throw new StaleGenerationError(task.binding.generation, input.generation);
+      const current = this.findSessionAttention(task.id);
+      if (current?.attentionCursor !== input.expected?.sequence || current?.attentionGeneration !== input.expected?.generation) {
+        throw new RevisionConflictError("Session attention cursor", task.id, input.expected?.sequence ?? 0n, current?.attentionCursor ?? 0n);
+      }
+      if (task.archived || task.hidden || task.deletedAt !== undefined || current?.unread
+        || this.unreadScheduleRunsForSession(task.id, Number.MAX_SAFE_INTEGER).length > 0
+        || this.listRuns({ sessionId: task.id, activeOnly: true, limit: 1 }).length
+        || this.listQueueItems({ sessionId: task.id, states: ["accepted", "dispatching", "dispatch_unknown", "backend_accepted"], limit: 1 }).length
+        || this.listInteractions({ sessionId: task.id, status: "open", limit: 1 }).length
+        || this.listToolLeases({ sessionId: task.id, activeOnly: true }).length
+        || this.hasActiveSessionBackgroundTasks(task.id)
+        || !this.findVisibleSessionMessageOrigin({ sessionId: task.id, includeRetainedContext: false })) {
+        throw new InvalidStateTransitionError("Session attention", "unavailable", "mark unread");
+      }
+      const traceId = `attention-mark:${input.operationId}`;
+      const source = this.appendSessionProjectionEvent(session, traceId);
+      return this.persistSessionAttention({ sessionId: task.id, sourceCursor: source.globalCursor, kind: "done",
+        traceId, operationId: input.operationId, at: source.emittedAt }, true);
+    });
+  }
+
   /**
    * Advances authoritative attention from an already-persisted Session Event.
    * Older sources are ignored so delayed lifecycle work cannot regress state.
@@ -9630,6 +9663,10 @@ export class OperationalStore {
     readonly operationId?: string;
     readonly at?: number;
   }): SessionAttentionRecord {
+    return this.persistSessionAttention(input, false);
+  }
+
+  private persistSessionAttention(input: Parameters<OperationalStore["recordSessionAttention"]>[0], manualUnread: boolean): SessionAttentionRecord {
     return this.write(() => {
       const session = this.getSession(input.sessionId);
       const sourceRow = this.database.prepare(`
@@ -9661,12 +9698,13 @@ export class OperationalStore {
       const at = input.at ?? this.now();
       this.database.prepare(`
         INSERT INTO session_attention(
-          session_id, kind, unread, subject_cursor, subject_generation,
+          session_id, kind, unread, manual_unread, subject_cursor, subject_generation,
           attention_cursor, attention_generation,
           read_through_cursor, read_through_generation, updated_at, revision
-        ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id) DO UPDATE SET
           kind = excluded.kind,
+          manual_unread = excluded.manual_unread,
           unread = 1,
           subject_cursor = excluded.subject_cursor,
           subject_generation = excluded.subject_generation,
@@ -9677,6 +9715,7 @@ export class OperationalStore {
       `).run(
         input.sessionId,
         effectiveKind,
+        boolInt(manualUnread),
         asSqlInteger(subjectCursor),
         subjectGeneration,
         asSqlInteger(input.sourceCursor),
@@ -9693,13 +9732,13 @@ export class OperationalStore {
         input.traceId,
         input.operationId
       );
-      if (
+      if (!manualUnread && (
         current === undefined ||
         !current.unread ||
         updated.kind !== current.kind ||
         updated.subjectCursor !== current.subjectCursor ||
         updated.subjectGeneration !== current.subjectGeneration
-      ) {
+      )) {
         this.enqueueMobilePushDeliveries(session, updated, at);
       }
       return updated;
@@ -9740,7 +9779,7 @@ export class OperationalStore {
       const at = input.at ?? this.now();
       const result = this.database.prepare(`
         UPDATE session_attention
-        SET unread = 0, read_through_cursor = ?, read_through_generation = ?,
+        SET unread = 0, manual_unread = 0, read_through_cursor = ?, read_through_generation = ?,
             updated_at = ?, revision = ?
         WHERE session_id = ? AND unread = 1
           AND attention_cursor = ? AND attention_generation = ?
@@ -12928,6 +12967,9 @@ export class OperationalStore {
   }
 
   appendEvent(input: AppendEventInput): PersistedEvent {
+    if (input.payload.type === "session_attention" && input.payload.manualUnread) {
+      throw new StoreError("Manual unread attention requires the original owner operation.");
+    }
     if (input.payload.type === "assistant_message_presentation_changed") {
       throw new StoreError("Assistant presentation requires the extension host owner.");
     }
@@ -17532,7 +17574,7 @@ export class OperationalStore {
     traceId: string,
     operationId?: string
   ): PersistedEvent {
-    return this.appendEvent({
+    return this.appendSessionEvent({
       backendId: session.descriptor.backendId,
       targetId: session.descriptor.targetId,
       sessionId: session.descriptor.id,
@@ -17544,6 +17586,7 @@ export class OperationalStore {
         type: "session_attention",
         kind: attention.kind,
         unread: attention.unread,
+        ...(attention.manualUnread ? { manualUnread: true as const } : {}),
         subjectCursor: attention.subjectCursor.toString(),
         subjectGeneration: attention.subjectGeneration,
         attentionCursor: attention.attentionCursor.toString(),
@@ -17751,7 +17794,7 @@ export class OperationalStore {
     const readThroughGeneration = unread ? current.readThroughGeneration : sourceEvent.generation;
     const result = this.database.prepare(`
       UPDATE session_attention
-      SET kind = ?, unread = ?, subject_cursor = ?, subject_generation = ?,
+      SET kind = ?, unread = ?, manual_unread = ?, subject_cursor = ?, subject_generation = ?,
           attention_cursor = ?, attention_generation = ?,
           read_through_cursor = ?, read_through_generation = ?,
           updated_at = ?, revision = ?
@@ -17759,6 +17802,7 @@ export class OperationalStore {
     `).run(
       kind,
       boolInt(unread),
+      boolInt(current.manualUnread === true && unread && subjectCursor === current.subjectCursor && kind === "done"),
       asSqlInteger(subjectCursor),
       subjectGeneration,
       asSqlInteger(sourceEvent.globalCursor),
@@ -17787,7 +17831,7 @@ export class OperationalStore {
     if (current === undefined || sourceEvent.globalCursor <= current.attentionCursor) return current;
     const result = this.database.prepare(`
       UPDATE session_attention
-      SET unread = 0, attention_cursor = ?, attention_generation = ?,
+      SET unread = 0, manual_unread = 0, attention_cursor = ?, attention_generation = ?,
           read_through_cursor = ?, read_through_generation = ?,
           updated_at = ?, revision = ?
       WHERE session_id = ? AND attention_cursor = ? AND attention_generation = ?
@@ -24542,6 +24586,7 @@ function sessionAttentionFromRow(row: Row): SessionAttentionRecord {
     sessionId: stringValue(row["session_id"]),
     kind: enumValue(row["kind"], ["done", "awaiting", "error"] as const),
     unread: booleanValue(row["unread"]),
+    ...(booleanValue(row["manual_unread"]) ? { manualUnread: true as const } : {}),
     subjectCursor: toBigInt(row["subject_cursor"]),
     subjectGeneration: numberValue(row["subject_generation"]),
     attentionCursor: toBigInt(row["attention_cursor"]),
@@ -24626,6 +24671,7 @@ function withSessionAttention(
       attention: {
         kind: attention.kind,
         unread: attention.unread,
+        ...(attention.manualUnread ? { manualUnread: true as const } : {}),
         subjectCursor: attention.subjectCursor,
         subjectGeneration: attention.subjectGeneration,
         attentionCursor: attention.attentionCursor,

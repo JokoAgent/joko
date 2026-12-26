@@ -2473,7 +2473,34 @@ describe("ordinary task attention", () => {
     return { ...fixture, make, saved, cached, record, operationId };
   }
 
-  it.each(["unchanged cursor", "newer cursor"] as const)("recovers a retained ordinary task view after a cold launch with %s", async freshness => {
+  it("sends a manual unread mark with the original phone generation and read cursor", async () => {
+    const { network, owner, make } = await retainedViews();
+    const task = owner.sessions[0]!;
+    task.manualUnreadSupported = true;
+    task.attention!.unread = false;
+    task.attention!.readThroughCursor = task.attention!.attentionCursor;
+    network.submit = vi.fn(async (captured, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: captured.connectionId, mutation, state: OperationState.SUCCEEDED,
+      result: { payload: { case: "sessionAttention", value: { kind: SessionAttentionKind.DONE, unread: true, manualUnread: true } } }
+    }));
+    const app = make();
+    try {
+      await app.start();
+      const key = app.sessionAttentionOwnerKey()!, original = app.state.owner!.sessions[0]!;
+      expect(await app.markSessionUnread(key + "/other", original)).toBe(false);
+      const stale = clone(SessionSchema, original);
+      stale.attention!.attentionCursor!.opaqueToken = "earlier";
+      expect(await app.markSessionUnread(key, stale)).toBe(false);
+      expect(network.submit).not.toHaveBeenCalled();
+      expect(await app.markSessionUnread(key, original)).toBe(true);
+      expect(vi.mocked(network.submit).mock.calls.map(call => call[2])).toMatchObject([{
+        payload: { case: "markSessionUnread", value: { sessionId: "session", expectedAttentionCursor: task.attention!.attentionCursor } },
+        preconditions: [{ entity: { id: "session" }, expectedGeneration: 8n, expectedRevision: task.version!.revision }]
+      }]);
+    } finally { app.dispose(); }
+  });
+
+  it.each(["unchanged cursor", "newer cursor", "manual unread"] as const)("recovers a retained ordinary task view after a cold launch with %s", async freshness => {
     const { network, owner, detail, operationId, record, make, saved, cached } = await retainedViews();
     const warm = make();
     await warm.start();
@@ -2493,15 +2520,16 @@ describe("ordinary task attention", () => {
     first.dispose();
     vi.mocked(network.inspect).mockResolvedValue(node);
 
-    if (freshness === "newer cursor") {
-      const newer = create(SessionAttentionSchema, { kind: SessionAttentionKind.DONE, unread: true,
-        attentionCursor: { generation: 8n, sequence: 10n, opaqueToken: "durable-attention-10" } });
+    if (freshness !== "unchanged cursor") {
+      const cursor = { generation: 8n, sequence: 10n, opaqueToken: "durable-attention-10" };
+      const newer = create(SessionAttentionSchema, { kind: SessionAttentionKind.DONE, unread: true, manualUnread: freshness === "manual unread",
+        attentionCursor: cursor, subjectCursor: cursor });
       owner.sessions[0]!.attention = newer;
       detail.sessions[0]!.attention = newer;
     }
     const restarted = make();
     await restarted.start();
-    if (freshness === "newer cursor") {
+    if (freshness !== "unchanged cursor") {
       await vi.waitFor(async () => expect(await saved()).toEqual([]));
       expect(network.submit).not.toHaveBeenCalled();
       expect(restarted.viewedTaskAttentionProjection(restarted.state.owner)?.sessions[0]?.attention?.unread).toBe(true);

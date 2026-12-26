@@ -20,6 +20,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "resource-usage-event:exact-v1",
   "device-content-event:owner-routing-null+exact-default/manual/effective-projection-v1",
   "extension-catalog-change-event:owner-routing-null+content-free-v1",
+  "session-attention:owner-manual-unread-subject-v1",
   "extension-oauth-change-event:owner-routing-null+content-free-v1",
   "schedule-history-change-event:owner-routing-null+content-free-v1",
   "schedule-pre-run-hook:explicit-check-success+diagnosis-category+source-session+plugin-name-v1",
@@ -1332,6 +1333,9 @@ CREATE TABLE session_attention (
         session_id TEXT PRIMARY KEY REFERENCES product_sessions(id) ON DELETE CASCADE,
         kind TEXT NOT NULL CHECK (kind IN ('done', 'awaiting', 'error')),
         unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+        manual_unread INTEGER NOT NULL DEFAULT 0 CHECK (
+          manual_unread = 0 OR (manual_unread = 1 AND unread = 1 AND kind = 'done')
+        ),
         subject_cursor INTEGER NOT NULL CHECK (subject_cursor >= 1),
         subject_generation INTEGER NOT NULL CHECK (subject_generation >= 0),
         attention_cursor INTEGER NOT NULL CHECK (attention_cursor >= 1),

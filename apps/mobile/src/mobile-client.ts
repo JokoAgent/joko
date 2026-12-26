@@ -86,7 +86,7 @@ import {
   DeleteScheduleRunMutationSchema, LogoutConnectionMutationSchema, MarkAllScheduleRunsReadMutationSchema,
   MarkScheduleRunReadMutationSchema, MarkScheduleRunsReadMutationSchema, NavigateSessionBranchMutationSchema,
   OperationPreconditionSchema, OperationState, OperationMutationSchema, PerTurnOverridesSchema, RewindSafety,
-  MessageRole, PermissionMode, PinSessionMutationSchema, QueueDeliveryMode, QueueDispatchState, QueueItemState, QueueSourceKind, RenameSessionMutationSchema, TaskTagColor,
+  MarkSessionUnreadMutationSchema, MessageRole, PermissionMode, PinSessionMutationSchema, QueueDeliveryMode, QueueDispatchState, QueueItemState, QueueSourceKind, RenameSessionMutationSchema, TaskTagColor,
   ReorderQueueItemMutationSchema, ResetSessionMutationSchema, ResolveInteractionMutationSchema, RestartScheduleRunMutationSchema, RetryRunMutationSchema,
   DeviceSchema, RenameDeviceMutationSchema, ResetDeviceNameMutationSchema, RevisionSchema, RevokeDeviceMutationSchema,
   CloneProjectScheduleToUserMutationSchema, PromoteScheduleToProjectMutationSchema,
@@ -18140,6 +18140,20 @@ export class MobileClient {
     } finally { this.#releaseMutation(action); }
   }
 
+  async markSessionUnread(ownerKey: string, original: Session): Promise<boolean> {
+    const sessionId = original.sessionId, generation = original.nativeBinding?.runtimeGeneration;
+    const task = this.#state.owner?.sessions.find(candidate => candidate.sessionId === sessionId);
+    if (!this.#foreground || !ownerKey || ownerKey !== this.sessionAttentionOwnerKey() || !generation || !task?.manualUnreadSupported
+      || task.archived || task.attention?.unread || task.targetId !== original.targetId || task.backendId !== original.backendId
+      || task.nativeBinding?.runtimeGeneration !== generation || !task.version?.revision
+      || task.attention?.attentionCursor?.opaqueToken !== original.attention?.attentionCursor?.opaqueToken) return false;
+    return this.#mutateSession(sessionId, "mark-unread", {
+      case: "markSessionUnread", value: create(MarkSessionUnreadMutationSchema, { sessionId, expectedAttentionCursor: task.attention?.attentionCursor })
+    }, undefined, [create(OperationPreconditionSchema, {
+      entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: generation, expectedRevision: task.version.revision
+    })]);
+  }
+
   async setSessionPinned(sessionId: string, pinned: boolean, onConfirmed?: () => void): Promise<boolean> {
     return this.#mutateSession(sessionId, "pin", {
       case: "pinSession",
@@ -18314,7 +18328,7 @@ export class MobileClient {
 
   async #mutateSession(
     sessionId: string,
-    kind: Extract<PendingOperation["kind"], "rename" | "pin" | "archive" | "delete" | "snooze" | "inbox-complete">,
+    kind: Extract<PendingOperation["kind"], "rename" | "pin" | "archive" | "delete" | "snooze" | "mark-unread" | "inbox-complete">,
     payload: OperationMutation["payload"],
     onConfirmed?: () => void,
     preconditions?: OperationMutation["preconditions"]
@@ -18323,7 +18337,7 @@ export class MobileClient {
     const revision = session?.version?.revision;
     if (!session || !revision || revision.value < 1n) throw new Error("A current task revision is required.");
     if (this.#state.pending.some((item) => item.sessionId === sessionId
-      && ["rename", "pin", "archive", "delete", "snooze", "inbox-complete"].includes(item.kind))) {
+      && ["rename", "pin", "archive", "delete", "snooze", "mark-unread", "inbox-complete"].includes(item.kind))) {
       throw new Error("A previous change to this task is still pending. Check its operation before changing it again.");
     }
     const credential = this.#ready();
@@ -18339,7 +18353,7 @@ export class MobileClient {
         })],
         payload
       });
-      if (kind === "inbox-complete") {
+      if (kind === "inbox-complete" || kind === "mark-unread") {
         const { operation } = await this.#submitTerminal(mutation, { kind, sessionId,
           sourceGeneration: session.nativeBinding?.runtimeGeneration.toString() });
         return operation?.state === OperationState.SUCCEEDED && operation.mutation !== undefined
@@ -21008,6 +21022,13 @@ export class MobileClient {
         return this.#matchesNewTaskCreation(operation, retained);
       }
     }
+    if (pending.kind === "mark-unread") {
+      const mutation = operation.mutation;
+      return mutation?.payload.case === "markSessionUnread" && mutation.payload.value.sessionId === pending.sessionId
+        && mutation.preconditions.some(condition => condition.entity?.kind === EntityKind.SESSION && condition.entity.id === pending.sessionId
+          && condition.expectedGeneration > 0n && condition.expectedGeneration.toString() === pending.sourceGeneration)
+        && (operation.state !== OperationState.SUCCEEDED || operation.result?.payload.case === "sessionAttention");
+    }
     if (pending.kind === "inbox-complete") {
       const request = operation.mutation?.payload;
       const result = operation.result?.payload;
@@ -21201,11 +21222,11 @@ export class MobileClient {
             return;
           }
           if (operation.state === OperationState.SUCCEEDED
-            && ["device-rename", "rename", "pin", "archive", "delete", "inbox-complete", "message-delete", "queue-cancel", "queue-edit-lock",
+            && ["device-rename", "rename", "pin", "archive", "delete", "mark-unread", "inbox-complete", "message-delete", "queue-cancel", "queue-edit-lock",
               "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry", "interaction-resolve", "interaction-dismiss",
               "session-model", "session-permission", "session-plan", "session-compact", "session-branch", "session-stop",
               "session-shell", "session-reset", "session-review", "session-clone", "session-rewind", "workspace-rewind", "task-tag", "model-favorite"].includes(pending.kind)
-            && this.#current(epoch) && (pending.kind !== "message-delete" && pending.kind !== "session-stop"
+            && this.#current(epoch) && (pending.kind !== "mark-unread" && pending.kind !== "message-delete" && pending.kind !== "session-stop"
               && pending.kind !== "queue-retry" || this.#operationReceiptMatches(operation, pending))) {
             await this.refresh();
             if ((pending.kind === "message-delete" || pending.kind === "session-rewind") && this.#foreground && this.#credential === credential

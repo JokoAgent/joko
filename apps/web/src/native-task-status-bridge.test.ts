@@ -28,6 +28,12 @@ describe("native task-status Web projection", () => {
     expect(result.sessions[0]).toMatchObject({ interactionKind: "permission", permission: { interactionId: "request", allow: true } });
     expect(result.sessions[0]).not.toHaveProperty("inputHandoff");
   });
+  it("keeps a manual unread mark out of native completion activity", () => {
+    const task = { ...session("reading", "idle", 2n, 20), attention: { ...attention("done", true, 21), manualUnread: true as const } };
+    expect(projectNativeTaskStatusSnapshot({ ownerId: "owner", revision: 1n, locale: "en", sessions: [task],
+      interactions: [], timelineBySession: new Map() }).sessions).toEqual([]);
+  });
+
   it("excludes hidden task activity and permissions from the native status surface", () => {
     const hidden = { ...session("hidden", "waiting", 2n, 20), hidden: true };
     const visible = session("visible", "running", 1n, 10);

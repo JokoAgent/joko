@@ -264,6 +264,7 @@ message OperationMutation {
     SetClaudeCompactionPreferenceMutation set_claude_compaction_preference = 242;
     SetProviderDisplayOrderMutation set_provider_display_order = 243;
     SetSharedGlobalSkillsMutation set_shared_global_skills = 244;
+    MarkSessionUnreadMutation mark_session_unread = 245;
   }
 }
 
@@ -2120,4 +2121,11 @@ message CollaborationWorkerRuntimeTarget {
   string worker_id = 4;
   Revision expected_worker_revision = 5;
   uint64 expected_session_generation = 6;
+}
+
+// Requires the original Session generation. A missing cursor means that
+// the task had no attention record, never "use the latest record".
+message MarkSessionUnreadMutation {
+  string session_id = 1;
+  EventCursor expected_attention_cursor = 2;
 }

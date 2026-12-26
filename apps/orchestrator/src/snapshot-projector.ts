@@ -115,6 +115,7 @@ export interface SnapshotProjectorOptions {
   readonly resolvePartnerSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
   readonly resolveOrdinaryViewedAttention?: (session: StoredSession) => boolean | undefined;
+  readonly resolveManualUnreadSupported?: (session: StoredSession) => boolean | undefined;
   readonly resolveOrdinaryInputRecovery?: (session: StoredSession) => boolean | undefined;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
@@ -156,6 +157,7 @@ export interface SessionProjectionContextOptions {
   readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
   readonly ordinaryViewedAttention?: boolean;
+  readonly manualUnreadSupported?: boolean;
   readonly ordinaryInputRecovery?: boolean;
   readonly activeRun?: StoredRun;
   readonly runtimeAttached?: boolean;
@@ -219,6 +221,7 @@ export function sessionProjectionContext(
     partnerSnoozeAllowed: options.partnerSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,
     ordinaryViewedAttention: options.ordinaryViewedAttention,
+    manualUnreadSupported: options.manualUnreadSupported,
     ordinaryInputRecovery: options.ordinaryInputRecovery,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
     ...(localWorkspace === undefined ? {} : { localWorkspace: { workspaceId: localWorkspace.workspaceId, path: localWorkspace.path } }),
@@ -705,6 +708,7 @@ export class SnapshotProjector {
         partnerSnoozeAllowed: this.options.resolvePartnerSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         ordinaryViewedAttention: this.options.resolveOrdinaryViewedAttention?.(session),
+        manualUnreadSupported: this.options.resolveManualUnreadSupported?.(session),
         ordinaryInputRecovery: this.options.resolveOrdinaryInputRecovery?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
         ...(activeRun === undefined ? {} : { activeRun }),

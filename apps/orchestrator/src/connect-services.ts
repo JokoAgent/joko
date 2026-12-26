@@ -2216,6 +2216,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolvePartnerSnoozeAllowed: session => dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
+        resolveManualUnreadSupported: session => dependencies.sessionHost.supportsManualUnread?.(session),
         resolveOrdinaryInputRecovery: session => dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
@@ -9591,6 +9592,7 @@ function eventContext(
         partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         ordinaryViewedAttention: sharedTask ? undefined : dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
+        manualUnreadSupported: sharedTask ? undefined : dependencies.sessionHost.supportsManualUnread?.(session),
         ordinaryInputRecovery: sharedTask ? undefined : dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
@@ -9775,6 +9777,7 @@ export function mapSession(
     partnerSnoozeAllowed: dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
     ordinaryViewedAttention: dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
+    manualUnreadSupported: dependencies.sessionHost.supportsManualUnread?.(session),
     ordinaryInputRecovery: dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
@@ -20873,6 +20876,29 @@ async function dispatchMutation(
         }
         throw error;
       }
+    }
+    case "markSessionUnread": {
+      const { sessionId, expectedAttentionCursor } = payload.value;
+      const generation = mutation.preconditions.find(condition => condition.entity?.kind === contract.EntityKind.SESSION
+        && condition.entity.id === sessionId && condition.expectedGeneration > 0n)?.expectedGeneration;
+      if (!sessionId.trim() || !generation || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw invalidArgument("Marking unread requires the original task and generation.");
+      }
+      const expected = expectedAttentionCursor && fromProtoEventCursor(expectedAttentionCursor);
+      if (expected && (expected.sequence <= 0n || expected.generation > BigInt(Number.MAX_SAFE_INTEGER))) {
+        throw invalidArgument("Use the original attention cursor to mark unread.");
+      }
+      return presented(await host.mutate({
+        operationId, connection, kind: payload.case, body: mutation,
+        commit: store => {
+          validatePreconditions(store, mutation);
+          if (!host.supportsManualUnread(store.getSession(sessionId))) return rejectOperationState("This task cannot be marked unread.");
+          host.assertSessionLifecycleIdle(sessionId);
+          store.markSessionUnread({ sessionId, generation: Number(generation), operationId,
+            ...(expected ? { expected: { generation: Number(expected.generation), sequence: expected.sequence } } : {}) });
+          return { accepted: true, resultCase: "sessionAttention", entityId: sessionId } satisfies OperationOutcome;
+        }
+      }));
     }
     case "acknowledgeSessionAttention": {
       if (payload.value.sessionId.trim() === "") {

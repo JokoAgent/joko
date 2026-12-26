@@ -128,7 +128,32 @@ describe("session host, durable events, and reconnect semantics", () => {
     expect(receipt).toMatchObject({ operationId: readId, connectionId: phone.connectionId, state: OperationState.SUCCEEDED,
       mutation, result: { payload: { case: "sessionAttention", value: { readThroughCursor: cursorIdentity(expected) } } } });
 
+    const marker = create(OperationMutationSchema, {
+      payload: { case: "markSessionUnread", value: { sessionId, expectedAttentionCursor: expected } },
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: generation }]
+    });
+    expect((await read()).manualUnreadSupported).toBe(true);
+    const markId = randomUUID(), { store } = fixture.application;
+    const before = store.listMobilePushDeliveries();
+    const marked = await submit(manager.clients.operation, manager.connectionId, marker, markId);
+    expect(marked).toMatchObject({ operationId: markId, connectionId: manager.connectionId, state: OperationState.SUCCEEDED,
+      mutation: marker, result: { payload: { case: "sessionAttention", value: { unread: true, manualUnread: true } } } });
+    const reminder = (await read()).attention!;
+    expect(reminder.subjectCursor?.sequence).toBeGreaterThan(expected.sequence);
+    expect(reminder.attentionCursor).toEqual(reminder.subjectCursor);
+    expect(reminder.readThroughCursor).toMatchObject(cursorIdentity(expected));
+    expect(store.listMobilePushDeliveries()).toEqual(before);
+    await submit(manager.clients.operation, manager.connectionId, marker, markId);
+    await submit(phone.clients.operation, phone.connectionId, mutation, readId);
+    expect((await read()).attention).toEqual(reminder);
+    expect(() => store.acknowledgeSessionAttention({ sessionId, generation: Number(expected.generation),
+      throughCursor: expected.sequence, intent: "viewed", traceId: "late-view" })).toThrow(/cursor/i);
+    expect(() => store.markSessionUnread({ sessionId, generation: Number(generation), operationId: randomUUID(),
+      expected: { generation: Number(expected.generation), sequence: expected.sequence } })).toThrow(/cursor/i);
+    expect((await read()).attention).toEqual(reminder);
     const second = await unreadTurn("The task now becomes a Lead before the phone reconnects");
+    expect(second.attention?.manualUnread).toBe(false);
+    expect(second.attention!.attentionCursor!.sequence).toBeGreaterThan(reminder.attentionCursor!.sequence);
     const newer = second!.attention!.attentionCursor!, retained = viewed(newer), retainedId = randomUUID();
     const goal = (await manager.clients.collaboration.createCollaborationGoal({ operationId: randomUUID(), leadSessionId: sessionId,
       expectedSessionGeneration: generation, title: "Original review", objective: "Review the original task result." })).tree;

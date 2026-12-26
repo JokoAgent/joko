@@ -400,6 +400,7 @@ export interface SessionMappingContext {
   readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
   readonly ordinaryViewedAttention?: boolean;
+  readonly manualUnreadSupported?: boolean;
   readonly ordinaryInputRecovery?: boolean;
   readonly provisionalDraftId?: string;
   readonly localWorkspace?: { readonly workspaceId: string; readonly path: string };
@@ -781,6 +782,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
     partnerSnoozeAllowed: context.partnerSnoozeAllowed || undefined,
     composerDraftSync: context.composerDraftSync,
     ordinaryViewedAttention: context.ordinaryViewedAttention,
+    manualUnreadSupported: context.manualUnreadSupported,
     ordinaryInputRecovery: context.ordinaryInputRecovery,
     snooze: session.snooze === undefined || !(context.inboxSnoozeAllowed || context.partnerSnoozeAllowed) ? undefined
       : message<contract.SessionSnooze>("joko.v1.SessionSnooze", {
@@ -1646,6 +1648,7 @@ function toProtoSessionAttention(attention: CoreSessionAttention): contract.Sess
         ? contract.SessionAttentionKind.AWAITING
         : contract.SessionAttentionKind.ERROR,
     unread: attention.unread,
+    manualUnread: attention.manualUnread === true,
     subjectCursor: toProtoEventCursor(
       attention.subjectCursor,
       attention.subjectGeneration,
@@ -1716,9 +1719,13 @@ function fromProtoSessionAttention(attention: contract.SessionAttention): CoreSe
       "Session attention read cursor is inconsistent with its attention cursor."
     );
   }
+  if (attention.manualUnread && (kind !== "done" || !attention.unread)) {
+    throw new ProtoMappingError("invalid_argument", "session.attention.manual_unread", "A reading reminder must be unread.");
+  }
   return {
     kind,
     unread: attention.unread,
+    ...(attention.manualUnread ? { manualUnread: true as const } : {}),
     subjectCursor: subjectCursor.sequence,
     subjectGeneration: safeNumber(subjectCursor.generation, "session.attention.subject_cursor.generation"),
     attentionCursor: attentionCursor.sequence,
@@ -3604,6 +3611,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
           attention: toProtoSessionAttention({
             kind: payload.kind,
             unread: payload.unread,
+            ...(payload.manualUnread ? { manualUnread: true as const } : {}),
             subjectCursor: BigInt(payload.subjectCursor),
             subjectGeneration: payload.subjectGeneration,
             attentionCursor: BigInt(payload.attentionCursor),
@@ -4322,6 +4330,7 @@ function fromProtoEventPayload(
         type: "session_attention",
         kind: mapped.kind,
         unread: mapped.unread,
+        ...(mapped.manualUnread ? { manualUnread: true as const } : {}),
         subjectCursor: mapped.subjectCursor.toString(),
         subjectGeneration: mapped.subjectGeneration,
         attentionCursor: mapped.attentionCursor.toString(),

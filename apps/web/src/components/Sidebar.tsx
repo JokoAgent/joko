@@ -424,6 +424,7 @@ export interface SidebarProps {
   readonly onSetTargetSessionsArchived?: (target: TargetView, sessions: readonly SessionView[], archived: boolean) => void;
   readonly onCopyTargetLink?: (target: TargetView) => void;
   readonly onArchive: (session: SessionView) => void;
+  readonly onMarkUnread?: (session: SessionView) => void;
   readonly onSnooze?: (session: SessionView) => void;
   readonly onPrefetchRemoval?: (session: SessionView) => void;
   readonly onDelete: (session: SessionView) => void;
@@ -497,6 +498,7 @@ export interface SidebarProps {
     readonly onOpenMessageMatch: (profileId: string, match: SessionMessageSearchMatchView) => void;
     readonly onReadSession?: (profileId: string, sessionId: string, signal?: AbortSignal) => Promise<SessionView | undefined>;
     readonly onRenameSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
+    readonly onMarkSessionUnread?: (profileId: string, session: SessionView) => Promise<void>;
     readonly onPinSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
     readonly onArchiveSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
     readonly onInboxChoice?: (profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice) => void;
@@ -2509,6 +2511,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           onCopyTaskLink={(profileId, sessionId) => props.onCopyTaskLink?.(fallbackSessionFromRemoteCache(group.result.session, sessionId), profileId)}
           onReadRemoteSession={props.machineControl?.onReadSession}
           onRenameRemoteSession={props.machineControl?.onRenameSession}
+          onMarkRemoteUnread={props.machineControl?.onMarkSessionUnread}
           onPinRemoteSession={props.machineControl?.onPinSession}
           onArchiveRemoteSession={props.machineControl?.onArchiveSession}
           onDeleteRemoteSession={props.machineControl?.onDeleteSession}
@@ -3840,6 +3843,7 @@ function RemoteMachineSearchResults({
   onCopyTaskLink,
   onReadRemoteSession,
   onRenameRemoteSession,
+  onMarkRemoteUnread,
   onPinRemoteSession,
   onArchiveRemoteSession,
   onDeleteRemoteSession,
@@ -3866,6 +3870,7 @@ function RemoteMachineSearchResults({
   readonly onCopyTaskLink: (profileId: string, sessionId: string) => void;
   readonly onReadRemoteSession?: (profileId: string, sessionId: string, signal?: AbortSignal) => Promise<SessionView | undefined>;
   readonly onRenameRemoteSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
+  readonly onMarkRemoteUnread?: (profileId: string, session: SessionView) => Promise<void>;
   readonly onPinRemoteSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
   readonly onArchiveRemoteSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
   readonly onDeleteRemoteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
@@ -4229,6 +4234,10 @@ function RemoteMachineSearchResults({
       taskTags={[]}
       onToggleTaskTag={() => undefined}
       onManageTaskTags={() => undefined}
+      onMarkUnread={onMarkRemoteUnread && !writeDisabled ? task => {
+        void onMarkRemoteUnread(result.profileId, task).catch((error: unknown) =>
+          onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable")));
+      } : undefined}
       onPin={() => {
         if (writeDisabled || onPinRemoteSession === undefined) return;
         const nextPinned = !effectiveMenuSession.pinned;
@@ -4637,6 +4646,7 @@ function LocalSearchResultCard({
         onManageTaskTags={callbacks.onManageTaskTags}
         onPin={callbacks.onPin}
         onArchive={callbacks.onArchive}
+        onMarkUnread={callbacks.onMarkUnread}
         onSnooze={callbacks.onSnooze}
         onPrefetchRemoval={callbacks.onPrefetchRemoval}
         onDelete={callbacks.onDelete}
@@ -4704,6 +4714,7 @@ function sessionCallbacks(
     onManageTaskTags: props.onManageTaskTags ?? (() => undefined),
     onPin: props.onPin,
     onArchive: props.onArchive,
+    onMarkUnread: props.onMarkUnread,
     onSnooze: props.onSnooze,
     onPrefetchRemoval: props.onPrefetchRemoval ?? (() => undefined),
     onDelete: props.onDelete,
@@ -4735,6 +4746,7 @@ interface SessionSectionCallbacks {
   readonly onManageTaskTags: (session: SessionView) => void;
   readonly onPin: (session: SessionView) => void;
   readonly onArchive: (session: SessionView) => void;
+  readonly onMarkUnread?: (session: SessionView) => void;
   readonly onSnooze?: (session: SessionView) => void;
   readonly onPrefetchRemoval: (session: SessionView) => void;
   readonly onDelete: (session: SessionView) => void;
@@ -6543,7 +6555,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, automationNameFor, inboxMode, inboxComplete, inboxDetail, inboxCancel, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
+function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, automationNameFor, inboxMode, inboxComplete, inboxDetail, inboxCancel, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onMarkUnread, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
   readonly session: SessionView;
   readonly active: boolean;
   readonly locale: string;
@@ -6908,6 +6920,7 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
         onManageTaskTags={onManageTaskTags}
         onPin={onPin}
         onArchive={onArchive}
+        onMarkUnread={onMarkUnread}
         onSnooze={onSnooze}
         onPrefetchRemoval={onPrefetchRemoval}
         onDelete={onDelete}
@@ -6979,7 +6992,7 @@ function SessionSnoozeLabel({ deadline, ownerDocument, t }: {
   return <>{t(deadline > now ? "inbox.wake" : "inbox.snooze")}</>;
 }
 
-function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = false, writeActionsDisabled = false, statusHeader, restoreFocusRef, onOpenChange, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
+function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = false, writeActionsDisabled = false, statusHeader, restoreFocusRef, onOpenChange, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onMarkUnread, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
   readonly session: SessionView;
   readonly t: Translator;
   readonly triggerHidden?: boolean;
@@ -6994,6 +7007,7 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
   readonly onManageTaskTags: (session: SessionView) => void;
   readonly onPin: (session: SessionView) => void;
   readonly onArchive: (session: SessionView) => void;
+  readonly onMarkUnread?: (session: SessionView) => void;
   readonly onSnooze?: (session: SessionView) => void;
   readonly onPrefetchRemoval: (session: SessionView) => void;
   readonly onDelete: (session: SessionView) => void;
@@ -7301,6 +7315,12 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
         {!remoteMode && !session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "bottom"); }}><Rows2 aria-hidden="true" />{t("session.splitDown")}</button>}
         {(remoteMode || !session.archived) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" /><span>{t("session.openNewWindow")}</span><kbd className="session-menu__shortcut" aria-hidden="true">{shortcutHint}</kbd></button>}
         <div className="menu-separator" role="separator" />
+        {onMarkUnread && !writeActionsDisabled && session.manualUnreadSupported && !session.archived && !session.attention?.unread
+          && !session.activeRunId && !session.retryRunId && !session.compacting && !session.provisionalDraftId
+          && (session.state === "idle" || session.state === "error") && (session.lastUserInputAt !== undefined || session.attention)
+          && <button type="button" role="menuitem" onClick={() => run(onMarkUnread)}>
+            <CircleDot aria-hidden="true" /><span>{t("session.markUnread")}</span>
+          </button>}
         {!remoteMode && onSnooze && (session.inboxSnoozeAllowed || session.partnerSnoozeAllowed && !writeActionsDisabled) && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
           <Clock aria-hidden="true" /><SessionSnoozeLabel deadline={taskSnoozeDeadline(session.snooze)} ownerDocument={ownerDocument} t={t} />
         </button>}

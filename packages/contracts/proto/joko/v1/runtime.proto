@@ -454,6 +454,9 @@ message Session {
   optional bool ordinary_input_recovery = 46;
   // The host admitted this task through its messaging service.
   optional bool messaging_origin = 47;
+  // Structural owner permission. The operation also checks live activity,
+  // the visible history and the exact attention cursor in its transaction.
+  optional bool manual_unread_supported = 48;
 }
 
 enum LocalAppToolPolicy {
@@ -589,6 +592,9 @@ message SessionAttention {
   // Source Event that established `kind`; distinct from the monotonic CAS
   // fence when a higher-priority kind survives newer lifecycle observations.
   EventCursor subject_cursor = 6;
+  // An owner-created reading reminder, never a new Backend completion.
+  // Its subject cursor identifies the mark until read or superseded.
+  bool manual_unread = 7;
 }
 
 message NativeSessionTree {

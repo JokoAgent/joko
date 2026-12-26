@@ -526,6 +526,7 @@ export type ModelOutputModalityView = "text" | "image" | "audio";
 export interface SessionAttentionView {
   readonly kind: "done" | "awaiting" | "error";
   readonly unread: boolean;
+  readonly manualUnread?: true;
   readonly subjectCursor: TimelineHistoryCursorView;
   readonly attentionCursor: TimelineHistoryCursorView;
   readonly readThroughCursor: TimelineHistoryCursorView;
@@ -1624,6 +1625,7 @@ export interface TaskTagDeletePreviewView {
 
 export interface SessionView {
   readonly ordinaryViewedAttention?: boolean;
+  readonly manualUnreadSupported?: boolean;
   /** Empty ids identify ordinary tasks; absence means the node did not disclose a source. */
   readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
   readonly messagingOrigin?: boolean;
@@ -7005,6 +7007,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     projectId?: string,
     catalogImport?: { readonly archived: boolean; readonly modifiedAt: number; readonly snapshotToken: string }
   ): Promise<void>;
+  markSessionUnread?(session: SessionView): Promise<void>;
   acknowledgeSessionAttention(sessionId: string, throughCursor: TimelineHistoryCursorView): Promise<void>;
   viewedTaskAttentionOperation?(profile: ConnectionProfile, row: import("@joko/contracts").ViewedTaskAttention, submit: boolean,
     signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;

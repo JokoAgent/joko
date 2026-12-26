@@ -3509,6 +3509,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }, true);
   }
 
+  async markSessionUnread(task: SessionView): Promise<void> {
+    const scope = this.captureActionScope();
+    const current = this.#rawSnapshot?.sessions.find(session => session.sessionId === task.id);
+    const revision = current?.version?.revision;
+    const cursor = current?.attention?.attentionCursor;
+    if (this.#taskSharing || !current?.manualUnreadSupported || current.archived || current.attention?.unread
+      || current.targetId !== task.targetId || current.backendId !== task.backendId || !revision
+      || current.nativeBinding?.runtimeGeneration !== task.generation || task.generation < 1n
+      || cursor?.opaqueToken !== task.attention?.attentionCursor.opaqueToken) {
+      throw new GatewayError("The original task changed. Check its current read state.");
+    }
+    await this.submit({ case: "markSessionUnread", value: { sessionId: task.id, expectedAttentionCursor: cursor } }, true, [{
+      entity: { kind: EntityKind.SESSION, id: task.id }, expectedRevision: revision, expectedGeneration: task.generation
+    }], scope.signal);
+  }
+
   async acknowledgeSessionAttention(
     sessionId: string,
     throughCursor: import("./model.js").TimelineHistoryCursorView
@@ -18029,6 +18045,7 @@ function mapSession(
       leadTitle: session.pairedWorkerOrigin.source?.leadTitle ?? "", released: session.pairedWorkerOrigin.released } }),
     ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
     ...(session.ordinaryViewedAttention === undefined ? {} : { ordinaryViewedAttention: session.ordinaryViewedAttention }),
+    ...(session.manualUnreadSupported ? { manualUnreadSupported: true } : {}),
     ...(session.taskSummary === "" ? {} : { summary: session.taskSummary }),
     state: sessionViewState(session.state, activeRun?.state),
     pinned: session.pinned,
@@ -18065,6 +18082,7 @@ function mapSession(
         attention: {
           kind: attentionKind,
           unread: attention.unread,
+          ...(attention.manualUnread ? { manualUnread: true as const } : {}),
           subjectCursor: attention.subjectCursor === undefined
             ? {
               opaqueToken: attention.attentionCursor.opaqueToken,

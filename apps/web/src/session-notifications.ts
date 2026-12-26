@@ -48,7 +48,7 @@ export class SessionNotificationTracker {
       if (session.hidden) continue;
       if (
         fingerprint !== undefined
-        && session.attention?.unread === true
+        && session.attention?.unread === true && !session.attention.manualUnread
         && (!wasKnown || previous !== fingerprint)
       ) {
         candidates.push({

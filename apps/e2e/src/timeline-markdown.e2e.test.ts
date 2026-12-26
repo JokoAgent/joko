@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { GetSnapshotResponseSchema, MessageRole, OperationMutationSchema, OperationState, RunState, SessionAttentionAcknowledgementIntent,
+import { EntityKind, GetSnapshotResponseSchema, MessageRole, OperationMutationSchema, OperationState, RunState, SessionAttentionAcknowledgementIntent,
   SessionService, TaskSharingGuestService, TaskSharingService, type ViewedTaskAttention } from "@joko/contracts";
 import type { AdapterContext, NativeHistoryEventContext, PromptInput } from "@joko/core";
 import { isPrivateLanHost } from "@joko/orchestrator";
@@ -153,10 +153,32 @@ describe("mounted Timeline Markdown documents", () => {
         "the distinct newer unread cursor");
       await indicator.waitFor();
       expect(claims).toBe(1);
+      const row = page.locator(`.sidebar .session-row__main[data-session-id="${original}"]`).first();
+      await row.click();
+      const seen = await waitFor(read, value => value?.unread === false, "the newer read receipt");
+      await indicator.waitFor({ state: "hidden" });
+      await row.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Mark as unread", exact: true }).click();
+      const marked = await waitFor(read, value => value?.unread === true && value.manualUnread, "the original reading reminder");
+      expect(marked!.attentionCursor!.sequence).toBeGreaterThan(seen!.readThroughCursor!.sequence);
+      expect(marked!.readThroughCursor).toMatchObject({ opaqueToken: seen!.readThroughCursor!.opaqueToken,
+        sequence: seen!.readThroughCursor!.sequence, generation: seen!.readThroughCursor!.generation });
+      await indicator.waitFor();
+      await page.evaluate(() => window.dispatchEvent(new Event("joko-test-foreground")));
+      await page.setViewportSize({ width: 1300, height: 900 });
+      await page.getByRole("main", { name: "Original attention task", exact: true }).waitFor();
+      expect(await indicator.isVisible()).toBe(true);
+      expect((await read())?.unread).toBe(true);
+      expect(claims).toBe(2);
+      await row.click();
+      await waitFor(read, value => value?.unread === false && !value.manualUnread
+        && value.readThroughCursor?.sequence === marked!.attentionCursor!.sequence, "explicitly reopening the marked task");
+      await indicator.waitFor({ state: "hidden" });
+      expect(claims).toBe(3);
     } finally { release(); }
   });
 
-  mountedIt.each(["matches", "advances"] as const)("persists a viewed cursor while offline when the remote cursor %s before cold reconnect", { timeout: 120_000 }, async outcome => {
+  mountedIt.each(["matches", "advances", "manually marked"] as const)("persists a viewed cursor while offline when the remote cursor %s before cold reconnect", { timeout: 120_000 }, async outcome => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true }] };
     const active = fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, profiles: [profile] });
     const manager = await active.pair("Offline attention observer"), store = active.application.store;
@@ -206,7 +228,18 @@ describe("mounted Timeline Markdown documents", () => {
       const { operationId } = (await viewedRows(page))[0]!;
       expect(store.findOperation(operationId)).toBeUndefined();
       await context.close(); context = undefined;
-      if (outcome === "advances") {
+      if (outcome === "manually marked") {
+        const viewed = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+          payload: { case: "acknowledgeSessionAttention", value: { sessionId: id, throughCursor: cursor, intent: SessionAttentionAcknowledgementIntent.VIEWED } }
+        }));
+        expect(viewed.state).toBe(OperationState.SUCCEEDED);
+        const mark = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+          payload: { case: "markSessionUnread", value: { sessionId: id, expectedAttentionCursor: cursor } },
+          preconditions: [{ entity: { kind: EntityKind.SESSION, id }, expectedGeneration: generation }]
+        }));
+        expect(mark.state).toBe(OperationState.SUCCEEDED);
+        expect((await read())?.manualUnread).toBe(true);
+      } else if (outcome === "advances") {
         await send("A later turn finished while the viewing device was offline");
         await waitFor(read, state => !!state?.unread && state.attentionCursor!.sequence > cursor.sequence, "the newer unread cursor");
       }
@@ -227,10 +260,18 @@ describe("mounted Timeline Markdown documents", () => {
       } else {
         await expect.poll(() => viewedRows(reopened)).toEqual([]);
         expect(store.findOperation(operationId)).toBeUndefined();
-        expect(await read()).toMatchObject({ unread: true });
+        expect(await read()).toMatchObject({ unread: true, manualUnread: outcome === "manually marked" });
+        if (outcome === "manually marked") {
+          const retained = (await read())!;
+          expect(retained.attentionCursor!.sequence).toBeGreaterThan(cursor.sequence);
+          expect(retained.readThroughCursor).toMatchObject({ sequence: cursor.sequence, generation: cursor.generation, opaqueToken: cursor.opaqueToken });
+          await reopened.locator(`.sidebar .session-row__main[data-session-id="${id}"]`).first().click();
+          await waitFor(read, value => value?.unread === false && value.readThroughCursor?.sequence === retained.attentionCursor!.sequence,
+            "the marked task was explicitly reopened after cold recovery");
+        }
       }
       await expect.poll(() => viewedRows(reopened)).toEqual([]);
-      expect(new URL(reopened.url()).hash).toContain("/settings");
+      expect(new URL(reopened.url()).hash).toContain(outcome === "manually marked" ? `/tasks/${encodeURIComponent(id)}` : "/settings");
     } finally { release?.(); await context?.close(); }
   });
 

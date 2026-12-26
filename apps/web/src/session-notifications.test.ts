@@ -51,6 +51,13 @@ describe("session notification tracker", () => {
     expect(shouldDispatchSessionNotifications({ enabled: true, desktopAvailable: true, windowFocused: true })).toBe(false);
   });
 
+  it("does not deliver a manual unread mark as a new task completion", () => {
+    const tracker = new SessionNotificationTracker();
+    tracker.observe("owner", [session("task", attention("done", 10n, false))]);
+    expect(tracker.observe("owner", [session("task", { ...attention("done", 12n), manualUnread: true })])).toEqual([]);
+    expect(tracker.observe("owner", [session("task", attention("done", 14n))])).toMatchObject([{ sessionId: "task", kind: "done" }]);
+  });
+
   it("seeds each owner without replaying durable unread attention", () => {
     const tracker = new SessionNotificationTracker();
     expect(tracker.observe("owner-a", [session("old", attention("done", 10n))])).toEqual([]);

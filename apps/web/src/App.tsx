@@ -1448,7 +1448,16 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   });
   const durableAttention = viewedTaskAttention.available && activeSession !== undefined && ordinaryViewedTask(activeSession)
     && (state.route.kind === "files" || state.route.kind === "session" && !state.route.partnerId && !state.route.backgroundExtensionId);
-  const attentionThroughCursor = activeSession !== undefined
+  const readingView = activeSession && activeChatExposed && sidebarReadOwner
+    ? JSON.stringify([sidebarReadOwner, sidebarAttentionReadKey(activeSession)]) : undefined;
+  const manualMark = activeSession?.attention?.manualUnread && activeSession.attention.unread
+    ? activeSession.attention.subjectCursor.opaqueToken : undefined;
+  // A reminder already present on entry is readable. A reminder published
+  // during this visit survives passive foreground and reconnect observations.
+  const [readingEntry, setReadingEntry] = useState({ view: readingView, mark: manualMark });
+  if (readingEntry.view !== readingView) setReadingEntry({ view: readingView, mark: manualMark });
+  const heldUnread = manualMark !== undefined && readingEntry.view === readingView && readingEntry.mark !== manualMark;
+  const attentionThroughCursor = activeSession !== undefined && !heldUnread
     && (state.connectionState === "connected" || durableAttention && state.connectionState === "offline")
     && activeChatExposed
     && activeBackend?.capabilities.get("session.attention")?.supported === true
@@ -3593,6 +3602,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
               await controller.renameRemoteSession!(profileId, sessionId, name);
             }
           }),
+          onMarkSessionUnread: controller.markRemoteSessionUnread,
           ...(controller.pinRemoteSession === undefined ? {} : {
             onPinSession: async (profileId: string, sessionId: string, pinned: boolean) => {
               await controller.pinRemoteSession!(profileId, sessionId, pinned);
@@ -3625,6 +3635,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         }}
         onNotice={setLayoutNotice}
         onNavigate={(route) => {
+          if (heldUnread && route.kind === "session" && route.sessionId === activeSession?.id) {
+            setReadingEntry({ view: readingView, mark: manualMark });
+          }
           if (route.kind === "extensionMainView") { openInspectorExtension(route.extensionId, undefined, inspectorLayoutOwner(state.activeProfile)); return; }
           messageJumpGenerationRef.current += 1;
           setTimelineFocusRequest(undefined);
@@ -3664,6 +3677,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         }}
         onCopyTargetLink={copyTargetLink}
         onArchive={requestArchiveSession}
+        onMarkUnread={state.connectionState === "connected" && controller.markSessionUnread && !state.sessionAccess
+          ? session => runAction(`unread:${session.id}`, () => controller.markSessionUnread!(session)) : undefined}
         onSnooze={requestSessionSnooze}
         {...(offlineInbox.offline ? { projectedInboxSessions: state.snapshot.sessions.map(offlineInbox.project), inboxOffline: {
           entries: offlineInbox.entries, cancel: (id: string) => runAction(`inbox-cancel:${id}`, () => offlineInbox.cancel(id))

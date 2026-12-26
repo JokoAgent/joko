@@ -109,6 +109,7 @@ export function reduceEvent(state: SessionProjection, event: EventEnvelope): Ses
     attention = {
       kind: payload.kind,
       unread: payload.unread,
+      ...(payload.manualUnread ? { manualUnread: true as const } : {}),
       subjectCursor: BigInt(payload.subjectCursor),
       subjectGeneration: payload.subjectGeneration,
       attentionCursor: BigInt(payload.attentionCursor),

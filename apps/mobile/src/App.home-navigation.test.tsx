@@ -79,6 +79,7 @@ let homeListProps: HomeListProps;
 let showTaskTimelineRows: (() => void) | undefined;
 const setSessionPinned = vi.fn<MobileClient["setSessionPinned"]>(async () => true);
 const playTaskFeedback = vi.fn(async (_kind: string) => true);
+const markSessionUnread = vi.fn<MobileClient["markSessionUnread"]>(async () => true);
 const acknowledgeSessionAttention = vi.fn<MobileClient["acknowledgeSessionAttention"]>(async () => true);
 const completeRetainedInboxTask = vi.fn<MobileClient["completeRetainedInboxTask"]>(async () => true);
 const setSessionSnooze = vi.fn<MobileClient["setSessionSnooze"]>(async () => true);
@@ -196,6 +197,7 @@ const client = new Proxy({
   partnerProfileTransport: () => learningPartner ? { ownerKey: "original-partner-owner" } : undefined,
   taskDraftProfileId: () => state.activeProfileId,
   sessionAttentionOwnerKey: () => state.status === "connected" ? `${state.activeProfileId}/${state.owner?.generation}` : undefined,
+  markSessionUnread,
   acknowledgeSessionAttention,
   taskHeaderSourceKey: () => state.status === "connected" && state.selectedId ? `${state.activeProfileId}/${state.selectedId}/${headerSourceEpoch}` : undefined,
   readTaskHeaderRole: async () => pendingHeaderRole ?? observedHeaderRole,
@@ -462,6 +464,7 @@ beforeEach(async () => {
   taskReadingPosition.mockReset();
   restoreTaskReadingPosition.mockReset();
   homeHeaderBounds.clear();
+  markSessionUnread.mockClear();
   acknowledgeSessionAttention.mockClear();
   completeRetainedInboxTask.mockClear();
   setSessionSnooze.mockClear();
@@ -551,6 +554,18 @@ it.each([SessionAttentionKind.DONE, SessionAttentionKind.ERROR])("keeps the orig
   await option("Mark as read");
   expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith("profile/1", "current",
     expect.objectContaining({ kind, cursor: expect.objectContaining(attentionCursor) }), { kind: "manual" });
+});
+
+it("marks a read task unread only through the original owner and session", async () => {
+  const { owner } = unreadTaskProjection();
+  const task = owner.sessions.find(item => item.sessionId === "current")!;
+  task.manualUnreadSupported = true;
+  task.attention!.unread = false;
+  task.attention!.readThroughCursor = task.attention!.attentionCursor;
+  await render({ state: { ...state, owner } });
+  await option("Mark as unread");
+  expect(markSessionUnread).toHaveBeenCalledExactlyOnceWith("profile/1", task);
+  expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
 });
 
 it("shows unread task attention and sends the menu action for its original cursor", async () => {
@@ -1465,6 +1480,31 @@ describe("actual Home navigation hosts", () => {
     await render({ state: { ...state, owner: withOrigin(true) } });
     expect(button("Open task Beta").textContent).toContain("Collaboration ended · Lead laptop");
   });
+  it("holds a manual unread mark arriving on an open phone until the original task is reopened", async () => {
+    const read = unreadTaskProjection(), marked = unreadTaskProjection();
+    for (const snapshot of [read.owner, read.detail]) snapshot.sessions.find(task => task.sessionId === "current")!.attention!.unread = false;
+    for (const snapshot of [marked.owner, marked.detail]) {
+      const value = snapshot.sessions.find(task => task.sessionId === "current")!.attention!;
+      value.manualUnread = true;
+      value.subjectCursor = value.attentionCursor;
+    }
+    state = { ...state, owner: read.owner, detail: read.detail };
+    await renderTask();
+    await act(async () => showTaskTimelineRows!());
+    state = { ...state, owner: marked.owner, detail: marked.detail };
+    await renderTask();
+    await act(async () => showTaskTimelineRows!());
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    await renderTask();
+    await act(async () => showTaskTimelineRows!());
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith("profile/1", "current",
+      expect.objectContaining({ cursor: expect.objectContaining(marked.attentionCursor) }),
+      { kind: "viewed", taskKey: "profile/current/0", signal: expect.any(AbortSignal) });
+  });
+
   it("waits for the synced task body to be visible in the foreground and retires an unfinished dwell", async () => {
     const projection = unreadTaskProjection();
     state = { ...state, owner: projection.owner, detail: projection.detail };

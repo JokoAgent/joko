@@ -1627,7 +1627,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const homeScopeKey = mobileHomeSourceKey(state);
   const offlineInboxAvailable = state.status === "offline" && client.canQueueOfflineInbox?.() === true;
   const pendingInbox = state.offlineInbox ? client.offlineInboxEntries?.() ?? [] : [];
-  const attentionOwnerKey = state.owner?.sessions.some(session => session.attention?.unread)
+  const attentionOwnerKey = state.owner?.sessions.some(session => session.attention?.unread || session.manualUnreadSupported)
     ? client.sessionAttentionOwnerKey() : undefined;
   const homeScopeRef = useRef(homeScopeKey);
   homeScopeRef.current = homeScopeKey;
@@ -1973,6 +1973,10 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       setRenameSession(session);
     } else if (action === "mark-read") {
       markSessionRead(session);
+    } else if (action === "mark-unread") {
+      if (!attentionOwnerKey || client.sessionAttentionOwnerKey() !== attentionOwnerKey || !taskActionCurrent()) return;
+      const feedback = taskActionFeedback("commit", taskActionCurrent);
+      runMutation(() => client.markSessionUnread(attentionOwnerKey, session).then(feedback.afterSave));
     } else if (action === "snooze") {
       const current = (offlineInboxAvailable ? client.offlineInboxProjection() : state.owner)?.sessions.find(task => task.sessionId === session.sessionId);
       if (!current || current.archived || !(current.inboxSnoozeAllowed || current.partnerSnoozeAllowed && !offlineInboxAvailable)
@@ -2296,6 +2300,10 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           {mobileSessionAttention(state.owner, optionsSession) !== undefined && <MenuRow
             label={mobileMessage(locale, "home.markTaskRead")} onPress={() => scheduleOption("mark-read")} colors={colors}
             disabled={attentionOwnerKey === undefined} />}
+          {optionsSession?.manualUnreadSupported && attentionOwnerKey && !optionsSession.archived && !optionsSession.attention?.unread
+            && (optionsSession.state === SessionState.IDLE || optionsSession.state === SessionState.ERROR)
+            && (optionsSession.attention || optionsSession.lastUserInputAt) && <MenuRow colors={colors}
+              label={mobileMessage(locale, "home.markTaskUnread")} onPress={() => scheduleOption("mark-unread")} />}
           {optionsSession && (optionsSession.inboxSnoozeAllowed || optionsSession.partnerSnoozeAllowed && state.status === "connected")
             && !optionsSession.archived && <MenuRow colors={colors} disabled={state.status !== "connected" && !offlineInboxAvailable}
             label={mobileMessage(locale, taskSnoozeDeadline(mobileTaskSnooze(optionsSession)) > filterNow ? "taskInbox.wake" : "taskInbox.snooze")}
@@ -2353,7 +2361,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   </MobileKeyboardAvoidingView>;
 }
 
-type SessionOption = "rename" | "mark-read" | "copy-link" | "pin" | "archive" | "delete" | "snooze" | "tags" | `tag:${string}`;
+type SessionOption = "rename" | "mark-read" | "mark-unread" | "copy-link" | "pin" | "archive" | "delete" | "snooze" | "tags" | `tag:${string}`;
 
 function MobileTaskSnoozeSheet({ colors, locale, onClose, onChoose }: Pick<ScreenProps, "colors" | "locale"> & {
   readonly onClose: () => void;
@@ -6696,7 +6704,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     && !conversationShare.active && !searchVisible && !imageGallery.view && !interactionVisible && !runtimeControlsVisible
     && !nativeTreeVisible && AppState.currentState === "active"
     && latestConversation !== undefined && visibleTimelineRows?.has(latestConversation.id);
-  const viewedAttention = canViewAttention && state.selectedId !== undefined
+  const readingView = session && state.activeProfileId && JSON.stringify([state.activeProfileId, state.owner?.server?.serverId,
+    state.owner?.generation.toString(), session.sessionId, session.backendId, session.targetId, session.nativeBinding?.runtimeGeneration.toString()]);
+  const sourceAttention = state.owner?.sessions.find(item => item.sessionId === state.selectedId)?.attention;
+  const manualMark = sourceAttention?.manualUnread && sourceAttention.unread ? sourceAttention.subjectCursor?.opaqueToken : undefined;
+  const [readingEntry, setReadingEntry] = useState({ view: readingView, mark: manualMark });
+  if (readingEntry.view !== readingView) setReadingEntry({ view: readingView, mark: manualMark });
+  const heldUnread = manualMark !== undefined && readingEntry.view === readingView && readingEntry.mark !== manualMark;
+  const viewedAttention = canViewAttention && !heldUnread && state.selectedId !== undefined
     ? mobileViewedSessionAttention(state.owner, state.detail, state.selectedId) : undefined;
   const viewedAttentionOwner = viewedAttention === undefined ? undefined : durableAttentionSource ?? client.sessionAttentionOwnerKey();
   const attentionTaskKey = durableAttentionSource ?? headerSourceKey;

@@ -14217,6 +14217,12 @@ export class SessionHost {
     return true;
   }
 
+  supportsManualUnread(stored: StoredSession): boolean {
+    const { id, backendId } = stored.descriptor;
+    return this.canSnoozeSession(stored) && !this.isReviewReadOnlySession(id) && !isCollaborationWorkerSession(this.#store, id)
+      && this.#store.getBackend(backendId).descriptor.capabilities.get("session.attention")?.supported === true;
+  }
+
   canReplayViewedTaskAttention(stored: StoredSession): boolean {
     return this.canRecoverOrdinaryInput(stored)
       && this.#store.getBackend(stored.descriptor.backendId).descriptor.capabilities.get("session.attention")?.supported === true;

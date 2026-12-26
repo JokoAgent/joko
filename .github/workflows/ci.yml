@@ -355,7 +355,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts src/components/Sidebar.organizer.test.tsx src/components/SidebarScrollAnchor.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts src/components/Sidebar.organizer.test.tsx src/components/SidebarScrollAnchor.test.tsx src/session-notifications.test.ts src/native-task-status-bridge.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.search.test.tsx src/components/SettingsPage.shared-interactions.test.tsx -t 'retries a failed task list|isolates sidebar projection errors|local sidebar diagnostics|DiagnosticSettings retentionSeconds'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'projects a legacy runtime handoff|keeps only the bounded consumption preview'
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
@@ -373,7 +373,7 @@ jobs:
       - name: Verify original mobile viewing and input receipts across cold reconnect
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retained ordinary task view|original retained task view|cold-recovers a passive Automation run view|revalidates the exact Target after preparation'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'manual unread mark|retained ordinary task view|original retained task view|cold-recovers a passive Automation run view|revalidates the exact Target after preparation'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-session.e2e.test.ts -t 'keeps the original paused online input anchored after a cold mobile connection|creates each original offline mobile task and first input once'
       - name: Reject retained viewing receipts when the original task changes role
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
@@ -468,7 +468,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts src/paired-worker-reply-access.test.ts src/paired-worker-partner.test.ts src/paired-worker-archive-guard.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.task-activity.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker|shares the 500ms done visibility gate"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-home-surfaces.test.ts -t 'keeps the original unread dot|retains an unread|shows unread task attention'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-home-surfaces.test.ts -t 'keeps the original unread dot|retains an unread|shows unread task attention|marks a read task unread|holds a manual unread mark|waits for the synced task body'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/home-navigation.test.ts -t "shows a Lead with a running Worker"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-worker-workspace.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/mcp-router.test.ts -t 'loads private Partner resources|intersects Worker toolsets|computes Partner connection and skill runtime identities'

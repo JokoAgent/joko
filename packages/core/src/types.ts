@@ -1093,6 +1093,8 @@ export type SessionAttentionKind = "done" | "awaiting" | "error";
 export interface SessionAttention {
   readonly kind: SessionAttentionKind;
   readonly unread: boolean;
+  /** The subject is a reading reminder and must not trigger completion delivery. */
+  readonly manualUnread?: true;
   /** Event that established `kind`; may precede the CAS fence. */
   readonly subjectCursor: bigint;
   readonly subjectGeneration: number;
