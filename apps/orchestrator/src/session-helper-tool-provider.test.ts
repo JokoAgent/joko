@@ -17,6 +17,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
+import type { HelperRewindServices } from "./session-helper-rewind.js";
 import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
@@ -33,10 +34,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(60);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(60);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(61);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(61);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(31);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(32);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -49,7 +50,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 31 },
+        { name: "control", tool_count: 32 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -88,6 +89,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "unpin_sessions",
       "snooze_sessions",
       "fork_session",
+      "rewind_session",
       "update_session_queued_message",
       "cancel_session_queued_message",
       "steer_session",
@@ -438,7 +440,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
       inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
     const authority = vi.fn();
-    const captureOwnerInputConnection = vi.fn(() => ({ connection, assertCurrent: authority }));
+    const captureOwnerInputConnection = vi.fn<SessionHost["captureOwnerInputConnection"]>(() => ({ connection, assertCurrent: authority }));
     const create = (operationId: string) => store.runAuthorizedOperation(connection.id, connection.authKeyDigest,
       { id: operationId, kind: "fork_session", body: { operationId } }, () => {
         const sessionId = serviceSessionIdForOperation(operationId);
@@ -463,6 +465,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(history).toMatchObject({ messages: [{ id: "question", role: "user" }, { id: "reply", role: "assistant" }] });
       expect(errorData(await call({ check_result: true }))).toMatchObject({ errorCode: "NOT_FOUND" });
       expect(errorData(await call({}, { ...input, assertNativeRoot: undefined }))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+      captureOwnerInputConnection.mockReturnValueOnce({ connection, assertCurrent: authority, planMode: true });
+      expect(errorData(await call())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
       for (const bad of [{ request_id: "reuse" }, { request_id: undefined, check_result: true }, { session_id: "local::other::session-a" },
         { message_client_id: "" }, { session_id: "" }, { native_entry_id: "guessed" }]) {
         expect(errorData(await call(bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
@@ -498,6 +502,115 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(hostState.enqueueServiceInput).not.toHaveBeenCalled();
       expect(input.assertNativeRoot).toHaveBeenCalled();
       expect(authority).toHaveBeenCalled();
+    } finally { await sessions.dispose(); }
+  });
+
+  it("confirms each rewind on the original input, fences late changes and never silently drops a requested checkpoint", async () => {
+    const { store, hostState } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const authority = vi.fn();
+    const approve = vi.fn<HelperRewindServices["approve"]>(async () => false);
+    const native = { kind: "native_entry" as const, entryId: "preceding-message" };
+    const files = { workspaceId: "project", changeSetId: "checkpoint", previewId: "preview" };
+    const previewMessageRewindFiles = vi.fn(async () => ({ files, count: 2 }));
+    const navigateTree = vi.fn(async () => ({})), rewindMessageHistory = vi.fn(async () => ({}));
+    const messageRewindBoundary = vi.fn((): { target?: typeof native; fence: string } => ({ target: native, fence: "current" }));
+    const host = { ...hostState, previewMessageRewindFiles, navigateTree, rewindMessageHistory, messageRewindBoundary,
+      assertSessionLifecycleIdle: vi.fn(), mutate: vi.fn(), isOwnerRunInput: () => true,
+      captureOwnerInputConnection: () => ({ connection, assertCurrent: authority }) };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
+      historyRewind: () => ({ approve, workspaces: { listRegistrations: () => [] }, changes: {} as HelperRewindServices["changes"] }) });
+    appendMessage(store, "prompt", "session-a", "user", "First", NOW + 100);
+    appendMessage(store, "answer", "session-a", "assistant", "Second", NOW + 200);
+    const args = { session_id: "session-a", message_client_id: "prompt" };
+    const rewind = (overrides = {}, caller: BridgeToolCallContext = input) => callNested(provider, "rewind_session", { ...args, ...overrides }, caller);
+    for (const bad of [{ message_client_id: "answer" }, { stop_if_running: 1 }, { restore_files: "false" }, { confirmed: true }]) {
+      expect(errorData(await rewind(bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await rewind({}, { ...input, assertNativeRoot: undefined }))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(errorData(await rewind({ session_id: "session-b" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    previewMessageRewindFiles.mockRejectedValueOnce(new Error("Missing file"));
+    expect(errorData(await rewind())).toMatchObject({ errorCode: "CHECKPOINT_UNAVAILABLE" });
+    expect(approve).not.toHaveBeenCalled();
+    expect(errorData(await rewind())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "session-a", queueId: "owner-input",
+      connectionId: connection.id, eventId: "prompt", generation: 7, fileCount: 2, stop: false, restoreFiles: true }), undefined);
+    expect(navigateTree).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(true);
+    expect(resultData(await rewind())).toEqual({ session_id: "session-a", stopped: false, files_restored: 2 });
+    expect(navigateTree).toHaveBeenCalledExactlyOnceWith("session-a", native, false, undefined, 7,
+      expect.objectContaining({ files, connection, sourceMessage: expect.objectContaining({ eventId: "prompt" }) }));
+    expect(approve).toHaveBeenCalledTimes(2);
+    messageRewindBoundary.mockReturnValue({ fence: "old-generation" });
+    approve.mockResolvedValueOnce(true);
+    expect(resultData(await rewind({ restore_files: false }))).toEqual({ session_id: "session-a", stopped: false, files_restored: 0 });
+    expect(rewindMessageHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connection, files: undefined,
+      source: expect.objectContaining({ sessionId: "session-a", eventId: "prompt", generation: 7 }) }));
+    expect(previewMessageRewindFiles).toHaveBeenCalledTimes(3);
+    approve.mockImplementationOnce(async () => { appendMessage(store, "later", "session-a", "user", "Later", NOW + 500); return true; });
+    expect(errorData(await rewind({ restore_files: false }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    approve.mockImplementationOnce(async () => { authority.mockImplementationOnce(() => { throw new Error("revoked"); }); return true; });
+    expect(errorData(await rewind({ restore_files: false }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(rewindMessageHistory).toHaveBeenCalledOnce();
+    store.createRun({ id: "busy", sessionId: "session-a", source: "user", state: "running", createdAt: NOW + 600, startedAt: NOW + 600 });
+    expect(errorData(await rewind())).toMatchObject({ errorCode: "TASK_BUSY" });
+    expect(errorData(await rewind({ stop_if_running: true }))).toMatchObject({ errorCode: "TASK_BUSY" });
+    expect(hostState.abort).not.toHaveBeenCalled();
+    expect(approve).toHaveBeenCalledTimes(5);
+  });
+
+  it("stops only the confirmed owner attempt and waits for settlement before navigating", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const sessions = new SessionHost(store, new ArtifactStore({ rootDirectory: join(roots.base, "artifacts"),
+      repository: new OperationalArtifactRepository(store), ingestRoots: [] }), []);
+    try {
+      const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+      const sessionId = "session-a", runId = "active-run", attemptId = "active-attempt", queueItemId = "active-input";
+      appendMessage(store, "previous", sessionId, "user", "Earlier", NOW + 100);
+      store.runAuthorizedOperation(connection.id, connection.authKeyDigest, { id: "active-send", kind: "sendInput", body: { sessionId } }, () => {
+        store.createRun({ id: runId, source: "user", state: "queued", sessionId, createdAt: NOW + 200 });
+        store.createAttempt({ id: attemptId, runId, ordinal: 1, generation: 7, startedAt: NOW + 200 });
+        store.enqueueQueueItem({ id: queueItemId, runId, attemptId, sessionId, disposition: "prompt", operationId: "active-send",
+          body: { text: "Running", disposition: "prompt", images: [], files: [], mentions: [] }, createdAt: NOW + 200 });
+        return { queueItemId };
+      });
+      store.claimNextQueueItem({ sessionId, backendInstanceGeneration: 0 });
+      store.updateQueueState({ queueItemId, state: "backend_accepted", traceId: "accepted" });
+      store.updateRunState({ runId, state: "running", activeAttemptId: attemptId, traceId: "running" });
+      const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+        inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+      const approve = vi.fn<HelperRewindServices["approve"]>().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const navigateTree = vi.fn(async () => {
+        expect(store.getRun(runId).descriptor.state).toBe("aborted");
+        return {};
+      });
+      const abort = vi.fn(async (_id: string, _runId: string, guard: () => void) => {
+        guard();
+        setTimeout(() => {
+          store.finishAttempt(attemptId);
+          store.updateQueueState({ queueItemId, state: "cancelled", traceId: "cancelled" });
+          store.updateRunState({ runId, state: "aborted", endedAt: Date.now(), traceId: "aborted" });
+        }, 10);
+      });
+      const host = { ...hostState, abort, navigateTree, rewindMessageHistory: vi.fn(), previewMessageRewindFiles: vi.fn(),
+        assertSessionLifecycleIdle: sessions.assertSessionLifecycleIdle.bind(sessions), mutate: sessions.mutate.bind(sessions),
+        isOwnerRunInput: sessions.isOwnerRunInput.bind(sessions), captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }),
+        messageRewindBoundary: () => ({ target: { kind: "native_entry", entryId: "prior" }, fence: "current" }) };
+      const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
+        historyRewind: () => ({ approve, workspaces: { listRegistrations: () => [] }, changes: {} as HelperRewindServices["changes"] }) });
+      const rewind = (stop = false) => callNested(provider, "rewind_session", {
+        session_id: sessionId, message_client_id: "previous", restore_files: false, ...(stop && { stop_if_running: true })
+      }, input);
+      expect(errorData(await rewind())).toMatchObject({ errorCode: "TASK_BUSY" });
+      expect(approve).not.toHaveBeenCalled();
+      expect(errorData(await rewind(true))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+      expect(abort).not.toHaveBeenCalled();
+      expect(resultData(await rewind(true))).toEqual({ session_id: sessionId, stopped: true, files_restored: 0 });
+      expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ stop: true, restoreFiles: false }), undefined);
+      expect(abort).toHaveBeenCalledExactlyOnceWith(sessionId, runId, expect.any(Function), { ownerStop: true });
+      expect(navigateTree).toHaveBeenCalledOnce();
     } finally { await sessions.dispose(); }
   });
 

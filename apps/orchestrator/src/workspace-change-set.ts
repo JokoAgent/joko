@@ -438,7 +438,8 @@ export class WorkspaceChangeSetService {
   /** Keep original directory entries until the synchronous Store transaction
    * adopts the new binding, retires the tail and completes this Operation. */
   async commitHistoryRewind<T>(
-    previewId: string, operationId: string, scope: HistoryRewindScope, assertCurrent: () => void, commit: () => T
+    previewId: string, operationId: string, scope: HistoryRewindScope, assertCurrent: () => void, commit: () => T,
+    navigate?: () => Promise<void>
   ): Promise<T> {
     return this.withLock(scope.workspaceId, async () => {
       const { preview, changeSet, seal } = await this.checkedHistoryPlan(previewId, scope);
@@ -460,9 +461,17 @@ export class WorkspaceChangeSetService {
           assertCurrent();
           await this.stageHistoryEntry(journal, seal, index, change, assertCurrent);
         }
-        for (const [index, entry] of journal.entries.entries()) {
-          await assertHistoryBoundary(journal, seal.entries[index]!);
-          await assertOwnedFile(journal.workspaceRoot, entry.path, entry.stagedIdentity, entry.desiredHash);
+        const verifyStaged = async () => {
+          for (const [index, entry] of journal.entries.entries()) {
+            await assertHistoryBoundary(journal, seal.entries[index]!);
+            await assertOwnedFile(journal.workspaceRoot, entry.path, entry.stagedIdentity, entry.desiredHash);
+          }
+        };
+        await verifyStaged();
+        if (navigate) {
+          assertCurrent();
+          await navigate();
+          await verifyStaged();
         }
         assertCurrent();
         result = commit();

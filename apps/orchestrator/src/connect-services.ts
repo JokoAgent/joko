@@ -587,7 +587,7 @@ import {
   type VoiceInputSettingsController
 } from "./voice-input-settings.js";
 import { createWorktreeConnectService } from "./worktree-connect-service.js";
-import { workspaceIdFor } from "./workspace-run-capture.js";
+import { matchesHistoryWorkspace, workspaceIdFor } from "./workspace-run-capture.js";
 import { installSessionCodeHostContextRuntime, parseManagedPullRequestUrls, readSessionPullRequestAssociations,
   validateNewPullRequestAssociations, writeSessionPullRequestAssociations } from "./session-code-host-context.js";
 import { CodeHostPullRequestNotFoundError } from "@joko/code-host";
@@ -10400,8 +10400,7 @@ function requireWorkspace(service: NativeWorkspaceService, id: string): Workspac
 function historyWorkspaceGuard(service: NativeWorkspaceService, id: string): (scope: HistoryRewindScope) => void {
   const original = requireWorkspace(service, id);
   return scope => {
-    if (!original.trusted || original.remote || requireWorkspace(service, id) !== original || scope.workspaceId !== id
-      || serviceNodePathIdentity(scope.workspaceRoot) !== serviceNodePathIdentity(original.root)) {
+    if (!matchesHistoryWorkspace(original, requireWorkspace(service, id), scope)) {
       throw new ConnectError("The trusted workspace for the selected history changed.", Code.FailedPrecondition);
     }
   };

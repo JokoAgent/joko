@@ -46,7 +46,8 @@ import { readSessionControls } from "./session-helper-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import { SessionHelperError } from "./session-helper-error.js";
-import { forkHistoryTask, forkSessionInput, forkSessionSchema } from "./session-helper-history-control.js";
+import { forkHistoryTask, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
+import { rewindHistoryTask, type HelperRewindServices } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
@@ -575,6 +576,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "rewind_session",
+    "control",
+    "Rewind another task to before a specific user message from get_chat_history. The owner must confirm every request, including in bypass mode. By default do not stop an active turn and require complete workspace checkpoints. Use restore_files=false for dialogue only. After an uncertain response inspect the original task and files before retrying.",
+    rewindSessionSchema,
+    false
+  ),
+  nestedTool(
     "update_session_queued_message",
     "control",
     "Replace an unconsumed message previously sent by this calling task through send_to_session.",
@@ -837,7 +845,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session"],
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },
@@ -928,7 +936,8 @@ type HelperHost = Pick<
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
-  | "mutate" | "deriveSession" | "forkVisibleHistory">>;
+  | "mutate" | "deriveSession" | "forkVisibleHistory" | "isOwnerRunInput" | "messageRewindBoundary"
+  | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -942,6 +951,7 @@ export interface SessionHelperToolProviderOptions {
   readonly taskHistory?: TaskHistoryContext;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly taskControl?: CaptureTaskControl;
+  readonly historyRewind?: () => HelperRewindServices | undefined;
   readonly localModels?: () => HelperModelCatalog | undefined;
   readonly modelFacts?: HelperModelFacts;
   readonly refreshPinnedSummary?: (id: string) => void;
@@ -1028,6 +1038,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #taskHistory: TaskHistoryContext;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #taskControl: CaptureTaskControl | undefined;
+  readonly #historyRewind: SessionHelperToolProviderOptions["historyRewind"];
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
   readonly #modelFacts: HelperModelFacts | undefined;
   readonly #refreshPinnedSummary: SessionHelperToolProviderOptions["refreshPinnedSummary"];
@@ -1055,6 +1066,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#taskHistory = options.taskHistory ?? {};
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#taskControl = options.taskControl;
+    this.#historyRewind = options.historyRewind;
     this.#localModels = options.localModels;
     this.#modelFacts = options.modelFacts;
     this.#refreshPinnedSummary = options.refreshPinnedSummary;
@@ -1604,6 +1616,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "delete_task_tag": return this.#deleteTaskTag(input, caller);
       case "hibernate_task_worktree": return this.#hibernateWorktree(input, caller, context, signal);
       case "fork_session": return this.#forkSession(input, caller, context, signal);
+      case "rewind_session": return this.#rewindSession(input, caller, context, signal);
       case "complete_sessions": return this.#completeInboxTasks(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
@@ -2173,8 +2186,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "get_shared_task_state") return localOwner;
         if (tool.name.includes("import")) return !!this.#externalSessionImport() && localOwner;
         if (tool.name === "hibernate_task_worktree") return localOwner && !!this.#host()?.hibernateTaskWorktree;
-        if (tool.name === "fork_session") return localOwner && !caller.planMode && !!context.inputQueueItem
-          && !!this.#host()?.deriveSession && !!this.#host()?.captureOwnerInputConnection;
+        if (tool.name === "fork_session" || tool.name === "rewind_session") return localOwner && !caller.planMode && !!context.inputQueueItem
+          && !!this.#host()?.captureOwnerInputConnection && (tool.name === "fork_session" ? !!this.#host()?.deriveSession
+            : !!this.#historyRewind && !!this.#host()?.messageRewindBoundary);
         if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
         return true;
@@ -2839,10 +2853,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     let owner: ReturnType<SessionHost["captureOwnerInputConnection"]>;
     try { owner = host.captureOwnerInputConnection(caller.id, context.inputQueueItem); }
     catch { throw deny(); }
+    if (owner.planMode) throw deny();
     const assertCurrent = () => {
       check();
       context.assertNativeRoot!();
-      if (this.#store.getSession(caller.id).descriptor.planMode) throw deny();
+      const current = this.#store.getSession(caller.id).descriptor;
+      if (current.planMode || current.permissionMode !== caller.permissionMode) throw deny();
       try { owner.assertCurrent(); }
       catch { throw deny(); }
     };
@@ -2866,6 +2882,22 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote history controls are unavailable.");
     return forkHistoryTask(this.#store, host, this.#taskHistory, { ...parsed.data, session_id: id }, caller.id,
       connection, () => { assertCurrent(); this.#assertHistoryTarget(host, id); }, signal);
+  }
+
+  #rewindSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    const parsed = rewindSessionInput.safeParse(input);
+    if (!parsed.success) throw new SessionHelperError("INVALID_ARGS", "Choose a task, a user message and valid rewind options.");
+    const { ids, device } = inboxBatchIds([parsed.data.session_id], true);
+    const id = ids[0]!;
+    const { host, connection, assertCurrent } = this.#historyControlOwner(caller, context, signal);
+    if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote history controls are unavailable.");
+    if (caller.id === id) throw new SessionHelperError("PRECONDITION_FAILED", "Rewind a different task to keep the current approval available.");
+    const services = this.#historyRewind?.();
+    if (!services) throw new SessionHelperError("HOST_NOT_READY", "Rewind confirmation is unavailable.");
+    return rewindHistoryTask(this.#store, host, services, { ...parsed.data, session_id: id }, connection,
+      () => { assertCurrent(); this.#assertHistoryTarget(host, id); },
+      (request, check) => services.approve({ ...request, assertCurrent: check, queueId: context.inputQueueItem!.id,
+        connectionId: connection.id, generation: caller.binding.generation }, signal), signal);
   }
 
   #inboxOwnerGuard(host: HelperHost, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {

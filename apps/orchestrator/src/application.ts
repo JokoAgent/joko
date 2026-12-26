@@ -1451,6 +1451,7 @@ export async function createOrchestratorApplication(
   );
   let messageSearchForHelperTools: MessageSearchEmbeddingCoordinator | undefined;
   let workspaceServiceForExternalImport: WorkspaceService | undefined;
+  let historyChangesForHelper: WorkspaceChangeSetService | undefined;
   const externalSessionImport = new ExternalSessionImportManager({
     store,
     dataDirectory: config.dataDirectory,
@@ -1511,6 +1512,32 @@ export async function createOrchestratorApplication(
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
     taskControl: createTaskControlCapture(devicePeers),
+    historyRewind: () => historyChangesForHelper && workspaceServiceForExternalImport && ({
+      changes: historyChangesForHelper, workspaces: workspaceServiceForExternalImport,
+      approve: async (request, signal) => {
+        const host = sessionHostForHelperTools;
+        if (!host) return false;
+        const revoked = new AbortController();
+        const unlisten = connections.onRevoked(request.connectionId, () => revoked.abort());
+        try {
+          const zh = persistedLocale(store) === "zh-CN";
+          const task = credentials.redactText(request.title).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 144);
+          const at = new Date(request.emittedAt).toISOString();
+          const restore = !request.restoreFiles ? (zh ? "仅回退对话，保留文件。" : "Rewind dialogue only. Leave files unchanged.")
+            : request.fileCount === undefined
+              ? (zh ? "停止后按检查点还原文件。检查点不可用时仍会停止，回退不会执行。" : "Restore files from checkpoints after stopping. Missing checkpoints prevent the rewind but do not undo the stop.")
+              : zh ? `按检查点还原 ${request.fileCount} 个文件。` : `Restore ${request.fileCount} files from checkpoints.`;
+          const action = zh ? "回到这条用户消息之前，移除该消息及之后的对话。" : "Remove this user prompt and all later messages.";
+          return await host.requestOwnerToolApproval({
+            id: "helper-rewind-permission-" + randomUUID(), queueId: request.queueId, connectionId: request.connectionId,
+            generation: request.generation, tool: "rewind_session", risk: "high", assertCurrent: request.assertCurrent,
+            title: request.stop ? (zh ? "停止当前运行并回退任务？" : "Stop the active turn and rewind this task?")
+              : (zh ? "回退这个任务？" : "Rewind this task?"),
+            summary: [action, restore, task, request.sessionId, at, request.eventId].join("\n")
+          }, signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal);
+        } finally { unlisten(); }
+      }
+    }),
     localModels: () => sessionHostForHelperTools && localHelperModels({
       store, providers, localModelCatalogSettings,
       ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
@@ -2430,6 +2457,7 @@ export async function createOrchestratorApplication(
     remoteDelegate: remoteWorkspaceFiles
   });
   workspaceServiceForExternalImport = workspaces;
+  historyChangesForHelper = workspaceChanges;
   sessionWorktrees = startupSessionWorktrees = new SessionWorktreeCoordinator({
     store,
     workspaces,

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 
 import type {
   TargetDescriptor,
@@ -14,8 +15,15 @@ import { readWorkerWorkspaceBinding, type OperationalStore } from "@joko/store";
 import type { GitSafetyCoordinator, GitSafetyTurnBoundaryInput, ProjectGitBootstrap } from "@joko/git-safety";
 
 import type { WorkspaceRunCapture } from "./session-host.js";
-import type { SnapshotFile, WorkspaceChangeSetRecord, WorkspaceChangeSetService } from "./workspace-change-set.js";
-import type { GitState, WorkspaceService } from "./workspace-service.js";
+import type { HistoryRewindScope, SnapshotFile, WorkspaceChangeSetRecord, WorkspaceChangeSetService } from "./workspace-change-set.js";
+import type { GitState, WorkspaceRegistration, WorkspaceService } from "./workspace-service.js";
+
+export function matchesHistoryWorkspace(original: WorkspaceRegistration, current: WorkspaceRegistration | undefined,
+  scope: HistoryRewindScope): boolean {
+  const identity = (root: string) => process.platform === "win32" ? resolve(root).toLocaleLowerCase("en-US") : resolve(root);
+  return original.trusted && !original.remote && original === current && scope.workspaceId === original.id
+    && identity(scope.workspaceRoot) === identity(original.root);
+}
 
 interface RunCaptureReference {
   readonly baselineId: string;

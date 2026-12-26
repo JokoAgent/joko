@@ -97,6 +97,33 @@ describe("WorkspaceChangeSetService", () => {
     } finally { await f.dispose(); }
   });
 
+  it.each(["success", "revoked", "rejected"] as const)("keeps staged history under the original seal through native navigation (%s)", async mode => {
+    const f = await historyFixture();
+    try {
+      const original = await f.read();
+      const restored = { a: "before", b: "deleted", unrelated: "user edit" };
+      let permitted = true, staged: unknown;
+      const commit = vi.fn(() => "committed");
+      const dispatch = vi.fn(async () => {
+        staged = await f.read();
+        if (mode === "rejected") throw new Error("Native navigation rejected");
+        if (mode === "revoked") permitted = false;
+      });
+      const execution = f.service.commitHistoryRewind(f.preview.id, "native", f.scope, () => {
+        if (!permitted) throw new Error("Original device revoked");
+      }, commit, dispatch);
+      if (mode === "success") await expect(execution).resolves.toBe("committed");
+      else await expect(execution).rejects.toMatchObject({ publicError: { stateMayHaveChanged: false } });
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(staged).toMatchObject(restored);
+      expect(staged).not.toHaveProperty("c");
+      expect(Object.entries(staged as Record<string, string>).filter(([path]) => path.endsWith(".bak")).map(([, text]) => text).sort())
+        .toEqual(["after", "created"]);
+      expect(commit).toHaveBeenCalledTimes(mode === "success" ? 1 : 0);
+      expect(await f.read()).toEqual(mode === "success" ? restored : original);
+    } finally { await f.dispose(); }
+  });
+
   it.each(["transaction", "permission", "missing blob"] as const)("compensates a combined rewind after a late %s failure", async failure => {
     const f = await historyFixture();
     try {

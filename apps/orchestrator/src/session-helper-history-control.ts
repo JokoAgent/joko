@@ -13,6 +13,13 @@ const anchor = {
   session_id: key(514).describe("Use an explicit task ID."),
   message_client_id: key(512).describe("Use the id of a visible message returned by get_chat_history.")
 };
+export const rewindSessionInput = z.strictObject({
+  ...anchor,
+  stop_if_running: z.boolean().default(false).describe("Stop the original active turn before rewinding."),
+  restore_files: z.boolean().default(true).describe("Restore captured workspace changes. Set false for dialogue only.")
+});
+export const rewindSessionSchema = z.toJSONSchema(rewindSessionInput, { target: "draft-7", io: "input" });
+export type RewindInput = z.infer<typeof rewindSessionInput>;
 const target = z.strictObject({
   agentKind: z.enum(["pi", "codex", "claude-code", "acp"]),
   model: key(512), providerId: key(512).nullable(),

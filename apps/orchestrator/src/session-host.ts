@@ -885,6 +885,14 @@ export interface WorkspaceRunCapture {
   closeSession?(sessionId: string): Promise<void>;
 }
 
+export interface HistoryRewindFiles {
+  readonly workspaceId: string;
+  readonly changeSetId: string;
+  readonly previewId: string;
+  readonly changes: WorkspaceChangeSetService;
+  readonly assertWorkspace: (scope: HistoryRewindScope) => void;
+}
+
 export interface ExportPortableSessionInput {
   readonly sessionId: string;
   /** Transient secret. It is never written to an Operation, Event, Setting, or diagnostic. */
@@ -6403,7 +6411,7 @@ export class SessionHost {
     return true;
   }
 
-  private isOwnerRunInput(item: QueueItemRecord): boolean {
+  isOwnerRunInput(item: QueueItemRecord): boolean {
     if (item.body.messagingOrigin !== undefined || item.body.automaticContinuation !== undefined
       || item.body.objectiveContinuation !== undefined || item.body.inputHandoffContinuation !== undefined
       || new TaskShareStore(this.#store).getAuthorForOperation(item.operationId)?.sessionId === item.sessionId) return false;
@@ -6438,7 +6446,7 @@ export class SessionHost {
       this.#store.authorizeConnection(connection.id, connection.authKeyDigest);
     };
     assertCurrent();
-    return { connection, assertCurrent };
+    return { connection, assertCurrent, ...(item.executionOverrides?.planMode ? { planMode: true as const } : {}) };
   }
 
   releaseEmptyQueueAfterOwnerStop(store: OperationalStore, withdrawn: QueueItemRecord, traceId: string): void {
@@ -12047,7 +12055,7 @@ export class SessionHost {
     catch { return false; }
   }
 
-  private assertHistoryRewindOwner(stored: StoredSession, lifecycleOperationId?: string): void {
+  private assertHistoryRewindOwner(stored: StoredSession, lifecycleOperationId?: string, native = false): void {
     this.#assertOpen();
     const { id, targetId, backendId, binding, worktree } = stored.descriptor;
     const backend = this.#store.getBackend(backendId).descriptor;
@@ -12069,29 +12077,82 @@ export class SessionHost {
     this.assertSessionNotPendingScheduleDeletion(id, lifecycleOperationId);
     this.assertBackendAdmissionOpen(backendId);
     this.assertSessionProviderAuthenticationAvailable(stored);
-    const adapter = this.assertMessageDeletionSupported(id, lifecycleOperationId);
+    const adapter = native ? this.requireAdapter(backendId) : this.assertMessageDeletionSupported(id, lifecycleOperationId);
     this.assertCurrentAdapterGeneration(backendId, adapter, backend.instanceGeneration);
   }
 
-  historyWorkspaceScope(source: HistoryForkSource, connection: ConnectionRecord, workspaceId: string, changeSetId: string): HistoryRewindScope {
-    const store = this.#store;
-    store.authorizeConnection(connection.id, connection.authKeyDigest);
-    const stored = store.getSession(source.sessionId), session = stored.descriptor;
-    this.assertHistoryRewindOwner(stored);
-    const target = store.getTarget(session.targetId).descriptor;
-    if (session.archived || session.binding.generation !== source.generation || workspaceIdFor(store, target, session.id) !== workspaceId
-      || store.getBackend(session.backendId).descriptor.capabilities.get("workspace.rewind")?.supported !== true) {
-      throw new StoreError("The original workspace is no longer authorized for this task.");
+  messageRewindBoundary(source: HistoryForkSource, lifecycleOperationId?: string) {
+    const store = this.#store, stored = store.getSession(source.sessionId), session = stored.descriptor;
+    if (session.archived || session.binding.generation !== source.generation) throw new StoreError("The original task changed.");
+    const { anchor, backend, native, events } = messageRewindWindow(store, session, source);
+    this.assertHistoryRewindOwner(stored, lifecycleOperationId, native);
+    const presented = native ? withObservedNativeUserPresentation(anchor, session.binding,
+      () => this.isOrdinaryLocalCodexSession(stored) ? store.findLatestNativeSessionChange(session.id) : undefined) : undefined;
+    const target = presented?.payload.type === "message_complete" ? presented.payload.nativeHistory?.identity?.rewindBefore : undefined;
+    const project = store.getTarget(session.targetId);
+    if (native && (!target || target.kind === "session_start" && !supportsNativeStartNavigation(
+      backend.capabilities.get("session.rewind_to_start"), project.descriptor))) {
+      throw new StoreError("The original native message boundary is unavailable.");
     }
+    return { target, fence: operationBodyHash({ source, target, scope: historyForkSourceScope(session),
+      backendGeneration: backend.instanceGeneration, targetRevision: project.revision,
+      visible: events.map(row => row.id) }) };
+  }
+
+  async previewMessageRewindFiles(source: HistoryForkSource, connection: ConnectionRecord, native: boolean,
+    changes: WorkspaceChangeSetService, capture: (id: string) => HistoryRewindFiles["assertWorkspace"]) {
+    const { sessionId } = source;
+    const session = this.#store.getSession(sessionId).descriptor;
+    const workspaceId = workspaceIdFor(this.#store, this.#store.getTarget(session.targetId).descriptor, sessionId);
+    const runId = this.#store.findEvent(source.eventId)?.runId;
+    const changeSetId = runId && historyRunCapture(this.#store, sessionId, runId, workspaceId)?.capture.changeSetId;
+    if (!changeSetId) throw new StoreError("This message has no complete workspace checkpoint.");
+    const assertWorkspace = capture(workspaceId);
+    const scope = this.historyWorkspacePlan(source, connection, workspaceId, changeSetId, native);
+    assertWorkspace(scope);
+    const plan = await changes.previewHistoryRewind(scope);
+    // An empty net change never touches files. Any actual restore also needs exclusive workspace use.
+    const current = plan ? this.historyWorkspaceScope(source, connection, workspaceId, changeSetId, native)
+      : this.historyWorkspacePlan(source, connection, workspaceId, changeSetId, native);
+    assertWorkspace(current);
+    if (scope.fence !== current.fence || plan && !plan.preview.safe) throw new StoreError("The workspace checkpoint is stale or conflicted.");
+    if (!plan) return undefined;
+    const files: HistoryRewindFiles = { workspaceId, changeSetId, previewId: plan.preview.id, changes, assertWorkspace };
+    return { files, count: plan.changeSet.changes.length };
+  }
+
+  historyWorkspaceScope(source: HistoryForkSource, connection: ConnectionRecord, workspaceId: string, changeSetId: string,
+    native = false, lifecycleOperationId?: string): HistoryRewindScope {
+    const scope = this.historyWorkspacePlan(source, connection, workspaceId, changeSetId, native, lifecycleOperationId);
+    this.assertExclusiveHistoryWorkspace(scope);
+    return scope;
+  }
+
+  private assertExclusiveHistoryWorkspace(scope: HistoryRewindScope): void {
+    const store = this.#store, session = store.getSession(scope.sessionId).descriptor;
+    const target = store.getTarget(session.targetId).descriptor;
     for (const other of store.listSessions({ targetId: session.targetId, includeArchived: true, includeDeleted: false })) {
       const { id } = other.descriptor;
-      if (id === session.id || workspaceIdFor(store, target, id) !== workspaceId) continue;
+      if (id === session.id || workspaceIdFor(store, target, id) !== scope.workspaceId) continue;
       if (store.listRuns({ sessionId: id, activeOnly: true, limit: 1 }).length
         || store.listQueueItems({ sessionId: id, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"], limit: 1 }).length) {
         throw new StoreError("Another task is using this workspace.");
       }
     }
-    const plan = messageRewindPlan(store, session, source);
+  }
+
+  private historyWorkspacePlan(source: HistoryForkSource, connection: ConnectionRecord, workspaceId: string, changeSetId: string,
+    native: boolean, lifecycleOperationId?: string): HistoryRewindScope {
+    const store = this.#store;
+    store.authorizeConnection(connection.id, connection.authKeyDigest);
+    const stored = store.getSession(source.sessionId), session = stored.descriptor;
+    this.assertHistoryRewindOwner(stored, lifecycleOperationId, native);
+    const target = store.getTarget(session.targetId).descriptor;
+    if (session.archived || session.binding.generation !== source.generation || workspaceIdFor(store, target, session.id) !== workspaceId
+      || store.getBackend(session.backendId).descriptor.capabilities.get("workspace.rewind")?.supported !== true) {
+      throw new StoreError("The original workspace is no longer authorized for this task.");
+    }
+    const plan = native ? nativeMessageRewindPlan(store, session, source) : messageRewindPlan(store, session, source);
     const runs: HistoryRewindScope["runs"][number][] = [];
     const included = new Map<string, number>();
     for (const event of plan.tail) {
@@ -12133,8 +12194,7 @@ export class SessionHost {
     readonly source: HistoryForkSource;
     readonly body: unknown;
     readonly precondition: (store: OperationalStore) => void;
-    readonly files?: { readonly workspaceId: string; readonly changeSetId: string; readonly previewId: string;
-      readonly changes: WorkspaceChangeSetService; readonly assertWorkspace: (scope: HistoryRewindScope) => void };
+    readonly files?: HistoryRewindFiles;
     readonly editedInput?: Pick<QueuedInput, "prompt" | "overrides"> & { readonly inputTraceparent?: string };
   }): Promise<OperationExecution<
     { readonly accepted: true; readonly resultCase: "acknowledgement"; readonly prefixDigest: string;
@@ -12294,6 +12354,8 @@ export class SessionHost {
       readonly connection: ConnectionRecord;
       readonly operationId: string;
       readonly sourceMessage?: { readonly messageId: string; readonly eventId: string; readonly requireLatestUser?: boolean };
+      readonly files?: HistoryRewindFiles;
+      readonly beforeNavigate?: () => void;
       readonly editedInput?: Pick<QueuedInput, "prompt" | "overrides"> & { readonly inputTraceparent?: string };
       readonly protocol: { readonly kind: "internal" }
         | { readonly kind: "connect"; readonly body: unknown; readonly precondition: (store: OperationalStore) => void };
@@ -12309,6 +12371,9 @@ export class SessionHost {
     let admittedUserCursor: bigint | undefined;
     const sourceMessage = authority.sourceMessage;
     const editedInput = authority.editedInput;
+    if (authority.files && (!sourceMessage || !expectedGeneration || authority.protocol.kind !== "connect" || editedInput || summarize)) {
+      throw new StoreError("An exact message boundary is required to restore workspace files.");
+    }
     if (editedInput !== undefined && (authority.protocol.kind !== "connect" || sourceMessage?.requireLatestUser !== true || summarize)) {
       throw new StoreError("Edited input requires a dialogue rewind of its original latest user message.");
     }
@@ -12345,6 +12410,119 @@ export class SessionHost {
       phase: "native_history_sync", retryable: false, stateMayHaveChanged: true,
       recovery: "Refresh the task history before further changes. Do not repeat the native navigation automatically."
     });
+    let assertStagedWorkspace: (() => void) | undefined;
+    const navigate = async () => {
+      const source = this.#store.getSession(sessionId);
+      assertIdle();
+      admittedTarget = this.#store.getTarget(source.descriptor.targetId);
+      const active = await this.activateWithPolicy(sessionId, false, false, authority.operationId);
+      lease = this.beginActiveBackendSideEffect(sessionId, active, authority.operationId, allowance);
+      if (expectedGeneration !== undefined && lease.stored.descriptor.binding.generation !== expectedGeneration) {
+        throw new StaleGenerationError(lease.stored.descriptor.binding.generation, expectedGeneration);
+      }
+      if (this.#store.getTarget(admittedTarget.descriptor.id).revision !== admittedTarget.revision) {
+        throw new StoreError("The navigation workspace authority changed before dispatch.");
+      }
+      const operation = this.#store.getOperation(authority.operationId);
+      const lifecycle: NativeSessionDerivationLifecycle = {
+        operationId: authority.operationId,
+        kind: "navigate",
+        navigationTarget: target,
+        sourceSessionId: sessionId,
+        sourceBinding: lease.stored.descriptor.binding,
+        sessionId,
+        sourceTarget: lease.context.target,
+        target: lease.context.target
+      };
+      if (await active.adapter.ownsNativeSessionDerivationLifecycle?.(lifecycle) === true) {
+        if (active.adapter.adoptNativeSessionDerivation === undefined
+          || active.adapter.cleanupNativeSessionDerivation === undefined) {
+          throw new StoreError("The Backend declared a native derivation lifecycle without adoption and cleanup owners.");
+        }
+        this.#store.prepareNativeSessionDerivation({
+          operationId: operation.id,
+          expectedBodyHash: operation.bodyHash,
+          sourceSessionId: sessionId,
+          sourceBinding: lease.stored.descriptor.binding,
+          sourceSessionRevision: lease.stored.revision,
+          sessionId,
+          backendId: lease.backendId,
+          backendInstanceGeneration: lease.backendInstanceGeneration,
+          targetId: lease.stored.descriptor.targetId,
+          targetRevision: admittedTarget.revision,
+          effectiveWorkspaceRoot: lease.context.target.workspaceRoot,
+          ...(lease.context.target.remoteWorkspace === undefined
+            ? {}
+            : { remoteWorkspace: lease.context.target.remoteWorkspace }),
+          ...(lease.stored.descriptor.worktree === undefined
+            ? {}
+            : { worktree: lease.stored.descriptor.worktree })
+        });
+      }
+      try {
+        authority.beforeNavigate?.();
+        assertStagedWorkspace?.();
+        assertSourceMessage(this.#store);
+        if (editedInput !== undefined) {
+          assertIdle();
+          this.validatePromptAdmission(sessionId, editedInput.prompt);
+          this.validateTurnOverrides(sessionId, editedInput.overrides);
+        }
+        if (sourceMessage?.requireLatestUser === true) admittedUserCursor = this.#store.health().globalCursor;
+        navigation = await active.adapter.navigateTree(target, summarize, lease.context, customInstructions, {
+          recordBinding: (binding) => {
+            this.#store.recordNativeSessionDerivation({
+              operationId: operation.id, expectedBodyHash: operation.bodyHash,
+              sourceSessionId: sessionId, sessionId,
+              sourceBinding: lease!.stored.descriptor.binding,
+              backendId: lease!.backendId, backendInstanceGeneration: lease!.backendInstanceGeneration,
+              targetId: lease!.stored.descriptor.targetId,
+              effectiveWorkspaceRoot: lease!.context.target.workspaceRoot,
+              ...(lease!.context.target.remoteWorkspace === undefined ? {} : { remoteWorkspace: lease!.context.target.remoteWorkspace }),
+              ...(lease!.stored.descriptor.worktree === undefined ? {} : { worktree: lease!.stored.descriptor.worktree }),
+              binding
+            });
+          }
+        });
+        nativeNavigationConfirmed = true;
+        this.assertActiveBackendSideEffectLease(lease);
+        if (navigation.kind === "replacement") {
+          const receipt = this.#store.findNativeSessionDerivation(authority.operationId);
+          if (receipt?.binding === undefined || !sameNativeBinding(receipt.binding, navigation.binding)) {
+            throw new StoreError("Native navigation did not register its exact replacement binding.");
+          }
+          // Validate the projection before retiring the source runtime. Adoption
+          // and publication use these same SDK-confirmed entries in one transaction.
+          projectNativeHistory(sessionId, navigation.binding.opaqueRef, navigation.nativeHistory);
+          await active.adapter.closeSession(lease.stored.descriptor.binding, lease.context);
+          this.assertActiveBackendSideEffectLease(lease);
+          this.deleteActiveSession(sessionId, active);
+          this.#nativeCompactions.delete(sessionId);
+          this.clearTurnOverrideLeases(sessionId);
+          this.#releaseSessionTools(sessionId);
+          await Promise.all([
+            this.#nativeHistoryTails.get(sessionId) ?? Promise.resolve(),
+            this.#runtimeCommandTails.get(sessionId) ?? Promise.resolve(),
+            this.#nativeStateTails.get(sessionId) ?? Promise.resolve(),
+            ...(this.#inflightEmissions.get(sessionId) ?? [])
+          ]);
+        } else {
+          if (this.#store.findNativeSessionDerivation(authority.operationId) !== undefined) {
+            throw new StoreError("In-place navigation unexpectedly registered a replacement binding.");
+          }
+          await this.synchronizeNativeHistory(sessionId, allowance);
+          this.assertActiveBackendSideEffectLease(lease);
+          await this.refreshRuntimeCommands(sessionId, active, allowance)
+            .catch((error: unknown) => this.recordFailure("runtime_commands_navigation_sync", error));
+          await this.refreshNativeStateBestEffort(sessionId, active, "native_state_navigation_sync", allowance);
+          this.assertActiveBackendSideEffectLease(lease);
+        }
+      } catch (error) {
+        if (!nativeNavigationConfirmed) throw error;
+        try { this.recordFailure("native_navigation_projection", error); } catch { /* Preserve the unknown outcome. */ }
+        throw syncUnknown();
+      }
+    };
     try {
       const execution = await this.mutate({
         connection: authority.connection, operationId: authority.operationId,
@@ -12383,116 +12561,7 @@ export class SessionHost {
             if (descriptor.instanceGeneration !== lease.backendInstanceGeneration) throw staleBackendInstanceContextError();
           }
         },
-        effect: async () => {
-          const source = this.#store.getSession(sessionId);
-          assertIdle();
-          admittedTarget = this.#store.getTarget(source.descriptor.targetId);
-          const active = await this.activateWithPolicy(sessionId, false, false, authority.operationId);
-          lease = this.beginActiveBackendSideEffect(sessionId, active, authority.operationId, allowance);
-          if (expectedGeneration !== undefined && lease.stored.descriptor.binding.generation !== expectedGeneration) {
-            throw new StaleGenerationError(lease.stored.descriptor.binding.generation, expectedGeneration);
-          }
-          if (this.#store.getTarget(admittedTarget.descriptor.id).revision !== admittedTarget.revision) {
-            throw new StoreError("The navigation workspace authority changed before dispatch.");
-          }
-          const operation = this.#store.getOperation(authority.operationId);
-          const lifecycle: NativeSessionDerivationLifecycle = {
-            operationId: authority.operationId,
-            kind: "navigate",
-            navigationTarget: target,
-            sourceSessionId: sessionId,
-            sourceBinding: lease.stored.descriptor.binding,
-            sessionId,
-            sourceTarget: lease.context.target,
-            target: lease.context.target
-          };
-          if (await active.adapter.ownsNativeSessionDerivationLifecycle?.(lifecycle) === true) {
-            if (active.adapter.adoptNativeSessionDerivation === undefined
-              || active.adapter.cleanupNativeSessionDerivation === undefined) {
-              throw new StoreError("The Backend declared a native derivation lifecycle without adoption and cleanup owners.");
-            }
-            this.#store.prepareNativeSessionDerivation({
-              operationId: operation.id,
-              expectedBodyHash: operation.bodyHash,
-              sourceSessionId: sessionId,
-              sourceBinding: lease.stored.descriptor.binding,
-              sourceSessionRevision: lease.stored.revision,
-              sessionId,
-              backendId: lease.backendId,
-              backendInstanceGeneration: lease.backendInstanceGeneration,
-              targetId: lease.stored.descriptor.targetId,
-              targetRevision: admittedTarget.revision,
-              effectiveWorkspaceRoot: lease.context.target.workspaceRoot,
-              ...(lease.context.target.remoteWorkspace === undefined
-                ? {}
-                : { remoteWorkspace: lease.context.target.remoteWorkspace }),
-              ...(lease.stored.descriptor.worktree === undefined
-                ? {}
-                : { worktree: lease.stored.descriptor.worktree })
-            });
-          }
-          try {
-            assertSourceMessage(this.#store);
-            if (editedInput !== undefined) {
-              assertIdle();
-              this.validatePromptAdmission(sessionId, editedInput.prompt);
-              this.validateTurnOverrides(sessionId, editedInput.overrides);
-            }
-            if (sourceMessage?.requireLatestUser === true) admittedUserCursor = this.#store.health().globalCursor;
-            navigation = await active.adapter.navigateTree(target, summarize, lease.context, customInstructions, {
-              recordBinding: (binding) => {
-                this.#store.recordNativeSessionDerivation({
-                  operationId: operation.id, expectedBodyHash: operation.bodyHash,
-                  sourceSessionId: sessionId, sessionId,
-                  sourceBinding: lease!.stored.descriptor.binding,
-                  backendId: lease!.backendId, backendInstanceGeneration: lease!.backendInstanceGeneration,
-                  targetId: lease!.stored.descriptor.targetId,
-                  effectiveWorkspaceRoot: lease!.context.target.workspaceRoot,
-                  ...(lease!.context.target.remoteWorkspace === undefined ? {} : { remoteWorkspace: lease!.context.target.remoteWorkspace }),
-                  ...(lease!.stored.descriptor.worktree === undefined ? {} : { worktree: lease!.stored.descriptor.worktree }),
-                  binding
-                });
-              }
-            });
-            nativeNavigationConfirmed = true;
-            this.assertActiveBackendSideEffectLease(lease);
-            if (navigation.kind === "replacement") {
-              const receipt = this.#store.findNativeSessionDerivation(authority.operationId);
-              if (receipt?.binding === undefined || !sameNativeBinding(receipt.binding, navigation.binding)) {
-                throw new StoreError("Native navigation did not register its exact replacement binding.");
-              }
-              // Validate the projection before retiring the source runtime. Adoption
-              // and publication use these same SDK-confirmed entries in one transaction.
-              projectNativeHistory(sessionId, navigation.binding.opaqueRef, navigation.nativeHistory);
-              await active.adapter.closeSession(lease.stored.descriptor.binding, lease.context);
-              this.assertActiveBackendSideEffectLease(lease);
-              this.deleteActiveSession(sessionId, active);
-              this.#nativeCompactions.delete(sessionId);
-              this.clearTurnOverrideLeases(sessionId);
-              this.#releaseSessionTools(sessionId);
-              await Promise.all([
-                this.#nativeHistoryTails.get(sessionId) ?? Promise.resolve(),
-                this.#runtimeCommandTails.get(sessionId) ?? Promise.resolve(),
-                this.#nativeStateTails.get(sessionId) ?? Promise.resolve(),
-                ...(this.#inflightEmissions.get(sessionId) ?? [])
-              ]);
-            } else {
-              if (this.#store.findNativeSessionDerivation(authority.operationId) !== undefined) {
-                throw new StoreError("In-place navigation unexpectedly registered a replacement binding.");
-              }
-              await this.synchronizeNativeHistory(sessionId, allowance);
-              this.assertActiveBackendSideEffectLease(lease);
-              await this.refreshRuntimeCommands(sessionId, active, allowance)
-                .catch((error: unknown) => this.recordFailure("runtime_commands_navigation_sync", error));
-              await this.refreshNativeStateBestEffort(sessionId, active, "native_state_navigation_sync", allowance);
-              this.assertActiveBackendSideEffectLease(lease);
-            }
-          } catch (error) {
-            if (!nativeNavigationConfirmed) throw error;
-            try { this.recordFailure("native_navigation_projection", error); } catch { /* Preserve the unknown outcome. */ }
-            throw syncUnknown();
-          }
-        },
+        effect: authority.files ? undefined : navigate,
         commit: (store) => {
           if (navigation === undefined) throw new StoreError("Native navigation has no confirmed outcome.");
           if (navigation.kind === "replacement") {
@@ -12513,7 +12582,25 @@ export class SessionHost {
           return { accepted: true, resultCase: "acknowledgement" } as const;
         },
         complete: async (commit) => {
-          try { return commit(); }
+          try {
+            const files = authority.files;
+            if (!files) return commit();
+            const source = { sessionId, generation: expectedGeneration!, messageId: sourceMessage!.messageId, eventId: sourceMessage!.eventId };
+            const scope = this.historyWorkspaceScope(source, authority.connection, files.workspaceId, files.changeSetId, true, authority.operationId);
+            const check = () => {
+              this.#store.authorizeConnection(authority.connection.id, authority.connection.authKeyDigest);
+              if (authority.protocol.kind === "connect") authority.protocol.precondition(this.#store);
+              files.assertWorkspace(scope);
+              this.assertExclusiveHistoryWorkspace(scope);
+              this.assertHistoryRewindOwner(this.#store.getSession(sessionId), authority.operationId, true);
+            };
+            assertStagedWorkspace = () => {
+              check();
+              const latest = this.historyWorkspaceScope(source, authority.connection, files.workspaceId, files.changeSetId, true, authority.operationId);
+              if (latest.fence !== scope.fence) throw new StoreError("The original workspace history changed.");
+            };
+            return await files.changes.commitHistoryRewind(files.previewId, authority.operationId, scope, check, commit, navigate);
+          }
           catch (error) {
             if (!nativeNavigationConfirmed) throw error;
             try { this.recordFailure("native_navigation_commit", error); } catch { /* Preserve the unknown outcome. */ }
@@ -21249,6 +21336,7 @@ export class SessionHost {
     readonly title: string;
     readonly tool: string;
     readonly summary: string;
+    readonly risk?: "high";
     readonly assertCurrent: () => void;
   }, signal?: AbortSignal): Promise<boolean> {
     request.assertCurrent();
@@ -21257,7 +21345,7 @@ export class SessionHost {
     const deadline = AbortSignal.timeout(120_000);
     const approvalSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
     const answer = await this.requestInteraction(queue.sessionId, request.generation, queue.backendInstanceGeneration, {
-      id: request.id, kind: "permission", risk: "medium", title: request.title,
+      id: request.id, kind: "permission", risk: request.risk ?? "medium", title: request.title,
       toolName: request.tool, summary: request.summary,
       choices: ["allow_once", "deny_once"]
     }, queue.runId, queue.attemptId, queue.operationId, approvalSignal, {
@@ -24681,7 +24769,7 @@ function hasVisibleRuntimeText(value: string): boolean {
   return value.replace(/[\s\u200b\u200c\u200d\ufeff]/gu, "").length > 0;
 }
 
-function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, source: HistoryForkSource) {
+function messageRewindWindow(store: OperationalStore, session: SessionDescriptor, source: HistoryForkSource) {
   const origin = store.findVisibleSessionMessageOrigin({ sessionId: session.id, eventId: source.eventId, role: "user" });
   if (!origin || origin.messageId !== source.messageId) throw new StoreError("The original user message is no longer visible.");
   // A later rebuild card can contain a literal projection of the removed turn.
@@ -24696,8 +24784,23 @@ function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, 
     throw new StoreError("Dialogue rewind requires a visible user turn boundary.");
   }
   const backend = store.getBackend(session.backendId).descriptor;
-  if (anchor.generation === source.generation && backend.capabilities.get("session.rewind")?.supported === true
-    && !store.getRetainedSessionContextCursors(session.id)?.has(anchor.globalCursor)) {
+  const native = anchor.generation === source.generation && backend.capabilities.get("session.rewind")?.supported === true
+    && !store.getRetainedSessionContextCursors(session.id)?.has(anchor.globalCursor);
+  return { anchor, events, index, backend, native };
+}
+
+function nativeMessageRewindPlan(store: OperationalStore, session: SessionDescriptor, source: HistoryForkSource) {
+  const { events, index, backend, native } = messageRewindWindow(store, session, source);
+  if (!native) throw new StoreError("The original native boundary is unavailable.");
+  const tail = events.slice(index);
+  return { tail, deletedEventIds: tail.map(event => event.id),
+    fence: operationBodyHash({ native: source, scope: historyForkSourceScope(session), backendGeneration: backend.instanceGeneration,
+      targetRevision: store.getTarget(session.targetId).revision, visible: events.map(event => event.id) }) };
+}
+
+function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, source: HistoryForkSource) {
+  const { events, index, backend, native } = messageRewindWindow(store, session, source);
+  if (native) {
     throw new StoreError("Use native navigation for this message in the current context.");
   }
   const prefix = events.slice(0, index);
