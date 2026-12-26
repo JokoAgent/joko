@@ -4263,6 +4263,20 @@ export class OperationalStore {
     return row === undefined ? undefined : sessionWorktreeFromRow(row);
   }
 
+  /** Hibernation and wake change the checkout projection, never the task's
+   * activity timestamp or the caller's original session precondition. */
+  updateLiveTaskWorktreeState(sessionId: string, state: SessionWorktreeBinding["state"]): void {
+    this.write(() => {
+      const session = this.getSession(sessionId);
+      if (session.descriptor.archived || session.descriptor.deletedAt !== undefined || !session.descriptor.worktree) {
+        throw new StoreError("A live checkout requires its original task.");
+      }
+      if (session.descriptor.worktree.state === state) return;
+      this.updateSessionWorktreeState(sessionId, state);
+      this.appendSessionProjectionEvent(session, `worktree-${state}:${sessionId}:${this.requireActiveRevision()}`);
+    });
+  }
+
   updateSessionWorktreeState(
     sessionId: string,
     state: SessionWorktreeBinding["state"],
@@ -8845,6 +8859,34 @@ export class OperationalStore {
   }
 
   /** Keyset scan. A read-only archive preview never expires or loads a draft body. */
+  listLiveTaskWorktreePage(afterId: string, cutoff: number): string[] {
+    this.assertOpen();
+    return (this.database.prepare(`
+      SELECT s.id FROM product_sessions s JOIN session_worktrees w ON w.session_id = s.id
+      WHERE s.archived = 0 AND s.deleted_at IS NULL AND s.pinned = 0 AND w.state = 'active'
+        AND s.id > ? AND s.updated_at <= ? AND s.created_at <= ?
+      ORDER BY s.id LIMIT 64
+    `).all(afterId, cutoff, cutoff) as Row[]).map(row => stringValue(row["id"]));
+  }
+
+  lastTaskRunActivity(sessionId: string): number | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT MAX(MAX(created_at, IFNULL(started_at, 0), IFNULL(ended_at, 0))) AS at FROM runs WHERE session_id = ?
+    `).get(sessionId) as Row;
+    return row["at"] == null ? undefined : numberValue(row["at"]);
+  }
+
+  hasUnsettledMessagingActivity(conversationId: string): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 WHERE EXISTS (SELECT 1 FROM messaging_inbound_requests WHERE conversation_id = ?
+        AND status IN ('preparing', 'queued', 'dispatch_unknown'))
+      OR EXISTS (SELECT 1 FROM messaging_deliveries WHERE conversation_id = ?
+        AND status IN ('pending', 'dispatching', 'unknown'))
+    `).get(conversationId, conversationId) !== undefined;
+  }
+
   listActiveTaskArchivePage(afterId: string, limit = 128): { id: string; updatedAt: number }[] {
     this.assertOpen();
     return (this.database.prepare(`

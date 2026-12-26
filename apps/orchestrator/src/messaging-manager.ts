@@ -572,7 +572,7 @@ export interface MessagingManagerOptions {
     "createServiceSession" | "enqueueServiceInput" | "resolveInteraction" | "dismissInteraction"
     | "abort" | "applySessionSettings" | "observeQueueDispatch" | "assertSessionLifecycleIdle" | "closeIfActive"
     | "assertDiscordConversationRestartReady" | "restartDiscordConversation"
-    | "assertWeChatConversationRestartReady" | "restartWeChatConversation">;
+    | "assertWeChatConversationRestartReady" | "restartWeChatConversation"> & Partial<Pick<SessionHost, "prepareMessagingWorktree">>;
   readonly artifacts: Pick<ArtifactStore, "ingestBytes" | "readBlob" | "createDispatchInputArtifacts">;
   readonly contacts?: Pick<ContactManager, "registerTelegramGroupSpeaker">;
   readonly createTelegramTransport?: (options: TelegramTransportOptions) => TelegramTransportPort;
@@ -812,6 +812,25 @@ export class MessagingManager {
   listConnections(): readonly MessagingConnectionRecord[] {
     this.#assertReady();
     return this.#store.listMessagingConnections();
+  }
+
+  /** A connected channel can own one local checkout. Unknown delivery and
+   * admission outcomes stay protected until their original owner settles. */
+  isIdleWorktreeBinding(sessionId: string): boolean {
+    if (this.#closed || !this.#initialized) return false;
+    const [conversation, other] = this.#store.listMessagingConversations({ sessionId, statuses: ["active"] });
+    if (!conversation || other || conversation.partnerId || this.#store.hasUnsettledMessagingActivity(conversation.id)) return false;
+    const { connectionId, channelGeneration } = conversation;
+    const worker = this.#workers.get(connectionId);
+    if (!worker?.transport || worker.generation !== channelGeneration || worker.controller.signal.aborted
+      || this.#workerRetirements.has(connectionId) || this.#deliveryFlights.has(connectionId)
+      || [...this.#inFlightFeishuNotifications.keys()].some(key => key.startsWith(`${connectionId}\0${channelGeneration}\0`))) return false;
+    for (const map of [this.#replyStreams, this.#feishuProgress, this.#weChatPresence, this.#slackPresence]) {
+      for (const [requestId, item] of map) {
+        if (item.connectionId === connectionId && this.#store.getMessagingInboundRequest(requestId).conversationId === conversation.id) return false;
+      }
+    }
+    return true;
   }
 
   setPartnerRuntime(runtime: PartnerMessagingRuntime): void { this.#partnerRuntime = runtime; }
@@ -4973,6 +4992,10 @@ export class MessagingManager {
         queueItemId: admitted.queueItemId,
         updatedAt: this.#now()
       });
+      // Invalidate a completion in the same transaction as the original
+      // request-to-Queue binding, before a delayed first provider event.
+      const handled = store.findInboxHandling(admitted.sessionId);
+      if (handled?.messagingBinding) store.reopenHandledInboxTask(admitted.sessionId, handled.handledAt);
       if (connection.channel === "wechat" && !admittedRequest.protectedContent) rememberWeChatQuestion(store, request.id, event.text);
       if (connection.channel === "telegram" && groupHistory.messageIds.length > 0) {
         groupHistory.selections = this.#rememberTelegramHistorySelection(connection, request.id, event,
@@ -5027,6 +5050,25 @@ export class MessagingManager {
     };
     let execution: ReturnType<MessagingManagerOptions["sessionHost"]["enqueueServiceInput"]>;
     try {
+      const task = this.#store.getSession(activeConversation.sessionId).descriptor;
+      if (task.worktree && !activeConversation.partnerId) {
+        const original = activeConversation;
+        const assertLane = () => {
+          signal.throwIfAborted();
+          this.#requireWorkerConnection(connection.id, connection.generation);
+          const live = this.#store.getMessagingConversation(original.id);
+          const pending = this.#store.getMessagingInboundRequest(request.id);
+          if (live.status !== "active" || live.revision !== original.revision || live.sessionId !== task.id
+            || live.sessionGeneration !== task.binding.generation || live.channelGeneration !== connection.generation
+            || live.connectionId !== connection.id || pending.status !== "preparing" || pending.conversationId !== live.id) {
+            throw invalid("The incoming message no longer belongs to this task.");
+          }
+        };
+        if (this.#sessionHost.prepareMessagingWorktree) {
+          await this.#sessionHost.prepareMessagingWorktree(task.id, assertLane, signal);
+        } else if (task.worktree.state !== "active") throw invalid("The original task checkout cannot be restored.");
+        assertLane();
+      }
       quote?.assertCurrent();
       artifacts.push(...(quote?.staged.map(({ artifactId }) => this.#store.getArtifact(artifactId).blob) ?? []));
       const input = this.#messagePrompt(activeConversation, { ...event, unsupported }, artifacts);

@@ -182,6 +182,7 @@ import { ExtensionLibraryManager } from "./extension-library-manager.js";
 import { PluginViewRetention } from "./plugin-view-retention.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
 import { TaskArchiveManager } from "./task-archive.js";
+import { IdleTaskWorktreeMaintenance } from "./idle-task-worktrees.js";
 import { ExtensionTaskViewDispatcher, extensionTaskViewInstallation, localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
 import { ExtensionLiveScreens } from "./extension-live-screens.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
@@ -1433,6 +1434,7 @@ export async function createOrchestratorApplication(
   const unregisterImageGenerationBridge = mcpRouter.registerBridgeToolProvider(imageGenerationBridge);
   let sessionHostForHelperTools: SessionHost | undefined;
   let startupTaskArchive: TaskArchiveManager | undefined;
+  let idleTaskWorktrees: IdleTaskWorktreeMaintenance | undefined;
   const unregisterVideoGenerationBridge = mcpRouter.registerBridgeToolProvider(new VideoGenerationBridgeToolProvider({
     store, providers, artifacts,
     fetch: createOutboundFetch(dependencies.resolveOutboundProxy, Math.min(artifacts.maximumBlobBytes, 256 * 1024 * 1024)),
@@ -4171,6 +4173,12 @@ export async function createOrchestratorApplication(
     providerAccountResets.initialize();
     await messaging.initialize();
     await collaborationGoals.initialize();
+    idleTaskWorktrees = new IdleTaskWorktreeMaintenance({
+      store, activity: connections.taskActivity, worktrees: sessionWorktrees, host: sessionHost,
+      idleConversation: id => messaging?.isIdleWorktreeBinding(id) === true,
+      warn: () => store.appendDiagnostic({ severity: "warning", component: "worktree", code: "IDLE_WORKTREE_SCAN_FAILED",
+        message: "Idle worktree checks could not finish. Checkouts without a verified owner were left in place.", details: {} })
+    });
     await partners.recoverPending();
 
     const computerRuntimeAdapter = computerAutomationRuntime(computerRuntime);
@@ -4529,6 +4537,7 @@ export async function createOrchestratorApplication(
       try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
     };
     closed = true;
+    await attempt(() => idleTaskWorktrees?.close());
     await attempt(() => startupTaskArchive?.close());
     await attempt(() => providerAccountResets?.dispose());
     await attempt(closePersonalDevelopment);
@@ -4866,6 +4875,7 @@ export async function createOrchestratorApplication(
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
         const cleanups = [...serviceCleanups];
+        await attempt(() => idleTaskWorktrees?.close());
         await attempt(() => taskArchive.close());
         await attempt(() => providerAccountResets?.dispose());
         serviceCleanups.clear();
@@ -5020,6 +5030,7 @@ export async function createOrchestratorApplication(
     const attempt = async (cleanup: () => unknown): Promise<void> => {
       try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
     };
+    await attempt(() => idleTaskWorktrees?.close());
     await attempt(() => startupTaskArchive?.close());
     await attempt(() => providerAccountResets?.dispose());
     await attempt(() => startupPartnerImports?.close());

@@ -253,6 +253,7 @@ export class SessionWorktreeCoordinator {
   readonly #recycleWake = new Set<string>();
   readonly #reconciledRemovedRecycleIds = new Set<string>();
   readonly #cleanup: SessionWorktreeCleanupEngine;
+  readonly #policyListeners = new Set<() => void>();
 
   constructor(options: {
     readonly store: OperationalStore;
@@ -875,8 +876,18 @@ export class SessionWorktreeCoordinator {
     return this.#cleanup.getAutoCleanupPolicy();
   }
 
+  observeAutoCleanupPolicy(listener: () => void): () => void {
+    this.#policyListeners.add(listener);
+    return () => { this.#policyListeners.delete(listener); };
+  }
+
   setAutoCleanupPolicy(patch: WorktreeAutoCleanupPolicyPatch): WorktreeAutoCleanupPolicy {
-    return this.#cleanup.setAutoCleanupPolicy(patch);
+    const initial = this.getAutoCleanupPolicy();
+    const policy = this.#cleanup.setAutoCleanupPolicy(patch);
+    if (initial.enabled !== policy.enabled || initial.idleDays !== policy.idleDays) {
+      for (const listener of this.#policyListeners) listener();
+    }
+    return policy;
   }
 
   listCleanupOverview(options?: { readonly targetIds?: readonly string[]; readonly signal?: AbortSignal }): Promise<WorktreeCleanupOverviewResult> {
@@ -1468,7 +1479,7 @@ export class SessionWorktreeCoordinator {
         const active = this.#activeBindings.get(id);
         if (active && samePersistedBinding(active, binding)) this.#activeBindings.delete(id);
         if (binding.state === "active" && sameOwner()) {
-          this.#store.updateSessionWorktreeState(id, "preserved");
+          this.#store.updateLiveTaskWorktreeState(id, "preserved");
           clearWorktreeMergedRefreshNotice(this.#store, id);
         }
       } else if (retired && binding.state === "active" && sameOwner() && this.activeWorkspacePath(id, binding)
@@ -1631,7 +1642,8 @@ export class SessionWorktreeCoordinator {
       assertCurrent();
       await this.#registerWorkspace(session, { ...binding, state: "active" });
       assertCurrent();
-      if (binding.state !== "active") this.#store.updateSessionWorktreeState(sessionId, "active");
+      if (waking) this.#store.updateLiveTaskWorktreeState(sessionId, "active");
+      else if (binding.state !== "active") this.#store.updateSessionWorktreeState(sessionId, "active");
       if (mergedRefresh !== undefined) {
         this.#store.setSetting("session", sessionId, WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY, {
           version: 1,
@@ -1660,6 +1672,7 @@ export class SessionWorktreeCoordinator {
 
   dispose(): void {
     this.#recycleStopped = true;
+    this.#policyListeners.clear();
     this.#cleanup.stopAutoCleanupMaintenance();
     this.#recycleAbort.abort();
     if (this.#recycleTimer !== undefined) clearTimeout(this.#recycleTimer);

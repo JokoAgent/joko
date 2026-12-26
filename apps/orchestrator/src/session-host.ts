@@ -200,6 +200,7 @@ import type { CreateFreshReviewerInput, ReviewAuthority, ReviewRuntimeDispatch, 
 import { canonicalTaskCopyRoot, taskCopyPathKey } from "./task-copy-workspace.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
+import { taskInboxRetention } from "./task-inbox-completion.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
 import {
   claimWorktreeMergedRefreshNotice,
@@ -1168,6 +1169,7 @@ export class SessionHost {
   readonly #nativeSessionCatalogEpochs = new Map<string, number>();
   readonly #nativeSessionCatalogConsumedEpochs = new Map<string, Map<string, number>>();
   readonly #closeIfActiveFlights = new Map<string, Promise<void>>();
+  readonly #hibernatingWorktrees = new Map<string, Promise<void>>();
   readonly #runtimeRestartFlights = new Map<string, Promise<void>>();
   readonly #runtimeRestartFences = new Set<string>();
   readonly #backendReplacementFences = new Map<string, symbol>();
@@ -4929,17 +4931,31 @@ export class SessionHost {
     return { ...(modelId === undefined ? {} : { modelId }), assertCurrent };
   }
 
-  /** Called inside the caller's authorized Store transaction; no adapter effects run here. */
+  /** A channel request is already durable in preparing state, which also
+   * invalidates a concurrent idle check. Never admit it into an absent tree. */
+  async prepareMessagingWorktree(sessionId: string, assertLane: () => void, signal: AbortSignal): Promise<void> {
+    const pending = this.#hibernatingWorktrees.get(sessionId);
+    if (pending) await pending;
+    signal.throwIfAborted(); assertLane();
+    const current = this.#store.getSession(sessionId).descriptor;
+    if (current.worktree?.state === "preserved") {
+      if (!taskInboxRetention(this.#store, current).messagingBinding) throw new StoreError("No current messaging binding can wake this task.");
+      await this.wakeHibernatedWorktree(current, assertLane, signal);
+      signal.throwIfAborted(); assertLane();
+    }
+  }
+
   async wakeHibernatedWorktree(original: SessionDescriptor, assertCaller: () => void, signal?: AbortSignal): Promise<void> {
     const { id, worktree } = original, worktrees = this.#worktrees;
     if (!worktrees || !worktree || !worktrees.isHibernated(id, worktree)) {
       throw new StoreError("There is no verified hibernated checkout for this task.");
     }
     const targetRevision = this.#store.getTarget(original.targetId).revision;
+    const messagingBinding = taskInboxRetention(this.#store, original).messagingBinding;
     const check = () => {
       this.#assertOpen(); signal?.throwIfAborted(); assertCaller();
       const current = this.#store.getSession(id), session = current.descriptor;
-      if (!this.isLocalWorktreeOwner(current) || session.backendId !== original.backendId || session.targetId !== original.targetId
+      if (!this.isLocalWorktreeOwner(current, messagingBinding) || session.backendId !== original.backendId || session.targetId !== original.targetId
         || this.#store.getTarget(original.targetId).revision !== targetRevision || operationBodyHash(session.binding) !== operationBodyHash(original.binding)
         || session.worktree?.leaseId !== worktree.leaseId || session.worktree.acquiredAt !== worktree.acquiredAt
         || this.#sessionLifecycleFences.has(id) || this.#store.findPendingSessionLifecycleCleanup(id)
@@ -14318,14 +14334,18 @@ export class SessionHost {
 
   /** Manual hibernation belongs to the local task owner, never a borrowed,
    * plugin-controlled, guest, review, bot or worker execution. */
-  isLocalWorktreeOwner(stored: StoredSession): boolean {
+  isLocalWorktreeOwner(stored: StoredSession, messagingBinding?: string): boolean {
     const { id, targetId, worktree } = stored.descriptor;
     const store = this.#store, target = store.getTarget(targetId);
+    if (messagingBinding) {
+      return !worktree?.remote && !stored.descriptor.archived && this.isOwnerInboxToolTask(stored, true)
+        && taskInboxRetention(store, stored.descriptor).messagingBinding === messagingBinding;
+    }
     return this.isProjectArchiveMember(stored) && !worktree?.remote && !this.isReviewReadOnlySession(id)
       && target.descriptor.trusted && !isTargetDeleted(target) && !isPersonalDevelopmentTarget(target)
       && !readWorkerWorkspaceBinding(store, id) && !isCollaborationWorkerSession(store, id)
       && !store.findCollaborationWorkerBySession(id) && !isExtensionTaskControlled(store, id)
-      && !store.hasSessionRunOwner(id, "group-assistant-runs.v1") && !store.findMessagingConversationBySessionId(id)
+      && !store.hasSessionRunOwner(id, "group-assistant-runs.v1") && !store.listMessagingConversations({ sessionId: id, statuses: ["active"] }).length
       && !store.hasAdmittedTaskGuestInput(id)
       && !new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active");
   }
@@ -14335,6 +14355,7 @@ export class SessionHost {
     readonly signal?: AbortSignal;
     readonly assertCurrent: () => void;
     readonly lastFileActivityCutoff?: number;
+    readonly messagingBinding?: string;
   }) {
     this.#assertOpen();
     const { id, backendId, worktree } = stored.descriptor;
@@ -14359,7 +14380,7 @@ export class SessionHost {
     const assertEligible = () => {
       assertCurrent();
       const current = store.getSession(id);
-      if (stored.revision !== current.revision || !this.isLocalWorktreeOwner(current) || busy(id) || store.hasWorktreeScheduleExecution(id)) {
+      if (stored.revision !== current.revision || !this.isLocalWorktreeOwner(current, input.messagingBinding) || busy(id) || store.hasWorktreeScheduleExecution(id)) {
         throw new StoreError("The task or its checkout is in use, or ownership changed.");
       }
       const goal = store.findActiveCollaborationGoalByLeadSession(id);
@@ -14374,6 +14395,8 @@ export class SessionHost {
     this.#sessionLifecycleBackendAdmissions.set(id, { backendId, operationId, release });
     this.#sessionLifecycleFences.set(id, operationId);
     held = true;
+    let settled!: () => void;
+    this.#hibernatingWorktrees.set(id, new Promise<void>(resolve => { settled = resolve; }));
     try {
       const result = await worktrees.hibernate(stored, {
         ...input, assertCurrent, assertEligible,
@@ -14389,6 +14412,8 @@ export class SessionHost {
     } finally {
       if (this.#sessionLifecycleFences.get(id) === operationId) this.#sessionLifecycleFences.delete(id);
       if (this.#sessionLifecycleBackendAdmissions.get(id)?.operationId === operationId) this.#sessionLifecycleBackendAdmissions.delete(id);
+      this.#hibernatingWorktrees.delete(id);
+      settled();
       release();
     }
   }

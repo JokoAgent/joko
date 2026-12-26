@@ -37,7 +37,7 @@ export class TaskActivityRegistry {
   readonly #sessionViews = new Map<string, Set<symbol>>();
   readonly #listeners = new Set<() => void>();
   #detachStore?: () => void;
-  #protectionChanged?: () => void;
+  readonly #protectionListeners = new Set<() => void>();
   #observeCollaboration?: (changed: (leadSessionIds: readonly string[]) => void) => () => void;
   #stopObservingCollaboration?: () => void;
   #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, activeDevices: Object.freeze([]), activeCollaborationLeadSessionIds: Object.freeze([]) });
@@ -51,8 +51,8 @@ export class TaskActivityRegistry {
     this.#observeCollaboration = observe;
   }
   observeArchiveProtection(listener: () => void): () => void {
-    this.#protectionChanged = listener;
-    return () => { if (this.#protectionChanged === listener) this.#protectionChanged = undefined; };
+    this.#protectionListeners.add(listener);
+    return () => { this.#protectionListeners.delete(listener); };
   }
   archiveChanged(): void {
     this.#publish(this.#snapshot.activeDevices, this.#snapshot.activeCollaborationLeadSessionIds, true);
@@ -71,7 +71,7 @@ export class TaskActivityRegistry {
     return { ready, viewed, drafts };
   }
   close(): void {
-    this.#protectionChanged = undefined;
+    this.#protectionListeners.clear();
     for (const token of this.#views.keys()) this.#remove(token);
     this.#stopObservingCollaboration?.();
     this.#stopObservingCollaboration = undefined;
@@ -210,7 +210,7 @@ export class TaskActivityRegistry {
     }
     const activeDevices = [...devices.values()].sort((a, b) => a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
     this.#publish(activeDevices, this.#snapshot.activeCollaborationLeadSessionIds);
-    this.#protectionChanged?.();
+    for (const listener of this.#protectionListeners) listener();
   }
 
   #publish(activeDevices: TaskActivitySnapshot["activeDevices"], activeCollaborationLeadSessionIds: readonly string[], force = false): void {

@@ -7448,9 +7448,9 @@ const en = {
   ,"worktree.preservedTitle": "Isolated worktree unavailable"
   ,"worktree.preservedDescription": "Branch {branch} was released or kept for recovery. The primary project will not be used as a fallback."
   ,"worktreeCleanup.autoTitle": "Auto-clean idle worktrees"
-  ,"worktreeCleanup.autoDescription": "Automatically remove clean, merged, idle Joko worktrees in the background. Worktrees with uncommitted changes, unpushed commits, live tasks, locks, or .worktree-keep are never removed."
+  ,"worktreeCleanup.autoDescription": "Remove clean, merged worktrees that are no longer in use. Idle project tasks and processed messaging tasks can also free disk space by saving their checkout for the next message. Their branches and history stay intact. Local edits, locks and .worktree-keep prevent cleanup."
   ,"worktreeCleanup.thresholdTitle": "Idle threshold"
-  ,"worktreeCleanup.thresholdDescription": "Minimum days without Git commits, branch checkouts, or active task sessions before auto-cleanup can reclaim a safe worktree."
+  ,"worktreeCleanup.thresholdDescription": "Project worktrees must also be free of recent file or Git activity. Messaging tasks must have no activity since they were marked done."
   ,"worktreeCleanup.days7": "7d"
   ,"worktreeCleanup.days14Recommended": "14d (Recommended)"
   ,"worktreeCleanup.days30": "30d"
@@ -12655,9 +12655,9 @@ const zhBase: Record<MessageKey, string> = {
   "worktree.preservedTitle": "隔离工作树不可用",
   "worktree.preservedDescription": "分支 {branch} 已释放或保留供恢复；系统不会退回主项目继续执行。",
   "worktreeCleanup.autoTitle": "自动清理闲置工作树",
-  "worktreeCleanup.autoDescription": "后台自动清理干净、已合并且长期闲置的 Joko 工作树。包含未提交修改、未推送提交、活动任务、Git 锁或 .worktree-keep 的工作树绝不会被移除。",
+  "worktreeCleanup.autoDescription": "自动清理已合并且不再使用的干净工作树。闲置的项目任务和已处理的消息任务也可暂时释放工作目录，保留分支和历史，下次发消息时恢复。存在未提交修改、Git 锁或 .worktree-keep 时不会清理。",
   "worktreeCleanup.thresholdTitle": "闲置天数阈值",
-  "worktreeCleanup.thresholdDescription": "无 Git 提交、分支切换及活动任务的最少闲置天数，达到后方可自动回收安全工作树。",
+  "worktreeCleanup.thresholdDescription": "项目工作树在此期间不能有文件或 Git 活动。消息任务标记完成后若有新活动，需再次处理。",
   "worktreeCleanup.days7": "7 天",
   "worktreeCleanup.days14Recommended": "14 天（推荐）",
   "worktreeCleanup.days30": "30 天",

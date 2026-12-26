@@ -27,6 +27,10 @@ import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { registerConnectServices } from "./connect-services.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
+import { CredentialManager } from "./credential-manager.js";
+import { CredentialVault } from "./credential-vault.js";
+import { IdleTaskWorktreeMaintenance } from "./idle-task-worktrees.js";
+import { DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, MessagingManager } from "./messaging-manager.js";
 import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
@@ -93,7 +97,8 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
           useWorktree: true, worktreeSourceRef: "refs/heads/main" } }
       }
     });
-    return { client, request, auth, foreign, adapter, service, repositoryRoot, workspaces, host, worktrees, transport, store };
+    return { client, request, auth, foreign, adapter, service, repositoryRoot, workspaces, host, worktrees, transport, store,
+      activity: application.connections.taskActivity, artifacts };
   }
 
   async function hibernationFixture() {
@@ -122,6 +127,185 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     };
     return { ...f, hibernate, lease, sessionId, path, owner, root, caller, helper, terminals, schedule };
   }
+
+  function monitorIdleCheckouts(f: Awaited<ReturnType<typeof hibernationFixture>>, idleConversation = (_id: string) => false) {
+    let now = Date.now();
+    const observer = new IdleTaskWorktreeMaintenance({ store: f.store, host: f.host, activity: f.activity,
+      worktrees: f.worktrees, idleConversation, now: () => now });
+    cleanups.push(() => observer.close());
+    const protect = (viewed = false, draft = false, ready = true) => f.activity.open(f.owner, viewed ? [f.sessionId] : [],
+      { ready, draftSessionIds: draft ? [f.sessionId] : [] });
+    return { observer, protect, afterDays: (days: number) => { now = Date.now() + days * 86_400_000; } };
+  }
+
+  test("idle hibernation protects project history, drafts, attached sessions, schedules, policy changes and late views",
+    { timeout: 125_000 }, async () => {
+    const f = await hibernationFixture();
+    const { store, host, worktrees, activity, sessionId, path, lease, service, schedule, terminals } = f;
+    const { observer, protect, afterDays } = monitorIdleCheckouts(f);
+    const run = () => observer.sweep();
+    afterDays(20);
+    const detach = protect();
+    expect(await run()).toBe(0);
+    worktrees.setAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+    detach();
+    expect(await run()).toBe(0);
+    const client = protect();
+    await host.resume(sessionId);
+    expect(await run()).toBe(0);
+    expect(host.isSessionActive(sessionId)).toBe(true);
+    await host.closeIfActive(sessionId);
+    afterDays(6);
+    expect(await run()).toBe(0);
+    afterDays(8);
+    expect(store.listLiveTaskWorktreePage("", Date.now() + 86_400_000)).toContain(sessionId);
+    expect(store.lastTaskRunActivity(sessionId)).toBeUndefined();
+    for (const [viewed, draft, ready] of [[true, false, true], [false, true, true], [false, false, false]]) {
+      const other = protect(viewed, draft, ready);
+      expect(await run()).toBe(0);
+      other();
+    }
+    store.upsertSchedule({ ...schedule, enabled: false });
+    expect(await run()).toBe(0);
+    store.deleteSchedule(schedule.id);
+    terminals.add(sessionId);
+    expect(await run()).toBe(0);
+    terminals.clear();
+    const pending = join(path, "owner.txt");
+    await writeFile(pending, "This checkout is being edited.");
+    expect(await run()).toBe(0);
+    expect(await readFile(pending, "utf8")).toBe("This checkout is being edited.");
+    await rm(pending);
+    const close = host.closeIfActive.bind(host);
+    const retire = vi.spyOn(host, "closeIfActive").mockImplementationOnce(async id => {
+      await close(id);
+      worktrees.setAutoCleanupPolicy({ enabled: false });
+    });
+    expect(await run()).toBe(0);
+    expect(retire).toHaveBeenCalledOnce();
+    expect(await git(path, ["rev-parse", "HEAD"])).toBe(lease.source.commit + "\n");
+    worktrees.setAutoCleanupPolicy({ enabled: true });
+    let leave: (() => void) | undefined;
+    retire.mockImplementationOnce(async id => { await close(id); leave = protect(true); });
+    expect(await run()).toBe(0);
+    expect(activity.archiveProtection().viewed.has(sessionId)).toBe(true);
+    leave?.();
+    const before = store.getSession(sessionId);
+    const states: string[] = [];
+    const stop = store.subscribe(event => {
+      if (event.sessionId === sessionId && event.payload.type === "session_changed") {
+        states.push(store.getSession(sessionId).descriptor.worktree!.state);
+      }
+    });
+    const sweep = run();
+    expect(run()).toBe(sweep);
+    expect(await sweep).toBe(1);
+    expect(service.snapshot().active).toEqual([]);
+    expect(worktrees.isHibernated(sessionId, store.getSession(sessionId).descriptor.worktree)).toBe(true);
+    expect(states).toEqual(["preserved"]);
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await run()).toBe(0);
+    await host.wakeHibernatedWorktree(store.getSession(sessionId).descriptor, () => store.authorizeConnection(f.owner.id, f.owner.authKeyDigest));
+    expect(states).toEqual(["preserved", "active"]);
+    expect(store.getSession(sessionId)).toMatchObject({ revision: before.revision, descriptor: {
+      archived: false, updatedAt: before.descriptor.updatedAt, worktree: { state: "active", leaseId: lease.id, branch: lease.branch }
+    } });
+    expect(await readFile(join(path, "tracked.txt"), "utf8")).toBe("initial\n");
+    stop(); client();
+    await observer.close();
+    expect(await run()).toBe(0);
+  });
+
+  test("idle hibernation requires the original completed IM binding and wakes before an inbound Telegram turn",
+    { timeout: 125_000 }, async () => {
+    const f = await hibernationFixture();
+    const { host, store, worktrees, helper, root, sessionId, path, lease, adapter } = f;
+    const vault = await CredentialVault.open(join(dirname(f.repositoryRoot), "vault.key"));
+    const credentials = new CredentialManager({ vault, storagePath: join(dirname(f.repositoryRoot), "credentials.json") });
+    await credentials.initialize();
+    let deliver = false, delivered = false;
+    const messaging = new MessagingManager({ store, credentials, contextVault: vault, sessionHost: host, artifacts: f.artifacts,
+      pollTimeoutSeconds: 0, retryDelayMs: 5,
+      telegramFetch: async (url, init) => {
+        const method = String(url).split("/").at(-1);
+        const ok = (result: unknown) => Response.json({ ok: true, result });
+        if (method === "getMe") return ok({ id: 9001, username: "test_bot", first_name: "Test", is_bot: true });
+        if (method === "getUpdates") {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          init?.signal?.throwIfAborted();
+          if (!deliver || delivered) return ok([]);
+          delivered = true;
+          return ok([{ update_id: 17, message: { date: Math.floor(Date.now() / 1000), message_id: 15,
+            from: { id: 42, is_bot: false, first_name: "Owner" }, chat: { id: 42, type: "private" }, text: "Resume original work" } }]);
+        }
+        if (method === "sendMessage") return ok({ message_id: 123, chat: { id: 42 } });
+        return ok(true);
+      }
+    });
+    await messaging.initialize();
+    cleanups.push(() => messaging.close());
+    messaging.putRoute({ targetId: "project", fastMode: false, permissionMode: "ask", planMode: false });
+    const connection = messaging.createTelegramConnection({ ownerProviderUserId: "42",
+      configuration: { ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, emojiReactions: "off" } });
+    const ticket = messaging.beginCredentialUpload({ clientConnectionId: "desktop-one", messagingConnectionId: connection.id,
+      expectedRevision: connection.revision, expectedGeneration: connection.generation });
+    credentials.upload(ticket.credentialUploadTicketId, "123456:" + "x".repeat(32), "desktop-one");
+    const channel = await messaging.commitCredential({ credentialUploadTicketId: ticket.credentialUploadTicketId,
+      clientConnectionId: "desktop-one", enable: true });
+    const conversation = store.ensureMessagingConversation({ connectionId: channel.id, expectedChannelGeneration: channel.generation,
+      providerConversationId: "42", conversationKind: "direct" });
+    const attach = (id: string) => {
+      const current = store.getMessagingConversation(conversation.id);
+      store.rebindMessagingConversationLocalSession({ conversationId: current.id, expectedRevision: current.revision,
+        expectedChannelGeneration: channel.generation, expectedSessionId: current.sessionId, sessionId: id,
+        expectedSessionGeneration: store.getSession(id).descriptor.binding.generation, routeScopeKey: store.resolveMessagingRoute(channel.id).scopeKey });
+    };
+    attach(sessionId);
+    await eventually(() => messaging.isIdleWorktreeBinding(sessionId));
+    let unavailable = false;
+    const { observer, protect, afterDays } = monitorIdleCheckouts(f, id => !unavailable && messaging.isIdleWorktreeBinding(id));
+    const detach = protect();
+    worktrees.setAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+    afterDays(8);
+    await host.resume(sessionId);
+    expect(await observer.sweep()).toBe(0);
+    const complete = async () => {
+      const result = await helper.callTool("call_tool", { name: "complete_sessions", args: { session_ids: [sessionId] } }, undefined, root);
+      expect(result.structuredContent).toMatchObject({ ok: true, data: { changed: [{ session_id: sessionId, mode: "handled" }] } });
+      expect(store.findInboxHandling(sessionId)?.messagingBinding).toBeTruthy();
+    };
+    await complete();
+    attach(f.caller);
+    attach(sessionId);
+    expect(store.findInboxHandling(sessionId)).toBeUndefined();
+    expect(await observer.sweep()).toBe(0);
+    await complete();
+    unavailable = true;
+    expect(await observer.sweep()).toBe(0);
+    unavailable = false;
+    expect(host.isSessionActive(sessionId)).toBe(true);
+    expect(await observer.sweep()).toBe(1);
+    expect(host.isSessionActive(sessionId)).toBe(false);
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(store.getMessagingConversation(conversation.id)).toMatchObject({ sessionId, status: "active" });
+    const wake = host.prepareMessagingWorktree.bind(host);
+    const pending: boolean[] = [];
+    vi.spyOn(host, "prepareMessagingWorktree").mockImplementation(async (...args) => {
+      pending.push(store.hasUnsettledMessagingActivity(conversation.id) && !messaging.isIdleWorktreeBinding(sessionId));
+      await wake(...args);
+    });
+    deliver = true;
+    await eventually(() => adapter.observedTrackedContents.length > 0, 40_000);
+    expect(pending).toEqual([true]);
+    expect(adapter.sendRoots).toEqual([resolve(path)]);
+    expect(adapter.observedTrackedContents).toEqual(["initial\n"]);
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false,
+      worktree: { leaseId: lease.id, state: "active", branch: lease.branch } });
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+    expect(store.findInboxHandling(sessionId)).toBeUndefined();
+    expect(store.getMessagingConversation(conversation.id)).toMatchObject({ sessionId, status: "active" });
+    detach();
+  });
 
   test("completes the Inbox without hibernating an edited checkout and wakes the original reminder on input", { timeout: 60_000 }, async () => {
   const { sessionId, root, helper, store, service, path, lease, schedule, host } = await hibernationFixture();
