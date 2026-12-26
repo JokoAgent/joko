@@ -436,37 +436,40 @@ describe("mounted Extension Library main-view bridge", () => {
       const media = fromBinary(ExtensionCardServiceReadMediaRequestSchema, (await mediaRead).postDataBuffer()!);
       expect(media).toMatchObject({ sessionId, uri });
       const poster = page.getByRole("main", { name: "Original card task", exact: true }).locator("iframe.extension-card__poster");
-      const lateImage = poster.contentFrame().locator('img[alt="Late workspace image"][data-joko-image]');
-      // Run settlement can replace the provisional card row during layout. Read
-      // the placeholder and dimensions together on the same live task frame.
-      const pendingPoster = () => waitFor(() => poster.evaluateAll(async nodes => {
+      // Settlement, late media and viewport changes can each replace a virtualized
+      // row. Sample the live document, its original image and the revision cache together.
+      const samplePoster = () => poster.evaluateAll(async (nodes, originalUri) => {
         const frame = nodes[0];
         if (nodes.length !== 1 || !(frame instanceof HTMLIFrameElement)) return null;
         frame.scrollIntoView({ block: "nearest", behavior: "instant" });
         const doc = frame.contentDocument;
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         if (!frame.isConnected || !doc || doc !== frame.contentDocument) return null;
-        const image = doc.querySelector('img[alt="Late workspace image"][data-joko-image]');
+        const image = doc.querySelector<HTMLImageElement>('img[alt="Late workspace image"][data-joko-image]');
         const bounds = frame.getBoundingClientRect();
-        if (!image?.getClientRects().length || !bounds.width || !bounds.height) return null;
-        return { height: Math.round(bounds.height), src: image.getAttribute("src") };
-      }), value => value !== null, "pending image on the original task poster", 12_000);
+        if (!image?.getClientRects().length || image.dataset.jokoImage !== originalUri || !bounds.width || !bounds.height) return null;
+        const records = JSON.parse(localStorage.getItem("joko.extensionCardHeights.v1") ?? "[]") as [string, number][];
+        return { height: Math.round(bounds.height), src: image.getAttribute("src"), loaded: image.complete && image.naturalWidth > 0, records };
+      }, uri);
+      const pendingPoster = () => waitFor(samplePoster, value => value !== null, "pending image on the original task poster", 12_000);
       const initial = await pendingPoster();
       expect(initial?.src).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
       const settledHeights = () => page.evaluate(() => JSON.parse(localStorage.getItem("joko.extensionCardHeights.v1") ?? "[]") as [string, number][]);
-      const displayedHeight = () => poster.evaluate(node => {
-        if (!node.isConnected) throw new Error("The card poster retired before measurement.");
-        return Math.round(node.getBoundingClientRect().height);
-      });
+      const measuredPoster = async (label: string, matches: (height: number) => boolean) => {
+        const sample = await waitFor(samplePoster, value => value !== null && value.loaded && value.src === dataUrl
+          && value.records.length === 1 && matches(value.records[0]![1])
+          && Math.abs(value.height - value.records[0]![1]) <= 2, label, 12_000);
+        expect(sample?.src).toBe(dataUrl);
+        expect(Math.abs(sample!.height - sample!.records[0]![1])).toBeLessThanOrEqual(2);
+        return sample!.records;
+      };
+      expect(initial?.records).toEqual([]);
       expect(await settledHeights()).toEqual([]);
       expect(initial?.height).toBeGreaterThanOrEqual(600);
       releaseImage();
-      await waitFor(() => lateImage.getAttribute("src"), value => value === dataUrl, "returned original card image");
-      const wide = await waitFor(settledHeights, records => records.length === 1 && records[0]![1] < 600, "settled wide card height");
-      expect(Math.abs(await displayedHeight() - wide[0]![1])).toBeLessThanOrEqual(2);
+      const wide = await measuredPoster("settled wide card height with original image", height => height < 600);
       await page.setViewportSize({ width: 480, height: 900 });
-      const narrow = await waitFor(settledHeights, records => records.length === 1 && records[0]![1] > wide[0]![1] + 15,
-        "the same card revision measured at the narrow viewport");
+      const narrow = await measuredPoster("the same card revision measured at the narrow viewport", height => height > wide[0]![1] + 15);
       expect(narrow[0]![0]).toBe(wide[0]![0]);
 
       held = new Promise<void>(resolveImage => { releaseImage = resolveImage; });
@@ -479,6 +482,7 @@ describe("mounted Extension Library main-view bridge", () => {
       const restored = await pendingPoster();
       await reloadMedia;
       expect(restored?.src).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
+      expect(restored?.records).toEqual(narrow);
       expect(restored?.height).toBeGreaterThanOrEqual(narrow[0]![1]);
       expect(await settledHeights()).toEqual(narrow);
       await page.goto(pi.baseUrl + "/#/tasks/" + alternateId);
