@@ -230,7 +230,7 @@ describe("mobile device terminal", () => {
     expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
   });
 
-  it("retries a lost creation receipt with its original size and request ID", async () => {
+  it.each([false, true])("retries a lost creation receipt with its original size and request ID (listed shells: %s)", async listed => {
     const f = fixture();
     f.api.createDeviceTerminal.mockRejectedValueOnce(new ConnectError("interrupted", Code.Unavailable));
     const original = new TerminalFrames();
@@ -240,15 +240,81 @@ describe("mobile device terminal", () => {
     const token = browserToken();
     await act(async () => deliver(token, { kind: "ready" }));
     await vi.waitFor(() => expect(button("Reconnect")).toBeTruthy());
+    if (listed) f.api.listDeviceTerminals.mockResolvedValue({ terminals: [{ ...terminal, id: "another-shell" }, terminal] });
     await act(async () => deliver(token, { kind: "size", columns: 91, rows: 30 }));
     await press("Reconnect");
     await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
     expect(f.api.createDeviceTerminal.mock.calls[1]![0]).toEqual(f.api.createDeviceTerminal.mock.calls[0]![0]);
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledTimes(2);
+    expect(f.api.watchDeviceTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ terminal: reference }), expect.anything());
     expect(f.api.resizeDeviceTerminal.mock.calls[0]![0]).toMatchObject({ terminal: reference, columns: 91, rows: 30 });
+    await press("Up");
+    expect(f.api.writeDeviceTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ terminal: reference, data: "\x1b[A" }), expect.anything());
     await act(async () => mount!.unmount());
     mount = undefined;
     expect(f.api.closeDeviceTerminal).toHaveBeenCalledOnce();
     expect(f.api.closeDeviceTerminal).toHaveBeenCalledWith({ terminal: reference }, expect.anything());
+  });
+
+  it("keeps the original restart receipt and retires late input, clipboard and write failures on shell exit", async () => {
+    const f = fixture();
+    const original = new TerminalFrames(), restarted = new TerminalFrames();
+    const next = { ...terminal, generation: terminal.generation + 1n };
+    original.frame(1n, terminal, "ready");
+    restarted.frame(1n, next, "restarted");
+    f.streams.push(original, restarted);
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    let paste!: (value: string) => void, fail!: () => void;
+    native.clipboard.mockImplementationOnce(() => new Promise(resolve => { paste = resolve; }));
+    f.api.writeDeviceTerminal.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      fail = () => reject(new ConnectError("exited", Code.FailedPrecondition));
+    }));
+    const oldInput = native.input!;
+    await press("Paste");
+    await press("Up");
+    await act(async () => original.frame(2n, { ...terminal, status: TerminalStatus.EXITED, exitConfirmed: true }, "done"));
+    await act(async () => fail());
+    expect(button("Restart terminal").disabled).toBe(false);
+    f.api.restartDeviceTerminal.mockRejectedValueOnce(new ConnectError("receipt lost", Code.Unavailable));
+    await press("Restart terminal");
+    f.api.listDeviceTerminals.mockResolvedValue({ terminals: [{ ...terminal, id: "another-shell" }, next] });
+    await press("Reconnect");
+    expect(f.api.restartDeviceTerminal).toHaveBeenCalledTimes(2);
+    expect(f.api.restartDeviceTerminal.mock.calls[0]![0]).toMatchObject({ terminal: reference, requestId: expect.any(String) });
+    expect(f.api.restartDeviceTerminal.mock.calls[1]![0]).toEqual(f.api.restartDeviceTerminal.mock.calls[0]![0]);
+    expect(button("Send").disabled).toBe(false);
+    await act(async () => {
+      native.input!.onChangeText("new command");
+      paste("late clipboard");
+      oldInput.onChangeText("outdated draft");
+      oldInput.onSubmitEditing({ nativeEvent: { text: "outdated return" } });
+    });
+    await press("Send");
+    expect(f.api.writeDeviceTerminal.mock.calls.map(([request]) => [request.terminal, request.data, request.inputSequence]))
+      .toEqual([[reference, "\x1b[A", 1n], [{ ...reference, generation: next.generation }, "new command\r", 1n]]);
+    await press("Close terminal");
+    expect(f.api.closeDeviceTerminal).toHaveBeenCalledExactlyOnceWith({ terminal: { ...reference, generation: next.generation } }, expect.anything());
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("opens a new shell explicitly after close even if a different terminal is still running", async () => {
+    const f = fixture();
+    const original = new TerminalFrames(), created = new TerminalFrames();
+    const fresh = { ...terminal, id: "new-shell" };
+    original.frame(1n, terminal, "ready");
+    created.frame(1n, fresh, "new");
+    f.streams.push(original, created);
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    await press("Close terminal");
+    f.api.listDeviceTerminals.mockResolvedValue({ terminals: [{ ...terminal, id: "different-shell" }] });
+    f.api.createDeviceTerminal.mockResolvedValueOnce({ terminal: fresh });
+    await press("New terminal");
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledTimes(2);
+    expect(f.api.createDeviceTerminal.mock.calls[1]![0].requestId).not.toBe(f.api.createDeviceTerminal.mock.calls[0]![0].requestId);
+    expect(f.api.watchDeviceTerminal.mock.calls[1]![0]).toMatchObject({ terminal: { ...reference, terminalId: fresh.id } });
+    expect(button("Send").disabled).toBe(false);
   });
 });
 
@@ -285,6 +351,7 @@ function fixture() {
     getDeviceTerminalCapabilities: vi.fn(async () => ({ support: CapabilitySupport.SUPPORTED, maximumColumns: 400, maximumRows: 200, maximumInputBytes: 16_384 })),
     listDeviceTerminals: vi.fn(async () => ({ terminals: [] as (typeof terminal)[] })),
     createDeviceTerminal: vi.fn(async (_request: Parameters<Api["createDeviceTerminal"]>[0]) => ({ terminal })),
+    restartDeviceTerminal: vi.fn(async (_request: Parameters<Api["restartDeviceTerminal"]>[0]) => ({ terminal: { ...terminal, generation: terminal.generation + 1n } })),
     watchDeviceTerminal: vi.fn((request: { appearance: { viewId: string } }, options: { signal: AbortSignal }) => {
       const next = streams.shift();
       if (!next || !request.appearance.viewId) throw new Error("Missing mounted terminal view.");

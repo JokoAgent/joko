@@ -23,6 +23,34 @@ it("publishes the mobile fixture's original terminal owner through pairing and f
   } finally { await fixture.close(); }
 });
 
+it("recovers only the original create receipt among other running shells over a new phone transport", async () => {
+  const fixture = await OrchestratorE2eFixture.start({ deviceTerminals: true });
+  const options = { signal: AbortSignal.timeout(25_000) };
+  try {
+    const target = { targetDeviceId: (await registerNativeTerminalComputer(fixture)).targetDeviceId };
+    const phone = await fixture.pair("Terminal phone", DeviceKind.MOBILE);
+    const api = phone.clients.deviceTerminal;
+    const request = { ...target, requestId: randomUUID(), shellId: "", columns: 45, rows: 24,
+      initialPalette: { ansiRgb: Array.from({ length: 16 }, (_, index) => index * 0x101010),
+        foregroundRgb: 0xf4f4f4, backgroundRgb: 0x161616, cursorRgb: 0xff9800 } };
+    const other = (await api.createDeviceTerminal({ ...request, requestId: randomUUID() }, options)).terminal!;
+    // Discard the second response. There is no terminal ID to use on the new transport.
+    await api.createDeviceTerminal(request, options);
+    const fresh = fixture.clients(phone.authKey).deviceTerminal;
+    const before = (await fresh.listDeviceTerminals(target, options)).terminals;
+    expect(before).toHaveLength(2);
+    expect(before.every(row => row.status === TerminalStatus.RUNNING)).toBe(true);
+    const original = before.find(row => row.id !== other.id)!;
+    await expect(fresh.createDeviceTerminal({ ...request, columns: 91 }, options)).rejects.toMatchObject({ code: Code.AlreadyExists });
+    const recovered = (await fresh.createDeviceTerminal(request, options)).terminal!;
+    expect(recovered).toMatchObject({ id: original.id, generation: original.generation, targetId: target.targetDeviceId, sessionId: "" });
+    await fresh.closeDeviceTerminal({ terminal: { ...target, terminalId: recovered.id, generation: recovered.generation } }, options);
+    await expect(fresh.createDeviceTerminal(request, options)).rejects.toMatchObject({ code: Code.NotFound });
+    expect((await fresh.listDeviceTerminals(target, options)).terminals.map(row => row.id)).toEqual([other.id]);
+    await fresh.closeDeviceTerminal({ terminal: { ...target, terminalId: other.id, generation: other.generation } }, options);
+  } finally { await fixture.close(); }
+}, 35_000);
+
 it("claims the original phone view over the public stream and reads a unique file through the default PTY", async () => {
   const requests: { method: string; status?: number }[] = [];
   const fixture = await OrchestratorE2eFixture.start({ deviceTerminals: true,

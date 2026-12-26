@@ -76,12 +76,16 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   const pendingFrame = useRef<{ id: number; finish: () => void } | undefined>(undefined);
   const cursor = useRef<{ terminalId: string; generation: bigint; sequence: bigint } | undefined>(undefined);
   const creation = useRef<MessageInitShape<typeof CreateDeviceTerminalRequestSchema> | undefined>(undefined);
+  const createNew = useRef(false);
   const restart = useRef<{ terminal: DeviceTerminalReference; requestId: string } | undefined>(undefined);
   const closeOnLeave = useRef<(() => void) | undefined>(undefined);
   const ended = useRef(false);
   const source = useMemo(() => ({ html: deviceTerminalHtml(terminalRuntime, nonce, colors.dark === true), baseUrl: "about:blank" }), [nonce, colors.dark]);
   const text = (en: string, zh: string) => chinese ? zh : en;
   const ready = phase === "ready" && foreground && !busy;
+  const [displayed, setDisplayed] = useState<ViewLifetime>();
+  const acceptsInput = () => ready && displayed !== undefined && current.current === displayed && displayed.ready
+    && !displayed.abort.signal.aborted && displayed.binding.current();
 
   const send = (payload: Record<string, unknown>) => {
     const body = JSON.stringify({ ...payload, token: nonce }).replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
@@ -104,7 +108,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   });
 
   const loseView = (lifetime: ViewLifetime) => {
-    if (current.current !== lifetime || lifetime.abort.signal.aborted) return;
+    if (current.current !== lifetime || !lifetime.ready || lifetime.abort.signal.aborted) return;
     lifetime.ready = false;
     lifetime.abort.abort();
     setPhase("offline");
@@ -118,7 +122,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     cursor.current = undefined;
     creation.current = undefined;
     restart.current = undefined;
-    setTerminal(undefined); setError(""); setPhase("closed");
+    setDisplayed(undefined); setTerminal(undefined); setError(""); setPhase("closed");
     send({ kind: "discard" });
   };
 
@@ -182,9 +186,12 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       const original = retained.current;
       const size = bestSize.current;
       const originalRestart = restart.current;
+      // The list can already contain our unacknowledged shell as well as
+      // other active shells. Only the original receipt identifies ours.
       const found = originalRestart ? (await api.restartDeviceTerminal(originalRestart, { signal })).terminal
-        : original === undefined ? list.terminals.find(row => row.status === TerminalStatus.RUNNING) ?? list.terminals[0]
-        : list.terminals.find(row => row.id === original.id && row.generation === original.generation);
+        : original ? list.terminals.find(row => row.id === original.id && row.generation === original.generation)
+        : creation.current || createNew.current ? undefined
+        : list.terminals.find(row => row.status === TerminalStatus.RUNNING) ?? list.terminals[0];
       if (!active()) return;
       if (original && !found) {
         // A retired grant cannot start a second shell during reconnect.
@@ -201,6 +208,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         throw new Error("The terminal restart did not identify a new generation of the original terminal.");
       }
       retained.current = row; setTerminal(row);
+      creation.current = undefined;
+      createNew.current = false;
       const reference = { targetDeviceId, terminalId: row.id, generation: row.generation };
       restart.current = undefined;
       closeOnLeave.current = () => {
@@ -213,6 +222,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       const lifetime: ViewLifetime = { abort, viewId, reference, binding, nextInput: 1n, pendingBytes: 0,
         maximumInputBytes: caps.maximumInputBytes, maximumSize: { columns: caps.maximumColumns, rows: caps.maximumRows }, tail: Promise.resolve(), ready: false };
       current.current = lifetime;
+      setDisplayed(lifetime);
       let claimed = false;
       let minimumAppearance = 1n;
       for await (const { update: event } of api.watchDeviceTerminal({ terminal: reference, appearance: { viewId, viewRevision: 1n, palette },
@@ -223,6 +233,9 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         if (descriptor && (descriptor.id !== row.id || descriptor.targetId !== targetDeviceId || descriptor.generation !== row.generation)) {
           throw new Error("The original terminal changed.");
         }
+        // Retire input immediately. A pending paste or rejected write can
+        // finish while the display is still acknowledging the last frame.
+        if (descriptor && descriptor.status !== TerminalStatus.RUNNING) lifetime.ready = false;
         const resetting = event.kind === TerminalUpdateKind.RESET;
         const output = (resetting ? event.activeColorOverrides ?? "" : "") + event.data;
         // Advance the resume cursor only after the WebView has applied every part of the frame.
@@ -279,8 +292,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   }, [client, state.activeProfileId, state.status, state.owner?.generation, bridgeEpoch, bridgeToken, foreground, nonce, retry, targetDeviceId, colors.dark]);
 
   const input = (data: string) => {
-    const lifetime = current.current;
-    if (!lifetime?.ready || lifetime.abort.signal.aborted || data.length === 0) return;
+    const lifetime = displayed;
+    if (!lifetime || !acceptsInput() || data.length === 0) return;
     const budget = data.length * 4;
     if (lifetime.pendingBytes + budget > MAXIMUM_PENDING_INPUT) { loseView(lifetime); return; }
     lifetime.pendingBytes += budget;
@@ -313,7 +326,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
 
   const close = async () => {
     const lifetime = current.current;
-    if (busy || !lifetime || lifetime.abort.signal.aborted) return;
+    if (busy || !lifetime || lifetime !== displayed || lifetime.abort.signal.aborted) return;
     // Close owns this generation now. Retire the view before the keyboard
     // collapses: a late resize, stream end or heartbeat cannot report a
     // disconnect over a confirmed close. Leaving must not close it twice.
@@ -337,12 +350,13 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   };
 
   const shortcut = (sequence: string, text = draftText.current) => {
+    if (!acceptsInput()) return;
     input(text + sequence);
     clearDraft(); setControl(false);
     if (sequence === "\x03" || sequence === "\r") setSecret(false);
   };
   const changeDraft = (value: string) => {
-    if (!ready) return;
+    if (!acceptsInput()) return;
     const draft = draftText.current;
     if (control && value.startsWith(draft) && value.length === draft.length + 1) {
       const key = value.at(-1)!.toUpperCase();
@@ -356,6 +370,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     if (toolbarDraft !== undefined) setToolbarDraft(value);
   };
   const backspace = () => {
+    if (!acceptsInput()) return;
     if (!draftText.current) return shortcut("\x7f");
     draftText.current = Array.from(draftText.current).slice(0, -1).join("");
     setToolbarDraft(draftText.current);
@@ -385,6 +400,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         if (phase === "exited" && terminal) {
           restart.current ??= { terminal: { targetDeviceId, terminalId: terminal.id, generation: terminal.generation }, requestId: randomUUID() };
         } else if (phase === "closed") {
+          createNew.current = true;
           retained.current = undefined; cursor.current = undefined; creation.current = undefined; setTerminal(undefined);
         }
         ended.current = false;
@@ -403,8 +419,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         {button(text("Down", "下"), () => shortcut("\x1b[B"), { disabled: !ready, caption: "↓" })}
         {button(text("Left", "左"), () => shortcut("\x1b[D"), { disabled: !ready, caption: "←" })}
         {button(text("Right", "右"), () => shortcut("\x1b[C"), { disabled: !ready, caption: "→" })}
-        {button(text("Paste", "粘贴"), () => { const captured = current.current; void Clipboard.getStringAsync().then(value => {
-          if (value && current.current === captured && captured?.ready) shortcut(value);
+        {button(text("Paste", "粘贴"), () => { if (!acceptsInput()) return; void Clipboard.getStringAsync().then(value => {
+          if (value && acceptsInput()) shortcut(value);
         }).catch(() => undefined); }, { disabled: !ready })}
         {button(text("Clear display", "清屏"), () => send({ kind: "clear" }))}
       </ScrollView>
