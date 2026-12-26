@@ -517,6 +517,33 @@ it("offers portable presets through the protocols and credentials supported by t
   expect(runtime("litellm", claude)).toBeUndefined();
   expect(runtime("google-gemini-api", { ...enabled, providerRuntimeSupport: { protocols: ["anthropic"], fields: [] } })).toBeUndefined();
 });
+it("keeps OpenCode and Vercel tool support, output limits and image restrictions on their exact seeds", () => {
+  for (const [product, id, context, output, images] of [
+    ["opencode", "amazon-ergo-1.0", 1_048_576, 131_072, false],
+    ["opencode", "deepseek-v4.1-flash-fast", 1_000_000, 384_000, true],
+    ["opencode-go", "subq-savant-1.4-free", 4_194_304, 4_194_304, true],
+    ["opencode-go", "qwen3.7-plus", 1_000_000, 65_536, true],
+    ["opencode-go", "minimax-m3", 1_000_000, 131_072, true],
+    ["opencode-go", "kimi-k3", 1_048_576, 1_048_576, true],
+    ["opencode-go", "mimo-v2.6-pro", 1_048_576, 131_072, true],
+    ["opencode-go", "mimo-v2.6-flash", 1_048_576, 131_072, true],
+    ["opencode-go", "deepseek-v4-pro", 1_000_000, 384_000, false],
+    ["vercel-ai-gateway", "anthropic/claude-sonnet-4.6", 1_000_000, 128_000, true],
+    ["vercel-ai-gateway", "openai/gpt-5.4", 1_050_000, 128_000, true]
+  ] as const) {
+    const preset = providerPresets.find(item => item.id === product)!;
+    const row = providerPresetRuntime(preset, pi)!.models.find(item => item.modelId === id);
+    expect(row, id).toMatchObject({ contextWindowTokens: context, maximumOutputTokens: output, supportsTools: true,
+      inputModalities: images ? ["text", "image"] : ["text"] });
+    expect(row?.contextWindowMaxTokens).toBeUndefined();
+  }
+  const go = providerPresets.find(item => item.id === "opencode-go")!;
+  const rows = providerPresetRuntime(go, codex)!.models;
+  expect(rows.find(row => row.modelId === "kimi-k3")).toMatchObject({ inputModalities: ["text"], supportsTools: true });
+  expect(rows.find(row => row.modelId === "mimo-v2.6-pro")?.inputModalities).toEqual(["text"]);
+  expect(rows.find(row => row.modelId === "hy3")?.supportsTools).toBeUndefined();
+});
+
 it("keeps the new Kimi and Gemini defaults on their verified interfaces without changing older selections", () => {
   const coding = providerPresets.find(item => item.id === "moonshot-kimi-code")!;
   const google = providerPresets.find(item => item.id === "google-gemini-api")!;

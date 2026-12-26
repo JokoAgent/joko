@@ -626,7 +626,7 @@
       {"id":"grok-4.5","name":"Grok 4.5","engines":["codex","pi"],"engineOverrides":{"pi":{"piApi":"openai-responses"}}},
       {"id":"glm-5.2","name":"GLM-5.2","engines":["codex","pi"]},
       {"id":"glm-5.1","name":"GLM-5.1","engines":["codex","pi"]},
-      {"id":"kimi-k3","name":"Kimi K3","engines":["codex","pi"]},
+      {"id":"kimi-k3","name":"Kimi K3","engines":["codex","pi"],"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","engines":["codex","pi"]},
       {"id":"kimi-k2.6","name":"Kimi K2.6","engines":["codex","pi"]},
       {"id":"mimo-v2.6-pro","name":"MiMo-V2.6-Pro","contextWindow":1048576,"supportsImageInput":true,"engines":["codex","pi"],"engineOverrides":{"codex":{"supportsImageInput":false}}},

@@ -1,4 +1,4 @@
-import { capabilityNames, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel, type PublicProviderInterface, type PublicProviderModelDefaults } from "@joko/contracts";
+import { capabilityNames, preferredPublicProviderInterface, publicPresetLimits, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel, type PublicProviderInterface, type PublicProviderModelDefaults } from "@joko/contracts";
 import type { BackendView, ProviderCompatibilityView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
 import { compatibilityForWireProtocol, emptyProviderModel, emptyProviderRuntime, providerEndpointOrigin, supportsProviderField } from "./provider-runtime-draft.js";
 import presets from "./provider-presets.json" with { type: "json" };
@@ -308,7 +308,7 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
     ? interfaces.find(item => item.compatibility === api && (options.route === undefined || item.profile.baseUrl === options.route.baseUrl))?.profile
     : routed ?? preferredPublicProviderInterface(interfaces.map(item => item.profile), endpoint, kind, model.id);
   const maximumOutput = options.maxOutputTokens ?? model.maxOutput;
-  const declared: PublicProviderModelDefaults = { ...declaration?.baseDefaults,
+  const declared: PublicProviderModelDefaults = { ...declaration?.baseDefaults, ...publicPresetLimits(catalogId, model.id),
     ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
     ...(maximumOutput === undefined ? {} : { maxOutputTokens: maximumOutput }),
     ...(options.supportsImageInput === undefined ? {} : { supportsImageInput: options.supportsImageInput }),

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
-import { publicDiscoveryDefaults, refreshDiscoveredModel } from "./provider-model-metadata.js";
+import { publicDiscoveryDefaults, refreshDiscoveredModel, withPresetCapacity } from "./provider-model-metadata.js";
 
 import {
   ProviderModelDiscoveryError,
@@ -28,6 +28,24 @@ describe("Provider model discovery", () => {
     expect(publicDiscoveryDefaults(edited, endpoint, "pi", api)).toMatchObject({
       contextWindow: 96_000, maxTokens: 7_000, input: ["text"]
     });
+  });
+
+  it("binds a read-only preset ceiling to the original API, model and exact product without replacing live facts", () => {
+    const endpoint = "https://opencode.ai/inference/go/openai/v1";
+    const model = { id: "glm-5.4", contextWindow: 96_000, supportsTools: false };
+    expect(withPresetCapacity(model, "opencode-go", endpoint, "openai-completions"))
+      .toEqual({ ...model, contextWindowMax: 1_000_000 });
+    expect(withPresetCapacity(model, "opencode", endpoint, "openai-completions")).toBe(model);
+    expect(withPresetCapacity(model, "opencode-go", endpoint, "openai-responses")).toBe(model);
+    expect(withPresetCapacity(model, "opencode-go", endpoint + "/relay", "openai-completions")).toBe(model);
+    expect(withPresetCapacity(model, "opencode-go", "https://opencode.ai/zen/go/v1", "openai-completions")).toBe(model);
+    for (const live of [{ ...model, contextWindowMax: 128_000 }, { ...model, discoveredMetadata: { contextWindow: 64_000 } }]) {
+      expect(withPresetCapacity(live, "opencode-go", endpoint, "openai-completions")).toBe(live);
+    }
+    const vercel = { id: "openai/gpt-5.4" };
+    expect(withPresetCapacity(vercel, "vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1", "openai-responses"))
+      .toMatchObject({ contextWindowMax: 1_050_000 });
+    expect(withPresetCapacity(vercel, "vercel-ai-gateway", "https://relay.example/v1", "openai-responses")).toBe(vercel);
   });
 
   it.each(["com", "cn"])("filters Tencent TokenHub .%s only on its own catalog before duplicate and removal accounting", async suffix => {

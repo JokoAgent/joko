@@ -148,6 +148,37 @@ export function publicProviderInterfaces(providerId: string, endpoint: string, m
       : profile.modelIds === undefined || modelId !== undefined && profile.modelIds.includes(modelId)));
 }
 
+// Only these published seeds declare their context limit to be the physical maximum.
+// Defaults stay separate from public model identity, live discovery and saved overrides.
+const presetLimits = new Map<string, readonly [context: number, output: number, images: boolean]>([
+  ["opencode/amazon-ergo-1.0", [1_048_576, 131_072, false]],
+  ["opencode/gpt-6.3-astra", [1_050_000, 128_000, true]],
+  ["opencode/deepseek-v4.1-flash-ultra-fast", [1_000_000, 384_000, true]],
+  ["opencode/deepseek-v4.1-flash-fast", [1_000_000, 384_000, true]],
+  ["opencode/muse-ember-1.1-free", [1_048_576, 270_000, true]],
+  ["opencode/subq-savant-1.4-free", [4_194_304, 4_194_304, true]],
+  ["opencode-go/glm-5.4", [1_000_000, 131_072, true]],
+  ["opencode-go/minimax-m4", [1_000_000, 262_144, true]],
+  ["opencode-go/beam-contributor", [1_048_576, 131_072, false]],
+  ["opencode-go/subq-savant-1.4-free", [4_194_304, 4_194_304, true]],
+  ["opencode-go/minimax-m3", [1_000_000, 131_072, true]],
+  ["opencode-go/qwen3.7-plus", [1_000_000, 65_536, true]],
+  ["opencode-go/kimi-k3", [1_048_576, 1_048_576, true]],
+  ["opencode-go/mimo-v2.6-pro", [1_048_576, 131_072, true]],
+  ["opencode-go/mimo-v2.6-flash", [1_048_576, 131_072, true]],
+  ["opencode-go/deepseek-v4-pro", [1_000_000, 384_000, false]],
+  ["vercel-ai-gateway/anthropic/claude-sonnet-4.6", [1_000_000, 128_000, true]],
+  ["vercel-ai-gateway/openai/gpt-5.4", [1_050_000, 128_000, true]]
+]);
+
+export function publicPresetLimits(providerId: string, modelId: string) {
+  if (providerId.includes("/")) return undefined;
+  const entry = presetLimits.get(providerId + "/" + modelId);
+  if (!entry) return undefined;
+  const [contextWindow, maxOutputTokens, supportsImageInput] = entry;
+  return { contextWindow, maxOutputTokens, supportsImageInput, supportsToolCalls: true };
+}
+
 export function isPreferredPublicProviderInterface(profile: PublicProviderInterface, endpoint: string, backendId: string, modelId?: string): boolean {
   const order = modelId === undefined ? undefined : publicProviderModel(profile.providerId, modelId)?.preferredInterfaces?.[backendId];
   if (order !== undefined) return order.includes(profile.id);

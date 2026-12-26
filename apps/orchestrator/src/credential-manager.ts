@@ -40,7 +40,7 @@ import {
 } from "./provider-connection-test.js";
 import { clearProviderCredentialHold, currentProviderCredentialHold, providerCredentialHoldSettingKey, saveProviderCredentialHold, type ProviderCredentialHoldKind } from "./provider-rate-limit.js";
 import { isOfficialOpenAiKeyModel, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
-import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration } from "./provider-model-metadata.js";
+import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration, withPresetCapacity } from "./provider-model-metadata.js";
 import { flashSelection, isFlashChoice } from "./provider-selection-alias.js";
 import { videoGenerationBaseUrl } from "./video-generation-protocol.js";
 import { GLM_API_BASE, GLM_REALTIME_MODEL, glmVoiceBase, realtimeModelAllowed } from "./voice-conversation/realtime-protocol.js";
@@ -3257,12 +3257,15 @@ export class ProviderCatalogManager {
       const member = this.#flashSelection(entry.provider.id)?.byBackend.get(entry.backendId)?.get(model.id);
       if (member) return member;
     }
-    if (!selection && model.discoveredMetadata === undefined) return model;
+    const withCapacity = (value: PiManagedModel) => entry.requestPath !== undefined ? value
+      : withPresetCapacity(value, entry.provider.catalogPresetId, value.baseUrl ?? entry.provider.baseUrl, value.api ?? entry.provider.api);
+    if (!selection && model.discoveredMetadata === undefined) return withCapacity(model);
     const backend = selection ? this.#store.listBackends().find(({ descriptor }) => descriptor.id === entry.backendId)?.descriptor : undefined;
     const backendKind = kind ?? backend?.adapterKind ?? this.#catalogBackendKind(entry.backendId);
     const effective = selection ? resolveCatalogInterface(entry, model, selection, backend,
       isClaudeProviderBackend(backendKind) ? "claude-code" : backendKind) : model;
-    if (!effective || effective.discoveredMetadata === undefined) return effective;
+    if (!effective) return undefined;
+    if (effective.discoveredMetadata === undefined) return withCapacity(effective);
     return publicDiscoveryDefaults(effective, effective.baseUrl ?? entry.provider.baseUrl, backendKind, effective.api ?? entry.provider.api);
   }
 

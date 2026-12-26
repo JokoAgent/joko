@@ -678,6 +678,11 @@ describe("mounted Provider configuration", () => {
       expect(runtime.models.filter(row => row.modelId === modelId)).toMatchObject([
         { endpoint: baseUrl, contextWindowTokens, maximumOutputTokens, defaultVisible }
       ]);
+      if (modelId !== "muse-ember-1.1-free") {
+        expect(runtime.models.find(row => row.modelId === modelId)?.supportsTools).toBe(true);
+        expect(providers.listManaged(backendId).find(entry => entry.provider.id === saved.providerId)?.provider.models
+          .find(row => row.id === modelId)?.contextWindowMax).toBe(Number(contextWindowTokens));
+      }
       const route = providers.resolveInferenceRoute(backendId, saved.providerId, modelId);
       expect(route).toMatchObject({ backendId, providerId: saved.providerId, modelId, api, baseUrl, supportsImages, authorization: "Bearer " + key });
       expect(route!.headers["x-api-key"]).toBeUndefined();

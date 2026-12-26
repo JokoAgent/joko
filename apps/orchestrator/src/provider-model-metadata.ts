@@ -3,9 +3,19 @@ import {
   type PiManagedModel, type PiModelDiscoveryMetadata, type PiModelMetadataField, type PiSupportedApi
 } from "@joko/adapter-pi";
 import { CODEX_RESPONSES_EFFORTS } from "@joko/adapter-codex/cli-version";
-import { publicModelNativeApi, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel } from "@joko/contracts";
+import { publicModelNativeApi, publicPresetLimits, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel } from "@joko/contracts";
 
 const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** Project the public ceiling only on its declared route, without storing it as a user setting. */
+export function withPresetCapacity(model: PiManagedModel, presetId: string | undefined, endpoint: string | undefined,
+  api: PiSupportedApi | undefined): PiManagedModel {
+  if (!presetId || !endpoint || !api || model.contextWindowMax !== undefined || model.discoveredMetadata !== undefined) return model;
+  const limits = publicPresetLimits(presetId, model.id);
+  if (!limits || !publicProviderInterfaces(presetId, endpoint, model.id)
+    .some(profile => profile.api === api && profile.baseUrl === endpoint.replace(/\/+$/u, ""))) return model;
+  return { ...model, contextWindowMax: limits.contextWindow };
+}
 
 /** Project defaults for discovered members of the exact public connection. */
 export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string | undefined, backend: string,
