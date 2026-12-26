@@ -1512,6 +1512,13 @@ final class JokoConnectionUITests: XCTestCase {
         }
         var expanded = false
         var headingStage = "not-requested"
+        func compactHeading() -> CGRect? {
+            guard sharedFiles.firstMatch.exists,
+                  let first = protectedShareHeading(in: bounds, stage: &headingStage),
+                  let second = protectedShareHeading(in: bounds, stage: &headingStage),
+                  abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3 else { return nil }
+            return second
+        }
         var visible = observeSheet(timeout: 10)
         if !visible {
             // On a compact iOS sheet accessibility can expose only the file
@@ -1520,16 +1527,13 @@ final class JokoConnectionUITests: XCTestCase {
             // dismissal and original task must still pass every check.
             for _ in 0..<5 {
                 resolveActivities()
-                if !expanded && !files.exists && !actionable(close), sharedFiles.firstMatch.exists,
-                   let first = protectedShareHeading(in: bounds, stage: &headingStage),
-                   let second = protectedShareHeading(in: bounds, stage: &headingStage),
-                   abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3 {
+                if !expanded && !files.exists && !actionable(close), let heading = compactHeading() {
                     // While the remote view is attaching, the matching AX labels
                     // can still belong to the underlying Files list. Use only the
                     // measured compact header for the gesture and query AX anew.
                     let top = window.coordinate(withNormalizedOffset: .zero)
-                    let start = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: second.minY - bounds.minY - 5))
-                    let end = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: bounds.height * 0.22))
+                    let start = top.withOffset(CGVector(dx: heading.midX - bounds.minX, dy: heading.minY - bounds.minY - 5))
+                    let end = top.withOffset(CGVector(dx: heading.midX - bounds.minX, dy: bounds.height * 0.22))
                     start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
                     expanded = true
                     resolveActivities()
@@ -1545,6 +1549,7 @@ final class JokoConnectionUITests: XCTestCase {
         let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
         XCTAssertEqual(shared["verified"], "true", "The system share must lease the original encrypted bytes.")
         screenshot("protected-pdf-system-share")
+        let verifiedFiles = files
         if actionable(close) {
             tap(close, atCenter: true)
         } else if let activity = observedActivity, actionable(activity) {
@@ -1569,16 +1574,36 @@ final class JokoConnectionUITests: XCTestCase {
             XCTFail("The verified system activity disappeared before dismissal.")
             return
         }
-        // The compact activity sheet can snap back after both drags. Only
-        // dismiss via the backdrop above this same file, away from actions.
+        // A collapsed sheet can remount its remote view. The previous header
+        // may now resolve to the identically named file behind the activity.
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
-        if XCTWaiter.wait(for: [gone], timeout: 3) == .timedOut,
-           let header = screenFrame(sharedFile), let activity = activityBelow(header) {
-            if header.minY > bounds.midY, activity.frame.minY > header.maxY,
-               header == sharedFile.frame, actionable(activity) {
-                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+        if XCTWaiter.wait(for: [gone], timeout: 3) == .timedOut {
+            resolveActivities()
+            let header = sharedFiles.allElementsBoundByIndex.reversed().compactMap { file -> CGRect? in
+                guard let frame = screenFrame(file), frame.minY > bounds.midY,
+                      activityBelow(frame) != nil, screenFrame(file) == frame else { return nil }
+                return frame
+            }.first
+            if files.exists, let heading = header ?? compactHeading(), heading.minY > bounds.midY, files.exists {
+                // Only touch the empty backdrop, well above the sheet.
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+                let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
+                if XCTWaiter.wait(for: [closed], timeout: 3) == .timedOut {
+                    resolveActivities()
+                    if files.exists, let measured = compactHeading(), files.exists {
+                        // Pull from the margin between the top edge and the
+                        // filename, outside both the preview and action rows.
+                        let top = window.coordinate(withNormalizedOffset: .zero)
+                        let dx = measured.midX - bounds.minX
+                        let start = top.withOffset(CGVector(dx: dx, dy: measured.minY - bounds.minY - 12))
+                        let end = top.withOffset(CGVector(dx: dx, dy: bounds.height - 4))
+                        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+                    }
+                }
             }
         }
+        wait(verifiedFiles, "exists == false", timeout: 15)
+        resolveActivities()
         wait(files, "exists == false", timeout: 15)
         wait(shareButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
         tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
