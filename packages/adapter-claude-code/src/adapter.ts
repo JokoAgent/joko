@@ -11,6 +11,7 @@ import {
   createChildRuntimeEnvironment,
   type DurableProcessOwnerOptions
 } from "@joko/runtime-governance";
+import { invokeProjectSnapshotTool, projectSnapshotInstructions, projectSnapshotTools, snapshotCheckoutName } from "@joko/core";
 import { requiresNativeRootCall, MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution, claudeWireModelId } from "@joko/core";
 import { assertClaudeHostedModel, claudeHostedEnvironment, claudeHostedPrompt, claudeHostedSettings, prepareClaudeHostedExecution, sameClaudeHostedExecution } from "./hosted-execution.js";
 import { CLAUDE_HOSTED_DISALLOWED_TOOLS, CLAUDE_HOSTED_EXECUTOR_SERVER, CLAUDE_HOSTED_GUEST_TOOLS, createClaudeHostedTools } from "./hosted-tools.js";
@@ -220,6 +221,16 @@ const PERSISTED_MODEL_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as cons
 const DEFAULT_SETTING_SOURCES = ["user", "project", "local"] as const;
 const NATIVE_CLI_PROFILE_VERSIONS = new Set(["2.1.292", "2.1.321"]);
 const MAX_TURN_INPUTS = 64;
+const SNAPSHOT_SERVER = "project-snapshot";
+const SNAPSHOT_TOOLS: readonly ClaudeMcpTool[] = projectSnapshotTools().map(tool => ({
+  ...tool, serverId: SNAPSHOT_SERVER, requiresNativeRoot: true, alwaysLoad: true,
+  ...(tool.name === snapshotCheckoutName ? {
+    description: "An isolated checkout requires explicit user confirmation. Request {} for edits, builds or tests. "
+      + "Use purpose external_read only for a necessary external read unavailable from project queries. "
+      + "This does not authorize any command or network activity. Do not retry a refusal. End the turn on approval.",
+    inputSchema: { ...tool.inputSchema, properties: { purpose: { type: "string", enum: ["task", "external_read"] } } }
+  } : {})
+}));
 const REVIEW_READ_TOOLS = ["Read", "Glob", "Grep"] as const;
 const REVIEW_DISALLOWED_TOOLS = [
   "Bash",
@@ -459,6 +470,7 @@ interface ActiveTurn {
   manualCompactionBoundary?: true;
   manualCompactionCancellation?: true;
   mcpCallCancellation: AbortController;
+  checkoutConfirmationRequested?: true;
   readonly mcpRootToolWaiters: Map<string, Deferred<void>>;
   readonly nativeMcpToolCalls: Map<string, { readonly name: string; readonly input: Readonly<Record<string, unknown>>;
     claimed: boolean; retainCompleteText?: true }>;
@@ -2065,7 +2077,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   }
 
   supportsDetachedSessionDeletion(context: AdapterContext): boolean {
-    return (context.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat")
+    return (context.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat" || !!context.projectSnapshot)
       && context.target.backendId === this.id
       && context.backendInstanceGeneration === this.#instanceGeneration;
   }
@@ -3689,6 +3701,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   ): Promise<ClaudeMcpCallResult> {
     const turn = runtime.activeTurn;
     const lease = runtime.mcpLease;
+    const project = runtime.runtimePolicy === "review_read_only" && !!runtime.baseContext.projectSnapshot
+      && SNAPSHOT_TOOLS.includes(tool) && options.modelCallId === undefined;
     const learningTurn = turn?.partnerLearningTurn;
     const capturedArguments = structuredClone(arguments_);
     const requestId = turn === undefined ? "" : createHash("sha256")
@@ -3697,7 +3711,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       .update(turn.operationId).update("\0")
       .update(options.toolUseId).digest("hex");
     const name = `mcp__${claudeMcpServerName(tool.serverId)}__${tool.name}`;
-    if (turn !== undefined && lease !== undefined && this.#isTurnCurrent(runtime, turn)
+    if (turn !== undefined && (lease !== undefined || project) && this.#isTurnCurrent(runtime, turn)
       && !turn.nativeMcpToolCalls.has(options.toolUseId)) {
       let waiter = turn.mcpRootToolWaiters.get(options.toolUseId);
       if (waiter === undefined) {
@@ -3716,12 +3730,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
     }
     const assertCurrent = (): void => {
-      if (turn === undefined || lease === undefined || !this.#isTurnCurrent(runtime, turn)
+      if (turn === undefined || !project && lease === undefined || !this.#isTurnCurrent(runtime, turn)
         || turn.terminalClaimed || turn.stopping || !turn.nativeIdentityConfirmed
         || turn.nativeMcpToolCalls.get(options.toolUseId)?.name !== name) {
         throw new Error("The product MCP call lacks an active root tool owner.");
       }
-      lease.assertCurrent();
+      lease?.assertCurrent();
       turn.context.nativeToolAuthorization?.assertCurrent();
     };
     assertCurrent();
@@ -3737,6 +3751,17 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         throw new Error("The original native root tool call has ended.");
       }
     };
+    if (project) {
+      assertNativeRoot();
+      if (tool.name === snapshotCheckoutName) {
+        if (turn!.checkoutConfirmationRequested) return { isError: true, content: [{ type: "text", text: "Checkout confirmation already requested." }] };
+        turn!.checkoutConfirmationRequested = true;
+      }
+      const result = await invokeProjectSnapshotTool(turn!.context, tool.name, options.toolUseId, capturedArguments, signal, true);
+      assertNativeRoot();
+      signal.throwIfAborted();
+      return { isError: result === undefined, content: [{ type: "text", text: result ?? "Project request unavailable. Do not retry a denial." }] };
+    }
     const partnerLearningAuthority = learningTurn?.captureToolRequest({ requestId, serverId: tool.serverId, toolName: tool.name });
     const result = await lease!.call({
       serverId: tool.serverId,
@@ -4038,11 +4063,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     await prepareClaudeHostedExecution(context);
     assertClaudeHostedModel(context.hostedExecution, launch.providerId ?? context.modelSelection?.providerId,
       launch.modelId ?? context.modelSelection?.modelId);
+    projectSnapshotInstructions(context);
     if (launch.runtimePolicy !== (context.runtimePolicy === "review_read_only" ? "review_read_only" : "standard")) {
       throw invalidReviewProfile();
     }
     if (launch.runtimePolicy === "review_read_only" && (
-      launch.resume && context.persistentReadOnly !== "side_chat"
+      launch.resume && context.persistentReadOnly !== "side_chat" && !context.projectSnapshot
       || launch.permissionMode !== "ask"
       || launch.title !== undefined
       || launch.appendSystemPrompt !== undefined
@@ -4564,7 +4590,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
                   "no-chrome": null
                 },
                 settings: {
-                  allowedMcpServers: context.persistentReadOnly === "side_chat" && context.hostedExecution
+                  allowedMcpServers: context.projectSnapshot ? [{ serverName: claudeMcpServerName(SNAPSHOT_SERVER) }]
+                    : context.persistentReadOnly === "side_chat" && context.hostedExecution
                     ? [{ serverName: claudeMcpServerName(CLAUDE_HOSTED_EXECUTOR_SERVER) }]
                     : [],
                   autoMemoryEnabled: false,
@@ -4626,8 +4653,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
             : {}),
           ...(launch.runtimePolicy === "standard" ? { extraArgs: { "replay-user-messages": null } } : {}),
           includePartialMessages: true,
-          mcpTools: context.hostedExecution || launch.mcpLease ? [...(context.hostedExecution ? createClaudeHostedTools(context.hostedExecution)
-            .filter(tool => launch.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat" && tool.name === "Read") : []), ...(launch.mcpLease?.tools.map((tool) => ({
+          mcpTools: context.projectSnapshot || context.hostedExecution || launch.mcpLease ? [...(context.hostedExecution ? createClaudeHostedTools(context.hostedExecution)
+            .filter(tool => launch.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat" && tool.name === "Read") : []), ...((context.projectSnapshot ? SNAPSHOT_TOOLS : launch.mcpLease?.tools)?.map((tool) => ({
             ...tool,
             call: (arguments_: Readonly<Record<string, unknown>>, options: Parameters<typeof productMcpCall>[2]) => productMcpCall(tool, arguments_, options)
           })) ?? [])] : undefined,
@@ -4641,7 +4668,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           })),
           ...(launch.runtimePolicy === "review_read_only"
             ? {
-                disallowedTools: context.persistentReadOnly === "side_chat" && context.hostedExecution
+                disallowedTools: context.projectSnapshot ? [...REVIEW_DISALLOWED_TOOLS.filter(tool => tool !== "mcp__*"), ...REVIEW_READ_TOOLS]
+                  : context.persistentReadOnly === "side_chat" && context.hostedExecution
                   ? [...REVIEW_DISALLOWED_TOOLS.filter(tool => tool !== "mcp__*"), ...CLAUDE_HOSTED_DISALLOWED_TOOLS] : [...REVIEW_DISALLOWED_TOOLS],
                 mcpServers: {},
                 skills: []
@@ -4651,7 +4679,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           ...(wireModel === undefined ? {} : { model: wireModel }),
           ...(this.#pathToExecutable === undefined ? {} : { pathToClaudeCodeExecutable: this.#pathToExecutable }),
           permissionMode: toSdkPermissionMode(launch.permissionMode),
-          persistSession: launch.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat",
+          persistSession: launch.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat" || !!context.projectSnapshot,
           ...(storedSessionAccess === undefined ? {} : { sessionStoreAccess: storedSessionAccess }),
           ...(freshContext === undefined ? {} : { freshContextClaim: freshContext }),
           ...(launch.resume ? { resume: nativeSessionId } : { sessionId: nativeSessionId }),
@@ -4659,12 +4687,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           systemPrompt: {
             type: "preset",
             preset: "claude_code",
-            ...(context.hostedExecution ? { append: claudeHostedPrompt(context.hostedExecution, launch.appendSystemPrompt) }
+            ...(context.projectSnapshot ? { append: projectSnapshotInstructions(context)! }
+              : context.hostedExecution ? { append: claudeHostedPrompt(context.hostedExecution, launch.appendSystemPrompt) }
               : launch.appendSystemPrompt === undefined ? {} : { append: launch.appendSystemPrompt })
           },
           ...(launch.title === undefined || launch.resume ? {} : { title: launch.title }),
           tools: launch.runtimePolicy === "review_read_only"
-            ? context.persistentReadOnly === "side_chat" && context.hostedExecution ? [] : [...REVIEW_READ_TOOLS]
+            ? context.projectSnapshot || context.persistentReadOnly === "side_chat" && context.hostedExecution ? [] : [...REVIEW_READ_TOOLS]
             : context.hostedExecution?.trust === "guest" ? [...CLAUDE_HOSTED_GUEST_TOOLS] : { type: "preset" as const, preset: "claude_code" as const }
         }
       });
@@ -5171,10 +5200,13 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const entryId = uuid !== undefined && uuidPattern().test(uuid) && error === undefined
       && typeof envelope["parent_agent_id"] !== "string" ? uuid.toLowerCase() : undefined;
     const nativeBlock = Array.isArray(nativeContent) && nativeContent.length === 1 ? record(nativeContent[0]) : undefined;
-    if (runtime.mcpLease && Array.isArray(nativeContent)) for (const raw of nativeContent) {
+    const tools = runtime.baseContext.projectSnapshot
+      ? envelope["parent_agent_id"] == null && !error && nativeMessage?.["role"] === "assistant" ? SNAPSHOT_TOOLS : undefined
+      : runtime.mcpLease?.tools;
+    if (tools && Array.isArray(nativeContent)) for (const raw of nativeContent) {
       const block = record(raw), id = stringValue(block?.["id"]), name = stringValue(block?.["name"]), input = record(block?.["input"]);
       if (block?.["type"] !== "tool_use" || !id || !name || !input || id.length > 512 || turn.nativeMcpToolCalls.has(id)
-        || !runtime.mcpLease.tools.some(tool => name === `mcp__${claudeMcpServerName(tool.serverId)}__${tool.name}`)) continue;
+        || !tools.some(tool => name === `mcp__${claudeMcpServerName(tool.serverId)}__${tool.name}`)) continue;
       if (turn.nativeMcpToolCalls.size >= MAX_PENDING_INTERACTIONS) throw nativeEventLimit();
       turn.nativeMcpToolCalls.set(id, { name, input: structuredClone(input), claimed: false });
       turn.mcpRootToolWaiters.get(id)?.resolve(undefined);
@@ -7837,6 +7869,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       || runtime.productSessionId !== context.sessionId
       || runtime.sessionGeneration !== context.generation
       || runtime.backendInstanceGeneration !== context.backendInstanceGeneration
+      || runtime.baseContext.projectSnapshot?.commit !== context.projectSnapshot?.commit
       || runtime.runtimePolicy !== (context.runtimePolicy === "review_read_only" ? "review_read_only" : "standard")
       || runtime.target.id !== context.target.id
       || runtime.target.backendId !== context.target.backendId
@@ -7859,6 +7892,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       && runtime.productSessionId === context.sessionId
       && runtime.sessionGeneration === context.generation
       && runtime.backendInstanceGeneration === context.backendInstanceGeneration
+      && runtime.baseContext.projectSnapshot?.commit === context.projectSnapshot?.commit
       && runtime.runtimePolicy === (context.runtimePolicy === "review_read_only" ? "review_read_only" : "standard")
       && runtime.target.id === context.target.id
       && runtime.target.backendId === context.target.backendId
@@ -8181,13 +8215,13 @@ function reviewRuntimePolicy(
 }
 
 function reviewResumeRuntimePolicy(context: AdapterContext): "standard" | "review_read_only" {
-  if (context.runtimePolicy === "review_read_only" && context.persistentReadOnly === "side_chat") return "review_read_only";
+  if (context.runtimePolicy === "review_read_only" && (context.persistentReadOnly === "side_chat" || context.projectSnapshot)) return "review_read_only";
   if (context.runtimePolicy === "review_read_only") throw invalidReviewProfile();
   return "standard";
 }
 
 function assertStandardReviewContext(context: AdapterContext, operation: string): void {
-  if (context.persistentReadOnly === "side_chat" && ["inspect a detached native Session", "read persisted native history", "inspect native Session deletion", "delete native Session state"].includes(operation)) return;
+  if ((context.persistentReadOnly === "side_chat" || context.projectSnapshot) && ["inspect a detached native Session", "read persisted native history", "inspect native Session deletion", "delete native Session state"].includes(operation)) return;
   if (context.runtimePolicy !== "review_read_only") return;
   throw claudeCodeError(
     "CLAUDE_CODE_REVIEW_OPERATION_DENIED",
@@ -8227,9 +8261,9 @@ function assertReviewInitEnvelope(
   }
   for (const key of ["mcp_servers", "slash_commands", "skills", "plugins"] as const) {
     const value = envelope[key];
-    if (key === "mcp_servers" && context?.persistentReadOnly === "side_chat" && context.hostedExecution) {
+    if (key === "mcp_servers" && (context?.projectSnapshot || context?.persistentReadOnly === "side_chat" && context.hostedExecution)) {
       if (!Array.isArray(value) || value.length !== 1 || typeof value[0] !== "object" || value[0] === null || Array.isArray(value[0])
-        || (value[0] as Record<string, unknown>)["name"] !== claudeMcpServerName(CLAUDE_HOSTED_EXECUTOR_SERVER)) throw invalidReviewProfile();
+        || (value[0] as Record<string, unknown>)["name"] !== claudeMcpServerName(context.projectSnapshot ? SNAPSHOT_SERVER : CLAUDE_HOSTED_EXECUTOR_SERVER)) throw invalidReviewProfile();
       continue;
     }
     if (!Array.isArray(value) || value.length !== 0) throw invalidReviewProfile();
@@ -8243,11 +8277,14 @@ function assertReviewInitEnvelope(
 }
 
 function readOnlyNativeToolNames(context?: AdapterContext): readonly string[] {
+  if (context?.projectSnapshot) return SNAPSHOT_TOOLS.map(tool => `mcp__${claudeMcpServerName(tool.serverId)}__${tool.name}`);
   return context?.persistentReadOnly === "side_chat" && context.hostedExecution
     ? [`mcp__${claudeMcpServerName(CLAUDE_HOSTED_EXECUTOR_SERVER)}__Read`] : REVIEW_READ_TOOLS;
 }
 
 async function persistentSideChatReadDecision(context: AdapterContext, root: string, name: string, input: Readonly<Record<string, unknown>>): Promise<ClaudePermissionResult> {
+  if (context.projectSnapshot) return readOnlyNativeToolNames(context).includes(name)
+    ? { behavior: "allow", updatedInput: { ...input } } : { behavior: "deny", message: "Only pinned project tools are available before checkout." };
   if (context.persistentReadOnly !== "side_chat" || !context.hostedExecution) return reviewToolDecision(root, name, input);
   if (!readOnlyNativeToolNames(context).includes(name)) return { behavior: "deny", message: "The read-only Side Chat permits its Source file reader only." };
   const value = input["file_path"];

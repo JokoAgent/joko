@@ -4337,6 +4337,62 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.dispose();
   });
 
+  test.each(["task", "external_read"])("admits only original on-demand Claude tools and requests confirmation once (%s)", async purpose => {
+    const server = "joko_" + createHash("sha256").update("project-snapshot").digest("hex").slice(0, 24);
+    const tools = ["joko_project_query", "joko_request_worktree"].map(name => "mcp__" + server + "__" + name);
+    const sdk = new FakeSdkRuntime({ initialFrameOverrides: { tools, mcp_servers: [{ name: server }] } });
+    const mcpOpen = vi.fn((): never => { throw new Error("Unrelated MCP connection"); });
+    const adapter = adapterFor(sdk, { mcpBridge: { open: mcpOpen } });
+    const runtimePolicy = "review_read_only" as const, commit = "b".repeat(40);
+    const launch = { ...contextFor(undefined, { runtimePolicy }).context, projectSnapshot: { commit } };
+    const binding = await adapter.createSession(createInput({ runtimePolicy }), launch);
+    const query = sdk.queries[0]!, options = query.params.options, id = binding.nativeSessionId!;
+    expect(options).toMatchObject({
+      tools: [], persistSession: true, settingSources: [], strictMcpConfig: true, agents: {}, skills: [],
+      settings: { allowedMcpServers: [{ serverName: server }], autoMemoryEnabled: false },
+      systemPrompt: { append: expect.stringContaining(commit) },
+      mcpTools: [{ name: "joko_project_query", requiresNativeRoot: true }, { name: "joko_request_worktree", requiresNativeRoot: true }]
+    });
+    expect(options.disallowedTools).toEqual(expect.arrayContaining(["Read", "Glob", "Grep", "Bash", "Write", "Agent"]));
+    expect(options.disallowedTools).not.toContain("mcp__*");
+    const turn = contextFor(binding, { runtimePolicy, operationId: "read-pin" });
+    const invoke = vi.fn(async () => "pinned result");
+    const active = { ...turn.context, projectSnapshot: { commit, invoke } };
+    await adapter.send(textPrompt("inspect"), active);
+    expect(mcpOpen).not.toHaveBeenCalled();
+    const [read, checkout] = options.mcpTools!;
+    await expect(options.canUseTool("Read", { file_path: process.cwd() }, permissionOptions("read", "plain")))
+      .resolves.toMatchObject({ behavior: "deny" });
+    await expect(options.canUseTool(tools[0]!, {}, permissionOptions("use", "managed"))).resolves.toMatchObject({ behavior: "allow" });
+    const args = { operation: "snapshot_list", arguments_json: "{}" };
+    const call = (toolUseId: string) => ({ toolUseId, signal: new AbortController().signal });
+    const input = purpose === "task" ? {} : { purpose };
+    const early = read!.call(args, call("list"));
+    query.push(assistantMessage(id, randomUUID(), [
+      { type: "tool_use", id: "list", name: tools[0], input: args },
+      { type: "tool_use", id: "work", name: tools[1], input },
+      { type: "tool_use", id: "again", name: tools[1], input }
+    ]));
+    await expect(early).resolves.toMatchObject({ isError: false, content: [{ text: "pinned result" }] });
+    await expect(read!.call(args, call("list"))).rejects.toThrow("original native root call");
+    await expect(checkout!.call({ purpose: "other" }, call("work"))).rejects.toThrow("original native root call");
+    await expect(checkout!.call(input, call("work"))).resolves.toMatchObject({ isError: false });
+    expect(invoke).toHaveBeenLastCalledWith({ kind: "checkout", callId: "work", confirmation: purpose }, expect.any(AbortSignal));
+    await expect(checkout!.call(input, call("again"))).resolves.toMatchObject({ isError: true });
+    query.push(resultMessage(id, { result: "", totalCostUsd: 0 }));
+    await eventually(() => turn.events.some(event => event.type === "done"));
+    await expect(checkout!.call(input, call("late"))).rejects.toThrow("active root tool owner");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await adapter.closeSession(binding, active);
+    await adapter.resumeSession(binding, { ...launch, binding });
+    expect(sdk.queries[1]!.params.options).toMatchObject({ resume: id, tools: [], persistSession: true });
+    await adapter.closeSession(binding, { ...launch, binding });
+    await adapter.resumeSession(binding, contextFor(binding).context);
+    expect(sdk.queries[2]!.params.options).toMatchObject({ resume: id, tools: { preset: "claude_code" } });
+    expect(sdk.queries[2]!.params.options.mcpTools).toBeUndefined();
+    await adapter.dispose();
+  });
+
   test("runs isolated review only through the immutable native safe profile", async () => {
     const runtime = new FakeSdkRuntime();
     const resolveSubagentModel = vi.fn(() => "model-b");

@@ -4,7 +4,7 @@ const reads = ["snapshot_list", "snapshot_read", "snapshot_search", "snapshot_lo
 export type SnapshotReadOperation = typeof reads[number];
 
 export type ProjectSnapshotRequest =
-  | { readonly kind: "checkout"; readonly callId: string }
+  | { readonly kind: "checkout"; readonly callId: string; readonly confirmation?: "task" | "external_read" }
   | { readonly kind: "query"; readonly callId: string; readonly operation: SnapshotReadOperation;
       readonly args: Readonly<Record<string, unknown>> };
 
@@ -68,11 +68,17 @@ function record(value: unknown): value is Record<string, unknown> {
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
-function decode(name: unknown, callId: unknown, input: unknown): ProjectSnapshotRequest | undefined {
+function decode(name: unknown, callId: unknown, input: unknown, confirmCheckout: boolean): ProjectSnapshotRequest | undefined {
   if (typeof callId !== "string" || !callId.trim() || callId.length > 512 || /[\u0000-\u001f\u007f]/u.test(callId)
     || !record(input)) return undefined;
   const keys = Object.keys(input);
-  if (name === snapshotCheckoutName && !keys.length) return { kind: "checkout", callId };
+  if (name === snapshotCheckoutName) {
+    if (!confirmCheckout) return keys.length ? undefined : { kind: "checkout", callId };
+    if (!keys.length) return { kind: "checkout", callId, confirmation: "task" };
+    const purpose = input["purpose"];
+    if (keys.length !== 1 || keys[0] !== "purpose" || purpose !== "task" && purpose !== "external_read") return undefined;
+    return { kind: "checkout", callId, confirmation: purpose };
+  }
   if (name !== snapshotQueryName || keys.length !== 2 || !keys.includes("operation") || !keys.includes("arguments_json")) return undefined;
   const operation = reads.find(item => item === input["operation"]);
   const text = input["arguments_json"];
@@ -85,13 +91,13 @@ function decode(name: unknown, callId: unknown, input: unknown): ProjectSnapshot
 /** All backends use the same closed request format. Do not surface local
  * paths, transport errors or policy internals to the model on rejection. */
 export async function invokeProjectSnapshotTool(
-  context: AdapterContext, name: unknown, callId: unknown, input: unknown, cancellation?: AbortSignal
+  context: AdapterContext, name: unknown, callId: unknown, input: unknown, cancellation?: AbortSignal, confirmCheckout = false
 ): Promise<string | undefined> {
   try {
     if (!context.projectSnapshot?.invoke || !projectSnapshotInstructions(context)) return undefined;
     const signal = cancellation ? AbortSignal.any([context.signal, cancellation]) : context.signal;
     if (signal.aborted) return undefined;
-    const request = decode(name, callId, input);
+    const request = decode(name, callId, input, confirmCheckout);
     if (!request) return undefined;
     const result = await context.projectSnapshot.invoke(request, signal);
     return !signal.aborted && typeof result === "string" ? result : undefined;
