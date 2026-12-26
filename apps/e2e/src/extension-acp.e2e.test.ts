@@ -1,15 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { chromium } from "playwright-core";
 import { Code } from "@connectrpc/connect";
 import {
-  BlobDisposition, InputPartSchema,
+  BlobDisposition, InputPartSchema, StateImpact, SubmitOperationRequestSchema, SubmitOperationResponseSchema,
   inputHandoffPresentation, InputHandoffDecisionKind, BackendHealth, ExtensionPackageAction, MessageRole, ModelPriceCurrency, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
   SubagentRunState, SubagentTranscriptRole, UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
-import { waitFor } from "./fixture.js";
+import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import {
   abortRunMutation, archiveMutation, createManualScheduleMutation, createSessionMutation, modelMutation, queueRunIdFrom,
   resolvePermissionMutation, runIdFrom, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation
@@ -27,8 +28,42 @@ it.each(scenarios)("keeps the approved ACP engine's task and original receipts t
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
   "propagates original account and native task changes between two mounted ACP windows", { timeout: 120_000 }, () => exerciseAcp("account windows"));
+it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
+  "continues the last inline media error once from the mounted task and removes the stale action", { timeout: 120_000 }, () => exerciseAcp("inline media browser"));
 
-async function exerciseAcp(scenario: typeof scenarios[number] | "account windows" | "paired worker restart") {
+async function continueFromTask(fixture: RealPiSystemFixture, sessionId: string, runId: string) {
+  const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    await page.goto(fixture.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
+    await pairMountedNode(page, fixture, "Text-only continuation");
+    const timeline = page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`);
+    await timeline.waitFor();
+    const action = page.getByRole("button", { name: "Continue without media", exact: true });
+    await action.first().waitFor();
+    expect(await page.getByText("private-diagnostic", { exact: false }).count()).toBe(0);
+    expect(fixture.application.store.findRunByParentId(runId)).toBeUndefined();
+    const response = page.waitForResponse(item => {
+      if (new URL(item.url()).pathname !== "/joko.v1.OperationService/SubmitOperation") return false;
+      const request = item.request(), bytes = request.postDataBuffer();
+      return !!bytes && request.headers()["content-type"]?.startsWith("application/proto") === true
+        && fromBinary(SubmitOperationRequestSchema, bytes).mutation?.payload.case === "retryRun";
+    });
+    const [submitted] = await Promise.all([response, action.first().click()]);
+    const request = fromBinary(SubmitOperationRequestSchema, submitted.request().postDataBuffer()!);
+    expect(request.mutation?.payload).toMatchObject({ case: "retryRun", value: { runId, continueWithoutMedia: true } });
+    expect(submitted.status()).toBe(200);
+    const operation = fromBinary(SubmitOperationResponseSchema, await submitted.body()).operation!;
+    expect(operation).toMatchObject({ connectionId: request.connectionId, operationId: request.operationId, state: OperationState.SUCCEEDED });
+    await timeline.getByText("Second page complete", { exact: true }).first().waitFor();
+    await expect.poll(() => action.count()).toBe(0);
+    return operation;
+  } finally { await browser.close(); }
+}
+
+async function exerciseAcp(scenario: typeof scenarios[number] | "account windows" | "paired worker restart" | "inline media browser") {
   const verification = scenario === "owner verification";
   const engineKey = verification ? "agy" : "fixture";
   const shared = scenario === "shared account quota", pairedWorker = scenario === "paired worker restart";
@@ -37,7 +72,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace" || pairedWorker, taskSharing: shared,
     ...(byok ? { providerApi: "anthropic-messages" as const, providerUsage: { promptTokens: 29, completionTokens: 8 },
       providerResponder: async () => ({ kind: "text" as const, text: "Original model response" }) } : {}),
-    webDirectory: scenario === "account windows" ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
+    webDirectory: scenario === "account windows" || scenario === "inline media browser" ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
   try {
     const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
     const { store, sessionHost } = fixture.application;
@@ -261,19 +296,23 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       input.payload.value.input.parts.push(create(InputPartSchema, { content: { case: "image", value: { blob } } }));
       const runId = queueRunIdFrom(await submit(clients.operation, connectionId, input));
       const { run } = await terminalRun(runId);
-      expect(run).toMatchObject({ state: RunState.FAILED, error: {
+      expect(store.getRun(runId).descriptor.error).toMatchObject({
         code: "ACP_INLINE_MEDIA_LIMIT", retryable: true, stateMayHaveChanged: true
+      });
+      expect(run).toMatchObject({ state: RunState.FAILED, error: {
+        code: "ACP_INLINE_MEDIA_LIMIT", retryable: true, nativeSessionImpact: StateImpact.MAY_HAVE_CHANGED,
+        queueImpact: StateImpact.MAY_HAVE_CHANGED, workspaceImpact: StateImpact.MAY_HAVE_CHANGED
       } });
       expect(run?.error?.message).not.toContain("private-diagnostic");
       const failed = store.getSession(sessionId).descriptor;
       const wire = () => readFile(join(fixture.workspaceDirectory, "media-requests"), "utf8");
       expect(await wire()).toBe("original\nrejected\n");
-      expect((await mutate({ case: "retryRun", value: { runId } })).state).not.toBe(OperationState.SUCCEEDED);
+      expect((await mutate({ case: "retryRun", value: { runId } })).state).toBe(OperationState.FAILED);
       expect(store.findRunByParentId(runId)).toBeUndefined();
       const retry = create(OperationMutationSchema, { payload: { case: "retryRun", value: { runId, continueWithoutMedia: true } } });
       if (scenario === "inline media superseded") {
         expect((await terminalRun(await send("A different question"))).run?.state).toBe(RunState.SUCCEEDED);
-        expect((await submit(clients.operation, connectionId, retry)).state).not.toBe(OperationState.SUCCEEDED);
+        expect((await submit(clients.operation, connectionId, retry)).state).toBe(OperationState.FAILED);
         expect(await wire()).toBe("original\nrejected\nordinary\n");
         expect(await readFile(launches, "utf8")).toBe("new\n");
         expect(store.getSession(sessionId).descriptor.binding).toEqual(failed.binding);
@@ -281,13 +320,14 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       } else {
         if (scenario === "inline media cold") await sessionHost.closeIfActive(sessionId);
         const operationId = randomUUID();
-        const admitted = await submit(clients.operation, connectionId, retry, operationId);
+        const mounted = scenario === "inline media browser";
+        const admitted = mounted ? await continueFromTask(fixture, sessionId, runId) : await submit(clients.operation, connectionId, retry, operationId);
         expect(admitted.state, admitted.error?.message).toBe(OperationState.SUCCEEDED);
         const continuationId = runIdFrom(admitted);
         const continuation = (await terminalRun(continuationId)).run;
         expect(continuation?.state, continuation?.error?.message).toBe(RunState.SUCCEEDED);
-        expect(runIdFrom(await submit(clients.operation, connectionId, retry, operationId))).toBe(continuationId);
-        expect((await submit(clients.operation, connectionId, retry)).state).not.toBe(OperationState.SUCCEEDED);
+        if (!mounted) expect(runIdFrom(await submit(clients.operation, connectionId, retry, operationId))).toBe(continuationId);
+        expect((await submit(clients.operation, connectionId, retry)).state).toBe(OperationState.FAILED);
         const current = store.getSession(sessionId).descriptor;
         expect(current).toMatchObject({ backendId, providerId: failed.providerId, modelId: "alpha", permissionMode: failed.permissionMode });
         expect(current.binding.generation).toBeGreaterThan(failed.binding.generation);
