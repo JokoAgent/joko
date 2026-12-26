@@ -1945,6 +1945,36 @@ describe("OperationalStore visible message search", () => {
     }).matches).toEqual([]);
   });
 
+  it.each(["original", "foreign", "unproven", "unconfigured"])("resolves retained model hints across a cold activation only for the same native tree (%s)", mode => {
+    const { store } = createFixture();
+    const sessionId = "session-a", opaqueRef = "session-a.jsonl", operationId = "retire-tail";
+    const route = { backendId: "pi", targetId: "target-a", sessionId };
+    const fingerprint = (key: string) => `sha256:${createHash("sha256").update(key).digest("hex")}`;
+    const metadata = (key: string) => ({ namespace: "test.native_history", fields: {
+      [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: fingerprint(key)
+    } });
+    store.updateSession(sessionId, { binding: { opaqueRef, generation: 1 }, fastMode: false,
+      ...(mode === "unconfigured" ? {} : { providerId: "original-service", modelId: "first" }) });
+    const kept = store.appendEvent({ ...route, id: "kept", generation: 1, traceId: "earlier",
+      ...(mode === "unproven" ? {} : { metadata: metadata(mode === "foreign" ? "another.jsonl" : opaqueRef) }),
+      payload: visible("keep this earlier reply") });
+    store.updateSession(sessionId, { binding: { opaqueRef, generation: 2 } });
+    store.appendEvent({ ...route, id: "native-leaf-cold", generation: 2, traceId: "native-history:native-leaf-cold",
+      metadata: metadata(opaqueRef), payload: { type: "native_session_changed", opaqueRef } });
+    store.appendEvent({ ...route, id: "cut", generation: 2, traceId: "cut", payload: visible("no longer visible") });
+    store.runOperation({ id: operationId, kind: "delete_session_message", body: { sessionId, eventId: "cut" } },
+      scoped => scoped.commitMessageDeletion({ sessionId, requestedEventId: "cut", deletedEventIds: ["cut"], operationId, traceId: "retire" }));
+    const claim = store.claimPendingContextRebuild(sessionId)!;
+    store.completePendingContextRebuild({ sessionId, claimToken: claim.claimToken, operationId,
+      binding: { opaqueRef: "replacement.jsonl", generation: 3 }, restoreRuntimeHandoff: true,
+      handoff: "Earlier conversation", retainContextEventCursors: [kept.globalCursor], traceId: "replace" });
+    store.updateSession(sessionId, { providerId: "another-service", modelId: "second" });
+    expect(store.findVisibleSessionMessageOrigin({ sessionId, eventId: kept.id })?.messageId).toBe(kept.id);
+    const hint = store.findHistoryForkSource({ sessionId, eventId: kept.id, messageId: kept.id, expectedGeneration: 3n });
+    if (mode === "original") expect(hint).toEqual({ backendId: route.backendId, providerId: "original-service", modelId: "first", fastMode: false });
+    else expect(hint).toBeUndefined();
+  });
+
   it("atomically tombstones deleted messages, excludes every read model, and fences context rebuild", () => {
     const fixture = createFixture();
     appendMessage(fixture.store, "delete-user", "session-a", 10, {

@@ -1048,6 +1048,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/message-search.test.ts -t 'resolves retained model hints'
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/history-fork.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionPane.gamepad.test.tsx src/gateway.message-history-fork.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileTaskDerivationSheet.test.tsx

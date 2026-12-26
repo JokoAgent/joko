@@ -13485,11 +13485,18 @@ export class OperationalStore {
       || event.sessionId !== session.id || event.targetId !== session.targetId
       || event.payload.type !== "message_complete" || event.payload.partnerPrivateOrigin
       || event.payload.inputDelivery === "steer") return undefined;
+    // Activation alone can advance the generation and hydrate another leaf
+    // of the very same native tree. Only skip those exact projections.
+    const fingerprint = event.metadata?.fields[NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD];
+    const original = typeof fingerprint === "string" && nativeBindingFingerprintIsValid(fingerprint) ? fingerprint : "";
     const row = this.database.prepare(`
       SELECT * FROM events WHERE session_id = ? AND global_cursor > ? AND generation > ?
         AND json_extract(payload_json, '$.payload.type') IN ('native_session_changed','runtime_handoff')
+        AND NOT (json_extract(payload_json, '$.payload.type') = 'native_session_changed'
+          AND id GLOB 'native-leaf-*' AND trace_id = 'native-history:' || id AND ? <> ''
+          AND json_extract(metadata_json, '$.${NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD}') IS ?)
       ORDER BY global_cursor LIMIT 1
-    `).get(session.id, event.globalCursor, event.generation) as Row | undefined;
+    `).get(session.id, event.globalCursor, event.generation, original, original) as Row | undefined;
     if (!row) return undefined;
     const boundary = eventFromRow(row);
     const handoff = boundary.payload.type === "runtime_handoff";
@@ -13497,7 +13504,11 @@ export class OperationalStore {
     if (!source || boundary.targetId !== event.targetId || boundary.generation > session.binding.generation
       || boundary.metadata?.namespace !== (handoff ? "joko.runtime_handoff" : "joko.context_replacement")
       || (boundary.payload.type === "runtime_handoff" ? boundary.payload.fromBackendId : boundary.backendId) !== event.backendId
-      || source["sourceGeneration"] !== event.generation || source["sourceBackendId"] !== event.backendId) return undefined;
+      || source["sourceBackendId"] !== event.backendId) return undefined;
+    const generation = source["sourceGeneration"];
+    if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < event.generation
+      || generation >= boundary.generation || generation !== event.generation && !original
+      || fingerprint !== undefined && (!original || source["sourceBindingFingerprint"] !== original)) return undefined;
     const providerId = source["sourceProviderId"], modelId = source["sourceModelId"];
     const effort = source["sourceEffort"], fastMode = source["sourceFastMode"];
     if (typeof providerId !== "string" || !providerId.trim() || typeof modelId !== "string" || !modelId.trim()
@@ -26075,6 +26086,7 @@ function eventFromRow(row: Row): PersistedEvent {
 
 function historicalRuntimeFields(source: SessionDescriptor) {
   return { sourceBackendId: source.backendId, sourceGeneration: source.binding.generation,
+    sourceBindingFingerprint: nativeBindingFingerprint(source.binding.opaqueRef),
     sourceProviderId: source.providerId ?? "", sourceModelId: source.modelId ?? "",
     sourceEffort: source.effort ?? "", sourceFastMode: source.fastMode };
 }
