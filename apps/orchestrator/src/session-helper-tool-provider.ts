@@ -42,6 +42,7 @@ import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
+import { readSessionControls } from "./session-helper-catalog.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
@@ -99,6 +100,8 @@ const HISTORY_ROLES = [...SEARCH_HISTORY_ROLES, "error"] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
 const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal"] as const;
+const CONTROL_KEY = { type: "string", minLength: 1, maxLength: 160 } as const;
+const CONTROL_QUERY = { type: "string", minLength: 1, maxLength: 200 } as const;
 type HelperCategory = typeof HELPER_CATEGORIES[number];
 type HistoryRole = typeof HISTORY_ROLES[number];
 
@@ -383,8 +386,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_capabilities",
     "product",
-    "Inspect the live product, workspace, helper, search, and Backend capability surface. Omit key for a compact index.",
-    objectSchema({ key: { type: "string", minLength: 1, maxLength: 128 } }),
+    "Inspect the live workspace, helper, search and Backend capabilities. Use scope=control to list domains, search by toolQuery or category, inspect a key or read one named operation's schema. Repeat the same filters with nextCursor as cursor for another five results.",
+    objectSchema({
+      scope: { type: "string", enum: ["product", "control"] },
+      key: CONTROL_KEY, operation: CONTROL_KEY, toolQuery: CONTROL_QUERY,
+      category: { type: "string", minLength: 1, maxLength: 80 },
+      cursor: { type: "string", minLength: 1, maxLength: 512 }
+    }),
     true
   ),
   nestedTool(
@@ -782,10 +790,10 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: LIST_TOOLS_NAME,
-    description: "List available categories, inspect product, control, history, handoff, GitHub or task terminal tools by category, or read the exact input schema by name.",
+    description: "List categories, search for a task control with query, inspect a result by key, list tools in a category or read the exact input schema by name. Choose one filter.",
     inputSchema: objectSchema({
       category: { type: "string", enum: HELPER_CATEGORIES },
-      name: { type: "string", minLength: 1, maxLength: 160 }
+      name: CONTROL_KEY, key: CONTROL_KEY, query: CONTROL_QUERY
     }),
     requiresPermission: false
   },
@@ -1281,7 +1289,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     try {
       const caller = this.#requireCaller(context);
       if (isExtensionTaskControlled(this.#store, caller.id)) throw new SessionHelperError("PERMISSION_DENIED", "Plugin-managed tasks cannot use account-wide task helpers.");
-      if (name === LIST_TOOLS_NAME) return this.#listTools(arguments_);
+      if (name === LIST_TOOLS_NAME) return this.#listTools(arguments_, caller, context);
       if (name === ASK_USER_QUESTION_ASYNC_TOOL_NAME) return this.#askUserQuestionAsync(arguments_, caller, context);
       if (name === MANAGE_USER_QUESTIONS_TOOL_NAME) return this.#manageUserQuestions(arguments_, caller, context);
       if (name !== CALL_TOOL_NAME) throw new Error("Task helper tool is not part of this runtime snapshot.");
@@ -1465,11 +1473,17 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
-  #listTools(arguments_: Readonly<Record<string, unknown>>): McpCallResult {
-    assertKeys(arguments_, ["category", "name"]);
+  #listTools(arguments_: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): McpCallResult {
+    const filters = ["category", "name", "query", "key"];
+    assertKeys(arguments_, filters);
+    if (filters.filter(key => arguments_[key] !== undefined).length > 1) {
+      throw new SessionHelperError("INVALID_ARGS", "Choose one of query, key, name or category.");
+    }
+    if (arguments_["query"] !== undefined || arguments_["key"] !== undefined) {
+      return toolResult(this.#readControls({ toolQuery: arguments_["query"], key: arguments_["key"] }, caller, context));
+    }
     const categoryValue = arguments_["category"];
     if (arguments_["name"] !== undefined) {
-      if (categoryValue !== undefined) throw new SessionHelperError("INVALID_ARGS", "Choose either a category or a tool name.");
       const name = requiredText(arguments_, "name", 160);
       const tool = SESSION_HELPER_NESTED_TOOLS.find(candidate => candidate.name === name);
       if (!tool) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That task helper is unavailable.");
@@ -1482,7 +1496,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }));
       return toolResult({
         categories,
-        hint: "Call list_tools with one category to inspect exact nested tool schemas. In control, pin_sessions, unpin_sessions and snooze_sessions support local tasks or one authorized remote computer using deviceId::sessionId."
+        hint: "Search with query or choose a category for exact schemas. In control, pin_sessions, unpin_sessions and snooze_sessions support local tasks or one authorized remote computer using deviceId::sessionId."
       });
     }
     if (!isHelperCategory(categoryValue)) {
@@ -1510,7 +1524,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     signal: AbortSignal | undefined
   ): Promise<unknown> {
     switch (name) {
-      case "get_capabilities": return this.#getCapabilities(input, caller);
+      case "get_capabilities": return this.#getCapabilities(input, caller, context);
       case "list_machines":
       case "wake_machine":
       case "request_remote_control": {
@@ -2006,8 +2020,49 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return { scope: "local", ...summarizeSessionImportJob(job) };
   }
 
-  #getCapabilities(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): unknown {
-    assertKeys(input, ["key"]);
+  #readControls(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
+    assertKeys(input, ["scope", "category", "key", "toolQuery", "operation", "cursor"]);
+    context.assertCurrent?.();
+    const guest = this.#store.hasAdmittedTaskGuestInput(caller.id);
+    const localOwner = !!context.localProductScope && !guest && !caller.hidden && !caller.remoteWorkspace
+      && !this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace && !isActiveIncomingPairedWorker(this.#store, caller.id);
+    return readSessionControls({
+      category: optionalText(input["category"], "category", 80),
+      key: optionalText(input["key"], "key", 160),
+      toolQuery: optionalText(input["toolQuery"], "toolQuery", 200),
+      operation: optionalText(input["operation"], "operation", 160),
+      cursor: optionalText(input["cursor"], "cursor", 512)
+    }, {
+      server: SESSION_HELPER_TOOL_PROVIDER_ID, tools: SESSION_HELPER_NESTED_TOOLS,
+      scope: [caller.id, caller.targetId, caller.binding.generation, caller.permissionMode, caller.planMode,
+        context.providerGeneration, localOwner, guest],
+      secret: this.#confirmationSecret,
+      allowed: tool => {
+        if (guest) return tool.category === "product";
+        if (tool.category === "terminal") return localOwner && !!this.#terminals() && (tool.readOnly || !caller.planMode);
+        if (tool.category === "github") return !!this.#githubRead();
+        if (["list_machines", "request_remote_control", "wake_machine"].includes(tool.name)) {
+          return localOwner && !!this.#machineAction && !this.#isPartnerCanonicalTask(caller.id);
+        }
+        if (tool.name === "request_phone_diagnostic_logs") return !!this.#requestPhoneDiagnostics && localOwner;
+        if (tool.name === "read_session_attachment") return !!this.#artifacts && localOwner;
+        if (tool.name === "get_shared_task_progress") return !!this.#sharedProgress && localOwner;
+        if (tool.name === "create_shared_task_invitation") return !!this.#sharingHost?.() && localOwner && !caller.planMode;
+        if (tool.name === "get_shared_task_state") return localOwner;
+        if (tool.name.includes("import")) return !!this.#externalSessionImport() && localOwner;
+        if (tool.name === "hibernate_task_worktree") return localOwner && !!this.#host()?.hibernateTaskWorktree;
+        if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
+        return true;
+      }
+    });
+  }
+
+  #getCapabilities(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
+    if (input["scope"] === "control") return this.#readControls(input, caller, context);
+    assertKeys(input, ["key", "scope"]);
+    if (input["scope"] !== undefined && input["scope"] !== "product") {
+      throw new SessionHelperError("INVALID_ARGS", "Choose product or control.");
+    }
     const index = [
       { key: "backend-capabilities", title: "Backend capabilities", oneLiner: "Live capability manifest and supported options." },
       { key: "session-helper", title: "Task helpers", oneLiner: "Owner history, task control, queue ownership, and handoff surface." },

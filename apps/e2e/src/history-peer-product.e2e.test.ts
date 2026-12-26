@@ -270,6 +270,45 @@ it("controls tasks on the original authorized service in order and never resends
   }
 });
 
+it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {
+  type Instruction = { server: string; tool: string; args: Record<string, unknown> };
+  type Reply = { ok: boolean; data?: { items?: { key: string; next: Instruction }[];
+    control?: { operations: { name: string; describe?: Instruction }[] } } };
+  const replies: Reply[] = [];
+  const fixture = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content) as Reply);
+      const next = replies.length === 0 ? { server: "joko_session_helper", tool: "list_tools", args: { query: "请帮我置顶任务" } }
+        : replies.length === 1 ? replies[0]?.data?.items?.[0]?.next
+        : replies.length === 2 ? replies[1]?.data?.control?.operations.find(op => op.name === "pin_sessions")?.describe : undefined;
+      if (next?.server === "joko_session_helper" && (next.tool === "list_tools" ||
+        (next.tool === "call_tool" && next.args["name"] === "get_capabilities"))) {
+        return { kind: "tool", name: `mcp__${next.server}__${next.tool}`, arguments: next.args, callId: `discover-${randomUUID()}` };
+      }
+      return { kind: "text", text: "The read-only lookup is complete." };
+    }
+  });
+  try {
+    const owner = authorizeDesktop(fixture, "Tool discovery owner");
+    const id = await createTask(owner, "Inspect pinning without pinning");
+    const task = await owner.clients.session.getSession({ sessionId: id });
+    const generation = task.session?.nativeBinding?.runtimeGeneration;
+    if (generation === undefined) throw new Error("Missing Pi runtime generation.");
+    expect((await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(id, generation, "Which arguments pin a task? Only look them up."))).state).toBe(OperationState.SUCCEEDED);
+    await waitFor(async () => replies.length, count => count === 3, "the search, control and exact schema", 30_000);
+    expect(replies[0]?.data?.items?.[0]).toMatchObject({ key: "tasks.organization", availability: "available" });
+    expect(replies[1]).toMatchObject({ ok: true, data: { control: { key: "tasks.organization" } } });
+    expect(replies[2]).toMatchObject({ ok: true, data: { control: { operations: [{
+      name: "pin_sessions", schemaComplete: true, read_only: false,
+      inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }
+    }] } } });
+    expect((await owner.clients.session.getSession({ sessionId: id })).session?.pinned).toBe(false);
+  } finally { await fixture.close(); }
+});
+
 it("pages the saved teammate and its original task from a separate Pi owner task", { timeout: 90_000 }, async () => {
   const replies: HistoryResult[] = [];
   let partnerId = "";

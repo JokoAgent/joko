@@ -346,6 +346,78 @@ describe("SessionHelperToolBridgeProvider", () => {
       .toMatchObject({ errorCode: "UNKNOWN_KEY", data: { available: expect.any(Array) } });
   });
 
+  it("finds controls by intent, distinguishes inbox from dispatch and exposes only the selected operation schema", async () => {
+    const { provider, store } = fixture();
+    const original = store.getSession("session-b");
+    const list = (args: Record<string, unknown>) => provider.callTool("list_tools", args, undefined, context());
+    const read = (input: Record<string, unknown>) => callNested(provider, "get_capabilities", { scope: "control", ...input });
+    expect(resultData(await read({}))).toMatchObject({ domains: expect.arrayContaining([expect.objectContaining({ id: "tasks" })]) });
+    for (const [query, key] of [
+      ["请帮我新建任务！", "native.send_to_session"], ["Please create a task.", "native.send_to_session"],
+      ["派出去的任务怎么样了", "native.list_dispatched_tasks"], ["tasks I created", "native.list_dispatched_tasks"],
+      ["我有哪些待处理问题", "tasks.inbox"], ["pending tasks", "tasks.inbox"],
+      ["tasks.history", "tasks.history"], ["search_chat_history", "tasks.history"],
+      ["帮我把任务置顶", "tasks.organization"], ["snooze a task", "tasks.organization"]
+    ] as const) {
+      const data = resultData(await list({ query })) as { items: unknown[] };
+      expect(data.items[0], query).toMatchObject({ key, availability: "available", next: { tool: "list_tools", args: { key } } });
+      expect(resultData(await read({ toolQuery: query }))).toEqual(data);
+    }
+    const control = (resultData(await list({ key: "tasks.organization" })) as {
+      control: { operations: Array<{ name: string; describe: { args: { name: string; args: Record<string, unknown> } } }> };
+    }).control;
+    expect(control.operations.map(op => op.name)).toEqual(["archive_sessions", "unarchive_sessions", "pin_sessions", "unpin_sessions", "snooze_sessions"]);
+    for (const op of control.operations) {
+      expect(op).not.toHaveProperty("inputSchema");
+      const next = op.describe.args;
+      const data = resultData(await callNested(provider, next.name, next.args));
+      expect(data).toMatchObject({ control: { operations: [{
+        name: op.name, call: { tool: "call_tool", args: { name: op.name } }, schemaComplete: true,
+        inputSchema: SESSION_HELPER_NESTED_TOOLS.find(tool => tool.name === op.name)!.inputSchema
+      }] } });
+    }
+    expect(store.getSession("session-b")).toEqual(original);
+    expect(resultData(await list({ query: "unmatchableword" }))).toMatchObject({ items: [], complete: true, nextCursor: null });
+    for (const args of [{ query: "x", name: "list_tasks" }, { key: "tasks.runtime", category: "history" },
+      { query: "  " }, { query: "a".repeat(201) }]) {
+      expect(errorData(await list(args))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    for (const [args, code] of [
+      [{ operation: "list_tasks" }, "INVALID_ARGS"], [{ key: "tasks.inbox", toolQuery: "inbox" }, "INVALID_ARGS"],
+      [{ category: "tasks", key: "devices.wol" }, "UNKNOWN_CONTROL"], [{ category: "__proto__" }, "UNKNOWN_DOMAIN"],
+      [{ key: "tasks.history", operation: "archive_sessions" }, "UNKNOWN_OPERATION"],
+      [{ key: "tasks.inbox", cursor: "1" }, "INVALID_ARGS"]
+    ] as const) expect(errorData(await read(args))).toMatchObject({ errorCode: code });
+  });
+
+  it("binds five-result pages to the caller, filters and current authority without leaking denied schemas", async () => {
+    const { provider, store } = fixture();
+    const read = (args: Record<string, unknown>, caller = context()) =>
+      callNested(provider, "get_capabilities", { scope: "control", category: "tasks", ...args }, caller);
+    type Page = { items: { key: string }[]; total: number; nextCursor: string | null; complete: boolean };
+    const first = resultData(await read({})) as Page;
+    expect(first.items).toHaveLength(5);
+    expect(first.complete).toBe(false);
+    const cursor = first.nextCursor!;
+    const keys: string[] = [];
+    for (let page = first; ; page = resultData(await read({ cursor: page.nextCursor })) as Page) {
+      keys.push(...page.items.map(row => row.key));
+      expect(keys.length).toBeLessThanOrEqual(first.total);
+      if (page.complete) { expect(page.nextCursor).toBeNull(); break; }
+      expect(page.items).toHaveLength(5);
+    }
+    expect(new Set(keys).size).toBe(first.total);
+    for (const attempt of [
+      read({ cursor: cursor + "x" }), read({ cursor, toolQuery: "task" }), read({ cursor, category: "application" }),
+      read({ cursor }, context("session-b", "target-b")), read({ cursor }, { ...context(), providerGeneration: 2 })
+    ]) expect(errorData(await attempt)).toMatchObject({ errorCode: "INVALID_CURSOR" });
+    vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(true);
+    expect(errorData(await read({ cursor }))).toMatchObject({ errorCode: "INVALID_CURSOR" });
+    expect(resultData(await read({ key: "tasks.history", operation: "get_chat_history" }))).toMatchObject({
+      control: { availability: "unavailable_in_context", operations: [], missingOperations: ["get_chat_history"] }
+    });
+  });
+
   it("previews and confirmation-fences batch rename, then atomically archives and restores", async () => {
     const { store, provider } = fixture();
     const preview = resultData(await callNested(provider, "rename_sessions", {
