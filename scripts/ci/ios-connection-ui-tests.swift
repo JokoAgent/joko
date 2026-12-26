@@ -1507,34 +1507,35 @@ final class JokoConnectionUITests: XCTestCase {
             activities = owner.descendants(matching: .any).matching(activityPredicate)
         }
         var expanded = false
+        var headingStage = "not-requested"
         var visible = observeSheet(timeout: 10)
         if !visible {
-            resolveActivities()
             // On a compact iOS sheet accessibility can expose only the file
             // heading. Expand that exact sheet, never a share destination.
             // Recognition is only for the drag. The native controls, lease,
             // dismissal and original task must still pass every check.
-            if !files.exists && !actionable(close), sharedFiles.firstMatch.exists,
-               let first = protectedShareHeading(in: bounds),
-               let second = protectedShareHeading(in: bounds),
-               abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3 {
-                // While the remote view is attaching, the matching AX labels
-                // can still belong to the underlying Files list. Use only the
-                // measured compact header for the gesture and query AX anew.
-                let top = window.coordinate(withNormalizedOffset: .zero)
-                let start = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: second.minY - bounds.minY - 5))
-                let end = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: bounds.height * 0.22))
-                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
-                expanded = true
-            }
             for _ in 0..<5 {
                 resolveActivities()
+                if !expanded && !files.exists && !actionable(close), sharedFiles.firstMatch.exists,
+                   let first = protectedShareHeading(in: bounds, stage: &headingStage),
+                   let second = protectedShareHeading(in: bounds, stage: &headingStage),
+                   abs(first.midX - second.midX) < 3, abs(first.midY - second.midY) < 3 {
+                    // While the remote view is attaching, the matching AX labels
+                    // can still belong to the underlying Files list. Use only the
+                    // measured compact header for the gesture and query AX anew.
+                    let top = window.coordinate(withNormalizedOffset: .zero)
+                    let start = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: second.minY - bounds.minY - 5))
+                    let end = top.withOffset(CGVector(dx: second.midX - bounds.minX, dy: bounds.height * 0.22))
+                    start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+                    expanded = true
+                    resolveActivities()
+                }
                 visible = observeSheet(timeout: 5)
                 if visible { break }
             }
         }
         guard visible, let sharedFile = observedHeader else {
-            XCTFail("The encrypted PDF must have a visible activity or Close. Headers \(sharedFiles.count), activities \(activities.count), Files \(files.exists), Close \(close.exists), expansion attempted \(expanded).")
+            XCTFail("The encrypted PDF must have a visible activity or Close. Headers \(sharedFiles.count), activities \(activities.count), Files \(files.exists), Close \(close.exists), heading stage \(headingStage), expansion attempted \(expanded).")
             return
         }
         let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
@@ -1585,34 +1586,54 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(after["verified"], "true", "Opening, rejecting, unlocking and sharing must leave the original Runs intact.")
     }
 
-    private func protectedShareHeading(in bounds: CGRect) -> CGRect? {
+    private func protectedShareHeading(in bounds: CGRect, stage: inout String) -> CGRect? {
+        stage = "capture"
         guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        // The small activity captions occupy only a fraction of a portrait
+        // screenshot. Measure them in the compact sheet's own pixel region.
+        let pixels = CGRect(x: 0, y: CGFloat(image.height / 2), width: CGFloat(image.width),
+                            height: CGFloat(image.height - image.height / 2))
+        guard let compact = image.cropping(to: pixels) else { return nil }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = false
         request.customWords = ["protected-reading", "PDF Document", "Save to Files", "Markup"]
-        request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 0.5)
-        do { try VNImageRequestHandler(cgImage: image).perform([request]) }
+        request.minimumTextHeight = 0.008
+        stage = "recognition"
+        do { try VNImageRequestHandler(cgImage: compact).perform([request]) }
         catch { return nil }
+        let scale = bounds.height / CGFloat(image.height)
         let lines = (request.results ?? []).compactMap { observation -> (text: String, frame: CGRect)? in
             guard let text = observation.topCandidates(1).first?.string else { return nil }
             let box = observation.boundingBox
-            let frame = CGRect(x: bounds.minX + box.minX * bounds.width, y: bounds.minY + (1 - box.maxY) * bounds.height,
-                               width: box.width * bounds.width, height: box.height * bounds.height)
-            return (text, frame)
+            let frame = CGRect(x: bounds.minX + box.minX * bounds.width,
+                               y: bounds.minY + (pixels.minY + (1 - box.maxY) * pixels.height) * scale,
+                               width: box.width * bounds.width, height: box.height * pixels.height * scale)
+            return (text.trimmingCharacters(in: .whitespacesAndNewlines), frame)
         }
+        stage = "file-heading"
         let headers = lines.filter { ($0.text == "protected-reading" || $0.text == "protected-reading.pdf")
             && $0.frame.minY > bounds.midY && $0.frame.maxY < bounds.minY + bounds.height * 0.8 }
-        guard headers.count == 1, let header = headers.first?.frame,
-              let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.midY > header.midY
+        guard headers.count == 1, let header = headers.first?.frame else { return nil }
+        stage = "file-type"
+        guard let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.midY > header.midY
                   && abs($0.frame.minX - header.minX) < 12 && $0.frame.midY - header.midY < 48 })
         else { return nil }
-        // Vision can combine the bottom activity labels into a single line.
-        let labels = lines.filter { $0.frame.minY > pdf.frame.maxY }.flatMap { $0.text.split(whereSeparator: \.isWhitespace) }
-        let actions = labels.joined(separator: " ")
-        guard actions.contains("Save to Files"), labels.contains("Preview"),
+        stage = "activity-captions"
+        let captions = lines.filter { $0.frame.minY > pdf.frame.maxY }
+        let labels = captions.flatMap { $0.text.split(whereSeparator: \.isWhitespace) }
+        // Vision may split one caption into several observations in arbitrary
+        // order. Require the complete label on one row, ordered left to right.
+        let hasSave = captions.contains { anchor in
+            let row = captions.filter { abs($0.frame.midY - anchor.frame.midY) < 6 }
+                .sorted { $0.frame.minX < $1.frame.minX }
+                .flatMap { $0.text.split(whereSeparator: \.isWhitespace) }
+            return row.joined(separator: " ").contains("Save to Files")
+        }
+        guard hasSave, labels.contains("Preview"),
               ["Copy", "Markup", "Print"].filter({ labels.contains(Substring($0)) }).count >= 2 else { return nil }
+        stage = "measured"
         return header
     }
 
