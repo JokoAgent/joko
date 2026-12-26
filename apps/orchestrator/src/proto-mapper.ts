@@ -3181,6 +3181,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       return protoPayload("deviceChanged", message<contract.DeviceChangedEvent>("joko.v1.DeviceChangedEvent", {
         device: toProtoDeviceContent(payload.device)
       }));
+    case "extension_catalog_changed":
     case "schedule_history_changed":
       return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {
         reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT, scope: "owner", minimumRevision: toProtoRevision(event.revision)

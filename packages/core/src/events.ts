@@ -180,6 +180,8 @@ export type EventPayload =
   | { readonly type: "run_state"; readonly state: RunState; readonly error?: PublicError; readonly usage?: RunUsageSummary }
   /** Store-owned observation; never emitted by a Session adapter. */
   | { readonly type: "device_changed"; readonly device: DeviceContentProjection }
+  /** Invalidate the owner catalog without exposing any installation or grant details. */
+  | { readonly type: "extension_catalog_changed" }
   /** Content-free owner notification after plugin OAuth settings change. */
   | { readonly type: "extension_oauth_changed" }
   /** Content-free owner notification after a schedule history acknowledgement. */

@@ -19,6 +19,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "interaction-question-decision:text|single(choice|other)|multiple(choiceIds+optionalOtherText)|boolean",
   "resource-usage-event:exact-v1",
   "device-content-event:owner-routing-null+exact-default/manual/effective-projection-v1",
+  "extension-catalog-change-event:owner-routing-null+content-free-v1",
   "extension-oauth-change-event:owner-routing-null+content-free-v1",
   "schedule-history-change-event:owner-routing-null+content-free-v1",
   "schedule-pre-run-hook:explicit-check-success+diagnosis-category+source-session+plugin-name-v1",
@@ -311,11 +312,13 @@ CREATE TABLE events (
         CHECK (
           (backend_id IS NOT NULL AND target_id IS NOT NULL AND session_id IS NOT NULL
             AND json_extract(payload_json, '$.payload.type') IS NOT 'device_changed'
+            AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_catalog_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_oauth_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'schedule_history_changed')
           OR
           (backend_id IS NULL AND target_id IS NULL AND session_id IS NULL
             AND (json_extract(payload_json, '$.payload.type') IS 'device_changed'
+              OR json_extract(payload_json, '$.payload.type') IS 'extension_catalog_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'extension_oauth_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'schedule_history_changed')
             AND run_id IS NULL AND attempt_id IS NULL AND operation_id IS NULL

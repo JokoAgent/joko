@@ -756,16 +756,69 @@ describe("ExtensionCatalogManager", () => {
     }
   });
 
+  it("keeps the authenticated owner stream open and replays only the committed catalog changes", async () => {
+    const { root, store, catalog } = await fixture();
+    const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
+    const host = new SessionHost(store, artifacts, []);
+    const stop = new AbortController();
+    try {
+      await artifacts.initialize();
+      await host.initialize();
+      const key = "catalog-stream-observer";
+      store.createConnection({ id: "catalog-observer", name: "Observer", authKeyDigest: digestAuthKey(key) });
+      const application = { config: { publicOrigin: "https://orchestrator.example.test" }, store, adapters: [],
+        sessionHost: host, extensionCatalog: catalog, connections: new ConnectionManager(store) } as unknown as OrchestratorApplication;
+      const events = createClient(contract.EventService, createRouterTransport(router => registerConnectServices(router, application)));
+      const options = { headers: { authorization: `Bearer ${key}` }, signal: stop.signal };
+      const owner = { idleHeartbeat: true, scope: { kind: { case: "owner" as const, value: {} } } };
+      const stream = events.streamEvents(owner, options)[Symbol.asyncIterator]();
+      for (const row of store.listEvents({})) expect((await stream.next()).value?.event?.eventId).toBe(row.id);
+      expect((await stream.next()).value).toMatchObject({ idleHeartbeat: true });
+      store.recordExtensionOAuthChange();
+      const afterCursor = (await stream.next()).value?.event?.cursor;
+      if (!afterCursor) throw new Error("Missing the original service cursor.");
+      const request = { ...owner, afterCursor };
+      catalog.reconcile([resource()], []);
+      const installed = (await stream.next()).value?.event;
+      expect(installed).toMatchObject({ identity: { sessionId: "", backendId: "", targetId: "" },
+        payload: { kind: { case: "projectionInvalidated", value: { scope: "owner",
+          reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT,
+          minimumRevision: { value: store.getSetting("service", "orchestrator", "extension_catalog").revision } } } } });
+      catalog.reconcile([resource()], []);
+      catalog.reconcile([], []);
+      const removed = (await stream.next()).value?.event;
+      expect(removed?.cursor?.sequence).toBe(afterCursor.sequence + 2n);
+      const replay = events.streamEvents(request, options)[Symbol.asyncIterator]();
+      expect((await replay.next()).value?.event).toEqual(installed);
+      expect((await replay.next()).value?.event).toEqual(removed);
+      expect((await replay.next()).value).toMatchObject({ idleHeartbeat: true });
+      const other = events.streamEvents({ ...request, scope: { kind: { case: "backend", value: { backendId: "pi" } } } }, options)[Symbol.asyncIterator]();
+      expect((await other.next()).value).toMatchObject({ idleHeartbeat: true });
+      expect(store.listEvents({ afterCursor: afterCursor.sequence }).map(event => event.payload))
+        .toEqual([{ type: "extension_catalog_changed" }, { type: "extension_catalog_changed" }]);
+      stop.abort();
+      await Promise.all([stream.return?.(), replay.return?.(), other.return?.()]);
+    } finally { stop.abort(); await host.dispose(); store.close(); }
+  });
+
   it("advances exact owner revisions and rolls back an unpublished reconcile", async () => {
     const { store, catalog } = await fixture();
     try {
       const initial = catalog.reconcile([resource()], []).entries[0]!;
+      const before = store.health().globalCursor;
       const authorityChanged = vi.fn();
       const stop = catalog.onAuthorityChanged(authorityChanged);
       const persistence = vi.spyOn(store, "setSetting");
       persistence.mockImplementationOnce(() => { throw new Error("storage unavailable"); });
 
       expect(() => catalog.reconcile([resource({ versionNumber: 5n })], [])).toThrow("storage unavailable");
+      expect(authorityChanged).not.toHaveBeenCalled();
+      expect(store.health().globalCursor).toBe(before);
+      const saved = store.getSetting("service", "orchestrator", "extension_catalog");
+      vi.spyOn(store, "recordExtensionCatalogChange").mockImplementationOnce(() => { throw new Error("event unavailable"); });
+      expect(() => catalog.reconcile([resource({ versionNumber: 5n })], [])).toThrow("event unavailable");
+      expect(store.getSetting("service", "orchestrator", "extension_catalog")).toEqual(saved);
+      expect(store.health().globalCursor).toBe(before);
       expect(authorityChanged).not.toHaveBeenCalled();
       expect(catalog.snapshot().entries[0]).toMatchObject({
         revision: initial.revision,

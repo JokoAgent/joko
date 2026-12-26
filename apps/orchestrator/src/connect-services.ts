@@ -2292,12 +2292,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       let pulse: ReturnType<typeof setInterval> | undefined;
       let heartbeatQueued = false;
       let overflowed = false;
-      let extensionCatalogChanged = false;
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => queue.close());
-      const stopExtensionCatalog = projection === "ownerCatalog" ? dependencies.extensionCatalog?.onAuthorityChanged(() => {
-        extensionCatalogChanged = true;
-        queue.close();
-      }) : undefined;
       const unsubscribe = dependencies.store.subscribe((item) => {
         if (!queue.push(item)) {
           overflowed = true;
@@ -2339,10 +2334,6 @@ export function createConnectServices(application: OrchestratorApplication, proj
         while (!signal.aborted) {
           const item = await queue.next();
           if (item === undefined) {
-            if (extensionCatalogChanged) {
-              dependencies.connections.fence(authenticated);
-              throw new ConnectError("Plugin authority changed; fetch a new owner snapshot.", Code.FailedPrecondition);
-            }
             if (overflowed) {
               throw new ConnectError("The live event stream fell behind; fetch a new snapshot.", Code.FailedPrecondition);
             }
@@ -2363,7 +2354,6 @@ export function createConnectServices(application: OrchestratorApplication, proj
       } finally {
         clearInterval(pulse);
         unsubscribe();
-        stopExtensionCatalog?.();
         stopRevocation();
         queue.close();
       }
@@ -9565,7 +9555,7 @@ function eventContext(
   dependencies: ConnectServiceDependencies,
   sharedTask: boolean
 ): EventMappingContext {
-  if (item.payload.type === "device_changed" || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") return {};
+  if (item.payload.type === "device_changed" || item.payload.type === "extension_catalog_changed" || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") return {};
   const store = dependencies.store;
   let session: StoredSession | undefined;
   let target: StoredTarget | undefined;
@@ -9640,7 +9630,7 @@ function eventContext(
 
 function eventMatchesScope(item: PersistedEvent, scope: contract.SnapshotScope | undefined, dependencies: ConnectServiceDependencies): boolean {
   if (item.payload.type === "device_changed" || item.payload.type === "task_tag_catalog_changed"
-    || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") {
+    || item.payload.type === "extension_catalog_changed" || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") {
     return scope?.kind.case === undefined || scope.kind.case === "owner";
   }
   if (scope?.kind.case !== "session" && dependencies.partnerGroupRuntime?.isGroupSession(item.sessionId) === true) return false;

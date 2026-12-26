@@ -896,7 +896,7 @@ export class ExtensionCatalogManager {
     this.#records.set(next.id, next);
     this.#catalogRevision += 1n;
     try {
-      if (effect) this.#store.transaction(() => { effect(); this.#persist(); }); else this.#persist();
+      this.#persist(effect);
     } catch (error) {
       this.#catalogRevision -= 1n;
       if (previous === undefined) this.#records.delete(next.id);
@@ -927,8 +927,8 @@ export class ExtensionCatalogManager {
     }
   }
 
-  #persist(): void {
-    this.#store.setSetting("service", this.#scopeId, EXTENSION_SETTING_KEY, {
+  #persist(effect?: () => void): void {
+    const catalog = {
       format: 1,
       revision: this.#catalogRevision.toString(10),
       records: [...this.#records.values()].sort((left, right) => left.id.localeCompare(right.id, "en")).map(record => {
@@ -937,7 +937,14 @@ export class ExtensionCatalogManager {
         // credential generations under their own schema; actual credentials remain in the vault.
         return { ...metadata, ...(authorization && { setupGrant: authorization }), ...(attempt && { attempt }) };
       })
-    } satisfies StoredExtensionCatalog);
+    } satisfies StoredExtensionCatalog;
+    // Keep the invalidation replayable from any older owner cursor. Disconnecting
+    // the stream would discard the review or receipt that triggered the change.
+    this.#store.transaction(() => {
+      effect?.();
+      this.#store.setSetting("service", this.#scopeId, EXTENSION_SETTING_KEY, catalog);
+      this.#store.recordExtensionCatalogChange();
+    });
   }
 
   #requireDefinition(extensionId: string): ExtensionDefinition {
