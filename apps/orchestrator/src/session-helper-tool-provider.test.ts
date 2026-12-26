@@ -31,10 +31,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(54);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(54);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(55);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(55);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(25);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(26);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -47,7 +47,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 25 },
+        { name: "control", tool_count: 26 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -79,6 +79,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "reorder_task_tags",
       "delete_task_tag",
       "hibernate_task_worktree",
+      "complete_sessions",
       "archive_sessions",
       "unarchive_sessions",
       "update_session_queued_message",

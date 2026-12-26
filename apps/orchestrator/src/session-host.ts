@@ -14430,13 +14430,54 @@ export class SessionHost {
     return (await this.prepareIdleTaskArchive(stored, stillIdle))?.();
   }
 
+  /** Completion may acknowledge a routable messaging lane. It cannot grant an
+   * agent control of a managed, guest, hidden or shared execution. */
+  isOwnerInboxToolTask(stored: StoredSession, allowMessaging = false): boolean {
+    const store = this.#store, task = stored.descriptor, { id } = task;
+    const target = store.getTarget(task.targetId);
+    return !task.hidden && task.deletedAt === undefined && !task.derivationOrigin?.sideChat
+      && (this.isOrdinarySession(stored, true, true) || allowMessaging && !task.archived && store.sessionCreationServiceKind(id) === "messaging")
+      && !task.remoteWorkspace && !target.descriptor.remoteWorkspace && target.descriptor.trusted && !isTargetDeleted(target)
+      && !isPersonalDevelopmentTarget(target) && !readPersonalDevelopmentPurpose(store, id) && !readProvisionalSession(store, id)
+      && !store.findSessionRuntimePolicy(id) && !this.isReviewReadOnlySession(id) && !readWorkerWorkspaceBinding(store, id)
+      && !isCollaborationWorkerSession(store, id) && !store.findActiveCollaborationGoalByLeadSession(id)
+      && !store.hasSessionRunOwner(id, "group-assistant-runs.v1") && !isExtensionTaskControlled(store, id)
+      && !store.hasAdmittedTaskGuestInput(id) && !store.findPendingSessionLifecycleCleanup(id)
+      && !new TaskShareStore(store).list().some(row => row.sessionId === id && row.sessionCreatedAt === task.createdAt && row.status === "active");
+  }
+
+  assertInboxToolIdle(stored: StoredSession): void {
+    const { id } = stored.descriptor;
+    this.assertSessionLifecycleIdle(id);
+    if (this.#sessionLifecycleFences.has(id) || this.#sessionLifecycleBackendAdmissions.has(id)
+      || this.#store.hasActiveSessionBackgroundTasks(id) || this.#store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length
+      || this.#store.findPendingScheduleDeletionCleanupForSession(id) || this.#store.findPendingContextRebuild(id)
+      || this.#runtimeHandoffs.read(id)?.pending) throw new StoreError("Wait for the task to finish its pending work.");
+  }
+
+  async archiveCompletedInboxTask(stored: StoredSession, assertCurrent: (current: StoredSession) => void): Promise<boolean> {
+    const commit = await this.#prepareTaskArchive(stored, "inbox-archive:", current => {
+      const { id, pinned, worktree } = current.descriptor;
+      if (pinned || worktree || !this.isOwnerInboxToolTask(current) || this.#store.findMessagingConversationBySessionId(id)
+        || this.#store.readSessionArchiveSchedules(id).count) return false;
+      assertCurrent(current);
+      this.assertInboxToolIdle(current);
+      return true;
+    });
+    return commit?.() !== undefined;
+  }
+
+  async prepareIdleTaskArchive(stored: StoredSession, stillIdle: (current: StoredSession) => boolean) {
+    return this.#prepareTaskArchive(stored, "idle-archive:", task => this.canArchiveIdleTask(task) && stillIdle(task));
+  }
+
   /** Preparation may await the native owner. The returned commit revalidates the
    * original task and can join a single synchronous, authorized batch. */
-  async prepareIdleTaskArchive(stored: StoredSession, stillIdle: (current: StoredSession) => boolean) {
+  async #prepareTaskArchive(stored: StoredSession, prefix: string, eligible: (current: StoredSession) => boolean) {
     const { id, backendId } = stored.descriptor;
     const current = this.#store.getSession(id);
-    if (current.revision !== stored.revision || !this.canArchiveIdleTask(current) || !stillIdle(current)) return;
-    const operationId = "idle-archive:" + randomUUID();
+    if (current.revision !== stored.revision || !eligible(current)) return;
+    const operationId = prefix + randomUUID();
     const release = this.beginBackendAdmissionEffect(backendId);
     this.#sessionLifecycleBackendAdmissions.set(id, { backendId, operationId, release });
     this.#sessionLifecycleFences.set(id, operationId);
@@ -14447,7 +14488,7 @@ export class SessionHost {
       if (this.#sessionLifecycleFences.get(id) !== operationId) return;
       return () => this.#store.transaction(store => {
         const latest = store.getSession(id);
-        if (latest.revision !== stored.revision || this.#active.has(id) || !this.canArchiveIdleTask(latest) || !stillIdle(latest)) return;
+        if (latest.revision !== stored.revision || this.#active.has(id) || !eligible(latest)) return;
         store.prepareSessionLifecycleCleanup({ operationId, sessionId: id, disposition: "archive" });
         store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
         store.finalizeSessionLifecycleCleanup({ operationId });

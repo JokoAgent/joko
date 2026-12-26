@@ -289,3 +289,91 @@ it("revalidates every prepared task and the original caller before committing a 
   });
   expect(f.archived("left")).toBe(false); expect(f.archived("right")).toBe(true);
 });
+
+async function inboxFixture() {
+  const f = await fixture();
+  for (const id of ["caller", "one", "two", "three", "prior"]) f.add(id, 0);
+  f.add("pinned", 1, true);
+  f.store.updateSession("prior", { archived: true });
+  const provider = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, now: f.now });
+  const call = (session_ids: unknown, owner = true) => provider.callTool("call_tool", {
+    name: "complete_sessions", args: { session_ids }
+  }, undefined, { sessionId: "caller", targetId: "target", generation: 1, localProductScope: owner ? true : undefined,
+    assertCurrent: () => f.store.authorizeConnection(f.who.connection.id, f.who.connection.authKeyDigest) });
+  return { ...f, call };
+}
+
+it("completes tasks in order through the owner tool, preserving pinned reminders and archived identities", async () => {
+  const f = await inboxFixture();
+  const prior = f.store.getSession("prior");
+  f.store.setSessionSnooze("pinned", "indefinitely", f.now() - 200);
+  f.store.setSessionSnooze("one", "indefinitely", f.now() - 100);
+  const response = await f.call({ item: [[" local :: pinned ", "one"], ["pinned", "prior", "one"]] });
+  expect(response.structuredContent).toEqual({ ok: true, data: { count: 3, changed: [
+    { session_id: "pinned", title: "pinned", working_dir: expect.any(String), mode: "handled", inbox_handled_at: new Date(f.now()).toISOString() },
+    { session_id: "one", title: "one", working_dir: expect.any(String), mode: "archived" },
+    { session_id: "prior", title: "prior", working_dir: expect.any(String), mode: "archived" }
+  ] } });
+  expect(f.archived("one")).toBe(true);
+  expect(f.store.getSession("one").descriptor.snooze).toBeUndefined();
+  expect(f.store.getSession("pinned").descriptor).toMatchObject({ archived: false, pinned: true });
+  expect(f.store.getSession("pinned").descriptor.snooze).toBeUndefined();
+  expect(f.store.findInboxHandling("pinned")?.handledAt).toBe(f.now());
+  expect(f.store.getSession("prior")).toEqual(prior);
+  expect(f.store.findPendingSessionLifecycleCleanup("one")).toBeUndefined();
+  expect(f.store.listRuns({ sessionId: "one" })).toEqual([]);
+});
+
+it("checks all completion targets before touching a task, revealing no private titles", async () => {
+  const f = await inboxFixture();
+  f.add("hidden"); f.add("deleted"); f.add("shared");
+  f.store.updateSession("hidden", { title: "private title", hidden: true });
+  f.store.updateSession("deleted", { archived: true, deletedAt: f.now() });
+  new TaskShareStore(f.store).create({ shareId: "active", sessionId: "shared", invitationSha256Hex: "3".repeat(64) });
+  for (const invalid of [[], [""], ["a::"], ["::b"], ["one", "remote::two"], ["local::nested::two"],
+    ["first::a", "second::b"], Array(51).fill("one"), { item: [null] }]) {
+    expect((await f.call(invalid)).structuredContent).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect((await f.call("one", false)).structuredContent).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  for (const id of ["missing", "hidden", "caller", "deleted", "shared"]) {
+    const response = await f.call(["one", id, "three"]);
+    expect(response.structuredContent).toMatchObject({ ok: false, errorCode: id === "missing" ? "NOT_FOUND" : "PRECONDITION_FAILED",
+      data: { partial: false, changed: [], failed_session_id: id, remaining_session_ids: ["one", "three"] } });
+    expect(JSON.stringify(response)).not.toContain("private title");
+    expect(f.archived("one")).toBe(false); expect(f.archived("three")).toBe(false);
+  }
+});
+
+it.each(["busy", "target changed", "later input"] as const)("returns only the committed prefix of a completion batch after %s", async reason => {
+  const f = await inboxFixture();
+  if (reason === "busy") f.store.createRun({ id: "busy", sessionId: "two", state: "running", source: "user", createdAt: f.now() });
+  const close = f.host.closeIfActive.bind(f.host);
+  vi.spyOn(f.host, "closeIfActive").mockImplementation(async id => {
+    await close(id);
+    if (reason === "target changed" && id === "two") f.store.updateSession("two", { pinned: true });
+    if (reason === "later input" && id === "one") f.store.appendEvent({ sessionId: "two", targetId: "target",
+      backendId: f.store.getSession("two").descriptor.backendId, generation: 1, traceId: "new-turn",
+      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "new owner request" }] } });
+  });
+  const response = await f.call(["pinned", "one", "two", "three"]);
+  expect(response.structuredContent).toMatchObject({ ok: false, errorCode: "PRECONDITION_FAILED", data: {
+    partial: true, changed: [{ session_id: "pinned", mode: "handled" }, { session_id: "one", mode: "archived" }],
+    failed_session_id: "two", remaining_session_ids: ["three"]
+  } });
+  expect(f.archived("one")).toBe(true); expect(f.archived("two")).toBe(false); expect(f.archived("three")).toBe(false);
+  expect(f.store.findInboxHandling("two")).toBeUndefined();
+  expect(f.store.findPendingSessionLifecycleCleanup("two")).toBeUndefined();
+  expect(f.store.findInboxHandling("pinned")).toBeDefined();
+});
+
+it("rejects completion after losing the original caller during native close", async () => {
+  const f = await inboxFixture();
+  const close = f.host.closeIfActive.bind(f.host);
+  vi.spyOn(f.host, "closeIfActive").mockImplementation(async id => {
+    await close(id); f.store.updateSession("caller", { archived: true });
+  });
+  expect((await f.call(["one", "pinned"])).structuredContent).toMatchObject({ errorCode: "STALE_SCOPE" });
+  expect(f.archived("one")).toBe(false);
+  expect(f.store.findInboxHandling("pinned")).toBeUndefined();
+  expect(f.store.findPendingSessionLifecycleCleanup("one")).toBeUndefined();
+});

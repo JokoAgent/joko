@@ -30,6 +30,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import type { ArtifactStore } from "./artifact-store.js";
 import { captureHistoryAttachment } from "./history-attachment.js";
 import type { TaskArchiveManager } from "./task-archive.js";
+import { ownerInboxStatus, handleInboxTask } from "./task-inbox-completion.js";
 import type { TaskSharingHost } from "./task-sharing-host.js";
 import type { TaskSharingHome } from "./task-sharing-home.js";
 import { boundDigest, dispatchedTasks, readTaskDigest } from "./task-history-digest.js";
@@ -501,6 +502,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "complete_sessions",
+    "control",
+    "Mark 1–50 tasks done in the Inbox. Ordinary tasks are archived reversibly. Worktrees, pinned tasks, active IM conversations and tasks following enabled schedules stay open. Check the returned per-task mode and handled time. A new activity or a busy task stops the batch with changed, failed_session_id and remaining_session_ids. Use IDs from one computer only.",
+    objectSchema({ session_ids: { type: "array", items: { ...ID_SCHEMA, maxLength: 514 }, minItems: 1, maxItems: 50 } }, ["session_ids"]),
+    false
+  ),
+  nestedTool(
     "archive_sessions",
     "control",
     "Archive up to 50 tasks, preserving history. The current task cannot archive itself. By default this is atomic. Local only_if_safe skips busy, pending, open, pinned, drafted, managed, shared, automated, worktree, failed or user-taken-over tasks with a reason for each.",
@@ -843,7 +851,8 @@ type HelperHost = Pick<
   "abort" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl" |
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
 > & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
-  | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree">>;
+  | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
+  | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -1484,6 +1493,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "reorder_task_tags": return this.#reorderTaskTags(input, caller);
       case "delete_task_tag": return this.#deleteTaskTag(input, caller);
       case "hibernate_task_worktree": return this.#hibernateWorktree(input, caller, context, signal);
+      case "complete_sessions": return this.#completeInboxTasks(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
       case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
@@ -2424,6 +2434,100 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (error instanceof StoreError) throw new SessionHelperError("TASK_BUSY", "The task is busy, has pending input, or changed ownership.");
       throw error;
     }
+  }
+
+  async #completeInboxTasks(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal): Promise<unknown> {
+    assertKeys(input, ["session_ids"]);
+    const { device, ids } = inboxBatchIds(input["session_ids"]);
+    const host = this.#requireHost();
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      context.assertCurrent?.();
+      const task = this.#requireCaller(context);
+      if (this.#host() !== host || !context.localProductScope || !context.assertCurrent || task.id !== caller.id
+        || !host.isOwnerInboxToolTask?.(this.#store.getSession(task.id)) || this.#taskHistory.partnerLink?.(task.id)
+        || this.#isPartnerCanonicalTask(task.id)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Only the original local owner can complete tasks.");
+      }
+    };
+    assertCurrent();
+    if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote inbox controls are unavailable on this host.");
+    return this.#completeLocalInboxTasks(ids, host, assertCurrent, caller.id);
+  }
+
+  async #completeLocalInboxTasks(ids: readonly string[], host: HelperHost, assertCurrent: () => void, callerId?: string) {
+    if (!host.canSnoozeSession || !host.isOwnerInboxToolTask || !host.assertInboxToolIdle || !host.archiveCompletedInboxTask) {
+      throw new SessionHelperError("HOST_NOT_READY", "Inbox controls are not ready.");
+    }
+    const store = this.#store;
+    const inspect = (id: string) => {
+      const row = store.getSession(id), task = row.descriptor;
+      if (task.deletedAt !== undefined || !host.isOwnerInboxToolTask!(row, true)
+        || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) {
+        throw new SessionHelperError("PRECONDITION_FAILED", "This task does not support inbox completion.");
+      }
+      const state = ownerInboxStatus(store, task, host.canSnoozeSession!(row));
+      if (!task.archived && (!state || !state.keepOpen && (id === callerId || store.findMessagingConversationBySessionId(id)))) {
+        throw new SessionHelperError("PRECONDITION_FAILED", "This task cannot be archived from this inbox.");
+      }
+      const attention = store.findSessionAttention(id);
+      const reminders = store.unreadScheduleRunsForSession(id, Number.MAX_SAFE_INTEGER).map(item => item.id).sort();
+      return { row, state, cursor: attention?.attentionCursor, reminders, lastUserInputAt: store.findLatestVisibleUserMessageAt(id) };
+    };
+    const plan = new Map<string, ReturnType<typeof inspect>>();
+    const changed: { session_id: string; title: string | null; working_dir: string; mode: "archived" | "handled"; inbox_handled_at?: string }[] = [];
+    const stop = (error: unknown, id: string, beforeWrites: boolean): never => {
+      assertCurrent();
+      const failure = error instanceof StoreError && !(error instanceof NotFoundError)
+        ? { code: "PRECONDITION_FAILED", message: "The task is busy or changed. Check its current state before retrying." }
+        : classifyError(error);
+      throw new SessionHelperError(failure.code, failure.message, { partial: changed.length > 0, changed, failed_session_id: id,
+        remaining_session_ids: beforeWrites ? ids.filter(other => other !== id) : ids.slice(ids.indexOf(id) + 1) });
+    };
+    // Read every identity first. No close or acknowledgement may precede
+    // discovery of a missing, private, deleted or self-archiving target.
+    store.readConsistent(() => {
+      assertCurrent();
+      for (const id of ids) {
+        try { plan.set(id, inspect(id)); } catch (error) { stop(error, id, true); }
+      }
+    });
+    for (const [id, original] of plan) {
+      const task = original.row.descriptor;
+      const check = () => {
+        assertCurrent();
+        const latest = inspect(id);
+        if (latest.row.revision !== original.row.revision || latest.state?.retentionKey !== original.state?.retentionKey
+          || latest.cursor !== original.cursor || latest.lastUserInputAt !== original.lastUserInputAt
+          || latest.reminders.length !== original.reminders.length || latest.reminders.some((item, index) => item !== original.reminders[index])) {
+          throw new SessionHelperError("PRECONDITION_FAILED", "This task changed during inbox completion.");
+        }
+        if (!task.archived) {
+          if (this.#terminals()?.hasActiveTerminals(id)) throw new SessionHelperError("PRECONDITION_FAILED", "The task has an open terminal.");
+          host.assertInboxToolIdle!(latest.row);
+        }
+      };
+      try {
+        check();
+        const working_dir = effectiveWorkdir(store, task);
+        let handledAt: number | undefined;
+        if (!task.archived) {
+          if (original.state?.keepOpen) {
+            handledAt = store.transaction(() => {
+              check();
+              return handleInboxTask(store, task, Number.MAX_SAFE_INTEGER, "inbox-complete:" + randomUUID(), undefined, this.#now());
+            });
+          } else if (!await host.archiveCompletedInboxTask(original.row, check)) {
+            throw new SessionHelperError("PRECONDITION_FAILED", "The original task changed before archival.");
+          }
+        }
+        changed.push({ session_id: id, title: task.title ?? null, working_dir, ...(handledAt === undefined
+          ? { mode: "archived" as const } : { mode: "handled" as const, inbox_handled_at: new Date(handledAt).toISOString() }) });
+      } catch (error) { stop(error, id, false); }
+    }
+    assertCurrent();
+    return { count: changed.length, changed };
   }
 
   async #setArchived(
@@ -3791,6 +3895,28 @@ function requiredId(input: Readonly<Record<string, unknown>>, key: string): stri
 
 function optionalId(value: unknown, key: string): string | undefined {
   return value === undefined ? undefined : requiredId({ [key]: value }, key);
+}
+
+function inboxBatchIds(value: unknown) {
+  const raw = isRecord(value) ? value["item"] : value;
+  const items = Array.isArray(raw) ? raw.flat(1) : [raw];
+  if (!items.length || items.length > 50) throw new SessionHelperError("INVALID_ARGS", "Choose 1 to 50 tasks.");
+  const ids = new Set<string>();
+  let device: string | undefined;
+  for (const item of items) {
+    if (typeof item !== "string" || item.length > 514 || item.includes("\0")) {
+      throw new SessionHelperError("INVALID_ARGS", "Invalid task identifier.");
+    }
+    const parts = item.split("::").map(part => part.trim());
+    if (parts.length > 2 || parts.some(part => !part || part.length > 256)) {
+      throw new SessionHelperError("INVALID_ARGS", "Use a task ID or deviceId::sessionId.");
+    }
+    const next = parts.length === 2 ? parts[0]! : "local";
+    if (device !== undefined && device !== next) throw new SessionHelperError("INVALID_ARGS", "Choose tasks from one computer at a time.");
+    device = next;
+    ids.add(parts.at(-1)!);
+  }
+  return { device: device!, ids: [...ids] };
 }
 
 function requiredIdArray(value: unknown, key: string, maximum: number): readonly string[] {

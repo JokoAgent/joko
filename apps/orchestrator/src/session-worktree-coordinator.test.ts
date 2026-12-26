@@ -123,7 +123,31 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     return { ...f, hibernate, lease, sessionId, path, owner, root, caller, helper, terminals, schedule };
   }
 
-  test.each(["Connect message", "task helper", "bound schedule"])("wakes a hibernated task for the original %s without changing its branch or task",
+  test("completes the Inbox without hibernating an edited checkout and wakes the original reminder on input", { timeout: 60_000 }, async () => {
+  const { sessionId, root, helper, store, service, path, lease, schedule, host } = await hibernationFixture();
+  const file = join(path, "untracked-note.txt");
+  await writeFile(file, "an owner's unfinished edit");
+  const complete = () => helper.callTool("call_tool", { name: "complete_sessions", args: { session_ids: [sessionId] } }, undefined, root);
+  const closed = vi.spyOn(host, "closeIfActive");
+  const result = await complete();
+  const mark = store.findInboxHandling(sessionId)!;
+  expect(mark.silentLeaseId).toBe(lease.id);
+  expect(result.structuredContent).toEqual({ ok: true, data: { count: 1, changed: [{
+    session_id: sessionId, title: "Idle project", working_dir: path, mode: "handled", inbox_handled_at: new Date(mark.handledAt).toISOString()
+  }] } });
+  expect(store.getSession(sessionId).descriptor.archived).toBe(false);
+  expect(service.snapshot().active).toContainEqual(lease);
+  expect(await readFile(file, "utf8")).toBe("an owner's unfinished edit");
+  store.upsertSchedule(schedule);
+  expect((await complete()).structuredContent).toMatchObject({ ok: true, data: { changed: [{ mode: "handled" }] } });
+  expect(store.findInboxHandling(sessionId)?.silentLeaseId).toBeUndefined();
+  expect(store.getSchedule(schedule.id).enabled).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+  store.wakeSessionAfterAcceptedInput(sessionId, Date.now());
+  expect(store.findInboxHandling(sessionId)).toBeUndefined();
+});
+
+test.each(["Connect message", "task helper", "bound schedule"])("wakes a hibernated task for the original %s without changing its branch or task",
     { timeout: 110_000 }, async route => {
     const { hibernate, lease, sessionId, path, store, workspaces, helper, root, host, adapter, client, auth, owner, schedule } = await hibernationFixture();
     const initial = store.getSession(sessionId).descriptor, binding = initial.worktree!;
