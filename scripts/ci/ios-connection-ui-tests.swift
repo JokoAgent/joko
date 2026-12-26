@@ -31,9 +31,10 @@ final class JokoConnectionUITests: XCTestCase {
         app.launchArguments = launchArguments
         let priorState = app.state
         let running = priorState == .runningForeground || priorState == .runningBackground || priorState == .runningBackgroundSuspended
-        if !running { try? recordPreInputSetupFailure(launchArguments: launchArguments) }
-        XCTAssertTrue(running, "The already verified reopened application must still be running before activation.")
-        guard running else { return }
+        guard running else {
+            XCTFail("The verified reopened application must still be running before activation. State: \(priorState.rawValue).")
+            return
+        }
         // Reuse the verified foreground occurrence without another synchronous
         // activation handoff. Background occurrences still need activation.
         if priorState != .runningForeground { app.activate() }
@@ -51,6 +52,9 @@ final class JokoConnectionUITests: XCTestCase {
     private func recordPreInputSetupFailure(launchArguments: [String], stage: String = "pre-input-setup") throws {
         // Every call site precedes any address or pairing input. Never attach a
         // later UI tree, including after a validation or transport operation.
+        // A missing application cannot supply a screenshot or a hierarchy.
+        // Preserve the original assertion instead of masking it with an AX error.
+        guard app.state == .runningForeground, app.exists else { return }
         let prefix = stage == "pre-input-address" ? "00-address-pre-input" : "00-setup-pre-input"
         screenshot("\(prefix)-screen", reportProgress: false)
         let hierarchy = Data(app.debugDescription.utf8)

@@ -706,7 +706,20 @@ function startWorkspacePdfFixture() {
   };
 }
 
-async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHash, reopenedPid, minimumOsVersion, workspacePdf) {
+async function prepareWallpaperPhoto(simulatorUdid) {
+  const image = join(evidence, "wallpaper-source.png");
+  await writeWallpaperTestImage(image);
+  const sha256 = await hashFile(image);
+  // First-use initialization can otherwise block addmedia. Photos takes
+  // foreground, so finish both operations before the observed native reopen.
+  await command("xcrun", ["simctl", "launch", simulatorUdid, "com.apple.mobileslideshow"],
+    { timeout: 45_000, startupLabel: "launch-owned-photo-library" });
+  await command("xcrun", ["simctl", "addmedia", simulatorUdid, image],
+    { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
+  return { result: "passed", sha256 };
+}
+
+async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHash, reopenedPid, minimumOsVersion, workspacePdf, photoImport) {
   const owner = { simulatorUdid: udid, deviceName, bundleId, installedExecutable };
   const isCurrent = () => udid === owner.simulatorUdid && deviceName === owner.deviceName
     && bundleId === owner.bundleId && installedExecutable === owner.installedExecutable && !metroClosed;
@@ -769,19 +782,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   // It never supplies a node identity, challenge, credential or successful pair.
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
-  let photoImport, photoImportFinished;
-  const prepareWallpaperPhoto = async () => {
-    const image = join(evidence, "wallpaper-source.png");
-    await writeWallpaperTestImage(image);
-    const sha256 = await hashFile(image);
-    // Let the owned Simulator start its Photos service before XCTest drives
-    // the app. addmedia can otherwise wait for first-use library initialization.
-    await command("xcrun", ["simctl", "launch", owner.simulatorUdid, "com.apple.mobileslideshow"],
-      { timeout: 45_000, startupLabel: "launch-owned-photo-library" });
-    await command("xcrun", ["simctl", "addmedia", owner.simulatorUdid, image],
-      { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
-    photoImport = { result: "passed", sha256 };
-  };
   let protectedPdfShare, protectedPdfShareFinished;
   const progress = [];
   const probe = createHttpServer((request, response) => {
@@ -943,11 +943,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       join(root, "scripts/ci/ios-connection-ui-tests.swift"), metroLocation, String(probePort), minimumOsVersion, sdkRuntime]);
     stage = "Apple UI-test runner build";
     await guiCommand([...common, "build-for-testing"], "gui-build.log", 5 * 60_000);
-    if (verifyWorkspacePdf) {
-      stage = "owned Photos fixture preparation";
-      photoImportFinished = prepareWallpaperPhoto().catch(() => { photoImport = { result: "failed" }; });
-      await photoImportFinished;
-    }
     stage = "UI-test runner prepared application identity verification";
     await assertIdentity("post-ui-build");
     stage = "actual connection page UI operations";
@@ -1083,7 +1078,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       probe.close(error => error ? reject(error) : resolve());
       probe.closeAllConnections();
     });
-    const [probeResult] = await Promise.allSettled([closed, photoImportFinished]);
+    const [probeResult] = await Promise.allSettled([closed]);
     uiProbeClosed = probeResult.status === "fulfilled";
     if (!uiFailed && probeResult.status === "rejected") {
       stage = "UI-test loopback cleanup";
@@ -1313,6 +1308,12 @@ async function main() {
     await sim("terminate", udid, bundleId);
     for (let count = 0; count < 20 && await alive(firstPid); count++) await delay(250, undefined, { signal: abort.signal });
     if (await alive(firstPid)) throw new Error("The first app occurrence did not terminate.");
+    let photoImport;
+    if (verifyWorkspacePdf) {
+      stage = "owned Photos fixture preparation";
+      photoImport = await prepareWallpaperPhoto(udid).catch(() => ({ result: "failed" }));
+      abort.signal.throwIfAborted();
+    }
     stage = "native reopen";
     const reopenedStartedAt = Date.now(), reopenedPid = await launch(metroLocation, applicationIdentity.executableSha256);
     preInputApplication = { pid: reopenedPid, startedAt: reopenedStartedAt };
@@ -1325,7 +1326,8 @@ async function main() {
       await workspacePdf.ready();
     }
     const identity = JSON.parse(readFileSync(join(evidence, "identity.json"), "utf8"));
-    const gui = await runConnectionUiTests(app, metroLocation, identity.sourceCommit, identity.executableSha256, reopenedPid, info.MinimumOSVersion, workspacePdf);
+    const gui = await runConnectionUiTests(app, metroLocation, identity.sourceCommit, identity.executableSha256, reopenedPid, info.MinimumOSVersion,
+      workspacePdf, photoImport);
     const postGuiFrame = await capturePostUiFrame(ocr, identity, reopenedPid);
     assertNoNativeModuleError(readFileSync(join(evidence, "metro.log"), "utf8"));
     result = { passed: true, sourceCommit: await command("git", ["rev-parse", "HEAD"]), bundleId, simulatorUdid: udid,
