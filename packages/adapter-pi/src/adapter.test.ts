@@ -720,6 +720,7 @@ describe("PiBackendAdapter", () => {
       expect(argument(spec.args, "--tools")).toBe("joko_project_query,joko_request_worktree");
       expect(await readFile(argument(spec.args, "--append-system-prompt"), "utf8")).toContain(commit);
       expect(spec.env.JOKO_PI_PROJECT_SNAPSHOT).toBe("1");
+      expect(spec.env.JOKO_PI_CHECKOUT_TOOLS).toBeUndefined();
       expect(spec.env.JOKO_PI_MCP_DESCRIPTOR_FILE).toBeUndefined();
       expect(spec.env.JOKO_INPUT_HANDOFF_ROUTE).toBeUndefined();
       request("before", "joko_request_worktree", {});
@@ -751,10 +752,11 @@ describe("PiBackendAdapter", () => {
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(events)).not.toContain(PROJECT_SNAPSHOT_PREFIX);
       await adapter.closeSession(binding, active);
-      await adapter.resumeSession(binding, { ...ordinary, binding });
+      await adapter.resumeSession(binding, { ...ordinary, binding, activeLocalWorktree: true });
       expect(specs).toHaveLength(2);
       expect(argument(specs[1]!.args, "--session")).toBe(binding.opaqueRef);
       expect(specs[1]!.args).not.toContain("--no-builtin-tools");
+      expect(JSON.parse(specs[1]!.env.JOKO_PI_CHECKOUT_TOOLS!)).toEqual(["read", "bash", "edit", "write"]);
       expect(specs[1]!.env.JOKO_PI_PROJECT_SNAPSHOT).toBeUndefined();
       expect(specs[1]!.env.JOKO_INPUT_HANDOFF_ROUTE).toBe("owner");
     } finally { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); }

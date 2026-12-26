@@ -38,9 +38,14 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   return { owner, root, git, pin, sessionId, store, before, isolated };
 }
 
-it("moves a real Pi on-demand turn from the pinned query to a normal isolated write exactly once", { timeout: 150_000 }, async () => {
+it.each([
+  { selection: "default", tools: undefined },
+  { selection: "read and write only", tools: ["read", "write"] }
+])("moves a real Pi on-demand turn from the pinned query to a normal isolated write exactly once ($selection)",
+  { timeout: 150_000 }, async ({ tools: selection }) => {
   const calls: { tools: string[]; last: string }[] = [];
-  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, ...(selection && { piSettings: { defaultTools: selection } }),
+    providerResponder: ({ request }) => {
     const tools = (request.body["tools"] as { function: { name: string } }[] ?? []).map(row => row.function.name).sort();
     const last = JSON.stringify((request.body["messages"] as unknown[]).at(-1));
     calls.push({ tools, last });
@@ -70,8 +75,11 @@ it("moves a real Pi on-demand turn from the pinned query to a normal isolated wr
     expect(calls[1]!.last).not.toContain("unrelated-changes");
     expect(calls[2]!.last).toContain("Checkout requested");
     expect(calls[3]!.last).toContain(text);
-    expect(calls[3]!.tools).toContain("write");
+    expect(calls[3]!.tools, JSON.stringify({ resumedTools: calls[3]!.tools, result: calls[4]!.last })).toContain("write");
+    const builtin = new Set(["read", "write", "edit", "bash", "ls", "grep", "find"]);
+    expect(calls[3]!.tools.filter(name => builtin.has(name))).toEqual(selection ?? ["bash", "edit", "read", "write"]);
     expect(calls[3]!.tools).not.toContain("joko_request_worktree");
+    expect(calls[3]!.tools).not.toContain("joko_project_query");
     const after = store.getSession(sessionId).descriptor;
     expect(after.binding).toEqual({ ...before.binding, generation: before.binding.generation + 1 });
     expect(after.worktree?.checkoutPending).toBeUndefined();

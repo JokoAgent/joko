@@ -39,7 +39,8 @@ const BUILTIN_FACTORIES: readonly BuiltInFactory[] = [
   { exportName: "createLsToolDefinition", expectedName: "ls", requiresPermission: false, streamingUpdates: false }
 ];
 
-const DEFAULT_ENABLED_TOOLS = new Set(["read", "bash", "edit", "write"]);
+export const DEFAULT_PI_BUILTIN_TOOLS = ["read", "bash", "edit", "write"] as const;
+const DEFAULT_ENABLED_TOOLS = new Set<string>(DEFAULT_PI_BUILTIN_TOOLS);
 const TOOL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const SECRET_FIELD = /(?:secret|password|token|credential|api[_-]?key)/iu;
 

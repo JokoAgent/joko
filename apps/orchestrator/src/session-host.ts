@@ -20893,6 +20893,10 @@ export class SessionHost {
       backendInstanceGeneration,
       target,
       ...(snapshot ? { projectSnapshot: { commit: snapshot.sourceCommit } } : {}),
+      ...(worktree && !snapshot && binding && !runtimePolicy && !worktree.remote && worktree.state === "active"
+        && target.trusted && !target.remoteWorkspace && worktree.path === target.workspaceRoot
+        && this.#worktrees?.activeWorkspacePath(sessionId, worktree) === worktree.path
+        ? { activeLocalWorktree: true } : {}),
       ...(snapshot || this.#canUsePrivateMemory?.(sessionId) === false ? { privateMemoryDisabled: true } : {}),
       ...(this.#resolveModelWorkingContext ? { resolveModelWorkingContext: selection => capturedBudget(selection)?.tokens } : {}),
       ...(this.#resolveModelAutoCompactionThreshold ? { resolveModelAutoCompactionThreshold: selection => capturedBudget(selection)?.compactionPct } : {}),

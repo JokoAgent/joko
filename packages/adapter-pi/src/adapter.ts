@@ -186,7 +186,7 @@ import {
   SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED,
   writeSilentEncryptedRetryControl
 } from "./silent-encrypted-retry.js";
-import { loadPiBuiltInToolCatalog } from "./tool-catalog.js";
+import { DEFAULT_PI_BUILTIN_TOOLS, loadPiBuiltInToolCatalog } from "./tool-catalog.js";
 import {
   PiRuntimeToolCatalogAssembler,
   type PiRuntimeToolCatalog,
@@ -5754,7 +5754,10 @@ export class PiBackendAdapter implements
         )
       }),
       JOKO_PI_RUNTIME_POLICY: profile.runtimePolicy,
-      ...(snapshotPrompt ? { JOKO_PI_PROJECT_SNAPSHOT: "1" } : {}),
+      JOKO_PI_PROJECT_SNAPSHOT: snapshotPrompt ? "1" : undefined,
+      JOKO_PI_CHECKOUT_TOOLS: binding && context.activeLocalWorktree && !snapshotPrompt && !hosted && !context.target.remoteWorkspace
+        && context.target.trusted && profile.runtimePolicy === "standard"
+        ? JSON.stringify(options.settings?.defaultTools ?? DEFAULT_PI_BUILTIN_TOOLS) : undefined,
       JOKO_PI_ARTIFACT_CAPACITY_BYTES: String(requireArtifactCapacity(context)),
       JOKO_PI_SECRET_ENV_NAMES: JSON.stringify([...secretNames].sort()),
       JOKO_PI_NATIVE_AUTH_PROVIDER_IDS: JSON.stringify((options.nativeAuthProviderIds ?? []).filter(id => hosted?.trust !== "guest" || id === hosted.providerId)),

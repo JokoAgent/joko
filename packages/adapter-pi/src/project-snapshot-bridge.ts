@@ -25,6 +25,24 @@ export async function snapshotToolReply(
 export const PROJECT_SNAPSHOT_REGISTRATION = String.raw`
   const snapshotTools = process.env.JOKO_PI_PROJECT_SNAPSHOT === "1" ? ${JSON.stringify(projectSnapshotTools())} : [];
   const snapshotNames = new Set(snapshotTools.map(tool => tool.name));
+  // Pi replays tool deltas on the selected native branch. A checked-out
+  // task whose last loadout is still exactly the snapshot pair would otherwise
+  // resume with only the newly registered extension tools.
+  const restoreCheckoutTools = (ctx: ExtensionContext) => {
+    const defaults = process.env.JOKO_PI_CHECKOUT_TOOLS;
+    if (!defaults || snapshotNames.size || readControl().runtimePolicy !== "standard" || hostedExecutor) return;
+    const recorded = new Set<string>();
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "message" || entry.message?.role !== "system") continue;
+      for (const tool of entry.message.toolsRemoved ?? []) recorded.delete(tool.name);
+      for (const tool of entry.message.toolsAdded ?? []) recorded.add(tool.name);
+    }
+    if (recorded.size !== 2 || !recorded.has("joko_project_query") || !recorded.has("joko_request_worktree")) return;
+    const names = new Set<string>(JSON.parse(defaults));
+    const builtins = ["read", "bash", "edit", "write", "ls", "find", "grep"];
+    pi.setActiveTools([...new Set([...pi.getActiveTools(), ...builtins.filter(name => names.has(name))])]);
+  };
+  pi.on("session_tree", (_event, ctx) => restoreCheckoutTools(ctx));
   if (snapshotNames.size && (readControl().runtimePolicy !== "review_read_only" || hostedExecutor || mcp)) {
     throw new Error("Invalid project snapshot runtime");
   }

@@ -123,6 +123,8 @@ export interface AdapterContext {
   readonly runtimePolicy?: "review_read_only";
   /** Restricted, local, pre-checkout project access for an ordinary user task. */
   readonly projectSnapshot?: import("./project-snapshot.js").ProjectSnapshotAccess;
+  /** Supplied only for a verified, already checked-out local task worktree. */
+  readonly activeLocalWorktree?: true;
   /** Host-derived from a durable Side Chat origin. It permits native history
    * persistence/resumption while retaining every read-only tool restriction. */
   readonly persistentReadOnly?: "side_chat";

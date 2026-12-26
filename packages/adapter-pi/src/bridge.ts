@@ -50,7 +50,7 @@ import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, rea
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createBashTool, createPowerShellTool, createLocalBashOperations, getPackageDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import * as piSdk from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel, type ImageContent, type UserMessage } from "@earendil-works/pi-ai";
@@ -1526,6 +1526,7 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
   // internally; it never becomes a user-visible status or durable event.
   pi.on("session_start", (_event, ctx) => {
     if (snapshotNames.size) pi.setActiveTools([...snapshotNames]);
+    else restoreCheckoutTools(ctx);
     if (hostedExecutor?.trust === "guest") {
       const allowed = new Set([...hostedToolNames, "ask_user_question", "subagent", "subagent_status",
         ...(mcp?.tools.map(tool => tool.runtimeName ?? "mcp__" + tool.serverId + "__" + tool.name) ?? [])]);
