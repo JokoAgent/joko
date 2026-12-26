@@ -10,7 +10,8 @@ import { TaskShareStore } from "@joko/store";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium } from "playwright-core";
 import { expect, it } from "vitest";
-import { closeCompactNavigationDrawer, OrchestratorE2eFixture, routeFixtureDiscovery, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, pairMountedNode, PromptRecordingFakeAdapter,
+  reconnectSavedMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnection } from "./fixture.js";
 import { archiveMutation, createManualScheduleMutation, createSessionMutation, pinMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
 it("shares the exact snoozed task between paired owners and wakes it when a new prompt is accepted", async () => {
@@ -204,19 +205,16 @@ it.skipIf(!browserPath || !webDirectory)("moves a task between the live Web inbo
     await initInboxProject(fixture.workspaceDirectory);
     const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
       createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), useWorktree: true, displayName: "Review inbox delivery" })));
-    const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Inbox Web" })).challenge!;
     const browser = await chromium.launch({ executablePath: browserPath!, headless: true });
     try {
       const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
       await routeFixtureDiscovery(page.context(), fixture.baseUrl);
       await page.goto(fixture.baseUrl, { waitUntil: "domcontentloaded" });
-      await page.locator(".connection-tabs > button").nth(2).click();
-      await page.locator("details.device-authorization__manual > summary").click();
-      await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-      await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
-      await page.getByLabel("Device name").fill("Inbox Web");
-      await page.locator("form.pair-form button[type=submit]").click();
-      await page.locator(".app").waitFor();
+      await pairMountedNode(page, fixture, "Inbox Web");
+      await waitForMountedConnection(page);
+      const deviceIds = () => fixture.application.store.listDevices().filter(item => item.name === "Inbox Web").map(item => item.id);
+      const paired = deviceIds();
+      expect(paired).toHaveLength(1);
       await page.evaluate(() => { location.hash = "#/task-inbox"; });
       const inbox = page.getByRole("region", { name: "Inbox", exact: true });
       const snoozed = page.getByRole("region", { name: "Snoozed", exact: true });
@@ -246,10 +244,8 @@ it.skipIf(!browserPath || !webDirectory)("moves a task between the live Web inbo
       expect(await readFile(untracked, "utf8")).toBe("retain real worktree");
       expect(await inbox.getByRole("button", { name: "Review inbox delivery", exact: true }).count()).toBe(0);
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
-      await page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
-        .getByRole("button", { name: "Connect", exact: true }).click();
-      await page.locator(".app").waitFor();
+      await reconnectSavedMountedNode(page, fixture.baseUrl);
+      expect(deviceIds()).toEqual(paired);
       await page.evaluate(() => { location.hash = "#/task-inbox"; });
       await reopen.waitFor();
       await closeCompactNavigationDrawer(page);
@@ -271,7 +267,8 @@ async function initInboxProject(cwd: string) {
 }
 
 it("retains a dirty worktree on offline inbox completion and reopens only the exact receipt across restart", { timeout: 60_000 }, async () => {
-  let fixture = await OrchestratorE2eFixture.start();
+  const options = { createAdapter: (profile: typeof PI_LIKE_PROFILE) => new PromptRecordingFakeAdapter(profile) };
+  let fixture = await OrchestratorE2eFixture.start(options);
   try {
     await initInboxProject(fixture.workspaceDirectory);
     const phone = await fixture.pair("Inbox phone");
@@ -305,7 +302,7 @@ it("retains a dirty worktree on offline inbox completion and reopens only the ex
     const reopen = await intent();
     const rootDirectory = fixture.rootDirectory;
     await fixture.close({ removeRoot: false });
-    fixture = await OrchestratorE2eFixture.start({ rootDirectory });
+    fixture = await OrchestratorE2eFixture.start({ rootDirectory, ...options });
     expect((await read()).inboxCompletion).toEqual(handled.inboxCompletion);
     expect((await apply(reopen, "worktree-reopen")).state).toBe(OperationState.SUCCEEDED);
     expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
@@ -323,6 +320,9 @@ it("retains a dirty worktree on offline inbox completion and reopens only the ex
     const sent = await apply(sendInputMutation(id, next.nativeBinding!.runtimeGeneration, "The user is back."), "input-after-done");
     expect(sent.state).toBe(OperationState.SUCCEEDED);
     await waitFor(read, row => !row.inboxCompletion?.handledAt && !!row.lastUserInputAt, "new input reopens the original task");
+    await fixture.application.sessionHost.currentQueueDrain(id);
+    expect(fixture.adapter().sendCalls.map(input => input.text)).toEqual(["The user is back."]);
+    expect(fixture.application.store.findInboxHandling(id)).toBeUndefined();
     expect(fixture.application.store.listQueueItems({ sessionId: id })).toHaveLength(1);
     expect(await readFile(note, "utf8")).toBe("keep dirty checkout\n");
   } finally { await fixture.close({ removeRoot: true }); }
@@ -338,13 +338,14 @@ it("preserves an attached conversation and rejects an offline inbox intent after
     const initial = store.createMessagingConnection({ channel: "telegram", ownerProviderUserId: "42", configuration: {} });
     const channel = store.replaceMessagingCredential({ connectionId: initial.id, expectedRevision: initial.revision,
       expectedGeneration: initial.generation, credentialReferenceId: "test-ref", credentialGeneration: "1".repeat(64), enable: true });
+    const route = store.putMessagingRoute({ connectionId: channel.id, targetId, fastMode: false, permissionMode: "ask", planMode: false });
     const conversation = store.ensureMessagingConversation({ connectionId: channel.id, expectedChannelGeneration: channel.generation,
       providerConversationId: "42", conversationKind: "direct" });
     const attach = (sessionId: string) => {
       const before = store.getMessagingConversation(conversation.id);
       store.rebindMessagingConversationLocalSession({ conversationId: conversation.id, expectedRevision: before.revision,
         expectedChannelGeneration: channel.generation, expectedSessionId: before.sessionId,
-        sessionId, expectedSessionGeneration: store.getSession(sessionId).descriptor.binding.generation });
+        sessionId, expectedSessionGeneration: store.getSession(sessionId).descriptor.binding.generation, routeScopeKey: route.scopeKey });
     };
     attach(id);
     const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
