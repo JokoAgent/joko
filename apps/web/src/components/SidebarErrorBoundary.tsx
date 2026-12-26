@@ -1,17 +1,20 @@
 import { Component, createRef, type ReactNode, type RefObject } from "react";
 import { AlertTriangle, PanelLeftOpen, RefreshCcw } from "lucide-react";
 
+import { recordSidebarFailure } from "../sidebar-diagnostics.js";
 import type { Translator } from "./types.js";
 
 export interface SidebarRecovery {
   readonly root: RefObject<HTMLElement | null>;
   readonly rail: boolean;
   readonly resetKey: string;
+  readonly diagnosticOwner?: string;
   readonly t: Translator;
 }
 
 interface Props extends SidebarRecovery {
   readonly children: ReactNode;
+  readonly taskList?: boolean;
   readonly onExpand?: () => void;
 }
 
@@ -26,6 +29,11 @@ export class SidebarErrorBoundary extends Component<Props, State, boolean> {
 
   static getDerivedStateFromError(): State {
     return { failed: true };
+  }
+
+  override componentDidCatch(error: unknown): void {
+    const { diagnosticOwner, taskList, rail } = this.props;
+    recordSidebarFailure(diagnosticOwner, taskList ? (rail ? "SidebarRail" : "SidebarTaskList") : "Sidebar", error);
   }
 
   override getSnapshotBeforeUpdate(_previous: Props, state: State): boolean {

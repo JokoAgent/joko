@@ -1,3 +1,4 @@
+import { useSidebarDiagnostics } from "../sidebar-diagnostics.js";
 import { modelSelectionAliases } from "../model-selection-alias.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
@@ -5917,6 +5918,7 @@ export const DEFAULT_DIAGNOSTIC_RETENTION_SECONDS = 604_800;
 
 export function DiagnosticSettings({ controller, snapshot, runAction, showHeading = true, t }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly runAction: RunAction; readonly showHeading?: boolean; readonly t: Translator }): JSX.Element {
   const settings = snapshot.settings.diagnostics;
+  const local = useSidebarDiagnostics(controller.state.activeProfile);
   const [retentionDraft, setRetentionDraft] = useState(String(settings.retentionSeconds));
   const [retentionPending, setRetentionPending] = useState(false);
   const authoritativeRetentionRef = useRef(settings.retentionSeconds);
@@ -5996,7 +5998,20 @@ export function DiagnosticSettings({ controller, snapshot, runAction, showHeadin
       <div className="setting-row"><div><strong>{t("settings.backendPayloads")}</strong><span>{t("settings.backendPayloadsBody")}</span></div><SwitchControl aria-label={t("settings.backendPayloads")} checked={settings.includeSanitizedBackendPayloads} onChange={(event) => runAction("diagnostics-payloads", () => controller.updateDiagnostics({ includeSanitizedBackendPayloads: event.target.checked }))} /></div>
     </section>
     <section className="diagnostics-summary"><Database aria-hidden="true" /><div><h3>{t("settings.operationalDiagnostics")}</h3><p>{t("settings.revisionSummary", { snapshot: snapshot.revision.toString(), settings: snapshot.settings.revision.toString(), generation: snapshot.generation.toString(), cursor: snapshot.cursor.toString() })}</p></div><Pill tone={snapshot.diagnostics.length === 0 ? "success" : "warning"}>{t("settings.activeDiagnostics", { count: snapshot.diagnostics.length })}</Pill></section>
-    {snapshot.diagnostics.length === 0 ? <div className="clean-state"><Check aria-hidden="true" />{t("diagnostics.empty")}</div> : <div className="diagnostic-list">{snapshot.diagnostics.map((error, index) => <article key={`${error.code}:${index}`}><StatusDot state={error.severity} label={error.severity} /><div><strong>{error.code}</strong><p>{error.message}</p><small>{error.phase} · {error.severity}</small></div></article>)}</div>}
+    {snapshot.diagnostics.length === 0 && local.failures.length === 0 ? <div className="clean-state"><Check aria-hidden="true" />{t("diagnostics.empty")}</div> : <div className="diagnostic-list">{snapshot.diagnostics.map((error, index) => <article key={`${error.code}:${index}`}><StatusDot state={error.severity} label={error.severity} /><div><strong>{error.code}</strong><p>{error.message}</p><small>{error.phase} · {error.severity}</small></div></article>)}</div>}
+    {local.failures.length > 0 && <section className="settings-card">
+      <div className="setting-row"><div><strong>{t("diagnostics.sidebar")}</strong><span>{t("diagnostics.thisWindow")}</span></div>
+        <button type="button" className="button" onClick={local.dismiss}>{t("common.dismiss")}</button>
+      </div>
+      <div className="diagnostic-list">{local.failures.map(failure =>
+        <article key={failure.component + failure.kind}>
+          <StatusDot state="retryable" label={failure.kind} /><div>
+            <strong>SIDEBAR_RENDER_FAILED</strong>
+            <p>{failure.component} · {failure.kind} × {failure.count}</p>
+            <small>{new Date(failure.at).toLocaleString(controller.state.effectiveLocale)}</small>
+          </div>
+        </article>)}</div>
+    </section>}
   </>;
 }
 

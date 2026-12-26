@@ -153,6 +153,7 @@ import {
 import type { Translator } from "./types.js";
 import { eventMatchesAppShortcut, currentAppShortcutPlatform } from "../app-shortcuts.js";
 import type { PaletteProjectNavigation, PaletteTaskScope } from "./command-palette-tasks.js";
+import { sidebarDiagnosticOwner } from "../sidebar-diagnostics.js";
 import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
 import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
 import { sidebarSessionInfoPieces } from "./sidebar-session-info.js";
@@ -507,6 +508,8 @@ interface DeleteScheduleRequest {
 }
 
 export function Sidebar(props: SidebarProps): JSX.Element {
+  const profile = props.machineControl?.activeProfile;
+  const diagnosticOwner = useMemo(() => sidebarDiagnosticOwner(profile), [profile]);
   const createTask = (): void => { props.onNewTask(); props.onClose(); };
   return <SidebarFrameShell
     server={props.snapshot.server}
@@ -529,7 +532,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     onDisconnect={props.onDisconnect}
   >{(root, rail) => {
     const recovery = {
-      root, rail, t: props.t,
+      root, rail, t: props.t, diagnosticOwner,
       resetKey: JSON.stringify([props.sidebarOwnerId, props.machineControl?.activeProfile.id, props.snapshot.generation.toString()])
     };
     return <SidebarErrorBoundary {...recovery} onExpand={props.onExpand}>
@@ -2568,7 +2571,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           event.preventDefault();
           setListSettingsContextMenuRequest({ x: event.clientX, y: event.clientY });
         }}>
-        <SidebarErrorBoundary {...props.recovery}>
+        <SidebarErrorBoundary {...props.recovery} taskList>
         {sidebarNotice !== undefined && props.onNotice === undefined && <p className="sidebar-search__notice" role="status">{sidebarNotice}</p>}
         {!searchPopupOpen && selectedSessions.length > 0 && <div className="sidebar-bulk-actions" role="status">
           <span><strong>{selectedSessions.length}</strong> {t("projects.tasks")}</span>
@@ -2740,7 +2743,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       </>}
     railBody={<>
         <nav className="sidebar__rail-sessions" aria-label={t("a11y.sessions")}>
-          <SidebarErrorBoundary {...props.recovery}>
+          <SidebarErrorBoundary {...props.recovery} taskList>
           <SortableList
             items={railPinnedEntries}
             getId={(entry) => entry.id}

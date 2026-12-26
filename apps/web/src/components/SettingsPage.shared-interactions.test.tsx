@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { recordSidebarFailure, sidebarDiagnosticOwner } from "../sidebar-diagnostics.js";
 import { translate } from "../i18n.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type LocalePreference, type Theme } from "../model.js";
@@ -564,6 +565,36 @@ describe("shared settings interactions", () => {
     await act(async () => retryResetBtn.click());
     expect(setComposerFollowUpBehavior).toHaveBeenLastCalledWith(DEFAULT_UI_PREFERENCES.composerFollowUpBehavior);
     expect(onSuccess).toHaveBeenCalledWith("Restored default settings");
+  });
+
+  it("keeps local sidebar diagnostics scoped to a paired device even when storage is disabled", async () => {
+    const profile = { id: "original", deviceId: "device", serverId: "node", origin: "https://local.test", name: "Private node" };
+    const owner = sidebarDiagnosticOwner(profile);
+    const peer = sidebarDiagnosticOwner({ ...profile, deviceId: "replacement" });
+    expect(owner).not.toBe(peer);
+    recordSidebarFailure(peer, "Sidebar", new RangeError("unrelated"));
+    const base = controllerFixture();
+    const controller = { ...base, state: { ...base.state, activeProfile: profile } };
+    const container = await render(<DiagnosticSettings controller={controller} snapshot={emptySnapshot()} showHeading={false}
+      runAction={vi.fn()} t={(key, values) => translate("en", key, values)} />);
+    expect(container.textContent).not.toContain("SIDEBAR_RENDER_FAILED");
+    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("disabled"); });
+    try {
+      await act(async () => {
+        recordSidebarFailure(owner, "SidebarRail", new TypeError("private path"));
+        recordSidebarFailure(owner, "SidebarRail", new TypeError("private content"));
+        recordSidebarFailure(owner, "SidebarTaskList", new Proxy({}, { getPrototypeOf() { throw new Error("sensitive"); } }));
+      });
+      expect(container.textContent).toContain("SidebarRail · TypeError × 1");
+      expect(container.textContent).toContain("SidebarTaskList · Unknown × 1");
+      expect(container.textContent).not.toMatch(/RangeError|private|sensitive|No active diagnostics/u);
+    } finally { storage.mockRestore(); }
+    const dismiss = [...container.querySelectorAll("button")].find(button => button.textContent === "Dismiss");
+    await act(async () => required(dismiss ?? null).click());
+    expect(container.textContent).not.toContain("SIDEBAR_RENDER_FAILED");
+    expect(JSON.parse(sessionStorage.getItem("joko.sidebarDiagnostics.v1") ?? "[]")).toEqual([
+      { owner: peer, component: "Sidebar", kind: "RangeError", at: expect.any(Number), count: 1 }
+    ]);
   });
 
   it("commits DiagnosticSettings retentionSeconds on blur, rolls back rejected values, and restores the 7-day default", async () => {

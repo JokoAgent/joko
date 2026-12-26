@@ -356,6 +356,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts src/components/Sidebar.organizer.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.search.test.tsx src/components/SettingsPage.shared-interactions.test.tsx -t 'retries a failed task list|isolates sidebar projection errors|local sidebar diagnostics|DiagnosticSettings retentionSeconds'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'projects a legacy runtime handoff|keeps only the bounded consumption preview'
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"

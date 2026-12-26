@@ -72,6 +72,17 @@ mountedIt("retries a failed sidebar search from the keyboard without remounting 
   expect(await before.evaluate(element => element.isConnected)).toBe(true);
   expect(await editor.textContent()).toContain("Keep my unsent tag notes");
   expect(page.url()).toBe(route);
+  const local = await page.evaluate(() => sessionStorage.getItem("joko.sidebarDiagnostics.v1"));
+  expect(JSON.parse(local ?? "[]")).toEqual([{ owner: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    component: "SidebarTaskList", kind: "Error", at: expect.any(Number), count: 1 }]);
+  await page.goto(new URL("/#/settings/about/diagnostics", page.url()).href);
+  const diagnostics = page.locator("#settings-subsection-diagnostics");
+  await diagnostics.getByText("SIDEBAR_RENDER_FAILED", { exact: true }).waitFor();
+  expect(await diagnostics.textContent()).toContain("SidebarTaskList · Error × 1");
+  expect(await diagnostics.textContent()).not.toContain("Result rendering failed");
+  await diagnostics.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await diagnostics.getByText("SIDEBAR_RENDER_FAILED", { exact: true }).waitFor({ state: "detached" });
+  expect(await page.evaluate(() => sessionStorage.getItem("joko.sidebarDiagnostics.v1"))).toBeNull();
   expect(errors).toEqual([]);
 });
 
