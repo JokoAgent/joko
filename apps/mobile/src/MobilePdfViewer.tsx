@@ -13,6 +13,7 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import pdfJsRuntime from "./pdfjs-runtime.pdfjs";
 import { MobilePdfTransferSession, type MobilePdfChunkFileDriver } from "./mobile-pdf-transfer";
+import type { MobilePdfRangeIndex } from "./mobile-pdf-ranges";
 import {
   buildMobilePdfViewerCommand,
   buildMobilePdfViewerHtml,
@@ -45,6 +46,7 @@ export function MobilePdfViewer({
   locale,
   muted,
   onStatusChange,
+  rangeIndex,
   readerDriver,
   sha256Hex,
   style,
@@ -62,6 +64,7 @@ export function MobilePdfViewer({
   readonly locale: MobileSupportedLocale;
   readonly muted: string;
   readonly onStatusChange?: (status: MobilePdfViewerStatus) => void;
+  readonly rangeIndex?: MobilePdfRangeIndex;
   readonly readerDriver?: MobilePdfChunkFileDriver;
   readonly sha256Hex: string;
   readonly style?: StyleProp<ViewStyle>;
@@ -146,6 +149,7 @@ export function MobilePdfViewer({
       fileName,
       byteSize,
       sha256Hex,
+      rangeIndex,
       driver: readerDriver,
       send(message) {
         if (!mountedRef.current || !resource.ownsRenderer(rendererToken)
@@ -158,7 +162,7 @@ export function MobilePdfViewer({
       if (transferRef.current !== transfer) return;
       failRenderer();
     });
-  }, [byteSize, failRenderer, fileName, instanceId, readerDriver, resource, sha256Hex, uri]);
+  }, [byteSize, failRenderer, fileName, instanceId, rangeIndex, readerDriver, resource, sha256Hex, uri]);
 
   useEffect(() => {
     mountedRef.current = true;

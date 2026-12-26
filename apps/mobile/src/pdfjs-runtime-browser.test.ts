@@ -4,8 +4,11 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { describe, expect, it } from "vitest";
-import { buildMobilePdfViewerCommand, buildMobilePdfViewerHtml, type MobilePdfJsRuntimeBundle } from "./mobile-pdf-viewer";
+import { describe, expect, it, vi } from "vitest";
+import { buildMobilePdfViewerCommand, buildMobilePdfViewerHtml, parseMobilePdfViewerMessage, type MobilePdfJsRuntimeBundle } from "./mobile-pdf-viewer";
+import { MobilePdfPreviewFiles } from "./mobile-pdf-preview";
+import { mobilePdfBlockBytes } from "./mobile-pdf-ranges";
+import { MobilePdfTransferSession } from "./mobile-pdf-transfer";
 
 const require = createRequire(import.meta.url);
 const { JSDOM } = require("jsdom") as {
@@ -21,6 +24,91 @@ const transformer = require(resolve(mobileRoot, "svg-string-transformer.cjs")) a
 };
 
 describe("bundled mobile pdf.js browser runtime", () => {
+  it.skipIf(!process.env["JOKO_BROWSER_EXECUTABLE"]).each([false, true])(
+    "loads only verified local ranges with the bundled parser and rejects changed bridge bytes (tamper=%s)", async tamper => {
+    const bytes = textPdf(2 * 1024 * 1024);
+    const digest = async (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+    const files = new MobilePdfPreviewFiles({
+      async prepare() {},
+      async write(fileName, data) {
+        return { uri: `file:///cache/joko-pdf-preview/${fileName}`, fileName, byteSize: data.length, bytes: data.slice() };
+      },
+      async remove() {}
+    }, digest);
+    const lease = await files.stage("node", "pdf-ranges", "manual.pdf", "application/pdf", await digest(bytes), bytes);
+    const instanceId = lease.leaseId;
+    const browser = await chromium.launch({ executablePath: process.env["JOKO_BROWSER_EXECUTABLE"], headless: true });
+    const close = vi.fn(), offsets: number[] = [], statuses: string[] = [], errors: unknown[] = [];
+    let transfer: MobilePdfTransferSession | undefined;
+    try {
+      const context = await browser.newContext({ viewport: { width: 390, height: 740 } });
+      const page = await context.newPage();
+      const html = buildMobilePdfViewerHtml({ instanceId, locale: "en", title: "manual.pdf",
+        background: "#ffffff", surface: "#f5f5f5", ink: "#111111", muted: "#666666", accent: "#3366ff", border: "#dddddd" }, buildRuntime());
+      const url = "https://joko-pdf.invalid/";
+      await context.route("**/*", route => {
+        if (route.request().url() === url) return route.fulfill({ contentType: "text/html; charset=utf-8", body: html });
+        if (route.request().url() !== url + "favicon.ico") errors.push(route.request().url());
+        return route.abort();
+      });
+      transfer = new MobilePdfTransferSession({
+        ...lease, instanceId, byteSize: lease.localByteSize,
+        driver: { open: async () => ({
+          byteSize: bytes.length, read() { throw new Error("Unexpected whole-file transfer."); }, close,
+          async readBlock(offset, length, identity) {
+            const chunk = bytes.slice(offset, offset + length);
+            expect(await digest(chunk)).toBe(identity);
+            offsets.push(offset);
+            return chunk;
+          }
+        }) },
+        send(message) {
+          const command = JSON.parse(message);
+          if (tamper && command.command === "chunk") {
+            const chunk = Buffer.from(command.base64, "base64");
+            chunk[0] = chunk[0]! ^ 1;
+            command.base64 = chunk.toString("base64");
+          }
+          void page.evaluate(data => window.dispatchEvent(new MessageEvent("message", { data })), JSON.stringify(command))
+            .catch(error => errors.push(String(error)));
+        }
+      });
+      await page.exposeFunction("receivePdfMessage", async (data: string) => {
+        const message = parseMobilePdfViewerMessage(data, instanceId);
+        if (!message) { errors.push(data.slice(0, 100)); return; }
+        if (message.type === "joko-pdf-viewer/status") statuses.push(message.state);
+        if (message.type === "joko-pdf-viewer/ack" || message.type === "joko-pdf-viewer/range") {
+          await transfer!.accept(message).catch(error => errors.push(String(error)));
+        }
+      });
+      await page.addInitScript(() => Object.defineProperty(window, "ReactNativeWebView", {
+        value: { postMessage(value: string) {
+          (window as unknown as { receivePdfMessage: (data: string) => void }).receivePdfMessage(value);
+        } }
+      }));
+      await page.goto(url);
+      await expect.poll(() => statuses).toContain("ready");
+      await transfer.start();
+      await expect.poll(() => ({ errors, state: statuses.at(-1) }), { timeout: 12_000 })
+        .toEqual({ errors: [], state: tamper ? "error" : "complete" });
+      if (tamper) {
+        expect(offsets).toHaveLength(1);
+        expect(statuses).not.toContain("document");
+        expect(await page.locator("canvas").count()).toBe(0);
+      } else {
+        await page.locator("#page-1 .page-text > span").filter({ hasText: "Quartz River" }).waitFor({ state: "visible" });
+        expect(offsets).toContain(0);
+        expect(offsets).toContain(Math.floor((bytes.length - 1) / mobilePdfBlockBytes) * mobilePdfBlockBytes);
+        expect(offsets.length * mobilePdfBlockBytes).toBeLessThan(bytes.length / 2);
+      }
+      expect(errors).toEqual([]);
+      await page.evaluate(data => window.dispatchEvent(new MessageEvent("message", { data })),
+        buildMobilePdfViewerCommand(instanceId, { command: "dispose" }));
+      await transfer.abort();
+      expect(close).toHaveBeenCalledOnce();
+    } finally { await transfer?.abort(); await browser.close(); await files.remove(lease); }
+  }, 35_000);
+
   it("boots its in-thread worker and resolves a real PDF link to its explicit page and point offline", async () => {
     const bundle = buildRuntime();
     const dom = new JSDOM("", { runScripts: "outside-only" });
@@ -198,14 +286,15 @@ function twoPagePdf(): Uint8Array {
   ]);
 }
 
-function textPdf(): Uint8Array {
+function textPdf(unusedBytes = 0): Uint8Array {
   const text = "BT /F1 30 Tf 60 660 Td (Quartz River) Tj ET\n";
   return encodePdf([
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
     `<< /Length ${text.length} >>\nstream\n${text}endstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ...(unusedBytes ? [`<< /Length ${unusedBytes} >>\nstream\n${"x".repeat(unusedBytes)}\nendstream`] : [])
   ]);
 }
 

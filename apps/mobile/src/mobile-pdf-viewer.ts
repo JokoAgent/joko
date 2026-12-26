@@ -2,9 +2,10 @@ import { mobileRadius } from "./mobile-surface-style";
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { mobilePdfBlockBytes, mobilePdfRangeThreshold, validPdfBlockHashes } from "./mobile-pdf-ranges";
 
 export const mobilePdfViewerLimits = {
-  maximumChunkBytes: 128 * 1024,
+  maximumChunkBytes: mobilePdfBlockBytes,
   maximumPageCount: 20_000,
   maximumResidentCanvases: 6,
   pdfJsVersion: "5.7.284",
@@ -34,6 +35,13 @@ export interface MobilePdfViewerAck {
   readonly index: number;
 }
 
+export interface MobilePdfRangeRequest {
+  readonly type: "joko-pdf-viewer/range";
+  readonly instanceId: string;
+  readonly index: number;
+  readonly block: number;
+}
+
 export interface MobilePdfReadingPosition {
   readonly page: number;
   readonly zoomPercent: number;
@@ -45,7 +53,7 @@ interface MobilePdfViewerPosition extends MobilePdfReadingPosition {
   readonly instanceId: string;
 }
 
-export type MobilePdfViewerMessage = MobilePdfViewerStatus | MobilePdfViewerAck | MobilePdfViewerPosition;
+export type MobilePdfViewerMessage = MobilePdfViewerStatus | MobilePdfViewerAck | MobilePdfViewerPosition | MobilePdfRangeRequest;
 
 export interface MobilePdfJsRuntimeBundle {
   readonly version: string;
@@ -60,7 +68,7 @@ export interface MobilePdfJsRuntimeBundle {
 }
 
 export type MobilePdfViewerCommand =
-  | { readonly command: "begin"; readonly byteSize: number; readonly sha256Hex: string }
+  | { readonly command: "begin"; readonly byteSize: number; readonly sha256Hex: string; readonly rangeHashes?: readonly string[] }
   | { readonly command: "chunk"; readonly index: number; readonly offset: number; readonly base64: string }
   | { readonly command: "commit" }
   | { readonly command: "dispose" }
@@ -71,9 +79,10 @@ export function buildMobilePdfViewerCommand(instanceId: string, command: MobileP
   if (command.command === "begin") {
     if (!Number.isSafeInteger(command.byteSize) || command.byteSize < 64
       || command.byteSize > MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES
+      || !validPdfBlockHashes(command.byteSize, command.rangeHashes)
       || !/^[0-9a-f]{64}$/u.test(command.sha256Hex)) throw new Error("The PDF transfer identity is invalid.");
     return JSON.stringify({ type: "joko-pdf-viewer/command", instanceId: exactInstanceId,
-      command: "begin", byteSize: command.byteSize, sha256Hex: command.sha256Hex });
+      command: "begin", byteSize: command.byteSize, sha256Hex: command.sha256Hex, rangeHashes: command.rangeHashes });
   }
   if (command.command === "chunk") {
     const maximumBase64 = Math.ceil(mobilePdfViewerLimits.maximumChunkBytes / 3) * 4;
@@ -101,6 +110,12 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
   try {
     const value = JSON.parse(data) as unknown;
     if (!plainObject(value) || value["instanceId"] !== exactInstanceId) return undefined;
+    if (value["type"] === "joko-pdf-viewer/range") {
+      if (!exactKeys(value, ["type", "instanceId", "block", "index"])
+        || !safeCount(value["index"], 262_144)
+        || !safeCount(value["block"], Math.ceil(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES / mobilePdfBlockBytes) - 1)) return undefined;
+      return { type: "joko-pdf-viewer/range", instanceId: exactInstanceId, block: value["block"] as number, index: value["index"] as number };
+    }
     if (value["type"] === "joko-pdf-viewer/ack") {
       if (!exactKeys(value, ["type", "instanceId", "command", "index"])
         || !pdfAckCommand(value["command"]) || !Number.isSafeInteger(value["index"])
@@ -254,6 +269,7 @@ export function buildMobilePdfViewerHtml({
       var standardFonts = ${standardFonts};
       var resourceCache = Object.create(null);
       var bytes = null;
+      var ranges = null;
       var byteSize = 0;
       var expectedHash = '';
       var expectedChunk = 0;
@@ -344,9 +360,16 @@ export function buildMobilePdfViewerHtml({
         try {
           var value = JSON.parse(data);
           if (!value || value.type !== 'joko-pdf-viewer/command' || value.instanceId !== instanceId) return null;
-          if (value.command === 'begin' && exactKeys(value, ['type','instanceId','command','byteSize','sha256Hex'])
-            && Number.isSafeInteger(value.byteSize) && value.byteSize >= 64 && value.byteSize <= MAX_BYTES
-            && typeof value.sha256Hex === 'string' && /^[0-9a-f]{64}$/.test(value.sha256Hex)) return value;
+          if (value.command === 'begin' && Number.isSafeInteger(value.byteSize) && value.byteSize >= 64 && value.byteSize <= MAX_BYTES
+            && typeof value.sha256Hex === 'string' && /^[0-9a-f]{64}$/.test(value.sha256Hex)) {
+            var keys = ['type','instanceId','command','byteSize','sha256Hex'];
+            if (value.byteSize > ${mobilePdfRangeThreshold}) {
+              keys.push('rangeHashes');
+              if (!Array.isArray(value.rangeHashes) || value.rangeHashes.length !== Math.ceil(value.byteSize / MAX_CHUNK)
+                || !value.rangeHashes.every(function (hash) { return typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash); })) return null;
+            }
+            if (exactKeys(value, keys)) return value;
+          }
           if (value.command === 'chunk' && exactKeys(value, ['type','instanceId','command','index','offset','base64'])
             && Number.isSafeInteger(value.index) && value.index >= 0 && value.index <= 262144
             && Number.isSafeInteger(value.offset) && value.offset >= 0 && typeof value.base64 === 'string'
@@ -726,8 +749,56 @@ export function buildMobilePdfViewerHtml({
         } else previousTap = { number: anchor.number, time: end, x: point.x, y: point.y };
       }, { passive: false, signal: listeners.signal });
       pages.addEventListener('touchcancel', cancelGesture, listenerOptions);
-      async function openDocument(data) {
-        loadingTask = window.pdfjsLib.getDocument({ data: data, cMapUrl: 'embedded-cmaps/', cMapPacked: true,
+      function localRanges(hashes) {
+        // PDF.js can request several intervals concurrently, including a
+        // combined span. Allocate only the active one and verify each aligned
+        // disk block before exposing even part of it to the document parser.
+        var requests = [], active = null, pendingBlock = null, stopped = false;
+        function pump() {
+          if (stopped || disposed || pendingBlock !== null) return;
+          if (!active) {
+            if (!requests.length) return;
+            active = requests.shift();
+            active.data = new Uint8Array(active.end - active.begin);
+          }
+          pendingBlock = Math.floor(active.position / MAX_CHUNK);
+          post({ type: 'joko-pdf-viewer/range', instanceId: instanceId, index: expectedChunk, block: pendingBlock });
+        }
+        return new class extends window.pdfjsLib.PDFDataRangeTransport {
+          constructor() { super(byteSize, null); }
+          requestDataRange(begin, end) {
+            if (stopped || disposed) return;
+            if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || begin >= end || end > byteSize) {
+              this.abort(); emit('error', null); return;
+            }
+            requests.push({ begin: begin, end: end, position: begin });
+            pump();
+          }
+          async accept(command) {
+            if (stopped || disposed) return;
+            var block = pendingBlock;
+            if (!active || block === null || active.checking || command.index !== expectedChunk || command.offset !== block * MAX_CHUNK)
+              throw new Error('Unexpected PDF block.');
+            active.checking = true;
+            var chunk = decodeBase64(command.base64, MAX_CHUNK);
+            if (chunk.length !== Math.min(MAX_CHUNK, byteSize - command.offset) || await sha256(chunk) !== hashes[block])
+              throw new Error('The PDF block failed verification.');
+            if (stopped || disposed) return;
+            var end = Math.min(active.end, command.offset + chunk.length);
+            active.data.set(chunk.subarray(active.position - command.offset, end - command.offset), active.position - active.begin);
+            active.position = end; active.checking = false;
+            pendingBlock = null; expectedChunk++;
+            if (end === active.end) {
+              var complete = active; active = null;
+              this.onDataRange(complete.begin, complete.data);
+            }
+            pump();
+          }
+          abort() { stopped = true; active = null; pendingBlock = null; requests.length = 0; }
+        }();
+      }
+      async function openDocument(input) {
+        loadingTask = window.pdfjsLib.getDocument({ ...input, cMapUrl: 'embedded-cmaps/', cMapPacked: true,
           standardFontDataUrl: 'embedded-fonts/', BinaryDataFactory: EmbeddedBinaryDataFactory,
           useWorkerFetch: false, useSystemFonts: false, useWasm: false, isOffscreenCanvasSupported: false,
           isImageDecoderSupported: false, enableHWA: false, canvasMaxAreaInBytes: 33554432 });
@@ -772,10 +843,11 @@ export function buildMobilePdfViewerHtml({
         var data = bytes; var digest = await sha256(data);
         if (disposed) return;
         if (digest !== expectedHash) throw new Error('The PDF transfer SHA-256 identity changed in the renderer bridge.');
-        ack('commit', expectedChunk - 1); bytes = null; await openDocument(data);
+        ack('commit', expectedChunk - 1); bytes = null; await openDocument({ data: data });
       }
       async function dispose() {
         if (disposed) return; disposed = true; bytes = null; resourceCache = Object.create(null);
+        if (ranges) { ranges.abort(); ranges = null; }
         listeners.abort();
         passwordReply = null; passwordText.value = ''; passwordForm.hidden = true; closeFind(); cancelGesture();
         if (observer) observer.disconnect(); observer = null; renderTasks.forEach(cancelPageRender); renderTasks.clear();
@@ -807,11 +879,24 @@ export function buildMobilePdfViewerHtml({
             emit(currentState, null); return;
           }
           if (command.command === 'begin') {
-            if (bytes || loadingTask || received !== 0) throw new Error('The PDF transfer has already started.');
-            byteSize = command.byteSize; expectedHash = command.sha256Hex; bytes = new Uint8Array(byteSize);
-            expectedChunk = 0; received = 0; emit('receiving', null); ack('begin', -1); return;
+            if (bytes || ranges || loadingTask || received !== 0) throw new Error('The PDF transfer has already started.');
+            byteSize = command.byteSize; expectedHash = command.sha256Hex;
+            expectedChunk = 0; received = 0; emit('receiving', null);
+            if (command.rangeHashes) {
+              ranges = localRanges(command.rangeHashes);
+              ack('begin', -1);
+              void openDocument({ range: ranges, length: byteSize, rangeChunkSize: MAX_CHUNK, disableStream: true, disableAutoFetch: true })
+                .catch(function (error) { ranges?.abort(); emit('error', error); });
+            } else {
+              bytes = new Uint8Array(byteSize); ack('begin', -1);
+            }
+            return;
           }
           if (command.command === 'chunk') {
+            if (ranges) {
+              void ranges.accept(command).catch(function (error) { ranges?.abort(); emit('error', error); });
+              return;
+            }
             if (!bytes || command.index !== expectedChunk || command.offset !== received) throw new Error('The PDF transfer chunk is out of order.');
             var chunk = decodeBase64(command.base64, MAX_CHUNK); if (received + chunk.length > byteSize) throw new Error('The PDF transfer exceeds its declared byte size.');
             bytes.set(chunk, received); received += chunk.length; expectedChunk += 1; ack('chunk', command.index); return;

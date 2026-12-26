@@ -2267,7 +2267,7 @@ jobs:
           test -n "$JOKO_BROWSER_EXECUTABLE"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileFileTextPreview.test.tsx src/MobileMarkdownMessage.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'quotes canonical selected file text'
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/pdfjs-runtime-browser.test.ts src/mobile-pdf-viewer-runtime.test.ts src/MobilePdfViewer.test.tsx src/mobile-pdf-viewer.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-pdf-reader.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/pdfjs-runtime-browser.test.ts src/mobile-pdf-viewer-runtime.test.ts src/MobilePdfViewer.test.tsx src/mobile-pdf-viewer.test.ts src/mobile-pdf-preview.test.ts src/mobile-pdf-transfer.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-pdf-reader.log"
 
       - name: Upload the affected Web chain logs
         if: ${{ matrix.workload == 'browser-regressions' && always() }}

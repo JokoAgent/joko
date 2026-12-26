@@ -14,6 +14,7 @@ import {
   type WorkspaceSearchMatch
 } from "@joko/contracts";
 import type { MobileModelPreviewLease } from "./mobile-model-preview";
+import type { MobilePdfPreviewLease } from "./mobile-pdf-preview";
 import type { MobileFilesPreviewPager } from "./mobile-files-preview-pager";
 import type { MobileAudioMetadataView } from "./mobile-audio-metadata";
 
@@ -97,14 +98,7 @@ export type MobileFilePreview =
     })
   | (MobilePreviewBase & {
       readonly kind: "pdf";
-      readonly mediaType: "application/pdf";
-      readonly leaseId: string;
-      readonly profileId: string;
-      readonly uri: string;
-      readonly fileName: string;
-      readonly localByteSize: number;
-      readonly sha256Hex: string;
-    })
+    } & MobilePdfPreviewLease)
   | (MobilePreviewBase & {
       readonly kind: "model";
     } & MobileModelPreviewLease)

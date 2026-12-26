@@ -5,9 +5,58 @@ import {
   type MobilePdfChunkFileDriver,
   type MobilePdfChunkReader
 } from "./mobile-pdf-transfer";
-import { mobilePdfViewerLimits } from "./mobile-pdf-viewer";
+import { mobilePdfViewerLimits, parseMobilePdfViewerMessage } from "./mobile-pdf-viewer";
+import { mobilePdfBlockBytes } from "./mobile-pdf-ranges";
 
 describe("MobilePdfTransferSession", () => {
+  it("reads only the requested verified blocks in order and rejects stale or out-of-lease requests", async () => {
+    const { input, transfer, close, readBlock, send, request } = rangedFixture();
+    expect(() => new MobilePdfTransferSession({ ...input, rangeIndex: undefined })).toThrow(/source/u);
+    expect(() => new MobilePdfTransferSession({ ...input, rangeIndex: { ...input.rangeIndex, leaseId: "foreign" } })).toThrow(/source/u);
+    expect(() => new MobilePdfTransferSession({ ...input, sha256Hex: "b".repeat(64) })).toThrow(/source/u);
+    expect(parseMobilePdfViewerMessage(JSON.stringify(request(0, 8)), input.instanceId)).toEqual(request(0, 8));
+    for (const invalid of [{ block: -1 }, { block: 1.5 }, { index: -1 }, { uri: input.uri }, { instanceId: "old" }]) {
+      expect(parseMobilePdfViewerMessage(JSON.stringify({ ...request(0, 8), ...invalid }), input.instanceId)).toBeUndefined();
+    }
+    await transfer.start();
+    expect(command(send, 0)).toMatchObject({ command: "begin", rangeHashes: input.rangeIndex.hashes });
+    await transfer.accept({ type: "joko-pdf-viewer/ack", instanceId: input.instanceId, command: "begin", index: -1 });
+    expect(readBlock).not.toHaveBeenCalled();
+    await transfer.accept(request(0, 8));
+    expect(readBlock).toHaveBeenCalledExactlyOnceWith(8 * mobilePdfBlockBytes, 3, input.rangeIndex.hashes[8]);
+    expect(command(send, 1)).toMatchObject({ command: "chunk", index: 0, offset: 8 * mobilePdfBlockBytes, base64: "AQEB" });
+    await transfer.accept(request(1, 0));
+    expect(readBlock).toHaveBeenLastCalledWith(0, mobilePdfBlockBytes, input.rangeIndex.hashes[0]);
+    await expect(transfer.accept(request(1, 0))).rejects.toThrow(/current transfer/u);
+    expect(readBlock).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each(["retire", "overlap", "truncated", "outside"])("retires the exact PDF block reader on %s", async mode => {
+    const { transfer, input, readBlock, close, request, send } = rangedFixture();
+    await transfer.start();
+    await transfer.accept({ type: "joko-pdf-viewer/ack", instanceId: input.instanceId, command: "begin", index: -1 });
+    if (mode === "outside") {
+      await expect(transfer.accept(request(0, 9))).rejects.toThrow(/current transfer/u);
+      expect(readBlock).not.toHaveBeenCalled();
+    } else if (mode === "truncated") {
+      readBlock.mockResolvedValueOnce(new Uint8Array(2));
+      await expect(transfer.accept(request(0, 8))).rejects.toThrow(/incomplete/u);
+    } else {
+      const { promise, resolve } = Promise.withResolvers<Uint8Array>();
+      readBlock.mockImplementationOnce(() => promise);
+      const pending = transfer.accept(request(0, 8));
+      await vi.waitFor(() => expect(readBlock).toHaveBeenCalledOnce());
+      if (mode === "overlap") await expect(transfer.accept(request(1, 0))).rejects.toThrow(/overlapping/iu);
+      else await transfer.abort();
+      resolve(new Uint8Array(3));
+      await pending;
+    }
+    expect(close).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(transfer.done).toBe(true);
+  });
+
   it("streams exact bounded chunks only after ordered acknowledgements and closes after commit", async () => {
     const bytes = Uint8Array.from({ length: mobilePdfViewerLimits.maximumChunkBytes + 5 }, (_, index) => index % 251);
     const fixture = readerFixture(bytes);
@@ -87,6 +136,20 @@ describe("MobilePdfTransferSession", () => {
     expect(() => encodeMobilePdfChunk(new Uint8Array())).toThrow(/budget/u);
   });
 });
+
+function rangedFixture() {
+  const instanceId = "ranged", sha256Hex = "a".repeat(64), byteSize = 8 * mobilePdfBlockBytes + 3;
+  const hashes = Array.from({ length: 9 }, (_, i) => String(i).repeat(64));
+  const send = vi.fn<(value: string) => void>(), close = vi.fn();
+  const readBlock = vi.fn<NonNullable<MobilePdfChunkReader["readBlock"]>>(async (_offset, length) => new Uint8Array(length).fill(1));
+  const input = {
+    instanceId, uri: "file:///cache/joko-pdf-preview/preview-ranged.pdf", fileName: "preview-ranged.pdf", byteSize, sha256Hex,
+    rangeIndex: { leaseId: instanceId, fileSha256Hex: sha256Hex, hashes }, send,
+    driver: { open: async () => ({ byteSize, readBlock, close, read() { throw new Error("Unexpected sequential read."); } }) }
+  };
+  return { input, transfer: new MobilePdfTransferSession(input), send, close, readBlock,
+    request: (index: number, block: number) => ({ type: "joko-pdf-viewer/range" as const, instanceId, index, block }) };
+}
 
 function readerFixture(bytes: Uint8Array) {
   let offset = 0;

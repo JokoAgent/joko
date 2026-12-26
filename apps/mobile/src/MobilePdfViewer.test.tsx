@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobilePdfViewer } from "./MobilePdfViewer";
+import { mobilePdfBlockBytes } from "./mobile-pdf-ranges";
 import type { MobilePdfChunkFileDriver, MobilePdfChunkReader } from "./mobile-pdf-transfer";
 
 const runtime = vi.hoisted(() => {
@@ -231,6 +232,37 @@ describe("MobilePdfViewer", () => {
     expect(bridge.mounts).toBe(3);
     act(() => { bridge.props?.onRenderProcessGone(); });
     expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ state: "error" }));
+  });
+
+  it("reads just the original PDF tail and retires the native handle before a renderer replacement", async () => {
+    const byteSize = 8 * mobilePdfBlockBytes + 1, instanceId = "large", sha256Hex = "f".repeat(64);
+    const close = vi.fn(), read = vi.fn(), readBlock = vi.fn(async () => new Uint8Array([5]));
+    const rangeIndex = { fileSha256Hex: sha256Hex, leaseId: instanceId, hashes: Array.from({ length: 9 }, (_, i) => String(i).repeat(64)) };
+    const ready = { type: "joko-pdf-viewer/status", instanceId, state: "ready",
+      pageCount: 0, currentPage: 0, renderedPages: 0, zoomPercent: 100, error: null };
+    root = createRoot(document.createElement("div"));
+    await act(async () => root!.render(createElement(MobilePdfViewer, {
+      accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize,
+      fileName: "preview-large.pdf", ink: "#111111", instanceId, locale: "en", muted: "#666666",
+      readerDriver: { open: async () => ({ byteSize, readBlock, close, read }) },
+      sha256Hex, rangeIndex, surface: "#f5f5f5", title: "Large", uri: "file:///cache/joko-pdf-preview/preview-large.pdf"
+    })));
+    const retired = bridge.props!;
+    await message(ready);
+    expect(lastCommand()).toMatchObject({ command: "begin", rangeHashes: rangeIndex.hashes });
+    await message({ type: "joko-pdf-viewer/ack", instanceId, command: "begin", index: -1 });
+    expect(read).not.toHaveBeenCalled();
+    expect(readBlock).not.toHaveBeenCalled();
+    const request = { type: "joko-pdf-viewer/range", instanceId, block: 8, index: 0 };
+    await message(request);
+    expect(readBlock).toHaveBeenCalledExactlyOnceWith(8 * mobilePdfBlockBytes, 1, rangeIndex.hashes[8]);
+    expect(lastCommand()).toMatchObject({ command: "chunk", index: 0, offset: 8 * mobilePdfBlockBytes, base64: "BQ==" });
+    expect(close).not.toHaveBeenCalled();
+    act(() => bridge.onResourcePressure());
+    expect(close).toHaveBeenCalledOnce();
+    await act(async () => retired.onMessage({ nativeEvent: { data: JSON.stringify({ ...request, index: 1 }) } }));
+    expect(readBlock).toHaveBeenCalledOnce();
+    expect(lastCommand()).toMatchObject({ command: "dispose", instanceId });
   });
 
   it("aborts transfer on native pressure and rejects retired renderer callbacks", async () => {

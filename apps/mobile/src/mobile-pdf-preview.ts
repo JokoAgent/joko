@@ -1,4 +1,5 @@
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
+import { mobilePdfBlockBytes, mobilePdfRangeThreshold, type MobilePdfRangeIndex } from "./mobile-pdf-ranges";
 import { normalizeMediaType } from "./workspace-files";
 
 export interface MobilePdfPreviewLease {
@@ -9,6 +10,7 @@ export interface MobilePdfPreviewLease {
   readonly mediaType: "application/pdf";
   readonly localByteSize: number;
   readonly sha256Hex: string;
+  readonly rangeIndex?: MobilePdfRangeIndex;
 }
 
 export interface MobilePdfPreviewFileSnapshot {
@@ -38,7 +40,7 @@ export class MobilePdfPreviewFiles {
 
   constructor(
     private readonly driver: MobilePdfPreviewFileDriver = expoMobilePdfPreviewFileDriver,
-    private readonly digestBytes: DigestBytes = sha256Hex
+    private readonly digestBytes: DigestBytes = mobilePdfSha256Hex
   ) {}
 
   async stage(
@@ -75,8 +77,22 @@ export class MobilePdfPreviewFiles {
           throw new Error("The app-owned PDF preview file failed readback verification.");
         }
         signal?.throwIfAborted();
+        // Derive the block identities from the already authenticated snapshot.
+        // The renderer must never trust a digest supplied by a later disk read.
+        let rangeIndex: MobilePdfRangeIndex | undefined;
+        if (snapshot.byteSize > mobilePdfRangeThreshold) {
+          const hashes: string[] = [];
+          for (let offset = 0; offset < snapshot.byteSize; offset += mobilePdfBlockBytes) {
+            const hash = await this.digestBytes(snapshot.bytes.subarray(offset, offset + mobilePdfBlockBytes));
+            signal?.throwIfAborted();
+            if (!/^[0-9a-f]{64}$/u.test(hash)) throw new Error("The PDF range identity is invalid.");
+            hashes.push(hash);
+          }
+          rangeIndex = Object.freeze({ leaseId: exactLeaseId, fileSha256Hex: expectedSha256Hex, hashes: Object.freeze(hashes) });
+        }
         return {
           leaseId: exactLeaseId,
+          ...(rangeIndex && { rangeIndex }),
           profileId: exactProfileId,
           uri: snapshot.uri,
           fileName,
@@ -293,7 +309,7 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.byteLength === right.byteLength && left.every((value, index) => value === right[index]);
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
+export async function mobilePdfSha256Hex(bytes: Uint8Array): Promise<string> {
   const { CryptoDigestAlgorithm, digest } = await import("expo-crypto");
   const value = new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, Uint8Array.from(bytes)));
   return [...value].map((byte) => byte.toString(16).padStart(2, "0")).join("");

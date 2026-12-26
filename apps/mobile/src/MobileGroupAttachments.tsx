@@ -120,7 +120,7 @@ function GroupFilePreview({ group, message, attachment, transport, colors, local
       </View> : preview?.kind === "text" ? <MobileFileTextPreview preview={preview} locale={locale} colors={colors} />
         : preview?.kind === "pdf" ? <MobilePdfViewer style={styles.fileViewer} {...colors} title={attachment.name} locale={locale}
           fileName={preview.pdf.fileName} byteSize={preview.pdf.localByteSize} instanceId={preview.pdf.leaseId}
-          uri={preview.pdf.uri} sha256Hex={preview.pdf.sha256Hex} />
+          uri={preview.pdf.uri} sha256Hex={preview.pdf.sha256Hex} rangeIndex={preview.pdf.rangeIndex} />
         : preview?.kind === "media" ? <MobileMediaPlayer key={preview.media.leaseId} style={styles.fileViewer}
           background={colors.background} border={colors.border} ink={colors.ink} surface={colors.surface}
           instanceId={preview.media.leaseId} kind={preview.media.mediaKind} locale={locale} mediaType={preview.media.mediaType}

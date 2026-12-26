@@ -1,14 +1,17 @@
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
-import { MOBILE_PDF_PREVIEW_ROOT_DIRECTORY } from "./mobile-pdf-preview";
+import { MOBILE_PDF_PREVIEW_ROOT_DIRECTORY, mobilePdfSha256Hex } from "./mobile-pdf-preview";
+import { mobilePdfBlockBytes, validPdfBlockHashes, type MobilePdfRangeIndex } from "./mobile-pdf-ranges";
 import {
   buildMobilePdfViewerCommand,
   mobilePdfViewerLimits,
-  type MobilePdfViewerAck
+  type MobilePdfViewerAck,
+  type MobilePdfRangeRequest
 } from "./mobile-pdf-viewer";
 
 export interface MobilePdfChunkReader {
   readonly byteSize: number;
   read(maximumBytes: number): Uint8Array | Promise<Uint8Array>;
+  readBlock?(offset: number, length: number, sha256Hex: string): Promise<Uint8Array>;
   close(): void | Promise<void>;
 }
 
@@ -18,7 +21,8 @@ export interface MobilePdfChunkFileDriver {
 
 export class MobilePdfTransferSession {
   #reader?: MobilePdfChunkReader;
-  #state: "idle" | "opening" | "begin" | "chunk" | "commit" | "done" | "aborted" = "idle";
+  #state: "idle" | "opening" | "begin" | "range" | "chunk" | "commit" | "done" | "aborted" = "idle";
+  #readingBlock = false;
   #offset = 0;
   #nextIndex = 0;
   #pendingIndex = -1;
@@ -30,6 +34,7 @@ export class MobilePdfTransferSession {
     readonly fileName: string;
     readonly byteSize: number;
     readonly sha256Hex: string;
+    readonly rangeIndex?: MobilePdfRangeIndex;
     readonly send: (message: string) => void;
     readonly driver?: MobilePdfChunkFileDriver;
   }) {
@@ -39,6 +44,8 @@ export class MobilePdfTransferSession {
       || input.fileName !== `preview-${input.instanceId}.pdf`
       || !Number.isSafeInteger(input.byteSize) || input.byteSize < 64
       || input.byteSize > MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES
+      || !validPdfBlockHashes(input.byteSize, input.rangeIndex?.hashes)
+      || input.rangeIndex && (input.rangeIndex.leaseId !== input.instanceId || input.rangeIndex.fileSha256Hex !== input.sha256Hex)
       || !/^[0-9a-f]{64}$/u.test(input.sha256Hex) || typeof input.send !== "function") {
       throw new Error("The PDF transfer source is invalid.");
     }
@@ -66,7 +73,8 @@ export class MobilePdfTransferSession {
       this.input.send(buildMobilePdfViewerCommand(this.input.instanceId, {
         command: "begin",
         byteSize: this.input.byteSize,
-        sha256Hex: this.input.sha256Hex
+        sha256Hex: this.input.sha256Hex,
+        rangeHashes: this.input.rangeIndex?.hashes
       }));
     } catch (error) {
       await this.abort();
@@ -74,8 +82,14 @@ export class MobilePdfTransferSession {
     }
   }
 
-  accept(ack: MobilePdfViewerAck): Promise<void> {
-    const operation = this.#tail.then(() => this.#accept(ack)).catch(async (error: unknown) => {
+  accept(message: MobilePdfViewerAck | MobilePdfRangeRequest): Promise<void> {
+    if (this.done) return Promise.resolve();
+    if (message.type === "joko-pdf-viewer/range") {
+      if (this.#readingBlock) return this.abort().then(() => { throw new Error("Overlapping PDF range requests."); });
+      this.#readingBlock = true;
+    }
+    const operation = this.#tail.then(() => message.type === "joko-pdf-viewer/range"
+      ? this.#sendBlock(message) : this.#accept(message)).catch(async (error: unknown) => {
       await this.abort();
       throw error;
     });
@@ -96,6 +110,10 @@ export class MobilePdfTransferSession {
     if (ack.instanceId !== this.input.instanceId) throw await this.#fail("The PDF viewer acknowledged another transfer.");
     if (this.#state === "begin") {
       if (ack.command !== "begin" || ack.index !== -1) throw await this.#fail("The PDF viewer begin acknowledgement is invalid.");
+      if (this.input.rangeIndex) {
+        this.#state = "range";
+        return;
+      }
       await this.#sendNext();
       return;
     }
@@ -117,6 +135,25 @@ export class MobilePdfTransferSession {
       return;
     }
     throw await this.#fail("The PDF viewer acknowledged an inactive transfer.");
+  }
+
+  async #sendBlock(request: MobilePdfRangeRequest): Promise<void> {
+    if (this.done) return;
+    const reader = this.#reader;
+    const hash = this.input.rangeIndex?.hashes[request.block];
+    if (this.#state !== "range" || !reader?.readBlock || !hash || request.instanceId !== this.input.instanceId
+      || !Number.isSafeInteger(request.block) || request.block < 0 || request.index !== this.#nextIndex) {
+      throw new Error("The PDF range request is outside the current transfer.");
+    }
+    const offset = request.block * mobilePdfBlockBytes;
+    const length = Math.min(mobilePdfBlockBytes, this.input.byteSize - offset);
+    const chunk = await reader.readBlock(offset, length, hash);
+    if (this.done || this.#reader !== reader) return;
+    if (!(chunk instanceof Uint8Array) || chunk.byteLength !== length) throw new Error("The PDF range is incomplete.");
+    this.#readingBlock = false;
+    this.input.send(buildMobilePdfViewerCommand(this.input.instanceId, {
+      command: "chunk", index: this.#nextIndex++, offset, base64: encodeMobilePdfChunk(chunk)
+    }));
   }
 
   async #sendNext(): Promise<void> {
@@ -191,6 +228,18 @@ const expoMobilePdfChunkFileDriver: MobilePdfChunkFileDriver = {
           throw new Error("The PDF transfer read request is invalid.");
         }
         return handle.readBytes(maximumBytes);
+      },
+      async readBlock(offset, length, hash) {
+        if (closed || handle.size !== expectedByteSize || offset < 0 || offset % mobilePdfBlockBytes !== 0
+          || length < 1 || length !== Math.min(mobilePdfBlockBytes, expectedByteSize - offset)) {
+          throw new Error("The PDF range no longer belongs to the original file.");
+        }
+        handle.offset = offset;
+        const chunk = handle.readBytes(length);
+        if (chunk.byteLength !== length || await mobilePdfSha256Hex(chunk) !== hash) {
+          throw new Error("The original PDF range changed.");
+        }
+        return chunk;
       },
       close() {
         if (closed) return;

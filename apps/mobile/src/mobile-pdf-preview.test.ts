@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { mobilePdfBlockBytes, mobilePdfRangeThreshold } from "./mobile-pdf-ranges";
 import {
   MobilePdfPreviewFiles,
   inspectMobilePdfPreviewBytes,
@@ -44,6 +45,42 @@ describe("mobile PDF preview bytes", () => {
 });
 
 describe("MobilePdfPreviewFiles", () => {
+  it.each([0, 1])("binds ranges to the verified readback only above one MiB (+%i)", async extra => {
+    const bytes = pdfBytes("1.7", mobilePdfRangeThreshold + extra - pdfBytes().length);
+    expect(bytes.byteLength).toBe(mobilePdfRangeThreshold + extra);
+    const fixture = filesFixture(bytes);
+    const sizes: number[] = [];
+    const digest = "f".repeat(64);
+    const files = new MobilePdfPreviewFiles(fixture.driver, async data => {
+      sizes.push(data.length);
+      return data.length === bytes.length ? digest : data.length.toString(16).padStart(64, "0");
+    });
+    const lease = await files.stage("profile", "file", "reader.pdf", "application/pdf", digest, bytes);
+    expect(sizes.slice(0, 2)).toEqual([bytes.length, bytes.length]);
+    if (!extra) {
+      expect(sizes).toHaveLength(2);
+      expect(lease.rangeIndex).toBeUndefined();
+    } else {
+      expect(sizes.slice(2)).toEqual([...Array(8).fill(mobilePdfBlockBytes), 1]);
+      expect(lease.rangeIndex).toMatchObject({ fileSha256Hex: digest, leaseId: "file" });
+      expect(lease.rangeIndex?.hashes.at(-1)).toBe("1".padStart(64, "0"));
+    }
+  });
+
+  it("removes the original lease if the owner retires while indexing a large PDF", async () => {
+    const bytes = pdfBytes("1.7", mobilePdfRangeThreshold);
+    const fixture = filesFixture(bytes);
+    const owner = new AbortController();
+    const digest = "a".repeat(64);
+    const files = new MobilePdfPreviewFiles(fixture.driver, async data => {
+      if (data.length === mobilePdfBlockBytes) owner.abort();
+      return digest;
+    });
+    await expect(files.stage("node", "retired", "reader.pdf", "application/pdf", digest, bytes, owner.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fileName: "preview-retired.pdf" }));
+  });
+
   it("writes one controlled lease and verifies exact readback", async () => {
     const bytes = pdfBytes();
     const fixture = filesFixture(bytes);
@@ -99,10 +136,10 @@ function filesFixture(bytes: Uint8Array, readback = bytes, afterWrite?: () => vo
   return { driver, prepare, write, remove };
 }
 
-function pdfBytes(version = "1.7"): Uint8Array {
+function pdfBytes(version = "1.7", padding = 0): Uint8Array {
   const body = `%PDF-${version}\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\n`;
   const xref = new TextEncoder().encode(body).byteLength;
-  return new TextEncoder().encode(`${body}xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000060 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new TextEncoder().encode(`${body}xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000060 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\n${" ".repeat(padding)}startxref\n${xref}\n%%EOF\n`);
 }
 
 function xrefStreamPdfBytes(): Uint8Array {
