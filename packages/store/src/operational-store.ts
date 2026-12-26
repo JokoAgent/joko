@@ -27315,10 +27315,8 @@ function remoteWorkspaceRoot(value: string): string {
     typeof value !== "string" ||
     value.length === 0 ||
     value.length > 16_384 ||
-    value !== value.trim() ||
     !value.startsWith("/") ||
-    value.includes("\0") ||
-    /[\r\n]/u.test(value)
+    /[\u0000-\u001f\u007f]/u.test(value)
   ) {
     throw new StoreError("Remote workspace root must be an absolute POSIX path.");
   }
@@ -27342,9 +27340,8 @@ function remoteNativePath(value: string, paths: PlatformPath): string {
     typeof value !== "string" ||
     value.length < 2 ||
     value.length > 32_768 ||
-    value !== value.trim() ||
-    value.includes("\0") ||
-    /[\r\n]/u.test(value) ||
+    (paths === path.win32 && value !== value.trim()) ||
+    /[\u0000-\u001f\u007f]/u.test(value) ||
     !strictHostAbsolute(value, paths) ||
     paths.normalize(value) !== value ||
     paths.parse(value).root === value

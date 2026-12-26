@@ -29,6 +29,17 @@ import { createConnectServices } from "./connect-services.js";
 import { SessionHost } from "./session-host.js";
 
 describe("RemoteWorkspaceService", () => {
+  it("checks Git against the exact SSH directory with a trailing space instead of its sibling", async () => {
+    let reported = "/workspace ";
+    const { workspaces, files } = await memoryWorkspaceFixture({ open: async request => new CompletedRemoteProcess({
+      stdout: request.args.includes("--show-toplevel") ? reported + "\n" : request.args.includes("symbolic-ref") ? "main\n" : "a".repeat(40) + "\n"
+    }) }, undefined, reported);
+    await files.mkdir("/workspace", { recursive: true });
+    await expect(workspaces.gitHead("workspace")).resolves.toMatchObject({ repository: true, branch: "main" });
+    reported = "/workspace";
+    await expect(workspaces.gitHead("workspace")).rejects.toThrow();
+  });
+
   it("routes bounded files, CAS mutations, search, and Git state through owner-scoped transports", async () => {
     const files = new MemoryRemoteFiles();
     await files.mkdir("/workspace", { recursive: true });
@@ -684,10 +695,11 @@ describe("RemoteWorkspaceService", () => {
   });
 });
 
-async function memoryWorkspaceFixture(processes: RemoteProcessTransportPort = { open: async () => new CompletedRemoteProcess({}) }, mutationIdentity?: string) {
-  const files = new MemoryRemoteFiles(); await files.mkdir("/workspace", { recursive: true });
+async function memoryWorkspaceFixture(processes: RemoteProcessTransportPort = { open: async () => new CompletedRemoteProcess({}) },
+  mutationIdentity?: string, root = "/workspace") {
+  const files = new MemoryRemoteFiles(); await files.mkdir(root, { recursive: true });
   const binding: Extract<import("@joko/core").RemoteWorkspaceBinding, { kind: "ssh" }> = {
-    kind: "ssh", hostTargetId: "target", hostId: "host", workspaceRoot: "/workspace"
+    kind: "ssh", hostTargetId: "target", hostId: "host", workspaceRoot: root
   };
   const capture = vi.fn(async (binding: Extract<import("@joko/core").RemoteWorkspaceBinding, { kind: "ssh" }>) => ({
     kind: "ssh" as const, binding, executionIdentity: binding.hostId, authorityIdentity: "route", pathStyle: "posix" as const,
@@ -696,7 +708,7 @@ async function memoryWorkspaceFixture(processes: RemoteProcessTransportPort = { 
   }));
   const router = { workspace: capture, files: capture } as unknown as RemoteExecutionRouter;
   const remote = new RemoteWorkspaceService(router), workspaces = new WorkspaceService({ remoteDelegate: remote });
-  const registration = { id: "workspace", root: "/workspace", displayName: "Remote", trusted: true, remote: { targetId: "target", binding } };
+  const registration = { id: "workspace", root, displayName: "Remote", trusted: true, remote: { targetId: "target", binding } };
   await workspaces.register(registration);
   return { files, processes, capture, remote, workspaces, registration };
 }

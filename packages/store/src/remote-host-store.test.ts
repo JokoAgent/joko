@@ -150,6 +150,21 @@ describe("owner-scoped Remote Host persistence", () => {
       .toMatchObject({ autoConnect: false, autoConnectRevision: 1n });
   });
 
+  it("preserves a literal SSH directory with trailing spaces after restart and rejects noncanonical paths", () => {
+    const fixture = createFixture();
+    const source = createHost(fixture.store, { targetId: "target-a", id: "build-box" });
+    const binding = { kind: "ssh" as const, hostTargetId: source.targetId, hostId: source.id, workspaceRoot: "/srv/repo " };
+    const target = fixture.store.getTarget("target-b").descriptor;
+    for (const workspaceRoot of [" /srv/repo", "/srv/../repo", "/srv//repo", "/srv/repo\n", "/srv/repo\0"]) {
+      expect(() => fixture.store.upsertTarget({ ...target, remoteWorkspace: { ...binding, workspaceRoot } })).toThrow();
+    }
+    fixture.store.upsertTarget({ ...target, remoteWorkspace: binding });
+    fixture.store.createSession(sessionDescriptor({ id: "exact-ssh", targetId: target.id, remoteWorkspace: binding }));
+    const reopened = fixture.reopen();
+    expect(reopened.getTarget(target.id).descriptor.remoteWorkspace).toEqual(binding);
+    expect(reopened.getSession("exact-ssh").descriptor.remoteWorkspace).toEqual(binding);
+  });
+
   it("retains a shared Host's source identity and blocks deletion while another Target or Session uses it", () => {
     const fixture = createFixture();
     const source = createHost(fixture.store, { targetId: "target-a", id: "shared" });

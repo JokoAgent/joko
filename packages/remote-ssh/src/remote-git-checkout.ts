@@ -576,9 +576,10 @@ function metadata(cwd) {
     }
     fail(found?'SOURCE_UNSAFE':'NOT_GIT_REPOSITORY');
   }
-  const root=gitPath(cwd,probe.stdout.trim());
-  const common=gitPath(cwd,out(cwd,['rev-parse','--git-common-dir']));
-  const dir=gitPath(cwd,out(cwd,['rev-parse','--git-dir']));
+  const pathLine=value=>value.replace(/\r?\n$/, '');
+  const root=gitPath(cwd,pathLine(probe.stdout));
+  const common=gitPath(cwd,pathLine(git(cwd,['rev-parse','--git-common-dir']).toString('utf8')));
+  const dir=gitPath(cwd,pathLine(git(cwd,['rev-parse','--git-dir']).toString('utf8')));
   const commonStat=fs.statSync(common,{bigint:true}),dirStat=fs.statSync(dir,{bigint:true});
   if(!commonStat.isDirectory()||!dirStat.isDirectory()) fail('SOURCE_UNSAFE');
   const head=out(cwd,['rev-parse','--verify','HEAD^{commit}']);

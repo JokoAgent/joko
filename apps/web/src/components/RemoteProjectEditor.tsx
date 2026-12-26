@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
 import { nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix } from "@joko/contracts";
+import { sshLabel } from "../ssh-path.js";
 import type { AppController } from "../controller.js";
 import type {
   AppSnapshot,
@@ -98,7 +99,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
   const [selectedSourceKey, setSelectedSourceKey] = useState<string>();
   const [backendId, setBackendId] = useState("");
   const [mode, setMode] = useState<"existing" | "browse">("existing");
-  const [path, setPath] = useState("");
+  const [{ value: path, typed }, setPath] = useState({ value: "", typed: false });
   const [selectedExistingKey, setSelectedExistingKey] = useState<string>();
   const [browser, setBrowser] = useState<BrowserState>();
   const [deviceRecent, setDeviceRecent] = useState<DeviceRecentState>();
@@ -174,7 +175,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
   const resetChoice = (): void => {
     clearInspection();
     closeBrowser();
-    setPath("");
+    setPath({ value: "", typed: false });
     setSelectedExistingKey(undefined);
   };
 
@@ -282,6 +283,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
     const abort = new AbortController();
     browserAbortRef.current = abort;
     const sourceKey = selected.key;
+    const draftVersion = draftVersionRef.current;
     setBrowser({ owner, sourceKey, requestedPath, status: "loading" });
     const request = selected.kind === "ssh"
       ? controller.listRemoteHostDirectories(selected.host.targetId, selected.host.id,
@@ -293,8 +295,10 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
       if (result === undefined || !isCurrent(abort, owner, sourceKey) || !currentSource(selected)
         || !listingMatchesSource(result.listing, result.source)) return;
       const { listing } = result;
-      setPath(listing.path);
-      setSelectedExistingKey(undefined);
+      if (draftVersion === draftVersionRef.current) {
+        setPath({ value: listing.path, typed: false });
+        setSelectedExistingKey(undefined);
+      }
       setBrowser({ owner, sourceKey, requestedPath, status: "ready", listing });
     }).catch((cause: unknown) => {
       if (isCurrent(abort, owner, sourceKey)) setBrowser({ owner, sourceKey, requestedPath, status: "error",
@@ -343,7 +347,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
   const addProject = (explicitPath?: string): void => {
     if (owner === undefined || selected === undefined || !currentSource(selected) || busy
       || !backends.some((backend) => backend.id === backendId)) return;
-    const workspacePath = (explicitPath ?? path).trim();
+    const workspacePath = explicitPath === undefined ? candidatePath : selected.kind === "ssh" ? explicitPath : explicitPath.trim();
     if (!validPathForSource(selected, workspacePath)) return;
     const existing = findExisting(workspacePath);
     if (existing !== undefined) { chooseExisting(existing); return; }
@@ -374,7 +378,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
       const missingDirectory = inspection.kind === "missing";
       const draft: RemoteProjectDraft = source.kind === "ssh"
         ? {
-            backendId, name: projectName(inspection.path),
+            backendId, name: sshLabel(projectName(inspection.path)),
             hostTargetId: source.host.targetId, hostId: source.host.id,
             expectedHostTargetRevision: source.targetRevision, expectedHostRevision: source.host.revision,
             workspacePath: inspection.path, createIfMissing: missingDirectory
@@ -391,13 +395,17 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
       if (isCurrent(abort, owner, sourceKey)) setInspecting(false);
     });
   };
+  // An SSH listing may contain two distinct siblings named "repo" and "repo ".
+  // Only strip padding from a manually entered path.
+  const candidatePath = selected?.kind === "ssh" && !typed ? path : path.trim();
+  const label = (value: string) => selected?.kind === "ssh" ? sshLabel(value) : value;
   const handlePathKey = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
-      browsePath(path.trim());
+      browsePath(candidatePath);
     }
   };
-  const valid = selected !== undefined && currentSource(selected) && validPathForSource(selected, path.trim())
+  const valid = selected !== undefined && currentSource(selected) && validPathForSource(selected, candidatePath)
     && backends.some((backend) => backend.id === backendId);
   const sourceIsDevice = selected?.kind === "devicePeer";
   const recentLoading = sourceIsDevice && visibleRecent?.status === "loading";
@@ -413,7 +421,7 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
     }}>
       {visibleMissing !== undefined ? <>
         <p role="status">{t(sourceIsDevice ? "remoteProject.missingDeviceBody" : "remoteProject.missingBody")}</p>
-        <p className="project-editor__browser-location"><strong>{visibleMissing.draft.workspacePath}</strong></p>
+        <p className="project-editor__browser-location"><strong>{label(visibleMissing.draft.workspacePath)}</strong></p>
         {error !== undefined && <p role="alert" className="project-card__error">{error}</p>}
         <div className="modal__actions">
           <Button data-remote-project-missing-cancel="" disabled={saving} onClick={() => setMissing(undefined)}>{t("common.cancel")}</Button>
@@ -460,9 +468,9 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
                 <Button disabled={busy} onClick={openBrowse}>{t("remoteProject.browse")}</Button>
               </div> : <ul className="project-editor__browser-list">{existingItems.map((item) => <li key={item.key}>
                 <button type="button" disabled={busy} aria-current={selectedExistingKey === item.key ? "true" : undefined}
-                  onClick={() => { clearInspection(); setSelectedExistingKey(item.key); setPath(item.path); }}
+                  onClick={() => { clearInspection(); setSelectedExistingKey(item.key); setPath({ value: item.path, typed: false }); }}
                   onDoubleClick={() => item.target === undefined ? addProject(item.path) : chooseExisting(item.target)}>
-                  {item.name} · {item.path}{item.availability === "missing" ? ` · ${t("remoteProject.missing")}` : ""}
+                  {label(item.name)} · {label(item.path)}{item.availability === "missing" ? ` · ${t("remoteProject.missing")}` : ""}
                 </button>
               </li>)}</ul>}
           </section> : <div className="project-editor__browser">
@@ -470,19 +478,19 @@ export function RemoteProjectEditor({ open, controller, snapshot, initialBackend
             <label className="field"><span>{t("settings.remoteHosts.workspaceRoot")}</span>
               <div className="project-editor__path"><input id="remote-project-path" required value={path} disabled={busy}
                 placeholder={sourceIsDevice ? t("remoteProject.devicePathPlaceholder") : "~/project"} onKeyDown={handlePathKey}
-                onChange={(event) => { clearInspection(); setSelectedExistingKey(undefined); setPath(event.target.value); }} />
-                <Button disabled={busy} onClick={() => browsePath(path.trim())}>{t("remoteProject.refresh")}</Button></div>
+                onChange={(event) => { clearInspection(); setSelectedExistingKey(undefined); setPath({ value: event.target.value, typed: true }); }} />
+                <Button disabled={busy} onClick={() => browsePath(candidatePath)}>{t("remoteProject.refresh")}</Button></div>
             </label>
-            <div className="project-editor__browser-location"><strong>{visibleBrowser?.listing?.path || visibleBrowser?.requestedPath
-              || t(sourceIsDevice ? "remoteProject.deviceHome" : "settings.remoteHosts.browseHome")}</strong></div>
+            <div className="project-editor__browser-location"><strong>{label(visibleBrowser?.listing?.path || visibleBrowser?.requestedPath
+              || t(sourceIsDevice ? "remoteProject.deviceHome" : "settings.remoteHosts.browseHome"))}</strong></div>
             {visibleBrowser?.status === "loading" ? <p role="status">{t("common.loading")}</p>
               : visibleBrowser?.status === "error" ? <p role="alert">{visibleBrowser.error}</p>
               : <>
                 {visibleBrowser?.listing?.directories.length === 0 && <p role="status">{t("settings.remoteHosts.browseEmpty")}</p>}
-                <ul className="project-editor__browser-list">{visibleBrowser?.listing?.directories.map((entry) => <li key={entry.path}>
+                <ul className="project-editor__browser-list">{visibleBrowser?.listing?.directories.map((entry) => <li key={JSON.stringify([entry.path, entry.name])}>
                   <button type="button" aria-current={path === entry.path ? "true" : undefined}
-                    onClick={() => { clearInspection(); setSelectedExistingKey(undefined); setPath(entry.path); }}
-                    onDoubleClick={() => browsePath(entry.path)}>{entry.name}</button>
+                    onClick={() => { clearInspection(); setSelectedExistingKey(undefined); setPath({ value: entry.path, typed: false }); }}
+                    onDoubleClick={() => browsePath(entry.path)}>{label(entry.name)}</button>
                 </li>)}</ul>
                 {visibleBrowser?.listing?.truncated && <p role="status">{t("settings.remoteHosts.browseTruncated")}</p>}
               </>}

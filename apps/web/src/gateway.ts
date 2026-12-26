@@ -3820,9 +3820,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (typeof expectedRevision !== "bigint" || expectedRevision < 1n) {
       throw new GatewayError("A current Target revision is required.");
     }
-    const remoteWorkspaceRoot = patch.workspaceLocation?.kind === "remote"
-      ? patch.workspaceLocation.workspaceRoot.trim()
-      : undefined;
+    const root = patch.workspaceLocation?.kind === "remote" ? patch.workspaceLocation.workspaceRoot : undefined;
+    // Older text callers pad the whole input. A canonical absolute path is
+    // already the exact SSH identity, including any final spaces.
+    const remoteWorkspaceRoot = root?.startsWith("/") ? root : root?.trim();
     if (remoteWorkspaceRoot === "") {
       throw new GatewayError("A remote workspace root is required.");
     }

@@ -220,6 +220,28 @@ it("browses the selected SSH Host's typed home path and child, then only prefill
   }, 1n);
 });
 
+it("keeps an SSH directory selected with a trailing space through another browse and bind", async () => {
+  const fixture = await mountSettings();
+  await fixture.publish([{ ...host(), revision: 4n, trust: { algorithm: "ssh-ed25519", sha256Fingerprint: "SHA256:test", pinnedAt: 1 },
+    status: { state: "ready" as const, changedAt: 2 } }]);
+  const list = vi.mocked(fixture.controller.listRemoteHostDirectories);
+  list.mockImplementation(async (targetId, hostId, targetRevision, hostRevision, path) => ({
+    targetId, hostId, targetRevision, hostRevision, path: path || "/srv", parentPath: path ? "/srv" : "/", truncated: false,
+    directories: path ? [] : ["project", "project "].map(name => ({ name, path: "/srv/" + name }))
+  }));
+  await act(async () => button("Browse SSH Host").click());
+  await act(async () => button('"project "').click());
+  await act(async () => button("Use this directory").click());
+  expect(input("Remote workspace path").value).toBe("/srv/project ");
+  await act(async () => button("Browse SSH Host").click());
+  expect(list).toHaveBeenLastCalledWith("target-one", "build-box", 1n, 4n, "/srv/project ", expect.any(AbortSignal));
+  await act(async () => button("Use this directory").click());
+  await act(async () => button("Use remote workspace").click());
+  expect(fixture.controller.updateTarget).toHaveBeenCalledWith("target-one", {
+    workspaceLocation: { kind: "remote", hostId: "build-box", workspaceRoot: "/srv/project " }
+  }, 1n);
+});
+
 it("retires a delayed SSH directory listing when the selected Host revision changes", async () => {
   const fixture = await mountSettings();
   const ready = { ...host(), revision: 4n, trust: { algorithm: "ssh-ed25519", sha256Fingerprint: "SHA256:test", pinnedAt: 1 }, status: { state: "ready" as const, changedAt: 2 } };

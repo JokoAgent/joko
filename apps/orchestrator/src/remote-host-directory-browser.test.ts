@@ -7,6 +7,23 @@ import { inspectRemoteHostDirectory, listRemoteHostDirectories, validateRemoteHo
 const signal = new AbortController().signal;
 const stat = { kind: "directory" as const, size: 0, modifiedAt: 0, mode: 0o755 };
 
+it("keeps literal SSH siblings distinct through listing, selection and inspection", async () => {
+  const files = {
+    realpath: vi.fn(async (path: string) => path === "." ? "/srv" : path),
+    stat: vi.fn(async () => stat),
+    list: vi.fn(async (path: string) => (path === "/" ? ["srv"] : path === "/srv" ? ["repo", "repo ", "  "] : [])
+      .map(name => ({ name, kind: "directory" as const })))
+  } as unknown as RemoteFileTransportPort;
+  const listing = await listRemoteHostDirectories(files, "~", signal, () => undefined);
+  expect(listing.directories).toHaveLength(3);
+  for (const name of ["repo", "repo ", "  "]) {
+    const path = "/srv/" + name;
+    expect(listing.directories).toContainEqual({ name, path });
+    await expect(inspectRemoteHostDirectory(files, path, signal, () => undefined)).resolves.toEqual({ kind: "directory", path });
+    await expect(listRemoteHostDirectories(files, path, signal, () => undefined)).resolves.toMatchObject({ path, parentPath: "/srv" });
+  }
+});
+
 it("starts at the SSH home, lists only directories, resolves directory links, and preserves parent navigation", async () => {
   const files = {
     realpath: vi.fn(async (path: string) => path === "." ? "/home/maker" : path === "/home/maker/shared" ? "/srv/shared" : path),

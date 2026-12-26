@@ -335,6 +335,12 @@ describe("Remote Host gateway", () => {
     expect(requests.find((request) => request.method === "submitOperation")?.input.mutation.preconditions).toMatchObject([{
       entity: { kind: EntityKind.TARGET, id: "target-one" }, expectedRevision: { value: 7n }
     }]);
+    await gateway.updateTarget("target-one", {
+      workspaceLocation: { kind: "remote", hostId: "build-box", workspaceRoot: "/srv/project " }
+    }, 7n);
+    expect(requests.filter(request => request.method === "submitOperation").at(-1)?.input.mutation.payload).toMatchObject({
+      case: "updateTarget", value: { location: { kind: { case: "sshHost", value: { workspaceRootDisplay: "/srv/project " } } } }
+    });
     gateway.disconnect();
   });
 

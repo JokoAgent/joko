@@ -1798,7 +1798,7 @@ async function requireRemoteGitRoot(registration: WorkspaceRegistration, transpo
     if (allowMissing) return false;
     throw new WorkspaceGitReviewError("Remote workspace is not a Git repository.", "unsupported");
   }
-  const paths = pathApi(registration), reported = paths.normalize(probe.stdout.trim());
+  const paths = pathApi(registration), reported = paths.normalize(probe.stdout.replace(/\r?\n$/u, ""));
   if (!paths.isAbsolute(reported) || await transports.files.realpath(reported) !== registration.root) {
     throw new WorkspaceGitReviewError("Detected remote Git repository extends outside the workspace boundary.", "unsupported");
   }

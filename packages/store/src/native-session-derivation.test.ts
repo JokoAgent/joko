@@ -263,6 +263,20 @@ describe("native derivation receipts", () => {
     expect(f.store.findNativeSessionDerivation(input.operationId)?.state).toBe("product_adopted");
   });
 
+  it("reopens the exact SSH checkout intent when its source directory ends in a space", () => {
+    const root = "/srv/project ";
+    const f = fixture(true, root);
+    const claimed = f.claim("literal-remote-worktree");
+    const remoteWorkspace = f.store.getTarget("workspace").descriptor.remoteWorkspace!;
+    const plan = { ...remotePlan(f, claimed, "a".repeat(40),
+      "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"), repositoryRoot: root };
+    const attempt = { ...f.attempt({ ...claimed, effectiveWorkspaceRoot: plan.path, remoteWorkspace, worktree: undefined }),
+      remoteWorktreePlan: plan };
+    f.store.prepareNativeSessionDerivation(attempt);
+    f.reopen();
+    expect(f.store.findNativeSessionDerivation(claimed.operationId)?.remoteWorktreePlan).toEqual(plan);
+  });
+
   it("persists remote checkout intent before effect and adopts only the inspected exact lease", () => {
     const f = fixture(true);
     const claimed = f.claim("remote-worktree");
@@ -875,7 +889,7 @@ function remotePeerPlan(
   };
 }
 
-function fixture(remote: boolean | "device_peer" = false) {
+function fixture(remote: boolean | "device_peer" = false, sshRoot = "/srv/repository/project") {
   const directory = mkdtempSync(path.join(tmpdir(), "joko-derivation-store-"));
   const databasePath = path.join(directory, "operational.sqlite");
   let store = new OperationalStore(databasePath);
@@ -884,7 +898,7 @@ function fixture(remote: boolean | "device_peer" = false) {
     instanceGeneration: 0, health: "healthy", installationState: "installed", authenticationState: "not_required",
     capabilities: new Map(), models: [], tools: [], diagnostics: [] });
   const remoteWorkspace = remote === true
-    ? { kind: "ssh" as const, hostTargetId: "workspace", hostId: "ssh", workspaceRoot: "/srv/repository/project" }
+    ? { kind: "ssh" as const, hostTargetId: "workspace", hostId: "ssh", workspaceRoot: sshRoot }
     : remote === "device_peer"
       ? { kind: "device_peer" as const, controllerDeviceId: "controller-device",
           targetDeviceId: "peer-device", workspaceRoot: "D:\\peer\\project" }

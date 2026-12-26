@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { Download, Fingerprint, Link2, Package, Pencil, Plug, PlugZap, RefreshCw, Server, Trash2 } from "lucide-react";
 import { projectHomeDirectorySuffix } from "@joko/contracts";
+import { sshLabel } from "../ssh-path.js";
 
 import type { AppController } from "../controller.js";
 import type {
@@ -366,6 +367,7 @@ interface BindingDraft {
   readonly baseRevision: bigint;
   readonly hostId: string;
   readonly workspaceRoot: string;
+  readonly rootTyped?: boolean;
   readonly dirty: boolean;
   readonly submitted?: { readonly kind: "serviceNode" } | { readonly kind: "remote"; readonly hostId: string; readonly workspaceRoot: string };
 }
@@ -557,6 +559,7 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
   const [draft, setDraft] = useState<BindingDraft>(() => drafts.get(target.id) ?? baseline());
   const updateDraft = (next: BindingDraft): void => { drafts.set(target.id, next); setDraft(next); };
   const { hostId, workspaceRoot } = draft;
+  const bindingRoot = draft.rootTyped ? workspaceRoot.trim() : workspaceRoot;
   const selectedHost = bindable.find(host => host.id === hostId);
   const browserOwner = `${scope.id}:${target.id}:${target.revision}:${hostId}:${selectedHost?.revision ?? ""}`;
   const browserOwnerRef = useRef(browserOwner); browserOwnerRef.current = browserOwner;
@@ -625,22 +628,22 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
     </div>
     <div className="remote-workspace-binding__fields">
       <label className="field"><span>{t("settings.remoteHosts.host")}</span><SelectControl disabled={busy} value={hostId} onChange={(event) => updateDraft({ ...draft, hostId: event.target.value, dirty: true, submitted: undefined })}><option value="">{t("settings.remoteHosts.selectHost")}</option>{hostId !== "" && !selectedReady && <option value={hostId} disabled>{hostId} · {t("settings.remoteHosts.hostUnavailable")}</option>}{bindable.map((host) => <option key={host.id} value={host.id}>{host.displayName ? `${host.displayName} (${host.id})` : host.id}</option>)}</SelectControl></label>
-      <label className="field"><span>{t("settings.remoteHosts.workspaceRoot")}</span><input disabled={busy} value={workspaceRoot} onChange={(event) => updateDraft({ ...draft, workspaceRoot: event.target.value, dirty: true, submitted: undefined })} placeholder="/home/user/project" /></label>
+      <label className="field"><span>{t("settings.remoteHosts.workspaceRoot")}</span><input disabled={busy} value={workspaceRoot} onChange={(event) => updateDraft({ ...draft, workspaceRoot: event.target.value, rootTyped: true, dirty: true, submitted: undefined })} placeholder="/home/user/project" /></label>
       <Button disabled={!ready || busy || conflict || !transportsReady || !selectedReady} onClick={() => {
-        const path = workspaceRoot.trim();
+        const path = bindingRoot;
         browsePath(path.startsWith("/") || projectHomeDirectorySuffix(path) !== undefined ? path : "");
       }}>{t("settings.remoteHosts.browse")}</Button>
-      <Button tone="primary" disabled={!ready || busy || conflict || !transportsReady || !selectedReady || workspaceRoot.trim() === ""} onClick={() => submit({ kind: "remote", hostId, workspaceRoot: workspaceRoot.trim() })}><Link2 aria-hidden="true" />{t("settings.remoteHosts.bind")}</Button>
+      <Button tone="primary" disabled={!ready || busy || conflict || !transportsReady || !selectedReady || bindingRoot === ""} onClick={() => submit({ kind: "remote", hostId, workspaceRoot: bindingRoot })}><Link2 aria-hidden="true" />{t("settings.remoteHosts.bind")}</Button>
     </div>
     {visibleBrowser !== undefined && <div className="remote-workspace-binding__browser">
       <p>{t("settings.remoteHosts.browseBody")}</p>
-      <strong>{visibleBrowser.listing?.path || visibleBrowser.requestedPath || t("settings.remoteHosts.browseHome")}</strong>
+      <strong>{sshLabel(visibleBrowser.listing?.path || visibleBrowser.requestedPath || t("settings.remoteHosts.browseHome"))}</strong>
       {!ready ? <p role="alert">{t("settings.remoteHosts.browseDisconnected")}</p>
         : visibleBrowser.status === "loading" ? <p role="status">{t("common.loading")}</p>
         : visibleBrowser.status === "error" ? <p role="alert">{visibleBrowser.error}</p>
         : <>
           {visibleBrowser.listing?.directories.length === 0 && <p role="status">{t("settings.remoteHosts.browseEmpty")}</p>}
-          <ul className="remote-workspace-binding__directories">{visibleBrowser.listing?.directories.map(entry => <li key={entry.path}><button type="button" onClick={() => browsePath(entry.path)}>{entry.name}</button></li>)}</ul>
+          <ul className="remote-workspace-binding__directories">{visibleBrowser.listing?.directories.map(entry => <li key={JSON.stringify([entry.path, entry.name])}><button type="button" onClick={() => browsePath(entry.path)}>{sshLabel(entry.name)}</button></li>)}</ul>
           {visibleBrowser.listing?.truncated && <p role="status">{t("settings.remoteHosts.browseTruncated")}</p>}
         </>}
       <div className="remote-workspace-binding__browser-actions">
@@ -650,7 +653,7 @@ function RemoteWorkspaceBinding({ api, target, sourceTargetName, hosts, capabili
         {visibleBrowser.status === "error" && <Button disabled={!ready} onClick={() => browsePath(visibleBrowser.requestedPath)}>{t("common.retry")}</Button>}
         <Button tone="primary" disabled={!ready || visibleBrowser.status !== "ready" || visibleBrowser.listing === undefined || conflict || busy} onClick={() => {
           if (browserOwnerRef.current !== visibleBrowser.owner || !isCurrent(scope) || visibleBrowser.listing === undefined) return;
-          updateDraft({ ...draft, workspaceRoot: visibleBrowser.listing.path, dirty: true, submitted: undefined });
+          updateDraft({ ...draft, workspaceRoot: visibleBrowser.listing.path, rootTyped: false, dirty: true, submitted: undefined });
           closeBrowser();
         }}>{t("settings.remoteHosts.browseChoose")}</Button>
       </div>

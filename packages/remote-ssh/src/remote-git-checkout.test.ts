@@ -699,6 +699,33 @@ describe("remote Git checkout authority", () => {
     }
   );
 
+  it.skipIf(process.platform === "win32")("derives and releases the exact POSIX sibling with a trailing space", { timeout: 60_000 }, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-ssh-sibling-")));
+    const repositoryRoot = join(root, "project ");
+    try {
+      for (const name of ["project", "project "]) {
+        const cwd = join(root, name);
+        await mkdir(cwd);
+        const git = (...args: string[]) => execFileSync("git", args, { cwd, timeout: 30_000 });
+        git("init", "--initial-branch=main");
+        await writeFile(join(cwd, "identity.txt"), name);
+        git("add", "identity.txt");
+        git("-c", "user.name=Joko Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "identity");
+      }
+      const service = await localRemoteCheckoutService(join(root, "worktrees"));
+      const plan = await service.plan({
+        sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
+        authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
+      });
+      expect(plan.repositoryRoot).toBe(repositoryRoot);
+      const lease = await service.derive(plan);
+      expect(await readFile(join(lease.path, "identity.txt"), "utf8")).toBe("project ");
+      await service.assertExact(lease);
+      await expect(service.releaseExact(lease)).resolves.toBe("released");
+      expect(await readFile(join(root, "project", "identity.txt"), "utf8")).toBe("project");
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("resumes a released Git checkout from its exact releasing lease", { timeout: 60_000 }, async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-release-")));
     const repositoryRoot = join(root, "project");

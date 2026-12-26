@@ -422,6 +422,53 @@ it("discards remote directory inspection after the service owner changes", async
   expect(document.querySelector(".modal-layer .modal")).toBeNull();
 });
 
+it.each(["selected", "padded input", "edited during refresh"] as const)(
+  "keeps SSH siblings with trailing spaces distinct through inspection and creation (%s)", async mode => {
+    const view = await mount();
+    const host = { targetId: "first", hostId: "build-box", targetRevision: 1n, hostRevision: 3n };
+    view.listRemoteHosts.mockImplementation(async (targetId: string) => targetId === host.targetId ? [{
+      targetId, id: host.hostId, hostname: "build.example", port: 22, user: "maker",
+      source: "manual", authentication: "systemAgent",
+      trust: { algorithm: "ssh-ed25519", sha256Fingerprint: "sha256:test", pinnedAt: 1 },
+      status: { state: "ready", changedAt: 1 }, revision: host.hostRevision
+    }] : []);
+    const names = ["repo", "repo "], path = mode === "selected" ? "/srv/repo " : "/srv/repo";
+    let finish!: () => void;
+    view.listRemoteHostDirectories.mockImplementation(async (_target, _host, _targetRevision, _hostRevision, requested) => {
+      if (requested && mode === "edited during refresh") await new Promise<void>(resolve => { finish = resolve; });
+      return { ...host, path: requested || "/srv", parentPath: requested ? "/srv" : "/", truncated: false,
+        directories: requested ? [] : names.map(name => ({ name, path: "/srv/" + name })) };
+    });
+    view.inspectRemoteHostDirectory.mockResolvedValue({ ...host, exists: true, kind: "directory", path });
+    view.createRemoteTarget.mockResolvedValue("new-ssh-target");
+    await view.render(request(1));
+    await act(async () => option("newTask.addRemoteProject").click());
+    const button = (text: string) => required([...document.querySelectorAll<HTMLButtonElement>(".modal-layer button")]
+      .find(node => node.textContent === text));
+    await vi.waitFor(() => expect(document.querySelector(".modal-layer .modal")?.textContent).toContain("remoteProject.noExistingProjects"));
+    await act(async () => button("remoteProject.browse").click());
+    const input = required(document.querySelector<HTMLInputElement>("#remote-project-path"));
+    await vi.waitFor(() => expect(input.value).toBe("/srv"));
+    expect(button("repo")).not.toBe(button('"repo "'));
+    await act(async () => button('"repo "').click());
+    expect(input.value).toBe("/srv/repo ");
+    if (mode === "padded input") await change(input, "  /srv/repo  ");
+    else {
+      await act(async () => button("remoteProject.refresh").click());
+      expect(view.listRemoteHostDirectories).toHaveBeenLastCalledWith("first", "build-box", 1n, 3n, "/srv/repo ", expect.any(AbortSignal));
+      if (mode === "edited during refresh") {
+        await change(input, "/srv/repo");
+        await act(async () => finish());
+        expect(input.value).toBe("/srv/repo");
+      }
+    }
+    await act(async () => required(document.querySelector<HTMLFormElement>(".modal-layer form")).requestSubmit());
+    expect(view.inspectRemoteHostDirectory).toHaveBeenCalledWith("first", "build-box", 1n, 3n, path, expect.any(AbortSignal));
+    expect(view.createRemoteTarget).toHaveBeenCalledWith(expect.objectContaining({
+      workspacePath: path, name: mode === "selected" ? '"repo "' : "repo", createIfMissing: false, expectedHostRevision: 3n
+    }));
+  });
+
 it("opens SSH home lazily, selects a child on one click, and enters it on double click", async () => {
   const view = await mount();
   view.listRemoteHosts.mockImplementation(async (targetId: string) => targetId === "first" ? [{
