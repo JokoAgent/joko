@@ -2,8 +2,13 @@ import { randomUUID } from "node:crypto";
 import { redactSecrets, type EventPayload, type SubagentRunDetail, type SubagentTranscriptEntry } from "@joko/core";
 
 type Update = Readonly<Record<string, unknown>>;
-type Output = Extract<EventPayload, { type: "subagent_run" | "subagent_transcript" | "tool_start" | "tool_result" }>;
+type Output = Extract<EventPayload, { type: "subagent_run" | "subagent_transcript" | "tool_start" | "tool_update" | "tool_result" }>;
 type Entry = Omit<SubagentTranscriptEntry, "id" | "sequence" | "occurredAt">;
+const MAX_REPLY = 8_192;
+interface Message {
+  role: Entry["role"];
+  content: string;
+}
 interface Source {
   readonly signal?: AbortSignal;
   readonly attempt?: string;
@@ -14,7 +19,9 @@ interface Child {
   run: SubagentRunDetail;
   sequence: number;
   allowed: boolean;
-  pending?: { key: string; role: Entry["role"]; content: string };
+  pending?: Message & { key: string };
+  segment?: string;
+  readonly replies: Map<string, Message>;
   flush?: ReturnType<typeof setTimeout>;
   readonly tools: Map<string, { id: string; name: string; output: string; closed?: boolean }>;
 }
@@ -95,15 +102,23 @@ export class AcpChildRuns {
         const directed = kind === "session_message" || kind === "session_message_chunk";
         const id = this.io.identifier(update.messageId);
         if (directed && !id) return;
-        const key = JSON.stringify([kind === "session_message_chunk" ? "session_message" : kind, id]);
+        const key = id ? JSON.stringify([directed ? "session_message" : kind, id])
+          : child.segment?.startsWith(kind + ":") ? child.segment : kind + ":" + randomUUID();
+        child.segment = key;
         if (child.pending && child.pending.key !== key) await this.flush(child);
-        const role = directed ? update.senderSessionId === owner ? "subagent"
-          : update.senderSessionId === child.parent ? "parent" : "peer" : kind === "user_message_chunk" ? "parent" : "subagent";
+        const prior = child.replies.get(key);
+        const role = !directed ? kind === "user_message_chunk" ? "parent" : "subagent"
+          : !("senderSessionId" in update) ? prior?.role ?? "peer"
+          : update.senderSessionId === owner ? "subagent" : update.senderSessionId === child.parent ? "parent" : "peer";
         const snapshot = kind === "session_message" && "content" in update;
-        const previous = snapshot ? "" : child.pending?.content ?? "";
-        const content = (previous + text(update.content)).slice(0, 131_072);
-        const attributed = kind === "session_message" && "senderSessionId" in update;
-        child.pending = { key, role: attributed ? role : child.pending?.role ?? role, content };
+        const delta = text(update.content);
+        const content = ((snapshot ? "" : child.pending?.content ?? "") + delta).slice(0, 131_072);
+        child.pending = { key, role, content };
+        // A transcript flush is not a message boundary. Keep the bounded prefix
+        // across flushes, and honor a later authoritative snapshot or sender.
+        if (!prior && child.replies.size >= 32) child.replies.delete(child.replies.keys().next().value!);
+        const reply = (snapshot ? "" : prior?.content ?? "") + delta;
+        child.replies.set(key, { role, content: reply.slice(0, MAX_REPLY + 1_024) });
         if (!child.flush) {
           child.flush = setTimeout(() => { void this.enqueue(() => this.flush(child)).catch(() => undefined); }, 350);
           child.flush.unref?.();
@@ -111,11 +126,13 @@ export class AcpChildRuns {
       } else if (kind === "plan" || kind === "plan_update") {
         const input = this.io.plan(update);
         if (input === undefined) return;
+        child.segment = undefined;
         await this.flush(child);
         await this.tool(child, "plan", { title: "update_plan", rawInput: input });
       } else if (kind === "tool_call" || kind === "tool_call_update") {
         const id = this.io.identifier(update.toolCallId);
         if (!id) return;
+        child.segment = undefined;
         await this.flush(child);
         await this.tool(child, "tool:" + id, update);
       }
@@ -138,7 +155,7 @@ export class AcpChildRuns {
       if (beforeStart && !await beforeStart()) return;
       const runId = "acp-child-" + randomUUID();
       const now = Date.now();
-      child = { parent, source, allowed: true, sequence: 0, tools: new Map(), run: {
+      child = { parent, source, allowed: true, sequence: 0, tools: new Map(), replies: new Map(), run: {
         id: runId, parentToolCallId: runId, logicalAgentId: runId, sessionId: this.io.sessionId,
         parentSubagentRunId: this.children.get(parent)?.run.id,
         state: "running", startedAt: now, updatedAt: now, providerRunIds: [], identityAliases: [],
@@ -156,20 +173,37 @@ export class AcpChildRuns {
     const now = Math.max(Date.now(), child.run.updatedAt);
     const status = !finish ? "running" : state.stopReason === "error" ? "failed"
       : state.stopReason === "cancelled" ? "stopped" : "completed";
+    const previous = child.run;
     const title = this.io.identifier(update.title);
     child.run = { ...child.run, state: status, updatedAt: now,
-      ...(title ? { title: redactSecrets(title) } : {}),
-      ...(typeof update.description === "string" ? { description: redactSecrets(update.description).slice(0, 16_384) } : {}),
-      ...(status === "running" ? {} : { endedAt: now, activity: [...child.run.activity,
+      ...("title" in update ? { title: title ? redactSecrets(title) : undefined } : {}),
+      ...("description" in update ? { description: typeof update.description === "string"
+        ? redactSecrets(update.description.trim()).slice(0, 16_384) || undefined : undefined } : {}),
+      ...(status === "running" ? {} : { endedAt: now, summary: previous.summary ?? this.lastReply(child), activity: [...child.run.activity,
         { sequence: 2, occurredAt: now, kind: status, state: status }] })
     };
+    if (finish) child.replies.clear();
     const callId = child.run.id;
     const name = "acp:subagent";
-    if (first) await this.io.emit({ type: "tool_start", callId, name, nativeHistory: {},
-      input: JSON.stringify({ name: child.run.title ?? "Subagent", description: child.run.description }) }, child.source);
+    if (first || previous.title !== child.run.title || previous.description !== child.run.description) {
+      const card = { callId, name, nativeHistory: {},
+        input: JSON.stringify({ name: child.run.title ?? "Subagent", description: child.run.description }) };
+      await this.io.emit(first ? { type: "tool_start", ...card }
+        : { type: "tool_update", ...card, output: "", outputMode: "replace" }, child.source);
+    }
     await this.io.emit({ type: "subagent_run", run: child.run }, child.source);
-    if (finish) await this.io.emit({ type: "tool_result", callId, name, output: "", nativeHistory: {},
+    if (finish) await this.io.emit({ type: "tool_result", callId, name, output: child.run.summary ?? "", nativeHistory: {},
       isError: status === "failed", ...(status === "stopped" ? { aborted: true } : {}) }, child.source);
+  }
+
+  private lastReply(child: Child): string | undefined {
+    for (const message of [...child.replies.values()].reverse()) {
+      if (message.role !== "subagent" || !message.content.trim()) continue;
+      const value = redactSecrets(message.content.trim());
+      if (value.length <= MAX_REPLY) return value;
+      return value.slice(0, MAX_REPLY - 1).replace(/[\uD800-\uDBFF]$/u, "") + "…";
+    }
+    return undefined;
   }
 
   private entry(child: Child, entry: Entry): Promise<void> {

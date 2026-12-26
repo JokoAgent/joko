@@ -483,12 +483,12 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       const { run } = await terminalRun(runId);
       expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
       const { runs } = await clients.subagent.listSubagentRuns({ sessionId, page: { pageSize: 10 } });
-      expect(runs).toMatchObject([{ title: "Worker", sessionId, state: SubagentRunState.COMPLETED }]);
+      expect(runs).toMatchObject([{ title: "Worker", sessionId, state: SubagentRunState.COMPLETED, summary: "Worker answer" }]);
       const { subagentRunId, parentToolCallId } = runs[0]!;
       expect(subagentRunId).not.toBe("native-worker");
       expect(parentToolCallId).toBeTruthy();
       const detail = (await clients.subagent.getSubagentRun({ sessionId, subagentRunId })).run;
-      expect(detail?.run).toMatchObject({ subagentRunId, parentToolCallId, state: SubagentRunState.COMPLETED });
+      expect(detail?.run).toMatchObject({ subagentRunId, parentToolCallId, state: SubagentRunState.COMPLETED, summary: "Worker answer" });
       const { entries } = await clients.subagent.listSubagentTranscript({ sessionId, subagentRunId, page: { pageSize: 10 } });
       expect(entries.map(entry => [entry.role, entry.content])).toEqual([
         [SubagentTranscriptRole.PEER, "Peer note"], [SubagentTranscriptRole.SUBAGENT, "Worker answer"],
@@ -497,6 +497,15 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(entries[2]?.toolCallId).toBeTruthy();
       expect(entries[2]?.toolCallId).toBe(entries[3]?.toolCallId);
       const events = (await timeline()).filter(event => event.identity?.runId === runId);
+      const card = events.flatMap(event => {
+        const kind = event.payload?.kind;
+        if (kind?.case !== "toolCallUpdated" && kind?.case !== "toolCallCompleted") return [];
+        return kind.value.toolCall?.toolCallId === parentToolCallId ? [kind.value.toolCall] : [];
+      });
+      expect(card).toMatchObject([
+        { arguments: [{ value: { case: "text", value: JSON.stringify({ name: "Worker" }) } }] },
+        { result: { parts: [{ content: { case: "text", value: "Worker answer" } }] } }
+      ]);
       expect(events.flatMap(event => {
         const kind = event.payload?.kind;
         return (kind?.case === "toolCallStarted" || kind?.case === "toolCallCompleted") && kind.value.toolCall?.toolCallId === parentToolCallId
@@ -1101,7 +1110,7 @@ input.on("line", line => {
     if (prompt === "delegated report") {
       const worker = "native-worker";
       const child = update => send({ method: "session/update", params: { sessionId: worker, update } });
-      const announce = state => update({ sessionUpdate: "subagent_update", title: "Worker", sessionId: worker, state });
+      const announce = state => update({ sessionUpdate: "subagent_update", title: state.state === "running" ? "Starting" : "Worker", sessionId: worker, state });
       announce({ state: "running" });
       child({ sessionUpdate: "session_message", messageId: "relay", content: [{ type: "text", text: "Peer note" }] });
       child({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Internal" } });

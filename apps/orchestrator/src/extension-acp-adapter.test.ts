@@ -479,6 +479,7 @@ it("keeps announced ACP children, peer messages and same-ID tools on their origi
     const child = runs.find(run => run.title === "child")!;
     expect(child).toMatchObject({ state: "running", sessionId: f.context.sessionId });
     expect(runs.filter(run => run.id === child.id).map(run => run.state)).toEqual(["running", "completed"]);
+    expect(runs.find(run => run.id === child.id && run.state === "completed")?.summary).toBe("done");
     const nested = runs.find(run => run.title === "nested")!;
     expect(nested.parentSubagentRunId).toBe(child.id);
     for (const run of [child, nested]) {
@@ -503,7 +504,56 @@ it("keeps announced ACP children, peer messages and same-ID tools on their origi
     announce("native", "sibling", "idle");
     await vi.waitFor(() => expect(f.emitBackground).toHaveBeenCalledWith(f.context.sessionId, expect.anything(),
       expect.objectContaining({ type: "subagent_transcript", entry: expect.objectContaining({ content: "late completion" }) }), "attempt-1"));
+    await vi.waitFor(() => expect(f.emitBackground).toHaveBeenCalledWith(f.context.sessionId, expect.anything(),
+      expect.objectContaining({ type: "tool_result", output: "late completion", callId: runs.find(run => run.title === "sibling")!.id }), "attempt-1"));
     f.finish("end_turn");
+  } finally { await f.adapter.dispose(); }
+});
+
+it("updates the original ACP child card and bounds only its latest reply, never a peer, previous run or private thought", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const frame = (sessionId: string, update: object) => f.receive({ method: "session/update", params: { sessionId, update } });
+  const announce = (state: string, extra = {}) => frame("native", { sessionUpdate: "subagent_update",
+    sessionId: "worker", state: { state }, ...extra });
+  const message = (text: string, extra = {}) => frame("worker", { sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text }, ...extra });
+  try {
+    await f.start();
+    await f.send();
+    announce("running");
+    announce("running", { title: "Check changes", description: "Inspect" });
+    announce("running", { title: "Check changes", description: "Inspect" });
+    message("draft", { messageId: "progress" });
+    message("Final ", { messageId: "reply" });
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({
+      type: "subagent_transcript", entry: expect.objectContaining({ content: "Final " })
+    })));
+    message("Bearer example-credential-not-for-display\n" + "x".repeat(10_000), { messageId: "reply" });
+    message("private", { sessionUpdate: "agent_thought_chunk" });
+    message("foreign", { sessionUpdate: "session_message", messageId: "s", senderSessionId: "other" });
+    message("parent", { sessionUpdate: "user_message_chunk" });
+    announce("idle");
+    announce("running");
+    announce("idle");
+    announce("running");
+    message("earlier", { sessionUpdate: "session_message_chunk", messageId: "d" });
+    message("  corrected  ", { sessionUpdate: "session_message", messageId: "d", senderSessionId: "worker" });
+    announce("idle");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const completed = events.flatMap(e => e.type === "subagent_run" && e.run.state === "completed" ? [e.run] : []);
+    expect(completed).toHaveLength(3);
+    expect(new Set(completed.map(run => run.id)).size).toBe(3);
+    const [first, second, third] = completed;
+    expect(first!.summary).toMatch(/^Final .*REDACTED.*\nx+…$/u);
+    expect(first!.summary).toHaveLength(8_192);
+    expect(second!.summary).toBeUndefined();
+    expect(third!.summary).toBe("corrected");
+    expect(events.filter(e => e.type === "tool_update")).toMatchObject([{ callId: first!.id,
+      input: JSON.stringify({ name: "Check changes", description: "Inspect" }) }]);
+    expect(events.flatMap(e => e.type === "tool_result" ? [e.output] : [])).toEqual([first!.summary, "", "corrected"]);
+    expect(JSON.stringify(events)).not.toMatch(/example-credential-not-for-display|private/u);
   } finally { await f.adapter.dispose(); }
 });
 
