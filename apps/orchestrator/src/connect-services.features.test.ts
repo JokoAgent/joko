@@ -1332,6 +1332,9 @@ describe("Connect typed feature boundaries", () => {
       findSetting: () => undefined,
       findLatestVisibleUserMessageAt: () => undefined,
       listRuns: () => [],
+      findPendingSessionLifecycleCleanup: () => undefined,
+      findSessionRuntimePolicy: () => undefined,
+      findCollaborationWorkerBySession: () => undefined,
       sessionCreationServiceKind: () => undefined,
       acknowledgeSessionAttention
     };
@@ -1400,6 +1403,9 @@ describe("Connect typed feature boundaries", () => {
       findSetting: () => undefined,
       findLatestVisibleUserMessageAt: () => undefined,
       listRuns: () => [],
+      findPendingSessionLifecycleCleanup: () => undefined,
+      findSessionRuntimePolicy: () => undefined,
+      findCollaborationWorkerBySession: () => undefined,
       sessionCreationServiceKind: () => undefined
     };
     const resetSession = vi.fn(async (input: any) => {
@@ -1431,6 +1437,8 @@ describe("Connect typed feature boundaries", () => {
       case: "session",
       value: { sessionId: "session-clear", displayName: "Clear in place" }
     });
+    const result = response.operation?.result?.payload;
+    expect(result?.case === "session" && result.value.inboxCompletion === undefined).toBe(true);
   });
 
   it("returns the latest durable Pi usage and context in session statistics without inventing missing observations", async () => {
