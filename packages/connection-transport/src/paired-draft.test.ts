@@ -350,6 +350,16 @@ it("watchPairedDraftPresence polls cleanly when window lacks DOM event listeners
   }
 });
 
+it("keeps a cropped image pending without uploading its source to a node that cannot preserve marks", () => {
+  const draft = create(PairedComposerDraftSchema, { files: [{ name: "out.png", mediaType: "image/png", data: Uint8Array.of(1),
+    annotation: { sourceName: "in.png", sourceMediaType: "image/png", sourceData: Uint8Array.of(2),
+      strokes: [{ kind: "crop", points: [{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }] }] } }] });
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema), draft)).toThrow(LocalOnlyDraft);
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema, { supportsImageMarks: true }), draft)).not.toThrow();
+  draft.files[0]!.annotation!.strokes[0]!.kind = undefined;
+  expect(() => assertNodeSupportsPairedDraftReferences(create(ComposerDraftStateSchema), draft)).not.toThrow();
+});
+
 it("gates Partner quotes and route references by node capability and preserves quotes in attachment patches", () => {
   const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const file = create(ComposerDraftFileSchema, { name: "note.txt", mediaType: "text/plain", data: Uint8Array.of(65) });

@@ -1,5 +1,6 @@
 import {
   CapabilitySupport,
+  sameImageMarks,
   capabilityNames,
   type BackendDescriptor
 } from "@joko/contracts";
@@ -191,7 +192,7 @@ export function cloneMobileComposerAttachment(value: MobileComposerAttachment): 
     ...(exact.annotation === undefined ? {} : {
       annotation: {
         source: { ...exact.annotation.source },
-        strokes: exact.annotation.strokes.map((stroke) => ({
+        strokes: exact.annotation.strokes.map((stroke) => ({ ...stroke,
           points: stroke.points.map((point) => ({ ...point }))
         }))
       }
@@ -487,12 +488,5 @@ function mobileComposerAnnotationsEqual(
     || left.source.sha256Hex !== right.source.sha256Hex
     || left.source.capturedAtUnixMs !== right.source.capturedAtUnixMs
     || left.strokes.length !== right.strokes.length) return false;
-  return left.strokes.every((stroke, index) => {
-    const candidate = right.strokes[index];
-    return candidate !== undefined && stroke.points.length === candidate.points.length
-      && stroke.points.every((point, pointIndex) => {
-        const other = candidate.points[pointIndex];
-        return other !== undefined && point.x === other.x && point.y === other.y;
-      });
-  });
+  return sameImageMarks(left.strokes, right.strokes);
 }

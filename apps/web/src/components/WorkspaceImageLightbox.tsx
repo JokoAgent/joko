@@ -1,6 +1,6 @@
 import type { ArtifactDownloadContext } from "../model.js";
 import { downloadArtifactBlob } from "../artifact-download.js";
-import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes } from "../image-annotations.js";
+import { normalizeImageAnnotationStrokes } from "../image-annotations.js";
 import { Check, ChevronLeft, ChevronRight, Copy, Download, Maximize2, MessageSquarePlus, Minimize2, Pen, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 import {
   useCallback,
@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useReducer,
   useState,
   type JSX,
   type PointerEvent as ReactPointerEvent
@@ -17,21 +18,18 @@ import { createPortal } from "react-dom";
 import { currentMessage, IconButton } from "./ui.js";
 
 import {
-  WORKSPACE_IMAGE_ANNOTATION_COLOR,
-  WORKSPACE_IMAGE_ANNOTATION_OUTLINE,
   clampWorkspaceImageScale,
   createWorkspaceImageWheelSourceTracker,
-  drawWorkspaceImageStrokes,
   normalizeWorkspaceImagePoint,
   normalizeWorkspaceImageWheelDelta,
-  shouldAppendWorkspaceImagePoint,
-  workspaceImageStrokePath,
-  workspaceImageStrokeWidth,
   workspaceImageWheelZoomFactor,
   workspaceImageWheelIntent,
   zoomWorkspaceImageAtPoint,
   type WorkspaceImageStroke
 } from "./workspace-image-annotations.js";
+import { ImageMarkEditor } from "./image-mark-editor.js";
+import { ImageMarkTools } from "./ImageMarkTools.js";
+import { ImageMarkLayer, paintMarkedImage } from "./ImageMarkLayer.js";
 import "./workspace-image-lightbox.css";
 
 export interface WorkspaceImageLightboxLabels {
@@ -188,13 +186,10 @@ export function WorkspaceImageLightbox({
   annotatingRef.current = annotating;
   const [spaceHeld, setSpaceHeld] = useState(false);
   const spaceHeldRef = useRef(false);
-  const [strokes, setStrokes] = useState<readonly WorkspaceImageStroke[]>(() => normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes) ?? []);
-  const baselineStrokesRef = useRef(strokes);
-  const strokesRef = useRef(strokes);
-  strokesRef.current = strokes;
-  const [draftStroke, setDraftStroke] = useState<WorkspaceImageStroke>();
-  const draftStrokeRef = useRef(draftStroke);
-  draftStrokeRef.current = draftStroke;
+  const [, refreshMarks] = useReducer((revision: number) => revision + 1, 0);
+  const editor = useMemo(() => new ImageMarkEditor(normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes) ?? [],
+    ownerWindow, refreshMarks), [scope]);
+  const shortcutRef = useRef({ copy: () => {}, submit: () => {} });
   const [naturalSize, setNaturalSize] = useState<{ readonly width: number; readonly height: number }>();
   const [menu, setMenu] = useState<{ readonly x: number; readonly y: number }>();
   const menuRef = useRef(menu);
@@ -218,9 +213,9 @@ export function WorkspaceImageLightbox({
     pinchRef.current = undefined;
     dragRef.current = undefined;
     strokePointerRef.current = undefined;
-    draftStrokeRef.current = undefined;
+    editor.cancelContact();
     for (const id of ids) if (surface?.hasPointerCapture(id)) surface.releasePointerCapture(id);
-  }, []);
+  }, [editor]);
 
   const close = useCallback((): void => {
     const current = scopeRef.current;
@@ -259,33 +254,26 @@ export function WorkspaceImageLightbox({
   const performDiscardAnnotation = useCallback((): void => {
     retireAction();
     releasePointers();
-    strokesRef.current = baselineStrokesRef.current;
+    editor.reset();
     annotatingRef.current = false;
     spaceHeldRef.current = false;
     setBusy(false);
     setDrag(undefined);
     setPinching(false);
     setSpaceHeld(false);
-    setDraftStroke(undefined);
-    setStrokes(baselineStrokesRef.current);
     setAnnotating(false);
-  }, [releasePointers, retireAction]);
+  }, [releasePointers, retireAction, editor]);
 
   const requestDiscard = useCallback((closeImage: boolean): void => {
     const current = scopeRef.current;
     if (!current.active || closingRef.current || discardRequestRef.current !== undefined) return;
-    const draft = draftStrokeRef.current;
-    if (draft !== undefined) {
-      strokesRef.current = [...strokesRef.current, draft];
-      setStrokes(strokesRef.current);
-    }
-    if (sameImageAnnotationStrokes(strokesRef.current, baselineStrokesRef.current)) {
+    editor.finish();
+    if (!editor.changed) {
       if (closeImage) close();
       else performDiscardAnnotation();
       return;
     }
     releasePointers();
-    setDraftStroke(undefined);
     setDrag(undefined);
     setPinching(false);
     spaceHeldRef.current = false;
@@ -295,7 +283,7 @@ export function WorkspaceImageLightbox({
     const request = { scope: current, close: closeImage };
     discardRequestRef.current = request;
     setDiscardRequest(request);
-  }, [close, ownerDocument, ownerWindow, performDiscardAnnotation, releasePointers]);
+  }, [close, ownerDocument, ownerWindow, performDiscardAnnotation, releasePointers, editor]);
   const discardAnnotation = useCallback(() => requestDiscard(false), [requestDiscard]);
   const requestClose = useCallback(() => requestDiscard(true), [requestDiscard]);
 
@@ -327,15 +315,18 @@ export function WorkspaceImageLightbox({
         }
         if (event.key !== "Tab") return;
       }
-      if (annotatingRef.current
-        && (event.metaKey || event.ctrlKey)
-        && !event.shiftKey
-        && !event.altKey
-        && event.key.toLocaleLowerCase() === "z") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        setStrokes((current) => current.slice(0, -1));
-        return;
+      if (event.key !== "Tab" && event.target instanceof ownerWindow.Element && event.target.closest("textarea, input, [contenteditable=true]")) return;
+      if (annotatingRef.current && menuRef.current === undefined && !discardRequestRef.current && event.key !== "Tab") {
+        const submit = (event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.repeat;
+        const copy = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "c" && ownerWindow.getSelection()?.isCollapsed;
+        const enterButton = event.key === "Enter" && event.target instanceof ownerWindow.Element && event.target.closest("button");
+        if (submit || copy || !enterButton && editor.key(event)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (submit) shortcutRef.current.submit();
+          if (copy) shortcutRef.current.copy();
+          return;
+        }
       }
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === "Space" || event.key === " ") {
@@ -352,7 +343,7 @@ export function WorkspaceImageLightbox({
         const overlay = discardDialogRef.current ?? overlayRef.current;
         if (overlay === null) return;
         const focusable = [...overlay.querySelectorAll<HTMLElement>(
-          "button:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])"
+          "button:not([disabled]), textarea, a[href], [tabindex]:not([tabindex='-1'])"
         )].filter((element) => !element.hidden && element.getAttribute("aria-hidden") !== "true");
         if (focusable.length === 0) {
           event.preventDefault();
@@ -393,8 +384,10 @@ export function WorkspaceImageLightbox({
         return zoomWorkspaceImageAtPoint(current, { x: 0, y: 0 }, current.scale * factor);
       });
     };
-    const releaseSpace = (): void => { spaceHeldRef.current = false; setSpaceHeld(false); };
+    const releaseSpace = (): void => { editor.unpeek(true); editor.shift(false); spaceHeldRef.current = false; setSpaceHeld(false); };
     const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.key.toLowerCase() === "h") editor.unpeek();
+      if (event.key === "Shift") editor.shift(false);
       if ((event.code === "Space" || event.key === " ") && spaceHeldRef.current) { event.preventDefault(); releaseSpace(); }
     };
     ownerDocument.addEventListener("keydown", onKeyDown, true);
@@ -410,7 +403,7 @@ export function WorkspaceImageLightbox({
       if (ownedModalLock && [...ownerDocument.querySelectorAll(".modal-layer, [role='dialog'][aria-modal='true']")].every((element) => element === overlayRef.current)) body.classList.remove("modal-open");
       if (restoreFocusRef.current === scopeRef.current && returnFocus?.isConnected === true) returnFocus.focus({ preventScroll: true });
     };
-  }, [close, discardAnnotation, ownerDocument, ownerWindow, returnFocus]);
+  }, [close, discardAnnotation, editor, ownerDocument, ownerWindow, returnFocus]);
 
   useLayoutEffect(() => {
     viewportRef.current = INITIAL_VIEWPORT;
@@ -420,7 +413,7 @@ export function WorkspaceImageLightbox({
     setPinching(false);
     dragRef.current = undefined;
     strokePointerRef.current = undefined;
-    draftStrokeRef.current = undefined;
+    editor.cancelContact();
     dragMovedRef.current = false;
     imageClickRef.current = false;
     spaceHeldRef.current = false;
@@ -428,10 +421,6 @@ export function WorkspaceImageLightbox({
     wheelSourceRef.current = createWorkspaceImageWheelSourceTracker();
     setDrag(undefined);
     setAnnotating(startAnnotating && (onSendToChat !== undefined || annotationSaveRef.current !== undefined));
-    baselineStrokesRef.current = normalizeImageAnnotationStrokes(annotationEdit?.initialStrokes) ?? [];
-    strokesRef.current = baselineStrokesRef.current;
-    setStrokes(baselineStrokesRef.current);
-    setDraftStroke(undefined);
     setNaturalSize(undefined);
     setMenu(undefined);
     setFeedback(undefined);
@@ -443,7 +432,6 @@ export function WorkspaceImageLightbox({
     releasePointers();
     setPinching(false);
     setDrag(undefined);
-    setDraftStroke(undefined);
   }, [ready, releasePointers]);
 
   useEffect(() => {
@@ -480,13 +468,6 @@ export function WorkspaceImageLightbox({
     return () => overlay.removeEventListener("wheel", onWheel);
   }, [ownerDocument, ownerWindow]);
 
-  const commitDraftStroke = useCallback((): void => {
-    const draft = draftStrokeRef.current;
-    if (draft !== undefined && draft.points.length > 0) setStrokes((current) => [...current, draft]);
-    draftStrokeRef.current = undefined;
-    setDraftStroke(undefined);
-  }, [ownerWindow]);
-
   function moveViewport(next: Viewport): void {
     const image = imageRef.current;
     const rect = overlayRef.current?.getBoundingClientRect();
@@ -519,8 +500,7 @@ export function WorkspaceImageLightbox({
     };
     setPinching(true);
     strokePointerRef.current = undefined;
-    draftStrokeRef.current = undefined;
-    setDraftStroke(undefined);
+    editor.cancelContact();
     dragRef.current = undefined;
     setDrag(undefined);
     dragMovedRef.current = true;
@@ -551,11 +531,13 @@ export function WorkspaceImageLightbox({
     if (annotating && !pan) {
       const image = imageRef.current;
       if (image === null) return;
-      const point = normalizeWorkspaceImagePoint(event.clientX, event.clientY, image.getBoundingClientRect());
-      if (point === undefined) return;
-      strokePointerRef.current = event.pointerId;
-      draftStrokeRef.current = { points: [point] };
-      setDraftStroke(draftStrokeRef.current);
+      const rect = image.getBoundingClientRect();
+      const position = normalizeWorkspaceImagePoint(event.clientX, event.clientY, rect);
+      if (!position) return;
+      editor.size = naturalSize ?? { width: rect.width, height: rect.height };
+      editor.screen = { width: rect.width, height: rect.height };
+      if (editor.begin(position, event.shiftKey, event.detail > 1)) strokePointerRef.current = event.pointerId;
+      else if (viewportRef.current.scale > 1) beginDrag(event.pointerId, point);
       return;
     }
     if (viewportRef.current.scale > 1) beginDrag(event.pointerId, point);
@@ -582,13 +564,10 @@ export function WorkspaceImageLightbox({
       return;
     }
     if (annotating && strokePointerRef.current === event.pointerId) {
-      const current = draftStrokeRef.current;
       const image = imageRef.current;
-      if (current === undefined || image === null) return;
+      if (!image) return;
       const point = normalizeWorkspaceImagePoint(event.clientX, event.clientY, image.getBoundingClientRect());
-      if (point === undefined || !shouldAppendWorkspaceImagePoint(current, point)) return;
-      draftStrokeRef.current = { points: [...current.points, point] };
-      setDraftStroke(draftStrokeRef.current);
+      if (point) editor.move(point, event.shiftKey);
       return;
     }
     const currentDrag = dragRef.current;
@@ -607,7 +586,7 @@ export function WorkspaceImageLightbox({
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (strokePointerRef.current === event.pointerId) {
       strokePointerRef.current = undefined;
-      commitDraftStroke();
+      editor.finish();
     }
     if (pinchRef.current?.ids.includes(event.pointerId)) {
       pinchRef.current = undefined;
@@ -628,10 +607,10 @@ export function WorkspaceImageLightbox({
   const cancelPointers = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!pointersRef.current.has(event.pointerId)) return;
     releasePointers();
+    refreshMarks();
     setPinching(false);
     dragMovedRef.current = true;
     imageClickRef.current = false;
-    setDraftStroke(undefined);
     setDrag(undefined);
   };
 
@@ -650,12 +629,7 @@ export function WorkspaceImageLightbox({
     try {
       await loadImage(image, imageUrl, signal);
       action.assertCurrent();
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const context = canvas.getContext("2d");
-      if (context === null) throw new Error("Canvas is unavailable.");
-      context.drawImage(image, 0, 0);
-      drawWorkspaceImageStrokes(context, action.strokes, canvas.width, canvas.height);
+      paintMarkedImage(canvas, image, action.strokes);
       const blob = await abortable(canvasBlob(canvas, "image/png"), signal);
       action.assertCurrent();
       return { blob, name: withPngExtension(name) };
@@ -669,12 +643,13 @@ export function WorkspaceImageLightbox({
 
   const run = (operation: (action: ImageAction) => Promise<void>, failedLabel: string): void => {
     if (!ready || !scope.active || scopeRef.current !== scope || closingRef.current || actionRef.current !== undefined || discardRequestRef.current !== undefined) return;
+    if (editor.pending) return;
     const request = new ownerWindow.AbortController();
     const current = (): boolean => scope.active && scopeRef.current === scope && actionRef.current === action && !closingRef.current && !request.signal.aborted;
     const action: ImageAction = {
       scope,
       request,
-      strokes: strokesRef.current.map((stroke) => ({ points: stroke.points.map((point) => ({ ...point })) })),
+      strokes: editor.marks.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point })) })),
       assertCurrent() {
         if (current()) return;
         request.abort();
@@ -708,7 +683,7 @@ export function WorkspaceImageLightbox({
   }, labels.copyFailed);
 
   const save = (): void => {
-    if (strokesRef.current.length === 0) {
+    if (editor.marks.length === 0) {
       run(async (action) => { action.assertCurrent(); await onDownload({ ownerDocument, signal: action.request.signal }); }, labels.saveFailed);
       return;
     }
@@ -741,8 +716,8 @@ export function WorkspaceImageLightbox({
     close();
   }, labels.saveFailed);
 
-  const allStrokes = draftStroke === undefined ? strokes : [...strokes, draftStroke];
-  const strokeWidth = naturalSize === undefined ? 4 : workspaceImageStrokeWidth(naturalSize.width, naturalSize.height);
+  shortcutRef.current = { copy, submit: annotationEdit ? saveAnnotations : send };
+  const allStrokes = editor.display;
   const hasSend = onSendToChat !== undefined;
   const canAnnotate = hasSend || annotationEdit?.onSave !== undefined;
   const zoomOut = (): void => setViewport((current) => zoomWorkspaceImageAtPoint(current, { x: 0, y: 0 }, current.scale / 1.2));
@@ -819,7 +794,11 @@ export function WorkspaceImageLightbox({
           event.stopPropagation();
           setMenu({ x: event.clientX, y: event.clientY });
         }}
-        onLoad={(event) => { if (scope.active && scopeRef.current === scope) setNaturalSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }); }}
+        onLoad={(event) => {
+          if (!scope.active || scopeRef.current !== scope) return;
+          editor.size = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight };
+          setNaturalSize(editor.size);
+        }}
         onError={() => { if (scope.active && scopeRef.current === scope) onImageError?.(); }}
       />}
       {naturalSize !== undefined && allStrokes.length > 0 && <svg
@@ -827,13 +806,7 @@ export function WorkspaceImageLightbox({
         preserveAspectRatio="none"
         aria-hidden="true"
       >
-        {allStrokes.map((stroke, index) => {
-          const path = workspaceImageStrokePath(stroke, naturalSize.width, naturalSize.height);
-          return path === "" ? null : <g key={index}>
-            <path d={path} fill="none" stroke={WORKSPACE_IMAGE_ANNOTATION_OUTLINE} strokeWidth={Math.round(strokeWidth * 1.8)} strokeLinecap="round" strokeLinejoin="round" />
-            <path d={path} fill="none" stroke={WORKSPACE_IMAGE_ANNOTATION_COLOR} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
-          </g>;
-        })}
+        <ImageMarkLayer marks={allStrokes} {...naturalSize} selected={annotating ? editor.selected : undefined} shade />
       </svg>}
     </div>
 
@@ -856,14 +829,15 @@ export function WorkspaceImageLightbox({
       {hasSend && <LightboxMenuItem label={labels.sendToChat} disabled={busy || !ready} icon={<MessageSquarePlus />} onClick={() => { setMenu(undefined); send(); }} />}
     </div>}
 
+    {annotating && <ImageMarkTools editor={editor} busy={busy} zh={ownerDocument.documentElement.lang === "zh-CN"} />}
     <div className="workspace-image-lightbox__toolbar" onPointerDown={(event) => event.stopPropagation()}>
       {annotating ? <>
         <LightboxButton label={labels.discardAnnotation} disabled={busy} onClick={discardAnnotation}><X /></LightboxButton>
-        <LightboxButton label={labels.undoAnnotation} disabled={busy || strokes.length === 0} onClick={() => setStrokes((current) => current.slice(0, -1))}><Undo2 /></LightboxButton>
+        <LightboxButton label={labels.undoAnnotation} disabled={busy || !!editor.edit || !editor.canUndo} onClick={() => editor.undo()}><Undo2 /></LightboxButton>
         <span aria-hidden="true" />
         {annotationEdit !== undefined
-          ? <LightboxButton label={currentMessage("common.save", ownerDocument)} disabled={busy || annotationEdit.onSave === undefined} onClick={saveAnnotations}><Check /></LightboxButton>
-          : <LightboxButton label={labels.sendToChat} disabled={busy || !hasSend} onClick={send}><MessageSquarePlus /></LightboxButton>}
+          ? <LightboxButton label={currentMessage("common.save", ownerDocument)} disabled={busy || editor.pending || annotationEdit.onSave === undefined} onClick={saveAnnotations}><Check /></LightboxButton>
+          : <LightboxButton label={labels.sendToChat} disabled={busy || editor.pending || !hasSend} onClick={send}><MessageSquarePlus /></LightboxButton>}
       </> : <>
         {showZoomControls && <>
           <LightboxButton label={labels.zoomOut ?? ""} disabled={busy || !ready || viewport.scale <= 1} onClick={zoomOut}><ZoomOut /></LightboxButton>

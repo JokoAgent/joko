@@ -526,6 +526,29 @@ it("validates cross-session selections, file quotes, annotated images, and strea
     await expect(afterRevoke).rejects.toMatchObject({ code: Code.PermissionDenied });
     abort.abort();
 
+    const imageScope = { sessionId: "task-a", generation: 1n, supportsImageMarks: true };
+    const corners = [{ x: 0.1, y: 0.2 }, { x: 0.8, y: 0.9 }];
+    const marked = create(PairedComposerDraftSchema, { files: [{ name: "crop.png", mediaType: "image/png", data: Uint8Array.of(1, 2),
+      annotation: { sourceName: "original.png", sourceMediaType: "image/png", sourceData: Uint8Array.of(3, 4), strokes: [
+        { kind: "rect", filled: true, ink: "yellow", points: corners }, { kind: "crop", fitted: true, points: corners }
+      ] } }] });
+    const legacy = { ...imageScope, supportsImageMarks: false };
+    await expect(client.writeComposerDraft({ ...legacy, expectedRevision: 2n, change: { case: "save", value: marked } }, auth(web.authKey)))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const invalid = create(PairedComposerDraftSchema, { files: [{ name: marked.files[0]!.name, mediaType: "image/png", data: marked.files[0]!.data, annotation: {
+      sourceName: marked.files[0]!.annotation!.sourceName, sourceMediaType: marked.files[0]!.annotation!.sourceMediaType,
+      sourceData: marked.files[0]!.annotation!.sourceData, strokes: [{ kind: "crop", points: corners }, { kind: "crop", points: corners }] } }] });
+    await expect(client.writeComposerDraft({ ...imageScope, expectedRevision: 2n, change: { case: "save", value: invalid } }, auth(web.authKey)))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    await client.writeComposerDraft({ ...imageScope, expectedRevision: 2n, change: { case: "save", value: marked } }, auth(web.authKey));
+    await expect(client.getComposerDraft({ ...legacy, includeDraft: true }, auth(web.authKey))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    for (const change of [{ case: "clear", value: true }, { case: "save", value: richDraft }] as const) {
+      await expect(client.writeComposerDraft({ ...legacy, expectedRevision: 3n, change }, auth(web.authKey)))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    }
+    const currentDraft = (await client.getComposerDraft({ ...imageScope, includeDraft: true }, auth(web.authKey))).state;
+    expect(currentDraft).toMatchObject({ revision: 3n, supportsImageMarks: true, draft: marked });
+
     // 30-day TTL expiration clears stale drafts on list.
     now += 31 * 24 * 60 * 60 * 1000;
     const afterExpiry = await client.listComposerDrafts({ includeNewComposer: true }, auth(web.authKey));

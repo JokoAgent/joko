@@ -1,3 +1,4 @@
+import { sameImageMarks } from "@joko/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import {
   ActivityIndicator,
@@ -29,6 +30,7 @@ import {
   MOBILE_ANNOTATION_STROKE_COLOR,
   decodeMobileBase64,
   mobileAnnotationDisplayRect,
+  mobileMarkedSvg,
   mobileImageRequiresNativeRaster,
   mobileAnnotationStrokePath,
   mobileAnnotationStrokeWidth,
@@ -602,7 +604,7 @@ export function MobileImageLightbox({
 
   const displayed = mobileContainedImageSize(container, natural);
   const paths = [...strokes, ...(draftStroke ? [draftStroke] : [])];
-  const dirty = !annotationStrokesEqual(strokes, initialStrokes);
+  const dirty = !sameImageMarks(strokes, initialStrokes);
   const interactionBusy = busy || gallery?.busy === true;
   const visibleError = error || gallery?.error || "";
   const drawingReady = session !== undefined && decodedFor === loadKey && decoded !== undefined && natural.width > 0 && natural.height > 0
@@ -754,6 +756,7 @@ export function MobileImageLightbox({
         controller.signal.throwIfAborted();
         const result = await burnIn({
           ...raster,
+          sourceSize: { width: decodedRef.current!.width, height: decodedRef.current!.height },
           strokes: exactStrokes
         });
         controller.signal.throwIfAborted();
@@ -822,10 +825,13 @@ export function MobileImageLightbox({
         controller.signal.throwIfAborted();
         const result = await burnIn({
           ...raster,
+          sourceSize: { width: exactDecoded.width, height: exactDecoded.height },
           strokes: exactStrokes
         });
         controller.signal.throwIfAborted();
+        const cropMark = exactStrokes.find(item => item.kind === "crop");
         rendered = {
+          ...(cropMark ? { cropMark } : {}),
           bytes: decodeMobileBase64(result.base64, MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES),
           mediaType: result.mediaType,
           width: result.width,
@@ -1065,27 +1071,15 @@ function imageOutputSuccessMessage(action: MobileImageOutputAction, locale: Mobi
 }
 
 function cloneStrokes(strokes: readonly MobileImageAnnotationStroke[]): MobileImageAnnotationStroke[] {
-  return strokes.map((stroke) => ({ points: stroke.points.map((point) => ({ ...point })) }));
-}
-
-function annotationStrokesEqual(
-  left: readonly MobileImageAnnotationStroke[],
-  right: readonly MobileImageAnnotationStroke[]
-): boolean {
-  return left.length === right.length && left.every((stroke, index) => {
-    const other = right[index];
-    return other !== undefined && stroke.points.length === other.points.length
-      && stroke.points.every((point, pointIndex) => {
-        const candidate = other.points[pointIndex];
-        return candidate !== undefined && point.x === candidate.x && point.y === candidate.y;
-      });
-  });
+  return strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point })) }));
 }
 
 function annotationSvgXml(
   strokes: readonly MobileImageAnnotationStroke[],
   natural: MobileImageSize
 ): string {
+  const rich = mobileMarkedSvg(strokes, natural);
+  if (rich) return rich;
   const strokeWidth = mobileAnnotationStrokeWidth(natural.width, natural.height);
   const paths = strokes.map((stroke) => {
     const path = mobileAnnotationStrokePath(stroke, natural.width, natural.height);

@@ -15,6 +15,7 @@ import {
   pairedDraftHasLiteralFileQuotePaths,
   pairedDraftHasLiteralWorkspaceMentionPaths,
   pairedDraftHasPartnerQuotes,
+  pairedDraftHasImageMarks,
   pairedDraftHasRouteReferences,
   type ComposerDraftSummary,
   type GetComposerDraftRequest,
@@ -232,8 +233,11 @@ export function composerDraftService(
   };
   const assertEditorReferenceSupport = (editor: { supportsArtifactMentions: boolean; supportsWorkspaceMentions: boolean; supportsResourceMentions: boolean;
     supportsIndexedMentions: boolean; supportsLiteralFileQuotePaths: boolean; supportsLiteralWorkspaceMentionPaths: boolean;
-    supportsPartnerQuotes: boolean; supportsRouteReferences: boolean },
+    supportsPartnerQuotes: boolean; supportsRouteReferences: boolean; supportsImageMarks: boolean },
     draft?: PairedComposerDraft) => {
+    if (draft && !editor.supportsImageMarks && pairedDraftHasImageMarks(draft)) {
+      throw new ConnectError("Update this editor before changing a draft with image marks.", Code.FailedPrecondition);
+    }
     if (draft && (draft.artifactMentions.length && !editor.supportsArtifactMentions || draft.workspaceMentions.length && !editor.supportsWorkspaceMentions
       || draft.resourceMentions.length && !editor.supportsResourceMentions || !editor.supportsIndexedMentions && pairedDraftHasIndexedMentions(draft)
       || !editor.supportsLiteralFileQuotePaths && pairedDraftHasLiteralFileQuotePaths(draft)
@@ -289,7 +293,7 @@ export function composerDraftService(
       return { state: { revision, digest: headDigest, writerDeviceId, draft, supportsSessionMentions: true, supportsArtifactMentions: true,
         supportsWorkspaceMentions: true, supportsResourceMentions: true, supportsIndexedMentions: true,
         supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true,
-        supportsPartnerQuotes: true, supportsRouteReferences: true,
+        supportsPartnerQuotes: true, supportsRouteReferences: true, supportsImageMarks: true,
         fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
@@ -297,7 +301,7 @@ export function composerDraftService(
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
       const needsBase = request.change.case === "patch" || !request.supportsArtifactMentions || !request.supportsWorkspaceMentions
         || !request.supportsResourceMentions || !request.supportsIndexedMentions || !request.supportsLiteralFileQuotePaths
-        || !request.supportsLiteralWorkspaceMentionPaths || !request.supportsPartnerQuotes || !request.supportsRouteReferences;
+        || !request.supportsLiteralWorkspaceMentionPaths || !request.supportsPartnerQuotes || !request.supportsRouteReferences || !request.supportsImageMarks;
       const base = needsBase ? store.readComposerDraft(owner, true) : undefined;
       if (base && base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
       const previous = base?.body && fromBinary(PairedComposerDraftSchema, base.body);

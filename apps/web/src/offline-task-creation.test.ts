@@ -33,7 +33,10 @@ it("keeps independent creations and atomically transfers the original attachment
   await first.saveProfile(profile, "paired");
   const scope = `${profile.serverId}\u0000${profile.id}`, a = makeRow(1), b = makeRow(2), c = makeRow(3);
   const attachment = { id: "notes", kind: "file" as const, file: new globalThis.File(["original bytes"], "notes.txt", { lastModified: 37, type: "text/plain" }) };
-  const original = { ...form("Original attachment"), attachments: [attachment] };
+  const annotated = { id: "image", kind: "image" as const, file: new globalThis.File(["raw image"], "image.png", { type: "image/png" }),
+    annotationStrokes: [{ kind: "step", step: 7, points: [{ x: 0.5, y: 0.35 }] },
+      { kind: "crop", points: [{ x: 0.25, y: 0.1 }, { x: 0.75, y: 0.9 }] }] as const };
+  const original = { ...form("Original attachment"), attachments: [attachment, annotated] };
   await first.saveNewSessionDraft(scope, original);
   await first.queueTaskCreation(profile, a, original);
   expect((await first.readNewSessionDraft(scope))?.text).toBe("");
@@ -64,6 +67,8 @@ it("keeps independent creations and atomically transfers the original attachment
   expect(pending[0]?.record).toMatchObject({ operationId: a.firstInputOperationId, sessionId: "created", generation: 7n });
   expect(pending[0]?.draft.text).toBe(original.text);
   expect(await pending[0]?.draft.attachments[0]?.file.text()).toBe("original bytes");
+  expect(await pending[0]?.draft.attachments[1]?.file.text()).toBe("raw image");
+  expect(pending[0]?.draft.attachments[1]?.annotationStrokes).toEqual(annotated.annotationStrokes);
   expect((await cold.readNewSessionDraft(scope))?.text).toBe("New editor content");
   await expect(cold.restoreQueuedTaskCreation(profile, b.operationId)).rejects.toThrow("current new-task draft");
   await cold.clearNewSessionDraft(scope);

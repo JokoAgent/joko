@@ -71,6 +71,15 @@ message ComposerDraftAnnotationPoint {
 
 message ComposerDraftAnnotationStroke {
   repeated ComposerDraftAnnotationPoint points = 1;
+  // Absent attributes keep the original freehand stroke encoding. All points,
+  // including the two corners of a single crop, refer to the unmodified source.
+  optional string kind = 2;
+  optional string ink = 3;
+  optional uint32 size = 4;
+  optional bool filled = 5;
+  optional string text = 6;
+  optional uint32 step = 7;
+  optional bool fitted = 8;
 }
 
 message ComposerDraftImageAnnotation {
@@ -178,6 +187,7 @@ message ComposerDraftState {
   optional bool supports_literal_workspace_mention_paths = 12;
   optional bool supports_partner_quotes = 13;
   optional bool supports_route_references = 14;
+  optional bool supports_image_marks = 15;
 }
 
 // The ordinary creation form of this paired node's owner. Exclusive with
@@ -200,6 +210,7 @@ message GetComposerDraftRequest {
   bool supports_literal_workspace_mention_paths = 11;
   bool supports_partner_quotes = 12;
   bool supports_route_references = 13;
+  bool supports_image_marks = 14;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -221,6 +232,7 @@ message WriteComposerDraftRequest {
   bool supports_literal_workspace_mention_paths = 13;
   bool supports_partner_quotes = 14;
   bool supports_route_references = 15;
+  bool supports_image_marks = 16;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

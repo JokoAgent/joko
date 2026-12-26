@@ -4,6 +4,7 @@ import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, compose
   pairedDraftHasLiteralFileQuotePaths,
   pairedDraftHasLiteralWorkspaceMentionPaths,
   pairedDraftHasPartnerQuotes,
+  pairedDraftHasImageMarks,
   pairedDraftHasRouteReferences,
   type ComposerDraftPatch, type ComposerDraftState, type ComposerDraftSummary, type PairedComposerDraft } from "@joko/contracts";
 
@@ -68,7 +69,7 @@ function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; 
   const client = createClient(ComposerDraftService, transport);
   const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true,
     supportsIndexedMentions: true, supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true,
-    supportsPartnerQuotes: true, supportsRouteReferences: true };
+    supportsPartnerQuotes: true, supportsRouteReferences: true, supportsImageMarks: true };
   async function call(method: "read" | "write", rpc: () => Promise<{ state?: ComposerDraftState }>) {
     signal.throwIfAborted();
     const recorded = missingMethods.get(connection)?.[method];
@@ -457,6 +458,9 @@ export function followPairedDraft(options: {
 }
 
 export function assertNodeSupportsPairedDraftReferences(node: ComposerDraftState, draft?: PairedComposerDraft): void {
+  if (draft && !node.supportsImageMarks && pairedDraftHasImageMarks(draft)) {
+    throw new DraftCapabilityPending("This node cannot keep image marks in paired drafts.");
+  }
   if (draft && (draft.sessionMentions.length && !node.supportsSessionMentions
     || draft.artifactMentions.length && !node.supportsArtifactMentions
     || draft.workspaceMentions.length && !node.supportsWorkspaceMentions

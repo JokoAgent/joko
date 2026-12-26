@@ -1,11 +1,8 @@
-export interface MobileImageAnnotationPoint {
-  readonly x: number;
-  readonly y: number;
-}
+import { imageMarkCrop, isStyledImageMark, layoutImageMark, normalizeImageMarks, pairedDraftAnnotationMaxPoints, pairedDraftAnnotationMaxStrokes,
+  type ImageMark, type ImageMarkPoint } from "@joko/contracts";
 
-export interface MobileImageAnnotationStroke {
-  readonly points: readonly MobileImageAnnotationPoint[];
-}
+export type MobileImageAnnotationPoint = ImageMarkPoint;
+export type MobileImageAnnotationStroke = ImageMark;
 
 export interface MobileImageAnnotationRect {
   readonly left: number;
@@ -18,8 +15,8 @@ export const MOBILE_ANNOTATION_STROKE_COLOR = "#ff3b30";
 export const MOBILE_ANNOTATION_OUTLINE_COLOR = "rgba(255,255,255,0.9)";
 export const MOBILE_ANNOTATION_OUTLINE_RATIO = 1.8;
 export const MOBILE_ANNOTATION_MAX_BURN_DIMENSION = 4096;
-export const MOBILE_ANNOTATION_MAX_STROKES = 256;
-export const MOBILE_ANNOTATION_MAX_POINTS = 8_192;
+export const MOBILE_ANNOTATION_MAX_STROKES = pairedDraftAnnotationMaxStrokes;
+export const MOBILE_ANNOTATION_MAX_POINTS = pairedDraftAnnotationMaxPoints;
 export const MOBILE_ANNOTATION_MIN_POINT_DISTANCE = 0.002;
 
 export interface MobileAnnotationBurnRequest {
@@ -27,6 +24,7 @@ export interface MobileAnnotationBurnRequest {
   readonly base64: string;
   readonly mediaType: string;
   readonly strokes: readonly MobileImageAnnotationStroke[];
+  readonly sourceSize?: { width: number; height: number };
 }
 
 export type MobileAnnotationBurnResponse =
@@ -44,28 +42,9 @@ export type MobileAnnotationBurnResponse =
 export function normalizeMobileAnnotationStrokes(
   strokes: readonly MobileImageAnnotationStroke[]
 ): readonly MobileImageAnnotationStroke[] {
-  if (!Array.isArray(strokes) || strokes.length > MOBILE_ANNOTATION_MAX_STROKES) {
-    throw new Error("The image annotation has too many strokes.");
-  }
-  let pointCount = 0;
-  return strokes.map((stroke) => {
-    if (!stroke || typeof stroke !== "object" || !Array.isArray(stroke.points) || stroke.points.length === 0) {
-      throw new Error("The image annotation contains an empty stroke.");
-    }
-    pointCount += stroke.points.length;
-    if (pointCount > MOBILE_ANNOTATION_MAX_POINTS) {
-      throw new Error("The image annotation has too many points.");
-    }
-    return {
-      points: stroke.points.map((point: MobileImageAnnotationPoint) => {
-        if (!point || typeof point !== "object" || !Number.isFinite(point.x) || !Number.isFinite(point.y)
-          || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) {
-          throw new Error("The image annotation contains an invalid point.");
-        }
-        return { x: point.x, y: point.y };
-      })
-    };
-  });
+  const marks = normalizeImageMarks(strokes);
+  if (!marks) throw new Error("The image annotation contains an invalid point, shape or crop.");
+  return marks;
 }
 
 export function mobileAnnotationDisplayRect(input: {
@@ -150,6 +129,30 @@ export function mobileAnnotationOutputMediaType(sourceMediaType: string): "image
   return sourceMediaType.trim().toLowerCase() === "image/jpeg" ? "image/jpeg" : "image/png";
 }
 
+export function mobileMarkedSvg(strokes: readonly ImageMark[], size: { width: number; height: number }): string | undefined {
+  if (!strokes.some(isStyledImageMark)) return undefined;
+  const { width, height } = size, crop = imageMarkCrop(strokes, width, height);
+  const items = strokes.flatMap(mark => layoutImageMark(mark, width, height).shapes).map(item => {
+    const paint = `fill="${item.fill ?? "none"}" stroke="${item.stroke ?? "none"}" stroke-width="${item.width ?? 0}" opacity="${item.opacity ?? 1}"`;
+    const glyph = item.glyph;
+    if (!glyph) return `<path d="${item.path}" ${paint} />`;
+    const text = glyph.text.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+    return `<text x="${glyph.x}" y="${glyph.y}" font-size="${glyph.size}" text-anchor="${glyph.center ? "middle" : "start"}" ${paint}>${text}</text>`;
+  }).join("");
+  const shade = crop ? `<path fill-rule="evenodd" d="M0 0H${width}V${height}H0Z M${crop.x} ${crop.y}h${crop.width}v${crop.height}h${-crop.width}Z" fill="rgba(0,0,0,0.6)" />` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}"><g stroke-linecap="round" stroke-linejoin="round">${items}</g>${shade}</svg>`;
+}
+
+export function mobileMarkFrame(size: { width: number; height: number }, strokes: readonly ImageMark[]) {
+  const { width, height } = size;
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+    throw new Error("The source dimensions are invalid.");
+  }
+  const ratio = Math.min(1, MOBILE_ANNOTATION_MAX_BURN_DIMENSION / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * ratio)), h = Math.max(1, Math.round(height * ratio));
+  return { width: w, height: h, crop: imageMarkCrop(strokes, w, h) };
+}
+
 export function buildMobileAnnotationBurnInvocation(request: MobileAnnotationBurnRequest): string {
   if (!/^burn-[a-zA-Z0-9_-]{1,64}$/u.test(request.id)) throw new Error("The image burn job identity is invalid.");
   const strokes = normalizeMobileAnnotationStrokes(request.strokes);
@@ -157,7 +160,15 @@ export function buildMobileAnnotationBurnInvocation(request: MobileAnnotationBur
   if (!canAnnotateMobileImage(mediaType) || !/^[A-Za-z0-9+/]*={0,2}$/u.test(request.base64)) {
     throw new Error("The image burn input is invalid.");
   }
-  return `window.__jokoBurnIn(${JSON.stringify({ ...request, mediaType, strokes })}); true;`;
+  let scene;
+  if (strokes.some(isStyledImageMark)) {
+    if (!request.sourceSize) throw new Error("The marked image requires a verified source size.");
+    const { width, height, crop } = mobileMarkFrame(request.sourceSize, strokes);
+    scene = { width, height, crop, shapes: strokes.flatMap(mark => layoutImageMark(mark, width, height).shapes) };
+  }
+  const body = JSON.stringify({ id: request.id, base64: request.base64, mediaType, ...(scene ? { scene } : { strokes }) })
+    .replace(/</gu, "\\u003c").replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
+  return `window.__jokoBurnIn(${body}); true;`;
 }
 
 export function parseMobileAnnotationBurnMessage(raw: string): MobileAnnotationBurnResponse | undefined {
@@ -209,6 +220,23 @@ export function buildMobileAnnotationBurnHtml(): string {
       ctx.stroke();
     }
   }
+  function paint(ctx, shape) {
+    ctx.globalAlpha = shape.opacity == null ? 1 : shape.opacity;
+    if (shape.stroke) ctx.strokeStyle = shape.stroke;
+    if (shape.width) ctx.lineWidth = shape.width;
+    if (shape.fill) ctx.fillStyle = shape.fill;
+    if (shape.path) {
+      var path = new Path2D(shape.path);
+      if (shape.fill) ctx.fill(path);
+      if (shape.stroke) ctx.stroke(path);
+    } else if (shape.glyph) {
+      var p = shape.glyph;
+      ctx.font = (p.center ? '600 ' : '500 ') + p.size + 'px system-ui, sans-serif';
+      ctx.textAlign = p.center ? 'center' : 'left';
+      if (shape.stroke) ctx.strokeText(p.text, p.x, p.y);
+      ctx.fillText(p.text, p.x, p.y);
+    }
+  }
   window.__jokoBurnIn = function (request) {
     try {
       var image = new Image();
@@ -220,17 +248,28 @@ export function buildMobileAnnotationBurnHtml(): string {
           var ratio = Math.min(1, MAX_DIMENSION / Math.max(naturalWidth, naturalHeight));
           var width = Math.max(1, Math.round(naturalWidth * ratio));
           var height = Math.max(1, Math.round(naturalHeight * ratio));
-          var canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+          var scene = request.scene;
+          if (scene && (scene.width !== width || scene.height !== height)) throw new Error('original image dimensions changed');
+          var crop = scene && scene.crop;
+          var canvas = document.createElement('canvas');
+          canvas.width = crop ? crop.width : width;
+          canvas.height = crop ? crop.height : height;
           var context = canvas.getContext('2d');
           if (!context) { post({ id: request.id, ok: false, error: 'canvas unavailable' }); return; }
+          if (crop) context.translate(-crop.x, -crop.y);
           context.drawImage(image, 0, 0, width, height);
-          var size = lineWidth(width, height);
-          draw(context, request.strokes, width, height, OUTLINE, Math.round(size * OUTLINE_RATIO));
-          draw(context, request.strokes, width, height, COLOR, size);
+          if (scene) {
+            context.lineCap = 'round'; context.lineJoin = 'round';
+            scene.shapes.forEach(function (shape) { paint(context, shape); });
+          } else {
+            var size = lineWidth(width, height);
+            draw(context, request.strokes, width, height, OUTLINE, Math.round(size * OUTLINE_RATIO));
+            draw(context, request.strokes, width, height, COLOR, size);
+          }
           var outputType = request.mediaType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
           var dataUrl = canvas.toDataURL(outputType, 0.92); var comma = dataUrl.indexOf(',');
           if (comma < 0) { post({ id: request.id, ok: false, error: 'encode failed' }); return; }
-          post({ id: request.id, ok: true, base64: dataUrl.slice(comma + 1), mediaType: outputType, width: width, height: height });
+          post({ id: request.id, ok: true, base64: dataUrl.slice(comma + 1), mediaType: outputType, width: canvas.width, height: canvas.height });
           canvas.width = 1; canvas.height = 1; image.src = '';
         } catch (error) { post({ id: request.id, ok: false, error: String(error) }); }
       };

@@ -227,6 +227,8 @@ export * from "./gen/joko/v1/task_activity_pb.js";
 export * from "./gen/joko/v1/composer_draft_pb.js";
 export * from "./gen/joko/v1/session_import_pb.js";
 export * from "./paired-composer-draft.js";
+export * from "./image-marks.js";
+export * from "./image-mark-layout.js";
 export * from "./task-activity-messages.js";
 export * from "./task-inbox.js";
 export * from "./offline-task-inbox.js";

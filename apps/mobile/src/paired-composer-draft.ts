@@ -15,6 +15,7 @@ import {
   isAnnotatablePairedDraftImageMediaType,
   isValidPairedDraftFileQuotePath,
   isValidPairedDraftRouteReferenceHref,
+  normalizeImageMarks,
   LocalOnlyDraft,
   PairedComposerDraftSchema,
   pairedDraftAnnotationMaxPoints,
@@ -232,7 +233,7 @@ export async function encodeMobileDraft(source: MobileComposerDraft, profileId: 
           sourceName: a.annotation.source.fileName,
           sourceMediaType: a.annotation.source.mediaType,
           sourceData: sourceOwned.bytes,
-          strokes: strokes.map(stroke => ({ points: stroke.points.map(point => ({ x: point.x, y: point.y })) }))
+          strokes: strokes.map(stroke => ({ ...stroke, points: stroke.points.map(point => ({ x: point.x, y: point.y })) }))
         })
       }));
     } else {
@@ -346,12 +347,8 @@ export async function decodeMobileDraft(body: PairedComposerDraft | undefined, p
           extraOwnedIds.push(staged.attachmentId);
           throw new LocalOnlyDraft();
         }
-        let strokes: ReturnType<typeof normalizeMobileAnnotationStrokes>;
-        try {
-          strokes = normalizeMobileAnnotationStrokes(ann.strokes.map(stroke => ({
-            points: stroke.points.map(point => ({ x: point.x, y: point.y }))
-          })));
-        } catch {
+        const strokes = normalizeImageMarks(ann.strokes);
+        if (!strokes?.length) {
           extraOwnedIds.push(staged.attachmentId);
           throw new LocalOnlyDraft();
         }

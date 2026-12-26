@@ -8,6 +8,8 @@ import {
   encodeMobileBase64,
   mobileAnnotationDisplayRect,
   mobileImageRequiresNativeRaster,
+  mobileMarkedSvg,
+  mobileMarkFrame,
   mobileAnnotationStrokePath,
   normalizeMobileAnnotationPoint,
   normalizeMobileAnnotationStrokes,
@@ -57,6 +59,23 @@ describe("mobile image annotation", () => {
     for (const mediaType of ["image/png", "image/avif", "image/gif", "image/bmp", "image/x-unknown"]) {
       expect(mobileImageRequiresNativeRaster(mediaType)).toBe(false);
     }
+  });
+
+  it("renders a paired crop and label without treating its text as markup or executable content", () => {
+    const sourceSize = { width: 800, height: 600 }, text = "</text><script>1</script>&";
+    const strokes = [{ kind: "text", ink: "white", text, points: [{ x: 0.3, y: 0.35 }] },
+      { kind: "crop", points: [{ x: 0.25, y: 0.25 }, { x: 0.75, y: 0.75 }] }] as const;
+    const frame = mobileMarkFrame(sourceSize, strokes);
+    expect(frame.crop).toEqual({ x: 200, y: 150, width: 400, height: 300 });
+    const input = { id: "burn-9", base64: "TQ==", mediaType: "image/png", strokes };
+    expect(() => buildMobileAnnotationBurnInvocation(input)).toThrow("verified source");
+    const script = buildMobileAnnotationBurnInvocation({ ...input, sourceSize });
+    expect(script).not.toContain("<script>");
+    const body = JSON.parse(script.slice(script.indexOf("(") + 1, script.lastIndexOf(")")));
+    expect(body.scene.crop).toEqual(frame.crop);
+    expect(body.scene.shapes[0].glyph.text).toBe(text);
+    expect(mobileMarkedSvg(strokes, sourceSize)).toContain("&lt;script&gt;");
+    expect(mobileMarkedSvg(strokes, sourceSize)).not.toContain("<script>");
   });
 
   it("uses a bounded isolated burn protocol", () => {

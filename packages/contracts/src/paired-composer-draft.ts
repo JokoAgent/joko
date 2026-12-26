@@ -1,13 +1,12 @@
 import { create, equals, toBinary } from "@bufbuild/protobuf";
 import { ComposerDraftFileSchema, ComposerDraftSpanSchema, PairedComposerDraftSchema,
   type ComposerDraftFile, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
+import { isStyledImageMark, normalizeImageMarks } from "./image-marks.js";
 import { isTaskMessageReferenceAnchor } from "./message-reference.js";
 
 export const pairedDraftFileCount = 20;
 export const pairedDraftFileBytes = 20 * 1024 * 1024;
 export const pairedDraftWireBytes = pairedDraftFileBytes + 1024 * 1024;
-export const pairedDraftAnnotationMaxStrokes = 256;
-export const pairedDraftAnnotationMaxPoints = 8_192;
 
 const fileNameControlRe = /[\\/:\u0000-\u001f\u007f]/u;
 const mediaTypeRe = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/u;
@@ -135,6 +134,10 @@ export function pairedDraftHasLiteralWorkspaceMentionPaths(body: PairedComposerD
 
 export function pairedDraftHasPartnerQuotes(body: PairedComposerDraft): boolean {
   return body.replyQuote !== undefined || body.todoQuote !== undefined;
+}
+
+export function pairedDraftHasImageMarks(body: PairedComposerDraft): boolean {
+  return body.files.some(file => file.annotation?.strokes.some(isStyledImageMark));
 }
 
 export function pairedDraftHasRouteReferences(body: PairedComposerDraft): boolean {
@@ -285,17 +288,7 @@ export function pairedDraftBytes(sessionId: string | undefined, body: PairedComp
         || (file.mediaType !== "image/png" && file.mediaType !== "image/jpeg")
         || !isValidDraftFileName(ann.sourceName)
         || !isAnnotatablePairedDraftImageMediaType(ann.sourceMediaType)
-        || ann.strokes.length < 1 || ann.strokes.length > pairedDraftAnnotationMaxStrokes) throw invalid();
-      let pointCount = 0;
-      for (const stroke of ann.strokes) {
-        if (stroke.points.length < 1) throw invalid();
-        pointCount += stroke.points.length;
-        if (pointCount > pairedDraftAnnotationMaxPoints) throw invalid();
-        for (const point of stroke.points) {
-          if (!Number.isFinite(point.x) || !Number.isFinite(point.y)
-            || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) throw invalid();
-        }
-      }
+        || !ann.strokes.length || !normalizeImageMarks(ann.strokes)) throw invalid();
     }
   }
   const wire = toBinary(PairedComposerDraftSchema, body, { writeUnknownFields: false });

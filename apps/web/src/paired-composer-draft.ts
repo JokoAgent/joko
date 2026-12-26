@@ -195,7 +195,7 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal,
           sourceName: item.file.name,
           sourceMediaType: mediaType,
           sourceData: sourceBytes,
-          strokes: strokes.map(stroke => ({ points: stroke.points.map(point => ({ x: point.x, y: point.y })) }))
+          strokes: strokes.map(stroke => ({ ...stroke, points: stroke.points.map(point => ({ x: point.x, y: point.y })) }))
         })
       }));
     } else {
@@ -523,9 +523,7 @@ export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMo
         || policy.maximumBytes !== undefined && (item.data.length > policy.maximumBytes || ann.sourceData.length > policy.maximumBytes)) {
         throw new LocalOnlyDraft();
       }
-      const strokes = normalizeImageAnnotationStrokes(ann.strokes.map(stroke => ({
-        points: stroke.points.map(point => ({ x: point.x, y: point.y }))
-      })));
+      const strokes = normalizeImageAnnotationStrokes(ann.strokes);
       if (!strokes || strokes.length > pairedDraftAnnotationMaxStrokes || strokePointCount(strokes) > pairedDraftAnnotationMaxPoints) {
         throw new LocalOnlyDraft();
       }

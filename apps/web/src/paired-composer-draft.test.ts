@@ -197,6 +197,20 @@ it.each(["src/index.ts", "src\\index.ts"])("preserves file snippet quotes for %s
   expect(await encodeWebDraft(decoded, signal)).toEqual(wire);
   expect(await encodeNewComposerDraft(decoded, signal)).toEqual(wire);
 
+  const markedWire = create(PairedComposerDraftSchema, { files: [{ name: wire.files[0]!.name, mediaType: "image/png", data: wire.files[0]!.data, annotation: {
+    sourceName: wire.files[0]!.annotation!.sourceName, sourceMediaType: wire.files[0]!.annotation!.sourceMediaType,
+      sourceData: wire.files[0]!.annotation!.sourceData, strokes: [
+      { kind: "text", ink: "blue", text: "Owner label", size: 0, points: [{ x: 0.3, y: 0.5 }] },
+      { kind: "crop", fitted: true, points: [{ x: 0.1, y: 0.2 }, { x: 0.85, y: 0.8 }] }
+    ] } }] });
+  const marked = decodeWebDraft(markedWire, "prompt", { images: true, files: true });
+  expect(await encodeNewComposerDraft(marked, signal)).toEqual(markedWire);
+  const old = marked.attachments[0]!;
+  const changed = editImageAttachment(marked.attachments, old, old.annotationStrokes!.map(stroke =>
+    stroke.kind === "text" ? { ...stroke, text: "Later label" } : stroke));
+  expect(changed[0]!.renderedAnnotation).toBeUndefined();
+  expect(() => editImageAttachment(changed, old, [])).toThrow("changed");
+
   // Editing strokes invalidates cached rendered bytes and invokes materializeImage on next encode.
   const editedStrokes = [{ points: [{ x: 0.2, y: 0.3 }] }] as const;
   const editedAttachments = editImageAttachment(decoded.attachments, decoded.attachments[0]!, editedStrokes);

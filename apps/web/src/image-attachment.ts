@@ -1,6 +1,6 @@
 import type { AttachmentDraft } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
-import { drawWorkspaceImageStrokes } from "./components/workspace-image-annotations.js";
+import { paintMarkedImage } from "./components/ImageMarkLayer.js";
 
 /** Save vectors on the same original file, rejecting a replaced or edited draft. */
 export function editImageAttachment(attachments: readonly AttachmentDraft[], source: AttachmentDraft, strokes: readonly ImageAnnotationStroke[]): readonly AttachmentDraft[] {
@@ -37,12 +37,7 @@ export async function materializeImageAttachment(attachment: AttachmentDraft, si
     });
     detach();
     signal.throwIfAborted();
-    if (image.naturalWidth < 1 || image.naturalHeight < 1) throw new Error("The image has no pixels.");
-    canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
-    const context = canvas.getContext("2d");
-    if (context === null) throw new Error("Canvas is unavailable.");
-    context.drawImage(image, 0, 0);
-    drawWorkspaceImageStrokes(context, strokes, canvas.width, canvas.height);
+    paintMarkedImage(canvas, image, strokes);
     const blob = await new Promise<Blob>((resolve, reject) => {
       const abort = (): void => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });

@@ -255,6 +255,18 @@ it.each(["src/main.ts", "src\\main.ts"])("round-trips file snippet paths for %s 
   await discard();
   expect(stored.size).toBe(0);
 
+  const rich = create(PairedComposerDraftSchema, { files: [{ name: wire.files[0]!.name, mediaType: "image/png", data: wire.files[0]!.data, annotation: {
+    sourceName: wire.files[0]!.annotation!.sourceName, sourceMediaType: wire.files[0]!.annotation!.sourceMediaType,
+      sourceData: wire.files[0]!.annotation!.sourceData, strokes: [
+      { kind: "ellipse", ink: "green", size: 2, filled: true, points: [{ x: 0.4, y: 0.35 }, { x: 0.6, y: 0.7 }] },
+      { kind: "crop", fitted: true, points: [{ x: 0.3, y: 0.2 }, { x: 0.9, y: 0.8 }] }
+    ] } }] });
+  const marked = await decodeMobileDraft(rich, "profile-1", files, policy, () => `rich-${++seq}`, signal);
+  expect(marked.draft.attachments[0]?.annotation?.strokes).toMatchObject([{ kind: "ellipse", filled: true }, { kind: "crop", fitted: true }]);
+  expect(await encodeMobileDraft(marked.draft, "profile-1", files, signal)).toEqual(rich);
+  await marked.discard();
+  expect(stored.size).toBe(0);
+
   // Invalid annotation cleans up staged visible bytes without leaking storage.
   const badWire = create(PairedComposerDraftSchema, {
     files: [create(ComposerDraftFileSchema, {

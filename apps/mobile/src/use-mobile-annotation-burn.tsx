@@ -21,6 +21,7 @@ export interface MobileAnnotationBurnInput {
   readonly base64: string;
   readonly mediaType: string;
   readonly strokes: readonly MobileImageAnnotationStroke[];
+  readonly sourceSize?: { width: number; height: number };
 }
 
 export interface MobileAnnotationBurnResult {
@@ -112,13 +113,12 @@ export function useMobileAnnotationBurn(): {
     job.timer = setTimeout(() => {
       failAll(new Error("The image annotation renderer timed out."));
     }, burnTimeoutMilliseconds);
-    target.injectJavaScript(buildMobileAnnotationBurnInvocation({
-      id: job.id,
-      base64: job.input.base64,
-      mediaType: job.input.mediaType,
-      strokes: job.input.strokes
-    }));
-  }, [failAll]);
+    try {
+      target.injectJavaScript(buildMobileAnnotationBurnInvocation({ ...job.input, id: job.id }));
+    } catch (error) {
+      settle(active => active.reject(error instanceof Error ? error : new Error("Cannot render image marks.")));
+    }
+  }, [failAll, settle]);
   dispatchRef.current = dispatch;
 
   const onMessage = useCallback((event: WebViewMessageEvent) => {

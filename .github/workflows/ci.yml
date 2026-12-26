@@ -2062,6 +2062,14 @@ jobs:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
 
+      - name: Verify editable image marks, paired storage and the actual sent crop (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/image-mark-editor.test.ts src/components/WorkspaceImageLightbox.test.tsx src/components/workspace-image-annotations.test.ts src/image-attachment.test.ts src/paired-composer-draft.test.ts src/offline-task-creation.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-image-annotation.test.ts src/mobile-image-output.test.ts src/MobileImageLightbox.test.tsx src/paired-composer-draft.test.ts
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/image-lightbox-mounted-browser.e2e.test.ts
+
       - name: Verify mounted Pi navigation, Partner, region capture and task copy (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 18

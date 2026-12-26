@@ -120,6 +120,47 @@
 .workspace-image-lightbox__toolbar button:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -2px; }
 .workspace-image-lightbox__toolbar button:disabled { opacity: .38; }
 .workspace-image-lightbox__toolbar button svg { width: 16px; height: 16px; }
+.workspace-image-lightbox__toolbar.image-mark-tools {
+  bottom: 76px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 152px);
+  flex-wrap: wrap;
+  justify-content: center;
+  overflow: auto;
+  touch-action: pan-y;
+  background: var(--surface-raised);
+  border-color: var(--line);
+}
+.image-mark-tools > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px; }
+.workspace-image-lightbox__toolbar.image-mark-tools button { color: var(--text); }
+.workspace-image-lightbox__toolbar.image-mark-tools button:hover:not(:disabled) { background: var(--surface-sunken); }
+.workspace-image-lightbox__toolbar.image-mark-tools button[aria-pressed="true"] { color: #17120a; background: #ff9800; }
+.image-mark-tools__swatch { display: block; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 2px; }
+.image-mark-label {
+  position: fixed;
+  z-index: 10001;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 8px;
+  width: min(460px, calc(100vw - 24px));
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.image-mark-label textarea { flex: 1; min-width: 0; resize: none; }
+.workspace-image-lightbox:has(.image-mark-tools) .workspace-image-lightbox__image-wrap img { max-height: calc(100dvh - 280px); }
+@media (max-width: 740px) {
+  .workspace-image-lightbox:has(.image-mark-tools) .workspace-image-lightbox__image-wrap img { max-height: max(100px, calc(100dvh - 400px)); }
+}
+@media (max-height: 490px) {
+  .workspace-image-lightbox__toolbar.image-mark-tools { width: 88px; left: 6px; transform: none; bottom: 12px; max-height: calc(100dvh - 24px); }
+  .workspace-image-lightbox:has(.image-mark-tools) .workspace-image-lightbox__image-wrap img { max-height: calc(100dvh - 140px); max-width: calc(100vw - 200px); }
+}
 .workspace-image-lightbox__toolbar > span {
   width: 1px;
   height: 20px;

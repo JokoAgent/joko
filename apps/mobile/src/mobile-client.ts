@@ -14820,7 +14820,7 @@ export class MobileClient {
         sourceBase64: encodeMobileBase64(sourceBytes),
         sourceMediaType: source.mediaType,
         fileName: source.fileName,
-        initialStrokes: (annotation?.strokes ?? []).map((stroke) => ({
+        initialStrokes: (annotation?.strokes ?? []).map((stroke) => ({ ...stroke,
           points: stroke.points.map((point) => ({ ...point }))
         })),
         annotatable,

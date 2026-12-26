@@ -54,6 +54,20 @@ describe("mobile image output", () => {
     expect(driver.copyImage).toHaveBeenLastCalledWith(encodeMobileBase64(rendered));
   });
 
+  it("permits only the dimensions of the explicit source crop for an annotated copy", async () => {
+    const driver = createDriver(), output = new MobileImageOutput(driver, () => "id");
+    const rendered = { bytes: png(20, 30), mediaType: "image/png", width: 20, height: 30 } as const;
+    await expect(output.perform("copy", pngSource(), rendered)).rejects.toThrow(/source dimensions/u);
+    await expect(output.perform("copy", pngSource(), { ...rendered, cropMark: {
+      kind: "crop", points: [{ x: 0.25, y: 0 }, { x: 1, y: 1 }]
+    } })).rejects.toThrow(/source dimensions/u);
+    expect(driver.copyImage).not.toHaveBeenCalled();
+    await output.perform("copy", pngSource(), { ...rendered, cropMark: {
+      kind: "crop", points: [{ x: 0.25, y: 0 }, { x: 0.75, y: 1 }]
+    } });
+    expect(driver.copyImage).toHaveBeenCalledExactlyOnceWith(encodeMobileBase64(rendered.bytes));
+  });
+
   it("removes save materializations on success and on native failure", async () => {
     const driver = createDriver();
     const output = new MobileImageOutput(driver, () => "id");

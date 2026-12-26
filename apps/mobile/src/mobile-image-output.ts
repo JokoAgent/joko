@@ -4,6 +4,9 @@ import { requireNativeModule } from "expo-modules-core";
 import { MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES } from "./network";
 import {
   encodeMobileBase64,
+  mobileMarkFrame,
+  normalizeMobileAnnotationStrokes,
+  type MobileImageAnnotationStroke,
   sniffMobileImageMediaType
 } from "./mobile-image-annotation";
 import { inspectMobileImageGalleryBytes } from "./mobile-image-gallery";
@@ -27,6 +30,7 @@ export interface MobileImageOutputSource {
 }
 
 export interface MobileImageOutputRenderedImage {
+  readonly cropMark?: MobileImageAnnotationStroke;
   readonly bytes: Uint8Array;
   readonly mediaType: "image/jpeg" | "image/png";
   readonly width: number;
@@ -82,7 +86,9 @@ export class MobileImageOutput {
     if (this.inFlight) throw new Error("Another image output action is already in progress.");
     const exactSource = normalizeSource(source);
     const exactRendered = rendered ? normalizeRendered(rendered) : undefined;
-    if (exactRendered && (exactRendered.width !== exactSource.width || exactRendered.height !== exactSource.height)) {
+    const frame = exactRendered?.cropMark?.kind === "crop"
+      ? mobileMarkFrame(exactSource, normalizeMobileAnnotationStrokes([exactRendered.cropMark])).crop : exactSource;
+    if (exactRendered && (!frame || exactRendered.width !== frame.width || exactRendered.height !== frame.height)) {
       throw new Error("The rendered image output does not match the verified source dimensions.");
     }
     const output = exactRendered ?? exactSource;

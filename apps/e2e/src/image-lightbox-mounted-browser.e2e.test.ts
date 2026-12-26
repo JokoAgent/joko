@@ -198,6 +198,7 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
   const imageBytes = Buffer.from(await page.evaluate(() => {
     const canvas = document.createElement("canvas"); canvas.width = 600; canvas.height = 400;
     const context = canvas.getContext("2d")!; context.fillStyle = "#407a92"; context.fillRect(0, 0, 600, 400);
+    context.fillStyle = "#00ff00"; context.fillRect(0, 0, 20, 20);
     return canvas.toDataURL("image/png").split(",")[1]!;
   }), "base64");
   fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
@@ -271,17 +272,28 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
     }
     await overlay.getByRole("button", { name: "Save", exact: true }).click(); await overlay.waitFor({ state: "detached" });
   };
-  const assertSentPixels = async (id: string) => {
+  const assertSentPixels = async (id: string, cropped = false) => {
     const item = await waitFor(async () => store.listQueueItems({ sessionId: id })[0], item => item?.state === "completed", "the annotated image input");
     expect(item!.body.images).toHaveLength(1);
     const image = await artifacts.readBlob(item!.body.images[0]!.blob);
-    const pixel = await page.evaluate(async base64 => {
+    const { pixel, size, corner, hasBlue } = await page.evaluate(async base64 => {
       const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
       const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
       const canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
       const context = canvas.getContext("2d")!; context.drawImage(bitmap, 0, 0); bitmap.close();
-      return [...context.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
+      const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      return { pixel: [...context.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data],
+        size: [canvas.width, canvas.height], corner: [...rgba.slice(0, 4)],
+        hasBlue: rgba.some((red, i) => i % 4 === 0 && red < 30 && rgba[i + 2]! > 220) };
     }, Buffer.from(image.data).toString("base64"));
+    if (cropped) {
+      expect(size[0]).toBeGreaterThan(380); expect(size[0]).toBeLessThan(412);
+      expect(size[1]).toBeGreaterThanOrEqual(320); expect(size[1]).toBeLessThanOrEqual(322);
+      expect(corner).toEqual([64, 122, 146, 255]);
+      expect(hasBlue).toBe(true);
+    } else {
+      expect(size).toEqual([600, 400]); expect(corner).toEqual([0, 255, 0, 255]);
+    }
     expect(image.mimeType).toBe("image/png"); expect(pixel[0]).toBeGreaterThan(240); expect(pixel[1]).toBeLessThan(100); expect(pixel[2]).toBeLessThan(100);
   };
   try {
@@ -311,8 +323,32 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
     await readOnlyOverlay.waitFor({ state: "visible" }); expect(await readOnlyOverlay.getByRole("button", { name: "Annotate", exact: true }).count()).toBe(0);
     await page.keyboard.press("Escape"); await readOnlyOverlay.waitFor({ state: "detached" });
     await selectModel("Test Multimodal");
-    await edit(false); await edit(true); await composer.locator(".send-button").click();
+    await edit(false); await edit(true);
+    await tray.locator("button.attachment-chip__content").click();
+    const marked = page.getByRole("dialog", { name: "editable.png", exact: true });
+    const button = (name: string) => marked.getByRole("button", { name, exact: true });
+    await button("Annotate").click();
+    await button("Rectangle").click();
+    const source = marked.locator(".workspace-image-lightbox__image-wrap img");
+    const box = (await source.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4); await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.6, { steps: 4 }); await page.mouse.up();
+    await button("blue").click();
+    await button("Crop to marks").click();
+    await marked.locator('[data-mark="crop"]').waitFor({ state: "attached" });
+    await marked.locator('[data-mark="rect"] path[stroke="#007aff"]').waitFor({ state: "attached" });
+    await capture("narrow-dark-cropped-rectangle");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await button("Save").click(); await marked.waitFor({ state: "detached" });
+    await tray.locator('[data-mark="crop"]').waitFor({ state: "attached" });
+    await reloadDraft();
+    await tray.locator('[data-mark="rect"] path[stroke="#007aff"]').waitFor({ state: "attached" });
+    await tray.locator("button.attachment-chip__content").click();
+    await marked.locator('[data-mark="crop"]').waitFor({ state: "attached" });
+    expect(await source.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(600);
+    await page.keyboard.press("Escape"); await marked.waitFor({ state: "detached" });
+    await composer.locator(".send-button").click();
     const created = await waitFor(async () => store.listSessions({ includeArchived: true }).find(value => value.descriptor.id !== sessionId), value => value !== undefined, "the new task with its original image draft");
-    await assertSentPixels(created!.descriptor.id); expect(store.listQueueItems({ sessionId })).toHaveLength(1); expect(errors).toEqual([]);
+    await assertSentPixels(created!.descriptor.id, true); expect(store.listQueueItems({ sessionId })).toHaveLength(1); expect(errors).toEqual([]);
   } catch (error) { await capture("editable-draft-failure").catch(() => undefined); throw error; }
 });
