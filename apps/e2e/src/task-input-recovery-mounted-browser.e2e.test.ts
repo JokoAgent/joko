@@ -142,6 +142,8 @@ mountedIt.each(["archiveTarget", "deleteTarget"] as const)("sends the retained d
   try {
     const manager = await fixture.pair("Project manager", DeviceKind.WEB), browserName = "Original draft owner";
     const targetId = fixture.targetId(PI_LIKE_PROFILE.id), store = fixture.application.store;
+    const project = store.getTarget(targetId);
+    await fixture.application.sessionHost.registerTarget({ ...project.descriptor, managed: false }, project.metadata);
     const readForm = async () => (await manager.clients.composerDraft.getComposerDraft({
       newComposer: { serverId: fixture.application.serverId }, includeDraft: true
     })).state;
@@ -153,7 +155,7 @@ mountedIt.each(["archiveTarget", "deleteTarget"] as const)("sends the retained d
     const source = `Submit this draft once after ${change}`;
     const pane = page.locator(".new-task-page"), editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
     const location = pane.locator(".new-task-composer__meta > span").first();
-    await expect.poll(() => location.textContent(), { timeout: 15_000 }).toBe(`${PI_LIKE_PROFILE.displayName} workspace`);
+    await expect.poll(() => location.textContent(), { timeout: 15_000 }).toBe(project.descriptor.displayName);
     await editor.fill(source);
     await expect.poll(readForm, { timeout: 15_000 }).toMatchObject({ writerDeviceId: owner.deviceId, draft: {
       spans: [{ value: { case: "text", value: source } }]
