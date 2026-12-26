@@ -15,6 +15,7 @@ import type {
 import type { DesktopRemoteDesktopInputPort, DesktopRemoteDesktopInputOwnership } from "./remote-desktop-host.js";
 import { verifyPackagedDesktopRemoteDesktopBinary } from "./remote-desktop-native-manifest.js";
 import { waitForRemoteDesktopHelperRetirement } from "./remote-desktop-helper-retirement.js";
+import { reserveMacLockShortcut } from "./mac-lock-shortcut.js";
 import {
   isDesktopRemoteDesktopX11, linuxRemoteDesktopInputMapping, linuxRemoteDesktopX11Layout, readDesktopRemoteDesktopLinuxInputSupport,
   readDesktopRemoteDesktopLinuxMonitors, readDesktopRemoteDesktopLinuxSessionState,
@@ -558,9 +559,13 @@ export async function requestMacConsoleLock(
     const binary = await runtime.resolveBinary();
     check();
     const args = idleSeconds === undefined ? ["--lock-screen"] : ["--lock-if-idle", String(idleSeconds)];
-    const { stdout } = await runtime.execute(binary, args, signal);
+    const release = reserveMacLockShortcut();
+    let result: string;
+    try {
+      check();
+      result = (await runtime.execute(binary, args, signal)).stdout.trim();
+    } finally { release(); }
     check();
-    const result = stdout.trim();
     if (result === "locked") return "locked";
     if (idleSeconds !== undefined) {
       const match = /^wait ([1-9]\d{0,9})$/.exec(result);

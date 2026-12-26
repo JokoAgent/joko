@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
-import { watchDesktopRemoteDesktopPrivacyInput } from "../src/remote-desktop-privacy-input.js";
+import { watchDesktopAwayGuardInput, watchDesktopRemoteDesktopPrivacyInput } from "../src/remote-desktop-privacy-input.js";
+import { macLockShortcutReserved } from "../src/mac-lock-shortcut.js";
 
 vi.mock("../src/remote-desktop-input.js", () => ({ resolveDesktopRemoteDesktopInputBinary: vi.fn() }));
 afterEach(() => vi.useRealTimers());
@@ -21,6 +22,25 @@ function fixture() {
   const line = (text: string) => child.stdout.emit('data', Buffer.from(text));
   return { child, local, failed, runtime, line };
 }
+
+it("returns the console lock shortcut only on actual helper close, including startup failure", async () => {
+  const f = fixture();
+  await expect(watchDesktopAwayGuardInput(vi.fn(), undefined, undefined, { ...f.runtime, spawn() { throw new Error("spawn failed"); } }))
+    .rejects.toThrow("spawn failed");
+  expect(macLockShortcutReserved("Ctrl+Command+Q")).toBe(false);
+  const starting = watchDesktopAwayGuardInput(vi.fn(), undefined, undefined, f.runtime);
+  await Promise.resolve();
+  expect(macLockShortcutReserved("Ctrl+Command+Q")).toBe(true);
+  f.line(process.platform === "win32" ? "away-ready\n" : "ready\n");
+  const monitor = await starting;
+  const locking = monitor.lock();
+  f.line("locked\n");
+  expect(await locking).toBe(true);
+  f.child.emit("exit");
+  expect(macLockShortcutReserved("Ctrl+Command+Q")).toBe(true);
+  f.child.emit("close");
+  expect(macLockShortcutReserved("Ctrl+Command+Q")).toBe(false);
+});
 
 it('requires native acknowledgement and parses split status words without exposing event data', async () => {
   const f = fixture();

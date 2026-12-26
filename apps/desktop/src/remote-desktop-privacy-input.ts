@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { resolveDesktopRemoteDesktopInputBinary } from "./remote-desktop-input.js";
+import { reserveMacLockShortcut } from "./mac-lock-shortcut.js";
 
 export interface PrivacyInputMonitor {
   confirm(): Promise<void>;
@@ -130,10 +131,14 @@ export async function watchDesktopAwayGuardInput(
   }
 ): Promise<AwayGuardInputMonitor> {
   const binary = await runtime.resolveBinary();
-  const child = runtime.spawn(binary);
+  const release = reserveMacLockShortcut();
+  let child: ChildProcessWithoutNullStreams;
+  try { child = runtime.spawn(binary); }
+  catch (error) { release(); throw error; }
   let finished = false;
   const closed = new Promise<void>((resolve) => child.once("close", () => {
     finished = true;
+    release();
     resolve();
   }));
   let locked = false;

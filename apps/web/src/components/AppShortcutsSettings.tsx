@@ -146,13 +146,16 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, platform);
   useEffect(() => {
     if (!awayGuard || recordingId !== null) return;
-    let cancelled = false;
-    void awayGuard.configureShortcut(awayGuardAccelerator).then((ok) => {
-      if (!cancelled) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null && !ok);
-    }).catch(() => {
-      if (!cancelled) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null);
-    });
-    return () => { cancelled = true; };
+    let revision = 0;
+    const configure = () => {
+      const current = ++revision;
+      void awayGuard.configureShortcut(awayGuardAccelerator).catch(() => false).then(ok => {
+        if (revision === current) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null && !ok);
+      });
+    };
+    const unsubscribe = awayGuard.onChanged?.(configure);
+    configure();
+    return () => { revision++; unsubscribe?.(); };
   }, [awayGuard, awayGuardAccelerator, recordingId]);
 
   const connectionOwner = controller.state?.snapshot !== undefined ? authenticatedConnectionKey(controller.state) : undefined;

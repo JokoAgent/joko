@@ -3,6 +3,7 @@ import { powerMonitor, screen } from "electron";
 import { AWAY_GUARD_PREVIEW_DELAY_MS } from "./away-guard.js";
 import type { DesktopAwayGuardOverlayOptions } from "./away-guard-overlay.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
+import { reserveMacLockShortcut } from "./mac-lock-shortcut.js";
 
 const state = vi.hoisted(() => ({
   overlay: undefined as DesktopAwayGuardOverlayOptions | undefined,
@@ -166,11 +167,64 @@ it.each(["preview", "activateNow"] as const)("retires a delayed %s across a full
   expect(guard.isCoverUp()).toBe(true);
 });
 
+it("keeps a disabled selection dormant, applies only durable changes and retires a delayed activation", async () => {
+  vi.useFakeTimers();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  state.register.mockReturnValue(true);
+  expect(guard.configureShortcut("Ctrl+Shift+L")).toBe(true);
+  expect(state.register).not.toHaveBeenCalled();
+  state.write.mockRejectedValueOnce(new Error("save failed"));
+  await expect(guard.setEnabled(true)).rejects.toThrow("SAVE_FAILED");
+  expect(state.register).not.toHaveBeenCalled();
+  await guard.setEnabled(true);
+  const trigger = state.register.mock.calls[0]![1];
+  state.write.mockRejectedValueOnce(new Error("save failed"));
+  await expect(guard.setEnabled(false)).rejects.toThrow("SAVE_FAILED");
+  expect(state.unregister).not.toHaveBeenCalled();
+  trigger();
+  await vi.advanceTimersByTimeAsync(1);
+  await guard.setEnabled(false);
+  expect(state.unregister).toHaveBeenCalledExactlyOnceWith("Ctrl+Shift+L");
+  trigger();
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(guard.isCoverUp()).toBe(false);
+  expect(guard.configureShortcut("Ctrl+Shift+J")).toBe(true);
+  expect(state.register).toHaveBeenCalledOnce();
+  await guard.setEnabled(true);
+  expect(state.register).toHaveBeenLastCalledWith("Ctrl+Shift+J", expect.any(Function));
+});
+
+it("yields only the system lock binding across overlapping helpers and never resurrects a retired shortcut", async () => {
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  await guard.setEnabled(true);
+  state.register.mockReturnValue(true);
+  expect(guard.configureShortcut("Ctrl+Command+Q")).toBe(true);
+  const first = reserveMacLockShortcut(), second = reserveMacLockShortcut();
+  try {
+    expect(state.unregister).toHaveBeenCalledExactlyOnceWith("Ctrl+Command+Q");
+    first(); first();
+    expect(state.register).toHaveBeenCalledOnce();
+    expect(guard.configureShortcut("Ctrl+Shift+L")).toBe(true);
+    expect(state.register).toHaveBeenCalledTimes(2);
+    expect(guard.configureShortcut("Command+Control+Q")).toBe(true);
+    expect(state.register).toHaveBeenCalledTimes(2);
+    second();
+    expect(state.register).toHaveBeenLastCalledWith("Command+Control+Q", expect.any(Function));
+    const final = reserveMacLockShortcut();
+    guard.dispose();
+    final();
+    expect(state.register).toHaveBeenCalledTimes(3);
+  } finally { first(); second(); }
+});
+
 it("retires shortcuts on conflict, rebind, disable and lock without cancelling a separate menu request", async () => {
   vi.useFakeTimers();
   const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
     onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
   const original = "Ctrl+Shift+L", other = "Ctrl+Shift+J";
+  await guard.setEnabled(true);
   state.register.mockReturnValue(true);
   expect(guard.configureShortcut(original)).toBe(true);
   expect(guard.configureShortcut(original)).toBe(true);
@@ -214,6 +268,7 @@ it("suspends the physical binding while recording and restores only the latest s
   vi.useFakeTimers();
   const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
     onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  await guard.setEnabled(true);
   state.register.mockReturnValue(true);
   expect(guard.configureShortcut("Ctrl+Shift+L")).toBe(true);
   const old = state.register.mock.calls[0]![1];
@@ -240,6 +295,7 @@ it("requires permission and activates the current global shortcut only after its
   vi.useFakeTimers();
   const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
     onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  await guard.setEnabled(true);
   state.register.mockReturnValue(true);
   expect(guard.configureShortcut("Ctrl+Shift+L")).toBe(true);
   const trigger = state.register.mock.calls[0]![1];
@@ -320,8 +376,13 @@ it("keeps the retiring lock cover separate from the next activation", async () =
 it("keeps all screens covered after lock failure and denial until a new owner verification succeeds", async () => {
   state.verify.mockResolvedValueOnce("denied").mockResolvedValueOnce("verified");
   const { guard, overlay } = await cover();
+  await guard.setEnabled(true);
+  state.register.mockReturnValue(true);
+  expect(guard.configureShortcut("Ctrl+Command+Q")).toBe(true);
   await overlay.onEnded(false);
   await vi.waitFor(() => expect(state.rearm).toHaveBeenCalledOnce());
+  expect(state.unregister).toHaveBeenCalledExactlyOnceWith("Ctrl+Command+Q");
+  expect(state.register).toHaveBeenCalledOnce();
   expect(guard.isCoverUp()).toBe(true);
   expect(state.lower.mock.calls).toEqual([[true], [false]]);
   screen.emit("display-added");
@@ -331,6 +392,7 @@ it("keeps all screens covered after lock failure and denial until a new owner ve
   await vi.waitFor(() => expect(state.stop).toHaveBeenCalledOnce());
   expect(state.lock).toHaveBeenCalledTimes(2);
   expect(state.verify).toHaveBeenCalledTimes(2);
+  expect(state.register).toHaveBeenCalledTimes(2);
   expect(guard.isCoverUp()).toBe(false);
 });
 

@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
 import { describe, expect, it, vi } from "vitest";
+import { macLockShortcutReserved } from "../src/mac-lock-shortcut.js";
 
 vi.mock("electron", () => ({ app: {}, screen: {} }));
 
@@ -118,6 +119,18 @@ describe("Desktop Remote Desktop terminal lock helper", () => {
     const signal = new AbortController().signal;
     await expect(lockDesktopRemoteDesktopScreen(() => true, signal, runtime)).resolves.toBeUndefined();
     expect(runtime.execute).toHaveBeenCalledWith("trusted-input-helper", ["--lock-screen"], signal);
+  });
+
+  it("reserves the console chord through native dispatch and gives it back after a rejected lock", async () => {
+    const runtime = lockRuntime();
+    const samples: boolean[] = [];
+    vi.mocked(runtime.execute).mockImplementationOnce(async () => {
+      samples.push(macLockShortcutReserved("Ctrl+Command+Q"), macLockShortcutReserved("Ctrl+Shift+Q"));
+      throw new Error("lock failed");
+    });
+    await expect(requestMacConsoleLock(() => true, new AbortController().signal, 30, runtime)).rejects.toThrow("REMOTE_DESKTOP_LOCK_FAILED");
+    expect(samples).toEqual([true, false]);
+    expect(macLockShortcutReserved("Ctrl+Command+Q")).toBe(false);
   });
 
   it("accepts resumed activity only for an idle-conditioned lock", async () => {

@@ -34,6 +34,7 @@ import {
   verifyDesktopRemoteDesktopOwner
 } from "./remote-desktop-input.js";
 import { watchDesktopAwayGuardInput } from "./remote-desktop-privacy-input.js";
+import { macLockShortcutReserved, observeMacLockShortcut, reserveMacLockShortcut } from "./mac-lock-shortcut.js";
 
 const exec = promisify(execFile);
 const TICK_MS = 2_000;
@@ -113,6 +114,7 @@ export async function createDesktopAwayGuardService(
   let coverLockTransition = 0;
   let lockScreenUp = false;
   let heldUntilLocked = false;
+  let releaseLockShortcut: (() => void) | undefined;
   let verification: AbortController | undefined;
   let restoreWindow: BrowserWindow | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -185,6 +187,8 @@ export async function createDesktopAwayGuardService(
     verification = undefined;
     if (!heldUntilLocked) return;
     heldUntilLocked = false;
+    releaseLockShortcut?.();
+    releaseLockShortcut = undefined;
     stopMasksUnderLockScreen();
   };
 
@@ -202,6 +206,8 @@ export async function createDesktopAwayGuardService(
       overlay.lowerForSystemPrompt(false);
       if (result === "verified") {
         heldUntilLocked = false;
+        releaseLockShortcut?.();
+        releaseLockShortcut = undefined;
         overlay.stop();
         controller?.masksEnded();
         restoreFront();
@@ -215,6 +221,7 @@ export async function createDesktopAwayGuardService(
 
   const holdUntilLocked = (): void => {
     heldUntilLocked = true;
+    releaseLockShortcut ??= reserveMacLockShortcut();
     overlay.holdInput();
     const labels = copy();
     void overlay
@@ -426,6 +433,7 @@ export async function createDesktopAwayGuardService(
       });
       settings = next;
       if (!stopped && change.enabled !== undefined) {
+        syncShortcut();
         options.setPrivacyKeepAwake(next.enabled);
         void controller?.tick();
       }
@@ -544,18 +552,18 @@ export async function createDesktopAwayGuardService(
   };
 
   const syncShortcut = (): boolean => {
-    const accelerator = shortcutRecording ? null : selectedShortcut;
     if (!supported || stopped) {
       unregisterShortcut();
-      return accelerator === null;
+      return selectedShortcut === null;
     }
+    const accelerator = !settings.enabled || shortcutRecording || macLockShortcutReserved(selectedShortcut) ? null : selectedShortcut;
     if (accelerator !== null && accelerator === registeredShortcut?.accelerator) return true;
     unregisterShortcut();
     if (accelerator === null) return true;
     try {
       const registration = { accelerator };
       const ok = globalShortcut.register(accelerator, () => {
-        if (registration === registeredShortcut) void scheduleManualCover(true);
+        if (registration === registeredShortcut && settings.enabled) void scheduleManualCover(true);
       });
       if (ok) {
         registeredShortcut = registration;
@@ -566,6 +574,7 @@ export async function createDesktopAwayGuardService(
     }
     return false;
   };
+  const stopObservingLockShortcut = supported ? observeMacLockShortcut(syncShortcut) : undefined;
 
   const setEnabled = async (enabled: boolean): Promise<AwayGuardState> => {
     if (!supported || stopped) return readState();
@@ -656,6 +665,9 @@ export async function createDesktopAwayGuardService(
   const dispose = (): void => {
     if (stopped) return;
     stopped = true;
+    stopObservingLockShortcut?.();
+    releaseLockShortcut?.();
+    releaseLockShortcut = undefined;
     pendingPermission?.abort();
     verification?.abort();
     verification = undefined;

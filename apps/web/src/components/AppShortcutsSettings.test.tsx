@@ -188,7 +188,9 @@ describe("application shortcut settings", () => {
 
   it("reports Away Guard registration conflicts and clears them after a macOS rebind or disable", async () => {
     const configureShortcut = vi.fn(async (_key: string | null) => true).mockResolvedValueOnce(false);
-    vi.stubGlobal("jokoDesktop", { platform: "darwin", capabilities: [], awayGuard: { configureShortcut } });
+    let changed!: () => void;
+    const onChanged = (listener: () => void) => { changed = listener; return vi.fn(); };
+    vi.stubGlobal("jokoDesktop", { platform: "darwin", capabilities: [], awayGuard: { configureShortcut, onChanged } });
     try {
       const container = document.body.appendChild(document.createElement("div"));
       const root = createRoot(container);
@@ -200,6 +202,11 @@ describe("application shortcut settings", () => {
       const error = translate("en", "settings.shortcuts.errors.globalRegistrationFailed");
       await render({});
       expect(configureShortcut).toHaveBeenLastCalledWith("Ctrl+Shift+L");
+      expect(row()?.textContent).toContain(error);
+      await act(async () => { changed(); });
+      expect(row()?.textContent).not.toContain(error);
+      configureShortcut.mockResolvedValueOnce(false);
+      await act(async () => { changed(); });
       expect(row()?.textContent).toContain(error);
       await render({ "away-guard": { code: "KeyJ", ctrl: true, shift: true, alt: false, meta: false } });
       expect(configureShortcut).toHaveBeenLastCalledWith("Ctrl+Shift+J");
