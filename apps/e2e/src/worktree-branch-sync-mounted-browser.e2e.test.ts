@@ -156,15 +156,32 @@ mountedIt("follows the global on-demand choice after a project override and send
       if (await picker.getAttribute("aria-expanded") !== "true") await picker.click();
       await page.getByText("Using global default", { exact: true }).waitFor();
       await expect.poll(() => timing.isChecked()).toBe(true);
+      // Reopening first renders the saved selection while branch discovery
+      // temporarily disables changes. Disabled buttons cannot receive focus.
+      await expect.poll(() => timing.isEnabled(), { timeout: 10_000 }).toBe(true);
       await timing.scrollIntoViewIfNeeded();
-      await timing.focus();
-      expect(await timing.evaluate(control => {
+      await choice("Checkout timing", "Immediately").focus();
+      await page.keyboard.press("Shift+Tab");
+      const state = await timing.evaluate(control => {
         const bounds = control.getBoundingClientRect();
-        return document.activeElement === control && bounds.width > 0 && bounds.height > 0
-          && bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight
-          && document.documentElement.scrollWidth <= innerWidth;
-      }), `Visible checkout timing in ${theme} at ${width}px`).toBe(true);
+        const style = getComputedStyle(control);
+        return { focused: document.activeElement === control, enabled: !control.matches(":disabled"),
+          keyboard: control.matches(":focus-visible"), outline: style.outlineStyle,
+          thickness: style.outlineWidth, offset: style.outlineOffset,
+          bounds: bounds.toJSON(), width: innerWidth, height: innerHeight,
+          overflow: document.documentElement.scrollWidth - innerWidth };
+      });
       if (evidence) await page.screenshot({ path: join(evidence, `demand-${width}-${theme}.png`) });
+      expect(state, `Checkout timing in ${theme} at ${width}px`).toMatchObject({
+        focused: true, enabled: true, keyboard: true, outline: "solid", thickness: "2px", offset: "1px"
+      });
+      expect(state.bounds.width).toBeGreaterThan(0);
+      expect(state.bounds.height).toBeGreaterThan(0);
+      expect(state.bounds.left).toBeGreaterThanOrEqual(0);
+      expect(state.bounds.right).toBeLessThanOrEqual(state.width);
+      expect(state.bounds.top).toBeGreaterThanOrEqual(0);
+      expect(state.bounds.bottom).toBeLessThanOrEqual(state.height);
+      expect(state.overflow).toBeLessThanOrEqual(0);
     }
   }
   await page.keyboard.press("Escape");
