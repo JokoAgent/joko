@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from "react";
+import { act, createElement, forwardRef, useContext, useImperativeHandle, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { ArtifactSchema, FileKind, WorkspaceEntrySchema } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileFilesPreviewPager } from "./MobileFilesPreviewPager";
+import { MobileFileNavigation } from "./mobile-file-navigation";
 import { MobileFileTextPreview } from "./MobileFileTextPreview";
 import { mobileFilesPreviewCanSwipe, mobileGeneratedPreviewPages, mobileWorkspacePreviewPages, type MobileFilesPreviewPager as Pager } from "./mobile-files-preview-pager";
 import type { MobileFilePreview } from "./workspace-files";
@@ -102,6 +103,33 @@ describe("native Files preview paging", () => {
     expect(navigate).not.toHaveBeenCalled();
     const retired = native.pager!; await act(async () => { root.unmount(); momentum(retired, 0, 640); });
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("resolves reader swipes against the active file window and discards old or blocked destinations", async () => {
+    const root = createRoot(document.createElement("div")), navigate = vi.fn();
+    let turn: ((direction: "next" | "previous") => void) | undefined;
+    function Reader() { turn = useContext(MobileFileNavigation); return null; }
+    const render = (index: number, disabled = false) => act(async () => root.render(createElement(MobileFilesPreviewPager, {
+      pager: { ...pager, index }, colors, locale: "en", disabled, canSwipe: false, onNavigate: navigate,
+      children: createElement(Reader)
+    })));
+    await render(1);
+    const old = turn!;
+    expect(native.pager?.scrollEnabled).toBe(false);
+    old("next");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("window", pages[2]!.key);
+    await render(2);
+    navigate.mockClear();
+    old("previous"); turn!("next");
+    expect(navigate).not.toHaveBeenCalled();
+    turn!("previous");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("window", pages[1]!.key);
+    const last = turn!;
+    await render(2, true);
+    last("previous");
+    expect(turn).toBeUndefined();
+    expect(navigate).toHaveBeenCalledOnce();
+    await act(async () => root.unmount());
   });
 
   it("gives rendered HTML and PDF their inner gestures while Source and explicit file buttons remain usable", async () => {

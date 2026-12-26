@@ -53,7 +53,13 @@ interface MobilePdfViewerPosition extends MobilePdfReadingPosition {
   readonly instanceId: string;
 }
 
-export type MobilePdfViewerMessage = MobilePdfViewerStatus | MobilePdfViewerAck | MobilePdfViewerPosition | MobilePdfRangeRequest;
+interface MobilePdfFileSwipe {
+  readonly type: "joko-pdf-viewer/file-swipe";
+  readonly instanceId: string;
+  readonly direction: "previous" | "next";
+}
+
+export type MobilePdfViewerMessage = MobilePdfViewerStatus | MobilePdfViewerAck | MobilePdfViewerPosition | MobilePdfRangeRequest | MobilePdfFileSwipe;
 
 export interface MobilePdfJsRuntimeBundle {
   readonly version: string;
@@ -110,6 +116,11 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
   try {
     const value = JSON.parse(data) as unknown;
     if (!plainObject(value) || value["instanceId"] !== exactInstanceId) return undefined;
+    if (value["type"] === "joko-pdf-viewer/file-swipe") {
+      if (!exactKeys(value, ["type", "instanceId", "direction"])
+        || value["direction"] !== "previous" && value["direction"] !== "next") return undefined;
+      return { type: "joko-pdf-viewer/file-swipe", instanceId: exactInstanceId, direction: value["direction"] };
+    }
     if (value["type"] === "joko-pdf-viewer/range") {
       if (!exactKeys(value, ["type", "instanceId", "block", "index"])
         || !safeCount(value["index"], 262_144)
@@ -703,9 +714,23 @@ export function buildMobilePdfViewerHtml({
       }
       var pinch = null, tap = null, previousTap = null;
       function distance(a, b) { return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); }
+      var fileSwipe = null;
+      function canSwipeFile() {
+        return !disposed && pdfDocument && zoom <= 1 && passwordForm.hidden && !passwordReply
+          && findForm.hidden && !pinch && pages.scrollWidth <= pages.clientWidth + 1
+          && (window.visualViewport?.scale || 1) <= 1 && window.getSelection()?.isCollapsed !== false;
+      }
+      function trackFileSwipe(touch, time) {
+        if (!fileSwipe || !touch || touch.identifier !== fileSwipe.id || !canSwipeFile()) { fileSwipe = null; return; }
+        var dx = touch.clientX - fileSwipe.x, dy = touch.clientY - fileSwipe.y;
+        if (!fileSwipe.horizontal) {
+          if (Math.abs(dy) > 8 || time - fileSwipe.time > 500) { fileSwipe = null; return; }
+          if (Math.abs(dx) > 16) fileSwipe.horizontal = true;
+        }
+      }
       function cancelGesture() {
         if (pinch) pinch.anchor.section.style.transform = '';
-        pinch = null; tap = null; previousTap = null;
+        pinch = null; tap = null; previousTap = null; fileSwipe = null;
       }
       pages.addEventListener('touchstart', function (event) {
         if (disposed || !pdfDocument || event.target.closest?.('button, input')) { cancelGesture(); return; }
@@ -717,11 +742,18 @@ export function buildMobilePdfViewerHtml({
           pinch = { anchor: anchor, spread: Math.max(1, distance(a, b)), ratio: 1, x: x, y: y };
           anchor.section.style.transformOrigin = (anchor.rx * 100) + '% ' + (anchor.ry * 100) + '%';
           event.preventDefault();
-        } else if (fingers.length === 1) tap = { x: a.clientX, y: a.clientY, time: Date.now() };
+        } else if (fingers.length === 1) {
+          tap = { x: a.clientX, y: a.clientY, time: Date.now() };
+          fileSwipe = canSwipeFile() && Number.isSafeInteger(a.identifier)
+            ? { id: a.identifier, x: a.clientX, y: a.clientY, time: event.timeStamp, horizontal: false } : null;
+        }
         else cancelGesture();
       }, { passive: false, signal: listeners.signal });
       pages.addEventListener('touchmove', function (event) {
         var a = event.touches[0], b = event.touches[1];
+        if (event.touches.length === 1) trackFileSwipe(a, event.timeStamp);
+        else fileSwipe = null;
+        if (fileSwipe?.horizontal && event.cancelable) event.preventDefault();
         if (pinch && event.touches.length === 2) {
           event.preventDefault();
           pinch.ratio = Math.max(MIN_ZOOM / pinch.anchor.zoom, Math.min(MAX_ZOOM / pinch.anchor.zoom, distance(a, b) / pinch.spread));
@@ -731,6 +763,20 @@ export function buildMobilePdfViewerHtml({
         } else if (tap && a && Math.hypot(a.clientX - tap.x, a.clientY - tap.y) > 10) tap = null;
       }, { passive: false, signal: listeners.signal });
       pages.addEventListener('touchend', function (event) {
+        if (fileSwipe) {
+          var finger = !event.touches.length && event.changedTouches?.length === 1 ? event.changedTouches[0] : null;
+          trackFileSwipe(finger, event.timeStamp);
+          var swipe = fileSwipe; fileSwipe = null;
+          if (swipe?.horizontal) {
+            tap = null; previousTap = null;
+            var dx = finger.clientX - swipe.x, dy = finger.clientY - swipe.y;
+            var speed = Math.abs(dx) * 1000 / Math.max(1, event.timeStamp - swipe.time);
+            if (Math.abs(dy) <= Math.abs(dx) / 2 && (Math.abs(dx) >= 56 || speed >= 500)) {
+              post({ type: 'joko-pdf-viewer/file-swipe', instanceId: instanceId, direction: dx < 0 ? 'next' : 'previous' });
+            }
+            return;
+          }
+        }
         if (pinch && event.touches.length < 2) {
           var completed = pinch; cancelGesture();
           if (completed.ratio !== 1) zoomAt(completed.anchor, completed.anchor.zoom * completed.ratio, false, completed.x, completed.y);

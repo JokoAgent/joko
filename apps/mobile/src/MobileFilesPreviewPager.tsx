@@ -4,6 +4,7 @@ import type { MobileFilesPreviewPage, MobileFilesPreviewPager as Pager } from ".
 import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { MobileFileNavigation } from "./mobile-file-navigation";
 
 interface Props {
   readonly pager?: Pager;
@@ -55,7 +56,10 @@ export function MobileFilesPreviewPager({ pager, colors, locale, disabled, canSw
         if (Math.abs(event.nativeEvent.layoutMeasurement.width - width) > 1) return;
         navigate(Math.round(event.nativeEvent.contentOffset.x / width), true);
       }} renderItem={({ item, index }) => <View style={[styles.fill, { width }]}>
-        {index === pager.index ? children : <View style={styles.placeholder}>
+        {index === pager.index ? <MobileFileNavigation.Provider
+          value={disabled || canSwipe || !onNavigate ? undefined : direction => navigate(index + (direction === "next" ? 1 : -1))}>
+          {children}
+        </MobileFileNavigation.Provider> : <View style={styles.placeholder}>
           <Text style={{ color: colors.muted }} numberOfLines={1}>{item.title}</Text>
         </View>}
       </View>} />

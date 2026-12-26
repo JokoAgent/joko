@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobilePdfViewer } from "./MobilePdfViewer";
+import { MobileFileNavigation } from "./mobile-file-navigation";
 import { mobilePdfBlockBytes } from "./mobile-pdf-ranges";
 import type { MobilePdfChunkFileDriver, MobilePdfChunkReader } from "./mobile-pdf-transfer";
 
@@ -183,6 +184,37 @@ describe("MobilePdfViewer", () => {
     expect(nextClose).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     expect(bridge.postMessage.mock.calls.map(([value]) => JSON.parse(value).command)).toEqual(["dispose", "begin"]);
+  });
+
+  it("accepts only current relative file swipes outside zoom or password entry", async () => {
+    const navigate = vi.fn(), instanceId = "active";
+    root = createRoot(document.createElement("div"));
+    await act(async () => root!.render(createElement(MobileFileNavigation.Provider, { value: navigate },
+      createElement(MobilePdfViewer, { accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize: 80,
+        fileName: "preview-active.pdf", ink: "#111111", instanceId, locale: "en", muted: "#666666",
+        sha256Hex: "a".repeat(64), surface: "#f5f5f5", title: "Proof", uri: "file:///cache/joko-pdf-preview/preview-active.pdf",
+        readerDriver: { open: async () => ({ byteSize: 80, read: vi.fn(), close: vi.fn() }) } }))));
+    const status = { type: "joko-pdf-viewer/status", instanceId, state: "complete", pageCount: 1, currentPage: 1,
+      renderedPages: 1, zoomPercent: 100, error: null };
+    const swipe = { type: "joko-pdf-viewer/file-swipe", instanceId, direction: "previous" };
+    await message({ ...status, state: "ready", pageCount: 0, currentPage: 0, renderedPages: 0 });
+    await message(swipe);
+    await message({ ...status, state: "password" });
+    await message(swipe);
+    await message({ ...status, zoomPercent: 101 });
+    await message(swipe);
+    await message(status);
+    for (const invalid of [{ instanceId: "stale" }, { direction: "target" }, { pageKey: "foreign" }]) await message({ ...swipe, ...invalid });
+    expect(navigate).not.toHaveBeenCalled();
+    await message(swipe);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("previous");
+    await message({ ...status, zoomPercent: 75 });
+    await message({ ...swipe, direction: "next" });
+    expect(navigate).toHaveBeenLastCalledWith("next");
+    const old = bridge.props!;
+    act(() => bridge.onResourcePressure());
+    await act(async () => old.onMessage({ nativeEvent: { data: JSON.stringify(swipe) } }));
+    expect(navigate).toHaveBeenCalledTimes(2);
   });
 
   it("streams only after exact ready/acks, exposes no file authority and bounds process recovery", async () => {

@@ -41,8 +41,9 @@ describe("bundled mobile pdf.js browser runtime", () => {
     const close = vi.fn(), offsets: number[] = [], statuses: string[] = [], errors: unknown[] = [];
     let transfer: MobilePdfTransferSession | undefined;
     try {
-      const context = await browser.newContext({ viewport: { width: 390, height: 740 } });
+      const context = await browser.newContext({ viewport: { width: 390, height: 740 }, hasTouch: true });
       const page = await context.newPage();
+      const swipes: string[] = [];
       const html = buildMobilePdfViewerHtml({ instanceId, locale: "en", title: "manual.pdf",
         background: "#ffffff", surface: "#f5f5f5", ink: "#111111", muted: "#666666", accent: "#3366ff", border: "#dddddd" }, buildRuntime());
       const url = "https://joko-pdf.invalid/";
@@ -77,6 +78,7 @@ describe("bundled mobile pdf.js browser runtime", () => {
         const message = parseMobilePdfViewerMessage(data, instanceId);
         if (!message) { errors.push(data.slice(0, 100)); return; }
         if (message.type === "joko-pdf-viewer/status") statuses.push(message.state);
+        if (message.type === "joko-pdf-viewer/file-swipe") swipes.push(message.direction);
         if (message.type === "joko-pdf-viewer/ack" || message.type === "joko-pdf-viewer/range") {
           await transfer!.accept(message).catch(error => errors.push(String(error)));
         }
@@ -100,6 +102,17 @@ describe("bundled mobile pdf.js browser runtime", () => {
         expect(offsets).toContain(0);
         expect(offsets).toContain(Math.floor((bytes.length - 1) / mobilePdfBlockBytes) * mobilePdfBlockBytes);
         expect(offsets.length * mobilePdfBlockBytes).toBeLessThan(bytes.length / 2);
+        const input = await context.newCDPSession(page);
+        const drag = async (x: number, dx: number) => {
+          await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: 242, id: 1 }] });
+          await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + dx, y: 245, id: 1 }] });
+          await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        };
+        await drag(250, -110);
+        await expect.poll(() => swipes).toEqual(["next"]);
+        await drag(115, 115);
+        await expect.poll(() => swipes).toEqual(["next", "previous"]);
+        await input.detach();
       }
       expect(errors).toEqual([]);
       await page.evaluate(data => window.dispatchEvent(new MessageEvent("message", { data })),

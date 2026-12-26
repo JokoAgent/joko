@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -11,6 +12,7 @@ import { StyleSheet, Text, View, type AccessibilityValue, type StyleProp, type V
 import { WebView, type WebViewMessageEvent, type WebViewProps } from "react-native-webview";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
+import { MobileFileNavigation } from "./mobile-file-navigation";
 import pdfJsRuntime from "./pdfjs-runtime.pdfjs";
 import { MobilePdfTransferSession, type MobilePdfChunkFileDriver } from "./mobile-pdf-transfer";
 import type { MobilePdfRangeIndex } from "./mobile-pdf-ranges";
@@ -78,12 +80,15 @@ export function MobilePdfViewer({
   const transferRef = useRef<MobilePdfTransferSession | undefined>(undefined);
   const mountedRef = useRef(true);
   const statusRef = useRef(onStatusChange);
+  const navigate = useContext(MobileFileNavigation);
+  const lastStatus = useRef<MobilePdfViewerStatus | undefined>(undefined);
   const readingPosition = useRef<{ readonly ownerKey: string; readonly position: MobilePdfReadingPosition } | undefined>(undefined);
   const [viewerStatus, setViewerStatus] = useState<MobilePdfViewerStatus>();
   statusRef.current = onStatusChange;
 
   const publishStatus = useCallback((status: MobilePdfViewerStatus) => {
     if (!mountedRef.current) return;
+    lastStatus.current = status;
     setViewerStatus(status);
     statusRef.current?.(status);
   }, []);
@@ -96,6 +101,7 @@ export function MobilePdfViewer({
   }, [instanceId, locale, publishStatus]);
 
   const stopViewer = useCallback(() => {
+    lastStatus.current = undefined;
     const transfer = transferRef.current;
     transferRef.current = undefined;
     void transfer?.abort().catch(() => undefined);
@@ -187,6 +193,14 @@ export function MobilePdfViewer({
     if (!mountedRef.current || readerSignal?.aborted || !resource.ownsRenderer(rendererToken)) return;
     const message = parseMobilePdfViewerMessage(event.nativeEvent.data, instanceId);
     if (!message) return;
+    if (message.type === "joko-pdf-viewer/file-swipe") {
+      const current = lastStatus.current;
+      if (current?.instanceId === instanceId && current.pageCount > 0 && current.zoomPercent <= 100
+        && (current.state === "document" || current.state === "rendering" || current.state === "complete")) {
+        navigate?.(message.direction);
+      }
+      return;
+    }
     if (message.type === "joko-pdf-viewer/position") {
       readingPosition.current = { ownerKey, position: { page: message.page, zoomPercent: message.zoomPercent,
         fitToWidth: message.fitToWidth } };
@@ -210,7 +224,7 @@ export function MobilePdfViewer({
       if (transferRef.current !== transfer) return;
       failRenderer();
     });
-  }, [failRenderer, instanceId, ownerKey, publishStatus, readerSignal, resource, startTransfer]);
+  }, [failRenderer, instanceId, navigate, ownerKey, publishStatus, readerSignal, resource, startTransfer]);
 
   useEffect(() => {
     if (resource.phase !== "suspended" && resource.phase !== "recovering") return;

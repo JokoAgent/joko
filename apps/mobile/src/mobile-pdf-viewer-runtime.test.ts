@@ -259,6 +259,31 @@ describe("offline mobile PDF viewer runtime", () => {
     await vi.waitFor(() => expect(requestedScales).toHaveLength(1));
     expect(requestedScales[0]).toBeCloseTo(fittedScale, 5);
 
+    const swipes = () => posted.filter(value => value["type"] === "joko-pdf-viewer/file-swipe");
+    const swipe = (firstMove = 1, elapsed = 80) => {
+      const target = document.getElementById("page-1")!;
+      for (const [type, timeStamp, x, y] of [["touchstart", 0, 245, 100], ["touchmove", elapsed, 212, 100 + firstMove],
+        ["touchend", elapsed + 30, 114, 100]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        const point = { identifier: 1, clientX: x, clientY: y };
+        Object.defineProperties(event, { timeStamp: { value: timeStamp }, changedTouches: { value: [point] },
+          touches: { value: type === "touchend" ? [] : [point] } });
+        target.dispatchEvent(event);
+      }
+    };
+    swipe(15); swipe(1, 650);
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(document.getElementById("page-1")!);
+    swipe();
+    selection.removeAllRanges();
+    const pages = document.getElementById("pages")!;
+    Object.defineProperty(pages, "scrollWidth", { configurable: true, value: 430 });
+    swipe();
+    Object.defineProperty(pages, "scrollWidth", { configurable: true, value: 390 });
+    expect(swipes()).toEqual([]);
+    swipe();
+    expect(swipes()).toEqual([{ type: "joko-pdf-viewer/file-swipe", instanceId: "runtime-1", direction: "next" }]);
+
     // Tapping Zoom Out (-) scales DOWN to 0.75 * fittedScale instead of jumping UP to 0.75 raw PDF points!
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "zoom-out" }));
     await vi.waitFor(() => expect(requestedScales).toHaveLength(2));
@@ -275,6 +300,8 @@ describe("offline mobile PDF viewer runtime", () => {
     await vi.waitFor(() => expect(requestedScales).toHaveLength(4));
     expect(requestedScales[3]).toBeCloseTo(fittedScale * 1.25, 5);
     expect(requestedScales[3]!).toBeGreaterThan(requestedScales[2]!);
+    swipe();
+    expect(swipes()).toHaveLength(1);
 
     // Return to fit (zoom = 1.0) and test two-finger pinch on wide/landscape PDF:
     // Moving fingers slightly (spread 100 -> 90, ratio = 0.9) must NOT clamp ratio > 1!
@@ -310,6 +337,7 @@ describe("offline mobile PDF viewer runtime", () => {
     await vi.waitFor(() => expect(requestedScales).toHaveLength(8));
     expect(requestedScales[7]).toBeCloseTo(fittedScale * 2, 5);
     expect(posted.at(-1)).toMatchObject({ zoomPercent: 200 });
+    expect(swipes()).toHaveLength(1);
   });
 });
 
