@@ -861,6 +861,8 @@ export interface EnqueueResult {
 
 export interface DeriveSessionInput {
   readonly operationId: string;
+  readonly requestOperationId?: string;
+  readonly assertCurrent?: () => void;
   readonly signal?: AbortSignal;
   readonly connection: ConnectionRecord;
   readonly sourceSessionId: string;
@@ -7392,17 +7394,20 @@ export class SessionHost {
 
   async forkVisibleHistory(input: {
     readonly signal?: AbortSignal;
+    readonly assertCurrent?: () => void;
     readonly operationId: string; readonly requestOperationId?: string; readonly connection: ConnectionRecord; readonly source: HistoryForkSource;
     readonly title: string; readonly backendId: string; readonly providerId: string; readonly modelId: string;
     readonly effort?: string; readonly fastMode: boolean | "ultrafast";
   }): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
     this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+    input.assertCurrent?.();
     const source = this.historyForkSource(input.source);
     const remote = this.#store.getBackend(input.backendId).descriptor.adapterKind === "hosted";
     const paired = remote ? this.#captureHistoryForkTarget?.(input.backendId, input.providerId, input.modelId, input.connection.deviceId) : undefined;
     if (remote && !paired) throw new StoreError("The history fork requires an authorized execution device.");
     const assertTarget = () => {
+      input.assertCurrent?.();
       paired?.();
       const backend = this.#store.getBackend(input.backendId).descriptor;
       const selected = backend.models.find(row => row.providerId === input.providerId && row.modelId === input.modelId);
@@ -7442,6 +7447,7 @@ export class SessionHost {
 
   async deriveSession(input: DeriveSessionInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
+    input.assertCurrent?.();
     const persistedOperation = this.#store.findOperation(input.operationId);
     const persistedSourceMessage = derivationSourceMessageFromOperationBody(persistedOperation?.body);
     const useImplicitOrigin = input.sourceMessage === undefined && persistedOperation === undefined;
@@ -7458,6 +7464,7 @@ export class SessionHost {
       throw new StoreError("A fork requires a visible source message anchor.");
     }
     const assertSourceMessage = (store: OperationalStore): void => {
+      input.assertCurrent?.();
       if (sourceMessage === undefined) return;
       const origin = treeSourceMessage === undefined ? store.findVisibleSessionMessageOrigin({
         sessionId: input.sourceSessionId, eventId: sourceMessage.eventId, includeRetainedContext: input.kind !== "fork"
@@ -7581,6 +7588,7 @@ export class SessionHost {
       const signal = this.worktreeSignal(input.signal);
       const assertCurrent = () => {
         signal.throwIfAborted();
+        input.assertCurrent?.();
         this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
         const current = this.assertActiveBackendSideEffectLease(sideEffectLease!);
         this.assertSessionDerivationTarget(admittedTarget, current, sourceContext);
@@ -7783,6 +7791,10 @@ export class SessionHost {
                 }
               }
             });
+          }
+          if (input.requestOperationId !== undefined) {
+            if (input.kind !== "fork" || !input.messageFork || input.sideChat) throw new StoreError("A message fork request is required.");
+            completeHistoryForkRequest(store, input.connection, input.requestOperationId, input.operationId, sessionId);
           }
           return { sessionId };
         }
@@ -16975,13 +16987,7 @@ export class SessionHost {
               this.completeRequestingCatalogOperation(store, catalogAdoption, input.connection);
             }
             if (historyFork && input.requestOperationId !== undefined) {
-              const parent = store.getOperation(input.requestOperationId);
-              if (parent.kind !== "forkSession" || input.operationId !== stableId("internal", `forkSession:${parent.id}`)) {
-                throw new StoreError("The history fork does not belong to its original request.");
-              }
-              // A process exit after adoption must leave the public receipt and the child in the same state.
-              store.completeAuthorizedDeferredEffectOperation(input.connection.id, input.connection.authKeyDigest, parent.id, parent.bodyHash,
-                () => ({ accepted: true, resultCase: "session", entityId: sessionId }));
+              completeHistoryForkRequest(store, input.connection, input.requestOperationId, input.operationId, sessionId);
             }
             input.commitCreationReceipt?.(store, execution);
             return execution;
@@ -25020,6 +25026,21 @@ function stableId(prefix: string, operationId: string): string {
 
 export function serviceSessionIdForOperation(operationId: string): string {
   return stableId("session", operationId);
+}
+
+export function historyForkOperationId(requestOperationId: string): string {
+  return stableId("internal", `forkSession:${requestOperationId}`);
+}
+
+// A process exit after adoption must leave the original receipt and the child in the same state.
+function completeHistoryForkRequest(store: OperationalStore, connection: ConnectionRecord, requestOperationId: string,
+  operationId: string, sessionId: string): void {
+  const parent = store.getOperation(requestOperationId);
+  if (parent.kind !== "forkSession" || operationId !== historyForkOperationId(parent.id) || stableId("session", operationId) !== sessionId) {
+    throw new StoreError("The history fork does not belong to its original request.");
+  }
+  store.completeAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest, parent.id, parent.bodyHash,
+    () => ({ accepted: true, resultCase: "session", entityId: sessionId }));
 }
 
 function appendAcceptedResourceUsageEvidence(

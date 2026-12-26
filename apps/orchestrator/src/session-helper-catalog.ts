@@ -55,6 +55,11 @@ const GROUPS: readonly Control[] = [
     terms: "老对话 历史 历史记录 会话 历史消息 聊天记录 对话记录 以前聊过 之前聊过 搜对话 查对话 old conversation"
   },
   {
+    key: "tasks.branch", domain: "tasks", title: "Branch task history",
+    summary: "Fork at a selected message or check the original fork receipt.",
+    names: ["fork_session"], terms: "分叉 分支 从历史消息创建任务 交接聊天记录 fork branch handoff"
+  },
+  {
     key: "tasks.runtime", domain: "tasks", title: "Task runtime and model",
     summary: "Inspect the current task identity or inspect and change a task's Backend, model, provider and reasoning settings.",
     names: ["get_current_session_id", "get_session_runtime", "set_session_runtime"],

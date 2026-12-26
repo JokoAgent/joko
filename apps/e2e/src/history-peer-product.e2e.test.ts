@@ -15,7 +15,7 @@ import { expect, it, vi } from "vitest";
 
 import type { PairedClient } from "./connect-clients.js";
 import { waitFor } from "./fixture.js";
-import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, type RealPiProviderReply } from "./real-pi-fixture.js";
 
 interface HistoryResult {
@@ -269,6 +269,61 @@ it("controls tasks on the original authorized service in order and never resends
     try { await Promise.all([route, agent?.close()]); }
     finally { await Promise.all([local.close(), remote?.close()]); }
   }
+});
+
+it("forks the exact visible Pi prompt from another owner task and looks up the original receipt without another turn", { timeout: 120_000 }, async () => {
+  const replies: { ok: boolean; errorCode?: string; data?: {
+    messages?: { id: string; role: string }[]; session_id?: string; request_id?: string; fork_outcome?: string;
+  } }[] = [];
+  const requestId = randomUUID();
+  let source: string | undefined;
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      if (!source) return { kind: "text", text: "Source answer." };
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      if (!replies.length) return tool("get_chat_history", { session_ids: [source], roles: ["user"], order: "desc" });
+      const args = { session_id: source, message_client_id: replies[0]?.data?.messages?.[0]?.id, request_id: requestId };
+      if (replies.length === 1) return tool("fork_session", args);
+      if (replies.length === 2) return tool("fork_session", { ...args, check_result: true });
+      if (replies.length === 3) return tool("fork_session", { ...args, message_client_id: replies[0]?.data?.messages?.at(-1)?.id });
+      return { kind: "text", text: "Finished the branch." };
+    } });
+  try {
+    const owner = authorizeDesktop(fixture, "Branch owner");
+    const store = fixture.application.store;
+    const run = async (id: string, text: string) => {
+      const generation = BigInt(store.getSession(id).descriptor.binding.generation);
+      const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId, sendInputMutation(id, generation, text)));
+      await waitFor(() => owner.clients.run.getRun({ runId }), reply => reply.run?.state === RunState.SUCCEEDED, text, 30_000);
+    };
+    const original = await createTask(owner, "Branch source");
+    await run(original, "Keep this turn.");
+    const prior = store.findCompletedSessionAssistantOrigin(original)!;
+    await run(original, "Branch before this prompt.");
+    const anchor = store.findVisibleSessionMessageOrigin({ sessionId: original, role: "user", includeRetainedContext: false })!;
+    const selected = store.findEvent(anchor.eventId)!.payload;
+    if (selected.type !== "message_complete" || !selected.nativeHistory?.identity?.entryId) throw new Error("Missing Pi message identity.");
+    const leaf = (await owner.clients.session.getNativeSessionTree({ sessionId: original })).tree!.activeEntryId;
+    source = original;
+    const caller = await createTask(owner, "Branch caller");
+    await run(caller, "Fork the source before its second prompt and check the receipt.");
+    expect(replies[0]?.data?.messages?.[0]).toMatchObject({ role: "user", id: anchor.eventId });
+    expect(replies[1]).toMatchObject({ ok: true, data: { session_id: expect.any(String), request_id: requestId, fork_outcome: "native" } });
+    expect(replies[2]).toEqual(replies[1]);
+    expect(replies[3]).toMatchObject({ ok: false, errorCode: "REQUEST_CONFLICT" });
+    const child = replies[1]!.data!.session_id!;
+    expect(store.getSession(child).descriptor.derivationOrigin).toEqual({ kind: "fork", sourceSessionId: original,
+      sourceMessageId: anchor.messageId, sourceEventId: anchor.eventId });
+    const tree = (await owner.clients.session.getNativeSessionTree({ sessionId: child })).tree!.flatNodes.map(node => node.entryId);
+    expect(tree).toContain(prior.nativeEntryId);
+    expect(tree).not.toContain(selected.nativeHistory.identity.entryId);
+    expect(tree).not.toContain(leaf);
+    expect((await owner.clients.session.getNativeSessionTree({ sessionId: original })).tree!.activeEntryId).toBe(leaf);
+    expect(store.listRuns({ sessionId: child })).toEqual([]);
+    expect((await owner.clients.session.listSessions({ targetId: "workspace-real-pi" })).sessions.map(row => row.sessionId).sort())
+      .toEqual([original, caller, child].sort());
+  } finally { await fixture.close(); }
 });
 
 it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {

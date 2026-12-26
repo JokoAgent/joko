@@ -15,7 +15,9 @@ import {
 } from "./session-helper-tool-provider.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
-import { SessionHost, type EnqueueServiceInput } from "./session-host.js";
+import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
+import { nativeBindingFingerprint } from "./native-state-observation.js";
+import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
 const openStores: OperationalStore[] = [];
@@ -31,10 +33,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(59);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(59);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(60);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(60);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(30);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(31);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -47,7 +49,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 30 },
+        { name: "control", tool_count: 31 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -85,6 +87,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "pin_sessions",
       "unpin_sessions",
       "snooze_sessions",
+      "fork_session",
       "update_session_queued_message",
       "cancel_session_queued_message",
       "steer_session",
@@ -424,6 +427,78 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(resultData(await read({ key: "tasks.history", operation: "get_chat_history" }))).toMatchObject({
       control: { availability: "unavailable_in_context", operations: [], missingOperations: ["get_chat_history"] }
     });
+  });
+
+  it("forks only the selected visible boundary and reads the original device receipt without sending a turn", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const sessions = new SessionHost(store, new ArtifactStore({ rootDirectory: join(roots.base, "artifacts"),
+      repository: new OperationalArtifactRepository(store), ingestRoots: [] }), []);
+    const conn = (id: string) => store.createConnection({ id, name: "My device", deviceId: "device-" + id, authKeyDigest: "digest-" + id, pairedAt: NOW });
+    const connection = conn("owner"), second = conn("second");
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const authority = vi.fn();
+    const captureOwnerInputConnection = vi.fn(() => ({ connection, assertCurrent: authority }));
+    const create = (operationId: string) => store.runAuthorizedOperation(connection.id, connection.authKeyDigest,
+      { id: operationId, kind: "fork_session", body: { operationId } }, () => {
+        const sessionId = serviceSessionIdForOperation(operationId);
+        createSession(store, { ...store.getSession("session-a").descriptor, id: sessionId });
+        return { sessionId };
+      });
+    const deriveSession = vi.fn(async (request: Parameters<SessionHost["deriveSession"]>[0]) => create(request.operationId));
+    const forkVisibleHistory = vi.fn(async (request: Parameters<SessionHost["forkVisibleHistory"]>[0]) => create(request.operationId));
+    const host = { ...hostState, captureOwnerInputConnection, mutate: sessions.mutate.bind(sessions), deriveSession, forkVisibleHistory };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost });
+    const args = { session_id: "local::session-a", message_client_id: "question", request_id: "9b906fa8-c111-403f-9fda-65102a9fe0c8" };
+    const call = (overrides = {}, caller: BridgeToolCallContext = input) => callNested(provider, "fork_session", { ...args, ...overrides }, caller);
+    try {
+      for (const [i, role] of (["user", "assistant"] as const).entries()) {
+        store.appendEvent({ id: i ? "reply" : "question", sessionId: "session-a", backendId: "backend-a", targetId: "target-a",
+          generation: 7, emittedAt: NOW + 100 + i, traceId: "trace-" + i, metadata: { namespace: "test",
+            fields: { [NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD]: nativeBindingFingerprint(store.getSession("session-a").descriptor.binding.opaqueRef) } },
+          payload: { type: "message_complete", role, blocks: [{ kind: "text", text: "Visible" }],
+            nativeHistory: { identity: { entryId: "native-" + role, parentEntryId: i ? "native-user" : "before-user" } } } });
+      }
+      const history = resultData(await callNested(provider, "get_chat_history", { session_ids: ["session-a"], order: "asc" }, input));
+      expect(history).toMatchObject({ messages: [{ id: "question", role: "user" }, { id: "reply", role: "assistant" }] });
+      expect(errorData(await call({ check_result: true }))).toMatchObject({ errorCode: "NOT_FOUND" });
+      expect(errorData(await call({}, { ...input, assertNativeRoot: undefined }))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+      for (const bad of [{ request_id: "reuse" }, { request_id: undefined, check_result: true }, { session_id: "local::other::session-a" },
+        { message_client_id: "" }, { session_id: "" }, { native_entry_id: "guessed" }]) {
+        expect(errorData(await call(bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
+      }
+      expect(errorData(await call({ session_id: "session-c" }))).toMatchObject({ errorCode: "NOT_FOUND" });
+      expect(deriveSession).not.toHaveBeenCalled();
+      const receipt = resultData(await call());
+      expect(receipt).toMatchObject({ session_id: expect.stringMatching(/^session-/u), request_id: args.request_id, fork_outcome: "native" });
+      expect(deriveSession).toHaveBeenCalledWith(expect.objectContaining({ sourceSessionId: "session-a", sourceMessage: expect.objectContaining({ eventId: "question" }),
+        kind: "fork", entryId: "before-user", messageFork: true, connection, expectedGeneration: 7 }));
+      expect(resultData(await call({ check_result: true }))).toEqual(receipt);
+      expect(resultData(await call({ session_id: "session-a" }))).toEqual(receipt);
+      expect(errorData(await call({ message_client_id: "reply" }))).toMatchObject({ errorCode: "REQUEST_CONFLICT" });
+      captureOwnerInputConnection.mockReturnValueOnce({ connection: second, assertCurrent: authority });
+      expect(errorData(await call({ check_result: true }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+      expect(deriveSession).toHaveBeenCalledTimes(1);
+      const other = resultData(await call({ request_id: undefined, message_client_id: "reply" }));
+      expect(other).toMatchObject({ request_id: expect.stringMatching(/^[0-9a-f-]{36}$/u), fork_outcome: "native" });
+      expect(deriveSession).toHaveBeenLastCalledWith(expect.objectContaining({ entryId: "native-assistant" }));
+      const handoff = { request_id: "6235ce65-c954-4cb0-8842-b74894b640c5", target: {
+        agentKind: "pi", model: "selected", providerId: "provider", agentDeviceId: null, effort: "high", fastMode: true } };
+      expect(errorData(await call({ ...handoff, request_id: undefined }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+      expect(errorData(await call(handoff))).toMatchObject({ errorCode: "MODEL_UNAVAILABLE" });
+      const backend = store.getBackend("backend-a").descriptor;
+      store.upsertBackend({ ...backend, models: [{ providerId: "provider", modelId: "selected", displayName: "Selected", thinkingLevels: ["high"],
+        api: "openai-responses", contextWindow: 8192, maxOutputTokens: 4096, supportsImages: true,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
+      expect(resultData(await call(handoff))).toMatchObject({ request_id: handoff.request_id, fork_outcome: "history-handoff" });
+      expect(forkVisibleHistory).toHaveBeenCalledWith(expect.objectContaining({ backendId: "backend-a", modelId: "selected",
+        providerId: "provider", effort: "high", fastMode: true, source: expect.objectContaining({ sessionId: "session-a", eventId: "question", generation: 7 }) }));
+      expect(errorData(await call({ ...handoff, check_result: true, target: { ...handoff.target, fastMode: false } }))).toMatchObject({ errorCode: "REQUEST_CONFLICT" });
+      expect(forkVisibleHistory).toHaveBeenCalledTimes(1);
+      expect(hostState.enqueueServiceInput).not.toHaveBeenCalled();
+      expect(input.assertNativeRoot).toHaveBeenCalled();
+      expect(authority).toHaveBeenCalled();
+    } finally { await sessions.dispose(); }
   });
 
   it("pins and snoozes the original local tasks in order with exact failure boundaries and no model turn", async () => {
@@ -1668,7 +1743,7 @@ function context(sessionId = "session-a", targetId = "target-a"): BridgeToolCall
 }
 
 function resultData(result: McpCallResult): unknown {
-  expect(result.isError).toBe(false);
+  expect(result.isError, result.isError ? JSON.stringify(result.structuredContent) : undefined).toBe(false);
   return result.structuredContent?.["data"];
 }
 

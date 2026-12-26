@@ -45,6 +45,8 @@ import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
+import { SessionHelperError } from "./session-helper-error.js";
+import { forkHistoryTask, forkSessionInput, forkSessionSchema } from "./session-helper-history-control.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
 import type { GithubReadService } from "./github-read-service.js";
@@ -566,6 +568,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "fork_session",
+    "control",
+    "Fork an explicit task at a message from get_chat_history. A user message starts the branch before that prompt. An assistant message includes the reply up to the next user prompt. No input is sent. Pass a UUID request_id for an explicit handoff target or a read-only check_result. Reuse the same UUID and arguments after uncertainty.",
+    forkSessionSchema,
+    false
+  ),
+  nestedTool(
     "update_session_queued_message",
     "control",
     "Replace an unconsumed message previously sent by this calling task through send_to_session.",
@@ -828,7 +837,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree"],
+    nativeRootActions: ["hibernate_task_worktree", "fork_session"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },
@@ -918,7 +927,8 @@ type HelperHost = Pick<
 > & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
-  | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime">>;
+  | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
+  | "mutate" | "deriveSession" | "forkVisibleHistory">>;
 
 export interface SessionHelperToolProviderOptions {
   readonly store: OperationalStore;
@@ -1593,6 +1603,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "reorder_task_tags": return this.#reorderTaskTags(input, caller);
       case "delete_task_tag": return this.#deleteTaskTag(input, caller);
       case "hibernate_task_worktree": return this.#hibernateWorktree(input, caller, context, signal);
+      case "fork_session": return this.#forkSession(input, caller, context, signal);
       case "complete_sessions": return this.#completeInboxTasks(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
@@ -2162,6 +2173,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "get_shared_task_state") return localOwner;
         if (tool.name.includes("import")) return !!this.#externalSessionImport() && localOwner;
         if (tool.name === "hibernate_task_worktree") return localOwner && !!this.#host()?.hibernateTaskWorktree;
+        if (tool.name === "fork_session") return localOwner && !caller.planMode && !!context.inputQueueItem
+          && !!this.#host()?.deriveSession && !!this.#host()?.captureOwnerInputConnection;
         if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
         return true;
@@ -2813,6 +2826,46 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     return { ...(change.case === "archived" ? { status: change.value ? "archived" : "active" }
       : change.case === "complete" ? {} : organizerHeader(change)), count: changed.length, changed };
+  }
+
+  #historyControlOwner(caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    const host = this.#requireHost();
+    if (!context.assertNativeRoot) throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage task history.");
+    const deny = () => new SessionHelperError("PERMISSION_DENIED", "The original device's local owner task input is required.");
+    if (!context.inputQueueItem || !host.captureOwnerInputConnection || caller.planMode) throw deny();
+    const check = this.#inboxOwnerGuard(host, caller, context, signal);
+    check();
+    context.assertNativeRoot();
+    let owner: ReturnType<SessionHost["captureOwnerInputConnection"]>;
+    try { owner = host.captureOwnerInputConnection(caller.id, context.inputQueueItem); }
+    catch { throw deny(); }
+    const assertCurrent = () => {
+      check();
+      context.assertNativeRoot!();
+      if (this.#store.getSession(caller.id).descriptor.planMode) throw deny();
+      try { owner.assertCurrent(); }
+      catch { throw deny(); }
+    };
+    return { host, connection: owner.connection, assertCurrent };
+  }
+
+  #assertHistoryTarget(host: HelperHost, id: string) {
+    const target = this.#store.getSession(id);
+    if (target.descriptor.archived || !host.isOwnerInboxToolTask?.(target)
+      || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) {
+      throw new SessionHelperError("PERMISSION_DENIED", "Choose an ordinary task on a trusted project.");
+    }
+  }
+
+  #forkSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    const parsed = forkSessionInput.safeParse(input);
+    if (!parsed.success) throw new SessionHelperError("INVALID_ARGS", "Choose a task and message. A handoff or result lookup also requires request_id.");
+    const { ids, device } = inboxBatchIds([parsed.data.session_id], true);
+    const id = ids[0]!;
+    const { host, connection, assertCurrent } = this.#historyControlOwner(caller, context, signal);
+    if (device !== "local") throw new SessionHelperError("REMOTE_UNSUPPORTED", "Remote history controls are unavailable.");
+    return forkHistoryTask(this.#store, host, this.#taskHistory, { ...parsed.data, session_id: id }, caller.id,
+      connection, () => { assertCurrent(); this.#assertHistoryTarget(host, id); }, signal);
   }
 
   #inboxOwnerGuard(host: HelperHost, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
@@ -4222,17 +4275,6 @@ interface RenamePreview {
   readonly workingDir: string;
   readonly updatedAt: string;
   readonly revision: string;
-}
-
-class SessionHelperError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly details?: Readonly<Record<string, unknown>>
-  ) {
-    super(message);
-    this.name = "SessionHelperError";
-  }
 }
 
 function parseTaskList(input: Readonly<Record<string, unknown>>) {
