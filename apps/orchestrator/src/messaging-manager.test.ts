@@ -1509,6 +1509,11 @@ describe("MessagingManager", () => {
       ownerProviderUserId: "U12345678",
       configuration: { ...DEFAULT_SLACK_MESSAGING_CONFIGURATION, lifecycleAnnouncements: false }
     });
+    const home = await takeoverFixture.host.createServiceSession({
+      operationId: "slack-partner-home", serviceKind: "partner", targetId: "target-one", title: "Aster Home",
+      providerId: "test", modelId: "text", effort: "medium", fastMode: false, permissionMode: "ask", planMode: false
+    });
+    const canonical = takeoverFixture.store.getSession(home.value.sessionId).descriptor;
     takeoverFixture.manager.setPartnerRuntime({
       binding: (connectionId: string) => ({
         connectionId,
@@ -1523,7 +1528,12 @@ describe("MessagingManager", () => {
         workspaceLabel: "Aster Home",
         workspaceRoot: "/home/aster"
       }),
-      resolve: async () => undefined,
+      resolve: async (chat: ReturnType<OperationalStore["getMessagingConversation"]>) =>
+        chat.status === "active" ? chat : takeoverFixture.store.bindPartnerMessagingConversation({
+          conversationId: chat.id, expectedRevision: chat.revision, expectedChannelGeneration: chat.channelGeneration,
+          sessionId: canonical.id, expectedSessionGeneration: canonical.binding.generation,
+          partnerId: "partner-aster", bindingRevision: 1, targetId: canonical.targetId
+        }),
       assertOutboundCurrent: () => undefined,
       outboundSourceConnection: () => undefined
     } as unknown as import("./partner-messaging.js").PartnerMessagingRuntime);
@@ -1539,6 +1549,10 @@ describe("MessagingManager", () => {
       clientConnectionId: "desktop-one", enable: true
     });
     await vi.waitFor(() => expect(takeoverTransport.sentTexts).toHaveLength(5), { timeout: 5_000 });
+    expect(takeoverFixture.store.listMessagingConversations({ connectionId: takeoverConn.id })).toMatchObject([
+      { sessionId: canonical.id, partnerId: "partner-aster", status: "active" }
+    ]);
+    expect(takeoverFixture.store.listSessions()).toHaveLength(1);
     for (const reply of takeoverTransport.sentTexts) {
       expect(reply).toContain("Partner takeover");
       expect(reply).toContain("Aster");
@@ -4091,9 +4105,17 @@ describe("MessagingManager", () => {
 
   it.each([true, false])("authenticates the live Feishu Schedule creator and fences the next input (owner = %s)", async isOwner => {
     const batch = feishuInitialBatch();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    class ReviewedTopicTransport extends FakeFeishuTransport {
+      override async poll(input: Parameters<FakeFeishuTransport["poll"]>[0]) {
+        await gate;
+        return super.poll(input);
+      }
+    }
     const message = feishuMessage({ messageId: "om_group", conversationId: "oc_group", conversationKind: "group",
       threadId: "omt_topic", text: "Owner request: schedule a report" });
-    const transport = new FakeFeishuTransport({ ...batch, events: [{ ...message, speaker: {
+    const transport = new ReviewedTopicTransport({ ...batch, events: [{ ...message, speaker: {
       ...message.speaker, providerUserId: isOwner ? "ou_owner" : "ou_guest", isOwner
     } }] });
     const adapter = new SlowFakeAdapter();
@@ -4101,7 +4123,15 @@ describe("MessagingManager", () => {
     const { store, manager } = fixture;
     manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
     const created = manager.createFeishuConnection({ channel: "feishu", configuration: feishuConfiguration() });
-    await replaceCredential(fixture, created, "feishu", true);
+    const connected = await replaceCredential(fixture, created, "feishu", true);
+    try {
+      if (!isOwner) {
+        const chat = store.ensureMessagingConversation({ connectionId: connected.id, expectedChannelGeneration: connected.generation,
+          providerConversationId: "oc_group", conversationKind: "group", providerThreadId: "omt_topic", observedAt: Date.now() });
+        manager.putChatSettings({ connectionId: connected.id, conversationId: chat.id, expectedGeneration: connected.generation,
+          expectedRouteRevision: store.getMessagingRoute("global").revision, overrides: { fastMode: false, members: true } });
+      }
+    } finally { release(); }
     await vi.waitFor(() => {
       const request = store.listMessagingInboundRequests()[0];
       expect(request?.status).toBe("queued");
