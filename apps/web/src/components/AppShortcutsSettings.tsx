@@ -36,6 +36,7 @@ import { readVoiceInputPreferences, type VoiceInputShortcutPreference } from "..
 import type { Translator } from "./types.js";
 import { Button, IconButton, SegmentedControl, SwitchControl } from "./ui.js";
 import { useVimMode, writeVimMode } from "../vim-preferences.js";
+import { useWaylandVoice, WaylandVoiceSettings } from "./WaylandVoiceSettings.js";
 
 interface RecordingError {
   readonly id: AppShortcutId;
@@ -124,6 +125,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   const [savingId, setSavingId] = useState<AppShortcutId | "all" | null>(null);
   const [error, setError] = useState<RecordingError | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const waylandVoice = useWaylandVoice();
   const [searchQuery, setSearchQuery] = useState("");
   const [filterMode, setFilterMode] = useState<AppShortcutFilterMode>("all");
   const [confirmingResetAll, setConfirmingResetAll] = useState(false);
@@ -435,6 +437,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
           </button>
         )}
       </header>
+      <WaylandVoiceSettings status={waylandVoice} t={t} />
       <div className="shortcut-settings__vim">
         <div>
           <strong>{t("vim.setting")}</strong><p id="shortcuts-vim-description">{t("vim.settingBody")}</p>

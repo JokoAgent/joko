@@ -14,7 +14,7 @@ const SIMPLE_NATIVE_ARTIFACTS = Object.freeze({
   menuBar: Object.freeze({ directory: "native-menu-bar", maximumBytes: 16 * 1024 * 1024,
     helpers: Object.freeze({ darwin: "joko-macos-menu-bar-helper" }) }),
   voiceShortcut: Object.freeze({ directory: "native-voice-shortcut", maximumBytes: 8 * 1024 * 1024,
-    helpers: Object.freeze({ win32: "joko-windows-function-key-listener.exe", darwin: "joko-macos-key-listener" }) }),
+    helpers: Object.freeze({ win32: "joko-windows-function-key-listener.exe", darwin: "joko-macos-key-listener", linux: "wayland-voice.py" }) }),
   trackpad: Object.freeze({ directory: "native-trackpad", maximumBytes: 2 * 1024 * 1024,
     helpers: Object.freeze({ darwin: "joko-macos-trackpad.node" }) }),
   frontmost: Object.freeze({ directory: "native-system-frontmost-input", maximumBytes: 2 * 1024 * 1024,

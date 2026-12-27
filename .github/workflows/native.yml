@@ -105,6 +105,15 @@ jobs:
             python3 -m pip --version
           } 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/toolchain.log"
 
+      - name: Exercise the packaged Wayland voice helper on an isolated session bus
+        run: |
+          if ! command -v dbus-run-session >/dev/null || ! /usr/bin/python3 -I -c 'import dbus, gi'; then
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+            sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install --no-install-recommends --yes dbus-daemon python3-dbus python3-gi
+          fi
+          node apps/desktop/scripts/build-native-voice-shortcut.mjs
+          dbus-run-session -- /usr/bin/python3 -I -B scripts/ci/wayland-voice-portal.py apps/desktop/dist/native-voice-shortcut/wayland-voice.py 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/wayland-voice.log"
+
       - name: Compile the Linux gamepad helper and verify its live protocol
         run: node apps/desktop/scripts/probe-native-gamepad.mjs "$RUNNER_TEMP/joko-native-gamepad" 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/gamepad.log"
 

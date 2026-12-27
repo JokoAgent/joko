@@ -63,7 +63,8 @@
       "filter": [
         "manifest.json",
         "joko-macos-key-listener",
-        "joko-windows-function-key-listener.exe"
+        "joko-windows-function-key-listener.exe",
+        "wayland-voice.py"
       ]
     },
     {

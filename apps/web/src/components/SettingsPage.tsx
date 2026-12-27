@@ -136,6 +136,7 @@ import { WorktreeRecycleSettings } from "./WorktreeRecycleSettings.js";
 import { StorageCompositionBar } from "./StorageCompositionBar.js";
 import { PersonalDevelopmentSettings } from "./PersonalDevelopmentSettings.js";
 import { buildSettingsSearchDocuments, settingsSearchEntryFromHash, settingsSearchHash, type SettingsSearchEntry } from "./settings-search.js";
+import { useWaylandVoice } from "./WaylandVoiceSettings.js";
 import { useSettingsSearchTarget } from "./use-settings-search-target.js";
 import { TaskSharingSettings } from "./TaskSharingSettings.js";
 import { desktopRemoteDesktopApi } from "../desktop-remote-desktop.js";
@@ -309,10 +310,11 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
   ];
   const desktopCapabilityKey = (typeof window === "undefined" ? [] : window.jokoDesktop?.capabilities ?? []).join("\n");
   const awayAppearanceAvailable = typeof window !== "undefined" && window.jokoDesktop?.awayGuard?.setAppearance !== undefined;
+  const waylandVoiceAvailable = useWaylandVoice() !== undefined;
   const searchDocuments = useMemo(() => buildSettingsSearchDocuments(t, {
     visibleSections: SETTINGS_NAV_SECTION_IDS.filter((id) => id !== "taskStatus" || nativeTaskStatusVisible),
-    desktopCapabilities: desktopCapabilityKey.split("\n"), awayAppearanceAvailable
-  }), [t, nativeTaskStatusVisible, desktopCapabilityKey, awayAppearanceAvailable]);
+    desktopCapabilities: desktopCapabilityKey.split("\n"), awayAppearanceAvailable, waylandVoiceAvailable
+  }), [t, nativeTaskStatusVisible, desktopCapabilityKey, awayAppearanceAvailable, waylandVoiceAvailable]);
   const searchEntry = settingsSearchEntryFromHash(navigationHash, section, subsection, searchDocuments);
   const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {

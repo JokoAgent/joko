@@ -7,6 +7,7 @@ import { authenticatedConnectionKey } from "../connection-owner.js";
 import { DesktopSpeakerSettings } from "./DesktopSpeakerSettings.js";
 import { composerVoiceShortcutsConflict } from "../composer-voice-shortcut-conflict.js";
 import { setDesktopGlobalVoiceShortcut } from "../desktop-global-voice-shortcut.js";
+import { useWaylandVoice, WaylandVoiceSettings } from "./WaylandVoiceSettings.js";
 import {
   APP_SHORTCUT_DEFINITION_LIST,
   appShortcutCombosEqual,
@@ -167,6 +168,7 @@ export function VoiceInputSettings({ controller, t }: {
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [historyMessage, setHistoryMessage] = useState<string>();
   const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const waylandVoice = useWaylandVoice();
   const [shortcutError, setShortcutError] = useState<string>();
   const desktopMicrophone = typeof window === "undefined" ? undefined : window.jokoDesktop?.microphone;
   const desktopGlobalVoice = typeof window === "undefined" || window.jokoDesktop?.capabilities.includes("voice.globalDictation") !== true
@@ -1050,7 +1052,7 @@ export function VoiceInputSettings({ controller, t }: {
         </SelectControl>
       </div>
       <div className="setting-row">
-        <div><strong>{t("settings.voiceInputShortcut")}</strong><span>{shortcutError ?? globalVoiceShortcutHint(desktopGlobalVoice !== undefined, globalShortcutRegistration, t)}</span></div>
+        <div><strong>{t("settings.voiceInputShortcut")}</strong><span>{shortcutError ?? (waylandVoice ? t("settings.waylandVoice.preferred") : globalVoiceShortcutHint(desktopGlobalVoice !== undefined, globalShortcutRegistration, t))}</span></div>
         <div className="voice-input-shortcut-control">
           <kbd>{recordingShortcut ? t("settings.voiceInputShortcutRecording") : formatVoiceInputShortcut(preferences.shortcut, typeof navigator === "undefined" ? "" : navigator.platform) || t("settings.voiceInputShortcutOff")}</kbd>
           <Button tone="ghost" disabled={invalidPreferences} onClick={() => {
@@ -1061,6 +1063,7 @@ export function VoiceInputSettings({ controller, t }: {
           {!voiceInputShortcutsEqual(preferences.shortcut, defaultVoiceInputShortcut()) && <Button tone="ghost" disabled={invalidPreferences} onClick={() => saveShortcutPreference(defaultVoiceInputShortcut())}>{t("settings.voiceInputShortcutReset")}</Button>}
         </div>
       </div>
+      <WaylandVoiceSettings status={waylandVoice} t={t} />
       {desktopGlobalVoice !== undefined && window.jokoDesktop?.platform === "darwin" && <div className="setting-row">
         <div><strong>{t("settings.voiceInputGlobalAccessibility")}</strong><span>{t(globalAccessibility === "granted" ? "settings.voiceInputGlobalAccessibilityGranted" : "settings.voiceInputGlobalAccessibilityHint")}</span></div>
         {globalAccessibility !== "granted" && <Button tone="ghost" onClick={() => void desktopGlobalVoice.openAccessibility()}>{t("settings.voiceInputOpenAccessibilitySettings")}</Button>}

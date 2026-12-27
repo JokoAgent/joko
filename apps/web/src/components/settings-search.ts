@@ -27,6 +27,7 @@ export interface SettingsSearchContext {
   readonly visibleSections: readonly SettingsSection[];
   readonly desktopCapabilities: readonly string[];
   readonly awayAppearanceAvailable?: boolean;
+  readonly waylandVoiceAvailable?: boolean;
 }
 
 const CATEGORY_KEYS: Readonly<Record<SettingsSection, MessageKey>> = {
@@ -115,6 +116,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.voiceInputRefinementInstructions", "settings.voiceInputAutoDictionary", "settings.voiceInputDictionarySync",
     "settings.voiceInputDictionary", "settings.voiceInputUsage"
   ], { aliases: ["voice", "microphone", "asr", "transcription", "dictation", "dictionary", "语音", "麦克风", "转写", "词典"] }),
+  ...group("voice", "settings.voiceInput", ["settings.waylandVoice.title"]),
+  ...group("shortcuts", "settings.shortcuts", ["settings.waylandVoice.title"]),
   ...group("shortcuts", "settings.shortcuts", [
     "settings.shortcuts.title", "settings.gamepad.title", "settings.gamepad.enable", "settings.gamepad.buttons", "settings.gamepad.stickMode"
   ], { aliases: ["keyboard", "shortcut", "gamepad", "controller", "快捷键", "键盘", "手柄"] }),
@@ -156,6 +159,7 @@ export function normalizeSettingsSearchText(value: string): string {
 export function buildSettingsSearchDocuments(t: Translator, context: SettingsSearchContext): SettingsSearchDocument[] {
   const visible = new Set(context.visibleSections);
   return SETTINGS_SEARCH_ENTRIES.filter((entry) => visible.has(entry.section)
+    && (entry.titleKey !== "settings.waylandVoice.title" || context.waylandVoiceAvailable === true)
     && (entry.titleKey !== "settings.awayGuard.appearance" || context.awayAppearanceAvailable !== false)
     && (entry.capability === undefined || context.desktopCapabilities.includes(entry.capability))).map((entry) => {
     const title = t(entry.titleKey);

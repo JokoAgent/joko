@@ -31,6 +31,8 @@ import type {
   DesktopGlobalVoiceCommitRequest,
   DesktopGlobalVoiceShortcutPreference,
   DesktopGlobalVoiceShortcutResult,
+  WaylandVoiceStatus,
+  WaylandVoiceConfiguration,
   DesktopGlobalVoiceStatus,
   DesktopKeepAwakeSettings,
   DesktopLoginItemState,
@@ -229,6 +231,9 @@ const DESKTOP_CHANNELS = {
   microphoneOpenSettings: "joko:microphone:settings:open",
   microphoneRelease: "joko:microphone:release",
   globalVoiceSetShortcut: "joko:global-voice:shortcut:set",
+  waylandVoiceStatus: "joko:global-voice:wayland:read",
+  waylandVoiceConfigure: "joko:global-voice:wayland:configure",
+  waylandVoiceChanged: "joko:global-voice:wayland:changed",
   globalVoiceShortcutCaptureStart: "joko:global-voice:shortcut-capture:start",
   globalVoiceShortcutCaptureStop: "joko:global-voice:shortcut-capture:stop",
   globalVoiceShortcutCaptureKeys: "joko:global-voice:shortcut-capture:keys",
@@ -1210,6 +1215,23 @@ const desktopApi = Object.freeze({
     }
   }),
   globalVoice: Object.freeze({
+    ...(process.platform !== "linux" ? {} : { wayland: Object.freeze({
+      read: (): Promise<WaylandVoiceStatus | undefined> =>
+        ipcRenderer.invoke(DESKTOP_CHANNELS.waylandVoiceStatus).then(parseWaylandVoiceStatus),
+      configure: async (): Promise<WaylandVoiceConfiguration> => {
+        const answer: unknown = await ipcRenderer.invoke(DESKTOP_CHANNELS.waylandVoiceConfigure);
+        return answer === "opened" || answer === "configured" || answer === "cancelled" ? answer : "failed";
+      },
+      subscribe: (listener: (status: WaylandVoiceStatus) => void): (() => void) => {
+        if (typeof listener !== "function") throw new TypeError("Expected a voice shortcut listener.");
+        const changed = (_event: IpcRendererEvent, value: unknown): void => {
+          const status = parseWaylandVoiceStatus(value);
+          if (status) listener(status);
+        };
+        ipcRenderer.on(DESKTOP_CHANNELS.waylandVoiceChanged, changed);
+        return () => ipcRenderer.removeListener(DESKTOP_CHANNELS.waylandVoiceChanged, changed);
+      }
+    }) }),
     setShortcut: (preference: DesktopGlobalVoiceShortcutPreference): Promise<DesktopGlobalVoiceShortcutResult> => {
       let parsed: DesktopGlobalVoiceShortcutPreference;
       try {
@@ -3209,6 +3231,15 @@ function parseDesktopGlobalVoiceShortcutPreference(value: unknown): DesktopGloba
     shift: candidate["shift"],
     fn: candidate["fn"]
   });
+}
+
+function parseWaylandVoiceStatus(value: unknown): WaylandVoiceStatus | undefined {
+  if (!nativeRecord(value) || typeof value.hyprland !== "boolean") return;
+  const { state, trigger, hyprland } = value;
+  if (state !== "disabled" && state !== "connecting" && state !== "available" && state !== "bound"
+    && state !== "unavailable" && state !== "identity" && state !== "dependency") return;
+  if (trigger !== undefined && (state !== "bound" || typeof trigger !== "string" || trigger.length > 512)) return;
+  return Object.freeze({ state, hyprland, ...(trigger ? { trigger } : {}) });
 }
 
 function parseDesktopGlobalVoiceShortcutResult(value: unknown): DesktopGlobalVoiceShortcutResult {

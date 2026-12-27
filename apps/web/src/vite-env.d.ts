@@ -391,6 +391,12 @@ type JokoDesktopSessionDragPreviewRequest = JokoDesktopConversationDragTarget & 
   };
 };
 
+interface JokoWaylandVoiceStatus {
+  readonly state: "disabled" | "connecting" | "available" | "bound" | "unavailable" | "identity" | "dependency";
+  readonly hyprland: boolean;
+  readonly trigger?: string;
+}
+
 interface JokoDesktopGlobalVoiceShortcut {
   readonly code: string;
   readonly meta: boolean;
@@ -788,6 +794,11 @@ interface JokoDesktopApi {
     onRelease(listener: (reason: "system-suspend" | "screen-lock") => void): () => void;
   };
   readonly globalVoice: {
+    readonly wayland?: {
+      read(): Promise<JokoWaylandVoiceStatus | undefined>;
+      configure(): Promise<"configured" | "opened" | "cancelled" | "failed">;
+      subscribe(listener: (status: JokoWaylandVoiceStatus) => void): () => void;
+    };
     setShortcut(preference: JokoDesktopGlobalVoiceShortcut | "disabled"): Promise<
       { readonly accepted: true; readonly activation: "hold" | "toggle" }
       | { readonly accepted: false; readonly reason: "unsupported" | "in-use" | "permission" }

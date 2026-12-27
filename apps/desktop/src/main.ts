@@ -334,6 +334,7 @@ import {
   parseDesktopGlobalVoiceShortcut
 } from "./global-voice-shortcut.js";
 import { DesktopGlobalVoiceShortcutBinding } from "./global-voice-shortcut-binding.js";
+import { openVoicePortal, waylandSession, WaylandVoiceShortcut } from "./wayland-voice-shortcut.js";
 import {
   GlobalVoiceShortcutRecovery,
   type GlobalVoiceShortcutRecoveryTarget
@@ -904,6 +905,21 @@ const globalVoiceShortcutBinding = new DesktopGlobalVoiceShortcutBinding({
   electronAccelerator: desktopGlobalVoiceAccelerator,
   onElectronTrigger: activateGlobalVoiceShortcut,
   onNativeReservationTrigger: reserveMacGlobalVoiceFunctionKey
+});
+const waylandDesktop = waylandSession(process.platform, process.env);
+const waylandVoice = waylandDesktop && new WaylandVoiceShortcut({
+  ...waylandDesktop,
+  stateFile: () => join(app.getPath("userData"), "wayland-voice.v1.json"),
+  open: (trigger, restore) => openVoicePortal(app.isPackaged ? process.resourcesPath : sourceDirectory,
+    trigger, restore, applicationMenuLocale === "zh-CN" ? "zh-CN" : "en"),
+  phase: handleNativeGlobalVoiceShortcutPhase,
+  canActivate: () => !globalVoiceShortcutRecordingActive() && powerMonitor.getSystemIdleState(1) !== "locked",
+  changed: status => {
+    for (const window of applicationWindows()) {
+      const contents = getLiveWebContents(window);
+      if (contents && isTrustedApplicationContents(contents)) contents.send(DESKTOP_CHANNELS.waylandVoiceChanged, status);
+    }
+  }
 });
 const globalVoiceShortcutRecovery = new GlobalVoiceShortcutRecovery({
   platform: process.platform,
@@ -5300,7 +5316,7 @@ async function loadGlobalVoiceOverlayUi(window: BrowserWindow): Promise<void> {
 async function registerGlobalVoiceShortcut(value: unknown): Promise<DesktopGlobalVoiceShortcutResult> {
   const shortcut = parseDesktopGlobalVoiceShortcut(value);
   clearGlobalVoiceShortcutRecoveryFailure();
-  return globalVoiceShortcutBinding.register(shortcut);
+  return waylandVoice ? waylandVoice.register(shortcut) : globalVoiceShortcutBinding.register(shortcut);
 }
 
 function reserveMacGlobalVoiceFunctionKey(): void {
@@ -5370,6 +5386,7 @@ function globalVoiceShortcutsEqual(
 }
 
 function unregisterVoiceAndAwayGuardShortcuts(): void {
+  waylandVoice?.stop();
   desktopAwayGuard?.configureShortcut(null);
   globalVoiceShortcutBinding.clear();
 }
@@ -5591,11 +5608,13 @@ function stopGlobalVoiceShortcutCapture(contents?: WebContents): void {
 }
 
 function suspendShortcutsForRecording(owner: string): Promise<void> {
+  waylandVoice?.suspend(owner);
   desktopAwayGuard?.setShortcutRecording(true);
   return globalVoiceShortcutBinding.suspend(owner);
 }
 
 async function restoreShortcutsAfterRecording(owner: string): Promise<void> {
+  waylandVoice?.resume(owner);
   try {
     const result = await globalVoiceShortcutBinding.resume(owner);
     if (result === "failed") recordGlobalVoiceShortcutRecoveryFailure();
@@ -9245,6 +9264,7 @@ function installMicrophoneLifecycle(): void {
   microphoneLifecycleInstalled = true;
   const broadcast = (reason: "system-suspend" | "screen-lock"): void => {
     globalVoiceNativeShortcut.releaseActiveTrigger();
+    waylandVoice?.release();
     desktopVoiceConversationHost?.retireAll();
     for (const window of applicationWindows()) {
       const contents = window.webContents;
@@ -10641,6 +10661,16 @@ function registerIpc(): void {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Desktop microphone settings do not accept parameters.");
     return openDesktopMicrophoneSettings();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.waylandVoiceStatus, (event, ...parameters: unknown[]) => {
+    assertGlobalVoiceSettingsSender(event);
+    if (parameters.length !== 0) throw new TypeError("Reading system shortcuts does not accept parameters.");
+    return waylandVoice?.status();
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.waylandVoiceConfigure, (event, ...parameters: unknown[]) => {
+    assertFocusedGlobalVoiceSettingsSender(event);
+    if (parameters.length !== 0) throw new TypeError("System shortcut setup does not accept parameters.");
+    return waylandVoice?.configure() ?? "failed";
   });
   ipcMain.handle(DESKTOP_CHANNELS.globalVoiceSetShortcut, (event, ...parameters: unknown[]) => {
     assertGlobalVoiceSettingsSender(event);

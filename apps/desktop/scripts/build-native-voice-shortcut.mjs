@@ -9,9 +9,10 @@ const sourceRoot = join(desktopRoot, "native", "voice-shortcut");
 const outputRoot = join(desktopRoot, "dist", "native-voice-shortcut");
 const macOutput = join(outputRoot, "joko-macos-key-listener");
 const windowsOutput = join(outputRoot, "joko-windows-function-key-listener.exe");
+const linuxOutput = join(outputRoot, "wayland-voice.py");
 
 mkdirSync(outputRoot, { recursive: true });
-for (const output of [macOutput, windowsOutput]) {
+for (const output of [macOutput, windowsOutput, linuxOutput]) {
   if (existsSync(output)) rmSync(output);
 }
 
@@ -40,6 +41,9 @@ if (process.platform === "darwin") {
   copyFileSync(temporaryOutput, windowsOutput);
   rmSync(temporaryOutput);
   helper = "joko-windows-function-key-listener.exe";
+} else if (process.platform === "linux") {
+  helper = "wayland-voice.py";
+  copyFileSync(join(sourceRoot, helper), linuxOutput);
 }
 
 writeFileSync(join(outputRoot, "manifest.json"), `${JSON.stringify({

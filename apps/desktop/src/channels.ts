@@ -117,6 +117,9 @@ export const DESKTOP_CHANNELS = {
   microphoneOpenSettings: "joko:microphone:settings:open",
   microphoneRelease: "joko:microphone:release",
   globalVoiceSetShortcut: "joko:global-voice:shortcut:set",
+  waylandVoiceStatus: "joko:global-voice:wayland:read",
+  waylandVoiceConfigure: "joko:global-voice:wayland:configure",
+  waylandVoiceChanged: "joko:global-voice:wayland:changed",
   globalVoiceShortcutCaptureStart: "joko:global-voice:shortcut-capture:start",
   globalVoiceShortcutCaptureStop: "joko:global-voice:shortcut-capture:stop",
   globalVoiceShortcutCaptureKeys: "joko:global-voice:shortcut-capture:keys",
@@ -1155,6 +1158,14 @@ export interface DesktopGlobalVoiceShortcut {
 }
 
 export type DesktopGlobalVoiceShortcutPreference = DesktopGlobalVoiceShortcut | "disabled";
+
+export interface WaylandVoiceStatus {
+  readonly state: "disabled" | "connecting" | "available" | "bound" | "unavailable" | "identity" | "dependency";
+  readonly hyprland: boolean;
+  readonly trigger?: string;
+}
+
+export type WaylandVoiceConfiguration = "configured" | "opened" | "cancelled" | "failed";
 
 export type DesktopGlobalVoiceShortcutResult =
   | { readonly accepted: true; readonly activation: "hold" | "toggle" }
