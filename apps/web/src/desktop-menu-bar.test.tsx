@@ -172,6 +172,43 @@ it("maps actual Backend names, opaque node/task identities, quota and local/sele
   expect(local.view.tasks).toHaveLength(1); expect(local.view.sources).toHaveLength(1);
 });
 
+it("folds only matching live owner subscription quotas, preserving the local action and independent usage", async () => {
+  const active = actionableSource(), paired = actionableSource(true);
+  const device = { ...active.snapshot.models[0]!, backendId: "private-paired-route", source: {
+    kind: "device" as const, displayName: "Remote", nodeId: paired.profile.serverId, nodeName: "Office",
+    nativeAdapterKind: "codex", groupMemberCount: 0, grouped: false } };
+  const local = { ...active, snapshot: { ...active.snapshot, models: [...active.snapshot.models, device],
+    backends: [{ ...active.snapshot.backends[0]!, instanceGeneration: 3 }] } };
+  const remote = { ...paired, snapshot: { ...paired.snapshot, backends: [{ ...paired.snapshot.backends[0]!, instanceGeneration: 5 }] } };
+  const common = { providerId: provider.id, nativeBackendId: provider.backendId };
+  const list = vi.fn(async (_signal?: AbortSignal, include?: boolean) => create(ListTaskModelGroupsResponseSchema, {
+    subscriptionPools: include ? [{ routes: [
+      { ...common, nodeId: active.profile.serverId, backendId: provider.backendId, instanceGeneration: 3n },
+      { ...common, nodeId: paired.profile.serverId, backendId: device.backendId, instanceGeneration: 5n }
+    ] }] : []
+  }));
+  const api = { getUsageHistory: vi.fn(async () => usage().history),
+    getUsageReport: vi.fn(async () => ({ entries: [], summary: summary(), totalGroups: 0, nextPageToken: "" })),
+    providerGroupSettingsApi: () => ({ taskModels: { list } }) };
+  const reading = await readDesktopMenuBarUsage(api, new AbortController().signal, () => true, local.snapshot.providers, false);
+  expect(list.mock.calls[0]?.[1]).toBe(true);
+  const project = (value: DesktopMenuBarUsage = reading, other: DesktopMenuBarSource = remote, failed = false, primary: DesktopMenuBarSource = local) =>
+    projectDesktopMenuBar({ sources: [other, primary], locale: "en", now, settings: { ...DEFAULT_MENUBAR_SETTINGS, scope: "all" },
+      readings: new Map([[desktopMenuBarSourceKey(primary), { value }], [desktopMenuBarSourceKey(other), { value: usage(), failed }]]) });
+  const result = await project();
+  expect(result.view.sources).toHaveLength(1);
+  expect([...result.providerRoutes.values()].map(route => route.source.profile.id)).toEqual([active.profile.id]);
+  expect(result.view.tasks).toHaveLength(2);
+  expect(JSON.stringify(result.view)).not.toContain(device.backendId);
+  expect((await project(usage())).view.sources).toHaveLength(2);
+  expect((await project({ ...reading, accountRefreshFailed: true })).view.sources).toHaveLength(2);
+  expect((await project(reading, remote, true)).view.sources).toHaveLength(2);
+  expect((await project(reading, remote, false, active)).view.sources).toHaveLength(2);
+  expect((await project(reading, { ...remote, snapshot: { ...remote.snapshot,
+    backends: [{ ...remote.snapshot.backends[0]!, instanceGeneration: 6 }] } })).view.sources).toHaveLength(2);
+  expect((await project(reading, { ...remote, profile: { ...remote.profile, serverId: "different-service" } })).view.sources).toHaveLength(2);
+});
+
 it("keeps menu preferences for the same service and source across pairings, while actions remain bound to the current connection", async () => {
   const node = actionableSource(), paired: DesktopMenuBarSource = { ...node, profile: { ...node.profile, id: "another-profile", deviceId: "other-desktop",
     origin: "https://new-address.example" }, snapshot: { ...node.snapshot, generation: 5n } };
@@ -245,7 +282,7 @@ it("projects only allowed plugin accounts from their own devices and keeps the o
 });
 
 async function projectPluginWindows(windows: Array<{
-  label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: ReturnType<typeof timestampFromMs>;
+  label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: ReturnType<typeof timestampFromMs>; models?: { ids: string[] };
 }>, engine?: string, remote = false) {
   const base = source(remote, engine), providers = [{ ...provider,
     capabilities: new Set([capabilityNames.providerEngineAccountUsage, capabilityNames.providerEngineAccounts]) }];
@@ -318,6 +355,21 @@ it("keeps a spent plugin window blocked even when a positive cycle rounds to zer
   const depleted = await projectPluginWindows([{ ...cycle, remainingPercent: 0 }, burst]);
   expect(depleted.cell.when).toBe("Resets in 3d");
   expect(depleted.detail.bigCaption).toBe("Cycle left");
+});
+
+it("evaluates overlapping plugin model pools with shared cycles without exposing model selectors", async () => {
+  const after = (hours: number) => timestampFromMs(now + hours * 3_600_000);
+  const one = { label: "Atlas and Nova models · 5h", remainingPercent: 0, resetsAt: after(4), models: { ids: ["private-A", "private-B"] } };
+  const other = { label: "Orbit · 5h", remainingPercent: 0, resetsAt: after(5), models: { ids: ["private-C"] } };
+  const weekly = { label: "Atlas & Nova · 7d", remainingPercent: 0, resetsAt: after(1) };
+  const shared = { label: "Weekly", remainingPercent: 80, resetsAt: after(72) };
+  const result = await projectPluginWindows([one, other, weekly, shared]);
+  expect(result.cell.when).toBe("Resets in 4h");
+  expect(JSON.stringify(result)).not.toContain("private-");
+  const overlap = await projectPluginWindows([one, other, { ...weekly, label: "7d", models: { ids: [" PRIVATE-c "] } }, shared]);
+  expect(overlap.cell.when).toBe("Resets in 5h");
+  const global = await projectPluginWindows([one, other, weekly, { ...shared, remainingPercent: 0 }]);
+  expect(global.cell.when).toBe("Resets in 3d");
 });
 
 it.each([false, true])("ranks a depleted plugin cycle before another pool's short pause (reverse=%s)", async reverse => {

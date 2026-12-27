@@ -9,6 +9,7 @@ import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { autoProviderPrefix, physicalReference, taskProviderModelKey, taskProviderRoutes, type TaskProviderMember, type TaskProviderRoute } from "./task-model-group-provider-routes.js";
 import { retireDeletedGroupFavorites } from "./model-favorite-settings.js";
 import { isPublicProviderFamily } from "./public-provider-family.js";
+import { validSubscriptionFingerprint } from "./paired-subscription-catalog.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 
@@ -113,6 +114,24 @@ interface ResolveOptions {
   readonly requireReady?: boolean;
 }
 
+// A fingerprint is private to the paired catalog. Only the relationship between
+// currently usable routes can leave it, and only on the owner's explicit read.
+function subscriptionPools(live: ReadonlySet<ProviderGroupDirectorySource>) {
+  const pools = new Map<string, contract.SubscriptionQuotaRoute[]>();
+  for (const source of live) {
+    const proof = source.subscriptionSourceKey, generation = source.nativeBackendInstanceGeneration;
+    if (!proof || !validSubscriptionFingerprint(proof) || source.kind === "share" || source.received || source.remoteGroup
+      || source.agentKind === ACP_ENGINE_KIND || source.accessKind !== "subscription"
+      || !generation || !Number.isSafeInteger(generation) || generation < 1) continue;
+    try { source.assertCurrent(); } catch { continue; }
+    const routes = pools.get(proof) ?? [];
+    routes.push(create(contract.SubscriptionQuotaRouteSchema, { nodeId: source.nodeId, backendId: source.backendId,
+      nativeBackendId: source.nativeBackendId, providerId: source.providerId, instanceGeneration: BigInt(generation) }));
+    pools.set(proof, routes);
+  }
+  return [...pools.values()].filter(routes => routes.length > 1).map(routes => ({ routes }));
+}
+
 export class TaskModelGroups {
   constructor(readonly options: {
     readonly store: OperationalStore;
@@ -128,7 +147,7 @@ export class TaskModelGroups {
     return { revision: saved?.revision ?? 0n, groups: saved?.value ?? [] };
   }
 
-  list(): contract.ListTaskModelGroupsResponse {
+  list(includeSubscriptionPools = false): contract.ListTaskModelGroupsResponse {
     const config = this.config, saved = new Set(config.groups.flatMap(group => group.candidates.map(candidate => candidateKey(candidate.source))));
     const sources = this.options.directory.sources().filter(source => ordinaryAgents.has(source.agentKind));
     const routes = [...this.providerRoutes(sources).values()];
@@ -142,26 +161,29 @@ export class TaskModelGroups {
       shown.add(candidateKey(source));
       routeRows.push(create(contract.TaskModelGroupSourceSchema, { source, modelName: source.modelId, providerName: source.providerRouteId.slice("provider-family/".length) }));
     }
+    const live = new Set<ProviderGroupDirectorySource>();
+    const physical = sources.flatMap(source => {
+      const available = source.available && (source.kind === "local" || source.remotelyEnabled);
+      return source.models.flatMap(model => {
+        const openAiKey = source.kind === "local" ? source.openAiAccount?.(model.modelId) : undefined;
+        const hold = openAiKey?.kind === "key"
+          ? currentProviderCredentialHold(
+              this.options.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(source.backendId, source.providerId))?.value,
+              openAiKey.holdGeneration ?? openAiKey.generation
+            )
+          : undefined;
+        const paused = hold !== undefined || openAiKey?.retryAt !== undefined;
+        const usable = available && !paused && this.modelEnabled(source, model);
+        if (usable && includeSubscriptionPools) live.add(source);
+        const reference = physicalReference(source, model);
+        return usable || paused || saved.has(candidateKey(reference))
+          ? [wireSource(source, model, usable, paused, hold?.kind ?? (paused ? "RATE_LIMITED" : ""))]
+          : [];
+      });
+    });
     return create(contract.ListTaskModelGroupsResponseSchema, { config: wireConfig(config),
       automaticGroups: routes.filter(route => route.listed && !config.groups.some(group => group.groupId === route.groupId)).map(route => wireGroup(routeGroup(route))),
-      sources: [...routeRows, ...sources.flatMap(source => {
-        const available = source.available && (source.kind === "local" || source.remotelyEnabled);
-        return source.models.flatMap(model => {
-          const openAiKey = source.kind === "local" ? source.openAiAccount?.(model.modelId) : undefined;
-          const hold = openAiKey?.kind === "key"
-            ? currentProviderCredentialHold(
-                this.options.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(source.backendId, source.providerId))?.value,
-                openAiKey.holdGeneration ?? openAiKey.generation
-              )
-            : undefined;
-          const paused = hold !== undefined || openAiKey?.retryAt !== undefined;
-          const usable = available && !paused && this.modelEnabled(source, model);
-          const reference = physicalReference(source, model);
-          return usable || paused || saved.has(candidateKey(reference))
-            ? [wireSource(source, model, usable, paused, hold?.kind ?? (paused ? "RATE_LIMITED" : ""))]
-            : [];
-        });
-      })] });
+      sources: [...routeRows, ...physical], subscriptionPools: subscriptionPools(live) });
   }
 
   private providerRoutes(sources = this.options.directory.sources(), accepts?: ResolveOptions["accepts"]) {

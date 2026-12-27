@@ -37,6 +37,8 @@ export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'custom';
   /** Model name for scoped windows, or the plugin's public quota label. */
   label?: string | null;
+  /** Private plugin model constraints. Used only when evaluating simultaneous limits. */
+  models?: readonly string[];
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
@@ -293,17 +295,42 @@ function shortPeriodsFirst(windows: WindowState[]): WindowState[] {
 function quotaPools(limits: WindowState[], plugin: boolean): WindowState[][] {
   if (!limits.length) return [];
   if (!plugin || limits.length === 1) return [limits];
-  const groups = new Map<string, WindowState[]>();
+  const shared: WindowState[] = [];
+  const byModel = new Map<string, Set<WindowState>>();
+  const byName = new Map<string, WindowState[]>();
+  const labels = new Map<WindowState, string>();
   for (const state of limits) {
-    const { kind, label } = state.window;
-    const pool = kind === 'custom' && /^(.+?)\s+[·•|]\s+.+$/u.exec(label?.trim() ?? '')?.[1]?.trim().toLowerCase();
-    // A mix of named and unscoped windows does not establish independent pools.
-    if (!pool) return [limits];
-    const group = groups.get(pool) ?? [];
-    group.push(state);
-    groups.set(pool, group);
+    const { label, models } = state.window;
+    const name = /^([^·•|]+)[·•|].+$/u.exec(label?.trim() ?? '')?.[1]?.trim().toLowerCase()
+      .replace(/\s+models$/u, '').replace(/\s+and\s+/gu, ' & ').match(/[\p{L}\p{N}]+/gu)?.join('-');
+    const scoped = models?.map(model => model.trim().toLowerCase()).filter(Boolean);
+    if (scoped?.length) {
+      if (name) labels.set(state, name);
+      for (const model of scoped) {
+        const group = byModel.get(model) ?? new Set<WindowState>();
+        byModel.set(model, group.add(state));
+      }
+    } else if (name) {
+      const group = byName.get(name) ?? [];
+      group.push(state);
+      byName.set(name, group);
+    } else shared.push(state);
   }
-  return [...groups.values()];
+  // One model may be subject to several windows. A label-only cycle
+  // constrains matching model pools, a global cycle constrains all of them.
+  const used = new Set<string>(), pools: WindowState[][] = [];
+  for (const rows of byModel.values()) {
+    const combined = new Set(rows);
+    for (const row of rows) {
+      const name = labels.get(row);
+      if (!name) continue;
+      used.add(name);
+      for (const cycle of byName.get(name) ?? []) combined.add(cycle);
+    }
+    pools.push([...shared, ...combined]);
+  }
+  for (const [name, rows] of byName) if (!used.has(name)) pools.push([...shared, ...rows]);
+  return pools.length > 1 ? pools : [limits];
 }
 
 function poolLimit(pool: WindowState[]): { limit: WindowState; shortBlocked: boolean } {

@@ -5,6 +5,8 @@ import type { AppController, ControllerState } from "./controller.js";
 import type { AppSnapshot, ConnectionProfile, OperationApi, PartnerProfileView, ProviderRuntimeView, SessionView, UsageHistoryView, UsageReportEntryView,
   UsageHistorySummaryView, ProviderAccountUsageWindowView } from "./model.js";
 import { appendMenuProviderGroups, menuProviderKey } from "./desktop-menu-bar-routes.js";
+import { menuQuotaPools } from "./desktop-menu-bar-quotas.js";
+import type { SubscriptionQuotaPool } from "@joko/contracts";
 import type { TaskModelGroupsApi } from "./provider-group-settings.js";
 import { selectedMachineProfileIds } from "./machine-federation.js";
 import { newSessionProviderModel } from "./new-session-provider-model.js";
@@ -21,6 +23,7 @@ export interface DesktopMenuBarSource {
   readonly partners?: readonly PartnerProfileView[];
 }
 export interface DesktopMenuBarUsage { readonly history: UsageHistoryView; readonly tasks: readonly UsageReportEntryView[];
+  readonly subscriptionPools?: readonly SubscriptionQuotaPool[];
   readonly modelSources?: readonly TaskModelGroupSource[]; readonly accountRefreshFailed?: boolean; readonly pluginQuotas?: DesktopPluginQuotas }
 interface UsageReading { readonly value?: DesktopMenuBarUsage; readonly failed?: boolean }
 export interface DesktopMenuBarRoute { readonly source: DesktopMenuBarSource; readonly sessionId: string; readonly generation: bigint;
@@ -88,13 +91,19 @@ export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageH
   const pluginQuotas = await readDesktopPluginQuotas(api.pluginEngineAccounts?.(), providers, refresh, remote, signal, check);
   check();
   let modelSources: readonly TaskModelGroupSource[] | undefined;
-  if (providers.length > 1 && !accountRefreshFailed && !pluginQuotas.unreachable.length) {
+  let subscriptionPools: readonly SubscriptionQuotaPool[] | undefined;
+  const compare = !remote && providers.some(provider => provider.kind === "subscription" && provider.authenticationState === "authenticated");
+  if ((providers.length > 1 || compare) && !accountRefreshFailed && !pluginQuotas.unreachable.length) {
     // Older hosts and shared tasks may expose usage without granting access to the owner's model routes.
-    try { modelSources = (await api.providerGroupSettingsApi?.()?.taskModels?.list(signal))?.sources; }
+    try {
+      const directory = await api.providerGroupSettingsApi?.()?.taskModels?.list(signal, compare);
+      modelSources = directory?.sources;
+      if (compare) subscriptionPools = directory?.subscriptionPools;
+    }
     catch { modelSources = undefined; }
     check();
   }
-  return { history, tasks, pluginQuotas, ...(modelSources ? { modelSources } : {}), ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
+  return { history, tasks, pluginQuotas, subscriptionPools, ...(modelSources ? { modelSources } : {}), ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
 }
 
 async function opaque(kind: string, parts: readonly unknown[]): Promise<string> {
@@ -140,6 +149,10 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
   const days = Array.from({ length: 90 }, (_, index) => new Date(end - (89 - index) * 86_400_000).toISOString().slice(0, 10));
   const selected = input.sources.filter(source => source.selected), local = input.sources.filter(source => source.epoch === undefined);
   const displayed = input.settings.scope === "local" ? local : selected;
+  const observer = displayed.find(source => source.epoch === undefined);
+  const ownerReading = observer && input.readings.get(desktopMenuBarSourceKey(observer));
+  const pools = menuQuotaPools(observer, ownerReading?.failed || ownerReading?.value?.accountRefreshFailed
+    ? undefined : ownerReading?.value?.subscriptionPools);
   const amounts = displayed.flatMap(source => {
     const reading = input.readings.get(desktopMenuBarSourceKey(source))?.value;
     return reading ? [...reading.history.days, ...reading.history.modelDaily, ...reading.tasks.map(task => task.summary)].flatMap(summary => summary.currencyTotals) : [];
@@ -270,6 +283,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           ...(usage?.resetCredits ? { resetCredits: { count: Math.floor(positive(usage.resetCredits.availableCount)),
             earliestExpiryMs: usage.resetCredits.earliestExpiryAt ?? null } } : {}),
           ...(source.epoch === undefined ? {} : { device: { id: source.profile.id, name: text(source.profile.name) } }) };
+        if (reading && !current?.failed && !reading.accountRefreshFailed) pools.observe(source, provider, bucket, value, input.now);
         sources.push(value);
       }
     }
@@ -326,7 +340,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
   }
   tasks.sort((a, b) => Number(b.running) - Number(a.running) || b.tokensToday - a.tokensToday);
   const uniqueAliases = aliases.filter(row => aliasCounts.get(row.preferenceId) === 1 && aliasCounts.get(row.localId) === 1);
-  const view = buildMenubarView({ nowMs: input.now, locale, moneySymbol, settings: mapMenubarSourceLists(input.settings, uniqueAliases, "local"), sources, tasks: tasks.slice(0, 500),
+  const view = buildMenubarView({ nowMs: input.now, locale, moneySymbol, settings: mapMenubarSourceLists(input.settings, uniqueAliases, "local"), sources: pools.distinct(sources), tasks: tasks.slice(0, 500),
     usage: { days, scopes: { local: makeScope(local), all: makeScope(selected) } },
     updatedAtMs: displayed.reduce<number | null>((at, source) => {
       const generated = input.readings.get(desktopMenuBarSourceKey(source))?.value?.history.generatedAt;

@@ -19,6 +19,7 @@ function publicQuotas(pool: PluginEngineAccountPool, remote: boolean): ProviderQ
   const accounts = pool.accounts.flatMap((row): Quota[] => {
     if (!row.quota || row.paused || (managed ? !["signed-in", "limited"].includes(row.state) : !row.original)) return [];
     const windows = row.quota.windows.map(window => ({ kind: "custom" as const, label: window.label,
+      models: window.models?.ids,
       usedPercent: 100 - window.remainingPercent, resetsAtMs: window.resetsAt ? timestampMs(window.resetsAt) : null,
       windowMinutes: window.windowMinutes ?? 0 }));
     const balances = row.quota.balances.flatMap(row => {

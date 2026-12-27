@@ -98,7 +98,8 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const pool = options.localOpenAiPools.set(key(request.target, principal), key(request.source, principal), request.included, request.expectedRevision);
       return create(contract.SetLocalOpenAiPoolMemberResponseSchema, { pool });
     }),
-    listTaskModelGroups: (_request, context) => invoke(context, true, async principal => (await liveTaskModels(principal)).list()),
+    listTaskModelGroups: (request, context) => invoke(context, true, async principal =>
+      (await liveTaskModels(principal)).list(request.includeSubscriptionPools)),
     saveTaskModelGroups: (request, context) => invoke(context, true, async () =>
       create(contract.SaveTaskModelGroupsResponseSchema, { config: taskModels().save(request.expectedRevision, request.groups) })),
     previewTaskModelGroup: (request, context) => invoke(context, true, async principal => {

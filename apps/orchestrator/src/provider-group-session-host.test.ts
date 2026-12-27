@@ -672,6 +672,33 @@ it("lends only the exact authorized ACP model to a live provider family and rech
   expect(() => result!.assertCurrent()).toThrow();
 });
 
+it("returns only live owner quota pools on explicit request and never publishes their equality proof", async () => {
+  const f = await fixture(true), base = f.groups.sources().find(source => source.backendId === f.first.id && source.providerId === "test")!;
+  const proof = "4".repeat(64), local = { ...base, accessKind: "subscription", nativeBackendInstanceGeneration: 3, subscriptionSourceKey: proof };
+  let allowed = true, management = true;
+  const paired = { ...local, kind: "device" as const, key: "paired", nodeId: "other", backendId: "paired",
+    nativeBackendId: "native", nativeBackendInstanceGeneration: 7, assertCurrent() { if (!allowed) throw new Error("revoked"); } };
+  const rows = [local, paired, { ...paired, kind: "share" as const, key: "share" },
+    { ...paired, key: "disabled", remotelyEnabled: false }, { ...paired, key: "another", subscriptionSourceKey: "5".repeat(64) },
+    { ...paired, key: "unknown", subscriptionSourceKey: undefined }, { ...paired, key: "group", remoteGroup: true },
+    { ...paired, key: "unavailable", available: false }, { ...paired, key: "key", accessKind: "api-key" }];
+  vi.spyOn(f.groups, "sources").mockImplementation(() => rows);
+  const owner = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management, trust: "owner", assertCurrent() {} }))))));
+  const read = () => owner.listTaskModelGroups({ includeSubscriptionPools: true });
+  expect((await owner.listTaskModelGroups({})).subscriptionPools).toEqual([]);
+  const catalog = await read();
+  expect(catalog.subscriptionPools).toMatchObject([{ routes: [
+    { nodeId: local.nodeId, backendId: local.backendId, nativeBackendId: local.nativeBackendId, providerId: "test", instanceGeneration: 3n },
+    { nodeId: "other", backendId: "paired", nativeBackendId: "native", providerId: "test", instanceGeneration: 7n }
+  ] }]);
+  expect(JSON.stringify(catalog, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(proof);
+  allowed = false;
+  expect((await read()).subscriptionPools).toEqual([]);
+  management = false;
+  await expect(read()).rejects.toThrow(/permission_denied/i);
+});
+
 it("keeps unique paired models and unknown or shared accounts while removing a proven duplicate for the common model", async () => {
   const f = await fixture(true), base = f.groups.sources().find(source => source.backendId === f.first.id && source.providerId === "test")!;
   const model = base.models[0]!, proof = "1".repeat(64), sharedModel = { ...model, modelId: "chatgpt/common" };

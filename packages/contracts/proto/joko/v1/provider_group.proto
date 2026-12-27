@@ -90,12 +90,28 @@ message TaskModelGroupSelection {
   uint64 expected_revision = 2;
   bool has_images = 3;
 }
-message ListTaskModelGroupsRequest {}
+message ListTaskModelGroupsRequest {
+  // Owner menu only. Older hosts and ordinary model pickers omit this projection.
+  bool include_subscription_pools = 1;
+}
+message SubscriptionQuotaRoute {
+  string node_id = 1;
+  string native_backend_id = 2;
+  string provider_id = 3;
+  uint64 instance_generation = 4;
+  // Address on the reporting node. A paired Backend has a different native ID.
+  string backend_id = 5;
+}
+message SubscriptionQuotaPool {
+  // Equality of live routes only. Never return an account identifier or fingerprint.
+  repeated SubscriptionQuotaRoute routes = 1;
+}
 message ListTaskModelGroupsResponse {
   TaskModelGroupConfig config = 1;
   repeated TaskModelGroupSource sources = 2;
   // Live per-model provider routes. These groups are selectable and never saved as user configuration.
   repeated TaskModelGroup automatic_groups = 3;
+  repeated SubscriptionQuotaPool subscription_pools = 4;
 }
 message SaveTaskModelGroupsRequest {
   uint64 expected_revision = 1;
