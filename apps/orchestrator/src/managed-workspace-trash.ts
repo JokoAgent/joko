@@ -143,7 +143,7 @@ function readTrashIntent(value: unknown): ManagedTargetTrashIntent {
   return value as unknown as ManagedTargetTrashIntent;
 }
 
-async function assertCanonicalDirectory(path: string, label: string): Promise<DirectoryIdentity> {
+export async function assertCanonicalDirectory(path: string, label: string): Promise<DirectoryIdentity> {
   const info = await lstat(path, { bigint: true }).catch((error: unknown) => {
     throw new Error(`${label} is unavailable.`, { cause: error });
   });
@@ -162,7 +162,7 @@ async function assertCanonicalDirectory(path: string, label: string): Promise<Di
   return { device: info.dev.toString(), inode: info.ino.toString(), birthtime: info.birthtimeNs.toString() };
 }
 
-function sameDirectory(first: DirectoryIdentity, second: DirectoryIdentity): boolean {
+export function sameDirectory(first: DirectoryIdentity, second: DirectoryIdentity): boolean {
   return first.inode !== "0" && first.device === second.device && first.inode === second.inode && first.birthtime === second.birthtime;
 }
 

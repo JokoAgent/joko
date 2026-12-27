@@ -6,13 +6,15 @@ import { historyScopeDigest } from "./history-operation-authority.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import type { HelperModelCatalog } from "./session-helper-models.js";
 import type { HelperModelFacts } from "./session-helper-model-directory.js";
+import { provisionPeerDialogue, type PeerDialogues } from "./session-helper-peer-dialogue.js";
 import { serviceSessionIdForOperation, type CreateServiceSessionInput, type SessionHost } from "./session-host.js";
 import { validNewTask } from "./task-control-models.js";
 
 export interface PeerCreationServices {
   readonly catalog: () => HelperModelCatalog | undefined;
   readonly facts?: HelperModelFacts;
-  readonly host: Pick<SessionHost, "createServiceSession">;
+  readonly host: Pick<SessionHost, "createServiceSession"> & Partial<Pick<SessionHost, "validateTarget">>;
+  readonly dialogues?: PeerDialogues;
 }
 
 const stale = () => new SessionHelperError("PRECONDITION_FAILED", "The task computer's project or model changed.");
@@ -83,24 +85,48 @@ export function reviewPeerCreation(store: OperationalStore, services: PeerCreati
       explicitModelSourceKey: historyScopeDigest(["peer-create.v1", ownerScope, backendId, providerId, modelId]) };
   }
   if (!assertModel) throw unavailable();
-  const target = project(store, task.workingDirectory, model.runtimeBackendId);
-  const targetId = target.descriptor.id;
+  const projectTarget = task.workingDirectory ? project(store, task.workingDirectory, model.runtimeBackendId) : undefined;
+  const dialogueBackend = model.runtimeBackendId ?? (model.savedModelGroupId && catalog.groups?.get(model.savedModelGroupId)?.routes[0]?.backendId);
+  const { dialogues, host } = services;
+  const provision = !projectTarget && dialogues && dialogueBackend && host.validateTarget
+    ? (guard: () => void) => provisionPeerDialogue(store, dialogues, dialogueBackend, operationId, host.validateTarget!.bind(host), guard)
+    : undefined;
+  if (!projectTarget && !provision) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This computer cannot create a managed dialogue.");
   const checkSelection = () => {
-    const current = project(store, task.workingDirectory, model.runtimeBackendId);
-    if (current.descriptor.id !== targetId || current.revision !== target.revision) throw stale();
+    if (projectTarget) {
+      const current = project(store, task.workingDirectory, model.runtimeBackendId);
+      if (current.descriptor.id !== projectTarget.descriptor.id || current.revision !== projectTarget.revision) throw stale();
+    }
     try { assertModel(); } catch { throw stale(); }
   };
   checkSelection();
   return async (message: string, guard: () => void) => {
-    const assertServiceScope = () => { guard(); checkSelection(); };
-    assertServiceScope();
-    if (store.findSession(sessionId) || store.findOperation(operationId)) throw stale();
+    const checkPending = () => {
+      guard(); checkSelection();
+      if (store.findSession(sessionId) || store.findOperation(operationId)) throw stale();
+    };
+    checkPending();
+    const dialogue = await provision?.(checkPending);
+    const target = projectTarget ?? dialogue!.target;
+    const targetId = target.descriptor.id;
+    const assertServiceScope = () => {
+      guard(); checkSelection();
+      if (dialogue && store.findTarget(targetId)?.revision !== target.revision) throw stale();
+    };
     const first = message.split(/\r?\n/u).find(line => line.trim())?.trim() || "New task";
     const title = Array.from((task.title || first).replace(/\s+/gu, " ")).slice(0, 120).join("");
-    const created = await services.host.createServiceSession({
-      operationId, serviceKind: "session_handoff", targetId, title, permissionMode: "ask", planMode: false, ...model,
-      ...(task.useWorktree && { worktree: { refreshRemote: false } }), assertServiceScope
-    });
+    let created;
+    try {
+      checkPending();
+      assertServiceScope();
+      created = await host.createServiceSession({
+        operationId, serviceKind: "session_handoff", targetId, title, permissionMode: "ask", planMode: false, ...model,
+        ...(task.useWorktree && { worktree: { refreshRemote: false } }), assertServiceScope
+      });
+    } catch (error) {
+      await dialogue?.discard();
+      throw error;
+    }
     const check = () => {
       assertServiceScope();
       const session = store.getSession(sessionId).descriptor;

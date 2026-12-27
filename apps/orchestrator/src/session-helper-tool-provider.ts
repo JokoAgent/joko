@@ -57,6 +57,7 @@ import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
+import type { PeerDialogues } from "./session-helper-peer-dialogue.js";
 import { peerModelPage, remoteCreateOptions, remoteModelDirectory } from "./task-control-models.js";
 import { taskReplyAddress, tryTaskReply } from "./task-reply.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
@@ -824,7 +825,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "send_to_session",
     "handoff",
-    "Send to an exact task or create a visible task. For remote creation set device and the exact trusted working_dir there. Use that computer's default or one select from list_available_models({device}). Remote tasks start in ask mode. For an existing task on an authorized computer use deviceId::sessionId and message only. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
+    "Send to an exact task or create a visible task. For remote creation set device. Omit working_dir for an isolated dialogue or provide the exact trusted project path there. Worktrees require a project. Use that computer's default or one select from list_available_models({device}). Remote tasks start in ask mode. For an existing task on an authorized computer use deviceId::sessionId and message only. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
       ...MODEL_LOCATION,
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
@@ -960,7 +961,7 @@ type HelperHost = Pick<
   SessionHost,
   "abort" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl" |
   "isSessionActive" | "resume" | "sessionRuntimeFallbackEnabled" | "setSessionRuntimeControl"
-> & Partial<Pick<SessionHost, "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
+> & Partial<Pick<SessionHost, "validateTarget" | "openAsyncUserQuestions" | "manageAsyncUserQuestions" | "assertSessionLifecycleIdle"
   | "hibernateTaskWorktree" | "isLocalWorktreeOwner" | "wakeHibernatedWorktree"
   | "isOwnerInboxToolTask" | "canSnoozeSession" | "assertInboxToolIdle" | "archiveCompletedInboxTask"
   | "prepareHelperTaskArchive" | "captureOwnerInputConnection" | "ownsLocalTaskRuntime"
@@ -983,6 +984,7 @@ export interface SessionHelperToolProviderOptions {
   readonly historyRewind?: () => HelperRewindServices | undefined;
   readonly taskDeletion?: () => HelperDeletionServices | undefined;
   readonly localModels?: () => HelperModelCatalog | undefined;
+  readonly peerDialogues?: PeerDialogues;
   readonly pairedLocations?: (controller: string) => ReadonlyMap<string, string>;
   readonly pairedModels?: (controller: string, deviceId: string) => HelperModelCatalog | undefined;
   readonly modelFacts?: HelperModelFacts;
@@ -1075,6 +1077,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #historyRewind: SessionHelperToolProviderOptions["historyRewind"];
   readonly #taskDeletion: SessionHelperToolProviderOptions["taskDeletion"];
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
+  readonly #peerDialogues: PeerDialogues | undefined;
   readonly #pairedLocations: SessionHelperToolProviderOptions["pairedLocations"];
   readonly #pairedModels: SessionHelperToolProviderOptions["pairedModels"];
   readonly #modelFacts: HelperModelFacts | undefined;
@@ -1107,6 +1110,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#historyRewind = options.historyRewind;
     this.#taskDeletion = options.taskDeletion;
     this.#localModels = options.localModels;
+    this.#peerDialogues = options.peerDialogues;
     this.#pairedLocations = options.pairedLocations;
     this.#pairedModels = options.pairedModels;
     this.#modelFacts = options.modelFacts;
@@ -2982,7 +2986,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (!task || !delivery) return reject(PeerFailure.INVALID_ARGS);
         try {
           return await receivePeerMessage(this.#store, host, id, delivery, origin, check, {
-            task, services: { host, catalog: this.#localModels, ...(this.#modelFacts && { facts: this.#modelFacts }) }
+            task, services: { host, catalog: this.#localModels, ...(this.#modelFacts && { facts: this.#modelFacts }),
+              ...(this.#peerDialogues && { dialogues: this.#peerDialogues }) }
           });
         } catch (error) {
           if (delivery.action.case === "deliver" && this.#store.findSession(id)) return reject(PeerFailure.RESULT_UNKNOWN);
@@ -4509,7 +4514,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (!this.#taskControl || location.provider !== "local" || !this.#canSelectModels(caller, context)) {
         throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a route to that computer.");
       }
-      const directory = requiredText(input, "working_dir", 4096);
+      const directory = optionalText(input["working_dir"], "working_dir", 4096);
+      const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
+      if (!directory && useWorktree) throw new SessionHelperError("INVALID_ARGS", "Choose a project for a worktree.");
       const modelId = optionalText(input["model"], "model", 256);
       if ((providerId || agentKind || modelId) && !(providerId && agentKind && modelId)) {
         throw new SessionHelperError("INVALID_ARGS", "Choose one complete model selection on the task computer.");
@@ -4518,7 +4525,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const effort = optionalEffort(input["effort"]);
       const fast = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast");
       const task = create(TaskControlPeerNewTaskSchema, {
-        nonce: randomUUID(), workingDirectory: directory, useWorktree: optionalBoolean(input["use_worktree"], "use_worktree") ?? false,
+        nonce: randomUUID(), workingDirectory: directory ?? "", useWorktree,
         ...(title && { title: normalizeTitle(title) }), ...(effort && { effort }),
         ...(modelGroup ? { selection: { case: "groupId" as const, value: modelGroup } }
           : providerId && agentKind && modelId ? { selection: { case: "direct" as const, value: { backendId: agentKind, providerId, modelId } } } : {}),

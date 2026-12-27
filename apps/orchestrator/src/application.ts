@@ -1625,6 +1625,7 @@ export async function createOrchestratorApplication(
         } finally { unlisten(); }
       }
     }),
+    peerDialogues: { root: resolve(config.dataDirectory, "managed-workspaces"), workspaces: () => workspaceServiceForExternalImport },
     localModels: () => sessionHostForHelperTools && localHelperModels({
       store, providers, localModelCatalogSettings,
       ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})

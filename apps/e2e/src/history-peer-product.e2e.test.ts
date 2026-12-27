@@ -629,7 +629,7 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
-it("discovers a remote Pi model and creates one task only in the selected computer's trusted project", { timeout: 150_000 }, async () => {
+it.each(["project", "dialogue"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {
   type Choice = { select: Record<string, string> };
   const replies: { ok: boolean; data?: { choices?: Choice[]; tool?: { create_options?: { choices?: Choice[] } };
     target_session_id?: string; queued_message_id?: string } }[] = [];
@@ -645,7 +645,8 @@ it("discovers a remote Pi model and creates one task only in the selected comput
       const selected = replies[1]?.data?.choices?.find(row => row.select["provider_id"] === REAL_PI_PROVIDER_ID
         && row.select["model"] === REAL_PI_MODEL_ID)?.select;
       if (selected && replies.length < 4) return tool("send_to_session", { ...selected,
-        working_dir: replies.length === 2 ? sourceRoot : working_dir, title: "Remote review", message });
+        ...(replies.length === 2 ? { working_dir: sourceRoot } : mode === "project" ? { working_dir } : {}),
+        title: "Remote review", message });
       return { kind: "text", text: "Check the remote receipt." };
     } });
   let remote: RealPiSystemFixture | undefined;
@@ -662,7 +663,7 @@ it("discovers a remote Pi model and creates one task only in the selected comput
       sourceRoot = local.application.store.getTarget("workspace-real-pi").descriptor.workspaceRoot;
       working_dir = store.getTarget("workspace-real-pi").descriptor.workspaceRoot;
       expect(sourceRoot).not.toBe(working_dir);
-      await runHistoryPrompt(owner, caller, "Find the model on the other computer and send one task to its registered project.");
+      await runHistoryPrompt(owner, caller, "Find the model on the other computer and send one task to its " + mode + ".");
       const select = { device, agent_kind: "pi", provider_device_id: "local", provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID };
       expect(replies[0], JSON.stringify(replies[0])).toMatchObject({ ok: true, data: { tool: { create_options: {
         choices: expect.arrayContaining([expect.objectContaining({ select })])
@@ -676,7 +677,17 @@ it("discovers a remote Pi model and creates one task only in the selected comput
       expect(qualified.startsWith(device + "::session-")).toBe(true);
       const id = qualified.slice(device.length + 2);
       expect(local.application.store.findSession(id)).toBeUndefined();
-      expect(store.getSession(id).descriptor).toMatchObject({ title: "Remote review", permissionMode: "ask", targetId: "workspace-real-pi" });
+      const session = store.getSession(id).descriptor;
+      expect(session).toMatchObject({ title: "Remote review", permissionMode: "ask" });
+      if (mode === "project") expect(session.targetId).toBe("workspace-real-pi");
+      else {
+        const dialogue = store.getTarget(session.targetId).descriptor;
+        const root = join(await realpath(target.application.config.dataDirectory), "managed-workspaces", dialogue.id);
+        expect(dialogue).toMatchObject({ backendId: "pi", managed: true, trusted: true, workspaceRoot: root });
+        expect(await realpath(root)).toBe(root);
+        expect([sourceRoot, working_dir]).not.toContain(root);
+        expect(target.application.workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ root, trusted: true }));
+      }
       await waitFor(async () => store.listRuns({ sessionId: id }), rows => rows[0]?.descriptor.state === "completed", "the new paired Pi task", 35_000);
       expect(store.listQueueItems({ sessionId: id })).toHaveLength(1);
       const [item] = store.listQueueItems({ sessionId: id });

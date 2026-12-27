@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,7 @@ import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 import { historyScopeDigest, PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { peerCreationIdentity } from "./session-helper-peer-create.js";
+import { WorkspaceService } from "./workspace-service.js";
 import { TaskControlError, type PeerTaskOrigin } from "./task-control-peer.js";
 import { runtimeCommand, type RuntimeCommand } from "./task-control-runtime.js";
 import type { HelperRewindServices } from "./session-helper-rewind.js";
@@ -1295,6 +1296,67 @@ describe("SessionHelperToolBridgeProvider", () => {
     } });
     expect(queued.body.text).toBe("Visible message");
   });
+  it("creates an isolated managed dialogue only on delivery and rechecks the approved computer before adoption", async ({ onTestFinished }) => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const managedRoot = join(realpathSync(roots.base), "managed-workspaces");
+    const model = { backendId: "backend-a", providerId: "provider", modelId: "selected", effort: "high", fastMode: true };
+    const ownerScope = historyScopeDigest(["isolated-owner"]);
+    const task = create(TaskControlPeerNewTaskSchema, { nonce: "9bcd301c-b49b-40cb-bae3-5fc1791eea9b" });
+    const { sessionId } = peerCreationIdentity(ownerScope, task);
+    const message = "Start a new dialogue";
+    const request = { ownerScope, senderSessionId: "here", messageDigest: historyScopeDigest(["task-message.v1", message]) };
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+      route: new AbortController().signal };
+    let active = true;
+    const validateTarget = vi.fn(async () => {});
+    const host = { ...hostState, validateTarget } as unknown as SessionHost;
+    const workspaces = new WorkspaceService();
+    onTestFinished(() => workspaces.close());
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host, peerDialogues: { root: managedRoot, workspaces: () => workspaces },
+      localModels: () => ({ captureDirect: () => () => { if (!active) throw new Error("Source changed."); },
+        choices: [{ name: "Selected", source: "Provider", select: { agent_kind: model.backendId, provider_id: model.providerId,
+          model: model.modelId, provider_device_id: "local" } }] }), modelFacts: { defaultModel: () => model, peekUsage: vi.fn() } });
+    const receive = (next = task, token?: string) => provider.executeRemoteTaskChange(sessionId, {
+      case: "createTask", value: create(TaskControlPeerCreateSchema, { task: next, delivery: { ...request, action: token
+        ? { case: "deliver", value: { token, message } } : { case: "prepare", value: true } } })
+    }, vi.fn(), origin);
+    const prepare = async () => {
+      const review = await receive();
+      if (review.case !== "messageToken") throw new Error("No dialogue review: " + JSON.stringify(review));
+      return review.value;
+    };
+    expect((await receive(create(TaskControlPeerNewTaskSchema, { nonce: task.nonce, useWorktree: true }))).case).toBe("failure");
+    const token = await prepare();
+    expect(existsSync(managedRoot)).toBe(false);
+    const original = store.listTargets();
+    symlinkSync(roots.a, managedRoot, process.platform === "win32" ? "junction" : "dir");
+    expect((await receive(task, token)).case).toBe("failure");
+    expect(readdirSync(roots.a)).toEqual([]);
+    rmSync(managedRoot);
+    validateTarget.mockImplementationOnce(async () => { active = false; });
+    expect((await receive(task, await prepare())).case).toBe("failure");
+    expect(validateTarget).toHaveBeenCalledOnce();
+    expect(store.listTargets()).toEqual(original);
+    expect(readdirSync(managedRoot)).toEqual([".trash"]);
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    active = true;
+    hostState.createServiceSession.mockRejectedValueOnce(new Error("Native session was not admitted."));
+    expect((await receive(task, await prepare())).case).toBe("failure");
+    expect(workspaces.listRegistrations()).toEqual([]);
+    expect(readdirSync(managedRoot)).toEqual([".trash"]);
+    expect(store.listTargets().filter(row => row.descriptor.managed && row.descriptor.trusted)).toEqual([]);
+    const accepted = await prepare();
+    expect(await receive(task, accepted)).toMatchObject({ case: "created", value: { admission: { sessionId } } });
+    const session = store.getSession(sessionId).descriptor;
+    const target = store.getTarget(session.targetId).descriptor;
+    expect(target).toMatchObject({ managed: true, trusted: true, backendId: model.backendId, workspaceRoot: join(managedRoot, target.id) });
+    expect(readdirSync(target.workspaceRoot)).toEqual([]);
+    expect(workspaces.listRegistrations()).toMatchObject([{ root: target.workspaceRoot, trusted: true }]);
+    expect((await receive(task, accepted)).case).toBe("failure");
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+  });
+
   it("reviews a new paired task once against the original route, trusted project, model and first message", async () => {
     const { store, hostState } = fixture(undefined, undefined, "pi");
     const route = new AbortController().signal;
