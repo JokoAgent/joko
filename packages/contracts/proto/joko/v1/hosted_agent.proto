@@ -111,6 +111,8 @@ message TaskControlPeerModelQuery {
   string query = 1;
   string agent = 2;
   uint32 offset = 3;
+  // Only opt-in readers accept member indices and a page-independent default.
+  bool include_directory = 4;
 }
 
 message TaskControlPeerDirectModel {
@@ -133,11 +135,23 @@ message TaskControlPeerModelChoice {
   uint32 source_count = 9;
   bool more_models = 10;
   bool app_default = 11;
+  repeated uint32 member_indices = 12;
+  bool members_incomplete = 13;
+}
+
+// References public, selectable direct routes on the task computer only.
+// No account usage, credentials, history, or provider settings cross this link.
+message TaskControlPeerModelMember {
+  TaskControlPeerDirectModel route = 1;
+  string engine = 2;
+  string source = 3;
 }
 
 message TaskControlPeerModelPage {
   repeated TaskControlPeerModelChoice choices = 1;
   uint32 total = 2;
+  repeated TaskControlPeerModelMember members = 3;
+  TaskControlPeerDirectModel app_default = 4;
 }
 
 // The task owner resolves the project and source against its own trusted

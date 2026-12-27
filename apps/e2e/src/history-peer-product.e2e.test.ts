@@ -632,8 +632,9 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
 });
 
 it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {
-  type Choice = { select: Record<string, string> };
+  type Choice = { select: Record<string, string>; member?: string };
   const replies: { ok: boolean; data?: { choices?: Choice[]; tool?: { create_options?: { choices?: Choice[] } };
+    members?: Record<string, { source: string }>; sources?: Record<string, { provider_id: string }>;
     projects?: { project_path: string; hidden: boolean; trusted: boolean }[];
     target_session_id?: string; queued_message_id?: string } }[] = [];
   let device = "", working_dir = "", sourceRoot = "";
@@ -687,6 +688,10 @@ it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and cr
         choices: expect.arrayContaining([expect.objectContaining({ select })])
       } } } });
       expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { choices: expect.arrayContaining([expect.objectContaining({ select })]) } });
+      const directory = replies[1]!.data!;
+      const key = directory.choices!.find(row => row.select["provider_id"] === REAL_PI_PROVIDER_ID && row.select["model"] === REAL_PI_MODEL_ID)!.member!;
+      expect(directory.members?.[key]).toMatchObject({ agent: "pi", model: REAL_PI_MODEL_ID, available: true, pools: [] });
+      expect(directory.sources?.[directory.members![key]!.source]).toMatchObject({ device, provider_id: REAL_PI_PROVIDER_ID, provider_device_id: "local" });
       expect(JSON.stringify(replies.slice(0, 2))).not.toContain(working_dir);
       if (mode === "project") {
         expect(replies[2], JSON.stringify(replies[2])).toMatchObject({ ok: true, data: { device, projects: [

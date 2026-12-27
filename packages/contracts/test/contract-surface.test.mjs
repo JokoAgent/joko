@@ -308,6 +308,15 @@ test("paired task selection is typed, keeps earlier delivery tags and never forw
   const receipt = contract.TaskControlPeerReceiptSchema;
   assert.equal(field(request, "send_message").number, 14);
   assert.equal(field(request, "list_models").number, 15);
+  assert.equal(field(contract.TaskControlPeerModelQuerySchema, "include_directory").number, 4);
+  assert.equal(field(contract.TaskControlPeerModelChoiceSchema, "member_indices").number, 12);
+  assert.deepEqual(fieldNames(contract.TaskControlPeerModelMemberSchema), new Set(["route", "engine", "source"]));
+  const route = { backendId: "pi", providerId: "local", modelId: "example" };
+  const directory = create(receipt, { result: { case: "models", value: { total: 1, appDefault: route,
+    members: [{ route, engine: "pi", source: "Local" }],
+    choices: [{ selection: { case: "groupId", value: "group" }, memberIndices: [0], membersIncomplete: true }]
+  } } });
+  assert.deepEqual(fromBinary(receipt, toBinary(receipt, directory)), directory);
   assert.equal(field(request, "create_task").number, 16);
   assert.equal(field(request, "list_projects").number, 17);
   assert.equal(field(receipt, "projects").number, 15);

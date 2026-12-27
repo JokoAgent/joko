@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
-  TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema,
+  TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema, TaskControlPeerModelQuerySchema,
   type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
+import { peerModelPage, remoteModelDirectory, validModelPage } from "./task-control-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import { SCHEDULER_TOOL_PROVIDER_ID, SCHEDULER_TOOLS } from "./scheduler-tool-provider.js";
@@ -1732,6 +1733,58 @@ describe("SessionHelperToolBridgeProvider", () => {
     }
     vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(true);
     expect((await list()).isError).toBe(true);
+  });
+
+  it("indexes only selectable routes on the task computer and keeps its default independent of the page", () => {
+    const { store } = fixture(undefined, undefined, "pi");
+    const routes = Array.from({ length: 60 }, (_, i) => ({ backendId: "backend-a", providerId: "provider-a", modelId: `model-${i}` }));
+    const choices = routes.map(({ backendId, providerId, modelId }) => ({
+      select: { agent_kind: backendId, provider_id: providerId, model: modelId, provider_device_id: "local" },
+      name: modelId, source: "Provider A"
+    }));
+    const catalog = { choices: [{ name: "Review", source: "Group", select: { model_group: "reviews" }, sources: 2 }, ...choices],
+      groups: new Map([["reviews", { kind: "custom" as const, strategy: "ordered",
+        routes: [{ ...routes[0]!, providerId: "private-provider" }, ...routes] }]]), captureDirect: () => vi.fn() };
+    const facts = { defaultModel: () => ({ ...routes[59]!, effort: "", fastMode: false }), peekUsage: vi.fn() };
+    const request = create(TaskControlPeerModelQuerySchema, { includeDirectory: true });
+    const page = peerModelPage(store, catalog, facts, request);
+    expect(validModelPage(request, page)).toBe(true);
+    expect(page.members).toHaveLength(48);
+    expect(page.choices[0]).toMatchObject({ membersIncomplete: true, memberIndices: expect.arrayContaining([0, 47]) });
+    expect(JSON.stringify(page)).not.toContain("private-provider");
+    const hidden = create(TaskControlPeerModelQuerySchema, { includeDirectory: true, query: "private-provider" });
+    expect(peerModelPage(store, catalog, facts, hidden).total).toBe(0);
+    const compact = remoteModelDirectory("other", request, page);
+    expect(compact).toMatchObject({ total: 61, next_offset: 16, pools: {}, activity: { scope: "unavailable", incomplete: true },
+      defaults: { app: { device: "other", provider_device_id: "local", model: "model-59" }, task: null } });
+    if (!("members" in compact)) throw new Error("Missing member directory");
+    const [group, direct] = compact.choices;
+    if (!direct || !("member" in direct) || !direct.member) throw new Error("Missing direct member");
+    const first = direct.member;
+    if (!group || !("members" in group)) throw new Error("Missing group members");
+    expect(group.members?.[0]).toEqual({ member: first });
+    expect(compact.members[first]).toMatchObject({ agent: "pi", model: "model-0", pools: [], quota_unknown: "no_current_snapshot" });
+    expect(Object.values(compact.sources)).toMatchObject([{ device: "other", provider_id: "provider-a", name: "Provider A" }]);
+    const full = remoteModelDirectory("other", request, page, false);
+    expect(full).toMatchObject({ custom_routes: [{ id: "reviews", incomplete: true }],
+      pi: expect.arrayContaining([expect.objectContaining({ id: "model-0", providers: [{ id: "provider-a", name: "Provider A" }] })]) });
+    const search = create(TaskControlPeerModelQuerySchema, { includeDirectory: true, query: "model-59" });
+    const hit = peerModelPage(store, catalog, facts, search);
+    expect(validModelPage(search, hit)).toBe(true);
+    expect(hit.members[0]?.route).toMatchObject(routes[59]!);
+    expect(hit.choices[1]?.appDefault).toBe(true);
+    const legacy = create(TaskControlPeerModelQuerySchema);
+    const old = peerModelPage(store, catalog, facts, legacy);
+    expect(validModelPage(legacy, old)).toBe(true);
+    expect(old.members).toEqual([]);
+    expect(old.appDefault).toBeUndefined();
+    expect(validModelPage(legacy, page)).toBe(false);
+    expect(facts.peekUsage).not.toHaveBeenCalled();
+    page.choices[0]!.memberIndices.push(48);
+    expect(validModelPage(request, page)).toBe(false);
+    page.choices[0]!.memberIndices.pop();
+    page.members[0]!.source = "private@example.test";
+    expect(validModelPage(request, page)).toBe(false);
   });
 
   it("lists available models from the current input with paged groups, safe quotas, defaults and only visible metered replies", async () => {

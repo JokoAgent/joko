@@ -33,7 +33,7 @@ function publicRoute(route: RunModelRoute) {
   return usableModelKey(route.backendId) && usableModelKey(route.providerId) && usableModelKey(route.modelId, true);
 }
 
-function ref(...values: string[]): string {
+export function modelDirectoryRef(...values: string[]): string {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 20);
 }
 
@@ -101,8 +101,34 @@ function defaults(context: Context, catalog: HelperModelCatalog) {
   return { app: exact(context.facts?.defaultModel()), task: task ?? null };
 }
 
-function engine(kind: string | undefined) {
+export function modelEngine(kind: string | undefined) {
   return kind === "claude-agent-sdk-stdio" ? "claude-code" : kind === "plugin-acp" ? "acp" : kind;
+}
+
+export function modelDirectoryIndex() {
+  const direct = new Map<string, { agent: string | undefined; id: string; label: string; providers: { id: string; name: string }[] }>();
+  const plugins = new Map<string, { provider_id: string; name: string; available: true; models: { id: string; label: string }[] }>();
+  const custom: object[] = [], merged: object[] = [];
+  const withAgent = (agent: string) => [...direct.values()].filter(model => model.agent === agent);
+  return {
+    group(kind: string, id: string, item: object) {
+      (kind === "custom" ? custom : merged).push({ id, ...item });
+    },
+    model(agent: string | undefined, id: string, label: string, providerId: string, source: string) {
+      if (agent === "acp") {
+        const plugin = plugins.get(providerId) ?? { provider_id: providerId, name: source, available: true, models: [] };
+        plugin.models.push({ id, label });
+        plugins.set(providerId, plugin);
+      } else {
+        const key = JSON.stringify([agent, id]);
+        const model = direct.get(key) ?? { agent, id, label, providers: [] };
+        model.providers.push({ id: providerId, name: source });
+        direct.set(key, model);
+      }
+    },
+    result: () => ({ codex: withAgent("codex"), claude_code: withAgent("claude-code"), pi: withAgent("pi"),
+      plugin_engines: [...plugins.values()], custom_routes: custom, merged_provider_routes: merged })
+  };
 }
 
 export function helperModelDirectory(catalog: HelperModelCatalog, request: ModelRequest, context: Context) {
@@ -110,7 +136,7 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
   const backends = new Map(store.listBackends().map(({ descriptor }) => [descriptor.id, descriptor]));
   const providerDevice = catalog.paired?.deviceId ?? "local";
   const locations = new Map([["local", "Local"], ...(context.pairedLocations ?? [])]);
-  const family = (id: string) => engine(catalog.paired?.sources.get(id)?.engine ?? backends.get(id)?.adapterKind);
+  const family = (id: string) => modelEngine(catalog.paired?.sources.get(id)?.engine ?? backends.get(id)?.adapterKind);
   const sourceName = (route: RunModelRoute) => helperModelLabel(backends.get(route.backendId)?.providers
     ?.find(provider => provider.providerId === route.providerId)?.displayName ?? route.providerId);
   const needle = request.query.toLowerCase();
@@ -134,7 +160,7 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
   const members = new Map<string, object>(), sources = new Map<string, object>(), pools = new Map<string, object>();
   const usage = new Map<string, ProviderAccountUsageSnapshot | undefined>();
   const member = (route: RunModelRoute) => {
-    const source = ref(providerDevice, route.backendId, route.providerId), id = ref(source, route.modelId);
+    const source = modelDirectoryRef(providerDevice, route.backendId, route.providerId), id = modelDirectoryRef(source, route.modelId);
     if (members.has(id)) return id;
     sources.set(source, { provider_id: route.providerId, provider_device_id: providerDevice,
       name: sourceName(route), origin: catalog.paired ? "device" : "local" });
@@ -147,9 +173,7 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
     return id;
   };
   const choices: object[] = [];
-  const direct = new Map<string, { agent: string | undefined; id: string; label: string; providers: { id: string; name: string }[] }>();
-  const plugins = new Map<string, { provider_id: string; name: string; available: true; models: { id: string; label: string }[] }>();
-  const custom: object[] = [], merged: object[] = [];
+  const index = modelDirectoryIndex();
   for (const { choice, group, routes } of entries.slice(request.offset, request.offset + (request.compact ? 16 : 96))) {
     const { select } = choice;
     if ("model_group" in select && group) {
@@ -158,31 +182,21 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
       const item = { name: choice.name, models: [...new Set(safe.map(route => route.modelId))], strategy: group.strategy,
         sources: choice.sources, available: true, incomplete: routes.length > safe.length };
       choices.push({ kind: group.kind, select, ...item, members: rows });
-      (group.kind === "custom" ? custom : merged).push({ id: select.model_group, ...item });
+      index.group(group.kind, select.model_group, item);
     } else if ("model" in select) {
-      const agent = family(select.agent_kind), key = JSON.stringify([agent, select.model]);
+      const agent = family(select.agent_kind);
       choices.push({ kind: "direct", label: choice.name, source_pinned: true, select,
         ...(request.compact ? { member: member(routes[0]!) } : {}) });
-      if (agent === "acp") {
-        const plugin = plugins.get(select.provider_id) ?? { provider_id: select.provider_id, name: choice.source, available: true, models: [] };
-        plugin.models.push({ id: select.model, label: choice.name });
-        plugins.set(select.provider_id, plugin);
-      } else {
-        const model = direct.get(key) ?? { agent, id: select.model, label: choice.name, providers: [] };
-        model.providers.push({ id: select.provider_id, name: choice.source });
-        direct.set(key, model);
-      }
+      index.model(agent, select.model, choice.name, select.provider_id, choice.source);
     }
     if (choices.length >= 3 && (members.size >= 40 || pools.size >= 48)) break;
   }
-  const withAgent = (agent: string) => [...direct.values()].filter(model => model.agent === agent);
   const next = request.offset + choices.length;
   const page = { device: "local", provider_device_id: providerDevice, choices, total: entries.length,
     ...(next < entries.length ? { next_offset: next } : {}) };
   if (!request.compact) return { ...page, agent_device_id: providerDevice,
     locations: [...locations].map(([id, name]) => ({ provider_device_id: id, agent_device_id: id, name })),
-    codex: withAgent("codex"), claude_code: withAgent("claude-code"), pi: withAgent("pi"), plugin_engines: [...plugins.values()],
-    custom_routes: custom, merged_provider_routes: merged };
+    ...index.result() };
   return { ...page, query: request.query, locations: [...locations.keys()], members: Object.fromEntries(members),
     sources: Object.fromEntries(sources), pools: Object.fromEntries(pools), defaults: defaults(context, catalog),
     activity: catalog.paired ? { scope: "unavailable", incomplete: true } : activity(context, request) };

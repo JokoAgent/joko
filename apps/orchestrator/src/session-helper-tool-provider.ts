@@ -2276,7 +2276,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   async #peerModels(caller: SessionDescriptor, context: BridgeToolCallContext, location: ModelLocation,
-    query: string, agent: string, offset: number, signal?: AbortSignal) {
+    query: string, agent: string, offset: number, signal?: AbortSignal, directory?: { compact: boolean }) {
     if (!this.#taskControl || location.provider !== "local" || !this.#canSelectModels(caller, context)) {
       throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Only the task computer's own providers are available.");
     }
@@ -2285,13 +2285,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     try {
       const peer = this.#taskControl(owner.connection, location.device);
       if (!peer.models) throw new TaskControlError("REMOTE_UNSUPPORTED");
-      const input = create(TaskControlPeerModelQuerySchema, { query, agent, offset });
+      const input = create(TaskControlPeerModelQuerySchema, { query, agent, offset, includeDirectory: !!directory });
       const page = await peer.models(input, signal);
       owner.assertCurrent();
       if (!this.#canSelectModels(this.#requireCaller(context), context)) {
         throw new SessionHelperError("PERMISSION_DENIED", "The original model selection authority changed.");
       }
-      return remoteModelDirectory(location.device, input, page);
+      return remoteModelDirectory(location.device, input, page, directory?.compact);
     } catch (error) {
       if (error instanceof TaskControlError) throw new SessionHelperError(error.code, error.message);
       throw error;
@@ -2335,7 +2335,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (host !== this.#host() || !this.#canSelectModels(this.#requireCaller(context), context)) throw deny();
     };
     check();
-    if (location && location.device !== "local") return this.#peerModels(caller, context, location, query ?? "", agent ?? "", offset ?? 0, signal);
+    const compact = !!query || !!overview || input["scenario"] !== undefined || input["days"] !== undefined || offset !== undefined;
+    if (location && location.device !== "local") return this.#peerModels(caller, context, location, query ?? "", agent ?? "", offset ?? 0, signal, { compact });
     const controller = owner.connection.deviceId;
     const locations = this.#pairedLocations?.(controller);
     const catalog = !location || location.local ? this.#localModels?.()
@@ -2343,7 +2344,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (!catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "The model catalog is not ready.");
     check();
     const result = helperModelDirectory(catalog, {
-      compact: !!query || !!overview || input["scenario"] !== undefined || input["days"] !== undefined || offset !== undefined,
+      compact,
       days, scenario, query: query ?? "", offset: offset ?? 0, ...(agent ? { agent } : {})
     }, { caller, store: this.#store, facts: this.#modelFacts, now: this.#now(),
       ...(locations ? { pairedLocations: locations } : {}),
