@@ -18,6 +18,8 @@ import { stageExtensionMessageImages, withExtensionMessageImages, type Extension
 import { nativeTaskFilePath } from "./extension-task-native-reviewer.js";
 import { ExtensionImLanes, extensionImOperations, isExtensionImChannel, type ExtensionImAdmission, type ExtensionImPartners } from "./extension-im-lanes.js";
 import { ExtensionImProjects, extensionImProjectOperations, type ExtensionImProjectBinding } from "./extension-im-projects.js";
+import { ExtensionTaskPages } from "./extension-task-pages.js";
+import type { ExtensionTaskViewDispatcher } from "./extension-task-view-dispatcher.js";
 
 export interface ExtensionTaskRoute {
   readonly backendId: string; readonly providerId: string; readonly modelId: string;
@@ -64,7 +66,7 @@ interface TeamPlan { readonly concurrency: number; readonly task: string; readon
   readonly coordinatorRoute: ExtensionTaskRoute;
   readonly directories: readonly DirectoryApproval[];
   readonly items: readonly { readonly label: string; readonly targetId: string; readonly targetRevision: string; readonly route: ExtensionTaskRoute; readonly task: string }[] }
-const OPERATIONS = ["capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"] as const;
+const OPERATIONS = ["capabilities", "models", "open", "archive", "createPage", "updatePage", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"] as const;
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value, (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest("hex");
 export type ExtensionTaskFailureCode = "HOST_NOT_READY" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "PERMISSION_DENIED" | "CONFIRMATION_REQUIRED"
@@ -167,16 +169,20 @@ function sessionRuns(store: OperationalStore, sessionId: string): StoredRun[] {
 export class ExtensionTasks {
   readonly im?: ExtensionImLanes;
   readonly imProjects: ExtensionImProjects;
+  readonly pages: ExtensionTaskPages;
   #tail: Promise<unknown> = Promise.resolve();
   readonly #writes = new Set<Promise<unknown>>();
   readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto" | "bypassPermissions"; pending: boolean }>();
   constructor(readonly options: { readonly store: OperationalStore; readonly host: SessionHost;
     readonly imPartners?: ExtensionImPartners;
+    readonly openTask?: ExtensionTaskViewDispatcher["openOwned"];
     readonly artifacts?: Pick<ArtifactStore, "ingestBytes">;
     readonly catalog: Pick<ExtensionCatalogManager, "get">; readonly defaults: Pick<AppDefaultModelCoordinator, "current">;
     readonly projects?: Pick<ExtensionProjectPolicies, "enabledForTarget" | "assertEnabledForSession">;
     readonly rootDirectory: string; readonly redact: (text: string) => string; readonly teams?: CollaborationGoalManager;
     readonly reviewNativeTool?: (scope: ExtensionTaskReviewScope, request: NativeToolAuthorizationRequest, assertCurrent: () => void) => Promise<NativeToolAuthorizationDecision> }) {
+    this.pages = new ExtensionTaskPages({ store: options.store, catalog: options.catalog,
+      assertOwner: owner => this.#assert(owner), redact: options.redact });
     this.imProjects = new ExtensionImProjects({
       store: options.store, catalog: options.catalog, assertOwner: owner => this.#assert(owner),
       enabled: (id, targetId) => options.projects?.enabledForTarget(id, targetId) !== false,
@@ -622,7 +628,7 @@ export class ExtensionTasks {
   }
   async #followImProject(owner: ExtensionTaskOwner, initial: StoredSession, request: Record<string, unknown>) {
     const task = initial.descriptor, id = task.id;
-    if (task.archived || task.deletedAt !== undefined || task.planMode || task.worktree || task.remoteWorkspace
+    if (task.deletedAt !== undefined || task.planMode || task.worktree || task.remoteWorkspace
       || this.options.store.findActiveCollaborationGoalByLeadSession(id))
       return failure("TASK_BUSY", "The original non-planning task must be idle and active.");
     if (request.expectedRevision !== this.#view(initial).revision) return failure("STALE_REVISION", "The task changed.");
@@ -630,6 +636,16 @@ export class ExtensionTasks {
     if (task.targetId !== selected.binding.id || task.backendId !== selected.route.backendId)
       return failure("PERMISSION_DENIED", "Start a new task in the selected IM project.");
     const receipt = this.#receipt(id)!;
+    let expectedRevision = request.expectedRevision;
+    if (task.archived) {
+      const restored = await this.options.host.setExtensionTaskArchived(initial, false, () => {
+        selected.current();
+        if (this.#view(this.#own(owner, id)).revision !== expectedRevision || hash(this.#receipt(id)) !== hash(receipt))
+          failure("STALE_REVISION", "The archived IM task changed.");
+      });
+      if (!restored) return failure("TASK_BUSY", "The original IM task cannot be restored.");
+      expectedRevision = this.#view(this.#own(owner, id)).revision;
+    }
     const assertProject = () => {
       selected.current();
       const current = this.#own(owner, id).descriptor;
@@ -651,7 +667,7 @@ export class ExtensionTasks {
       const result = await this.options.host.setSessionRuntimeControl({ sessionId: id, expectedGeneration: runtime.generation,
         patch: selected.route, source: "agent", assertAuthority: () => {
           assertProject();
-          if (this.#view(this.#own(owner, id)).revision !== request.expectedRevision)
+          if (this.#view(this.#own(owner, id)).revision !== expectedRevision)
             failure("STALE_REVISION", "The original plugin task changed.");
         } });
       if (result.status !== "applied") return failure("TASK_BUSY", "The original model switch is still pending.");
@@ -702,9 +718,11 @@ export class ExtensionTasks {
     }
     return this.#exclusive(async () => {
       const request = record(input), kind = text(request.kind, 32);
+      if (kind === "createPage" || kind === "updatePage") return this.pages.request(owner, request);
       if (this.im && extensionImOperations.some(operation => operation === kind)) return this.im.request(owner, request);
       const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId", "imProject", "imOverride"], get: ["taskId"], list: ["after", "limit"],
         imProjects: [], imProjectConfig: ["imProject"], followImProject: ["taskId", "expectedRevision", "imProject", "imOverride"],
+        open: ["taskId"], archive: ["taskId"],
         setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "attachments", "lane", "relay"], getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane"], cancel: ["runId", "lane"], setHidden: ["taskId", "hidden"],
         startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
       if (!keys[kind]) failure("INVALID_REQUEST", "Unsupported plugin task operation.");
@@ -823,6 +841,25 @@ export class ExtensionTasks {
       }
       const scopedTask = (id: string) => im ? this.im!.task(owner, im, id, kind === "send") : this.#own(owner, id);
       const task = scopedTask(text(request.taskId));
+      if (kind === "open" || kind === "archive") {
+        const { id, createdAt, targetId, binding } = task.descriptor;
+        const extensionRevision = this.options.catalog.get(owner.extensionId).revision;
+        const assertCurrent = () => {
+          const current = this.#own(owner, id).descriptor;
+          if (this.options.catalog.get(owner.extensionId).revision !== extensionRevision || current.createdAt !== createdAt
+            || current.deletedAt !== undefined || current.targetId !== targetId || current.binding.generation !== binding.generation
+            || kind === "open" && (current.hidden || current.archived)) failure("TASK_NOT_FOUND", "The original plugin task is unavailable.");
+        };
+        assertCurrent();
+        if (kind === "open") {
+          if (!this.options.openTask?.({ extensionId: owner.extensionId, extensionRevision, sessionId: id,
+            sourceSessionId: owner.sourceSessionId, assertCurrent })) return failure("HOST_NOT_READY", "No single active task window is available.");
+          return { opened: true, taskId: id };
+        }
+        if (!task.descriptor.archived && !await this.options.host.setExtensionTaskArchived(task, true, assertCurrent))
+          return failure("TASK_BUSY", "The original plugin task is still active or protected.");
+        return this.#view(this.#own(owner, id));
+      }
       if (kind === "followImProject") return this.#followImProject(owner, task, request);
       if (!im && ["setModel", "setTeamPlan", "startTeam", "releaseWorker", "send"].includes(kind))
         this.#assertImProject(this.#receipt(task.descriptor.id)!, task.descriptor);

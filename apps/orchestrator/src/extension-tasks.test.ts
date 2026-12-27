@@ -170,6 +170,71 @@ it("expires an IM permission review on cancellation, package change, policy chan
   await reject(() => f.tasks.updatePreferences(extensionId, preferences.revision, { model: f.route, permissionMode: "bypassPermissions" }, () => {}));
   await reject(() => { f.store.transaction(store => f.tasks.uninstall(store, "resource")); f.uninstall(); f.reinstall(); });
 });
+it("keeps plugin page tasks separate from backend sessions and checks their original view, installation and review revision", async () => {
+  const f = await fixture();
+  const createPage = { kind: "createPage", title: "Dashboard", requestKey: "one", viewId: "dashboard" };
+  await expect(f.request(createPage)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  let approved = true;
+  const tasks = new ExtensionTasks({ ...f.tasks.options, catalog: { get: () => {
+    const extension = f.descriptor();
+    return { ...extension, permissions: [{ id: "extension-host-ui", label: "Host UI", description: "Views", granted: approved, required: false },
+      { id: "runtime-managed-tasks", label: "Tasks", description: "Manage tasks", granted: true, required: true }], runtime: { ...extension.runtime!, extensionEntry: "main" },
+      hostUi: { extensionEntry: "main", contributions: [], views: [
+        { id: "global", title: "Other", html: "global.html", scope: "global" },
+        { id: "dashboard", title: "Controls", html: "task/index.html", scope: "task" }
+      ] } } satisfies ExtensionCatalogDescriptor;
+  } } });
+  const request = (value: Record<string, unknown>) => tasks.request(f.owner, value);
+  await expect(request({ ...createPage, viewId: "global" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const { taskId } = await request(createPage) as { taskId: string };
+  expect(taskId).toMatch(/^plugin-page-/);
+  expect(f.store.findSession(taskId)).toBeUndefined();
+  expect(await request(createPage)).toMatchObject({ taskId, title: "Dashboard" });
+  await expect(request({ ...createPage, title: "Conflict" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  expect(tasks.pages.view(f.extensionId, 1n, taskId).html).toBe("task/index.html");
+  expect(() => tasks.pages.view("another", 1n, taskId)).toThrow();
+  const original = tasks.pages.list()[0]!;
+  await expect(request({ kind: "updatePage", taskId, unread: false })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(request({ kind: "updatePage", taskId, phase: "unknown" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(request({ kind: "updatePage", taskId, preview: "x".repeat(501) })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await request({ kind: "updatePage", taskId, title: "Review", hoverText: "Ready\n to read", preview: "  Summary  ", phase: "needs-interaction", unread: true });
+  const current = tasks.pages.list()[0]!;
+  expect(current).toMatchObject({ title: "Review", hoverText: "Ready to read", preview: "Summary", unread: true, phase: "needs-interaction" });
+  expect(() => tasks.pages.update(f.extensionId, 1n, taskId, original.pageRevision.value, "markRead")).toThrow();
+  const read = tasks.pages.update(f.extensionId, 1n, taskId, current.pageRevision.value, "markRead");
+  expect(read.unread).toBe(false);
+  const archived = tasks.pages.update(f.extensionId, 1n, taskId, read.pageRevision.value, true);
+  expect(archived).toMatchObject({ archived: true, phase: "idle" });
+  expect(() => tasks.pages.view(f.extensionId, 1n, taskId)).toThrow();
+  expect(tasks.pages.update(f.extensionId, 1n, taskId, archived.pageRevision.value, false).archived).toBe(false);
+  approved = false;
+  expect(tasks.pages.list()).toEqual([]);
+  await expect(request({ kind: "updatePage", taskId, title: "Retired" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  approved = true;
+  f.changePackage();
+  expect(tasks.pages.list()).toEqual([]);
+  await expect(request({ kind: "updatePage", taskId, title: "Replacement" })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+});
+it("opens only an owned visible plugin task, refuses an active queue and restores the original archived IM project", async () => {
+  const f = await imProjectFixture();
+  const { taskId } = await f.request(f.createTask) as { taskId: string };
+  await expect(f.request({ kind: "open", taskId })).rejects.toMatchObject({ code: "HOST_NOT_READY" });
+  const openTask = vi.fn(() => true);
+  const tasks = new ExtensionTasks({ ...f.tasks.options, openTask });
+  expect(await tasks.request(f.owner, { kind: "open", taskId })).toEqual({ opened: true, taskId });
+  expect(openTask).toHaveBeenCalledOnce();
+  const archived = await f.request({ kind: "archive", taskId }) as { revision: string; status: string };
+  expect(archived.status).toBe("archived");
+  expect(await f.request({ kind: "archive", taskId })).toEqual(archived);
+  await expect(tasks.request(f.owner, { kind: "open", taskId })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+  const followed = await f.request({ kind: "followImProject", taskId, imProject: f.imProject,
+    expectedRevision: archived.revision }) as { task: { status: string; revision: string } };
+  expect(followed.task.status).toBe("active");
+  f.store.setQueuePaused({ sessionId: taskId, paused: true, reason: "Owner wait", traceId: "test" });
+  await f.request({ kind: "send", taskId, expectedRevision: followed.task.revision, requestKey: "queued", text: "keep me" });
+  await expect(f.request({ kind: "archive", taskId })).rejects.toMatchObject({ code: "TASK_BUSY" });
+  expect(f.store.getSession(taskId).descriptor.archived).toBe(false);
+});
 async function imFixture() {
   const f = await fixture({ im: true }), { partners, profiles } = f.imPartners!;
   const profile = await partners.createPartner({ requestId: "create-plugin-im-partner", expectedDirectoryRevision: profiles.directoryState().revision,

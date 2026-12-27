@@ -23,7 +23,7 @@ export const EXTENSION_HOST_UI_POSITIONS = [
 
 export type ExtensionHostUiPosition = typeof EXTENSION_HOST_UI_POSITIONS[number];
 
-export type ExtensionHostUiPlacement = { readonly kind: "contribution" | "command"; readonly id: string }
+export type ExtensionHostUiPlacement = { readonly kind: "contribution" | "command" | "page"; readonly id: string }
   | { readonly kind: "composerPet" };
 
 export function isExtensionHostUiPosition(value: unknown): value is ExtensionHostUiPosition {
@@ -33,6 +33,9 @@ export function isExtensionHostUiPosition(value: unknown): value is ExtensionHos
 export function isExtensionHostUiId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z][a-z0-9_-]{0,63}$/u.test(value)
     && value !== "constructor" && value !== "prototype";
+}
+export function isExtensionTaskPageId(value: unknown): value is string {
+  return typeof value === "string" && /^plugin-page-[0-9a-f]{64}$/u.test(value);
 }
 
 const shortcutModifiers = ["mod", "meta", "ctrl", "alt", "shift"] as const;

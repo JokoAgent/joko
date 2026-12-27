@@ -102,6 +102,31 @@ describe("Inspector workspace production integration", () => {
     expect(h.setInspectorWidth).not.toHaveBeenCalled();
   });
 
+  it("navigates to owned tasks only in the authenticated foreground without mounting an inspector page", async () => {
+    const extension: ExtensionCatalogEntryView = {
+      id: `extension_${"a".repeat(32)}`, revision: 1n, owner: { kind: "resource", resourceId: "resource", discoveredRevision: `sha256:${"a".repeat(64)}`, resourceRevision: 1n },
+      source: "local", installed: true, installState: "installed", name: "Sample", description: "", enabled: true,
+      sidebarSupported: false, sidebarVisible: false, tools: [], commands: [], setup: { state: "ready", revision: 1n, fields: [] }, useSupported: true,
+      permissions: [{ id: "runtime-managed-tasks", label: "Tasks", description: "", required: true, granted: true }]
+    };
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const h = await fixture([], undefined, [extension]);
+    const event = { requestId: "task-only", extensionId: extension.id, extensionRevision: 1n, sessionId: "two", ownedTask: true, focus: false };
+    const first = h.taskViewWatchers.at(-1)!;
+    await act(async () => first.onOpen({ ...event, extensionRevision: 2n }));
+    await act(async () => first.onOpen({ ...event, focus: true }));
+    focus.mockReturnValue(false);
+    await act(async () => first.onOpen(event));
+    expect(h.navigate).not.toHaveBeenCalled();
+    focus.mockReturnValue(true);
+    await act(async () => first.onOpen(event));
+    expect(h.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "two" });
+    expect(h.openExtensionTaskView).not.toHaveBeenCalled();
+    h.snapshot.extensions[0] = { ...extension, enabled: false };
+    await h.render("one");
+    await act(async () => first.onOpen(event));
+    expect(h.navigate).toHaveBeenCalledOnce();
+  });
   it("opens a plugin page in each task and ignores opens from a retired viewer", async () => {
     const extension: ExtensionCatalogEntryView = {
       id: `extension_${"a".repeat(32)}`, revision: 1n, owner: { kind: "resource", resourceId: "resource", discoveredRevision: `sha256:${"a".repeat(64)}`, resourceRevision: 1n },

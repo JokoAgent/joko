@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { ExtensionHostUiPosition } from "@joko/contracts";
+import type { ExtensionHostUiPosition, ExtensionTaskPage } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
@@ -79,6 +79,92 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
 function approvedHostUi(entry: ExtensionCatalogEntryView): entry is CatalogItem {
   return entry.hostUi !== undefined && entry.owner.kind === "resource" && entry.installed && entry.enabled
     && (entry.installState === "installed" || entry.installState === "updateAvailable") && entry.setup.state === "ready";
+}
+
+export function ExtensionHostTaskPages({ t }: { readonly t: Translator }) {
+  const scope = useContext(HostUiContext);
+  if (!scope?.controller.listExtensionTaskPages || !scope.entries.some(entry => entry.hostUi.supportsTaskPages)) return null;
+  return <PageList key={scope.owner} controller={scope.controller} entries={scope.entries} t={t} />;
+}
+
+function PageList({ controller, entries, t }: { readonly controller: AppController; readonly entries: readonly CatalogItem[]; readonly t: Translator }) {
+  const active = useRef(controller);
+  active.current = controller;
+  const [pages, setPages] = useState<readonly ExtensionTaskPage[]>([]);
+  const [selected, setSelected] = useState<{ pageId: string; document: Document }>();
+  const [showArchived, setShowArchived] = useState(false);
+  const [error, setError] = useState(false);
+  const [revision, refresh] = useState(0);
+  const change = useRef<AbortController | undefined>(undefined);
+  const lastRead = useRef<string | undefined>(undefined);
+  useEffect(() => () => change.current?.abort(), []);
+  useEffect(() => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        if (document.visibilityState === "hidden") return;
+        const next = await active.current.listExtensionTaskPages!(abort.signal);
+        if (!abort.signal.aborted) {
+          setPages(next);
+          setSelected(previous => previous && next.some(page => page.pageId === previous.pageId && !page.archived) ? previous : undefined);
+        }
+      } catch {
+        if (!abort.signal.aborted) { setPages([]); setSelected(undefined); }
+      } finally { if (!abort.signal.aborted) timer = setTimeout(() => { void read(); }, 5000); }
+    };
+    void read();
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [revision]);
+  const update = (page: ExtensionTaskPage, action: "markRead" | boolean) => {
+    if (!active.current.updateExtensionTaskPage || change.current) return;
+    const abort = new AbortController();
+    change.current = abort;
+    setError(false);
+    void active.current.updateExtensionTaskPage(page, action, abort.signal).catch(() => {
+      if (!abort.signal.aborted) setError(true);
+    }).finally(() => {
+      if (!abort.signal.aborted) { change.current = undefined; refresh(value => value + 1); }
+    });
+  };
+  const rows = pages.flatMap(page => {
+    const extension = entries.find(entry => entry.id === page.extensionId && entry.revision === page.extensionRevision?.value && entry.hostUi.supportsTaskPages);
+    return extension ? [{ extension, page }] : [];
+  });
+  if (!rows.length) return null;
+  const chosen = rows.find(row => row.page.pageId === selected?.pageId && !row.page.archived);
+  const close = () => setSelected(undefined);
+  const phase = (value: string) => value === "running" ? t("session.running") : value === "needs-interaction" ? t("extensions.pages.waiting")
+    : value === "completed" ? t("extensions.pages.completed") : value === "error" ? t("extensions.pages.error") : "";
+  return <section className="sidebar-extension-shortcuts extension-task-pages" aria-label={t("extensions.pages.title")}>
+    <h2>{t("extensions.pages.title")}</h2>
+    {rows.filter(({ page }) => !page.archived || showArchived).map(({ extension, page }) =>
+      <div key={page.pageId} className="extension-task-pages__row">
+        <button type="button" disabled={page.archived} title={page.hoverText || extension.name}
+          onClick={event => setSelected({ pageId: page.pageId, document: event.currentTarget.ownerDocument })}>
+          <span>{page.unread && <span aria-label={t("extensions.pages.unread")}>● </span>}{page.title}</span>
+          <small>{[extension.name, phase(page.phase), page.preview].filter(Boolean).join(" · ")}</small>
+        </button>
+        <Button type="button" tone="ghost" onClick={() => update(page, !page.archived)}>
+          {t(page.archived ? "session.unarchive" : "session.archive")}
+        </Button>
+      </div>)}
+    {rows.some(row => row.page.archived) && <button type="button" aria-expanded={showArchived}
+      onClick={() => setShowArchived(value => !value)}>{t("extensions.pages.archived")}</button>}
+    {error && <span role="alert">{t("extensions.hostUi.actionFailed")}</span>}
+    {selected && chosen && <Modal open showClose title={chosen.page.title} size="large" closeLabel={t("common.close")}
+      ownerDocument={selected.document} onClose={close}>
+      <ExtensionMainViewPage key={selected.pageId} controller={controller} t={t} extensionId={chosen.extension.id}
+        hostRevision={chosen.extension.revision} hostUi={{ kind: "page", id: selected.pageId }} ownerDocument={selected.document}
+        embedded navigationOpen onOpenNavigation={close} onOpenIndependent={close} onDismissHostUi={close}
+        onTaskPageReady={() => {
+          const key = chosen.page.pageId + ":" + String(chosen.page.pageRevision?.value);
+          if (chosen.page.unread && key !== lastRead.current && !change.current) {
+            lastRead.current = key; update(chosen.page, "markRead");
+          }
+        }} />
+    </Modal>}
+  </section>;
 }
 
 function opensInline(item: Contribution): boolean {

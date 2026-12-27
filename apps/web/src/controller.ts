@@ -6072,6 +6072,16 @@ export function useAppController(): AppController {
       if (!gateway.openExtensionHostUi) throw new Error("Plugin host views are unavailable.");
       return gateway.openExtensionHostUi(extensionId, expectedRevision, placement, sessionId, signal, generation);
     },
+    listExtensionTaskPages: async signal => {
+      const gateway = catalogGateway();
+      if (!gateway.listExtensionTaskPages) throw new Error("Plugin pages are unavailable.");
+      return gateway.listExtensionTaskPages(signal);
+    },
+    updateExtensionTaskPage: async (page, change, signal) => {
+      const gateway = catalogGateway();
+      if (!gateway.updateExtensionTaskPage) throw new Error("Plugin pages are unavailable.");
+      return gateway.updateExtensionTaskPage(page, change, signal);
+    },
     watchExtensionTaskViews: async (focusedSessionId, signal, onOpen) =>
       catalogGateway().watchExtensionTaskViews(focusedSessionId, signal, onOpen),
     getExtensionMainViewSurface: async (surfaceId, signal, keepAlive, interactionAgeMs) => catalogGateway().getExtensionMainViewSurface(surfaceId, signal, keepAlive, interactionAgeMs),

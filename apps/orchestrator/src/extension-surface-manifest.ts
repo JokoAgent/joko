@@ -89,6 +89,7 @@ interface ExtensionHostUiCommand {
 export type { ExtensionHostUiPlacement };
 
 export function extensionHostUiView(hostUi: ExtensionHostUiDescriptor | undefined, placement: ExtensionHostUiPlacement): ExtensionHostUiView | undefined {
+  if (placement.kind === "page") return undefined; // Only the stored page binding resolves a page ID.
   const viewId = placement.kind === "composerPet"
     ? hostUi?.composerPet?.view
     : (placement.kind === "command" ? hostUi?.commands : hostUi?.contributions)?.find(item => item.id === placement.id)?.view;
@@ -312,6 +313,8 @@ export function parseExtensionSurfaceManifest(
     const rawRuntime = binding.runtime === undefined ? undefined : requirePlainObject(binding.runtime, "Extension runtime");
     if (rawRuntime?.form !== undefined) throw new Error("Declare form on the extension surface.");
     const runtime = rawRuntime === undefined ? undefined : parseExtensionRuntime({ ...rawRuntime, ...(binding.form ? { form: true } : {}) }, taskView !== undefined);
+    if (hostUi && !hostUi.contributions.length && !hostUi.commands?.length && !hostUi.composerPet && !runtime?.tasks)
+      throw new Error("Independent plugin task pages require task management.");
     for (const action of [...hostUi?.commands ?? [], ...hostUi?.contributions ?? []]) {
       if (action.tool && (!runtime?.tools.some(tool => tool.name === action.tool) || !hostActionVisible(runtime, action.tool)))
         throw new Error("Extension host actions require a tool declared on the same inspected extension.");
@@ -756,7 +759,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(commands.map(item => item.id)).size !== commands.length) throw new Error("Extension host command IDs must be unique.");
   const composerPet = raw.composerPet === undefined ? undefined : parseExtensionComposerPet(raw.composerPet, views);
-  if (contributions.length === 0 && commands.length === 0 && !composerPet) {
+  if (contributions.length === 0 && commands.length === 0 && !composerPet && !views.some(view => view.scope === "task")) {
     throw new Error("Extension host UI must declare a contribution, command, or composer pet.");
   }
   return { views, contributions, ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }),

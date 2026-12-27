@@ -702,6 +702,7 @@ export interface ConnectServiceDependencies {
   readonly extensionLibraries?: ExtensionLibraryManager;
   readonly extensionMainViews?: ExtensionMainViewManager;
   readonly extensionTaskViews?: ExtensionTaskViewDispatcher;
+  readonly extensionTaskPages?: import("./extension-task-pages.js").ExtensionTaskPages;
   readonly taskArchive?: TaskArchiveManager;
   readonly extensionLiveScreens?: ExtensionLiveScreens;
   readonly extensionSettings?: ExtensionSettingsManager;
@@ -1599,6 +1600,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.extensionMainViews === undefined ? {} : { extensionMainViews: application.extensionMainViews }),
     ...(application.taskArchive === undefined ? {} : { taskArchive: application.taskArchive }),
     ...(application.extensionTaskViews === undefined ? {} : { extensionTaskViews: application.extensionTaskViews }),
+    ...(application.extensionTasks === undefined ? {} : { extensionTaskPages: application.extensionTasks.pages }),
     ...(application.extensionLiveScreens === undefined ? {} : { extensionLiveScreens: application.extensionLiveScreens }),
     ...(application.extensionSettings === undefined ? {} : { extensionSettings: application.extensionSettings }),
     ...(application.extensionDirectoryPicker === undefined ? {} : { extensionDirectoryPicker: application.extensionDirectoryPicker }),
@@ -6436,6 +6438,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const { placement: selected } = request;
       let placement: ExtensionHostUiPlacement;
       if (selected.case === "composerPet" && selected.value) placement = { kind: "composerPet" };
+      else if (selected.case === "pageId" && contract.isExtensionTaskPageId(selected.value)) placement = { kind: "page", id: selected.value };
       else if ((selected.case === "contributionId" || selected.case === "commandId") && contract.isExtensionHostUiId(selected.value)) {
         placement = { kind: selected.case === "commandId" ? "command" : "contribution", id: selected.value };
       } else throw invalidArgument("A declared plugin UI placement is required.");
@@ -6492,6 +6495,28 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const { screens, caller } = liveScreens(context);
       return { closed: await screens.close(request.leaseId, caller) };
     },
+    listExtensionTaskPages: (_request, context) => {
+      const connection = authenticate(context);
+      reconcileExtensionCatalog(dependencies);
+      const pages = dependencies.extensionTaskPages?.list() ?? [];
+      dependencies.connections.fence(connection);
+      return { pages: pages.map(mapExtensionTaskPage) };
+    },
+    updateExtensionTaskPage: (request, context) => {
+      const connection = authenticate(context);
+      if (!dependencies.extensionTaskPages) throw new ConnectError("Plugin task pages are unavailable.", Code.Unimplemented);
+      if (!request.expectedExtensionRevision || !request.expectedPageRevision || !contract.isExtensionTaskPageId(request.pageId)
+        || !request.extensionId || !(request.change.case === "archived" || request.change.case === "markRead" && request.change.value))
+        throw invalidArgument("The original plugin task page and a valid change are required.");
+      reconcileExtensionCatalog(dependencies);
+      dependencies.connections.fence(connection);
+      context.signal.throwIfAborted();
+      try {
+        return { page: mapExtensionTaskPage(dependencies.extensionTaskPages.update(request.extensionId,
+          request.expectedExtensionRevision.value, request.pageId, request.expectedPageRevision.value,
+          request.change.case === "archived" ? request.change.value : "markRead")) };
+      } catch { throw new ConnectError("The original plugin task page changed.", Code.FailedPrecondition); }
+    },
     watchExtensionTaskViews: async function* (request, context) {
       const connection = authenticate(context), dispatcher = dependencies.extensionTaskViews;
       if (!dispatcher) throw new ConnectError("Plugin task views are unavailable.", Code.Unimplemented);
@@ -6500,15 +6525,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const queue = new AsyncEventQueue<ExtensionTaskViewOpen>(signal, 32);
       const assertCurrent = () => { signal.throwIfAborted(); dependencies.connections.fence(connection); };
       const unregister = dispatcher.register({ connectionId: connection.id, focusedSessionId: request.focusedSessionId || undefined,
+        acceptsOwnedTask: request.acceptsOwnedTask,
         assertCurrent, send: event => queue.push(event) });
       const revoke = dependencies.connections.onRevoked(connection.id, () => { unregister(); queue.close(); });
       try {
         yield create(contract.WatchExtensionTaskViewsResponseSchema, {});
         for (let event = await queue.next(); event !== undefined; event = await queue.next()) {
           assertCurrent();
+          try { event.assertCurrent?.(); } catch { continue; }
           yield create(contract.WatchExtensionTaskViewsResponseSchema, { open: create(contract.ExtensionTaskViewOpenSchema, {
             requestId: event.requestId, extensionId: event.extensionId, extensionRevision: toProtoRevision(event.extensionRevision),
-            sessionId: event.sessionId, focus: event.focus
+            sessionId: event.sessionId, focus: event.focus, ownedTask: event.ownedTask === true
           }) });
         }
       } finally { revoke(); unregister(); queue.close(); }
@@ -14068,6 +14095,11 @@ function extensionSearchText(entry: NativeExtensionCatalogDescriptor): string {
   ].join("\n").toLocaleLowerCase("en-US");
 }
 
+function mapExtensionTaskPage(page: ReturnType<NonNullable<ConnectServiceDependencies["extensionTaskPages"]>["update"]>) {
+  return create(contract.ExtensionTaskPageSchema, { extensionId: page.extensionId, extensionRevision: toProtoRevision(page.extensionRevision.value),
+    pageId: page.pageId, pageRevision: toProtoRevision(page.pageRevision.value), title: page.title, hoverText: page.hoverText,
+    preview: page.preview, phase: page.phase, unread: page.unread, archived: page.archived });
+}
 function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor["hostUi"]>,
   permissions: NativeExtensionCatalogDescriptor["permissions"]): contract.ExtensionHostUiDescriptor | undefined {
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
@@ -14085,8 +14117,10 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   }));
   const pet = allowed(contract.EXTENSION_COMPOSER_PET_PERMISSION) ? hostUi.composerPet : undefined;
   const petView = pet && hostUi.views.find(view => view.id === pet.view);
-  if (!contributions.length && !commands.length && !petView) return undefined;
+  const supportsTaskPages = controls && allowed("runtime-managed-tasks") && hostUi.views.some(view => view.scope === "task");
+  if (!contributions.length && !commands.length && !petView && !supportsTaskPages) return undefined;
   return create(contract.ExtensionHostUiDescriptorSchema, {
+    supportsTaskPages,
     contextEnabled: controls && !!hostUi.capabilities?.includes("context") && allowed(contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION),
     contributions,
     commands,
@@ -14303,7 +14337,12 @@ function requireExtensionMainViewAuthority(
     : requireExtensionMutation(dependencies, extensionId, expectedExtensionRevision);
   const taskView = taskSessionId === undefined || hostPlacement ? undefined : extension.taskView;
   const hostUi = hostPlacement === undefined ? undefined : extension.hostUi;
-  const hostView = hostPlacement === undefined ? undefined : extensionHostUiView(hostUi, hostPlacement);
+  const hostView = hostPlacement === undefined ? undefined : hostPlacement.kind === "page" ? (() => {
+    if (taskSessionId !== undefined || !dependencies.extensionTaskPages)
+      throw new ConnectError("A plugin page cannot be bound to a native task.", Code.PermissionDenied);
+    try { return dependencies.extensionTaskPages.view(extension.id, extension.revision, hostPlacement.id); }
+    catch { throw new ConnectError("The original plugin page is unavailable.", Code.PermissionDenied); }
+  })() : extensionHostUiView(hostUi, hostPlacement);
   if (hostPlacement) {
     const permissionId = hostPlacement.kind === "composerPet" ? contract.EXTENSION_COMPOSER_PET_PERMISSION : contract.EXTENSION_HOST_UI_PERMISSION;
     if (!hostView || !extension.permissions.some(permission => permission.id === permissionId && permission.granted)) {
@@ -14312,7 +14351,7 @@ function requireExtensionMainViewAuthority(
     const position = hostPlacement.kind === "contribution" ? hostUi?.contributions.find(item => item.id === hostPlacement.id)?.position : undefined;
     const globalPlacement = hostPlacement.kind === "command" || position === "sidebar.navigation"
       || position === "sidebar.section" || position === "settings.section";
-    if (taskSessionId === undefined && (hostView.scope === "task" || !globalPlacement)) {
+    if (hostPlacement.kind !== "page" && taskSessionId === undefined && (hostView.scope === "task" || !globalPlacement)) {
       throw new ConnectError("The plugin host placement needs its original task.", Code.PermissionDenied);
     }
   }
@@ -15891,6 +15930,7 @@ function mapExtensionMainViewSurface(surface: NativeExtensionMainViewSurface): c
     ...(surface.authority.taskView === undefined ? {} : { taskSessionId: surface.authority.taskView.sessionId }),
     ...(surface.authority.hostUi?.placement.kind === "contribution" ? { hostUiContributionId: surface.authority.hostUi.placement.id } : {}),
     ...(surface.authority.hostUi?.placement.kind === "command" ? { hostUiCommandId: surface.authority.hostUi.placement.id } : {}),
+    ...(surface.authority.hostUi?.placement.kind === "page" ? { hostUiPageId: surface.authority.hostUi.placement.id } : {}),
     composerPet: surface.authority.hostUi?.placement.kind === "composerPet"
   });
 }

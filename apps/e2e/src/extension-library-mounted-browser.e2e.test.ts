@@ -88,6 +88,7 @@ describe("mounted Extension Library main-view bridge", () => {
       .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority",
         "directory", "task-title", "answer"]);
     expect(binding.hostUi?.contextEnabled).toBe(true);
+    expect(binding.hostUi?.supportsTaskPages).toBe(true);
     expect(binding.hostUi?.contributions.at(-1)?.matchRoles).toEqual(["assistant"]);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, sessionId: "unknown-task" }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
@@ -138,6 +139,12 @@ describe("mounted Extension Library main-view bridge", () => {
     await composer.getByRole("button", { name: "Set option two" }).click();
     await approveTool();
     await composer.getByRole("button", { name: "Option two selected" }).waitFor();
+    const pages = () => owner.clients.extension.listExtensionTaskPages({});
+    await expect(fixture.anonymous.extension.listExtensionTaskPages({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const dashboard = (await pages()).pages.find(item => item.title === "Plugin dashboard")!;
+    expect(dashboard).toMatchObject({ unread: true, phase: "completed", extensionId, preview: "One update" });
+    await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, placement: { case: "pageId", value: dashboard.pageId } }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value: "two" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
     await composer.getByRole("combobox", { name: "Plugin priority" }).selectOption("high");
     await approveTool();
@@ -200,6 +207,19 @@ describe("mounted Extension Library main-view bridge", () => {
     const sidebarSlot = page.locator('[data-position="sidebar.section"]');
     const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true }).first();
     if (await openNavigation.isVisible()) await openNavigation.click();
+    const pageList = page.locator(".extension-task-pages");
+    await pageList.getByTitle("Open dashboard").click();
+    const dashboardView = page.getByRole("dialog", { name: "Plugin dashboard", exact: true });
+    const dashboardId = dashboardView.frameLocator("iframe[title='Task controls']").locator("#original-task");
+    await waitFor(() => dashboardId.textContent(), text => text === dashboard.pageId, "isolated plugin page identity");
+    await waitFor(async () => (await pages()).pages.find(item => item.pageId === dashboard.pageId), item => item?.unread === false, "read plugin page");
+    await dashboardView.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(owner.clients.extension.updateExtensionTaskPage({ extensionId, pageId: dashboard.pageId, expectedExtensionRevision: dashboard.extensionRevision,
+      expectedPageRevision: dashboard.pageRevision, change: { case: "archived", value: true } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await pageList.getByRole("button", { name: "Archive task", exact: true }).click();
+    await pageList.getByRole("button", { name: "Archived pages" }).click();
+    await pageList.getByRole("button", { name: "Unarchive task", exact: true }).click();
+    await pageList.getByTitle("Open dashboard").waitFor();
     await sidebarSlot.getByRole("button", { name: "Open package section" }).click();
     await sidebarSlot.frameLocator("iframe[title='Package settings']").getByText("Approved package settings", { exact: true }).waitFor();
     await control.click();

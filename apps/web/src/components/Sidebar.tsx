@@ -3,7 +3,7 @@ import { SidebarScrollAnchor } from "./SidebarScrollAnchor.js";
 import { SidebarLocationContext, useRevealScheduleGroup, useSidebarTaskLocation } from "./sidebar-task-location.js";
 import { useProvisionalTaskPreview } from "../provisional-draft-preview.js";
 import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout.js";
-import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionHostTaskPages, ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -2817,6 +2817,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         />}
         {!searchPopupOpen && props.partnerController && <ExtensionHostUiScope controller={props.partnerController} t={t}>
           <ExtensionHostUiSlot position="sidebar.navigation" t={t} />
+          <ExtensionHostTaskPages t={t} />
         </ExtensionHostUiScope>}
         {!searchPopupOpen && props.partnerController && <ExtensionHostUiScope controller={props.partnerController} t={t}
           session={route.kind === "session" ? props.partnerController.state.snapshot.sessions.find(session =>

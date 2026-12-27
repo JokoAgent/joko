@@ -1,4 +1,4 @@
-import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
+import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
@@ -8447,7 +8447,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const response = await client.openExtensionHostUi({
       extensionId, expectedRevision: { value: expectedRevision }, sessionId, expectedSessionGeneration: generation,
       placement: placement.kind === "composerPet" ? { case: "composerPet", value: true }
-        : { case: placement.kind === "command" ? "commandId" : "contributionId", value: placement.id }
+        : { case: placement.kind === "command" ? "commandId" : placement.kind === "page" ? "pageId" : "contributionId", value: placement.id }
     }, { signal: scope.signal });
     try {
       scope.signal.throwIfAborted();
@@ -8455,7 +8455,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const expected = placement.kind === "contribution" ? placement.id : undefined;
       const surface = mapExtensionMainViewSurface(response.surface);
       if (surface.extensionId !== extensionId || surface.purpose !== "hostUi" || surface.taskSessionId !== sessionId
-        || surface.hostUi?.kind !== placement.kind || response.surface.hostUiContributionId !== expected) {
+        || surface.hostUi?.kind !== placement.kind || response.surface.hostUiContributionId !== expected
+        || placement.kind !== "composerPet" && (surface.hostUi.kind === "composerPet" || surface.hostUi.id !== placement.id)) {
         throw new GatewayError("The host returned a plugin view for a different placement.");
       }
       return surface;
@@ -8465,10 +8466,34 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
   }
 
+  async listExtensionTaskPages(signal: AbortSignal) {
+    const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
+    const { pages } = await client.listExtensionTaskPages({}, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (new Set(pages.map(page => page.pageId)).size !== pages.length || pages.some(page =>
+      !isExtensionTaskPageId(page.pageId) || !page.extensionRevision?.value || !page.pageRevision?.value
+      || !/^extension_[a-f0-9]{32}$/u.test(page.extensionId) || !page.title.trim() || page.title.length > 100
+      || page.hoverText.length > 500 || page.preview.length > 500
+      || !["idle", "running", "needs-interaction", "completed", "error"].includes(page.phase)))
+      throw new GatewayError("The plugin page list is invalid.");
+    return pages;
+  }
+  async updateExtensionTaskPage(page: import("@joko/contracts").ExtensionTaskPage, change: "markRead" | boolean, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
+    const { page: result } = await client.updateExtensionTaskPage({ extensionId: page.extensionId, pageId: page.pageId,
+      expectedExtensionRevision: page.extensionRevision, expectedPageRevision: page.pageRevision,
+      change: change === "markRead" ? { case: "markRead", value: true } : { case: "archived", value: change } }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (!result || result.extensionId !== page.extensionId || result.pageId !== page.pageId
+      || result.extensionRevision?.value !== page.extensionRevision?.value || result.unread
+      || result.archived !== (change === "markRead" ? page.archived : change))
+      throw new GatewayError("The plugin page changed.");
+  }
   async watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
     onOpen: (event: import("./model.js").ExtensionTaskViewOpenView) => void): Promise<void> {
     const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
-    for await (const response of client.watchExtensionTaskViews({ focusedSessionId: focusedSessionId ?? "" }, { signal: scope.signal })) {
+    const acceptsOwnedTask = typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus();
+    for await (const response of client.watchExtensionTaskViews({ focusedSessionId: focusedSessionId ?? "", acceptsOwnedTask }, { signal: scope.signal })) {
       scope.signal.throwIfAborted();
       const event = response.open;
       if (!event) continue;
@@ -8476,6 +8501,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         || !event.extensionRevision?.value || !/^[A-Za-z0-9._:-]{1,512}$/u.test(event.sessionId)) {
         throw new GatewayError("Orchestrator returned an invalid plugin task-view request.");
       }
+      if (event.ownedTask && (!acceptsOwnedTask || event.focus)) continue;
       onOpen({ ...event, extensionRevision: event.extensionRevision.value });
     }
   }
@@ -22308,7 +22334,7 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
     throw new GatewayError("Invalid plugin composer pet.");
   }
   return { contributions, ...(commands.length ? { commands } : {}), ...(pet === undefined ? {} : { composerPet: pet }),
-    ...(value.contextEnabled && { contextEnabled: true as const }) };
+    ...(value.contextEnabled && { contextEnabled: true as const }), ...(value.supportsTaskPages && { supportsTaskPages: true as const }) };
 }
 
 function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): ExtensionMainViewSurfaceView {
@@ -22329,6 +22355,8 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     || surface.hostUiContributionId !== undefined && (!isExtensionHostUiId(surface.hostUiContributionId) || surface.composerPet || surface.settings)
     || surface.hostUiCommandId !== undefined && (!isExtensionHostUiId(surface.hostUiCommandId)
       || surface.composerPet || surface.settings || surface.hostUiContributionId !== undefined)
+    || surface.hostUiPageId !== undefined && (!isExtensionTaskPageId(surface.hostUiPageId) || surface.composerPet || surface.settings
+      || surface.hostUiCommandId !== undefined || surface.hostUiContributionId !== undefined || surface.taskSessionId !== undefined)
     || surface.composerPet && (surface.settings || surface.taskSessionId === undefined)
     || surface.title !== undefined && (surface.title.trim() !== surface.title || surface.title.length === 0 || surface.title.length > 80)) {
     throw new GatewayError("Orchestrator returned an invalid Extension main-view surface.");
@@ -22353,6 +22381,7 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     ...(surface.taskSessionId === undefined ? {} : { purpose: "task" as const, taskSessionId: surface.taskSessionId }),
     ...(surface.hostUiContributionId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "contribution" as const, id: surface.hostUiContributionId } }),
     ...(surface.hostUiCommandId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "command" as const, id: surface.hostUiCommandId } }),
+    ...(surface.hostUiPageId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "page" as const, id: surface.hostUiPageId } }),
     ...(surface.composerPet ? { purpose: "hostUi" as const, hostUi: { kind: "composerPet" as const } } : {}),
     ...(surface.mobileSettings ? { mobileSettings: true as const } : {})
   };

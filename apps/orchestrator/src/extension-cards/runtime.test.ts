@@ -380,7 +380,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(managed.structuredContent?.taskMethods).toEqual([
       "capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel",
       "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker",
-      "listBindings", "setPairingCandidates", "reportStatus", "ensureLane", "listLanes", "archiveLane", "resetLane", "setLaneModel", "imProjects", "imProjectConfig", "confirmImPermission", "followImProject"
+      "listBindings", "setPairingCandidates", "reportStatus", "ensureLane", "listLanes", "archiveLane", "resetLane", "setLaneModel", "imProjects", "imProjectConfig", "confirmImPermission", "followImProject", "open", "archive", "createPage", "updatePage"
     ]);
     const targetMetadata = await provider.callTool("targets", {}, undefined, context);
     expect(targetMetadata.structuredContent).toEqual({ listed: { targets: [{ kind: "task", id: "task", label: "Task", detail: "" }], nextCursor: null }, methods: ["list", "resolve", "send", "cancel"] });

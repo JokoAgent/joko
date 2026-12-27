@@ -1006,7 +1006,7 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
   if (!hostUi) return [];
   const toolActions = hostUi.commands?.some(command => command.tool) || hostUi.contributions.some(control => control.tool);
   return [
-    ...(hostUi.contributions.length || hostUi.commands?.length ? [{
+    ...(hostUi.contributions.length || hostUi.commands?.length || hostUi.views.some(view => view.scope === "task") ? [{
       id: EXTENSION_HOST_UI_PERMISSION, label: "Plugin controls · 插件控件",
       description: toolActions
         ? "Shows controls that can list choices for this task and run declared plugin tools when selected. · 允许插件在当前任务显示选项，选中时运行声明的工具。"

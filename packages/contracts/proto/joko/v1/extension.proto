@@ -722,6 +722,8 @@ message ExtensionMainViewSurface {
   optional string host_ui_contribution_id = 15;
   bool composer_pet = 16;
   optional string host_ui_command_id = 17;
+  // Independent page task owned by this package. This is never a native Session ID.
+  optional string host_ui_page_id = 18;
 }
 
 message ExtensionFormOption {
@@ -844,6 +846,7 @@ message ExtensionHostUiDescriptor {
   repeated ExtensionHostUiCommand commands = 3;
   // Only for the selected local message or tool display with separate consent.
   bool context_enabled = 4;
+  bool supports_task_pages = 5;
 }
 
 message ExtensionHostUiCommand {
@@ -970,6 +973,21 @@ message ExtensionTaskViewOpen {
   Revision extension_revision = 3;
   string session_id = 4;
   bool focus = 5;
+  // Only for a caller which advertised foreground navigation support.
+  bool owned_task = 6;
+}
+
+message ExtensionTaskPage {
+  string extension_id = 1;
+  Revision extension_revision = 2;
+  string page_id = 3;
+  Revision page_revision = 4;
+  string title = 5;
+  string hover_text = 6;
+  string preview = 7;
+  string phase = 8;
+  bool unread = 9;
+  bool archived = 10;
 }
 
 message ExtensionCatalogSnapshot {

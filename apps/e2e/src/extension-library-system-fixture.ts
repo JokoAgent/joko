@@ -328,7 +328,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             ...(liveScreens && { runtime: { html: "runtime/index.html", tools: [], liveScreens: true } }),
             ...(cardFixtureUri && { runtime: { html: "runtime/index.html", card: {},
               tools: [{ name: "publish_card", description: "Publish a workspace card", inputSchema: { type: "object" }, readOnly: true }] } }),
-            ...(hostUi && { runtime: { html: "runtime/index.html",
+            ...(hostUi && { runtime: { html: "runtime/index.html", tasks: {},
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
               capabilities: ["context"],
@@ -400,6 +400,10 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args }) => {
     : args.scope === "priority" && args.value === "high" ? "High priority"
     : args.scope === "command" && args.value === undefined ? "Task confirmed" : null;
   if (!title) return { ok: false };
+  if (args.scope === "fixed") {
+    const page = await joko.tasks.createPage({ requestKey: "dashboard", title: "Plugin dashboard", viewId: "task-view" });
+    await joko.tasks.updatePage({ taskId: page.taskId, preview: "One update", hoverText: "Open dashboard", phase: "completed", unread: true });
+  }
   active.set(sessionId, title);
   return { ok: true, result: { completed: true } };
 });

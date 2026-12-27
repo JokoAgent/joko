@@ -57,6 +57,7 @@ export function ExtensionMainViewPage({
   petActivity,
   petEvent,
   onPetReady,
+  onTaskPageReady,
   onOpenLibrary
 }: {
   readonly controller: AppController;
@@ -78,6 +79,7 @@ export function ExtensionMainViewPage({
   readonly petActivity?: "idle" | "running" | "waiting" | "failed";
   readonly petEvent?: { readonly kind: "tap" | "menu"; readonly itemId?: string };
   readonly onPetReady?: (ready: boolean) => void;
+  readonly onTaskPageReady?: () => void;
   readonly onOpenLibrary?: () => void;
 }) {
   const hostUiKind = hostUi?.kind;
@@ -163,6 +165,10 @@ export function ExtensionMainViewPage({
   }, [frameLoaded, onPetReady, pet, state.phase]);
 
   useEffect(() => {
+    if (hostUiKind === "page" && state.phase === "ready" && frameLoaded && surfaceRef.current === state.surface) onTaskPageReady?.();
+  }, [hostUiKind, frameLoaded, state, onTaskPageReady]);
+
+  useEffect(() => {
     setSettingsOperation(undefined); setSettingsOperationNotice(undefined); setCheckingSettingsOperation(false); setCompletedDirectoryOperation(false); settingsChecking.current = undefined;
     if (!settings) return;
     const abort = new AbortController(); let active = true;
@@ -227,6 +233,7 @@ export function ExtensionMainViewPage({
       const placement = hostUiKind === "composerPet" ? { kind: "composerPet" as const }
         : hostUiKind === undefined || hostUiId === undefined ? undefined : { kind: hostUiKind, id: hostUiId };
       const approved = placement?.kind === "composerPet" ? extension?.hostUi?.composerPet !== undefined
+        : placement?.kind === "page" ? taskSessionId === undefined && extension?.hostUi?.supportsTaskPages
         : placement?.kind === "command" ? extension?.hostUi?.commands?.some(item => item.commandId === hostUiId)
           : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiId && !item.status);
       if (extension === undefined || extension.id !== extensionId || (settings

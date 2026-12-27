@@ -2,7 +2,7 @@
 
 import { Code, ConnectError } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
-import { EXTENSION_LIBRARY_FILE_NOT_FOUND, ErrorInfoSchema, type ExtensionSettingsCall, type ExtensionSettingsHost } from "@joko/contracts";
+import { EXTENSION_LIBRARY_FILE_NOT_FOUND, ErrorInfoSchema, ExtensionTaskPageSchema, RevisionSchema, type ExtensionSettingsCall, type ExtensionSettingsHost } from "@joko/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -23,7 +23,7 @@ import {
   EXTENSION_LIBRARY_BRIDGE_RESPONSE
 } from "../extension-library-bridge.js";
 import { ExtensionMainViewPage, sameExtensionMainViewSurface } from "./ExtensionMainViewPage.js";
-import { ExtensionBodyDisplay, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
+import { ExtensionBodyDisplay, ExtensionHostTaskPages, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
 import { extensionSettingsProfilePin, parsePendingExtensionSettingsOperation } from "../extension-settings-operation.js";
 
 const EXTENSION_A = "extension_0123456789abcdef0123456789abcdef";
@@ -47,6 +47,55 @@ afterEach(async () => {
 });
 
 describe("Extension main view", () => {
+  it("shows page tasks separately, marks read only on load and retires a stale page on archive or revocation", async () => {
+    const extension: ExtensionCatalogEntryView = { ...readyExtension(EXTENSION_A, "Dashboard"),
+      hostUi: { supportsTaskPages: true, contributions: [] } };
+    const pageId = "plugin-page-" + "a".repeat(64);
+    const surface = { ...mainViewSurface(extension), purpose: "hostUi" as const, hostUi: { kind: "page" as const, id: pageId } };
+    const open = vi.fn(async () => surface);
+    let page = create(ExtensionTaskPageSchema, { extensionId: extension.id, extensionRevision: { value: 7n }, pageId, pageRevision: { value: 8n },
+      title: "Dashboard task", hoverText: "Hover", preview: "Summary", unread: true, phase: "running" });
+    const update = vi.fn<NonNullable<AppController["updateExtensionTaskPage"]>>(async (original, change) => {
+      expect(original).toBe(page);
+      page = create(ExtensionTaskPageSchema, { ...page, unread: false, archived: change === true, pageRevision: create(RevisionSchema, { value: page.pageRevision!.value + 1n }) });
+    });
+    const controller = controllerFor({ state: {
+      activeProfile: { id: "original", serverId: "local", origin: "https://orchestrator.example/" },
+      connectionGeneration: 1, connectionState: "connected", snapshot: { extensions: [extension], extensionCatalogRevision: 7n }
+    } as unknown as AppController["state"], getExtension: async () => catalog(extension),
+    listExtensionTaskPages: async () => [page, create(ExtensionTaskPageSchema, { ...page, pageId: "other", title: "Stale", extensionRevision: create(RevisionSchema, { value: 6n }) })],
+    updateExtensionTaskPage: update, openExtensionHostUi: open, closeExtensionMainView: vi.fn(async () => true) });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const t = (key: string) => key;
+    const render = async (enabled: boolean) => {
+      await act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t} enabled={enabled}>
+        <ExtensionHostTaskPages t={t} />
+      </ExtensionHostUiScope>));
+      await settle();
+    };
+    await render(true);
+    expect(document.body.textContent).toContain("Summary");
+    expect(document.body.textContent).not.toContain("Stale");
+    const press = async (name: string) => {
+      await act(async () => [...document.querySelectorAll("button")].find(node => node.textContent?.includes(name))!.click());
+      await settle();
+    };
+    await press("Dashboard task");
+    expect(open).toHaveBeenCalledWith(EXTENSION_A, 7n, surface.hostUi, undefined, expect.any(AbortSignal), undefined);
+    expect(update).not.toHaveBeenCalled();
+    await act(async () => { document.querySelector("iframe")!.dispatchEvent(new Event("load")); });
+    await settle();
+    expect(update.mock.calls[0]?.[1]).toBe("markRead");
+    await press("session.archive");
+    expect(update.mock.calls[1]?.[1]).toBe(true);
+    expect(document.querySelector("iframe")).toBeNull();
+    await press("extensions.pages.archived");
+    await press("session.unarchive");
+    expect(update.mock.calls[2]?.[1]).toBe(false);
+    await render(false);
+    expect(document.body.textContent).not.toContain("Dashboard task");
+  });
   it.each([false, true])("sends a selected message once to the verified task frame only with separate context permission (%s)", async consent => {
     const body = { contributionId: "body", title: "Display", position: "message.body" as const, taskScoped: true,
       inline: false, status: false, match: { roles: ["assistant"] } };

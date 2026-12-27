@@ -15020,6 +15020,36 @@ export class SessionHost {
     return this.#prepareTaskArchive(stored, "idle-archive:", task => this.canArchiveIdleTask(task) && stillIdle(task));
   }
 
+  /** The plugin owner is checked before native close and again at the durable
+   * transition. A plugin cannot close a task now used by a different service. */
+  async setExtensionTaskArchived(stored: StoredSession, archived: boolean, assertCurrent: () => void): Promise<boolean> {
+    const eligible = (current: StoredSession) => {
+      assertCurrent();
+      const task = current.descriptor, { id } = task;
+      const store = this.#store, target = store.getTarget(task.targetId), objective = store.findObjective(id);
+      if (current.revision !== stored.revision || task.archived === archived || task.deletedAt !== undefined || task.remoteWorkspace
+        || task.pinned || task.snooze || task.worktree || task.derivationOrigin?.sideChat || task.backendId !== stored.descriptor.backendId
+        || store.sessionCreationServiceKind(id) !== undefined || !isExtensionTaskControlled(store, id) || store.findSessionRuntimePolicy(id)
+        || !target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target) || isPersonalDevelopmentTarget(target)
+        || store.findActiveCollaborationGoalByLeadSession(id) || store.findCollaborationWorkerBySession(id)
+        || store.findMessagingConversationBySessionId(id) || store.hasAdmittedTaskGuestInput(id)
+        || this.#partnerSessionPolicy(id) || store.readSessionArchiveSchedules(id).count || objective && objective.status !== "complete"
+        || new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active")
+        || this.#sessionLifecycleFences.has(id) || this.#sessionLifecycleBackendAdmissions.has(id)
+        || store.findPendingSessionLifecycleCleanup(id) || store.findPendingScheduleDeletionCleanupForSession(id)
+        || store.findPendingContextRebuild(id) || this.#runtimeHandoffs.read(id)?.pending
+        || store.listInteractions({ sessionId: id, status: "open", limit: 1 }).length || store.hasActiveSessionBackgroundTasks(id))
+        return false;
+      return this.canEnterSessionArchive(id);
+    };
+    if (archived) return (await this.#prepareTaskArchive(stored, "extension-archive:", eligible))?.() !== undefined;
+    return this.#store.transaction(store => {
+      if (!eligible(store.getSession(stored.descriptor.id))) return false;
+      store.updateSession(stored.descriptor.id, { archived: false }, stored.revision);
+      return true;
+    });
+  }
+
   async prepareHelperTaskArchive(stored: StoredSession, assertCurrent: () => void) {
     return this.#prepareTaskArchive(stored, "helper-archive:", current => {
       assertCurrent();

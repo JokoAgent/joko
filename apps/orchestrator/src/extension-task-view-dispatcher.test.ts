@@ -23,6 +23,24 @@ it("keeps task pages separate, supports a side-effect-free peek and requires a r
   expect(f.dispatcher.request("plugin", "original", { sessionId: "task-b" })).toMatchObject({ ok: false, errorCode: "HOST_NOT_READY" });
 });
 
+it("sends owned task navigation only to a single current foreground receiver and fences late delivery", () => {
+  const f = fixture(), send = vi.fn((_event: ExtensionTaskViewOpen) => true);
+  const input = { extensionId: "plugin", extensionRevision: 7n, sessionId: "task-a", assertCurrent: () => {} };
+  f.dispatcher.register({ connectionId: "legacy", assertCurrent: () => {}, send });
+  expect(f.dispatcher.openOwned(input)).toBe(false);
+  const stop = f.dispatcher.register({ connectionId: "one", focusedSessionId: "task-b", acceptsOwnedTask: true, assertCurrent: () => {}, send });
+  const remove = f.dispatcher.register({ connectionId: "two", focusedSessionId: "task-a", acceptsOwnedTask: true, assertCurrent: () => {}, send });
+  expect(f.dispatcher.openOwned(input)).toBe(false);
+  remove();
+  expect(f.dispatcher.openOwned({ ...input, sourceSessionId: "task-a" })).toBe(false);
+  expect(f.dispatcher.openOwned({ ...input, sourceSessionId: "task-b" })).toBe(true);
+  expect(send).toHaveBeenCalledOnce();
+  const sent = send.mock.calls[0]![0];
+  expect(sent).toMatchObject({ sessionId: "task-a", ownedTask: true, focus: false, extensionRevision: 7n });
+  sent.assertCurrent!();
+  stop();
+  expect(() => sent.assertCurrent!()).toThrow();
+});
 it("requires an explicit target when clients have different foreground tasks", () => {
   const f = fixture();
   for (const session of ["task-a", "task-b"]) f.dispatcher.register({ connectionId: session, focusedSessionId: session, assertCurrent: () => {}, send: () => true });

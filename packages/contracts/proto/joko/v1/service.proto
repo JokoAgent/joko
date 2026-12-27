@@ -603,6 +603,8 @@ service ExtensionService {
   rpc SendExtensionLiveScreenInput(SendExtensionLiveScreenInputRequest) returns (SendExtensionLiveScreenInputResponse);
   rpc CloseExtensionLiveScreen(CloseExtensionLiveScreenRequest) returns (CloseExtensionLiveScreenResponse);
   rpc WatchExtensionTaskViews(WatchExtensionTaskViewsRequest) returns (stream WatchExtensionTaskViewsResponse);
+  rpc ListExtensionTaskPages(ListExtensionTaskPagesRequest) returns (ListExtensionTaskPagesResponse);
+  rpc UpdateExtensionTaskPage(UpdateExtensionTaskPageRequest) returns (UpdateExtensionTaskPageResponse);
   rpc OpenExtensionSettings(OpenExtensionSettingsRequest) returns (OpenExtensionSettingsResponse);
   // Requires the committed native Desktop host authorization in addition to the connection.
   rpc SetDesktopExtensionHostLocale(SetDesktopExtensionHostLocaleRequest) returns (SetDesktopExtensionHostLocaleResponse);
@@ -3266,6 +3268,7 @@ message OpenExtensionHostUiRequest {
     string contribution_id = 4;
     bool composer_pet = 5;
     string command_id = 6;
+    string page_id = 8;
   }
   optional uint64 expected_session_generation = 7;
 }
@@ -3332,7 +3335,22 @@ message CloseExtensionLiveScreenResponse { bool closed = 1; }
 message WatchExtensionTaskViewsRequest {
   // Captured from this UI instance; an empty value means no foreground Task.
   string focused_session_id = 1;
+  // Advertised only by a visible main task window with keyboard focus.
+  bool accepts_owned_task = 2;
 }
+message ListExtensionTaskPagesRequest {}
+message ListExtensionTaskPagesResponse { repeated ExtensionTaskPage pages = 1; }
+message UpdateExtensionTaskPageRequest {
+  string extension_id = 1;
+  Revision expected_extension_revision = 2;
+  string page_id = 3;
+  Revision expected_page_revision = 4;
+  oneof change {
+    bool mark_read = 5;
+    bool archived = 6;
+  }
+}
+message UpdateExtensionTaskPageResponse { ExtensionTaskPage page = 1; }
 message WatchExtensionTaskViewsResponse {
   // An empty response acknowledges registration without opening a page.
   optional ExtensionTaskViewOpen open = 1;

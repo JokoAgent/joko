@@ -24,11 +24,14 @@ export interface ExtensionTaskViewOpen {
   readonly extensionRevision: bigint;
   readonly sessionId: string;
   readonly focus: boolean;
+  readonly ownedTask?: true;
+  readonly assertCurrent?: () => void;
 }
 
 interface Viewer {
   readonly connectionId: string;
   readonly focusedSessionId?: string;
+  readonly acceptsOwnedTask?: boolean;
   readonly assertCurrent: () => void;
   readonly send: (event: ExtensionTaskViewOpen) => boolean;
 }
@@ -77,6 +80,27 @@ export class ExtensionTaskViewDispatcher {
       if (this.#viewers.get(key) !== viewer) throw new Error("The original foreground task changed.");
     });
     return () => { this.#viewers.delete(key); };
+  }
+
+  /** Navigation to a plugin-owned task is distinct from opening an inspector.
+   * Never broadcast it, guess between devices or wake a background window. */
+  openOwned(input: { extensionId: string; extensionRevision: bigint; sessionId: string; sourceSessionId?: string; assertCurrent: () => void }) {
+    input.assertCurrent();
+    if (!this.options.taskAvailable(input.extensionId, input.sessionId)) return false;
+    const candidates = [...this.#viewers.values()].filter(viewer => {
+      if (!viewer.acceptsOwnedTask || input.sourceSessionId && input.sourceSessionId !== viewer.focusedSessionId) return false;
+      try { viewer.assertCurrent(); return true; } catch { return false; }
+    });
+    if (candidates.length !== 1) return false;
+    const viewer = candidates[0]!;
+    const assertCurrent = () => {
+      viewer.assertCurrent(); input.assertCurrent();
+      if (![...this.#viewers.values()].includes(viewer) || !this.options.taskAvailable(input.extensionId, input.sessionId))
+        throw new Error("The original plugin task or window closed.");
+    };
+    assertCurrent();
+    return viewer.send({ requestId: randomUUID(), extensionId: input.extensionId, extensionRevision: input.extensionRevision,
+      sessionId: input.sessionId, focus: false, ownedTask: true, assertCurrent });
   }
 
   request(extensionId: string, installationKey: string, payload: unknown, origin: ExtensionTaskViewOrigin = {}): ExtensionTaskViewResult {

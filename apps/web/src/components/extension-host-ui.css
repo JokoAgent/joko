@@ -51,6 +51,40 @@
   font-size: var(--text-12);
 }
 
+.extension-task-pages__row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+.extension-task-pages__row > button:first-child {
+  display: grid;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+}
+
+.extension-task-pages__row > button > :is(span, small) {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.extension-task-pages__row small {
+  color: var(--text-soft);
+  font-size: var(--text-11);
+}
+
+@media (any-hover: hover) {
+  .extension-task-pages__row > button:first-child:not(:disabled):hover {
+    background: var(--sidebar-item-hover);
+  }
+}
+
 .extension-host-slot[data-position="composer.toolbar"] {
   flex: 1 1 100%;
 }

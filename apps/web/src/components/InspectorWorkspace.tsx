@@ -65,7 +65,10 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
   const commit = useCallback((change: (value: InspectorLayoutPreferences) => InspectorLayoutPreferences): void => {
     const next = updateInspectorLayout(owner, change); preferencesRef.current = next; setPreferences(next);
   }, [owner]);
-  const hasTaskViews = snapshot.extensions.some(extensionTaskViewReady);
+  const managesTasks = (entry: ExtensionCatalogEntryView) => entry.installed && entry.enabled && entry.owner.kind === "resource"
+    && (entry.setup.state === "ready" || entry.setup.state === "notRequired")
+    && entry.permissions.some(item => item.id === "runtime-managed-tasks" && item.granted);
+  const hasTaskViews = snapshot.extensions.some(entry => extensionTaskViewReady(entry) || managesTasks(entry));
   const focusedTaskId = session?.remoteWorkspace === undefined ? session?.id : undefined;
   const connected = controller.state.connectionState === "connected";
   const connectionGeneration = controller.state.connectionGeneration;
@@ -85,6 +88,12 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
         const live = current.current;
         const extension = live.snapshot.extensions.find(entry => entry.id === event.extensionId && entry.revision === event.extensionRevision);
         const task = live.snapshot.sessions.find(item => item.id === event.sessionId);
+        if (event.ownedTask) {
+          if (!event.focus && extension && managesTasks(extension) && document.visibilityState === "visible" && document.hasFocus()
+            && task && !task.archived && !task.hidden && !task.remoteWorkspace && live.controller.state.sessionAccess?.role !== "guest")
+            live.controller.navigate({ kind: "session", sessionId: task.id });
+          return;
+        }
         if (!extensionTaskViewReady(extension) || !task || task.createdAt === undefined || task.archived || task.hidden || task.remoteWorkspace) return;
         const view = { sessionId: task.id, sessionCreatedAt: task.createdAt, extensionIdentity: inspectorExtensionIdentity(extension), selected: true };
         commit(value => ({ ...value, taskViews: [...(value.taskViews ?? []).filter(item => inspectorTaskViewKey(item) !== inspectorTaskViewKey(view)).map(item =>

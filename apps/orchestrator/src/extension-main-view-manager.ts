@@ -3,7 +3,7 @@ import { PluginViewRetention } from "./plugin-view-retention.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { extensionSettingsSdkSource } from "@joko/contracts";
+import { extensionSettingsSdkSource, isExtensionTaskPageId } from "@joko/contracts";
 
 import { extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionLibraryDescriptor, type ExtensionMainViewDescriptor, type ExtensionTaskViewDescriptor, type ExtensionSettingsDescriptor, type ExtensionRoutineEventsDescriptor, type ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
 import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
@@ -290,7 +290,9 @@ export class ExtensionMainViewManager {
         const publisher = input.authority.routineEvents;
         const runtime = input.authority.runtime;
         const hostUi = input.authority.hostUi;
-        const hostView = hostUi === undefined ? undefined : extensionHostUiView(extension?.hostUi, hostUi.placement);
+        const hostView = hostUi === undefined ? undefined : hostUi.placement.kind === "page"
+          ? extension?.hostUi?.views.find(view => view.id === hostUi.viewId && view.scope === "task" && extension.runtime?.tasks)
+          : extensionHostUiView(extension?.hostUi, hostUi.placement);
         const declarationMatches = input.authority.settings !== undefined
           ? sameSettings(extension?.settings, input.authority.settings)
           : hostUi !== undefined ? hostView?.id === hostUi.viewId && hostView.scope === hostUi.scope
@@ -337,6 +339,10 @@ export class ExtensionMainViewManager {
           ...(settingsBridgeScript === undefined ? {} : { settingsBridgeScript }),
           ...(hostUi?.placement.kind === "composerPet" ? { taskContextScript: Buffer.from(`(() => {
             addEventListener("load", () => parent.postMessage({ type: "joko:composer-pet-ready", surfaceId: ${JSON.stringify(id)} }, "*"), { once: true });
+          })();`, "utf8") }
+          : hostUi?.placement.kind === "page" ? { taskContextScript: Buffer.from(`(() => {
+            const taskContext = Object.freeze({ sessionId: ${JSON.stringify(hostUi.placement.id)} });
+            Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
           })();`, "utf8") }
           : input.authority.taskView === undefined || hostUi?.scope === "global" ? {}
           : hostUi?.contextEnabled ? { taskContextScript: Buffer.from(`(() => {
@@ -768,7 +774,10 @@ function validateAuthority(authority: ExtensionMainViewAuthority): void {
     || authority.mainView.title !== authority.settings.title)
     || authority.mobileSettings !== undefined && authority.settings === undefined) throw new Error("Extension settings authority is invalid.");
   if (authority.hostUi && (authority.settings || authority.runtime || authority.routineEvents || authority.library || authority.form
-    || authority.hostUi.scope === "task" && !authority.taskView
+    || (authority.hostUi.placement.kind === "page"
+      ? !isExtensionTaskPageId(authority.hostUi.placement.id) || authority.hostUi.scope !== "task"
+        || authority.taskView !== undefined || authority.hostUi.contextEnabled
+      : authority.hostUi.scope === "task" && !authority.taskView)
     || (authority.hostUi.taskGeneration === undefined) !== (authority.taskView === undefined)
     || authority.hostUi.taskGeneration !== undefined && (!Number.isSafeInteger(authority.hostUi.taskGeneration) || authority.hostUi.taskGeneration < 0))) {
     throw new Error("Extension host view authority is invalid.");

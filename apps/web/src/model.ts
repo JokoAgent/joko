@@ -4789,6 +4789,7 @@ export type ExtensionMainViewIconView =
 
 export interface ExtensionHostUiView {
   readonly contextEnabled?: true;
+  readonly supportsTaskPages?: true;
   readonly contributions: readonly {
     readonly contributionId: string;
     readonly title: string;
@@ -4869,6 +4870,7 @@ export interface ExtensionSettingsApi {
 }
 
 export interface ExtensionTaskViewOpenView {
+  readonly ownedTask?: boolean;
   readonly requestId: string;
   readonly extensionId: string;
   readonly extensionRevision: bigint;
@@ -7428,6 +7430,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string } | undefined>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
     sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView>;
+  listExtensionTaskPages?(signal: AbortSignal): Promise<readonly import("@joko/contracts").ExtensionTaskPage[]>;
+  updateExtensionTaskPage?(page: import("@joko/contracts").ExtensionTaskPage, change: "markRead" | boolean, signal: AbortSignal): Promise<void>;
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
     onOpen: (event: ExtensionTaskViewOpenView) => void): Promise<void>;
   getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true | "hidden" | "resume", interactionAgeMs?: number): Promise<ExtensionMainViewSurfaceView>;
