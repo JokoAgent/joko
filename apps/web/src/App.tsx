@@ -104,6 +104,7 @@ import { promptRecommendationOwnerKey, promptRecommendationStore } from "./promp
 import { visionBridgeToastStore } from "./vision-bridge-toast-store.js";
 import { useDocumentForeground } from "./document-foreground.js";
 import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion } from "./schedule-deletion.js";
+import { ComputerDriverNotice, driverNoticeMatches } from "./components/ComputerDriverNotice.js";
 import { SessionNotificationTracker, shouldDispatchSessionNotifications } from "./session-notifications.js";
 import { hasUnrecoveredScheduleFailure, ScheduleNotificationTracker } from "./schedule-notifications.js";
 import { projectDesktopNotificationTitle } from "./desktop-notification-projection.js";
@@ -938,11 +939,17 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }
       setDeviceReview(undefined);
       setPortableImportRequest(undefined);
+      const driver = navigation.kind === "settings" ? navigation.driver : undefined;
+      if (driver && !driverNoticeMatches(controllerRef.current.state, driver)) {
+        void api.acknowledge({ documentOccurrence: delivery.documentOccurrence, deliveryOccurrence: delivery.deliveryOccurrence }).catch(() => undefined);
+        return;
+      }
       const expectedHash = desktopDeepLinkRouteHash(navigation);
       const route = desktopDeepLinkAppRoute(navigation);
       const sourceNavigationRevision = controllerRef.current.state.navigationRevision ?? 0;
       const isCurrent = (): boolean => active && !signal.aborted
         && desktopDeepLinkRendererOccurrenceRef.current === rendererOccurrence
+        && (!driver || driverNoticeMatches(controllerRef.current.state, driver))
         && (controllerRef.current.state.navigationRevision ?? 0) === sourceNavigationRevision;
       setPendingDesktopDeepLinkDelivery({
         kind: "route",
@@ -2881,6 +2888,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       </div>
     )}
     <div className="app-banners">
+      {!auxiliaryApplicationWindow && <ComputerDriverNotice controller={controller} t={t} />}
       {connectionOwner && !state.sessionAccess && state.taskSource?.kind !== "joined" && !state.machineRouteHandoffPending
         && <MergedTaskArchive key={connectionOwner} controller={controller} t={t} runAction={runAction}
           viewed={activeSession && !directedBackgroundTask

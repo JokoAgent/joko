@@ -17,6 +17,21 @@ class FakeNotification extends EventEmitter implements NativeDesktopNotification
 }
 
 describe("Desktop notifications", () => {
+  it("accepts only a bounded driver receipt for the computer permission settings route", () => {
+    const driver = { profileId: "home", deviceId: "device", serverId: "main", serviceGeneration: "4", connectionGeneration: 2, version: "1.3.0", at: 123 };
+    const navigation = { kind: "settings", section: "automation", driver };
+    const parsed = parseDesktopNotification({ title: "Driver", body: "Permissions", navigation });
+    expect(parsed.navigation).toEqual(navigation);
+    driver.version = "1.4.0";
+    expect(parsed.navigation).toMatchObject({ driver: { version: "1.3.0" } });
+    for (const invalid of [{ ...navigation, section: "providers" }, { ...navigation, sessionId: "session" },
+      ...[{ version: "1.4.0\nInjected" }, { at: 0 }, { connectionGeneration: -1 }, { deviceId: "" }, { profileId: "" },
+        { serverId: "a".repeat(257) }, { serviceGeneration: "4.5" }, { token: "secret" }]
+        .map(patch => ({ ...navigation, driver: { ...driver, ...patch } }))]) {
+      expect(() => parseDesktopNotification({ title: "Driver", body: "Permissions", navigation: invalid })).toThrow();
+    }
+  });
+
   it("carries a bounded current native entry token for remote notification focus", () => {
     const navigation = { kind: "nativeTask", sessionId: "node/session", entryToken: "exact-source-run-phase" };
     expect(parseDesktopNotification({ title: "Task · Computer", body: "Done", navigation }).navigation).toEqual(navigation);

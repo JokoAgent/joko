@@ -531,6 +531,17 @@ function ComputerAutomationCard({ controller, settings, runAction, onSuccess, t 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [pending, runPendingComputerAction] = usePendingRunAction(runAction);
   const [driverUpdatePending, setDriverUpdatePending] = useState(false);
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const focusDriver = () => {
+      if (window.location.hash !== "#/settings/automation?focus=computer") return;
+      card.current?.focus({ preventScroll: true });
+      card.current?.scrollIntoView?.({ block: "nearest" });
+    };
+    focusDriver();
+    window.addEventListener("hashchange", focusDriver);
+    return () => window.removeEventListener("hashchange", focusDriver);
+  }, []);
   const [activity, setActivity] = useState<"idle" | "checking" | "installing" | "authorizing" | "updating">("idle");
   const joinedUpdate = useRef(false);
   const cancelPermissionGrant = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -606,7 +617,8 @@ function ComputerAutomationCard({ controller, settings, runAction, onSuccess, t 
   }, [controller, settings.updateInProgress, driverUpdatePending]);
 
   return (
-    <div className="automation-card-stack" data-automation-card="computer">
+    <div className="automation-card-stack" data-automation-card="computer" ref={card} tabIndex={-1}
+      role="group" aria-label={t("settings.automationComputer")}>
       <article className={cx("automation-card", !supported && "automation-card--unavailable")}>
         <header className="automation-card__header">
           <span className="automation-card__icon" aria-hidden="true"><MonitorCog /></span>

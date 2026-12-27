@@ -9,6 +9,7 @@ import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
 import { emptySnapshot, type AppSnapshot } from "../model.js";
 import { AutomationSettings, validateBrowserServiceSettings } from "./AutomationSettings.js";
+import { ComputerDriverNotice, driverNoticeMatches } from "./ComputerDriverNotice.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 const roots: Root[] = [];
@@ -385,6 +386,59 @@ describe("AutomationSettings", () => {
     expect(container.textContent).toContain("New version v0.8.0 available");
     await act(async () => buttonWithText(container, "Update").click());
     expect(controller.updateComputerAutomationDriver).toHaveBeenCalledWith(false);
+  });
+
+  it("targets a new permission loss on the active desktop once and rechecks the owner and exact receipt on navigation", async () => {
+    const notify = vi.fn(async (_value: Parameters<NonNullable<Window["jokoDesktop"]>["notify"]>[0]) => undefined);
+    vi.stubGlobal("jokoDesktop", { capabilities: ["notifications.session"], notify });
+    const base = controllerFixture();
+    const profile = { id: "local", serverId: "main", deviceId: "original", managedLocal: true, name: "Desktop", origin: "https://local" };
+    const navigate = vi.fn<AppController["navigate"]>();
+    const driver = { fromVersion: "0.6.1", version: "0.7.0", at: 123_000, permissionsNeedAttention: true };
+    const value = snapshot({ lastAutoUpdate: driver });
+    const computer = { ...value.settings.computerAutomation, daemonRunning: true };
+    const current = { ...base.state, route: { kind: "session" as const }, activeProfile: profile, connectionGeneration: 7,
+      snapshot: { ...value, generation: 4n, settings: { ...value.settings, computerAutomation: computer } } };
+    const controller = { ...base, state: current, navigate };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const show = (state: AppController["state"]) => act(async () => root.render(
+      <ComputerDriverNotice controller={{ ...controller, state }} t={(key, values) => translate("en", key, values)} />
+    ));
+    const changed = (patch: Partial<typeof value.settings.computerAutomation>) => ({ ...current, snapshot: { ...current.snapshot,
+      settings: { ...current.snapshot.settings, computerAutomation: { ...computer, ...patch } } } });
+    await show(changed({ lastAutoUpdate: undefined }));
+    await show(current);
+    await show(current);
+    expect(notify).toHaveBeenCalledOnce();
+    const notice = notify.mock.calls[0]?.[0].navigation;
+    if (notice?.kind !== "settings") throw new Error("Missing driver notification.");
+    expect(notice).toEqual({ kind: "settings", section: "automation", driver: {
+      profileId: "local", deviceId: "original", serverId: "main", connectionGeneration: 7, serviceGeneration: "4", version: "0.7.0", at: 123_000
+    } });
+    expect(driverNoticeMatches(current, notice.driver)).toBe(true);
+    for (const invalid of [{ ...current, connectionGeneration: 8 }, { ...current, snapshot: { ...current.snapshot, generation: 5n } },
+      { ...current, activeProfile: { ...profile, deviceId: "other" } },
+      { ...current, activeProfile: { ...profile, id: "other" } }, { ...current, activeProfile: { ...profile, managedLocal: false } },
+      changed({ lastAutoUpdate: { ...driver, at: 123_001 } }), changed({ lastAutoUpdate: { ...driver, permissionsNeedAttention: false } }),
+      changed({ driverVersion: "1.0.0" }), changed({ ready: true }), changed({ daemonRunning: false })]) {
+      expect(driverNoticeMatches(invalid, notice.driver)).toBe(false);
+    }
+    await act(async () => buttonWithText(container, "Review permissions").click());
+    expect(navigate).toHaveBeenCalledWith({ kind: "settings" },
+      expect.objectContaining({ exactHash: "#/settings/automation?focus=computer" }));
+    const currentOnClick = navigate.mock.calls[0]?.[1]?.isCurrent;
+    expect(currentOnClick?.()).toBe(true);
+    await show(changed({ ready: true }));
+    expect(currentOnClick?.()).toBe(false);
+    expect(container.textContent).toBe("");
+    expect(base.requestComputerAutomationPermission).not.toHaveBeenCalled();
+    window.history.replaceState(null, "", "#/settings/automation?focus=computer");
+    const page = await render(controller, current.snapshot);
+    expect(document.activeElement).toBe(page.querySelector('[data-automation-card="computer"]'));
+    expect(base.requestComputerAutomationPermission).not.toHaveBeenCalled();
   });
 
   it("shows an automatic update only for the installed driver and follows uncached background progress", async () => {

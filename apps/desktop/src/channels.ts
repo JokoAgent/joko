@@ -680,6 +680,16 @@ export function isDesktopDeepLinkSettingsSection(value: unknown): value is Deskt
   return typeof value === "string" && (DESKTOP_DEEP_LINK_SETTINGS_SECTIONS as readonly string[]).includes(value);
 }
 
+export interface DesktopDriverNotice {
+  readonly profileId: string;
+  readonly deviceId: string;
+  readonly serverId: string;
+  readonly connectionGeneration: number;
+  readonly serviceGeneration: string;
+  readonly version: string;
+  readonly at: number;
+}
+
 export type DesktopDeepLinkNavigation =
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }
@@ -691,7 +701,7 @@ export type DesktopDeepLinkNavigation =
       readonly messageId?: string;
       readonly messageEventId?: string;
     }
-  | { readonly kind: "settings"; readonly section: DesktopDeepLinkSettingsSection }
+  | { readonly kind: "settings"; readonly section: DesktopDeepLinkSettingsSection; readonly driver?: DesktopDriverNotice }
   | { readonly kind: "portable"; readonly file?: DesktopFile };
 
 export interface DesktopDeepLinkDelivery {
@@ -736,7 +746,8 @@ export interface DesktopNotification {
     readonly kind: "session";
     readonly profileId: string;
     readonly sessionId: string;
-    } | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string };
+    } | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string }
+      | { readonly kind: "settings"; readonly section: "automation"; readonly driver: DesktopDriverNotice };
 }
 
 export interface DesktopAttentionKey {

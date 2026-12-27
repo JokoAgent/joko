@@ -124,6 +124,22 @@ export function parseDesktopNotification(value: unknown): DesktopNotification {
 }
 
 function parseDesktopNotificationNavigation(value: unknown): NonNullable<DesktopNotification["navigation"]> {
+  if (exactRecord(value) && Object.keys(value).sort().join(",") === "driver,kind,section"
+    && value["kind"] === "settings" && value["section"] === "automation") {
+    const driver = value["driver"];
+    if (exactRecord(driver) && Object.keys(driver).sort().join(",") === "at,connectionGeneration,deviceId,profileId,serverId,serviceGeneration,version"
+      && notificationIdentity(driver["profileId"]) && notificationIdentity(driver["serverId"]) && notificationIdentity(driver["deviceId"])
+      && typeof driver["connectionGeneration"] === "number" && Number.isSafeInteger(driver["connectionGeneration"]) && driver["connectionGeneration"] >= 0
+      && typeof driver["serviceGeneration"] === "string" && /^\d{1,20}$/u.test(driver["serviceGeneration"])
+      && typeof driver["version"] === "string" && /^\d{1,10}\.\d{1,10}\.\d{1,10}$/u.test(driver["version"])
+      && typeof driver["at"] === "number" && Number.isSafeInteger(driver["at"]) && driver["at"] > 0) {
+      return Object.freeze({ kind: "settings", section: "automation", driver: Object.freeze({
+        profileId: driver["profileId"], deviceId: driver["deviceId"], serverId: driver["serverId"], connectionGeneration: driver["connectionGeneration"],
+        serviceGeneration: driver["serviceGeneration"], version: driver["version"], at: driver["at"]
+      }) });
+    }
+    throw new TypeError("Invalid driver notification receipt.");
+  }
   if (exactRecord(value) && Object.keys(value).sort().join(",") === "entryToken,kind,sessionId" && value["kind"] === "nativeTask"
     && typeof value["sessionId"] === "string" && value["sessionId"].length > 0 && value["sessionId"].length <= 1024
     && typeof value["entryToken"] === "string" && value["entryToken"].length > 0 && value["entryToken"].length <= 2048

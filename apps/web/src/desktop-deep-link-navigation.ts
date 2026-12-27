@@ -16,7 +16,8 @@ export class DesktopDeepLinkDeliveryOrder {
 export function desktopDeepLinkRouteHash(
   navigation: RouteDesktopDeepLinkNavigation
 ): string {
-  if (navigation.kind === "settings") return `#/settings/${navigation.section}`;
+  if (navigation.kind === "settings") return navigation.section === "automation" && navigation.driver
+    ? "#/settings/automation?focus=computer" : `#/settings/${navigation.section}`;
   return sessionRouteHash({
     kind: "session",
     sessionId: navigation.sessionId,

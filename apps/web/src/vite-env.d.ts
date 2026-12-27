@@ -326,6 +326,16 @@ type JokoDesktopDeepLinkSettingsSection =
   | "automation"
   | "about";
 
+interface JokoDesktopDriverNotice {
+  readonly profileId: string;
+  readonly deviceId: string;
+  readonly serverId: string;
+  readonly connectionGeneration: number;
+  readonly serviceGeneration: string;
+  readonly version: string;
+  readonly at: number;
+}
+
 type JokoDesktopDeepLinkNavigation =
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }
@@ -337,7 +347,7 @@ type JokoDesktopDeepLinkNavigation =
       readonly messageId?: string;
       readonly messageEventId?: string;
     }
-  | { readonly kind: "settings"; readonly section: JokoDesktopDeepLinkSettingsSection }
+  | { readonly kind: "settings"; readonly section: JokoDesktopDeepLinkSettingsSection; readonly driver?: JokoDesktopDriverNotice }
   | { readonly kind: "portable"; readonly file?: JokoDesktopFile };
 
 interface JokoDesktopDeepLinkDelivery {
@@ -749,7 +759,8 @@ interface JokoDesktopApi {
     readonly title: string;
     readonly body: string;
     readonly navigation?: { readonly kind: "session"; readonly profileId: string; readonly sessionId: string }
-      | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string };
+      | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string }
+      | { readonly kind: "settings"; readonly section: "automation"; readonly driver: JokoDesktopDriverNotice };
   }): Promise<void>;
   readonly attention: {
     mark(key: JokoDesktopAttentionKey): Promise<void>;
