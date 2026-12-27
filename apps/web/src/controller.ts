@@ -5728,10 +5728,19 @@ export function useAppController(): AppController {
     })),
     openHttpLink,
     openWorkspaceHtml,
-    setSidebarDisplayPreferences: (patch) => mutatePreferences((current) => ({
-      ...current,
-      sidebarDisplayPreferences: withSidebarDisplayPreferences(current.sidebarDisplayPreferences, patch)
-    })),
+    setSidebarDisplayPreferences: (patch) => enqueuePreferenceOperation(async () => {
+      // Hiding the last visible project is also the user's save receipt.
+      // Publish it only after the IndexedDB transaction survives a reload.
+      const owner = requireLocal(localRef.current);
+      const saved = await owner.mutatePreferences(current => ({
+        ...current,
+        sidebarDisplayPreferences: withSidebarDisplayPreferences(current.sidebarDisplayPreferences, patch)
+      }));
+      if (localRef.current !== owner) return;
+      const next = { ...preferencesRef.current, sidebarDisplayPreferences: saved.sidebarDisplayPreferences };
+      preferencesRef.current = next;
+      setState(current => withControllerPreferences(current, next, systemLocale));
+    }),
     setSidebarOwnerLayout: (patch) => {
       const ownerId = state.activeProfile?.serverId;
       if (ownerId === undefined) return Promise.reject(new Error("Connect to a Joko node before changing sidebar layout."));

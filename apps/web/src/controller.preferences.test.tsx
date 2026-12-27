@@ -28,6 +28,52 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it("publishes the empty project filter only after durable storage so an immediate reload keeps it", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  let stored: UiPreferences = DEFAULT_UI_PREFERENCES;
+  const first = deferred<void>(), second = deferred<void>();
+  const mutatePreferences = vi.fn(async (mutation: UiPreferencesMutation) => {
+    const next = mutation(stored);
+    await (stored === DEFAULT_UI_PREFERENCES ? first : second).promise;
+    stored = next;
+    return stored;
+  });
+  vi.spyOn(LocalState, "open").mockResolvedValue({
+    taskTeams: emptyTaskTeams, listProfiles: async () => [], listMachineCaches: async () => [],
+    readPreferences: async () => stored, mutatePreferences
+  } as unknown as LocalState);
+  let controller!: AppController;
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  function Probe(): null {
+    controller = useAppController();
+    return null;
+  }
+  await act(async () => { root?.render(<Probe />); });
+  await vi.waitFor(() => expect(controller.state.ready).toBe(true));
+  let save!: Promise<void>;
+  await act(async () => {
+    save = controller.setSidebarDisplayPreferences({ hideEmptyProjects: true });
+    await Promise.resolve();
+  });
+  expect(mutatePreferences).toHaveBeenCalledOnce();
+  expect(controller.state.preferences.sidebarDisplayPreferences.hideEmptyProjects).toBeUndefined();
+  await act(async () => { first.resolve(); await save; });
+  expect(stored.sidebarDisplayPreferences.hideEmptyProjects).toBe(true);
+  expect(controller.state.preferences.sidebarDisplayPreferences.hideEmptyProjects).toBe(true);
+  await act(async () => {
+    save = controller.setSidebarDisplayPreferences({ hideEmptyProjects: false });
+    await Promise.resolve();
+  });
+  expect(controller.state.preferences.sidebarDisplayPreferences.hideEmptyProjects).toBe(true);
+  await act(async () => {
+    second.reject(new Error("Filter write failed"));
+    await expect(save).rejects.toThrow("Filter write failed");
+  });
+  expect(controller.state.preferences.sidebarDisplayPreferences).toEqual(stored.sidebarDisplayPreferences);
+});
+
 it("keeps font setters stable while rolling back before a queued mutation samples local state", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   let stored: UiPreferences = DEFAULT_UI_PREFERENCES;
