@@ -196,6 +196,39 @@ it("writes Git and command policy through the runtime repository and applies a p
   expect(f.approve).toHaveBeenCalledTimes(2);
 });
 
+it("keeps the worker permission override out of capacity reads, edits and resets and scopes Claude compaction separately", async () => {
+  const f = await settingsFixture();
+  const { governance, owner, call, approve } = f;
+  const original = governance.updateCollaboration({ workerHardLimit: 10, defaultWorkerPermissionMode: "ask" });
+  const section = "collaboration", expectedRevision = String(original.revision);
+  const capacity = await call("get_app_settings", { section });
+  expect(capacity).toMatchObject({ ok: true, data: { revision: expectedRevision, overrides: { workerHardLimit: 10 } } });
+  expect(JSON.stringify(capacity)).not.toContain("defaultWorkerPermissionMode");
+  for (const patch of [{ defaultWorkerPermissionMode: "bypassPermissions" }, { workerSoftLimit: 11 },
+    { workerHardLimit: 4 }, { workerIdleReleaseMinutes: 121 }]) {
+    expect(await call("update_app_settings", { section, expectedRevision, patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(approve).not.toHaveBeenCalled();
+  const patch = { workerSoftLimit: 6, workerIdleReleaseMinutes: 7 };
+  expect(await call("update_app_settings", { section, expectedRevision, patch }, owner(1))).toMatchObject({
+    ok: true, data: { value: { ...patch, workerHardLimit: 10 } }
+  });
+  expect(governance.collaboration()).toMatchObject({ ...patch, workerHardLimit: 10, defaultWorkerPermissionMode: "ask" });
+  const reset = await call("reset_app_settings", { section, expectedRevision: String(governance.collaborationSnapshot().revision) }, owner(2));
+  expect(reset).toMatchObject({ ok: true, data: { value: { workerSoftLimit: 5, workerHardLimit: 8, workerIdleReleaseMinutes: 0 } } });
+  expect(JSON.stringify(reset)).not.toContain("defaultWorkerPermissionMode");
+  expect(governance.collaborationSnapshot().overrides).toEqual({ defaultWorkerPermissionMode: "ask" });
+  const claude = () => ({ section: "claudeCompaction", expectedRevision: String(governance.compactionSnapshot().revision) });
+  expect(await call("update_app_settings", { ...claude(), patch: { claudeCodeAutoCompactPct: 96 } })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  const threshold = { claudeCodeAutoCompactPct: 85 };
+  expect(await call("update_app_settings", { ...claude(), patch: threshold }, owner(3))).toMatchObject({
+    ok: true, data: { value: threshold, overrides: threshold }
+  });
+  expect(await call("reset_app_settings", claude(), owner(4))).toMatchObject({ ok: true, data: { value: { claudeCodeAutoCompactPct: 90 } } });
+  expect(governance.compactionSnapshot().overrides).toEqual({});
+  expect(approve).toHaveBeenCalledTimes(4);
+});
+
 it("waits for all viewing owners and their private drafts, then archives only eligible ordinary tasks", async () => {
   const f = await fixture();
   for (const id of ["idle", "open", "local", "paired", "terminal", "busy", "shared", "goal"]) f.add(id);

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { DEFAULT_GIT_SAFETY_SETTINGS } from "@joko/git-safety";
-import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, type ManagedProcessPriority } from "@joko/runtime-governance";
+import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_WORKER_IDLE_RELEASE_MINUTES, MAX_WORKERS,
+  type ManagedProcessPriority } from "@joko/runtime-governance";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
-import { DEFAULT_GOAL_SETTINGS, type RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { DEFAULT_CLAUDE_COMPACTION_PCT, DEFAULT_COLLABORATION_LIMITS, DEFAULT_GOAL_SETTINGS,
+  type RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveManager } from "./task-archive.js";
 import type { SessionHost } from "./session-host.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
@@ -12,6 +14,9 @@ import { SessionHelperError } from "./session-helper-error.js";
 const patches = {
   "task-management": z.strictObject({ enabled: z.boolean(), days: z.int().min(1).max(365) }).partial(),
   "git-safety": z.strictObject({ mode: z.enum(["off", "existing-git", "all-projects"]) }).partial(),
+  collaboration: z.strictObject({ workerSoftLimit: z.int().min(1).max(MAX_WORKERS), workerHardLimit: z.int().min(1).max(MAX_WORKERS),
+    workerIdleReleaseMinutes: z.int().min(0).max(MAX_WORKER_IDLE_RELEASE_MINUTES) }).partial(),
+  claudeCompaction: z.strictObject({ claudeCodeAutoCompactPct: z.int().min(50).max(95) }),
   "agent-resources": z.strictObject({ maxConcurrentCommands: z.int().min(0).max(MAX_CONCURRENT_COMMANDS),
     processPriority: z.enum(["normal", "low", "lowest"]), capToolchainThreads: z.boolean() }).partial(),
   "goal-defaults": z.strictObject({ maximumTurns: z.int().positive().max(10_000).nullable(),
@@ -23,6 +28,13 @@ const entries = {
     zhEffect: "下次扫描时可能归档闲置任务。", defaults: DEFAULT_TASK_ARCHIVE_SETTINGS },
   "git-safety": { title: "Git safety snapshots", zh: "Git 安全快照", effect: "Applies from the next turn. All projects may initialize new Git repositories.",
     zhEffect: "下一轮生效。“所有项目”可能新建 Git 仓库。", defaults: DEFAULT_GIT_SAFETY_SETTINGS },
+  collaboration: { title: "Worker limits", zh: "协作成员数量和空闲释放",
+    effect: "The soft limit cannot exceed the hard limit. Zero minutes disables idle release. Worker permissions stay unchanged.",
+    zhEffect: "软上限不得高于硬上限。空闲释放设为 0 分钟时停用。成员权限保持不变。", defaults: DEFAULT_COLLABORATION_LIMITS },
+  claudeCompaction: { title: "Claude Code context compaction", zh: "Claude Code 上下文压缩",
+    effect: "New Claude Code processes use this threshold. Setting the default clears the override.",
+    zhEffect: "新的 Claude Code 进程会使用该阈值。设为默认值时清除自定义设置。",
+    defaults: { claudeCodeAutoCompactPct: DEFAULT_CLAUDE_COMPACTION_PCT } },
   "agent-resources": { title: "Command and process resources", zh: "运行资源", effect: "Applies to new commands. Existing processes may retain their current priority.",
     zhEffect: "新命令将使用该设置。已有进程可能保留当前优先级。", defaults: DEFAULT_AGENT_RESOURCE_SETTINGS },
   "goal-defaults": { title: "Goal limits", zh: "目标限制", effect: "Applies to new goals. A null value removes the corresponding limit.",
@@ -35,6 +47,8 @@ const reset = z.strictObject({ section, expectedRevision: revision });
 const update = z.discriminatedUnion("section", [
   z.strictObject({ section: z.literal("task-management"), expectedRevision: revision, patch: patches["task-management"] }),
   z.strictObject({ section: z.literal("git-safety"), expectedRevision: revision, patch: patches["git-safety"] }),
+  z.strictObject({ section: z.literal("collaboration"), expectedRevision: revision, patch: patches.collaboration }),
+  z.strictObject({ section: z.literal("claudeCompaction"), expectedRevision: revision, patch: patches.claudeCompaction }),
   z.strictObject({ section: z.literal("agent-resources"), expectedRevision: revision, patch: patches["agent-resources"] }),
   z.strictObject({ section: z.literal("goal-defaults"), expectedRevision: revision, patch: patches["goal-defaults"] })
 ]);
@@ -104,7 +118,15 @@ export class SessionHelperSettings {
       return { value, overrides: Object.fromEntries(Object.entries(value).filter(([key, item]) =>
         item !== DEFAULT_TASK_ARCHIVE_SETTINGS[key as keyof typeof value])), revision: String(current.revision) };
     }
+    if (id === "collaboration") {
+      const { value, overrides, revision } = governance.collaborationSnapshot();
+      const { workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes } = value;
+      return { value: { workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes },
+        overrides: Object.fromEntries(Object.entries(overrides).filter(([key]) => Object.hasOwn(DEFAULT_COLLABORATION_LIMITS, key))),
+        revision: String(revision) };
+    }
     const current = id === "git-safety" ? governance.gitSafetySnapshot()
+      : id === "claudeCompaction" ? governance.compactionSnapshot()
       : id === "agent-resources" ? governance.agentResourceSnapshot() : governance.goalSnapshot();
     return { value: current.value, overrides: current.overrides, revision: String(current.revision) };
   }
@@ -133,6 +155,13 @@ export class SessionHelperSettings {
       case "git-safety":
         if (change.patch) governance.updateGitSafety(change.patch, expected);
         else governance.resetGitSafety(expected);
+        break;
+      case "collaboration":
+        if (change.patch) governance.updateCollaboration(change.patch, expected);
+        else governance.resetCollaborationLimits(expected);
+        break;
+      case "claudeCompaction":
+        governance.setClaudeCompactionPct(change.patch?.claudeCodeAutoCompactPct, expected);
         break;
       case "goal-defaults":
         if (change.patch) governance.updateGoal(change.patch, expected);
@@ -170,6 +199,10 @@ export class SessionHelperSettings {
         if (before.revision !== change.expectedRevision) throw changed();
         const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
         const next = change.patch ? { ...before.value, ...change.patch } : spec.defaults;
+        if (change.section === "collaboration" && change.patch) {
+          const limits = { ...this.services.governance.collaboration(), ...change.patch };
+          if (limits.workerSoftLimit > limits.workerHardLimit) throw invalid();
+        }
         approved = await this.services.approve({
           id: "helper-settings-permission-" + randomUUID(), queueId: input.id, connectionId: connection.id,
           generation: context.generation, tool: name, risk: "high", assertCurrent,

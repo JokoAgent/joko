@@ -27,6 +27,11 @@ export interface GoalSettings {
 }
 
 export const DEFAULT_GOAL_SETTINGS: GoalSettings = { maximumTurns: null, tokenBudget: null, noProgressTurnLimit: 3 };
+export const DEFAULT_COLLABORATION_LIMITS = {
+  workerSoftLimit: DEFAULT_COLLABORATION_SETTINGS.workerSoftLimit,
+  workerHardLimit: DEFAULT_COLLABORATION_SETTINGS.workerHardLimit,
+  workerIdleReleaseMinutes: DEFAULT_COLLABORATION_SETTINGS.workerIdleReleaseMinutes
+};
 
 interface GovernanceGroup<T extends object> {
   readonly key: string;
@@ -168,6 +173,12 @@ export class RuntimeGovernanceSettingsRepository {
     return this.#write(collaborationGroup, undefined, expectedRevision);
   }
 
+  /** Clear just the capacity overrides while preserving the separately chosen permission mode. */
+  resetCollaborationLimits(expectedRevision: bigint) {
+    return this.#write(collaborationGroup, DEFAULT_COLLABORATION_LIMITS, expectedRevision,
+      ["workerSoftLimit", "workerHardLimit", "workerIdleReleaseMinutes"]);
+  }
+
   resetGitSafety(expectedRevision?: bigint) {
     return this.#write(gitGroup, undefined, expectedRevision);
   }
@@ -188,10 +199,10 @@ export class RuntimeGovernanceSettingsRepository {
     return this.#read(compactionGroup);
   }
 
-  setClaudeCompactionPct(value: number | undefined) {
+  setClaudeCompactionPct(value: number | undefined, expectedRevision?: bigint) {
     if (value !== undefined && !Number.isFinite(value)) throw new Error("A finite compaction percentage is required.");
     const pct = value === undefined ? DEFAULT_CLAUDE_COMPACTION_PCT : Math.min(95, Math.max(50, Math.round(value)));
-    return this.#write(compactionGroup, pct === DEFAULT_CLAUDE_COMPACTION_PCT ? undefined : { claudeCodeAutoCompactPct: pct });
+    return this.#write(compactionGroup, pct === DEFAULT_CLAUDE_COMPACTION_PCT ? undefined : { claudeCodeAutoCompactPct: pct }, expectedRevision);
   }
 
   importClaudeCompactionPct(pct: number) {
