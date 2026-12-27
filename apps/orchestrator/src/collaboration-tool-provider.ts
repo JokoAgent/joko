@@ -476,6 +476,13 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
+  nestedRuntimeTools(context: BridgeToolCallContext) {
+    if (incomingPairedWorker(this.#store, context.sessionId)) return [];
+    const role = this.#callerKind(this.#requireSession(context));
+    return COLLABORATION_GOAL_NESTED_TOOLS.filter(item => !role || item.role === "any" || item.role === role)
+      .map(item => ({ ...item, category: item.role, entryTool: CALL_TOOL }));
+  }
+
   #listTools(input: Readonly<Record<string, unknown>>, session: SessionDescriptor): McpCallResult {
     assertKeys(input, ["role"]);
     const requested = optionalEnum(input["role"], "role", ["lead", "worker", "any"] as const);

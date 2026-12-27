@@ -363,6 +363,30 @@ describe("SessionHelperToolBridgeProvider", () => {
       .toMatchObject({ errorCode: "UNKNOWN_KEY", data: { available: expect.any(Array) } });
   });
 
+  it("keeps unavailable schemas, guest inputs and retired runtime grants out of capability lookup", async () => {
+    const { provider, store } = fixture();
+    const unavailable = { server: "gone", source: "custom" as const, status: "unavailable" as const,
+      tools: [{ name: "gone", description: "private runtime", inputSchema: { type: "object" } }] };
+    const runtimeCatalog = vi.fn(() => [unavailable]);
+    const assertCurrent = vi.fn();
+    const owner = { ...context(), localProductScope: true as const, assertCurrent };
+    const read = (caller: BridgeToolCallContext, args: Record<string, unknown> = {}) =>
+      callNested(provider, "get_capabilities", { scope: "runtime", ...args }, caller);
+    expect(errorData(await read(owner))).toMatchObject({ errorCode: "RUNTIME_CATALOG_UNAVAILABLE" });
+    expect(errorData(await read({ ...context(), runtimeCatalog }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValueOnce(true);
+    const bound = { ...owner, runtimeCatalog };
+    expect(errorData(await read(bound))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(runtimeCatalog).not.toHaveBeenCalled();
+    const failure = errorData(await read(bound, { server: "gone", toolName: "gone" }));
+    expect(failure).toMatchObject({ errorCode: "HARNESS_MCP_NOT_READY", data: {
+      capability: { server: "gone", status: "unavailable" } } });
+    expect(JSON.stringify(failure)).not.toContain("private runtime");
+    const retired = vi.fn().mockImplementationOnce(() => undefined).mockImplementation(() => { throw new Error("retired"); });
+    expect((await read({ ...bound, assertCurrent: retired })).isError).toBe(true);
+    expect(retired).toHaveBeenCalledTimes(2);
+  });
+
   it("finds controls by intent, distinguishes inbox from dispatch and exposes only the selected operation schema", async () => {
     const { provider, store } = fixture();
     const original = store.getSession("session-b");

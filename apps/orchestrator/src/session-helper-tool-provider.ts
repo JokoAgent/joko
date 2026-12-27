@@ -45,6 +45,7 @@ import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-languag
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
+import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-runtime-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
 import { SessionHelperError } from "./session-helper-error.js";
@@ -75,7 +76,7 @@ import {
   appliedTaskChange, TaskControlError, type CaptureTaskControl, type OrganizerChange, type PeerTaskCommand, type PeerTaskOrigin, type SnoozeChange, type TaskChange, type TaskChangeResult
 } from "./task-control-peer.js";
 
-export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
+export { SESSION_HELPER_TOOL_PROVIDER_ID };
 export const COLLABORATION_TOOL_POLICY_ID = "joko-collaboration-tools";
 export const COLLABORATION_TOOL_POLICY: BridgeToolPolicyDeclaration = Object.freeze({
   id: COLLABORATION_TOOL_POLICY_ID,
@@ -402,9 +403,10 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_capabilities",
     "product",
-    "Inspect the live workspace, helper, search and Backend capabilities. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one named operation's schema. Repeat the same filters with nextCursor as cursor for another five results.",
+    "Inspect the workspace and Backend. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one operation's schema. Repeat the filters with nextCursor as cursor for another five results. Use scope=runtime to see this task's actual tool servers. Choose a server and optionally category, toolQuery and offset (nextOffset), or toolName for one exact schema.",
     objectSchema({
-      scope: { type: "string", enum: ["product", "control"] },
+      scope: { type: "string", enum: ["product", "control", "runtime"] },
+      server: CONTROL_KEY, toolName: CONTROL_KEY, offset: { type: "integer", minimum: 0, maximum: 100_000 },
       capabilityId: CONTROL_KEY, key: CONTROL_KEY, operation: CONTROL_KEY, toolQuery: CONTROL_QUERY,
       category: { type: "string", minLength: 1, maxLength: 80 },
       cursor: { type: "string", minLength: 1, maxLength: 512 }
@@ -2227,17 +2229,21 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   #readControls(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
     assertKeys(input, ["scope", "category", "capabilityId", "key", "toolQuery", "operation", "cursor"]);
-    context.assertCurrent?.();
-    const guest = this.#store.hasAdmittedTaskGuestInput(caller.id);
-    const localOwner = !!context.localProductScope && !guest && !caller.hidden && !caller.remoteWorkspace
-      && !this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace && !isActiveIncomingPairedWorker(this.#store, caller.id);
     return readSessionControls({
       category: optionalText(input["category"], "category", 80),
       key: capabilityIdentifier(input, 160),
       toolQuery: optionalText(input["toolQuery"], "toolQuery", 200),
       operation: optionalText(input["operation"], "operation", 160),
       cursor: optionalText(input["cursor"], "cursor", 512)
-    }, {
+    }, this.#controlDiscovery(caller, context));
+  }
+
+  #controlDiscovery(caller: SessionDescriptor, context: BridgeToolCallContext): Parameters<typeof readSessionControls>[1] {
+    context.assertCurrent?.();
+    const guest = this.#store.hasAdmittedTaskGuestInput(caller.id);
+    const localOwner = !!context.localProductScope && !guest && !caller.hidden && !caller.remoteWorkspace
+      && !this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace && !isActiveIncomingPairedWorker(this.#store, caller.id);
+    return {
       server: SESSION_HELPER_TOOL_PROVIDER_ID, tools: this.#tools(context),
       scope: [caller.id, caller.targetId, caller.binding.generation, caller.permissionMode, caller.planMode,
         context.providerGeneration, localOwner, guest],
@@ -2266,14 +2272,45 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
         return true;
       }
+    };
+  }
+
+  nestedRuntimeTools(context: BridgeToolCallContext) {
+    const { tools, allowed } = this.#controlDiscovery(this.#requireCaller(context), context);
+    return tools.filter(allowed).map(item => ({ ...item, entryTool: CALL_TOOL_NAME }));
+  }
+
+  #runtimeCapabilities(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext) {
+    assertKeys(input, ["scope", "server", "toolName", "toolQuery", "category", "offset"]);
+    context.assertCurrent?.();
+    if (!context.localProductScope || caller.remoteWorkspace || this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace
+      || this.#store.hasAdmittedTaskGuestInput(caller.id) || isActiveIncomingPairedWorker(this.#store, caller.id)) {
+      throw new SessionHelperError("PERMISSION_DENIED", "Read the tool catalog from the task's original local runtime.");
+    }
+    if (!context.runtimeCatalog || !context.assertCurrent) {
+      throw new SessionHelperError("RUNTIME_CATALOG_UNAVAILABLE", "The calling prompt has no tool catalog.");
+    }
+    const backend = this.#store.getBackend(caller.backendId).descriptor;
+    const result = readRuntimeCatalog(context.runtimeCatalog(), {
+      server: optionalText(input["server"], "server", 160),
+      category: optionalText(input["category"], "category", 80),
+      toolName: optionalText(input["toolName"], "toolName", 160),
+      toolQuery: optionalText(input["toolQuery"], "toolQuery", 200),
+      offset: optionalInteger(input["offset"], "offset", 0, 100_000)
     });
+    context.assertCurrent();
+    return { ...result, agent: backend.adapterKind,
+      permission: { mode: caller.permissionMode, planMode: caller.planMode },
+      hostCapabilities: Object.fromEntries([...backend.capabilities.values()]
+        .filter(item => publicCapabilities.has(item.key)).map(item => [item.key, { supported: item.supported }])) };
   }
 
   #getCapabilities(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
     if (input["scope"] === "control") return this.#readControls(input, caller, context);
+    if (input["scope"] === "runtime") return this.#runtimeCapabilities(input, caller, context);
     assertKeys(input, ["key", "capabilityId", "scope"]);
     if (input["scope"] !== undefined && input["scope"] !== "product") {
-      throw new SessionHelperError("INVALID_ARGS", "Choose product or control.");
+      throw new SessionHelperError("INVALID_ARGS", "Choose product, control or runtime.");
     }
     const index = [
       { key: "backend-capabilities", title: "Backend capabilities", oneLiner: "Live capability manifest and supported options." },

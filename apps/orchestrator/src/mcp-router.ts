@@ -16,6 +16,7 @@ import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
+import { SESSION_HELPER_TOOL_PROVIDER_ID, type RuntimeServer, type RuntimeTool } from "./session-helper-runtime-catalog.js";
 import { PLUGIN_MARKET_SEARCH, PLUGIN_MARKET_SERVER, PluginMarketTools } from "./plugin-market-tools.js";
 import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS, MakerMemoryBridgeProvider } from "./maker-memory.js";
 import type { CredentialManager } from "./credential-manager.js";
@@ -267,6 +268,8 @@ export interface BridgeToolProvider {
   /** Private Session-scoped resources may resolve to a Partner Home while work runs elsewhere. */
   includeForSession?(sessionId: string, targetId: string): boolean;
   toolsForSession?(sessionId: string, targetId: string): readonly McpToolDescriptor[];
+  /** Read only the granted wrapper's public catalog, without calling a tool or probing an upstream. */
+  nestedRuntimeTools?(context: BridgeToolCallContext): readonly RuntimeTool[];
   readonly tools: readonly McpToolDescriptor[];
   callTool(
     name: string,
@@ -338,6 +341,8 @@ export interface BridgeToolCallContext {
   readonly projectExtension?: ProjectExtensionQuery;
   /** Check only the current native prompt's granted search tool, without invoking it. */
   readonly pluginMarketSearchAvailable?: () => boolean;
+  /** Available only to the local task helper inside the same authenticated prompt. */
+  readonly runtimeCatalog?: () => readonly RuntimeServer[];
   readonly personalMemory?: true;
   readonly ownerMemoryProjects?: NativeBridgeToolAdmission["ownerMemoryProjects"];
   readonly memoryMaintenance?: NativeBridgeToolAdmission["memoryMaintenance"];
@@ -1736,6 +1741,12 @@ export class McpRouter {
               ...(admission?.taskSharingAction ? { taskSharingAction: admission.taskSharingAction } : {}),
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope && input.serverId === SESSION_HELPER_TOOL_PROVIDER_ID
+                ? { runtimeCatalog: () => this.#runtimeCatalog(grant, {
+                  sessionId: input.sessionId, targetId: input.targetId, generation: input.generation,
+                  localProductScope: true, assertCurrent: guard,
+                  ...(admission?.inputQueueItem && { inputQueueItem: admission.inputQueueItem })
+                }) } : {}),
               ...(!input.hostedExecutor && grant.productScope && bridgeProvider.policySubject === "browser"
                 && admission?.inputQueueItem && grant.tools.some(tool => tool.serverId === PLUGIN_MARKET_SERVER && tool.name === PLUGIN_MARKET_SEARCH)
                 ? { pluginMarketSearchAvailable: () => {
@@ -3098,6 +3109,35 @@ export class McpRouter {
     const server = this.#servers.get(nonBlank(serverId, "MCP server ID"));
     if (server === undefined) throw new Error("MCP server does not exist.");
     return server;
+  }
+
+  #runtimeCatalog(grant: BridgeGrant, context: BridgeToolCallContext): readonly RuntimeServer[] {
+    context.assertCurrent?.();
+    const groups = new Map<string, RuntimeTool[]>();
+    for (const tool of grant.tools) {
+      const tools = groups.get(tool.serverId) ?? [];
+      tools.push({ name: tool.name, description: this.#redactText(tool.description),
+        inputSchema: tool.inputSchema, requiresPermission: tool.requiresPermission,
+        ...(tool.runtimeName && { runtimeName: tool.runtimeName }) });
+      groups.set(tool.serverId, tools);
+    }
+    return [...groups].map(([server, tools]) => {
+      const generation = grant.serverGenerations.get(server)!;
+      const provider = this.#bridgeToolProviders.get(server);
+      const available = provider ? provider.generation === generation && provider.available
+        : this.#runtime(server, generation)?.state === "connected";
+      const source = !provider ? "custom" : provider.projectExtension || provider.appConfig ? "extension" : "builtin";
+      const nested = provider?.nestedRuntimeTools && available && tools.some(tool => tool.name === "list_tools")
+        && tools.some(tool => tool.name === "call_tool") ? () => {
+          context.assertCurrent?.();
+          if (!provider.available || provider.generation !== generation || this.#bridgeToolProviders.get(server) !== provider) {
+            throw new Error("The runtime tool provider changed.");
+          }
+          return provider.nestedRuntimeTools!({ ...context, providerGeneration: generation });
+        } : undefined;
+      return { server, source, status: available ? "registered" : "unavailable",
+        tools: available ? tools : [], ...(nested && { nested }) };
+    });
   }
 
   #runtime(serverId: string, generation: number): Runtime | undefined {

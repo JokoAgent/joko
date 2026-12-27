@@ -108,6 +108,11 @@ export class AndroidToolBridgeProvider implements BridgeToolProvider {
     return this.#enabledForNewSessions();
   }
 
+  nestedRuntimeTools() {
+    return this.#catalog.map(tool => ({ category: CATEGORY, name: tool.name, description: tool.description,
+      readOnly: tool.annotations.readOnlyHint, inputSchema: tool.inputSchema, entryTool: CALL_TOOL_NAME }));
+  }
+
   async callTool(
     name: string,
     arguments_: Readonly<Record<string, unknown>>,

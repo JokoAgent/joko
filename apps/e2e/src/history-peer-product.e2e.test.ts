@@ -771,6 +771,7 @@ it("confirms every local and paired Pi task deletion on the original device and 
 it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {
   type Instruction = { server: string; tool: string; args: Record<string, unknown> };
   type Reply = { ok: boolean; data?: { items?: { key: string; next: Instruction }[];
+    capabilities?: { server: string }[]; categories?: { name: string }[]; tools?: { name: string }[];
     control?: { operations: { name: string; describe?: Instruction }[] } } };
   const replies: Reply[] = [];
   const fixture = await RealPiSystemFixture.start({
@@ -778,9 +779,18 @@ it("follows a real Pi helper search to the exact operation schema without perfor
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content) as Reply);
+      const runtime = (args: Record<string, unknown> = {}) => ({ server: "joko_session_helper", tool: "call_tool",
+        args: { name: "get_capabilities", args: { scope: "runtime", ...args } } });
+      const server = replies[3]?.data?.capabilities?.find(item => item.server === "joko_session_helper")?.server;
+      const category = replies[4]?.data?.categories?.find(item => item.name === "control")?.name;
+      const toolName = replies[5]?.data?.tools?.find(item => item.name === "pin_sessions")?.name;
       const next = replies.length === 0 ? { server: "joko_session_helper", tool: "list_tools", args: { query: "请帮我置顶任务" } }
         : replies.length === 1 ? replies[0]?.data?.items?.[0]?.next
-        : replies.length === 2 ? replies[1]?.data?.control?.operations.find(op => op.name === "pin_sessions")?.describe : undefined;
+        : replies.length === 2 ? replies[1]?.data?.control?.operations.find(op => op.name === "pin_sessions")?.describe
+        : replies.length === 3 ? runtime()
+        : replies.length === 4 && server ? runtime({ server })
+        : replies.length === 5 && server && category ? runtime({ server, category, toolQuery: "pin_sessions" })
+        : replies.length === 6 && server && toolName ? runtime({ server, toolName }) : undefined;
       if (next?.server === "joko_session_helper" && (next.tool === "list_tools" ||
         (next.tool === "call_tool" && next.args["name"] === "get_capabilities"))) {
         return { kind: "tool", name: `mcp__${next.server}__${next.tool}`, arguments: next.args, callId: `discover-${randomUUID()}` };
@@ -805,11 +815,20 @@ it("follows a real Pi helper search to the exact operation schema without perfor
       server: "joko_session_helper", tool: "call_tool",
       args: { name: "get_capabilities", args: { scope: "control", capabilityId: "tasks.organization", operation: "pin_sessions" } }
     });
-    await waitFor(async () => replies.length, count => count === 3, "the exact operation schema", 30_000);
+    await waitFor(async () => replies.length, count => count >= 3, "the exact operation schema", 30_000);
     expect(replies[2]).toMatchObject({ ok: true, data: { control: { operations: [{
       name: "pin_sessions", schemaComplete: true, read_only: false,
       inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }
     }] } } });
+    await waitFor(async () => replies.length, count => count === 7, "the current grant's exact tool schema", 30_000);
+    expect(replies[3]).toMatchObject({ ok: true, data: { agent: "pi-stdio", capabilities: expect.arrayContaining([
+      expect.objectContaining({ server: "joko_session_helper", source: "builtin", status: "registered" })]) } });
+    expect(replies[4]).toMatchObject({ ok: true, data: { categories: expect.arrayContaining([expect.objectContaining({ name: "control" })]) } });
+    expect(replies[5]).toMatchObject({ ok: true, data: { tools: [{ name: "pin_sessions" }, { name: "unpin_sessions" }], nextOffset: null } });
+    expect(replies[6]).toMatchObject({ ok: true, data: { tool: {
+      name: "pin_sessions", entryTool: "call_tool", schemaComplete: true, read_only: false,
+      inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }
+    } } });
     expect((await owner.clients.session.getSession({ sessionId: id })).session?.pinned).toBe(false);
   } finally { await fixture.close(); }
 });

@@ -26,6 +26,7 @@ import { modelRoutingEnabled, providerRoutingEnabled, writeBackendModelAccess } 
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { McpAppsManager } from "./mcp-apps/manager.js";
+import { SESSION_HELPER_TOOL_PROVIDER_ID, SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { ImageGenerationBridgeToolProvider } from "./image-generation-bridge-tool-provider.js";
 import { MAKER_MEMORY_PROVIDER_ID, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
 import { ProviderCredentialSurfaceResolver, resolveDeclaredProviderCredentialSurface } from "./provider-credential-surface.js";
@@ -254,6 +255,60 @@ async function fixture(options: FixtureOptions = {}) {
 }
 
 describe("McpRouter", () => {
+  it("reads only the calling grant's runtime tools without invoking or rediscovering any upstream", async () => {
+    const { router, store, factory } = await fixture({ targetReferences: () => ({ mcpIds: new Set(["selected"]) }) });
+    const helper = new SessionHelperToolBridgeProvider({ store, host: () => undefined });
+    router.registerBridgeToolProvider(helper);
+    const schema = { type: "object", properties: { phrase: { type: "string" } }, required: ["phrase"] };
+    factory.listToolsHandler = async () => ({ tools: [
+      ...Array.from({ length: 51 }, (_, index) => ({ name: "echo_" + String(index).padStart(2, "0"),
+        description: "Search " + "x".repeat(320), inputSchema: schema })),
+      { name: "list_tools", description: "mcp-header-secret-value", inputSchema: schema },
+      { name: "app_only", description: "Card", inputSchema: schema, _meta: { ui: { visibility: ["app"] } } }
+    ] });
+    for (const id of ["selected", "unselected"]) await router.upsert({ id, displayName: id, enabled: true,
+      transport: "streamable_http", endpoint: "http://127.0.0.1:4321/mcp", credentialBindings: [] });
+    const snapshot = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+      sessionId: "session-1", targetId: "target-1", expectedPiGeneration: 1 });
+    const request = { generation: 1, sessionId: "session-1", targetId: "target-1", serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
+      authorization: "Bearer " + snapshot.mcpBridge.token, toolName: "call_tool" };
+    const read = async (args: Record<string, unknown>, hosted = false) => {
+      const result = await router.executeBridgeCall({ ...request, requestId: randomUUID(),
+        ...(hosted && { hostedExecutor: true as const }), arguments: { name: "get_capabilities", args: { scope: "runtime", ...args } } });
+      expect(JSON.stringify(result)).not.toContain("mcp-header-secret-value");
+      return JSON.parse((result.content[0] as { text: string }).text) as { ok: boolean; data?: { tools?: unknown[] } };
+    };
+    expect(await read({})).toMatchObject({ ok: true, data: { permission: { mode: "ask", planMode: false },
+      capabilities: [{ server: helper.id, source: "builtin" }, { server: "selected", source: "custom" }] } });
+    expect(await read({ server: "unselected" })).toMatchObject({ ok: false, errorCode: "UNKNOWN_CAPABILITY" });
+    expect(await read({ server: "selected", toolName: "app_only" })).toMatchObject({ ok: false, errorCode: "UNKNOWN_TOOL" });
+    const first = await read({ server: "selected", toolQuery: " SEARCH " });
+    expect(first).toMatchObject({ data: { totalTools: 52, matchedTools: 51, nextOffset: 50 } });
+    expect(first.data?.tools).toHaveLength(50);
+    expect(first.data?.tools?.[0]).not.toHaveProperty("inputSchema");
+    const second = await read({ server: "selected", toolQuery: "search", offset: 50 });
+    expect(second).toMatchObject({ data: { tools: [{ name: "echo_50", description: expect.stringMatching(/^.{300}…$/u) }], nextOffset: null } });
+    expect(await read({ server: "selected", toolName: "echo_50" })).toMatchObject({ data: {
+      tool: { name: "echo_50", inputSchema: schema, schemaComplete: true } } });
+    expect(await read({ server: "selected", toolName: "list_tools" })).toMatchObject({ data: { tool: { name: "list_tools" } } });
+    expect(await read({ server: helper.id })).toMatchObject({ data: { categories: expect.arrayContaining([
+      expect.objectContaining({ name: "control" })]) } });
+    expect(await read({ server: helper.id, category: "control", toolQuery: "pin_sessions" })).toMatchObject({
+      data: { tools: [{ name: "pin_sessions" }, { name: "unpin_sessions" }] } });
+    expect(await read({ server: helper.id, toolName: "pin_sessions" })).toMatchObject({ data: {
+      tool: { name: "pin_sessions", entryTool: "call_tool", read_only: false, inputSchema: { required: ["session_ids"] } } } });
+    expect(await read({ server: helper.id, toolName: "delete_session" })).toMatchObject({ ok: false, errorCode: "UNKNOWN_TOOL" });
+    expect(await read({}, true)).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+    for (const args of [{ toolName: "echo_50" }, { server: "selected", offset: -1 }, { server: "selected", offset: 100_001 },
+      { server: "selected", offset: 0.5 }, { server: "selected", toolName: "echo_50", category: "control" }, { key: "backend" }]) {
+      expect(await read(args)).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
+    }
+    expect(factory.listCursors).toHaveLength(2);
+    expect(factory.calledTools).toEqual([]);
+    snapshot.revoke();
+    await expect(read({ server: "selected" })).rejects.toThrow();
+  });
+
   it("exports only portable remote MCP settings and rolls back an uncommitted catalog update", async () => {
     const { router, store, root } = await fixture();
     try {

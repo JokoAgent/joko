@@ -486,6 +486,13 @@ export class ContactToolBridgeProvider implements BridgeToolProvider {
     return directory;
   }
 
+  nestedRuntimeTools(context: BridgeToolCallContext) {
+    this.#requireCaller(context);
+    // The original system-contact entry also requires its own operation authority.
+    return CONTACT_NESTED_TOOLS.map(tool => ({ ...tool,
+      ...(tool.confirmation !== "conditional" && { entryTool: tool.confirmation === "always" ? CALL_SENSITIVE_TOOL : CALL_TOOL }) }));
+  }
+
   #listTools(input: Readonly<Record<string, unknown>>, tools: readonly ContactNestedToolDescriptor[]): McpCallResult {
     assertKeys(input, ["category"]);
     const directory = this.#contacts.directory();

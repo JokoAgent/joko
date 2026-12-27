@@ -581,6 +581,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly id = BROWSER_BRIDGE_PROVIDER_ID;
   readonly policySubject = "browser" as const;
   readonly tools = BROWSER_TOOLS;
+  nestedRuntimeTools() {
+    // The other descriptors are internal implementations of this single public action.
+    const tool = BROWSER_RUNTIME_TOOLS[0];
+    return tool?.name === "browser" ? [{ category: "browser", name: tool.name, description: tool.description,
+      inputSchema: tool.inputSchema, entryTool: "call_tool" }] : [];
+  }
   readonly #browser: BrowserProvider;
   readonly #renderer: BrowserRenderHost | undefined;
   readonly #transfers: BrowserTransferCoordinator;

@@ -99,6 +99,12 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     return this.available && this.#enabledForNewSessions();
   }
 
+  nestedRuntimeTools() {
+    return this.#catalog.map(tool => ({ name: tool.name, category: "computer", entryTool: "call_tool",
+      description: tool.description?.trim() || tool.title?.trim() || `Computer automation: ${tool.name}`,
+      readOnly: tool.annotations?.["readOnlyHint"] === true, inputSchema: tool.inputSchema }));
+  }
+
   prepare(signal?: AbortSignal): Promise<void> {
     const task = this.#prepareTail.then(async () => {
       if (this.#catalog.length > 0) return;
