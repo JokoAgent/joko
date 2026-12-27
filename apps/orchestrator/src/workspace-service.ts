@@ -145,7 +145,8 @@ export interface WorkspaceFilePreview {
 export interface WorkspacePreviewAuthority {
   readonly identity: string;
   readonly assertCurrent: () => void;
-  readonly preview: (path: string, maximumBytes?: number, maximumFileBytes?: number, signal?: AbortSignal) => Promise<WorkspaceFilePreview>;
+  readonly preview: (path: string, maximumBytes?: number, maximumFileBytes?: number, signal?: AbortSignal,
+    purpose?: "html-source") => Promise<WorkspaceFilePreview>;
 }
 
 export interface WorkspaceFileRequestAuthority {
@@ -898,11 +899,11 @@ export class WorkspaceService {
     const assertCurrent = (): void => { signal?.throwIfAborted(); assertRegistration(); remote?.assertCurrent(); };
     assertCurrent();
     const identity = createHash("sha256").update(JSON.stringify([workspacePreviewRegistrationIdentity(registration), remote?.identity ?? null])).digest("hex");
-    return { identity, assertCurrent, preview: async (path, maximumBytes = WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, maximumFileBytes, readSignal) => {
+    return { identity, assertCurrent, preview: async (path, maximumBytes = WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, maximumFileBytes, readSignal, purpose) => {
       const currentSignal = signal === undefined ? readSignal : readSignal === undefined ? signal : AbortSignal.any([signal, readSignal]);
       assertCurrent(); currentSignal?.throwIfAborted();
       const result = remote === undefined ? await this.preview(workspaceId, path, maximumBytes, maximumFileBytes)
-        : await remote.preview(path, maximumBytes, maximumFileBytes, currentSignal);
+        : await remote.preview(path, maximumBytes, maximumFileBytes, currentSignal, purpose);
       assertCurrent(); currentSignal?.throwIfAborted();
       return result;
     } };

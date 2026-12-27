@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer as createTcpServer, connect as connectTcp, type AddressInfo, type Server as TcpServer } from "node:net";
@@ -550,6 +550,38 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
       expect(replies[0]).not.toBe(0);
       expect(replies).toContain(713);
       expect(replies.at(-1)).toBe(source.length);
+    } finally { await connection.close(); }
+  });
+
+  it("hashes an SFTP HTML source in order within the original read grant and normal file limit", { timeout: 15_000 }, async () => {
+    const source = Buffer.alloc(2_100_000);
+    for (let i = 0; i < source.length; i++) source[i] = i % 251;
+    let active = 0, peak = 0, reads = 0;
+    const server = await startSshServer({ deliveryFile: source, deliveryRead(offset, bytes, send) {
+      reads++;
+      peak = Math.max(peak, ++active);
+      setTimeout(() => {
+        active--;
+        send(offset === 0 ? bytes.subarray(0, 713) : bytes);
+      }, offset === 0 ? 40 : 5);
+    } });
+    const connection = await connect(server.port);
+    try {
+      const files = connection.files!, path = "/project/report.bin";
+      const expected = await files.stat(path);
+      const approval = { root: "/project", expected, assertCurrent() {} };
+      await expect(files.readDigest!(path, { ...approval, root: "/outside" })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(files.readDigest!(path, { ...approval, expected: { ...expected, size: 64 * 1024 * 1024 + 1 } }))
+        .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(reads).toBe(0);
+      await expect(files.readDigest!(path, approval)).resolves.toBe(createHash("sha256").update(source).digest("hex"));
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(8);
+      reads = 0;
+      await expect(files.readDigest!(path, { ...approval, assertCurrent() { if (reads > 0) throw new Error("Retired"); } }))
+        .rejects.toMatchObject({ code: "FILE_TRANSFER_FAILED" });
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThanOrEqual(8);
     } finally { await connection.close(); }
   });
 

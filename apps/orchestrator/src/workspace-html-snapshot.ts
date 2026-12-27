@@ -59,7 +59,7 @@ export async function inspectWorkspaceHtmlSource(input: WorkspaceHtmlRead, sourc
   const reader = input.authority ?? await input.workspaces.capturePreviewAuthority(workspaceId, readSignal);
   validate(reader);
   readSignal?.throwIfAborted();
-  const preview = await reader.preview(source.relativePath, 1, undefined, readSignal);
+  const preview = await reader.preview(source.relativePath, 1, undefined, readSignal, "html-source");
   validate(reader);
   readSignal?.throwIfAborted();
   if (preview.entry.path !== source.relativePath || !preview.entry.revision || !Number.isSafeInteger(preview.entry.size)

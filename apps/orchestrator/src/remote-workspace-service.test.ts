@@ -21,7 +21,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteWorkspaceService } from "./remote-workspace-service.js";
 import { WorkspaceService } from "./workspace-service.js";
-import { readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
+import { inspectWorkspaceHtmlSource, readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
 import { OperationalStore } from "@joko/store";
 import type { OrchestratorApplication } from "./application.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
@@ -569,6 +569,43 @@ describe("RemoteWorkspaceService", () => {
     } finally { await f.workspaces.close(); }
   });
 
+  it("checks all remote HTML source bytes on coarse clocks and keeps attested hosts and ordinary previews bounded", async () => {
+    const { files, workspaces } = await memoryWorkspaceFixture();
+    try {
+      const path = "/workspace/page.html", input = remoteHtmlInput(workspaces);
+      const body = Buffer.alloc(2_100_000, 97);
+      await files.write({ path, content: body });
+      const first = await files.stat(path);
+      const stat = files.stat.bind(files);
+      let metadata = first;
+      vi.spyOn(files, "stat").mockImplementation(async candidate => candidate === path ? metadata : stat(candidate));
+      const read = vi.spyOn(files, "read");
+      const materialize = vi.spyOn(workspaces, "materializeFile");
+      const receipt = await inspectWorkspaceHtmlSource(input, 1n);
+      const pinned = { ...input, source: receipt.file };
+      await expect(inspectWorkspaceHtmlSource(pinned, 1n)).resolves.toEqual(receipt);
+      body[2_000_000] = 98;
+      await files.write({ path, content: body });
+      await expect(inspectWorkspaceHtmlSource(pinned, 1n)).rejects.toMatchObject({ kind: "stale" });
+      expect(read).toHaveBeenLastCalledWith({ path, maximumBytes: body.length, allowTruncated: false });
+      expect(materialize).not.toHaveBeenCalled();
+      await workspaces.preview("workspace", "page.html", 1);
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ maximumBytes: 1, allowTruncated: true }));
+      metadata = { ...first, version: "a".repeat(64) };
+      const attested = await inspectWorkspaceHtmlSource(input, 1n);
+      expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ maximumBytes: 1, expectedVersion: metadata.version }));
+      metadata = { ...first, version: "b".repeat(64) };
+      await expect(inspectWorkspaceHtmlSource({ ...input, source: attested.file }, 1n)).rejects.toMatchObject({ kind: "stale" });
+      metadata = { ...first, size: 64 * 1024 * 1024 + 1 };
+      read.mockClear();
+      await expect(inspectWorkspaceHtmlSource(input, 1n)).rejects.toMatchObject({ kind: "unsupported" });
+      expect(read).not.toHaveBeenCalled();
+      metadata = first;
+      read.mockResolvedValueOnce(body.subarray(0, 1));
+      await expect(inspectWorkspaceHtmlSource(input, 1n)).rejects.toMatchObject({ kind: "stale" });
+    } finally { await workspaces.close(); }
+  });
+
   it("keeps HTML resources and reloads on the original remote lease and registration across delayed reads", async () => {
     const files = new MemoryRemoteFiles();
     await files.mkdir("/workspace", { recursive: true });
@@ -602,10 +639,7 @@ describe("RemoteWorkspaceService", () => {
     const registration = { id: "workspace", root: "/workspace", displayName: "Remote", trusted: true,
       remote: { targetId: "target", binding: { kind: "ssh" as const, hostTargetId: "target", hostId: "host", workspaceRoot: "/workspace" } } };
     await workspaces.register(registration);
-    const store = { getSession: () => ({ descriptor: { id: "session", targetId: "target", binding: { generation: 1, opaqueRef: "native" } } }),
-      getTarget: () => ({ descriptor: { id: "target" }, metadata: { workspaceId: "workspace" }, revision: 1n }),
-      findSetting: () => undefined, findPendingSessionLifecycleCleanup: () => undefined } as unknown as OperationalStore;
-    const input = { store, workspaces, sessionId: "session", source: { workspaceId: "workspace", relativePath: "page.html", expectedRevision: "" }, assertConnection: () => undefined };
+    const input = remoteHtmlInput(workspaces);
     const snapshot = await readWorkspaceHtmlSnapshot(input);
     expect(snapshot.html).toBe("<p>First</p>");
     const signal = new AbortController().signal;
@@ -694,6 +728,13 @@ describe("RemoteWorkspaceService", () => {
     await workspaces.close();
   });
 });
+
+function remoteHtmlInput(workspaces: WorkspaceService) {
+  const store = { getSession: () => ({ descriptor: { id: "session", targetId: "target", binding: { generation: 1, opaqueRef: "native" } } }),
+    getTarget: () => ({ descriptor: { id: "target" }, metadata: { workspaceId: "workspace" }, revision: 1n }),
+    findSetting: () => undefined, findPendingSessionLifecycleCleanup: () => undefined } as unknown as OperationalStore;
+  return { store, workspaces, sessionId: "session", source: { workspaceId: "workspace", relativePath: "page.html", expectedRevision: "" }, assertConnection: () => undefined };
+}
 
 async function memoryWorkspaceFixture(processes: RemoteProcessTransportPort = { open: async () => new CompletedRemoteProcess({}) },
   mutationIdentity?: string, root = "/workspace") {

@@ -247,10 +247,10 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const identity = createHash("sha256").update(JSON.stringify([
       workspacePreviewRegistrationIdentity(registration), authority.authorityIdentity
     ])).digest("hex");
-    return { identity, assertCurrent, preview: async (path, maximumBytes = WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, maximumFileBytes, readSignal) => {
+    return { identity, assertCurrent, preview: async (path, maximumBytes = WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, maximumFileBytes, readSignal, purpose) => {
       const currentSignal = signal === undefined ? readSignal : readSignal === undefined ? signal : AbortSignal.any([signal, readSignal]);
       assertCurrent(); currentSignal?.throwIfAborted();
-      const result = await this.#preview(registration, files, path, maximumBytes, maximumFileBytes, currentSignal, assertCurrent);
+      const result = await this.#preview(registration, files, path, maximumBytes, maximumFileBytes, currentSignal, assertCurrent, purpose);
       assertCurrent(); currentSignal?.throwIfAborted();
       return result;
     } };
@@ -409,7 +409,8 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     maximumBytes: number,
     maximumFileBytes: number | undefined,
     signal: AbortSignal | undefined,
-    sourceIsCurrent: () => void
+    sourceIsCurrent: () => void,
+    purpose?: "html-source"
   ): Promise<WorkspaceFilePreview> {
     const assertCurrent = this.#fileGuard(registration, sourceIsCurrent, signal);
     const path = remoteWorkspacePath(registration, relativePath, false);
@@ -425,6 +426,33 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const limit = Math.min(Math.max(maximumBytes, 1), 32 * 1024 * 1024);
     const mediaType = inferRemoteMediaType(relativePath);
     const pathStyle = registrationPathStyle(registration);
+    // SFTP v3 has second-resolution timestamps. A prefix cannot distinguish
+    // edits to a later page that leave both the file size and timestamp intact.
+    if (purpose === "html-source" && !hasFileVersion(before) && before.size !== 0) {
+      if (mediaType !== "text/html" && mediaType !== "application/xhtml+xml"
+        || !Number.isSafeInteger(before.size) || before.size < 0 || before.size > MAXIMUM_DOWNLOAD_FILE_BYTES) {
+        throw new WorkspaceFilePreviewError("The remote HTML source requires a bounded regular file.", "unsupported");
+      }
+      assertCurrent();
+      let digest: string;
+      if (files.readDigest) {
+        digest = await files.readDigest(path, { root: registration.root, expected: before, assertCurrent }, signal);
+        assertCurrent();
+        if (!/^[a-f0-9]{64}$/u.test(digest) || remoteRevision(await files.stat(path, signal)) !== remoteRevision(before)
+          || await files.realpath(path, signal) !== path) {
+          throw new WorkspaceFilePreviewError("The remote HTML source changed during verification.", "stale");
+        }
+      } else {
+        const { bytes } = await this.#readFileBytes(registration, files, path, before, before.size, false, assertCurrent, signal);
+        if (bytes.length !== before.size) throw new WorkspaceFilePreviewError("The remote HTML source was incomplete.", "stale");
+        digest = fileHash(bytes);
+      }
+      assertCurrent();
+      return {
+        entry: remoteEntry(canonicalRelative(relativePath, false, pathStyle), before, `sha256:${digest}:${before.size}`),
+        observedRevision: remoteRevision(before), mediaType, truncated: true
+      };
+    }
     if (!isTextMediaType(mediaType) && before.size > limit) {
       const after = await files.stat(path, signal);
       signal?.throwIfAborted();
@@ -629,7 +657,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     signal?: AbortSignal
   ): Promise<{ readonly bytes: Buffer; readonly after: RemoteFileStat }> {
     assertCurrent();
-    const identity: RemoteFileCacheIdentity | undefined = typeof before.version === "string" && /^[a-f0-9]{64}$/.test(before.version)
+    const identity: RemoteFileCacheIdentity | undefined = hasFileVersion(before)
       ? { source: createHash("sha256").update(JSON.stringify([
           "remote-workspace-file-v1", registration.id, registration.root, registration.remote?.targetId,
           registration.remote?.binding, path
@@ -1832,6 +1860,10 @@ function pathApi(registration: WorkspaceRegistration): PlatformPath {
 function safeEntryName(value: string, pathStyle: "posix" | "win32"): boolean {
   return value !== "" && value !== "." && value !== ".." && !/[\/\0-\x1f\x7f]/u.test(value)
     && (pathStyle !== "win32" || !value.includes("\\"));
+}
+
+function hasFileVersion(info: RemoteFileStat): info is RemoteFileStat & { readonly version: string } {
+  return typeof info.version === "string" && /^[a-f0-9]{64}$/u.test(info.version);
 }
 
 function remoteRevision(info: RemoteFileStat): string {

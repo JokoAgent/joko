@@ -271,6 +271,13 @@ export interface RemoteDirectoryEntry {
 
 export const MAXIMUM_MANAGED_PI_EXECUTABLE_BYTES = 128 * 1024 * 1024;
 
+/** Captured service-local authority for one complete, original file. Never serialized. */
+export interface RemoteFileVerification {
+  readonly root: string;
+  readonly expected: RemoteFileStat;
+  readonly assertCurrent: () => void;
+}
+
 export interface RemoteFileReadRequest {
   readonly path: string;
   readonly maximumBytes: number;
@@ -281,7 +288,7 @@ export interface RemoteFileReadRequest {
   /** Internal transfer allowance for the staged SSH Pi release executable. */
   readonly managedPiExecutable?: true;
   /** Service-local authority for one explicit, complete file card. Never serialized. */
-  readonly delivery?: { readonly root: string; readonly expected: RemoteFileStat; readonly assertCurrent: () => void };
+  readonly delivery?: RemoteFileVerification;
   readonly signal?: AbortSignal;
 }
 
@@ -303,6 +310,8 @@ export interface RemoteFileTransportPort {
   stat(path: string, signal?: AbortSignal): Promise<RemoteFileStat>;
   list(path: string, signal?: AbortSignal): Promise<readonly RemoteDirectoryEntry[]>;
   read(request: RemoteFileReadRequest): Promise<Uint8Array>;
+  /** SHA-256 hex of a complete ordinary file, checked on the original transport. */
+  readDigest?(path: string, verification: RemoteFileVerification, signal?: AbortSignal): Promise<string>;
   write(request: RemoteFileWriteRequest): Promise<void>;
   mkdir(path: string, options?: { readonly recursive?: boolean; readonly mode?: number; readonly signal?: AbortSignal }): Promise<void>;
   rename(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<void>;

@@ -1154,7 +1154,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/config.test.ts
-          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'authenticates a dedicated paired key|authenticates through a real service-owned SSH agent endpoint|performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection|limits the 100 MiB delivery|transfers the full 100 MiB delivery|SFTP delivery|bounded atomic workspace file' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
+          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'authenticates a dedicated paired key|authenticates through a real service-owned SSH agent endpoint|performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection|limits the 100 MiB delivery|transfers the full 100 MiB delivery|SFTP delivery|bounded atomic workspace file|SFTP HTML source' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/remote-host-store.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/native-session-derivation.test.ts -t 'SSH checkout intent|persists remote checkout intent|native rewind with an exact generation|navigation receipt'

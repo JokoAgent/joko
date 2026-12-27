@@ -129,9 +129,13 @@ async function verifySource(ssh?: { workspace: string; privateKey: string; finge
     await writeFile(rootDocument, replaced);
     await utimes(rootDocument, modified, modified);
     await expect(read(file.relativePath, body.length, revision!)).rejects.toMatchObject({ code: Code.Aborted });
-    // SFTP v3 exposes timestamps only to the second. Make a separate metadata
-    // change after proving that the byte comparison rejects an equal-size edit.
+    // The pinned owner must notice this later-page edit even when SFTP v3
+    // returns precisely the same timestamp and length as the original.
+    await expect(workspace.readWorkspaceHtmlSnapshot(pinned)).rejects.toMatchObject({ code: Code.Aborted });
+    const equalTime = await workspace.readWorkspaceHtmlSnapshot(first);
+    expect(equalTime.file?.expectedRevision).not.toBe(original.file!.expectedRevision);
     await utimes(rootDocument, modified + 1, modified + 1);
+    await expect(workspace.readWorkspaceHtmlSnapshot({ ...first, file: equalTime.file! })).rejects.toMatchObject({ code: Code.Aborted });
     await expect(workspace.readWorkspaceHtmlSnapshot(pinned)).rejects.toMatchObject({ code: Code.Aborted });
     const current = await workspace.readWorkspaceHtmlSnapshot(first);
     expect(current.file?.expectedRevision).not.toBe(original.file!.expectedRevision);
