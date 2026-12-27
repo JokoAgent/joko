@@ -423,6 +423,10 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
         if (!result.supportsShutdownNotice || result.share || result.member || result.catalog) return;
         if (result.providerShutdownGeneration !== undefined) {
           watch.restarting = result.providerShutdownGeneration === generation;
+          if (watch.restarting && result.shutdownReceipt && result.shutdownReceipt.length <= 64) {
+            await remote.guest.readProviderShare({ shareId: row.shareId, watchShutdownGeneration: generation,
+              shutdownReceipt: result.shutdownReceipt }, { signal, timeoutMs: 750 });
+          }
           return;
         }
         if (performance.now() - startedAt < 20_000) return;

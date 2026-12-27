@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import Fastify from "fastify";
+import { fastifyConnectPlugin } from "@connectrpc/connect-fastify";
+import { createIdentity } from "@jokoagent/linkspan-noise";
+import { attachTestLinkspanTransport } from "./test-linkspan-transport.js";
+import { OrchestratorServiceLifecycle } from "./service-lifecycle.js";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { create } from "@bufbuild/protobuf";
@@ -35,6 +40,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
   readonly resolveSharedProvider?: HostedAgentRuntimeOptions["resolveSharedProvider"];
   readonly pluginEngine?: boolean;
+  readonly endpointPublicKey?: string;
   readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
   readonly clock?: ProviderShareClock } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-provider-sharing-service-"))), database = new OperationalStore(":memory:"), connections = new ConnectionManager(database);
@@ -67,7 +73,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
       } }] });
   let settings = native.settings.update({ kind: "remote_control", enabled: true }, 0n);
   for (const providerId of ["provider", "foreign-provider"]) settings = native.settings.update({ kind: "provider", backendId, providerId, enabled: true }, settings.revision);
-  sharing = new ProviderSharingHost({ store: database, serverId: "issuer-home", origin: options.origin ?? "http://127.0.0.1:43210", endpointPublicKey: `ed25519:${"a".repeat(64)}`, native,
+  sharing = new ProviderSharingHost({ store: database, serverId: "issuer-home", origin: options.origin ?? "http://127.0.0.1:43210", endpointPublicKey: options.endpointPublicKey ?? `ed25519:${"a".repeat(64)}`, native,
     ...(options.readQuota ? { readQuota: options.readQuota } : {}) });
   const vault = await CredentialVault.open(join(root, "master.key")), homeDirectory = join(root, "received-home");
   let loseSubmit = false, submits = 0, seenSecret = "", afterRead: (() => Promise<void>) | undefined;
@@ -91,7 +97,8 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     return { verify: async expected => { if (expected && expected !== "issuer-home") throw new ConnectError("Different Home", Code.PermissionDenied); return "issuer-home"; },
       guest: createClient(contract.ProviderSharingGuestService, transport), native: createClient(contract.HostedAgentService, transport) };
   };
-  const createHome = () => new ProviderSharingHome({ store: database, directory: homeDirectory, serverId: "recipient-home", vault, connect, ...(options.clock ? { clock: options.clock } : {}) });
+  const createHome = () => new ProviderSharingHome({ store: database, directory: homeDirectory, serverId: "recipient-home", vault,
+    ...(options.endpointPublicKey ? {} : { connect }), ...(options.clock ? { clock: options.clock } : {}) });
   let home = createHome(); await home.initialize();
   const authority = { deviceId: "recipient-device", signal: signal(), assertCurrent: () => {} };
   const issue = () => sharing.issue(create(contract.CreateProviderShareLinkRequestSchema, { operationId: crypto.randomUUID(), backendId, providerId: "provider", providerName: "My Provider", owner: { name: "Issuer" } }));
@@ -922,6 +929,73 @@ it("runs the published native SDK through an approved received Provider and read
     await expect(adapter.send({ text: "Must stay revoked", images: [], files: [], mentions: [], disposition: "prompt" }, { ...context, binding, operationId: "after-leave" })).rejects.toBeDefined();
     expect(requests).toBe(2);
   } finally { await adapter?.dispose(); await poller?.close(); await f.close(); modelServer.closeAllConnections(); await new Promise<void>(closed => modelServer.close(() => closed())); }
+});
+
+it.each(["shutdown", "revoked"] as const)("delivers only authorized provider shutdown across the original Linkspan listener (%s)", async mode => {
+  const endpointIdentity = await createIdentity();
+  let origin = "";
+  const f = await fixture({ origin: () => origin, endpointPublicKey: endpointIdentity.publicKey });
+  const server = Fastify({ logger: false });
+  const lifecycle = new OrchestratorServiceLifecycle({ providerSharing: { host: f.sharing },
+    lanDiscovery: { stop: async () => {} }, close: async () => {} }, () => {});
+  lifecycle.registerPublicServer({ close: () => server.close() });
+  try {
+    await server.register(fastifyConnectPlugin, { routes: router => {
+      router.service(contract.ConnectionService, { getServerInfo: () => create(contract.GetServerInfoResponseSchema, { server: { serverId: "issuer-home" } }) });
+      router.service(contract.ProviderSharingGuestService, createProviderSharingGuestConnectService(f.sharing));
+    } });
+    origin = await server.listen({ host: "127.0.0.1", port: 0 });
+    lifecycle.registerTransport({ close: attachTestLinkspanTransport(server.server, origin, endpointIdentity) });
+    lifecycle.finishStartup();
+    const watch = vi.spyOn(f.sharing, "watchShutdown");
+    const receipt = vi.spyOn(f.sharing, "acknowledgeShutdown");
+    const request = await f.apply(f.issue().link);
+    const share = await f.approve(request.request!.requestId);
+    await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+    expect(f.home().providerRestarting(share)).toBe(false);
+    if (mode === "revoked") {
+      f.sharing.member(create(contract.SetProviderShareMemberRequestSchema, { operationId: "remove", shareId: share.shareId,
+        memberId: share.memberId, generation: BigInt(share.generation), action: "remove" }));
+      await f.home().refresh(f.authority);
+      expect(() => f.home().assertReceived(share)).toThrow();
+    }
+    await lifecycle.requestShutdown("SIGTERM");
+    await vi.waitFor(() => expect(f.home().providerRestarting(share)).toBe(mode === "shutdown"));
+    expect(receipt.mock.calls.length).toBe(mode === "shutdown" ? 1 : 0);
+    expect(f.home().providerRestarting({ ...share, generation: share.generation + 1 })).toBe(false);
+  } finally {
+    lifecycle.finishStartup();
+    await lifecycle.requestShutdown("SIGTERM");
+    await f.close();
+  }
+}, 15_000);
+
+it("rejects a shutdown receipt from another grant and releases an unconfirmed bridge at the deadline", async () => {
+  const f = await fixture();
+  try {
+    const previous = vi.spyOn(f.sharing, "watchShutdown");
+    const request = await f.apply(f.issue().link);
+    const share = await f.approve(request.request!.requestId);
+    await vi.waitFor(() => expect(previous.mock.calls.length).toBe(1));
+    const original = previous.mock.results[0]!.value;
+    await f.home().close();
+    await original.catch(() => {});
+    const generation = BigInt(share.generation);
+    vi.useFakeTimers();
+    const pending = f.sharing.watchShutdown(share.shareId, generation, f.secret(), signal());
+    let drained = false;
+    const drain = f.sharing.notifyShutdown().then(() => { drained = true; });
+    const receipt = (await pending)!;
+    const accept = (secret: string | undefined, version: bigint) => f.sharing.acknowledgeShutdown(share.shareId, version, receipt, secret);
+    expect(() => accept(f.secret(), generation + 1n)).toThrow();
+    expect(() => accept(undefined, generation)).toThrow();
+    await vi.advanceTimersByTimeAsync(749);
+    expect(drained).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drained).toBe(true);
+    await drain;
+    expect(() => accept(f.secret(), generation)).toThrow();
+  } finally { vi.useRealTimers(); await f.close(); }
 });
 
 it("recognizes an authenticated shared provider shutdown only for the confirmed member's remaining grace", async () => {

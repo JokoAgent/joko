@@ -291,6 +291,8 @@ message ReadProviderShareRequest {
   // An authenticated member can hold one bounded request for the original
   // provider's shutdown. This request never renews the catalog or grant.
   optional uint64 watch_shutdown_generation = 2;
+  // Echo the one-time receipt on the same membership before transport drain.
+  optional string shutdown_receipt = 3;
 }
 message ReadProviderShareResponse {
   ProviderSharingPreview share = 1;
@@ -300,6 +302,7 @@ message ReadProviderShareResponse {
   // Only present on a watch response. The generation echoes the authenticated
   // original member, and ordinary polling failures are never shutdown notices.
   optional uint64 provider_shutdown_generation = 5;
+  optional string shutdown_receipt = 6;
 }
 message LeaveProviderShareRequest { string operation_id = 1; string share_id = 2; }
 message LeaveProviderShareResponse { ProviderSharingPreview share = 1; ProviderSharingMember member = 2; GetHostedAgentCatalogResponse catalog = 3; }
