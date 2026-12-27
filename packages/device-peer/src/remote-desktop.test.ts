@@ -1091,6 +1091,66 @@ describe("remote desktop finite authority controller", () => {
     expect(fixture.dependencies.stopHostMute).toHaveBeenCalledOnce();
   });
 
+  it("hands idle privacy to the original owner after input drain, despite live video and repeated input", async () => {
+    const f = controllerFixture();
+    const policy = { awayAfterMs: 5_000, keepWhileWorking: true, cover: true };
+    f.dependencies.hostIdle = () => policy;
+    const cover = f.dependencies.coverOnExit = vi.fn(async (_owner: object | undefined, current: () => boolean) => {
+      expect(current()).toBe(true);
+      expect(f.controller.state?.controlling).toBe(false);
+    });
+    const { lease } = await start(f);
+    await f.controller.request(AUTHORITY, { op: "control", lease, enabled: true });
+    const controlGeneration = f.controller.state!.controlGeneration;
+    await f.controller.request(AUTHORITY, { op: "privacyScreen", lease, controlGeneration, enabled: true, lockOnExit: false });
+    const owner = vi.mocked(f.dependencies.privacyScreen!).mock.calls[0]![0];
+    f.now += 6_000;
+    f.controller.checkHostIdle();
+    policy.keepWhileWorking = false;
+    f.now += 4_999;
+    f.controller.checkHostIdle();
+    f.controller.input(AUTHORITY, lease, controlGeneration, 1, [{ kind: "release" }]);
+    await f.controller.request(AUTHORITY, { op: "heartbeat", lease });
+    f.now += 4_999;
+    f.controller.input(AUTHORITY, lease, controlGeneration, 1, [{ kind: "release" }]);
+    f.controller.checkHostIdle();
+    expect(cover).not.toHaveBeenCalled();
+    f.now++;
+    f.controller.checkHostIdle();
+    f.controller.checkHostIdle();
+    await vi.waitFor(() => expect(f.controller.state).toBeUndefined());
+    expect(cover).toHaveBeenCalledExactlyOnceWith(owner, expect.any(Function), expect.any(AbortSignal));
+    expect(f.dependencies.releaseInput).toHaveBeenCalledBefore(cover);
+    expect(f.dependencies.stopVideo).toHaveBeenCalledBefore(cover);
+    expect(cover).toHaveBeenCalledBefore(vi.mocked(f.dependencies.stopPrivacyScreen!));
+    expect(f.dependencies.lockScreen).not.toHaveBeenCalled();
+    await expect(f.controller.request(AUTHORITY, { op: "heartbeat", lease })).rejects.toThrow("REMOTE_DESKTOP_STOPPED");
+  });
+
+  it.each(["cover", "lock", "expired", "explicit", "revoked"])("keeps the terminal lock boundary on host idle %s", async reason => {
+    const f = controllerFixture();
+    f.dependencies.hostIdle = () => ({ awayAfterMs: 5_000, keepWhileWorking: false, cover: reason !== "lock" });
+    const cover = f.dependencies.coverOnExit = vi.fn(async () => {
+      if (reason === "revoked") f.currentAuthorities.clear();
+      if (reason !== "lock") throw new Error("unavailable");
+    });
+    const lease = await start(f);
+    const lock = vi.mocked(f.dependencies.lockScreen!);
+    if (reason === "lock" || reason === "explicit") lock.mockRejectedValueOnce(new Error("REMOTE_DESKTOP_LOCK_FAILED"));
+    if (reason === "explicit") {
+      await expect(f.controller.request(AUTHORITY, { op: "stop", lease: lease.lease,
+        lockScreen: true, controlGeneration: lease.controlGeneration })).rejects.toThrow("REMOTE_DESKTOP_LOCK_FAILED");
+    } else {
+      f.now += reason === "expired" ? REMOTE_DESKTOP_LEASE_MS : 5_000;
+      f.controller.checkHostIdle();
+    }
+    await vi.waitFor(() => expect(f.controller.state).toBeUndefined());
+    expect(cover).toHaveBeenCalledTimes(reason === "explicit" || reason === "expired" ? 0 : 1);
+    expect(lock).toHaveBeenCalledTimes(reason === "expired" || reason === "revoked" ? 0 : 1);
+    if (reason === "lock") expect(lock).toHaveBeenCalledBefore(cover);
+    if (reason === "cover") expect(cover).toHaveBeenCalledBefore(lock);
+  });
+
   it("locks an exact view-only lease only on explicit exit", async () => {
     const fixture = controllerFixture();
     const lease = await start(fixture);

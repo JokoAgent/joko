@@ -83,6 +83,8 @@ export interface RemoteDesktopControllerDependencies {
   releaseInput?(): Promise<void>;
   stopVideo(): void;
   lockScreen?(current: () => boolean, signal: AbortSignal, authority: RemoteDesktopAuthority): Promise<void>;
+  hostIdle?(): { readonly awayAfterMs: number; readonly keepWhileWorking: boolean; readonly cover: boolean };
+  coverOnExit?(owner: object | undefined, current: () => boolean, signal: AbortSignal): Promise<void>;
   hostMute?(owner: object, enabled: boolean, current: () => boolean,
     authority: RemoteDesktopAuthority): Promise<void>;
   stopHostMute?(owner: object): Promise<void>;
@@ -164,6 +166,7 @@ interface ActiveRemoteDesktopLease {
   readonly authority: RemoteDesktopAuthority;
   readonly authenticationSession: string | undefined;
   expiresAt: number;
+  lastInputAt: number;
   sequence: number;
   backgroundViewing: boolean;
   presentationProofSequence: number;
@@ -256,6 +259,32 @@ export class RemoteDesktopController {
         || !this.#authenticationCurrent(active))) {
       this.stop();
     }
+  }
+
+  /** Run from the host timer, outside a caller's cancellable request. A video
+   * heartbeat keeps the lease alive but is not evidence of human activity. */
+  checkHostIdle(): void {
+    this.tick();
+    const active = this.#active;
+    if (!active?.lockOnExit || active.handoff || this.#locking || this.#starting
+      || this.#privacyPending || this.#displayModePending || !this.#dependencies.lockScreen
+      || !this.#dependencies.releaseInput || !this.#dependencies.hostIdle) return;
+    const policy = this.#dependencies.hostIdle();
+    const now = this.#now();
+    if (policy.keepWhileWorking || active.lastInputAt > now) {
+      active.lastInputAt = now;
+      return;
+    }
+    if (!Number.isFinite(policy.awayAfterMs) || policy.awayAfterMs <= 0 || now - active.lastInputAt < policy.awayAfterMs) return;
+    this.#locallyStopped.set(peerKey(active.authority), active.lease);
+    const operation = this.#lockStop(active.authority, active, active.controlGeneration, undefined, true);
+    const settled = operation.then(() => undefined, () => undefined);
+    this.#lockPending = settled;
+    void settled.then(() => { if (this.#lockPending === settled) this.#lockPending = undefined; });
+  }
+
+  recordClipboardInput(authority: RemoteDesktopAuthority, lease: string, generation: number): void {
+    if (this.isControlCurrent(authority, lease, generation) && this.#active) this.#active.lastInputAt = this.#now();
   }
 
   hasLease(authority: RemoteDesktopAuthority, lease: string): boolean {
@@ -566,6 +595,7 @@ export class RemoteDesktopController {
     }
     try {
       this.#dependencies.input(request.events, authority);
+      if (request.events.length > 0) active.lastInputAt = this.#now();
       this.#inputRecoveryUsed = false;
     } catch (error) {
       void this.releaseControl();
@@ -877,6 +907,7 @@ export class RemoteDesktopController {
         authority: Object.freeze({ ...authority }),
         authenticationSession,
         expiresAt: this.#now() + REMOTE_DESKTOP_LEASE_MS,
+        lastInputAt: this.#now(),
         sequence: -1,
         backgroundViewing: false,
         presentationProofSequence: 0
@@ -1019,6 +1050,7 @@ export class RemoteDesktopController {
       if (!current()) throw new Error("REMOTE_DESKTOP_SYSTEM_ACTION_EXPIRED");
       await this.#dependencies.workspaceAction!(action, active.display.id, current, authority);
       if (!current()) throw new Error("REMOTE_DESKTOP_SYSTEM_ACTION_EXPIRED");
+      active.lastInputAt = this.#now();
     });
     this.#systemActionTail = operation.catch(() => undefined);
     await operation;
@@ -1136,7 +1168,8 @@ export class RemoteDesktopController {
   }
 
   async #lockStop(authority: RemoteDesktopAuthority, active: ActiveRemoteDesktopLease,
-    controlGeneration: number, coverLockFailure?: (current: () => boolean) => Promise<void>): Promise<{ readonly ok: true }> {
+    controlGeneration: number, coverLockFailure?: (current: () => boolean) => Promise<void>,
+    hostProtection = false): Promise<{ readonly ok: true }> {
     if (active.controlGeneration !== controlGeneration) throw new Error("REMOTE_DESKTOP_LOCK_EXPIRED");
     if (!active.lockOnExit || this.#dependencies.lockScreen === undefined
       || this.#dependencies.releaseInput === undefined) throw new Error("REMOTE_DESKTOP_LOCK_UNAVAILABLE");
@@ -1165,15 +1198,27 @@ export class RemoteDesktopController {
       this.#dependencies.stopVideo();
       await this.#restoreStoppedDisplay(current);
       check();
+      const cover = hostProtection ? this.#dependencies.coverOnExit : undefined;
+      const preferCover = cover && this.#dependencies.hostIdle?.().cover;
+      if (preferCover) {
+        try {
+          await cover(active.privacyOwner, current, ending.cancellation.signal);
+          check();
+          return Object.freeze({ ok: true });
+        } catch { check(); }
+      }
       try {
         await this.#dependencies.lockScreen(current, ending.cancellation.signal, authority);
       } catch (error) {
         check();
-        // Only a physical privacy exit can hand off to a local cover. An
-        // explicit remote lock always requires the original native receipt.
-        if (!coverLockFailure || !(error instanceof Error) || error.message !== "REMOTE_DESKTOP_LOCK_FAILED") throw error;
-        try { await coverLockFailure(current); }
-        catch { throw error; }
+        // Explicit remote locks always require a native receipt. The host can
+        // retain its own mask on idle or a physical privacy exit.
+        if (!(error instanceof Error) || error.message !== "REMOTE_DESKTOP_LOCK_FAILED") throw error;
+        try {
+          if (coverLockFailure) await coverLockFailure(current);
+          else if (cover && !preferCover) await cover(active.privacyOwner, current, ending.cancellation.signal);
+          else throw error;
+        } catch { throw error; }
       }
       check();
       return Object.freeze({ ok: true });

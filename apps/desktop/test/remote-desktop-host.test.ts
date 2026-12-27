@@ -1505,6 +1505,32 @@ describe("Desktop Remote Desktop host", () => {
     expect(value.media.stop).not.toHaveBeenCalled();
   });
 
+  it.each(["darwin", "linux"] as const)("hands an idle %s host to local privacy on its own timer", async platform => {
+    vi.useFakeTimers();
+    try {
+      const covered = vi.fn(async (_owner: object | undefined, current: () => boolean) => {
+        expect(current()).toBe(true);
+      });
+      const policy = { awayAfterMs: 3_000, keepWhileWorking: true, cover: true };
+      const value = fixture({ enabled: true, platform, privacyScreen: true,
+        linuxCapabilities: { canControl: true, cursorOverlay: true, privacyScreen: true, lockOnExit: true },
+        hostIdle: () => policy, coverOnExit: covered });
+      hosts.push(value.host);
+      const request = await controlledRequest(value);
+      await value.host.setPrivacyScreen({ ...request, enabled: true, lockOnExit: false });
+      const owner = value.privacyScreen.set.mock.calls[0]![0];
+      await vi.advanceTimersByTimeAsync(4_000);
+      policy.keepWhileWorking = false;
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(covered).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(covered).toHaveBeenCalledExactlyOnceWith(owner, expect.any(Function));
+      expect(value.lockScreen).not.toHaveBeenCalled();
+      expect(value.privacyScreen.release).toHaveBeenCalledExactlyOnceWith(owner);
+      expect(value.host.state).toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(["covered", "unavailable", "expired"] as const)("limits a %s lock fallback to the current local privacy exit", async result => {
     const value = fixture({ enabled: true, platform: "darwin" });
     hosts.push(value.host);
@@ -1552,6 +1578,8 @@ function fixture(options: {
   readonly sessionState?: DesktopRemoteDesktopSessionState;
   readonly hostMute?: boolean;
   readonly lockOnExit?: false;
+  readonly hostIdle?: DesktopRemoteDesktopHostDependencies["hostIdle"];
+  readonly coverOnExit?: DesktopRemoteDesktopHostDependencies["coverOnExit"];
   readonly privacyScreen?: boolean;
   readonly workspace?: boolean;
   readonly prepare?: DesktopRemoteDesktopHostDependencies["prepare"];
@@ -1699,6 +1727,7 @@ function fixture(options: {
     permissions,
     showPermissionGuide: vi.fn(async () => undefined),
     ...(options.prepare === undefined ? {} : { prepare: options.prepare }),
+    ...(options.hostIdle && options.coverOnExit && { hostIdle: options.hostIdle, coverOnExit: options.coverOnExit }),
     media,
     input,
     ...(options.createViewerDisplay === undefined ? {} : { createViewerDisplay: options.createViewerDisplay }),

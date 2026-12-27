@@ -44,6 +44,7 @@ import type { SystemAudioMuteGuard } from "./system-audio-mute.js";
 import type { DesktopInputHandoffHost } from "./input-handoff-native-host.js";
 import { DesktopRemoteDesktopControlledOverlay } from "./remote-desktop-controlled-overlay.js";
 import type { DesktopRemoteDesktopControllerDirectory } from "./remote-desktop-controller-directory.js";
+import type { LinuxAwayGuard } from "./linux-away-guard.js";
 import type { DesktopLocale } from "./channels.js";
 import { DesktopRemoteDesktopLinuxMute, supportsDesktopRemoteDesktopLinuxMute
 } from "./remote-desktop-linux-mute.js";
@@ -94,6 +95,7 @@ export interface DesktopRemoteDesktopMainOptions {
   readonly changed: (state: DesktopRemoteDesktopState | undefined) => void;
   readonly hidePrivateNotices?: () => void;
   readonly coverPrivacyLockFailure?: (current: () => boolean) => Promise<void>;
+  readonly awayGuard?: Pick<LinuxAwayGuard, "hostIdle" | "coverRemoteExit" | "isCoverUp">;
   readonly retired?: () => void;
   readonly controllerDirectory?: DesktopRemoteDesktopControllerDirectory;
   readonly appearance?: () => { readonly dark: boolean; readonly locale: DesktopLocale };
@@ -152,7 +154,8 @@ export function createDesktopRemoteDesktopMainHost(
   const refreshAppearance = (): void => controlledOverlay?.refresh();
   nativeTheme?.on("updated", refreshAppearance);
   const privacy = process.platform === "linux" && isDesktopRemoteDesktopWayland() ? new DesktopRemoteDesktopLinuxPrivacyScreen({
-    stopped: async (owner) => { await host!.stopPrivacyByUser(owner); },
+    stopped: async (owner) => { await host!.stopPrivacyByUser(owner, options.awayGuard
+      ? current => options.awayGuard!.coverRemoteExit(current, () => linuxPrivacy!.takeForAway(owner)) : undefined); },
     suspendInput: (current, signal) => input.pauseForPrivacy(current, signal)
   }) : supportsPrivacy ? new DesktopRemoteDesktopPrivacyScreen({
     excluded: (owner, ids) => { if (process.platform === "darwin") media.setPrivacyExclusions(owner, ids); },
@@ -163,6 +166,7 @@ export function createDesktopRemoteDesktopMainHost(
     stopped: async (owner) => { await host!.stopPrivacyByUser(owner, options.coverPrivacyLockFailure); },
     suspendInput: (current, signal) => input.pauseForPrivacy(current, signal)
   }) : undefined;
+  const linuxPrivacy = privacy instanceof DesktopRemoteDesktopLinuxPrivacyScreen ? privacy : undefined;
   const clipboard = process.platform === "darwin" || process.platform === "win32"
     || process.platform === "linux" && supportsDesktopRemoteDesktopLinuxCapture() && supportsDesktopRemoteDesktopLinuxClipboard()
     ? new DesktopRemoteDesktopClipboard((events, handoff) => {
@@ -324,6 +328,12 @@ export function createDesktopRemoteDesktopMainHost(
     } } : {}),
     systemAudio: readDesktopSystemAudioSupport(),
     enabled: () => options.settings.get().enabled && (options.connectionsAllowed?.() ?? true),
+    ...(options.awayGuard && {
+      hostIdle: options.awayGuard.hostIdle,
+      coverOnExit: async (owner: object | undefined, current: () => boolean) => {
+        await options.awayGuard!.coverRemoteExit(current, owner && linuxPrivacy ? () => linuxPrivacy.takeForAway(owner) : undefined);
+      }
+    }),
     requestConsent: options.requestConsent,
     sessionState: desktopSessionState,
     displays: process.platform === "linux" ? readLinuxDisplays : desktopDisplays,
@@ -359,7 +369,11 @@ export function createDesktopRemoteDesktopMainHost(
     ...(privacy === undefined ? {} : { privacyScreen: {
       set: async (owner: object, displayId: string, current: () => boolean, signal: AbortSignal) => {
         privacyRequested = true; controlledOverlay?.update(null); options.hidePrivateNotices?.();
-        try { await privacy.set(owner, displayId, current, signal); }
+        try {
+          if (linuxPrivacy && options.awayGuard?.isCoverUp()) {
+            await options.awayGuard.coverRemoteExit(current);
+          } else await privacy.set(owner, displayId, current, signal);
+        }
         catch (error) { if (!privacy.active) privacyRequested = false; syncOverlay(); throw error; }
       },
       release: async (owner: object) => {

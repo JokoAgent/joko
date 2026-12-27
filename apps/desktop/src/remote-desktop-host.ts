@@ -200,6 +200,8 @@ export interface DesktopRemoteDesktopHostDependencies {
     signal: AbortSignal): Promise<void>;
   stopWorkspaceActions?(): Promise<void>;
   lockScreen?(current: () => boolean, signal: AbortSignal): Promise<void>;
+  hostIdle?(): { readonly awayAfterMs: number; readonly keepWhileWorking: boolean; readonly cover: boolean };
+  coverOnExit?(owner: object | undefined, current: () => boolean): Promise<void>;
   displayModes?(displayId: string, signal: AbortSignal): Promise<readonly RemoteDesktopDisplayMode[]>;
   setDisplayMode?(
     displayId: string,
@@ -272,6 +274,19 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       authenticationSession: (authority) => authority.authenticationOwner === undefined ? undefined
         : this.#credentials?.authenticationSession(authority.authenticationOwner) ?? null,
       capabilities: async () => this.#capabilities(),
+      ...(dependencies.hostIdle && dependencies.coverOnExit && {
+        hostIdle: dependencies.hostIdle,
+        coverOnExit: async (owner: object | undefined, current: () => boolean, cancellation: AbortSignal) => {
+          const generation = this.#sessionGeneration;
+          const valid = () => !this.#retired && dependencies.enabled() && !cancellation.aborted
+            && this.#sessionState === "unlocked" && this.#sessionGeneration === generation
+            && this.#sessionTransitionGeneration === undefined && current();
+          await this.#refreshSessionState();
+          if (!valid()) throw new Error("REMOTE_DESKTOP_LOCK_EXPIRED");
+          await dependencies.coverOnExit!(owner, valid);
+          if (!valid()) throw new Error("REMOTE_DESKTOP_LOCK_EXPIRED");
+        }
+      }),
       ...(dependencies.platform === "darwin" && dependencies.handoff ? {
         handoffWindow: (requestId: string, authority: RemoteDesktopAuthority) => dependencies.handoff!.resolve(requestId, authority.controllerDeviceId, this.#signal()),
         handoffCurrent: async (window: RemoteDesktopHandoffWindow, authority: RemoteDesktopAuthority) => dependencies.enabled()
@@ -553,7 +568,7 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       subscriptions.push(dependencies.onSessionStateChange(() => this.#beginSessionTransition()));
     }
     this.#stopSubscriptions = Object.freeze(subscriptions);
-    this.#timer = setInterval(() => this.#controller.tick(), 1_000);
+    this.#timer = setInterval(() => this.#controller.checkHostIdle(), 1_000);
     this.#timer.unref?.();
   }
 
@@ -608,7 +623,8 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
   async stopPrivacyByUser(owner: object, coverLockFailure?: (current: () => boolean) => Promise<void>): Promise<void> {
     if (this.#retired) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
     const generation = this.#sessionGeneration;
-    await this.#controller.stopPrivacyByUser(owner, this.#dependencies.platform !== "darwin" || !coverLockFailure
+    await this.#controller.stopPrivacyByUser(owner, !coverLockFailure
+      || (this.#dependencies.platform !== "darwin" && this.#dependencies.platform !== "linux")
       ? undefined
       : current => coverLockFailure(() => !this.#retired && this.#sessionState === "unlocked"
         && generation === this.#sessionGeneration && this.#sessionTransitionGeneration === undefined && current()));
@@ -1392,6 +1408,7 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
         if (this.#dependencies.platform === "linux") await this.#refreshSessionState();
         throwIfAborted(request.signal);
         if (!current()) throw new Error("REMOTE_DESKTOP_CLIPBOARD_EXPIRED");
+        if (!request.sync) this.#controller.recordClipboardInput(authority, request.leaseId, generation);
         return value;
       });
     } catch (error) {

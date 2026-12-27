@@ -430,7 +430,7 @@ import {
   type DesktopRemoteDesktopSettingsStore
 } from "./remote-desktop-settings.js";
 import { createLinuxAwayGuard, type LinuxAwayGuard } from "./linux-away-guard.js";
-import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
+import { createDesktopAwayGuardService, type DesktopAwayGuardService, type DesktopAwayGuardServiceOptions } from "./away-guard-service.js";
 import { resolveDesktopRemoteDesktopInputBinary } from "./remote-desktop-input.js";
 import { installSleepAware } from "./sleep-aware.js";
 import { isAwayGuardAppearance, isAwayGuardDelaySeconds, type AwayGuardState } from "./away-guard.js";
@@ -1405,6 +1405,17 @@ if (!app.requestSingleInstanceLock()) {
       join(app.getPath("userData"), "remote-desktop-settings.json")
     );
     await desktopRemoteDesktopSettings.initialize();
+    const currentWork: DesktopAwayGuardServiceOptions["currentWork"] = () => {
+      const owner = managedOrchestratorRuntime;
+      if (!owner || !isDesktopDevicePeerAgentAuthorityCurrent(owner.connection)) return undefined;
+      return {
+        owner,
+        read: async signal => {
+          const { runningTasks, nextScheduledRunAt } = await readDesktopLocalWork(owner.connection, signal, owner);
+          return { runningTasks, ...(nextScheduledRunAt && { nextScheduledRunAt: timestampMs(nextScheduledRunAt) }) };
+        }
+      };
+    };
     const notifyAwayGuard = (state: AwayGuardState) => {
       for (const window of BrowserWindow.getAllWindows()) {
         if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
@@ -1425,17 +1436,7 @@ if (!app.requestSingleInstanceLock()) {
           spawn: binary => spawn(binary, ["--lock-keys"], { stdio: "pipe", windowsHide: true }),
           now: () => performance.now()
         },
-        currentWork: () => {
-          const owner = managedOrchestratorRuntime;
-          if (!owner || !isDesktopDevicePeerAgentAuthorityCurrent(owner.connection)) return undefined;
-          return {
-            owner,
-            read: async signal => {
-              const { runningTasks, nextScheduledRunAt } = await readDesktopLocalWork(owner.connection, signal, owner);
-              return { runningTasks, ...(nextScheduledRunAt && { nextScheduledRunAt: timestampMs(nextScheduledRunAt) }) };
-            }
-          };
-        },
+        currentWork,
         locale: () => applicationMenuLocale,
         onMenuChanged: () => {
           installDesktopApplicationMenu();
@@ -1451,7 +1452,7 @@ if (!app.requestSingleInstanceLock()) {
       linuxAwayGuard = await createLinuxAwayGuard({
         settingsPath: join(app.getPath("userData"), "away-guard.json"),
         onStateChanged: notifyAwayGuard,
-        privacyChanged,
+        privacyChanged, currentWork,
         remoteActive: () => [...capturedDesktopRemoteDesktopHosts].some(host => host.state !== undefined || host.privacyRequested),
         keepDisplayAwake: enabled => {
           if (enabled && displayBlocker === undefined) displayBlocker = powerSaveBlocker.start("prevent-display-sleep");
@@ -8825,7 +8826,9 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
       });
       remoteDesktop = createDesktopRemoteDesktopMainHost({
         hidePrivateNotices: () => managedDocumentWatch?.notices.hide(),
-        ...(desktopAwayGuard === undefined ? {} : { coverPrivacyLockFailure: desktopAwayGuard.coverLockFailure }),
+        ...(desktopAwayGuard === undefined ? {} : { coverPrivacyLockFailure: desktopAwayGuard.coverLockFailure,
+          awayGuard: desktopAwayGuard }),
+        ...(linuxAwayGuard && { awayGuard: linuxAwayGuard }),
         ...(beforeCaptureClose === undefined ? {} : { beforeCaptureClose }),
         connectionsAllowed: () => !desktopRemoteDesktopWindowsSetupBusy,
         sourceDirectory,

@@ -6,11 +6,14 @@ import {
   type DesktopRemoteDesktopLinuxPrivacyRuntime
 } from "./remote-desktop-linux-privacy.js";
 import type { DesktopAwayGuardService } from "./away-guard-service.js";
+import { createAwayWorkReader, type AwayWorkOptions } from "./away-guard-work.js";
 
 export type LinuxAwayGuard = Pick<DesktopAwayGuardService,
-  "getState" | "setEnabled" | "setDelay" | "isEnabled" | "isCoverUp" | "dispose">;
+  "getState" | "setEnabled" | "setDelay" | "isEnabled" | "isCoverUp" | "hostIdle" | "dispose"> & {
+    coverRemoteExit(current: () => boolean, take?: () => string): Promise<void>;
+  };
 
-interface LinuxAwayOptions {
+interface LinuxAwayOptions extends AwayWorkOptions {
   readonly settingsPath: string;
   readonly remoteActive: () => boolean;
   readonly keepDisplayAwake: (enabled: boolean) => void;
@@ -30,8 +33,10 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
   const { signal } = lifetime;
   if (!await supportsDesktopRemoteDesktopLinuxPrivacy(signal, native)) return undefined;
   let settings = parseAwayGuardSettings(await readDesktopSettingsJson(options.settingsPath).catch(() => undefined));
+  const { needsDisplay, resetWork } = createAwayWorkReader(options);
+  const awayAfterMs = () => (settings.delaySeconds ?? 600) * 1_000;
   let writes = Promise.resolve();
-  let cover: { readonly token: string; locking: boolean } | undefined;
+  let cover: { readonly token: string; locking: boolean; starting: boolean } | undefined;
   let prepared = false;
   let retryAt = 0;
   let busy = false;
@@ -53,7 +58,7 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
   };
   const clearCover = () => {
     cover = undefined;
-    options.privacyChanged(false);
+    options.privacyChanged(settings.enabled && !signal.aborted);
     keepAwake(false);
   };
   // Never send "stop" to an unattended cover. Even if Main loses a reply, the
@@ -74,6 +79,28 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
     }
     throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
   };
+  const installCover = async (idleMs: number, current: () => boolean, take?: () => string) => {
+    if (cover || signal.aborted || !current()) throw new Error("DESKTOP_LEASE_EXPIRED");
+    const owner = { token: take ? take() : randomBytes(16).toString("hex"), locking: false, starting: true };
+    cover = owner;
+    try {
+      options.privacyChanged(true);
+      let result = await native.call(take ? { op: "away", token: owner.token } :
+        { op: "start-away", token: owner.token, idleMs, labels: native.labels(), dark: native.dark() });
+      if (result === "busy" && idleMs > 0) { if (cover === owner) clearCover(); return; }
+      const deadline = performance.now() + 2_000;
+      while (result === "starting" && performance.now() < deadline && owner === cover && !signal.aborted) {
+        await new Promise<void>(resolve => setTimeout(resolve, 25));
+        if (cover !== owner || signal.aborted) break;
+        result = await native.call({ op: "ping", token: owner.token });
+      }
+      if (cover !== owner || signal.aborted || !current()) throw new Error("DESKTOP_LEASE_EXPIRED");
+      if (result === "locked") { clearCover(); return; }
+      if (result === "locking") { owner.locking = true; return; }
+      if (result !== "active") throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      keepAwake(true);
+    } finally { owner.starting = false; }
+  };
   const tick = async () => {
     if (busy || signal.aborted) return;
     busy = true;
@@ -81,7 +108,7 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
     const current = () => !signal.aborted && settings === captured && settings.enabled
       && !cover && !options.remoteActive();
     try {
-      if (cover) { await poll(false); return; }
+      if (cover) { if (!cover.starting) await poll(false); return; }
       if (!current() || performance.now() < retryAt) { keepAwake(false); return; }
       if (await native.session(signal) !== "unlocked" || !current()) { keepAwake(false); return; }
       if (!prepared) {
@@ -94,25 +121,11 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
       if (idle === undefined) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
       reportFailure(false);
       keepAwake(true);
-      const idleMs = (settings.delaySeconds ?? 600) * 1_000;
+      const idleMs = awayAfterMs();
       if (idle < idleMs) return;
       await prepareDesktopRemoteDesktopLinuxPrivacy(current, signal, false, native);
       if (!current()) return;
-      const owner = { token: randomBytes(16).toString("hex"), locking: false };
-      cover = owner;
-      options.privacyChanged(true);
-      let result = await native.call({ op: "start-away", token: owner.token, idleMs, labels: native.labels(), dark: native.dark() });
-      if (result === "busy") { if (cover === owner) clearCover(); return; }
-      const deadline = performance.now() + 2_000;
-      while (result === "starting" && performance.now() < deadline && owner === cover && !signal.aborted) {
-        await new Promise<void>(resolve => setTimeout(resolve, 25));
-        if (cover !== owner || signal.aborted) break;
-        result = await native.call({ op: "ping", token: owner.token });
-      }
-      if (cover !== owner) return;
-      if (result === "locked") { clearCover(); return; }
-      if (signal.aborted || !settings.enabled || result === "locking") { await poll(true); return; }
-      if (result !== "active") throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      await installCover(idleMs, () => !signal.aborted && settings.enabled);
     } catch {
       if (signal.aborted) return;
       prepared = false;
@@ -132,9 +145,11 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
       await writeDesktopSettingsJson(options.settingsPath, next, requireCurrent);
       requireCurrent();
       settings = next;
+      options.privacyChanged(next.enabled || !!cover);
       retryAt = 0;
       failed = false;
       if (!next.enabled) {
+        resetWork();
         keepAwake(false);
         if (cover) await poll(true).catch(() => reportFailure(true));
       }
@@ -148,15 +163,35 @@ export async function createLinuxAwayGuard(options: LinuxAwayOptions,
   };
   const timer = setInterval(() => { void tick(); }, 2_000);
   timer.unref?.();
+  options.privacyChanged(settings.enabled);
   void tick();
   return {
     getState: async () => state(), setEnabled: enabled => save({ enabled }), setDelay: delaySeconds => save({ delaySeconds }),
     isEnabled: () => !signal.aborted && settings.enabled, isCoverUp: () => cover !== undefined,
+    hostIdle: () => ({ awayAfterMs: awayAfterMs(), keepWhileWorking: settings.enabled && !signal.aborted && needsDisplay(),
+      cover: settings.enabled && !signal.aborted }),
+    coverRemoteExit: async (current, take) => {
+      if (signal.aborted || !current()) throw new Error("DESKTOP_LEASE_EXPIRED");
+      if (cover) {
+        if (cover.starting || cover.locking) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+        await poll(false);
+        if (!cover || signal.aborted || !current()) throw new Error("DESKTOP_LEASE_EXPIRED");
+        return;
+      }
+      await prepareDesktopRemoteDesktopLinuxPrivacy(current, signal, false, native);
+      try { await installCover(0, current, take); }
+      catch (error) {
+        if (cover) await poll(true).catch(() => undefined);
+        throw error;
+      }
+    },
     dispose: () => {
       if (signal.aborted) return;
       clearInterval(timer);
       lifetime.abort();
+      resetWork();
       if (cover) void poll(true).catch(() => undefined);
+      options.privacyChanged(false);
       keepAwake(false);
     }
   };

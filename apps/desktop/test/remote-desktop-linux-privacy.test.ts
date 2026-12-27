@@ -113,9 +113,11 @@ describe("Hyprland unattended cover", () => {
     value.state.phase = "locked";
     await vi.advanceTimersByTimeAsync(2_000);
     expect(guard.isCoverUp()).toBe(false);
-    expect(value.options.privacyChanged.mock.calls).toEqual([[true], [false]]);
+    expect(value.options.privacyChanged).toHaveBeenLastCalledWith(true);
+    expect(value.options.keepDisplayAwake).toHaveBeenLastCalledWith(false);
     expect(value.order).not.toContain("stop");
     guard.dispose();
+    expect(value.options.privacyChanged).toHaveBeenLastCalledWith(false);
   });
 
   it("retires a late idle sample on disable or remote takeover and respects the compositor recheck", async () => {
@@ -154,6 +156,48 @@ describe("Hyprland unattended cover", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(value.order.at(-1)).toBe("start-away");
     expect((await guard.getState()).backgroundFailure).toBeUndefined();
+    guard.dispose();
+  });
+
+  it("adopts the same acknowledged remote mask, without stop, reload or stale owner release", async () => {
+    const value = local();
+    value.options.remoteActive.mockReturnValue(true);
+    const guard = await value.start();
+    await value.set();
+    const original = value.native.call.mock.calls.find(([r]) => r["op"] === "start")![0];
+    expect(() => value.screen.takeForAway({})).toThrow("EXPIRED");
+    await expect(guard.coverRemoteExit(() => false, () => value.screen.takeForAway(value.owner))).rejects.toThrow("EXPIRED");
+    expect(value.screen.active).toBe(true);
+    await guard.coverRemoteExit(() => true, () => value.screen.takeForAway(value.owner));
+    expect(value.native.call).toHaveBeenLastCalledWith({ op: "away", token: original["token"] });
+    expect(value.screen.active).toBe(false);
+    value.cancellation.abort();
+    await value.screen.release(value.owner);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(value.native.call).toHaveBeenLastCalledWith({ op: "ping", token: original["token"] });
+    expect(value.order).not.toContain("stop");
+    expect(value.order).not.toContain("load");
+    expect(guard.isCoverUp()).toBe(true);
+    guard.dispose();
+  });
+
+  it("starts a terminal cover only on the already prepared source and locks if the lease is lost during presentation", async () => {
+    const value = local();
+    value.options.remoteActive.mockReturnValue(true);
+    const guard = await value.start();
+    value.state.ready = "";
+    await expect(guard.coverRemoteExit(() => true)).rejects.toThrow("UNAVAILABLE");
+    expect(value.native.plugin).not.toHaveBeenCalled();
+    value.state.ready = `ready:${source}`;
+    value.state.phase = "starting";
+    const result = expect(guard.coverRemoteExit(() => value.state.current)).rejects.toThrow("EXPIRED");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(value.native.call).toHaveBeenLastCalledWith(expect.objectContaining({ op: "start-away", idleMs: 0 }));
+    value.state.current = false;
+    value.state.phase = "active";
+    await vi.advanceTimersByTimeAsync(25);
+    await result;
+    expect(value.order.at(-1)).toBe("lock");
     guard.dispose();
   });
 

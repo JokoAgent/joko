@@ -130,6 +130,7 @@ interface PrivacyOccurrence {
   readonly signal: AbortSignal;
   readonly abort: () => void;
   retired: boolean;
+  handedOff?: boolean;
   acknowledged: boolean;
   startSettled: boolean;
   start?: Promise<string>;
@@ -161,6 +162,18 @@ export class DesktopRemoteDesktopLinuxPrivacyScreen {
   }
 
   get active(): boolean { return this.#active !== undefined; }
+
+  /** Transfer the exact, fully presented mask to Main's unattended watchdog.
+   * Never stop it between video teardown and the first local heartbeat. */
+  takeForAway(owner: object): string {
+    const occurrence = this.#active;
+    if (!occurrence || occurrence.owner !== owner || !occurrence.acknowledged
+      || !this.#valid(occurrence) || occurrence.pausing) throw expired();
+    occurrence.handedOff = true;
+    this.#retire(occurrence);
+    this.#occurrences.delete(occurrence);
+    return occurrence.token;
+  }
 
   set(owner: object, displayId: string, current: () => boolean, signal: AbortSignal): Promise<void> {
     if (!authorized(current, signal)) return Promise.reject(expired());
@@ -236,6 +249,7 @@ export class DesktopRemoteDesktopLinuxPrivacyScreen {
   }
 
   #cleanup(occurrence: PrivacyOccurrence): Promise<void> {
+    if (occurrence.handedOff) return Promise.resolve();
     if (occurrence.cleanup) return occurrence.cleanup;
     const result = (async () => {
       try {

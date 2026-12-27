@@ -776,8 +776,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
              if (!gate.canStop(g_pSessionLockManager->isSessionLocked()))
                throw std::runtime_error("session lock required");
              stop();
-           } else if (op == "away" && gate.phase == PrivacyGate::Active) {
+           } else if (op == "away" && active()) {
              gate.away = true;
+             // Physical input or an open confirmation must not become an
+             // unattended, unlocked desktop during a concurrent handoff.
+             if (gate.phase != PrivacyGate::Active) {
+               gate.phase = PrivacyGate::Pending;
+               requestSessionLock();
+             }
              damage();
            } else if (op == "lock" && gate.away) {
              gate.phase = PrivacyGate::Pending;
