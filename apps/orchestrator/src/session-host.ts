@@ -804,8 +804,10 @@ export interface CreateServiceSessionInput {
   readonly workerModelGroup?: { readonly groupId: string; readonly hasImages: boolean };
   readonly workerPartnerIdentity?: string;
   readonly targetId: string;
-  /** Private Partner primary or selected local handoff route. The Target stays with its project. */
+  /** Private Partner primary, explicit chat source or handoff. The project keeps its original Backend. */
   readonly runtimeBackendId?: string;
+  /** Digest of a previously selected source. assertServiceScope owns its live grant checks. */
+  readonly explicitModelSourceKey?: string;
   readonly title: string;
   readonly providerId?: string;
   readonly modelId?: string;
@@ -2827,6 +2829,12 @@ export class SessionHost {
   async createServiceSession(input: CreateServiceSessionInput): Promise<OperationExecution<{ readonly sessionId: string }>> {
     this.#assertOpen();
     input.assertServiceScope?.();
+    if (input.explicitModelSourceKey !== undefined && (
+      !["messaging", "partner"].includes(input.serviceKind) || !input.assertServiceScope
+      || !/^[a-f0-9]{64}$/u.test(input.explicitModelSourceKey) || !input.runtimeBackendId || !input.providerId || !input.modelId
+      || input.savedModelGroupId !== undefined || input.catalogImport !== undefined
+      || input.nativeStart && (input.nativeStart.kind !== "new" || input.nativeStart.parentNativeReference !== undefined)
+    )) throw new StoreError("A chat model source requires an exact route and current service authority.");
     if ((input.serviceKind === "dedicated_schedule" || input.dedicatedSchedule) && (input.serviceKind !== "dedicated_schedule"
       || !input.dedicatedSchedule || !input.assertServiceScope || !input.originSessionId || !input.originSessionGeneration
       || input.nativeStart || input.catalogImport || !/^sha256:[0-9a-f]{64}$/u.test(input.dedicatedSchedule.requestHash))) {
@@ -2887,7 +2895,8 @@ export class SessionHost {
     const target = this.#store.getTarget(input.targetId);
     if (input.workerModelGroup === undefined) {
       this.validateFastSelection(
-        input.serviceKind === "session_handoff" && input.runtimeBackendId ? input.runtimeBackendId : target.descriptor.backendId,
+        (input.serviceKind === "session_handoff" || input.explicitModelSourceKey) && input.runtimeBackendId
+          ? input.runtimeBackendId : target.descriptor.backendId,
         input.providerId,
         input.modelId,
         input.fastMode,
@@ -16750,6 +16759,7 @@ export class SessionHost {
     const dedicatedScheduleCreation = "dedicatedSchedule" in input && input.dedicatedSchedule !== undefined;
     const pairedWorkerCreation = "onPairedWorkerAdmitted" in input && input.onPairedWorkerAdmitted !== undefined;
     const workerGroup = "workerModelGroup" in input ? input.workerModelGroup : undefined;
+    const explicitSource = "explicitModelSourceKey" in input && input.explicitModelSourceKey !== undefined;
     try {
       if (pairedWorkerCreation) {
         privateCreationSessionId = serviceSessionIdForOperation(input.operationId);
@@ -16760,7 +16770,7 @@ export class SessionHost {
       const selectedHandoff = "serviceKind" in input && input.serviceKind === "session_handoff" && !!input.assertServiceScope;
       const handoffGroup = selectedHandoff && input.savedModelGroupId !== undefined;
       const runtimeBackendId = historyFork?.backendId ?? ("runtimeBackendId" in input ? input.runtimeBackendId : undefined);
-      if (runtimeBackendId !== undefined && (!historyFork && !selectedHandoff && (!("serviceKind" in input) || input.serviceKind !== "partner")
+      if (runtimeBackendId !== undefined && (!historyFork && !selectedHandoff && !explicitSource && (!("serviceKind" in input) || input.serviceKind !== "partner")
         || !registeredTarget.descriptor.trusted || registeredTarget.descriptor.remoteWorkspace !== undefined)) {
         throw new StoreError("An explicit runtime selection requires a trusted local project.");
       }
@@ -16824,7 +16834,7 @@ export class SessionHost {
       const groupStart = initialProfile ? { sessionId, profile: initialProfile, agentKind: initialSource?.agentKind ?? this.#store.getBackend(initialProfile.backendId).descriptor.adapterKind,
         ...(initialSource?.models.find(model => model.modelId === initialProfile.modelId)?.logicalId === undefined ? {} : {
           logicalModelId: initialSource.models.find(model => model.modelId === initialProfile.modelId)!.logicalId! }) } : undefined;
-      if (!historyFork && taskModelGroup === undefined && groupStart && input.catalogImport === undefined && (!input.nativeStart || input.nativeStart.kind === "new" && input.nativeStart.parentNativeReference === undefined)
+      if (!historyFork && !explicitSource && taskModelGroup === undefined && groupStart && input.catalogImport === undefined && (!input.nativeStart || input.nativeStart.kind === "new" && input.nativeStart.parentNativeReference === undefined)
         && registeredTarget.descriptor.trusted && registeredTarget.descriptor.remoteWorkspace === undefined) {
         groupAssignment = await this.#providerGroups?.service.assignBeforeStart(groupStart, new AbortController().signal);
         if (groupAssignment) {
@@ -17298,6 +17308,7 @@ export class SessionHost {
               throw new StoreError("Draft runtime approval changed before adoption.");
             }
             const creationCancelled = assertCreationAdoption() === "cancelled";
+            if (explicitSource) input.assertServiceScope?.();
             const catalogAdoption = store.findNativeCatalogAdoption(input.operationId);
             if (catalogAdoption !== undefined) {
               if (catalogBinding === undefined || catalogAdoption.binding.opaqueRef !== binding.opaqueRef) {
@@ -26822,6 +26833,7 @@ function createSessionOperationBody(input: SessionCreationInput): unknown {
       source: input.historyFork.source, backendId: input.historyFork.backendId, sourceScope: input.historyFork.sourceScope, prefixDigest: input.historyFork.prefixDigest
     } } : {}),
     ...("runtimeBackendId" in input && input.runtimeBackendId !== undefined ? { runtimeBackendId: input.runtimeBackendId } : {}),
+    ...("explicitModelSourceKey" in input && input.explicitModelSourceKey !== undefined ? { explicitModelSourceKey: input.explicitModelSourceKey } : {}),
     ...("savedModelGroupId" in input && input.savedModelGroupId ? { savedModelGroupId: input.savedModelGroupId } : {}),
     ...("workerModelGroup" in input && input.workerModelGroup !== undefined ? { workerModelGroup: input.workerModelGroup } : {}),
     title: input.title,

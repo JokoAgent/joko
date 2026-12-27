@@ -377,6 +377,32 @@ it("retires the original group favorite on explicit deletion without carrying it
   expect(settings.snapshot().modelGroupIds).toEqual([]);
 });
 
+it.each(["messaging", "partner"] as const)("pins a reviewed %s source through native admission without automatic reassignment", async serviceKind => {
+  const f = await fixture("enforceModelAccess");
+  const source = vi.spyOn(f.second, "createSession");
+  const fallback = vi.spyOn(f.first, "createSession");
+  const automatic = vi.spyOn(f.groups.service, "assignBeforeStart");
+  let live = true;
+  const request = {
+    operationId: randomUUID(), targetId: "target", title: "Reviewed chat", fastMode: false, planMode: false,
+    permissionMode: "ask" as const, serviceKind, providerId: "test", modelId: "text", runtimeBackendId: f.second.id,
+    explicitModelSourceKey: "a".repeat(64), assertServiceScope: () => { if (!live) throw new Error("Chat source retired."); }
+  };
+  await expect(f.host.createServiceSession({ ...request, assertServiceScope: undefined })).rejects.toThrow(/authority/);
+  await expect(f.host.createServiceSession({ ...request, savedModelGroupId: "later" })).rejects.toThrow(/exact route/);
+  await expect(f.host.createServiceSession({ ...request, explicitModelSourceKey: "untrusted" })).rejects.toThrow(/exact route/);
+  const { value } = await f.host.createServiceSession(request);
+  expect(f.store.getSession(value.sessionId).descriptor).toMatchObject({ targetId: "target", backendId: f.second.id, modelId: "text" });
+  expect(f.store.getTarget("target").descriptor.backendId).toBe(f.first.id);
+  expect((await f.host.createServiceSession(request)).replayed).toBe(true);
+  await expect(f.host.createServiceSession({ ...request, explicitModelSourceKey: "b".repeat(64) })).rejects.toThrow();
+  live = false;
+  await expect(f.host.createServiceSession({ ...request, operationId: randomUUID() })).rejects.toThrow(/retired/);
+  expect(automatic).not.toHaveBeenCalled();
+  expect(fallback).not.toHaveBeenCalled();
+  expect(source).toHaveBeenCalledTimes(1);
+});
+
 it("binds an explicit handoff to its local Backend and refuses stale model choices without falling back", async () => {
   const f = await fixture("enforceModelAccess");
   const taskModels = f.groups.taskModels;
