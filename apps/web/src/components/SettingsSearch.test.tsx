@@ -47,6 +47,22 @@ describe("settings search", () => {
     expect(searchSettings(english, " font ").map(({ entry }) => entry.id)).toEqual(searchSettings(english, "FONT").map(({ entry }) => entry.id));
   });
 
+  it("targets the general section until the privacy controls load and the exact delay once enabled", () => {
+    const docs = buildSettingsSearchDocuments(t, { ...context, desktopCapabilities: ["away.guard"], awayAppearanceAvailable: false });
+    const title = required(docs.find(hit => hit.entry.titleKey === "settings.awayGuard.title")).entry;
+    const delay = required(docs.find(hit => hit.entry.titleKey === "settings.awayGuard.delay")).entry;
+    const pane = document.createElement("div");
+    document.body.append(pane);
+    pane.innerHTML = '<section id="settings-subsection-general"></section>';
+    expect(resolveSettingsSearchTarget(pane, title, t)?.id).toBe("settings-subsection-general");
+    pane.querySelector("section")!.innerHTML = '<strong id="away-guard-setting">Use privacy screen when away</strong>';
+    expect(resolveSettingsSearchTarget(pane, title, t)?.id).toBe("away-guard-setting");
+    expect(resolveSettingsSearchTarget(pane, delay, t)?.id).toBe("away-guard-setting");
+    pane.querySelector("section")!.insertAdjacentHTML("beforeend", '<strong id="away-guard-delay">Delay</strong>');
+    expect(resolveSettingsSearchTarget(pane, delay, t)?.id).toBe("away-guard-delay");
+    pane.remove();
+  });
+
   it("takes black screen searches to the privacy switch until the appearance setting becomes visible", () => {
     const native = buildSettingsSearchDocuments(t, { ...context, desktopCapabilities: ["away.guard"] });
     const linux = buildSettingsSearchDocuments(t, { ...context, desktopCapabilities: ["away.guard"], awayAppearanceAvailable: false });

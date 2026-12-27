@@ -1620,7 +1620,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
           {awayGuardActive && awayGuard.state && (
             <div className="setting-row">
               <div>
-                <strong>{t("settings.awayGuard.delay")}</strong>
+                <strong id="away-guard-delay">{t("settings.awayGuard.delay")}</strong>
                 <span>{t("settings.awayGuard.delayBody")}</span>
               </div>
               <SelectControl
