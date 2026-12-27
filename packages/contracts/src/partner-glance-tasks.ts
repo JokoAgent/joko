@@ -24,8 +24,9 @@ type InboxFacts = Parameters<typeof classifyTaskInbox>[0] & {
 
 // Only the Partner observation can add a task. A unique current session may
 // contribute inbox facts and links, never a replacement title or destination.
+// A null result explicitly excludes a known non-task even from recent history.
 export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], sessions: readonly T[], id: (task: T) => string,
-  facts: (task: T) => InboxFacts | undefined, now: number) {
+  facts: (task: T) => InboxFacts | null | undefined, now: number) {
   const grouped: Record<PartnerGlanceSection, GlanceTask[]> = { inbox: [], working: [], snoozed: [], archived: [], recent: [] };
   const active: { row: PartnerGlanceRow; rank: number; activityAt: number }[] = [];
   const byId = new Map<string, T | undefined>(), matched = new Map<PartnerGlanceRow, T>();
@@ -33,6 +34,7 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
   let nextWake = Infinity;
   for (const row of rows) {
     const task = byId.get(row.sessionId), local = task === undefined ? undefined : facts(task);
+    if (local === null) continue;
     if (!row.sessionId || !row.targetId || row.generation < 1n || !local || task === undefined
       || local.targetId !== row.targetId || local.generation !== row.generation) {
       grouped.recent.push({ row, unread: false, deadline: 0, canOpen: row.online && !!row.sessionId && !!row.targetId

@@ -114,6 +114,34 @@ describe("mobile Home presentation", () => {
     expect(mobilePartnerTasks(rows, data, 5000, selection, "pair-a").sidebar.map(row => row.sessionId)).toEqual(["b"]);
   });
 
+  it("drops Worker observations and applies the original inbox receipts and timed follow-up to Partner tasks", () => {
+    const ids = ["local", "remote", "released", "handled", "reopened", "next", "pending"];
+    const data = create(SnapshotSchema, {
+      sessions: ids.map(sessionId => ({
+        sessionId, targetId: "workspace", nativeBinding: { runtimeGeneration: 7n }, state: SessionState.IDLE,
+        collaborationWorker: sessionId === "local",
+        ...(sessionId === "remote" || sessionId === "released" ? { pairedWorkerOrigin: { released: sessionId === "released" } } : {}),
+        ...(sessionId === "handled" || sessionId === "reopened" ? { inboxSnoozeAllowed: false,
+          inboxCompletion: { keepOpen: true, retentionKey: sessionId, showCompleted: sessionId === "handled",
+            ...(sessionId === "handled" ? { handledAt: timestampFromMs(1_000) } : {}) } }
+          : { inboxAutoRunHoldUntil: timestampFromMs(sessionId === "next" ? 90_000 : 60_000) })
+      })),
+      interactions: [{ state: InteractionState.PENDING, sessionId: "pending" }]
+    });
+    const rows = ids.map(sessionId => create(PartnerGlanceRowSchema, { sessionId, targetId: "workspace", generation: 7n, online: true }));
+    const current = mobilePartnerTasks(rows, data, 59_999);
+    const grouped = (items: typeof current.grouped.inbox) => items.map(item => item.row.sessionId);
+    expect(grouped(current.grouped.recent)).toEqual([]);
+    expect(grouped(current.grouped.archived)).toEqual(["handled"]);
+    expect(grouped(current.grouped.inbox)).toEqual(["reopened", "pending"]);
+    expect(grouped(current.grouped.working)).toEqual(["next"]);
+    expect(current.sidebar.map(row => row.sessionId)).toEqual(["pending", "next", "reopened"]);
+    expect(current.matched.size).toBe(4);
+    expect(current.nextWake).toBe(60_000);
+    expect(mobilePartnerTasks(rows, data, 60_000).nextWake).toBe(90_000);
+    expect(grouped(mobilePartnerTasks(rows, data, 90_000).grouped.inbox)).toEqual(["reopened", "next", "pending"]);
+  });
+
   it("shows a Lead with a running Worker in Working and keeps its own Session idle", () => {
     const options = { snapshot, statusFilter: "active" as const, query: "", labels,
       inboxLabels: { inbox: "Inbox", working: "Working", snoozed: "Snoozed", archived: "Archived" } };

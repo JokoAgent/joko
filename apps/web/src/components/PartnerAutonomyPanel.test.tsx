@@ -130,13 +130,17 @@ describe("Partner glance", () => {
 
   it("groups current observations, folds history separately and never opens a replaced task", async () => {
     const six = (prefix: string) => Array.from({ length: 6 }, (_, index) => prefix + index);
-    const ids = [...six("live"), ...six("past"), ...six("later"), "waiting", "moved", "old", "duplicate"];
+    const ids = [...six("live"), ...six("past"), ...six("later"), "waiting", "moved", "old", "duplicate", "worker", "released", "handled"];
     const response = create(GetPartnerGlanceResponseSchema, { rows: ids.map(sessionId => ({
       sessionId, title: sessionId, generation: 7n, targetId: "original", online: true,
-      phase: sessionId === "waiting" ? PartnerGlancePhase.WAITING_PERMISSION : PartnerGlancePhase.RUNNING
+      phase: sessionId === "waiting" ? PartnerGlancePhase.WAITING_PERMISSION
+        : sessionId === "handled" ? PartnerGlancePhase.UNSPECIFIED : PartnerGlancePhase.RUNNING
     })) });
     const sessions = [...ids, "duplicate"].map((id): SessionView => ({
       id, backendId: "native", targetId: id === "moved" ? "other" : "original", name: "Snapshot only", state: "idle",
+      collaborationWorker: id === "worker",
+      ...(id === "released" ? { pairedWorkerOrigin: { released: true, deviceName: "Device", leadTitle: "Lead" } } : {}),
+      ...(id === "handled" ? { inboxCompletion: { keepOpen: true, handledAt: 1, showCompleted: true, retentionKey: "original" } } : {}),
       pinned: false, archived: id.startsWith("past"), generation: id === "old" ? 9n : 7n,
       fastMode: false, permissionMode: "ask", planMode: false, updatedAt: 1, inboxSnoozeAllowed: false,
       snooze: id.startsWith("later") ? { setAt: Date.now(), until: Date.now() + (6 - Number(id.at(-1))) * 60_000 } : undefined,
@@ -158,6 +162,8 @@ describe("Partner glance", () => {
     expect(labels("inbox.section.archived")).not.toContain("past5");
     await act(async () => buttons("inbox.section.archived")[5]!.click());
     expect(labels("inbox.section.archived")).toContain("past5");
+    expect(labels("inbox.section.archived")).toContain("handled");
+    expect(host.textContent).not.toMatch(/worker|released/u);
     expect(labels("inbox.section.snoozed")).not.toContain("later0");
     expect(labels("Recent tasks")).toEqual(["moved", "old", "duplicate"]);
     expect([...buttons("Recent tasks")].every(button => button.disabled)).toBe(true);

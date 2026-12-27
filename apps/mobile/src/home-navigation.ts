@@ -339,18 +339,22 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
     ? mobileContentPredicate(display, snapshot, profileScope, now) : undefined;
   const projectIds = display && display.projectFilter !== "all"
     ? new Set(snapshot?.workspaces.filter(item => item.kind === WorkspaceKind.USER_PROJECT).map(item => item.targetId)) : undefined;
+  const awaiting = new Set(rows.length && snapshot ? snapshot.interactions.filter(item => item.state === InteractionState.PENDING)
+    .map(item => item.sessionId) : []);
+  const unreadRuns = rows.length && snapshot ? unreadInboxRunTimes(snapshot.schedules) : undefined;
   return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
-    if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || task.collaborationWorker) return;
+    if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || !matchesTaskListStatus(task, "all", "list")) return null;
     if (keep && !keep(task)) return;
     if (projectIds && display && display.projectFilter !== "all"
       && !display.projectFilter.includes(task.projectId && projectIds.has(task.projectId) ? `project:${task.projectId}` : "dialogue")) return;
     const attention = mobileSessionAttention(snapshot, task);
     return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, activityAt: sessionActivityMillis(task), archived: task.archived, pinned: task.pinned,
-      snooze: mobileTaskSnooze(task), inboxAutoRunHoldUntil: mobileAutoRunHold(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
-      awaiting: task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
+      snooze: mobileTaskSnooze(task), inboxCompletion: task.inboxCompletion, inboxAutoRunHoldUntil: mobileAutoRunHold(task),
+      subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
+      awaiting: awaiting.has(task.sessionId) || task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
       running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
-      teammate: task.inboxSnoozeAllowed === false || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
-      unread: attention !== undefined, unreadDone: attention?.kind === SessionAttentionKind.DONE };
+      teammate: task.inboxSnoozeAllowed === false && !task.inboxCompletion || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
+      unread: attention !== undefined || unreadRuns?.has(task.sessionId) === true, unreadDone: attention?.kind === SessionAttentionKind.DONE };
   }, now);
 }
 
