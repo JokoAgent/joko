@@ -1,3 +1,4 @@
+import { isProviderLoopbackHost } from "@joko/contracts";
 import { deriveProviderModelsUrl } from "./provider-model-discovery.js";
 
 export type ProviderConnectionTestCode =
@@ -49,14 +50,6 @@ const MAX_ERROR_BODY_BYTES = 16 * 1024;
 const MAX_DETAIL_CHARS = 512;
 const BILLING_BODY_RE = /\b(?:insufficient_quota|billing[_ -]?error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low)|insufficient[_ ](?:credit|balance)|account(?:\s+is)?\s+overdue)\b/iu;
 
-function isLoopbackHost(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase();
-  return normalized === "localhost"
-    || normalized === "127.0.0.1"
-    || normalized === "::1"
-    || normalized === "[::1]";
-}
-
 function validateProbeUrl(raw: string): URL | undefined {
   let url: URL;
   try {
@@ -66,7 +59,7 @@ function validateProbeUrl(raw: string): URL | undefined {
   }
   if (url.username || url.password) return undefined;
   if (url.protocol === "https:") return url;
-  if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return url;
+  if (url.protocol === "http:" && isProviderLoopbackHost(url.hostname)) return url;
   return undefined;
 }
 

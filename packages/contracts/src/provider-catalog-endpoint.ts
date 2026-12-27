@@ -1,3 +1,12 @@
+/** Check a parsed URL hostname without resolving DNS or trusting host suffixes. */
+export function isProviderLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host === "[::1]" || host === "::1") return true;
+  const octets = host.split(".");
+  return octets.length === 4 && octets[0] === "127"
+    && octets.every(value => /^(?:0|[1-9]\d{0,2})$/u.test(value) && Number(value) <= 255);
+}
+
 /** An explicit catalog may only receive credentials from its inference origin. */
 export function sameOriginProviderCatalogEndpoint(base: URL, endpoint: URL): boolean {
   if (base.protocol !== endpoint.protocol || base.origin !== endpoint.origin || endpoint.username || endpoint.password || endpoint.hash) return false;

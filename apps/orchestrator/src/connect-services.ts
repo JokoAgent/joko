@@ -5800,7 +5800,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
           throw new ConnectError("The saved API key is unavailable for this origin.", Code.FailedPrecondition);
         }
         apiKey = credentials.resolve(saved.credentialReferenceId);
-      } else if (auth.case !== "keyless" || auth.value !== true || !backend.providerRuntimeSupport?.fields.includes("keyless") || endpoint.protocol !== "http:") {
+      } else if (auth.case !== "keyless" || auth.value !== true || !backend.providerRuntimeSupport?.fields.includes("keyless")
+        || !contract.isProviderLoopbackHost(endpoint.hostname)) {
         throw invalidArgument("An authorized API key or a keyless loopback endpoint is required.");
       }
       dependencies.connections.fence(connection);

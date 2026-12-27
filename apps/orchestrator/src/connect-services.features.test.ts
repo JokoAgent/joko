@@ -176,6 +176,41 @@ describe("Connect typed feature boundaries", () => {
     expect(host.getBackgroundTaskOutput).toHaveBeenCalledTimes(1);
   });
 
+  it("previews a keyless catalog only for a capable Backend on the same local origin", async () => {
+    const store = new OperationalStore(":memory:");
+    const configure = (keyless: boolean) => store.upsertBackend({ id: "pi", adapterKind: "pi", instanceGeneration: 1,
+      displayName: "Pi", version: "1", health: "healthy", installationState: "installed", authenticationState: "not_required",
+      models: [], tools: [], diagnostics: [],
+      capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+      providerRuntimeSupport: { protocols: ["openai-completions"], fields: keyless ? ["models_endpoint", "keyless"] : ["models_endpoint"] } });
+    const services = createConnectServices(stubApplication({ store, providers: {} as ProviderCatalogManager,
+      connections: { authenticate: () => connection, fence: () => connection } }));
+    const preview = (endpoint: string, modelsEndpoint = "/directory") => invoke<contract.PreviewProviderModelsResponse>(
+      services.settings.previewProviderModels, create(contract.PreviewProviderModelsRequestSchema, {
+        route: { backendId: "pi", endpoint, modelsEndpoint, apiCompatibility: contract.ProviderApiCompatibility.OPENAI_COMPLETIONS },
+        authentication: { case: "keyless", value: true }
+      }));
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: "local-model" }] }));
+    vi.stubGlobal("fetch", upstream);
+    try {
+      configure(false);
+      await expect(preview("https://localhost/v1")).rejects.toMatchObject({ code: Code.InvalidArgument });
+      configure(true);
+      for (const endpoint of ["https://127.0.0.1.remote.test/v1", "http://0.0.0.0/v1", "https://user@localhost/v1",
+        "https://192.168.10.1/v1", "https://localhost.example/v1", "ftp://localhost/file"]) {
+        await expect(preview(endpoint)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      }
+      await expect(preview("https://localhost/v1", "https://localhost:9000/models")).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(upstream).not.toHaveBeenCalled();
+      for (const origin of ["https://localhost", "http://127.8.12.1:8080", "https://[::1]"]) {
+        expect((await preview(origin + "/v1")).models.map(model => model.modelId)).toEqual(["local-model"]);
+        const [input, init] = upstream.mock.calls.at(-1)!;
+        expect(String(input)).toBe(origin + "/directory");
+        expect(new Headers(init?.headers).get("authorization")).toBeNull();
+      }
+    } finally { vi.unstubAllGlobals(); store.close(); }
+  });
+
   it("previews a self-hosted catalog with a one-shot key bound to the route and connection", async () => {
     const root = mkdtempSync(join(tmpdir(), "joko-provider-preview-connect-")); cleanupPaths.push(root);
     const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });

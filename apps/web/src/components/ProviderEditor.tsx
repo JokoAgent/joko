@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type JSX, type SetStateAction } from "react";
 import { CirclePlus, Trash2 } from "lucide-react";
-import { capabilityNames, isGeminiChatEndpoint } from "@joko/contracts";
+import { capabilityNames, isGeminiChatEndpoint, isProviderLoopbackHost } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
 import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
@@ -258,7 +258,9 @@ function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, up
     return () => { request.current?.abort(); request.current = undefined; };
   }, [preview, route, secret]);
   const allowed = origin !== undefined && providerCatalogEndpointValid(runtime.endpoint, runtime.modelsEndpoint) && runtime.headers.length === 0
-    && (runtime.keyless ? origin.startsWith("http://") : !!secret || !!runtime.credentialId && runtime.credentialOrigin === origin);
+    && (runtime.keyless
+      ? supportsProviderField(backend, "keyless") && isProviderLoopbackHost(new URL(origin).hostname)
+      : !!secret || !!runtime.credentialId && runtime.credentialOrigin === origin);
   const load = async (): Promise<void> => {
     if (!allowed || request.current !== undefined) return;
     const owner = new AbortController();

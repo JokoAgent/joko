@@ -17,7 +17,8 @@ import {
   type PiManagedProvider,
   type PiManagedSettings
 } from "@joko/adapter-pi";
-import { isGeminiChatEndpoint, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, type PublicProviderInterface } from "@joko/contracts";
+import { isGeminiChatEndpoint, isProviderLoopbackHost, preferredPublicProviderInterface, publicProviderCatalogId,
+  publicProviderInterfaces, resolveProviderCatalogEndpoint, type PublicProviderInterface } from "@joko/contracts";
 import { isSameOriginModelEndpoint, type BackendDescriptor, type ProviderRuntimeProtocol } from "@joko/core";
 import { operationBodyHash, SESSION_MODEL_INTERFACES_SETTING_KEY, type OperationalStore } from "@joko/store";
 
@@ -30,6 +31,7 @@ import type { LocalModelCatalogSettings } from "./local-model-catalog-settings.j
 import { accountBalanceIntegration, PROVIDER_ACCOUNT_BALANCE_CAPABILITY, type AccountBalanceIdentity } from "./provider-account-balance.js";
 import {
   ProviderModelDiscoveryError,
+  safeDiscoveryBaseUrl,
   shouldAppendCodexClientVersion,
   type DiscoveredProviderModel,
   type ProviderModelDiscoverySpec
@@ -2247,7 +2249,8 @@ export class ProviderCatalogManager {
       const assertCurrent = () => {
         assertAuthorityCurrent?.();
         const current = this.#entries.get(normalized);
-        if (current?.enabled !== true || current.version !== captured.version || this.#modelDiscoveries.get(normalized) !== discovery)
+        if (current?.enabled !== true || current.version !== captured.version || this.#modelDiscoveries.get(normalized) !== discovery
+          || (captured.provider.keyless && source !== this.#withdrawalSource(current)))
           throw new Error("Provider configuration changed during model catalog refresh.");
         if (credentialGenerations.some(({ reference, generation }) => {
           const credential = this.#credentials.find(reference);
@@ -2355,8 +2358,19 @@ export class ProviderCatalogManager {
   }
 
   #withdrawalSource(entry: ManagedProviderEntry): string | undefined {
-    if (entry.nativeCredentialReferenceId !== undefined || !["api_key", "custom_endpoint"].includes(entry.kind)
-      || entry.provider.baseUrl === undefined) return undefined;
+    if (entry.nativeCredentialReferenceId !== undefined || entry.provider.baseUrl === undefined) return undefined;
+    if (entry.provider.keyless) {
+      // A review belongs to one Backend. A mixed or changed route set cannot vouch for a local catalog.
+      const routes = [...this.#entries.values()].filter(item => item.provider.id === entry.provider.id)
+        .sort((a, b) => a.backendId.localeCompare(b.backendId, "en"));
+      if (!routes.length || !routes.every(isKeylessLoopbackCatalog)) return undefined;
+      return createHash("sha256").update(JSON.stringify([
+        "local_keyless", entry.provider.id, entry.backendId, routes.map(route => [
+          route.backendId, route.kind, route.provider.baseUrl, route.provider.api, route.modelsEndpoint, route.requestPath
+        ])
+      ])).digest("hex");
+    }
+    if (entry.kind !== "api_key" && entry.kind !== "custom_endpoint") return undefined;
     const bindings = Object.entries(entry.credentialBindings).sort(([a], [b]) => a.localeCompare(b, "en"));
     if (bindings.length === 0) return undefined;
     const generations = bindings.map(([name, reference]) => {
@@ -3799,6 +3813,16 @@ export function discoveredManagedModel(model: DiscoveredProviderModel, customPiA
     ...metadata, ...(tokenQuote && { tokenQuote }), ...(model.magpie && magpieBaseUrl ? { magpieBaseUrl } : {}),
     ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow })
   } });
+}
+
+function isKeylessLoopbackCatalog(entry: ManagedProviderEntry): boolean {
+  const provider = entry.provider;
+  if ((entry.kind !== "local_keyless" && entry.kind !== "custom_endpoint") || entry.nativeCredentialReferenceId !== undefined
+    || provider.keyless !== true || provider.apiKeyEnv !== undefined || provider.authHeader === true
+    || Object.keys(entry.credentialBindings).length || Object.keys(provider.headers ?? {}).length) return false;
+  const base = provider.baseUrl && safeDiscoveryBaseUrl(provider.baseUrl);
+  return !!base && isProviderLoopbackHost(base.hostname)
+    && (entry.modelsEndpoint === undefined || resolveProviderCatalogEndpoint(base, entry.modelsEndpoint) !== undefined);
 }
 
 function eligibleForWithdrawal(entry: ManagedProviderEntry, model: PiManagedModel): boolean {

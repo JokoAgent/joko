@@ -1308,6 +1308,57 @@ describe("ProviderCatalogManager", () => {
     } finally { store.close(); }
   });
 
+  it.each([
+    ["local_keyless", "http://127.9.8.7:11434"],
+    ["custom_endpoint", "https://[::1]:11434"]
+  ] as const)("reviews complete unauthenticated %s catalogs only on the original local routes", async (kind, origin) => {
+    const { store, credentials } = await fixture();
+    const open = () => {
+      const catalog = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      catalog.initialize();
+      return catalog;
+    };
+    let catalog = open();
+    const entry = { backendId: "pi", credentialOrigin: "", displayName: "Local", enabled: true, kind,
+      credentialBindings: {}, supportsLogin: false, supportsLogout: false, supportsRefresh: false,
+      modelsEndpoint: origin + "/inventory", provider: { id: "local", baseUrl: origin + "/v1",
+        api: "openai-completions" as const, keyless: true, models: [{ id: "manual", name: "Keep me" }] } };
+    await catalog.upsert(entry);
+    const refresh = (ids: string[], extra = {}, owner: string | undefined = "first") =>
+      catalog.discoverProviderModels("pi", "local", async (input, init) => {
+        expect(String(input)).toBe(entry.modelsEndpoint);
+        expect(new Headers(init?.headers).get("authorization")).toBeNull();
+        return Response.json({ data: ids.map(id => ({ id })), ...extra });
+      }, () => undefined, owner || undefined);
+    const confirm = (reviewId: string, ids: string[], owner = "first") => catalog.confirmModelWithdrawals({
+      backendId: "pi", providerId: "local", reviewId, modelIds: ids
+    }, owner, () => undefined);
+    const current = () => catalog.get("pi", "local").provider.models.map(model => model.id);
+    await refresh(["a", "b", "manual"]);
+    catalog = open();
+    expect((await refresh(["b"], { pagination: { totalPages: 2 } })).withdrawalReview).toBeUndefined();
+    expect((await refresh(["b"], {}, "")).withdrawalReview).toBeUndefined();
+    const first = (await refresh(["b"])).withdrawalReview!;
+    expect(first).toMatchObject({ backendId: "pi", providerId: "local", suspicious: true, models: [{ modelId: "a" }] });
+    await expect(confirm(first.reviewId, ["a"], "other")).rejects.toThrow(/changed/);
+    await expect(confirm(first.reviewId, ["manual"])).rejects.toThrow(/review/);
+    expect(current()).toEqual(["a", "b", "manual"]);
+    const sibling = { ...entry, backendId: "codex", provider: { ...entry.provider, api: "openai-responses" as const } };
+    await catalog.upsert({ ...sibling, modelsEndpoint: undefined,
+      provider: { ...sibling.provider, baseUrl: "https://127.9.8.7.example.test/v1" } });
+    await expect(confirm(first.reviewId, ["a"])).rejects.toThrow(/changed/);
+    expect((await refresh(["b"])).withdrawalReview).toBeUndefined();
+    await catalog.upsert(sibling);
+    expect((await refresh(["b"])).withdrawalReview).toBeUndefined();
+    await refresh(["a", "b"]);
+    const next = (await refresh([])).withdrawalReview!;
+    expect(next.models.map(model => model.modelId)).toEqual(["a", "b"]);
+    await confirm(next.reviewId, ["a"]);
+    await expect(confirm(next.reviewId, ["b"])).rejects.toThrow(/changed/);
+    expect(current()).toEqual(["b", "manual"]);
+    expect(catalog.get("codex", "local").provider.models.map(model => model.id)).toEqual(["manual"]);
+  });
+
   it("reviews only models observed on the original authenticated catalog and commits just the selected rows", async () => {
     const { store, credentials } = await fixture();
     const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });

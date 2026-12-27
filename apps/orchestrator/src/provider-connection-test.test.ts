@@ -32,6 +32,18 @@ describe("testProviderEndpointConnection", () => {
     }
   });
 
+  it("checks a keyless 127/8 catalog without credentials and rejects lookalikes and changed ports", async () => {
+    const probe = vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: "local" }] }));
+    const baseUrl = "http://127.11.12.13:1234/v1";
+    expect(await testProviderEndpointConnection({ baseUrl }, probe)).toMatchObject({ ok: true, httpStatus: 200 });
+    expect(probe.mock.calls[0]?.[0]).toBe(baseUrl + "/models");
+    expect(new Headers(probe.mock.calls[0]?.[1]?.headers).get("authorization")).toBeNull();
+    expect(await testProviderEndpointConnection({ baseUrl: "http://127.11.12.13.example/v1" }, probe)).toMatchObject({ ok: false });
+    expect(await testProviderEndpointConnection({ baseUrl, modelsEndpoint: "http://127.11.12.13:9000/models" }, probe))
+      .toMatchObject({ ok: false });
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
   it("probes anthropic-messages, openai-responses, and openai-completions with expected endpoints and headers", async () => {
     const seen: { url: string; method: string; headers: Record<string, string>; body: string }[] = [];
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {

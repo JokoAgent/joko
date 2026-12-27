@@ -24,10 +24,11 @@ function provider(): ProviderConfigurationView {
 async function render(configuration: ProviderConfigurationView) {
   const saveCredential = vi.fn(async () => undefined); const saveProvider = vi.fn(async (_configuration: ProviderConfigurationView) => undefined);
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+  const previewProviderModels = vi.fn(async () => []);
   const updateBackends = async (available: readonly BackendView[]) => act(async () => root.render(<ProviderEditor open provider={configuration} backends={available} credentials={credentials} providerIds={[configuration.id]}
-    saveCredential={saveCredential} saveProvider={saveProvider} onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate("en", key, values)} />));
+    previewProviderModels={previewProviderModels} saveCredential={saveCredential} saveProvider={saveProvider} onClose={() => undefined} onSaved={() => undefined} t={(key, values) => translate("en", key, values)} />));
   await updateBackends(backends);
-  return { saveCredential, saveProvider, updateBackends };
+  return { saveCredential, saveProvider, updateBackends, previewProviderModels };
 }
 function button(label: string): HTMLButtonElement {
   const result = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label);
@@ -46,6 +47,22 @@ async function select(control: HTMLButtonElement, label: string): Promise<void> 
 }
 
 describe("Provider runtime editor", () => {
+  it.each([
+    ["https://localhost:11434/v1", true], ["http://127.11.12.13/v1", true], ["https://[::1]/v1", true],
+    ["https://localhost.example/v1", false], ["https://127.0.0.1.example/v1", false], ["http://192.168.0.5/v1", false]
+  ] as const)("limits keyless discovery at %s to local endpoints", async (endpoint, allowed) => {
+    const initial = provider();
+    const { previewProviderModels } = await render({ ...initial, runtimes: initial.runtimes.map(runtime => ({
+      ...runtime, endpoint, credentialId: "", credentialOrigin: "", keyless: true, authHeader: false
+    })) });
+    const discover = document.querySelector<HTMLButtonElement>(".provider-model-preview button")!;
+    expect(discover.disabled).toBe(!allowed);
+    await act(async () => discover.click());
+    expect(previewProviderModels).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    if (allowed) expect(previewProviderModels).toHaveBeenCalledWith(
+      expect.objectContaining({ backendId: "alpha", endpoint, keyless: true, credentialId: "" }), "", expect.any(AbortSignal));
+  });
+
   it("saves an explicit custom speech purpose only on the edited runtime and preserves it on an unchanged save", async () => {
     const initial = provider();
     const configuration = { ...initial, runtimes: initial.runtimes.map((runtime, index) => ({ ...runtime,

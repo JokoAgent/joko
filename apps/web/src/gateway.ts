@@ -340,6 +340,7 @@ import {
   ProviderConfigurationField,
   type ProviderRuntimeSupport,
   ProviderRuntimeConfigurationSchema,
+  isProviderLoopbackHost,
   ProviderModelPreviewRouteSchema,
   ProviderCredentialSurfaceCapability,
   ProviderCredentialSurfaceKind,
@@ -27992,8 +27993,9 @@ function canonicalProviderEndpoint(value: string, preservePath = false): string 
   } catch {
     throw new GatewayError("Enter a valid provider endpoint URL.");
   }
-  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
-  if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && loopback)) throw new GatewayError("Remote provider endpoints require HTTPS.");
+  if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && isProviderLoopbackHost(endpoint.hostname))) {
+    throw new GatewayError("Remote provider endpoints require HTTPS.");
+  }
   if (endpoint.username.length > 0 || endpoint.password.length > 0) throw new GatewayError("Provider endpoints cannot contain credentials.");
   for (const key of endpoint.searchParams.keys()) if (/(?:key|token|secret|auth|password)/iu.test(key)) throw new GatewayError("Provider endpoints cannot contain secret query parameters.");
   endpoint.hash = "";

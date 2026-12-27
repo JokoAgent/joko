@@ -1,4 +1,4 @@
-import { preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, resolveProviderCatalogEndpoint } from "@joko/contracts";
+import { isProviderLoopbackHost, preferredPublicProviderInterface, publicProviderCatalogId, publicProviderInterfaces, resolveProviderCatalogEndpoint } from "@joko/contracts";
 import type { BackendView, ProviderCompatibilityView, ProviderConfigurationFieldView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
 
 export type ProviderTransferField = "endpoint" | "models" | "authentication" | "headers" | "modelsEndpoint";
@@ -15,7 +15,7 @@ export function providerEndpointOrigin(endpoint: string): string | undefined {
   try {
     const url = new URL(endpoint);
     if (url.username || url.password || url.search || url.hash) return undefined;
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) return undefined;
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && isProviderLoopbackHost(url.hostname))) return undefined;
     return url.origin;
   } catch { return undefined; }
 }

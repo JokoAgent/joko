@@ -1,5 +1,5 @@
 import { copilotClientHeaders, copilotModelsUrl, type PiModelDiscoveryMetadata } from "@joko/adapter-pi";
-import { resolveProviderCatalogEndpoint } from "@joko/contracts";
+import { isProviderLoopbackHost, resolveProviderCatalogEndpoint } from "@joko/contracts";
 import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./voice-conversation/realtime-protocol.js";
 
 export interface DiscoveredProviderModel {
@@ -322,7 +322,7 @@ function officialModelsEndpoint(value: string | undefined, endpoint: string): bo
 export function shouldAppendCodexClientVersion(baseUrl: string, api?: string): boolean {
   if ((api ?? "openai-responses") !== "openai-responses") return false;
   const parsed = safeDiscoveryBaseUrl(baseUrl);
-  if (parsed === undefined || isLoopback(parsed.hostname)) return false;
+  if (parsed === undefined || isProviderLoopbackHost(parsed.hostname)) return false;
   if (parsed.origin === "https://api.elevenlabs.io" || googleGeminiCatalogUrl(parsed, undefined) !== undefined) return false;
   if (copilotModelsUrl(parsed) !== undefined) return false;
   const defaultCatalog = deriveProviderModelsUrl(parsed.toString(), api);
@@ -350,7 +350,7 @@ function isMagpieRecord(record: Record<string, unknown>): boolean {
 function safeCatalogUrl(raw: string): URL | undefined {
   try {
     const url = new URL(raw);
-    return !url.username && !url.password && (url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname)))
+    return !url.username && !url.password && (url.protocol === "https:" || (url.protocol === "http:" && isProviderLoopbackHost(url.hostname)))
       ? url
       : undefined;
   } catch {
@@ -426,10 +426,7 @@ export async function fetchProviderModelCatalog(
   const isGoogleProtocol = googleCatalog !== undefined || spec.api === "google-generative-ai";
   const headers = discoveryHeaders(spec, endpoint, isGoogleProtocol);
   const authenticated = hasAuthentication(headers, spec.api, isGoogleProtocol);
-  if (!authenticated && baseUrl.protocol !== "http:") {
-    throw new ProviderModelDiscoveryError("unsafe_endpoint");
-  }
-  if (!authenticated && !isLoopback(baseUrl.hostname)) {
+  if (!authenticated && !isProviderLoopbackHost(baseUrl.hostname)) {
     throw new ProviderModelDiscoveryError("unsafe_endpoint");
   }
   const timeout = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
@@ -751,17 +748,12 @@ export function safeDiscoveryBaseUrl(raw: string): URL | undefined {
     if (/(?:token|secret|key|password|auth|credential)/iu.test(key)) return undefined;
   }
   if (url.protocol === "https:") return url;
-  return url.protocol === "http:" && isLoopback(url.hostname) ? url : undefined;
+  return url.protocol === "http:" && isProviderLoopbackHost(url.hostname) ? url : undefined;
 }
 
 function hasAuthentication(headers: Readonly<Record<string, string>>, api: string | undefined, isGoogleProtocol = api === "google-generative-ai"): boolean {
   return Object.keys(headers).some((name) => name === "authorization" || name === "x-api-key" || name === "xi-api-key"
     || isGoogleProtocol && name === "x-goog-api-key");
-}
-
-function isLoopback(hostname: string): boolean {
-  const value = hostname.toLocaleLowerCase("en-US");
-  return value === "localhost" || value === "127.0.0.1" || value === "[::1]" || value === "::1";
 }
 
 function validIdentity(value: unknown): value is string {
