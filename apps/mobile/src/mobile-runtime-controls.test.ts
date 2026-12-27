@@ -108,6 +108,28 @@ describe("mobile runtime controls", () => {
       item: { backendId: "opaque-device", effortId: "high" } });
     expect(controls.favorites[0]?.effortId).toBe("low");
   });
+  it("removes the original ACP default from new routes until its provider permits every model again", () => {
+    const backendId = "plugin-acp-" + "7".repeat(32);
+    const { owner, detail } = snapshots({
+      models: [model("alpha", "a", "Current"), model("alpha", "default", "Default"), model("alpha", "b", "Beta")],
+      disabledModels: [{ providerId: "alpha", modelId: "b" }]
+    });
+    for (const snapshot of [owner, detail]) {
+      snapshot.sessions[0]!.backendId = backendId;
+      snapshot.sessions[0]!.nativeBinding!.backendId = backendId;
+      snapshot.targets[0]!.backendId = backendId;
+      snapshot.backends[0]!.backendId = backendId;
+      for (const provider of snapshot.providers) provider.backendId = backendId;
+      for (const item of snapshot.models) item.backendId = backendId;
+    }
+    owner.settings!.backends[0]!.backendId = backendId;
+    owner.settings!.modelFavorites!.favorites[0]!.backendId = backendId;
+    const visible = () => resolveMobileRuntimeControls(identity, owner, detail, "session")?.models.map(item => item.modelId).sort();
+    expect(visible()).toEqual(["a"]);
+    owner.settings!.backends[0]!.modelAccess!.disabledModels = [];
+    expect(visible()).toEqual(["a", "b", "default"]);
+  });
+
   it("projects only current Backend text routes allowed by Provider and model-access settings", () => {
     const declaredOutputs = (...values: string[]) => create(ModelDeclaredModalitiesSchema, { output: { values } });
     const modelA = model("alpha", "a", "Alpha Model", { context: 128_000n });

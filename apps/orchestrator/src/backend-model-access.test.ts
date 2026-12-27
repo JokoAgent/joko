@@ -21,6 +21,30 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("Backend model access", () => {
+  it("cannot use an ACP default to bypass a disabled concrete model on the same route", () => {
+    const store = createStore();
+    const engine = "plugin-acp-" + "a".repeat(32);
+    const separate = engine + "-12345678";
+    const update = (backendId: string, providerId: string, modelId: string, enabled: boolean) =>
+      writeBackendModelAccess(store, backendId, create(BackendModelAccessUpdateSchema, { providerId, modelId, enabled }));
+    update(engine, engine, "beta", false);
+    expect(modelRoutingEnabled(store, engine, engine, "default")).toBe(false);
+    expect(modelRoutingEnabled(store, engine, engine, "alpha")).toBe(true);
+    expect(modelRoutingEnabled(store, engine, separate, "default")).toBe(true);
+    expect(readBackendModelAccess(store, engine).disabledModels).toMatchObject([{ providerId: engine, modelId: "beta" }]);
+    update(engine, engine, "default", true);
+    expect(modelRoutingEnabled(store, engine, engine, "default")).toBe(false);
+    update(engine, engine, "beta", true);
+    expect(modelRoutingEnabled(store, engine, engine, "default")).toBe(true);
+    update(engine, separate, "beta", false);
+    expect(modelRoutingEnabled(store, engine, separate, "default")).toBe(false);
+    for (const backend of ["pi", "plugin-acp-not-an-engine"]) {
+      update(backend, engine, "beta", false);
+      expect(modelRoutingEnabled(store, backend, engine, "default")).toBe(true);
+      expect(modelRoutingEnabled(store, backend, engine, "beta")).toBe(false);
+    }
+  });
+
   it("persists Provider and model disables independently and retains the restored access revision", () => {
     const store = createStore();
     writeBackendModelAccess(store, "backend-a", create(BackendModelAccessUpdateSchema, {

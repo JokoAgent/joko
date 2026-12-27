@@ -1,4 +1,5 @@
 import {
+  allowsModelRoute,
   CapabilitySupport,
   ConnectionState,
   DeviceKind,
@@ -783,9 +784,7 @@ function modelRouteEnabled(
   provider: ProviderDescriptor | undefined,
   route: MobileModelRoute
 ): boolean {
-  if (settings?.modelAccess?.disabledProviderIds.includes(route.providerId) === true) return false;
-  if (settings?.modelAccess?.disabledModels.some((model) => model.providerId === route.providerId
-    && model.modelId === route.modelId) === true) return false;
+  if (!allowsModelRoute(settings?.modelAccess, route.backendId, route.providerId, route.modelId)) return false;
   if (provider?.ownerManaged !== true) return true;
   const configurations = detail.settings?.providers.filter((candidate) => candidate.providerId === route.providerId) ?? [];
   return configurations.length <= 1 && configurations[0]?.enabled !== false;

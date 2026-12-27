@@ -1,5 +1,5 @@
 import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
-import { sessionHistoryDisplayInput } from "@joko/contracts";
+import { allowsModelRoute, sessionHistoryDisplayInput } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
@@ -18585,8 +18585,7 @@ function modelRouteEnabled(
 ): boolean {
   const access = settings.backendSettings.find((backend) => backend.backendId === backendId)?.modelAccess;
   return (!ownerManaged || settings.providers.find((provider) => provider.id === providerId)?.enabled !== false)
-    && access?.disabledProviderIds.includes(providerId) !== true
-    && access?.disabledModels.some((model) => model.providerId === providerId && model.modelId === modelId) !== true;
+    && allowsModelRoute(access, backendId, providerId, modelId);
 }
 
 function mapUsageHistory(history: ProtoUsageHistory, expectedDays: number): UsageHistoryView {

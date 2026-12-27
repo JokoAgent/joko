@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import {
+  allowsModelRoute,
   BackendModelAccessSettingsSchema,
   ModelKeySchema,
   type BackendModelAccessSettings,
@@ -56,9 +57,7 @@ export function modelRoutingEnabled(
   providerId: string,
   modelId: string
 ): boolean {
-  const access = readBackendModelAccess(store, backendId);
-  return !access.disabledProviderIds.includes(providerId)
-    && !access.disabledModels.some((model) => model.providerId === providerId && model.modelId === modelId);
+  return allowsModelRoute(readBackendModelAccess(store, backendId), backendId, providerId, modelId);
 }
 
 export function writeBackendModelAccess(

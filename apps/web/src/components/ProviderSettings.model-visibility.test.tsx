@@ -1632,6 +1632,41 @@ describe("ProviderSettings model visibility", () => {
     });
   });
 
+  it("only offers to restore concrete ACP restrictions when the native default is unavailable", async () => {
+    const base = emptySnapshot();
+    const backendId = "plugin-acp-" + "7".repeat(32);
+    const configuration = provider(backendId, "Task engine", { runtimes: [runtimeConfiguration({ backendId, keyless: false })] });
+    const snapshot = {
+      ...base,
+      backends: [{ id: backendId, name: "Original", version: "1", health: "healthy" as const, capabilities: new Map() }],
+      providers: [providerRuntime(configuration, { backendId, ownerManaged: false, authenticationState: "authenticated" })],
+      models: ["default", "chosen", "disabled"].map(id => ({
+        ...catalogModel(backendId, id, "Engine " + id), backendId, routingEnabled: id === "chosen"
+      })),
+      settings: { ...base.settings, backendSettings: [{ backendId, enabled: true, permissionMode: "ask" as const, planMode: false,
+        modelAccess: { disabledProviderIds: [], disabledModels: [{ providerId: backendId, modelId: "disabled" }] } }] }
+    };
+    const updateBackendSettings = vi.fn(async () => undefined);
+    const controller = { refreshProviderModels: vi.fn(async () => undefined), updateBackendSettings, state: {
+      activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
+      preferences: { locale: "en" }, snapshot
+    } } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings controller={controller} snapshot={snapshot}
+      runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+    expect(container.textContent).toContain(translate("en", "settings.restrictedEngineDefault"));
+    const disabled = required(container.querySelector(".provider-model-group--disabled"));
+    expect(disabled.textContent).toContain("Engine disabled");
+    expect(disabled.textContent).not.toContain("Engine default");
+    const enable = [...disabled.querySelectorAll("button")].find(button => button.textContent === "Enable all");
+    await act(async () => { required(enable ?? null).click(); await Promise.resolve(); });
+    expect(updateBackendSettings).toHaveBeenCalledExactlyOnceWith(backendId, {
+      modelAccessUpdate: { providerId: backendId, modelId: "disabled", enabled: true }
+    });
+  });
+
   it("keeps the recovery action for a disabled model that is no longer in the catalog", async () => {
     const base = emptySnapshot();
     const configuration = provider("provider", "Provider", { runtimes: [runtimeConfiguration({ keyless: false })] });

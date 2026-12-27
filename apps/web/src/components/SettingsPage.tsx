@@ -14,7 +14,7 @@ import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.j
 import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
 import { importJobIdFromHash, importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { capabilityNames, type ProviderModelWithdrawalReview } from "@joko/contracts";
+import { capabilityNames, isPluginAcpBackend, type ProviderModelWithdrawalReview } from "@joko/contracts";
 import {
   ArrowLeft,
   Bell,
@@ -4613,7 +4613,8 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
   const providerModelRoutes = selectedProvider === undefined ? [] : snapshot.models.filter((model) =>
     relatedProviderRouteKeys.has(providerPreferenceKey(model.backendId, model.providerId)));
   const credentialSurfaceModels = providerRuntime === undefined ? [] : providerCredentialSurfaceModels(snapshot, providerRuntime);
-  const providerModels = uniqueModelsByRoute([...providerModelRoutes, ...credentialSurfaceModels]);
+  const listedRoutes = providerModelRoutes.filter(model => !restrictedEngineDefault(snapshot, model));
+  const providerModels = uniqueModelsByRoute([...listedRoutes, ...credentialSurfaceModels]);
   // An open editor must follow the full catalog, not search results or a copy of withdrawn routes.
   const logicalModels = providerLogicalModels(providerModels, pickerPreferences);
   const currentAdvancedModel = advancedModel !== undefined && advancedModel.ownerKey === advancedOwnerKey
@@ -4796,6 +4797,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
             {selectedManagedRuntime !== undefined && <ManagedModelRuntimeSettings controller={controller} runtimes={[selectedManagedRuntime]} runAction={runAction} />}
             <section className="provider-detail-section provider-models" aria-label={t("settings.modelCatalog")}>
               {(refreshingProviderKey === selectedProviderEntry!.id || modelRefreshFeedback?.providerKey === selectedProviderEntry!.id) && <div className={cx("provider-model-feedback", modelRefreshFeedback?.state === "error" && "danger-text")} role={modelRefreshFeedback?.state === "error" ? "alert" : "status"}>{refreshingProviderKey === selectedProviderEntry!.id ? t("settings.refreshingModels") : modelRefreshFeedback?.state === "success" ? t("settings.modelsRefreshed") : t("settings.modelsRefreshFailed")}</div>}
+              {listedRoutes.length !== providerModelRoutes.length && <p className="provider-model-feedback" role="status">{t("settings.restrictedEngineDefault")}</p>}
               <ProviderModelCatalog
                 models={providerModels}
                 filteredModels={filteredProviderModels}
@@ -5121,13 +5123,23 @@ function providerApiKeyAlternative(
   return candidates.length === 1 ? candidates[0] : undefined;
 }
 
+// Only explicitly disabled rows get an Enable button. The engine default
+// becomes selectable again when the last concrete restriction is lifted.
+function restrictedEngineDefault(snapshot: AppSnapshot, model: ModelView): boolean {
+  if (model.modelId !== "default" || !isPluginAcpBackend(model.backendId)) return false;
+  const disabled = snapshot.settings.backendSettings.find(item => item.backendId === model.backendId)
+    ?.modelAccess?.disabledModels.filter(item => item.providerId === model.providerId) ?? [];
+  return disabled.length > 0 && !disabled.some(item => item.modelId === model.modelId);
+}
+
 function providerSettingsModelRoutes(snapshot: AppSnapshot, entry: ProviderSettingsEntry): ModelView[] {
   const runtime = entry.runtime;
   if (runtime === undefined) return [];
   const routeKeys = new Set(snapshot.providers
     .filter((candidate) => providerRuntimesRelated(runtime, candidate))
     .map((candidate) => providerPreferenceKey(candidate.backendId, candidate.id)));
-  return snapshot.models.filter((model) => routeKeys.has(providerPreferenceKey(model.backendId, model.providerId)));
+  return snapshot.models.filter((model) => routeKeys.has(providerPreferenceKey(model.backendId, model.providerId))
+    && !restrictedEngineDefault(snapshot, model));
 }
 
 function providerCredentialSurfaceModels(snapshot: AppSnapshot, runtime: ProviderRuntimeView): ModelView[] {

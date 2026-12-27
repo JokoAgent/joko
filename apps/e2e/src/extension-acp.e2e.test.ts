@@ -22,7 +22,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "effort defaults", "restricted default", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model",
   "inline media live", "inline media cold", "inline media superseded"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
@@ -273,6 +273,29 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const models = async (id: string) => (await clients.session.getSession({ sessionId: id })).session?.modelCatalog?.models.map(model => model.key?.modelId);
     const switchModel = (id: string, model: string) => submit(clients.operation, connectionId, modelMutation(id, backendId, model, "", false));
     expect(await models(sessionId)).toEqual(["alpha", "beta"]);
+    if (scenario === "restricted default") {
+      await waitFor(async () => (await clients.backend.listModels({ backendId, page: { pageSize: 100 } })).models.map(row => row.key?.modelId),
+        ids => ["default", "alpha", "beta"].every(id => ids.includes(id)), "the installed engine's default and both concrete models");
+      const setBeta = async (enabled: boolean) => {
+        const updated = await mutate({ case: "updateBackendSettings", value: { patch: {
+          backendId, modelAccessUpdate: { providerId: backendId, modelId: "beta", enabled }
+        } } });
+        expect(updated.state, updated.error?.message).toBe(OperationState.SUCCEEDED);
+      };
+      await setBeta(false);
+      await expect(createTask()).rejects.toMatchObject({ code: Code.FailedPrecondition, message: expect.stringContaining("disabled") });
+      await expect(switchModel(sessionId, "beta")).rejects.toMatchObject({ code: Code.FailedPrecondition, message: expect.stringContaining("disabled") });
+      expect(await readFile(launches, "utf8")).toBe("new\n");
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(await models(sessionId)).toEqual(["alpha", "beta"]);
+      await setBeta(true);
+      const next = await createTask();
+      expect(next.state, next.error?.message).toBe(OperationState.SUCCEEDED);
+      expect(store.getSession(sessionIdFrom(next)).descriptor.binding.nativeSessionId).toBe("second-acp-session");
+      expect(await readFile(launches, "utf8")).toBe("new\nnew\n");
+      await fixture.close();
+      return;
+    }
     if (scenario === "effort defaults") {
       const read = async (id: string) => (await clients.session.getSession({ sessionId })).session?.modelCatalog?.models
         .find(item => item.key?.modelId === id);

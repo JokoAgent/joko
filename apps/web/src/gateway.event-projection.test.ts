@@ -3138,6 +3138,21 @@ describe("provider and model projection", () => {
     });
   });
 
+  it("projects a restricted ACP default without persisting an extra disable or hiding the approved model", () => {
+    const backendId = "plugin-acp-" + "1".repeat(32);
+    const route = (modelId: string) => ({ backendId, key: { providerId: backendId, modelId }, displayName: modelId, available: true });
+    const snapshot = mapSnapshot(create(SnapshotSchema, {
+      providers: [{ backendId, providerId: backendId, displayName: "Native plugin" }],
+      models: [route("default"), route("beta"), route("alpha")],
+      settings: { ...currentSettings, backends: [{ backendId, enabled: true,
+        modelAccess: { disabledModels: [{ providerId: backendId, modelId: "beta" }] } }] }
+    }));
+    expect(snapshot.models.map(model => [model.modelId, model.routingEnabled])).toEqual([
+      ["default", false], ["beta", false], ["alpha", true]
+    ]);
+    expect(snapshot.settings.backendSettings[0]?.modelAccess?.disabledModels).toEqual([{ providerId: backendId, modelId: "beta" }]);
+  });
+
   it("projects Backend model access settings onto Provider and model routes", () => {
     const snapshot = mapSnapshot(create(SnapshotSchema, {
       providers: [

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { allowsModelRoute } from "@joko/contracts";
 import { RevisionConflictError, type OperationalStore } from "@joko/store";
 
 import { backendModelAccessSettingKey, modelRoutingEnabled, readBackendModelAccess } from "./backend-model-access.js";
@@ -256,8 +257,7 @@ export class AuxiliaryTextRouting {
       const descriptor = descriptors.get(routeKey(reference));
       const state = backendStates.get(reference.backendId);
       const enabled = state !== undefined && state.setting?.value.enabled !== false
-        && !state.modelAccess.disabledProviderIds.includes(reference.providerId)
-        && !state.modelAccess.disabledModels.some((model) => model.providerId === reference.providerId && model.modelId === reference.modelId);
+        && allowsModelRoute(state.modelAccess, reference.backendId, reference.providerId, reference.modelId);
       const identity = descriptor?.credentialRoute === true && enabled
         ? this.#providers.describeInferenceRoute(reference.backendId, reference.providerId, reference.modelId)
         : undefined;
