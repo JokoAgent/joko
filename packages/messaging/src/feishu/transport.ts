@@ -5,6 +5,7 @@ import {
   type MessagingDownloadedAttachment,
   type MessagingGroupObservation,
   type MessagingInboundAttachment,
+  type MessagingInboundMessage,
   type MessagingSendReceipt
 } from "../types.js";
 import {
@@ -17,7 +18,7 @@ import {
   type FeishuOutboundAttachment
 } from "./api.js";
 import { buildFeishuClosedCard, buildFeishuInteractionCard, buildFeishuMarkdownCard } from "./cards.js";
-import { feishuAddress, requiredFeishuIdentifier } from "./codec.js";
+import { feishuAddress, feishuAttachmentCoordinate, requiredFeishuIdentifier } from "./codec.js";
 import { parseFeishuContent } from "./content.js";
 import type { FeishuCallbackUpdate, FeishuService } from "./model.js";
 import {
@@ -139,7 +140,8 @@ export class FeishuTransport {
     const result = await this.#stream.poll(input);
     const updates: FeishuCallbackUpdate[] = [];
     for (const update of result.updates) {
-      if (update.kind !== "message" || update.message.parentId === null) {
+      if (update.kind !== "message" || update.message.parentId === null || update.message.protectedContent
+        || update.message.chatType === "group" && update.message.threadId !== null) {
         updates.push(update);
         continue;
       }
@@ -200,12 +202,35 @@ export class FeishuTransport {
     });
   }
 
+  /** Topic parents are not ordinary reply lookups. The owner resolves only
+   * the direct parent after checking the original group's opt-in. */
+  async resolveTopicVideo(event: MessagingInboundMessage, signal: AbortSignal) {
+    this.#requireProbe();
+    this.#assertAddress(event.address);
+    const { providerConversationId: chat, providerThreadId: thread } = event.address;
+    const parent = event.feishuTopicParentId;
+    if (!parent || parent === event.messageId || !thread || event.address.conversationKind !== "group"
+      || event.ambient || !event.speaker.isOwner || event.speaker.isBot || event.protectedContent || event.replyContext
+      || this.#groupActivation[chat] !== "mention" && this.#groupActivation[chat] !== "always") return;
+    signal.throwIfAborted();
+    const video = await this.#api.resolveTopicVideo?.(parent, chat, thread, signal);
+    signal.throwIfAborted();
+    this.#requireProbe();
+    if (!video || video.replyContext.providerMessageId !== parent) return;
+    const providerFileId = feishuAttachmentCoordinate(parent, 0) + ":topic";
+    this.#remember(providerFileId, { messageId: parent, providerKey: video.providerKey, kind: "file",
+      fileName: video.fileName, mimeType: null });
+    const attachment: MessagingInboundAttachment = { kind: "file", audioVideo: "video", providerFileId,
+      providerUniqueFileId: video.providerKey, fileName: video.fileName, mimeType: null, byteLength: video.byteLength };
+    return { replyContext: video.replyContext, attachment };
+  }
+
   async downloadAttachment(
     attachment: MessagingInboundAttachment,
     signal?: AbortSignal
   ): Promise<MessagingDownloadedAttachment> {
     const coordinate = this.#attachments.get(attachment.providerFileId);
-    if (coordinate === undefined || coordinate.kind !== attachment.kind) {
+    if (coordinate === undefined || coordinate.kind !== attachment.kind || coordinate.providerKey !== attachment.providerUniqueFileId) {
       throw new MessagingTransportError(
         "provider_rejected",
         "Feishu attachment download information is no longer available.",
@@ -365,6 +390,7 @@ export class FeishuTransport {
   }
 
   async close(): Promise<void> {
+    this.#probed = false;
     await this.#stream.close();
     this.#attachments.clear();
   }

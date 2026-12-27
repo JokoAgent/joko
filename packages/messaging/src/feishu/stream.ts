@@ -2,6 +2,7 @@ import * as Lark from "@larksuiteoapi/node-sdk";
 
 import { MessagingTransportError } from "../types.js";
 import { requiredFeishuIdentifier } from "./codec.js";
+import { feishuContentProtected } from "./content.js";
 import { readTaskSubmission } from "./task-card.js";
 import type {
   FeishuCallbackUpdate,
@@ -263,6 +264,7 @@ function parseMessage(value: unknown, now: number): FeishuMessageEnvelope | null
     chatId,
     chatType,
     messageType: stringValue(message["message_type"]),
+    ...(feishuContentProtected(message) ? { protectedContent: true } : {}),
     content: stringValue(message["content"]),
     senderOpenId,
     senderName: boundedText(stringValue(sender?.["sender_name"]), 128) || senderOpenId,

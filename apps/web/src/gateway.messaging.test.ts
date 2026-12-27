@@ -107,6 +107,7 @@ describe("Messaging gateway", () => {
             replyQuoteDm: "off",
             replyQuoteGroup: "first",
             groupActivation: { oc_primary: "mention", oc_muted: "disabled" },
+            topicVideoChats: ["oc_primary"],
             groupPermissionMode: "bypassPermissions",
             sessionNotifications: false
           },
@@ -175,6 +176,7 @@ describe("Messaging gateway", () => {
       replyQuoteDm: "first" as const,
       replyQuoteGroup: "all" as const,
       groupActivation: { oc_new: "always" as const },
+      topicVideoChats: ["oc_new"],
       groupPermissionMode: "ask" as const,
       sessionNotifications: true
     };
@@ -300,7 +302,7 @@ describe("Messaging gateway", () => {
         emojiReactions: FeishuEmojiReactions.EXPRESSIVE,
         replyQuoteDm: FeishuReplyQuoteMode.FIRST,
         replyQuoteGroup: FeishuReplyQuoteMode.ALL,
-        groupActivationRules: [{ chatId: "oc_new", activation: FeishuGroupActivation.ALWAYS }],
+        groupActivationRules: [{ chatId: "oc_new", activation: FeishuGroupActivation.ALWAYS, receiveTopicVideos: true }],
         groupPermissionMode: PermissionMode.ASK
       }
     });
@@ -377,7 +379,7 @@ describe("Messaging gateway", () => {
         emojiReactions: FeishuEmojiReactions.EXPRESSIVE,
         replyQuoteDm: FeishuReplyQuoteMode.FIRST,
         replyQuoteGroup: FeishuReplyQuoteMode.ALL,
-        groupActivationRules: [{ chatId: "oc_new", activation: FeishuGroupActivation.ALWAYS }],
+        groupActivationRules: [{ chatId: "oc_new", activation: FeishuGroupActivation.ALWAYS, receiveTopicVideos: true }],
         groupPermissionMode: PermissionMode.ASK
       }
     });
@@ -780,7 +782,7 @@ function feishuConnection(channel = MessagingChannel.FEISHU) {
       replyQuoteDm: FeishuReplyQuoteMode.OFF,
       replyQuoteGroup: FeishuReplyQuoteMode.FIRST,
       groupActivationRules: [
-        { chatId: "oc_primary", activation: FeishuGroupActivation.MENTION },
+        { chatId: "oc_primary", activation: FeishuGroupActivation.MENTION, receiveTopicVideos: true },
         { chatId: "oc_muted", activation: FeishuGroupActivation.DISABLED }
       ],
       groupPermissionMode: PermissionMode.BYPASS_PERMISSIONS

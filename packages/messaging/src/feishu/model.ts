@@ -10,6 +10,7 @@ export interface FeishuMention {
 }
 
 export interface FeishuMessageEnvelope {
+  readonly protectedContent?: boolean;
   readonly messageId: string;
   readonly chatId: string;
   readonly chatType: "p2p" | "group";

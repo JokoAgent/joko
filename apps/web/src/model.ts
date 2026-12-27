@@ -5493,6 +5493,7 @@ export interface FeishuMessagingConfigurationView {
   readonly replyQuoteGroup: "off" | "first" | "all";
   /** Keys are exact Feishu/Lark chat IDs. */
   readonly groupActivation: Readonly<Record<string, "mention" | "always" | "disabled">>;
+  readonly topicVideoChats?: readonly string[];
   readonly groupPermissionMode: "ask" | "bypassPermissions";
   readonly sessionNotifications?: boolean;
 }

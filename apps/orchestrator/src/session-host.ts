@@ -5354,13 +5354,13 @@ export class SessionHost {
     if (protectedRequestId !== undefined) {
       const request = this.#store.getMessagingInboundRequest(protectedRequestId);
       if (input.source !== "system" || input.operationId !== `messaging-input-${request.id}` || !request.protectedContent
-        || this.#store.getMessagingConnection(request.connectionId).channel !== "telegram"
+        || !["telegram", "feishu", "lark"].includes(this.#store.getMessagingConnection(request.connectionId).channel)
         || acceptedPrompt.disposition !== "prompt" || acceptedPrompt.images.length || acceptedPrompt.files.length || acceptedPrompt.mentions.length
         || (acceptedPrompt.messagingOrigin !== undefined && acceptedPrompt.messagingOrigin.requestId !== request.id)) {
-        throw new StoreError("Protected Telegram input requires its original admission.");
+        throw new StoreError("Protected message input requires its original admission.");
       }
       if (this.#protectedMessagingPrompts.size >= MAXIMUM_PROTECTED_MESSAGE_QUEUE) {
-        throw new StoreError("The protected Telegram input queue is full.");
+        throw new StoreError("The protected message queue is full.");
       }
     }
     const durablePrompt: PromptInput = protectedRequestId === undefined ? acceptedPrompt : {
@@ -26153,11 +26153,11 @@ function assertProtectedNativeExport(store: OperationalStore, session: SessionDe
 
 function assertProtectedNativeBindingExport(store: OperationalStore, sessionId: string, bindingFingerprint: string): void {
   if (protectedNativeInputFingerprints(store, sessionId, bindingFingerprint).size === 0) return;
-  throw inputCapabilityError("PROTECTED_NATIVE_EXPORT_UNAVAILABLE", "This native task contains protected Telegram input and cannot be exported as a portable task.");
+  throw inputCapabilityError("PROTECTED_NATIVE_EXPORT_UNAVAILABLE", "This native task contains protected messages and cannot be exported as a portable task.");
 }
 
 function protectedMessagingInputExpired(): JokoError {
-  return new JokoError({ code: "PROTECTED_INPUT_EXPIRED", message: "The protected Telegram input expired before dispatch.",
+  return new JokoError({ code: "PROTECTED_INPUT_EXPIRED", message: "The protected message expired before dispatch.",
     phase: "dispatch", retryable: false, stateMayHaveChanged: false, recovery: "Send a new message from Telegram." });
 }
 

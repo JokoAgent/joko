@@ -76,6 +76,9 @@ export interface MessagingInboundMessage {
   readonly attachments: readonly MessagingInboundAttachment[];
   readonly unsupported: readonly MessagingUnsupportedPart[];
   readonly replyContext: MessagingReplyContext | null;
+  /** Unresolved direct parent of an explicit mention in a Feishu/Lark topic.
+   * Requires the original group's opt-in and live lane before any lookup. */
+  readonly feishuTopicParentId?: string;
   /** Telegram's same-lane explicit reply media, separate from the sender's own attachments. */
   readonly telegramReplyParts?: {
     readonly attachments: readonly MessagingInboundAttachment[];

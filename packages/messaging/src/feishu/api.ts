@@ -11,7 +11,7 @@ import {
   type MessagingDownloadedAttachment,
   type MessagingReplyContext
 } from "../types.js";
-import { parseFeishuContent } from "./content.js";
+import { feishuContentProtected, parseFeishuContent } from "./content.js";
 import { taskCardElements, type FeishuTaskControls } from "./task-card.js";
 import { feishuPathSegment, requiredFeishuIdentifier } from "./codec.js";
 import type { FeishuHistoryMessage, FeishuService } from "./model.js";
@@ -33,6 +33,13 @@ export interface FeishuProbeResult {
   readonly appId: string;
   readonly botOpenId: string;
   readonly displayName: string;
+}
+
+export interface FeishuTopicVideo {
+  readonly replyContext: MessagingReplyContext;
+  readonly providerKey: string;
+  readonly fileName: string;
+  readonly byteLength: number | null;
 }
 
 export interface FeishuOutboundAttachment {
@@ -65,6 +72,7 @@ export interface FeishuApiPort {
     readonly signal?: AbortSignal;
   }): Promise<MessagingDownloadedAttachment>;
   resolveReplyContext(messageId: string, expectedChatId: string, signal?: AbortSignal): Promise<MessagingReplyContext | null>;
+  resolveTopicVideo?(messageId: string, chatId: string, threadId: string, signal?: AbortSignal): Promise<FeishuTopicVideo | null>;
   listHistory(address: MessagingAddress, limit: number, signal?: AbortSignal): Promise<readonly FeishuHistoryMessage[]>;
   sendText(address: MessagingAddress, text: string, replyToMessageId?: string, signal?: AbortSignal, assertCurrent?: () => void): Promise<string>;
   sendAttachment(address: MessagingAddress, attachment: FeishuOutboundAttachment, replyToMessageId?: string, signal?: AbortSignal): Promise<string>;
@@ -164,8 +172,8 @@ export class FeishuApi implements FeishuApiPort {
         params: { user_id_type: "open_id", with_sender_name: true }
       });
       assertBusinessSuccess(response, "message lookup");
-      const item = response.data?.items?.[0];
-      if (item === undefined || item.deleted === true || item.chat_id !== expectedChatId || item.body === undefined) return null;
+      const item = response.data?.items?.find(row => row.message_id === messageId);
+      if (!item || item.deleted || item.chat_id !== expectedChatId || !item.body || feishuContentProtected(item)) return null;
       const parsed = parseFeishuContent(item.msg_type ?? "", item.body.content);
       if (parsed.text === "" && parsed.attachments.length === 0) return null;
       return {
@@ -175,6 +183,29 @@ export class FeishuApi implements FeishuApiPort {
         isBot: item.sender?.sender_type === "app",
         attachmentCount: parsed.attachments.length
       };
+    });
+  }
+
+  async resolveTopicVideo(messageId: string, chatId: string, threadId: string, signal?: AbortSignal): Promise<FeishuTopicVideo | null> {
+    if (!/^om_[a-zA-Z0-9_-]{1,509}$/u.test(messageId) || !/^omt_[a-zA-Z0-9_-]{1,508}$/u.test(threadId)) return null;
+    return this.#read(async () => {
+      signal?.throwIfAborted();
+      const response = await this.#client.im.v1.message.get({
+        path: { message_id: feishuPathSegment(messageId, "message") },
+        params: { user_id_type: "open_id", with_sender_name: true }
+      });
+      signal?.throwIfAborted();
+      assertBusinessSuccess(response, "topic video lookup");
+      const item = response.data?.items?.find(row => row.message_id === messageId);
+      if (!item || item.deleted || feishuContentProtected(item) || item.chat_id !== chatId || item.thread_id !== threadId
+        || !item.body || (item.msg_type !== "media" && item.msg_type !== "file")) return null;
+      const part = parseFeishuContent("file", item.body.content).attachments[0];
+      if (!part || item.msg_type === "file" && !/\.(?:mp4|mov|m4v|webm|mkv|avi|mpeg|mpg|3gp)$/iu.test(part.fileName)) return null;
+      const fileName = part.fileName === part.providerKey ? "video.mp4" : part.fileName.replace(/[\p{Cc}\p{Cf}\\/]/gu, "_").slice(0, 160);
+      return { fileName, providerKey: part.providerKey, byteLength: part.byteLength, replyContext: {
+        providerMessageId: messageId, author: boundedDisplayName(item.sender?.sender_name ?? item.sender?.id ?? "Unknown"),
+        text: `Video: ${fileName}`, isBot: item.sender?.sender_type === "app", attachmentCount: 1
+      } };
     });
   }
 
@@ -201,7 +232,7 @@ export class FeishuApi implements FeishuApiPort {
         });
         assertBusinessSuccess(response, "message history");
         for (const item of response.data?.items ?? []) {
-          if (item.deleted === true || item.message_id === undefined || item.chat_id !== address.providerConversationId
+          if (item.deleted === true || feishuContentProtected(item) || item.message_id === undefined || item.chat_id !== address.providerConversationId
             || item.body === undefined || item.sender?.id === undefined) continue;
           const threadId = item.thread_id?.trim() || null;
           if (address.providerThreadId === null ? threadId !== null : threadId !== address.providerThreadId) continue;

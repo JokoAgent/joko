@@ -124,7 +124,7 @@ export function normalizeFeishuUpdates(
     }));
 
     if (group) {
-      observations.push({
+      if (!message.protectedContent) observations.push({
         address,
         messageId: message.messageId,
         speaker: messageSpeaker,
@@ -169,10 +169,14 @@ export function normalizeFeishuUpdates(
         occurredAt: message.occurredAt,
         text,
         ambient: activation === "always" && !mentioned,
-        protectedContent: false,
+        protectedContent: message.protectedContent === true,
+        ...(mentioned && !message.protectedContent && !message.replyContext
+          && message.threadId && /^omt_[a-zA-Z0-9_-]{1,508}$/u.test(message.threadId)
+          && message.parentId && message.parentId !== message.messageId && /^om_[a-zA-Z0-9_-]{1,509}$/u.test(message.parentId)
+          ? { feishuTopicParentId: message.parentId } : {}),
         attachments,
         unsupported: parsed.unsupported,
-        replyContext: message.replyContext ?? null
+        replyContext: message.protectedContent ? null : message.replyContext ?? null
       });
       continue;
     }
@@ -208,10 +212,10 @@ export function normalizeFeishuUpdates(
       occurredAt: message.occurredAt,
       text,
       ambient: false,
-      protectedContent: false,
+      protectedContent: message.protectedContent === true,
       attachments,
       unsupported: parsed.unsupported,
-      replyContext: message.replyContext ?? null
+      replyContext: message.protectedContent ? null : message.replyContext ?? null
     });
   }
 

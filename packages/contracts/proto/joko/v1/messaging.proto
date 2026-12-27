@@ -189,6 +189,8 @@ message FeishuMessagingConfiguration {
 message FeishuGroupActivationRule {
   string chat_id = 1;
   FeishuGroupActivation activation = 2;
+  // Explicit opt-in for the directly quoted video in this group's original topic.
+  optional bool receive_topic_videos = 3;
 }
 
 message WeComMessagingConfiguration {

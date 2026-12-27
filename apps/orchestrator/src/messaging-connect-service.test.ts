@@ -417,6 +417,7 @@ describe("MessagingService", () => {
             replyQuoteGroup: contract.FeishuReplyQuoteMode.ALL,
             groupActivationRules: [create(contract.FeishuGroupActivationRuleSchema, {
               chatId: "oc_group",
+              receiveTopicVideos: true,
               activation: contract.FeishuGroupActivation.MENTION
             })],
             groupPermissionMode: contract.PermissionMode.BYPASS_PERMISSIONS
@@ -436,6 +437,7 @@ describe("MessagingService", () => {
           replyQuoteGroup: contract.FeishuReplyQuoteMode.ALL,
           groupActivationRules: [{
             chatId: "oc_group",
+            receiveTopicVideos: true,
             activation: contract.FeishuGroupActivation.MENTION
           }],
           groupPermissionMode: contract.PermissionMode.BYPASS_PERMISSIONS,

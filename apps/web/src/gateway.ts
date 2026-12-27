@@ -27411,8 +27411,13 @@ function mapFeishuMessagingConfiguration(
     }
     groupActivation[chatId] = mapped;
   }
+  const topicVideoChats = value.groupActivationRules.filter(rule => rule.receiveTopicVideos).map(rule => rule.chatId);
+  if (topicVideoChats.some(id => !Object.hasOwn(groupActivation, id) || groupActivation[id] === "disabled")) {
+    throw new GatewayError("Orchestrator returned an invalid Feishu/Lark topic video rule.");
+  }
   return {
     appId: value.appId,
+    ...(topicVideoChats.length ? { topicVideoChats } : {}),
     lifecycleAnnouncements: value.lifecycleAnnouncements,
     emojiReactions,
     replyQuoteDm,
@@ -27446,6 +27451,7 @@ function protoFeishuMessagingConfiguration(
       if (normalized === "") throw new GatewayError("Feishu/Lark chat ID is invalid.");
       return create(ProtoFeishuGroupActivationRuleSchema, {
         chatId: normalized,
+        ...(value.topicVideoChats?.includes(normalized) ? { receiveTopicVideos: true } : {}),
         activation: activation === "mention" ? ProtoFeishuGroupActivation.MENTION
           : activation === "always" ? ProtoFeishuGroupActivation.ALWAYS
             : ProtoFeishuGroupActivation.DISABLED

@@ -8,6 +8,44 @@ import { FeishuTransport } from "./transport.js";
 const NOW = Date.UTC(2026, 8, 22, 12, 0, 0);
 
 describe("FeishuTransport", () => {
+  it("defers topic parent reads until explicit activation and excludes protected media and history", async () => {
+    let receive!: (event: unknown) => unknown;
+    const stream = new FeishuStreamClient({ appId: "cli_app", appSecret: "private-app-secret", service: "feishu",
+      connectionId: "one", now: () => NOW, createDispatcher: handlers => {
+        receive = handlers["im.message.receive_v1"]!;
+        return handlers;
+      }, createClient: callbacks => ({ start: async () => { callbacks.onReady(); }, close: vi.fn() }) });
+    const api = { ...fakeApi(), resolveTopicVideo: vi.fn(async () => ({ providerKey: "file_clip", fileName: "sample.mp4", byteLength: 42,
+      replyContext: { providerMessageId: "om_parent", author: "Guest", text: "Video", isBot: false, attachmentCount: 1 } })) };
+    const transport = new FeishuTransport({ appId: "cli_app", appSecret: "private-app-secret", service: "feishu",
+      connectionId: "one", generation: 1, ownerUserId: "ou_owner", groupActivation: { oc_group: "always" }, now: () => NOW, api, stream });
+    await transport.probe();
+    for (const id of ["normal", "protected", "ambient"]) receive({
+      sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user" },
+      message: { message_id: "om_" + id, chat_id: "oc_group", chat_type: "group", message_type: "text",
+        thread_id: "omt_topic", parent_id: "om_parent", has_protected_content: id === "protected",
+        mentions: id === "ambient" ? [] : [{ key: "@bot", id: { open_id: "ou_bot" } }],
+        content: JSON.stringify({ text: "review this" }), create_time: String(NOW) }
+    });
+    const { updates } = await transport.poll({ cursor: null });
+    const result = transport.normalize(updates);
+    expect(api.resolveReplyContext).not.toHaveBeenCalled();
+    expect(api.resolveTopicVideo).not.toHaveBeenCalled();
+    expect(result.groupObservations.map(row => row.messageId)).toEqual(["om_normal", "om_ambient"]);
+    expect(result.events).toMatchObject([{ feishuTopicParentId: "om_parent" }, { protectedContent: true }, { ambient: true }]);
+    const signal = new AbortController().signal;
+    for (const event of result.events) {
+      if (event.kind !== "message") throw new Error("Missing message");
+      const video = await transport.resolveTopicVideo(event, signal);
+      if (event.messageId === "om_normal") await transport.downloadAttachment(video!.attachment, signal);
+      else expect(video).toBeUndefined();
+    }
+    expect(api.resolveTopicVideo).toHaveBeenCalledTimes(1);
+    expect(api.resolveTopicVideo).toHaveBeenCalledWith("om_parent", "oc_group", "omt_topic", signal);
+    expect(api.downloadAttachment).toHaveBeenCalledWith({ messageId: "om_parent", providerKey: "file_clip", kind: "file", maximumBytes: 42, signal });
+    await transport.close();
+  });
+
   it("claims an owner and binds downloads, history, topic replies, attachments, cards, and reactions to provider effects", async () => {
     let handlers: Readonly<Record<string, (value: unknown) => unknown>> = {};
     const stream = new FeishuStreamClient({

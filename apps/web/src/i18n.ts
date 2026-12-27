@@ -7864,6 +7864,8 @@ const en = {
   ,"messaging.feishuAppIdChangeBody": "Changing the App ID retires the active transport and clears the claimed owner. The next direct-message sender claims ownership again."
   ,"messaging.feishuGroupActivation": "Group chat activation rules"
   ,"messaging.feishuGroupActivationBody": "Enter one approved chat ID per line as chatId=mention, chatId=always, or chatId=disabled. Unlisted group chats are rejected."
+  ,"messaging.feishuTopicVideo": "Receive quoted videos in {chat}"
+  ,"messaging.feishuTopicVideoBody": "When someone mentions the bot in a topic, include the video they reply to in the task. Only videos from the same topic up to 30 MB are allowed."
   ,"messaging.feishuGroupActivationInvalid": "Use one unique, non-empty chat ID per line with mention, always, or disabled."
   ,"messaging.feishuGroupPermission": "Group execution permission"
   ,"messaging.feishuGroupSafety": "Group history is untrusted. Keep Ask unless you explicitly accept bypassing execution permission for approved group chats."
@@ -13673,6 +13675,8 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.feishuAppIdChangeBody": "修改 App ID 会退休当前传输并清除已认领的所有者；下一位发送私聊的用户会重新认领。",
     "messaging.feishuGroupActivation": "群聊激活规则",
     "messaging.feishuGroupActivationBody": "每行输入一个已批准的聊天 ID，格式为 chatId=mention、chatId=always 或 chatId=disabled。未列出的群聊会被拒绝。",
+    "messaging.feishuTopicVideo": "接收 {chat} 中引用的视频",
+    "messaging.feishuTopicVideoBody": "在话题中提及机器人时，将直接回复的视频附到任务。仅限同一话题中不超过 30 MB 的视频。",
     "messaging.feishuGroupActivationInvalid": "每行使用一个唯一且非空的聊天 ID，并选择 mention、always 或 disabled。",
     "messaging.feishuGroupPermission": "群聊执行权限",
     "messaging.feishuGroupSafety": "群聊历史是不可信输入。除非你明确接受为已批准群聊绕过执行权限，否则请保持“询问”。",

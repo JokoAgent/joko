@@ -522,12 +522,11 @@ export function MessagingSettings({ controller, snapshot, t }: {
     configuration: FeishuMessagingConfigurationView
   ): Promise<void> => {
     const updated = await run(`configuration:${connection.id}`, async () => {
-      const save = (candidate: MessagingConnectionView) => controller.updateFeishuMessagingConfiguration(
-        candidate.id,
-        candidate.revision,
-        candidate.generation,
-        configuration
-      );
+      const save = async (candidate: MessagingConnectionView) => {
+        const saved = await controller.updateFeishuMessagingConfiguration(candidate.id, candidate.revision, candidate.generation, configuration);
+        if (!feishuConfigurationEqual(saved.feishuConfiguration, configuration)) throw new Error(t("messaging.connectionChanged"));
+        return saved;
+      };
       let candidate = await refreshConnection(connection);
       if (feishuConfigurationEqual(candidate.feishuConfiguration, configuration)) return candidate;
       if (candidate.generation !== connection.generation
@@ -1466,6 +1465,7 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
   const [groupQuote, setGroupQuote] = useState(initial.replyQuoteGroup);
   const [groupPermissionMode, setGroupPermissionMode] = useState(initial.groupPermissionMode);
   const [sessionNotifications, setSessionNotifications] = useState(initial.sessionNotifications === true);
+  const [videos, setVideos] = useState<readonly string[]>(initial.topicVideoChats ?? []);
   const [groups, setGroups] = useState(groupActivationText(initial.groupActivation));
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1478,9 +1478,12 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
     setGroupQuote(current.replyQuoteGroup);
     setGroupPermissionMode(current.groupPermissionMode);
     setSessionNotifications(current.sessionNotifications === true);
+    setVideos(current.topicVideoChats ?? []);
     setGroups(groupActivationText(current.groupActivation));
   }, [connection, open]);
   const parsedGroups = parseFeishuGroupActivation(groups);
+  const enabledChats = Object.entries(parsedGroups ?? {}).flatMap(([chat, rule]) => rule === "disabled" ? [] : [chat]);
+  const topicVideoChats = enabledChats.filter(chat => videos.includes(chat));
   const valid = validFeishuProviderId(appId, 256) && parsedGroups !== undefined;
   const providerName = channelLabel(connection.channel);
   return <Modal open={open} title={t("messaging.feishuConfigureTitle", { name: providerName })} description={t("messaging.feishuConfigureBody", { name: providerName })} closeLabel={t("common.close")} onClose={onClose} initialFocus={() => inputRef.current} showClose size="large">
@@ -1493,11 +1496,15 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
         replyQuoteDm: dmQuote,
         replyQuoteGroup: groupQuote,
         groupActivation: parsedGroups,
+        ...(topicVideoChats.length ? { topicVideoChats } : {}),
         groupPermissionMode,
         sessionNotifications
       });
     }}>
-      <label className="messaging-form__wide"><span>{t("messaging.feishuAppId")}</span><input ref={inputRef} value={appId} onChange={(event) => setAppId(event.target.value)} autoComplete="off" spellCheck={false} /></label>
+      <label className="messaging-form__wide"><span>{t("messaging.feishuAppId")}</span><input ref={inputRef} value={appId} onChange={(event) => {
+        setAppId(event.target.value);
+        setVideos([]);
+      }} autoComplete="off" spellCheck={false} /></label>
       <p className="messaging-form__hint messaging-form__wide">{t("messaging.feishuAppIdChangeBody")}</p>
       <label><span>{t("messaging.emojiReactions")}</span><SelectControl value={emoji} onChange={(event) => setEmoji(event.target.value as typeof emoji)}><option value="off">{t("common.off")}</option><option value="minimal">{t("messaging.reactionsMinimal")}</option><option value="expressive">{t("messaging.reactionsExpressive")}</option></SelectControl></label>
       <label><span>{t("messaging.dmQuote")}</span><SelectControl value={dmQuote} onChange={(event) => setDmQuote(event.target.value as typeof dmQuote)}><option value="off">{t("common.off")}</option><option value="first">{t("messaging.quoteFirst")}</option></SelectControl></label>
@@ -1507,8 +1514,18 @@ function FeishuConfigurationDialog({ open, connection, busy, t, onClose, onSubmi
       <p className="messaging-form__hint">{t("messaging.lifecycleAnnouncementsBody")}</p>
       <label className="messaging-choice-row"><CheckboxControl checked={sessionNotifications} onChange={(event) => setSessionNotifications(event.target.checked)} aria-label={t("messaging.feishuSessionNotifications")} /><span>{t("messaging.feishuSessionNotifications")}</span></label>
       <p className="messaging-form__hint">{t("messaging.feishuSessionNotificationsBody")}</p>
-      <label className="messaging-form__wide"><span>{t("messaging.feishuGroupActivation")}</span><textarea value={groups} onChange={(event) => setGroups(event.target.value)} rows={5} placeholder={"oc_xxxxxxxx=mention\noc_yyyyyyyy=always"} aria-invalid={parsedGroups === undefined} /></label>
+      <label className="messaging-form__wide"><span>{t("messaging.feishuGroupActivation")}</span><textarea value={groups} onChange={(event) => {
+        setGroups(event.target.value);
+        const active = parseFeishuGroupActivation(event.target.value);
+        if (active) setVideos(current => current.filter(chat => active[chat] === "mention" || active[chat] === "always"));
+      }} rows={5} placeholder={"oc_xxxxxxxx=mention\noc_yyyyyyyy=always"} aria-invalid={parsedGroups === undefined} /></label>
       <p className="messaging-form__hint messaging-form__wide">{parsedGroups === undefined ? t("messaging.feishuGroupActivationInvalid") : t("messaging.feishuGroupActivationBody")}</p>
+      {enabledChats.length > 0 && <p className="messaging-form__hint messaging-form__wide">{t("messaging.feishuTopicVideoBody")}</p>}
+      {enabledChats.map(chat => <label key={chat} className="messaging-choice-row messaging-form__wide">
+        <CheckboxControl checked={videos.includes(chat)} aria-label={t("messaging.feishuTopicVideo", { chat })}
+          onChange={event => setVideos(current => event.target.checked ? [...current, chat] : current.filter(id => id !== chat))} />
+        <span>{t("messaging.feishuTopicVideo", { chat })}</span>
+      </label>)}
       <p className="messaging-form__warning messaging-form__wide">{t("messaging.feishuGroupSafety")}</p>
       <div className="modal__actions messaging-form__wide"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="primary" type="submit" disabled={!valid || busy}>{busy ? <Spinner /> : null}{t("common.save")}</Button></div>
     </form>
@@ -1876,6 +1893,7 @@ function feishuConfigurationEqual(
     && left.replyQuoteGroup === right.replyQuoteGroup
     && left.groupPermissionMode === right.groupPermissionMode
     && Boolean(left.sessionNotifications) === Boolean(right.sessionNotifications)
+    && JSON.stringify([...(left.topicVideoChats ?? [])].sort()) === JSON.stringify([...(right.topicVideoChats ?? [])].sort())
     && activationRulesEqual(left.groupActivation, right.groupActivation);
 }
 

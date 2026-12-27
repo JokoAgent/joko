@@ -190,6 +190,8 @@ export interface FeishuMessagingConfiguration {
   readonly replyQuoteGroup: "off" | "first" | "all";
   /** Only explicit chat entries authorize group traffic. */
   readonly groupActivation: Readonly<Record<string, "mention" | "always" | "disabled">>;
+  /** Exact enabled Feishu/Lark chats allowed to resolve a directly quoted topic video. */
+  readonly topicVideoChats?: readonly string[];
   /** Group history is untrusted; bypass requires an explicit channel setting. */
   readonly groupPermissionMode: "ask" | "bypassPermissions";
   /** Send private DM notifications for ordinary local tasks while desktop is unfocused. */
@@ -266,6 +268,7 @@ export class MessagingManagerError extends Error {
 }
 
 interface MessagingTransportEffectsPort {
+  readonly resolveTopicVideo?: FeishuTransport["resolveTopicVideo"];
   readonly channel: SupportedMessagingChannel;
   readonly connectionId: string;
   readonly generation: number;
@@ -4911,8 +4914,8 @@ export class MessagingManager {
     }
 
     if (event.protectedContent && event.attachments.length > 0) {
-      // Telegram's protected-content contract allows the current text turn but
-      // forbids retaining or forwarding protected media bytes.
+      // Protected text may be processed for this turn. Never retain or
+      // forward its media, or use it to authorize a quoted download.
       event = { ...event, attachments: [], unsupported: [
         ...event.unsupported,
         { code: "protected_media", label: "Protected media was not retained." }
@@ -4968,14 +4971,17 @@ export class MessagingManager {
     const externalSenderNeedsAsk = !event.speaker.isOwner && (activeConversation.conversationKind !== "direct"
       || connection.channel === "imessage" || connection.channel === "wechat");
     const overrides: TurnExecutionOverrides | undefined = origin || externalSenderNeedsAsk ? { permissionMode: "ask" } : undefined;
-    const quote = transport.channel === "telegram" && !event.protectedContent && event.telegramReplyParts !== undefined
-      ? await this.#stageTelegramReplyAttachments(connection, transport, activeConversation, event.telegramReplyParts, unsupported, signal)
+    const topic = !origin && !card && this.#allowsTopicVideo(connection, activeConversation, event, transport);
+    const quote = topic || transport.channel === "telegram" && !event.protectedContent && event.telegramReplyParts !== undefined
+      ? await this.#stageReplyAttachments(connection, transport, activeConversation, event, unsupported, signal)
       : undefined;
+    if (quote?.context) event = { ...event, replyContext: quote.context };
     const operationId = `messaging-input-${request.id}`;
     const groupHistory: { messageIds: readonly string[]; selections: ActiveWorker["telegramHistorySelections"] } = {
       messageIds: [], selections: undefined
     };
     const onAdmitted: NonNullable<EnqueueServiceInput["onAdmitted"]> = (store, admitted) => {
+      if (topic) quote?.assertCurrent();
       card?.admitted();
       let admittedRequest = store.getMessagingInboundRequest(request.id);
       for (const { index, artifactId } of quote?.staged ?? []) {
@@ -5268,15 +5274,30 @@ export class MessagingManager {
     });
   }
 
-  async #stageTelegramReplyAttachments(
+  #allowsTopicVideo(connection: MessagingConnectionRecord, conversation: MessagingConversationRecord,
+    event: MessagingInboundMessage, transport: MessagingTransportEffectsPort): boolean {
+    if ((connection.channel !== "feishu" && connection.channel !== "lark") || !transport.resolveTopicVideo
+      || transport.channel !== connection.channel || transport.generation !== connection.generation || transport.connectionId !== connection.id
+      || !event.feishuTopicParentId || event.feishuTopicParentId === event.messageId || !event.address.providerThreadId
+      || event.protectedContent || event.ambient || event.replyContext || event.speaker.isBot || !event.speaker.isOwner
+      || event.speaker.providerUserId !== connection.ownerProviderUserId || event.address.channel !== connection.channel
+      || event.address.connectionId !== connection.id || event.address.conversationKind !== "group"
+      || conversation.conversationKind !== "group" || conversation.partnerId || conversation.connectionId !== connection.id
+      || conversation.providerConversationId !== event.address.providerConversationId || conversation.providerThreadId !== event.address.providerThreadId) return false;
+    const config = decodeFeishuConnection(connection);
+    return config.appId === connection.providerAccountId && config.topicVideoChats?.includes(conversation.providerConversationId) === true;
+  }
+
+  async #stageReplyAttachments(
     connection: MessagingConnectionRecord,
     transport: MessagingTransportEffectsPort,
     conversation: MessagingConversationRecord,
-    reply: NonNullable<MessagingInboundMessage["telegramReplyParts"]>,
+    event: MessagingInboundMessage,
     unsupported: MessagingUnsupportedPart[],
     signal: AbortSignal
   ) {
-    if (conversation.sessionId === undefined) throw new Error("Telegram conversation has no Session binding.");
+    if (conversation.sessionId === undefined) throw new Error("The conversation has no Session binding.");
+    const topic = transport.channel === "feishu" || transport.channel === "lark";
     const session = this.#store.getSession(conversation.sessionId).descriptor;
     const backend = this.#store.getBackend(session.backendId).descriptor;
     const staged: Array<{ readonly index: number; readonly artifactId: string }> = [];
@@ -5285,14 +5306,16 @@ export class MessagingManager {
     };
     const assertCurrent = () => {
       signal.throwIfAborted();
-      this.#requireWorkerConnection(connection.id, connection.generation);
+      const owner = this.#requireWorkerConnection(connection.id, connection.generation);
       const current = this.#store.getMessagingConversation(conversation.id);
       const task = this.#store.getSession(session.id).descriptor;
       if (current.status !== "active" || current.channelGeneration !== connection.generation
+        || topic && (current.revision !== conversation.revision || current.sessionGeneration !== session.binding.generation
+          || !this.#allowsTopicVideo(owner, current, event, transport))
         || current.sessionId !== session.id || task.archived || task.deletedAt !== undefined
         || task.binding.generation !== session.binding.generation || task.backendId !== session.backendId
         || this.#store.getBackend(session.backendId).descriptor.instanceGeneration !== backend.instanceGeneration) {
-        throw new Error("The Telegram task changed while preparing its quoted attachments.");
+        throw new Error("The task changed while preparing its quoted attachments.");
       }
     };
     const note = (part: MessagingUnsupportedPart) => {
@@ -5300,6 +5323,25 @@ export class MessagingManager {
     };
     try {
       assertCurrent();
+      let context: MessagingInboundMessage["replyContext"] = null;
+      let reply = event.telegramReplyParts;
+      if (topic) {
+        const video = await transport.resolveTopicVideo!(event, signal).catch(error => {
+          if (isCancelled(error) || error instanceof MessagingTransportError && error.code === "invalid_credential") throw error;
+          note({ code: "lookup", label: "The topic video could not be read." });
+          return undefined;
+        });
+        assertCurrent();
+        if (!video || video.replyContext.providerMessageId !== event.feishuTopicParentId
+          || video.attachment.kind !== "file" || video.attachment.audioVideo !== "video") return;
+        context = video.replyContext;
+        if ((video.attachment.byteLength ?? 0) > 30 * 1024 * 1024) {
+          note({ code: "oversize", label: "The topic video exceeds 30 MB." });
+          return { staged, context, assertCurrent, release };
+        }
+        reply = { attachments: [video.attachment], unsupported: [] };
+      }
+      if (!reply) return;
       reply.unsupported.forEach(note);
       for (const [index, attachment] of reply.attachments.entries()) {
         assertCurrent();
@@ -5325,7 +5367,7 @@ export class MessagingManager {
         staged.push({ index, artifactId: artifact.id });
         assertCurrent();
       }
-      return { staged, assertCurrent, release };
+      return { staged, context, assertCurrent, release };
     } catch (error) {
       release();
       throw error;
@@ -8012,7 +8054,7 @@ function decodeFeishuConnection(connection: MessagingConnectionRecord): FeishuMe
 
 function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration {
   if (!isRecord(value) || value["format"] !== 1) throw invalid("Feishu configuration is invalid.");
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value).filter(key => key !== "topicVideoChats").sort();
   const baseExpected = [
     "appId",
     "emojiReactions",
@@ -8060,6 +8102,12 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
     }
     groupActivation[normalized] = activation;
   }
+  const topicVideoChats = value["topicVideoChats"] ?? [];
+  if (value["topicVideoChats"] === null || !Array.isArray(topicVideoChats) || topicVideoChats.length > 1_000
+    || new Set(topicVideoChats).size !== topicVideoChats.length || topicVideoChats.some(chat =>
+      typeof chat !== "string" || !Object.hasOwn(groupActivation, chat) || groupActivation[chat] === "disabled")) {
+    throw invalid("Only enabled Feishu groups can receive quoted topic videos.");
+  }
   return {
     format: 1,
     appId,
@@ -8068,6 +8116,7 @@ function decodeFeishuConfiguration(value: unknown): FeishuMessagingConfiguration
     replyQuoteDm,
     replyQuoteGroup,
     groupActivation,
+    ...(topicVideoChats.length ? { topicVideoChats: [...topicVideoChats].sort() } : {}),
     groupPermissionMode,
     sessionNotifications
   };
@@ -8126,15 +8175,16 @@ async function downloadInboundAttachment(
   readonly unsupported: MessagingUnsupportedPart;
   readonly failure?: MessagingTransportError;
 }> {
-  // DingTalk delivers direct videos through its regular file endpoint.
+  // DingTalk and explicitly quoted Feishu videos use the regular file endpoint.
   // Keep the ordinary file limit and reject a mislabeled clip by its bytes.
-  const dingTalkVideo = transport.channel === "dingtalk" && attachment.audioVideo === "video";
+  const fileVideo = attachment.audioVideo === "video" && (transport.channel === "dingtalk"
+    || contextual && (transport.channel === "feishu" || transport.channel === "lark"));
   let downloaded: MessagingDownloadedAttachment;
   try {
     downloaded = await transport.downloadAttachment(attachment, signal);
   } catch (error) {
     signal.throwIfAborted();
-    const ordinary = !contextual && (attachment.audioVideo === undefined || dingTalkVideo);
+    const ordinary = !contextual && (attachment.audioVideo === undefined || fileVideo);
     if (error instanceof MessagingTransportError) {
       if (error.options.retryable || error.options.effect !== "none" || isCancelled(error)
         || error.code === "invalid_credential" || error.code === "conflict") throw error;
@@ -8143,7 +8193,7 @@ async function downloadInboundAttachment(
     return { unsupported: { code, label: safeExternalText(attachment.fileName, 160) },
       ...(ordinary && error instanceof MessagingTransportError ? { failure: error } : {}) };
   }
-  if ((!dingTalkVideo && attachment.audioVideo !== undefined) || (contextual && attachment.kind === "image")) {
+  if ((!fileVideo && attachment.audioVideo !== undefined) || (contextual && attachment.kind === "image")) {
     const maximumBytes = transport.channel === "discord"
       ? DISCORD_MAXIMUM_INBOUND_FILE_BYTES
       : TELEGRAM_MAXIMUM_INBOUND_FILE_BYTES;

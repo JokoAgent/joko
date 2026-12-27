@@ -760,6 +760,7 @@ describe("Messaging settings", () => {
         replyQuoteDm: "off",
         replyQuoteGroup: "all",
         groupActivation: { oc_primary: "mention" },
+        topicVideoChats: ["oc_primary"],
         groupPermissionMode: "ask"
       }
     });
@@ -783,6 +784,8 @@ describe("Messaging settings", () => {
     const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
     expect(dialog.textContent).toContain(`${channel === "feishu" ? "Feishu" : "Lark"} behavior`);
     expect(dialog.textContent).toContain("Group history is untrusted");
+    const videos = () => required(dialog.querySelector<HTMLButtonElement>('[aria-label="Receive quoted videos in oc_primary"]'));
+    expect(videos().getAttribute("aria-checked")).toBe("true");
     const appId = required(dialog.querySelector<HTMLInputElement>('input[autocomplete="off"]'));
     await change(appId, `cli_${channel}_replacement`);
     const checkboxes = [...dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
@@ -797,6 +800,10 @@ describe("Messaging settings", () => {
     await change(required(selects[3]), "bypassPermissions");
     const groups = required(dialog.querySelector<HTMLTextAreaElement>("textarea"));
     await change(groups, "oc_primary=always\noc_muted=disabled");
+    expect(videos().getAttribute("aria-checked")).toBe("false");
+    expect(dialog.textContent).not.toContain("Receive quoted videos in oc_muted");
+    await act(async () => videos().click());
+    expect(videos().getAttribute("aria-checked")).toBe("true");
     await act(async () => button(dialog, "Save").click());
 
     expect(update).toHaveBeenCalledTimes(2);
@@ -807,6 +814,7 @@ describe("Messaging settings", () => {
       replyQuoteDm: "first",
       replyQuoteGroup: "first",
       groupActivation: { oc_primary: "always", oc_muted: "disabled" },
+      topicVideoChats: ["oc_primary"],
       groupPermissionMode: "bypassPermissions",
       sessionNotifications: true
     });

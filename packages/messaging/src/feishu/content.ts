@@ -4,6 +4,13 @@ import type { FeishuInboundContent, FeishuInboundPart } from "./model.js";
 
 const EMPTY: FeishuInboundContent = Object.freeze({ text: "", attachments: [], unsupported: [] });
 
+/** Protection travels on the provider envelope, never on a user-authored JSON body. */
+export function feishuContentProtected(envelope: object): boolean {
+  const fields = envelope as Record<string, unknown>;
+  return ["protected_content", "is_protected", "has_protected_content"].some(key =>
+    fields[key] !== undefined && fields[key] !== false && fields[key] !== "false" && fields[key] !== 0);
+}
+
 export function parseFeishuContent(messageType: string, rawContent: string): FeishuInboundContent {
   let value: unknown;
   try {

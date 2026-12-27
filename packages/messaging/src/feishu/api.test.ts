@@ -27,6 +27,28 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it.each(["feishu", "lark"] as const)("limits %s topic videos to the exact readable parent, chat and thread", async service => {
+    const get = vi.fn(), signal = new AbortController().signal;
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service,
+      client: { im: { v1: { message: { get } } } } as unknown as Lark.Client });
+    const item = { message_id: "om_video", chat_id: "oc_group", thread_id: "omt_topic", msg_type: "media",
+      body: { content: JSON.stringify({ file_key: "file_clip", file_name: "sample.mp4", file_size: 42 }) } };
+    const read = () => api.resolveTopicVideo("om_video", "oc_group", "omt_topic", signal);
+    for (const change of [{ message_id: "om_other" }, { chat_id: "oc_elsewhere" }, { thread_id: "omt_another" },
+      { deleted: true }, { protected_content: true }, { msg_type: "post" },
+      { msg_type: "file", body: { content: JSON.stringify({ file_key: "file_clip", file_name: "readme.txt" }) } }]) {
+      get.mockResolvedValueOnce({ code: 0, data: { items: [{ ...item, ...change }] } });
+      expect(await read()).toBeNull();
+    }
+    for (const msg_type of ["media", "file"]) {
+      get.mockResolvedValueOnce({ code: 0, data: { items: [{ ...item, message_id: "om_elsewhere" }, { ...item, msg_type }] } });
+      expect(await read()).toMatchObject({ providerKey: "file_clip", fileName: "sample.mp4", byteLength: 42,
+        replyContext: { providerMessageId: "om_video", attachmentCount: 1 } });
+    }
+    get.mockResolvedValueOnce({ code: 0, data: { items: [{ ...item, is_protected: true }] } });
+    expect(await api.resolveReplyContext("om_video", "oc_group", signal)).toBeNull();
+  });
+
   it.each(["feishu", "lark"] as const)("separates %s group and CardKit permissions without copying provider diagnostics", async service => {
     const refusal = { code: 99991672, msg: APP_SECRET, error: { permission_violations: [
       { subject: "im:chat" }, { subject: "im:chat:readonly" }, { subject: APP_SECRET }, { subject: "https://example.com" }

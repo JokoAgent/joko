@@ -856,6 +856,7 @@ function fromProtoFeishuConfiguration(
   return decodeFeishuMessagingConfiguration({
     format: 1,
     appId: value.appId,
+    topicVideoChats: value.groupActivationRules.filter(rule => rule.receiveTopicVideos).map(rule => rule.chatId),
     lifecycleAnnouncements: value.lifecycleAnnouncements,
     emojiReactions,
     replyQuoteDm,
@@ -885,6 +886,7 @@ function toProtoFeishuConfiguration(
       contract.FeishuGroupActivationRuleSchema,
       {
         chatId,
+        ...(value.topicVideoChats?.includes(chatId) ? { receiveTopicVideos: true } : {}),
         activation: activation === "mention" ? contract.FeishuGroupActivation.MENTION
           : activation === "always" ? contract.FeishuGroupActivation.ALWAYS
             : contract.FeishuGroupActivation.DISABLED

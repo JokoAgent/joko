@@ -3872,6 +3872,60 @@ describe("MessagingManager", () => {
     expect(current.ownerProviderUserId).toBe("ding-owner");
   });
 
+  it.each(["off", "protected", "ambient", "enabled", "spoofed", "oversize", "revoked"])(
+    "admits only original opted-in Feishu topic video bytes with the current task (%s)", async mode => {
+    const batch = feishuInitialBatch();
+    const message = { ...feishuMessage({ messageId: "om_group", conversationId: "oc_group", conversationKind: "group",
+      threadId: "omt_topic", text: "Review this clip" }), feishuTopicParentId: "om_clip",
+      protectedContent: mode === "protected", ambient: mode === "ambient" };
+    const lookup = vi.fn(async () => ({
+      replyContext: { providerMessageId: "om_clip", author: "Guest", text: "Video sample", isBot: false, attachmentCount: 1 },
+      attachment: { kind: "file" as const, audioVideo: "video" as const, providerFileId: "quote", providerUniqueFileId: "restricted-coordinate",
+        mimeType: null, fileName: "clip.mp4", byteLength: mode === "oversize" ? 30 * 1024 * 1024 + 1 : null }
+    }));
+    const transport = Object.assign(new FakeFeishuTransport({ ...batch, events: [message] }), { resolveTopicVideo: lookup });
+    const fixture = await createFixture(undefined, () => new AttachmentFakeAdapter(true), undefined, undefined, () => transport);
+    const { store, manager } = fixture;
+    manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = manager.createFeishuConnection({ channel: "feishu", configuration: feishuConfiguration({
+      topicVideoChats: mode === "off" ? [] : ["oc_group"] }) });
+    const clip = Buffer.from("00000014667479706d7034320000000069736f6d", "hex");
+    let retired = false;
+    const download = vi.spyOn(transport, "downloadAttachment").mockImplementation(async () => {
+      if (mode === "revoked") {
+        const owner = store.getMessagingConnection(created.id);
+        await manager.replaceFeishuConfiguration({ connectionId: owner.id, expectedGeneration: owner.generation,
+          expectedRevision: owner.revision, configuration: feishuConfiguration() });
+        retired = true;
+      }
+      return { fileName: "clip.mp4", bytes: mode === "spoofed" ? pngBytes() : clip, mimeType: "video/mp4" };
+    });
+    await replaceCredential(fixture, created, "feishu", true);
+    await vi.waitFor(() => {
+      if (mode === "revoked") expect(retired).toBe(true);
+      else expect(store.listMessagingInboundRequests()[0]?.status).toBe("completed");
+    }, { timeout: 5000 });
+    expect(lookup).toHaveBeenCalledTimes(["protected", "ambient", "off"].includes(mode) ? 0 : 1);
+    expect(download).toHaveBeenCalledTimes(["enabled", "revoked", "spoofed"].includes(mode) ? 1 : 0);
+    const request = store.listMessagingInboundRequests()[0]!;
+    if (mode === "revoked") {
+      expect(request.queueItemId).toBeUndefined();
+      expect(request.artifactIds).toEqual([]);
+      return;
+    }
+    const body = store.getQueueItem(request.queueItemId!).body;
+    expect(JSON.stringify(body)).not.toContain("restricted-coordinate");
+    if (mode === "protected") {
+      expect(body.text).toBe("[Protected message]");
+      expect(JSON.stringify(body)).not.toContain(message.text);
+    }
+    expect(request.artifactIds).toHaveLength(mode === "enabled" ? 1 : 0);
+    if (mode === "enabled") {
+      expect(body.files).toMatchObject([{ blob: { fileName: "clip.mp4", mimeType: "video/mp4", byteLength: clip.length } }]);
+      expect(body.text).toContain("Video sample");
+    } else if (mode === "oversize") expect(body.text).toContain("30 MB");
+  });
+
   it.each([true, false])("authenticates the live Feishu Schedule creator and fences the next input (owner = %s)", async isOwner => {
     const batch = feishuInitialBatch();
     const message = feishuMessage({ messageId: "om_group", conversationId: "oc_group", conversationKind: "group",
