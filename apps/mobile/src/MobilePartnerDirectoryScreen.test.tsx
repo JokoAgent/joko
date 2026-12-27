@@ -142,7 +142,7 @@ vi.mock("react-native", async () => {
       ListFooterComponent?: React.ReactNode;
       onViewableItemsChanged?: (items: unknown) => void;
     }, ref) => {
-      React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd }), []);
+      React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd, scrollToIndex: vi.fn(), scrollToOffset: vi.fn() }), []);
       if (testID === "partnerGroups.messages") native.groupList = {
         onScroll, onContentSizeChange, onLayout, onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd
       };
@@ -939,6 +939,38 @@ it.each(["Alex", "all"])("sends only the newly picked %s from the reconnected gr
   expect(vi.mocked(f.api.send).mock.calls[0]![1]).toMatchObject({
     text: `draft @${name} `, mentions: { all: false, partnerIds: ["pending"] }
   });
+});
+
+it("loads the system clipboard only for explicit copy of the current original group page", async () => {
+  const f = groupFixture(), name = "meeting.txt", m = groupWire.partnerGroupMessages("en");
+  const { mobileTextDocument } = await import("./mobile-text-pages");
+  const bytes = new TextEncoder().encode("a".repeat(1_048_576) + "tail");
+  const preview = { kind: "text", fileName: name, title: name, sourceLabel: f.group.name, mediaType: "text/plain", startByte: 0n,
+    byteSize: BigInt(bytes.length), languageId: "", revisionKey: "a".repeat(64), ...await mobileTextDocument(bytes, new AbortController().signal) };
+  f.message.kind = groupWire.PartnerGroupMessageKind.MESSAGE;
+  f.message.attachments = [create(groupWire.PartnerGroupAttachmentSchema, { id: "approved-text", name,
+    category: groupWire.PartnerGroupAttachmentCategory.TEXT, blob: { blobId: "original", fileName: name,
+      byteSize: preview.byteSize, mediaType: preview.mediaType, sha256Hex: preview.revisionKey } })];
+  const write = vi.fn(async () => true), load = vi.fn(() => ({ setStringAsync: write })), assertCurrent = vi.fn();
+  const media = { ownerKey: f.api.ownerKey, photoLibrary: { directlyBrowsable: async () => false },
+    prepareMediaFile: vi.fn(async () => preview), releaseMediaFile: vi.fn(async () => {}),
+    prepareMediaTextPage: vi.fn(async () => ({ text: preview.pages!.read(1).text, kind: "source", assertCurrent })) };
+  vi.doMock("expo-clipboard", load);
+  try {
+    await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      { ...f.props, groupAttachments: media as unknown as MobileGroupAttachmentTransport });
+    await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+    await press(name);
+    await press("Next page");
+    expect(load).not.toHaveBeenCalled();
+    await press("Copy this page");
+    await act(async () => { await vi.waitFor(() => expect(write).toHaveBeenCalledOnce()); });
+    expect(media.prepareMediaTextPage).toHaveBeenCalledExactlyOnceWith(preview, 1, expect.any(AbortSignal));
+    expect(assertCurrent).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledWith(preview.pages!.read(1).text);
+    await press("Close", container.querySelector('[role="dialog"]')!);
+    expect(media.releaseMediaFile).toHaveBeenCalledWith(preview);
+  } finally { vi.doUnmock("expo-clipboard"); }
 });
 
 it("pastes an image into the mounted group composer and reuses its uploaded bytes and send receipt after a lost response", async () => {

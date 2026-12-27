@@ -15,7 +15,6 @@ import { mobileMessage } from "./mobile-messages";
 import { MobilePdfViewer } from "./MobilePdfViewer";
 import { MobileMediaPlayer } from "./MobileMediaPlayer";
 import { MobileModelViewer } from "./MobileModelViewer";
-import { filesClipboard } from "./mobile-files-native-clipboard";
 import { MobileFileTextPreview } from "./MobileFileTextPreview";
 import type { MobileGroupFilePreview } from "./mobile-partner-group-media";
 import { mobileRadius } from "./mobile-surface-style";
@@ -119,7 +118,11 @@ function GroupFilePreview({ group, message, attachment, transport, colors, local
         <Text accessibilityRole="alert" style={{ color: colors.negative }}>{partnerGroupMessages(locale).unavailable}</Text>
         {button(mobileMessage(locale, "common.retry"), () => setRetry(value => value + 1))}
       </View> : preview?.kind === "text" ? <MobileFileTextPreview groupAttachment preview={preview} locale={locale} colors={colors}
-        copyPage={async (index, signal) => filesClipboard.copy(await transport.prepareMediaTextPage(preview, index, signal), signal)} />
+        copyPage={async (index, signal) => {
+          const { filesClipboard } = await import("./mobile-files-native-clipboard");
+          signal.throwIfAborted();
+          return filesClipboard.copy(await transport.prepareMediaTextPage(preview, index, signal), signal);
+        }} />
         : preview?.kind === "pdf" ? <MobilePdfViewer key={preview.pdf.leaseId} style={styles.fileViewer} {...colors} title={attachment.name} locale={locale}
           fileName={preview.pdf.fileName} byteSize={preview.pdf.localByteSize} instanceId={preview.pdf.leaseId}
           uri={preview.pdf.uri} sha256Hex={preview.pdf.sha256Hex} rangeIndex={preview.pdf.rangeIndex} readerSignal={preview.pdf.readerSignal} />
