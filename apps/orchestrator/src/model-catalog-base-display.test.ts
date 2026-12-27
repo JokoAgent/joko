@@ -22,7 +22,10 @@ it("resolves the declared route and Backend before using only an exact unique pu
   expect(publicProviderModelReference("moonshot-kimi-code", "k3", "acp")).toBeUndefined();
   expect(publicProviderModelReference("openai", "chatgpt/gpt-6.2-sol[1m]", "codex")).toBe("openai/gpt-6.2-sol");
   expect(publicProviderModelReference("anthropic", "claude-sonnet-5-5-20260925", "claude-code")).toBe("anthropic/claude-sonnet-5-5");
-  expect(publicProviderModelReference("anthropic", "sonnet", "claude-code")).toBe("anthropic/claude-sonnet-5-5");
+  expect(publicProviderModelReference("anthropic", "sonnet", "claude-code")).toBe("anthropic/claude-sonnet-5-6");
+  expect(publicProviderModelReference("anthropic", "opus", "codex")).toBe("anthropic/claude-opus-5-6");
+  expect(publicProviderModelReference("anthropic", "claude-opus-5-5", "codex")).toBe("anthropic/claude-opus-5-5");
+  expect(publicProviderModelReference("anthropic", "sonnet", "acp")).toBeUndefined();
   expect(publicProviderModelReference("private", "sonnet", "claude-code")).toBeUndefined();
   expect(publicModelReferenceForAlias("k3")).toBeUndefined();
   expect(publicModelReferenceForAlias("kimi-k3")).toBe("moonshotai/kimi-k3");
