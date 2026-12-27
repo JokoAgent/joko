@@ -18,7 +18,7 @@ export const GOAL_SETTING_KEY = "settings.runtime.goal";
 const CLAUDE_COMPACTION_SETTING_KEY = "settings.runtime.claude_compaction";
 export const DEFAULT_CLAUDE_COMPACTION_PCT = 90;
 
-interface CompactionPreference { readonly claudeCodeAutoCompactPct: number }
+export interface CompactionPreference { readonly claudeCodeAutoCompactPct: number }
 
 export interface GoalSettings {
   readonly maximumTurns: number | null;
