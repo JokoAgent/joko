@@ -36,7 +36,8 @@ const taskFailureCodes: Readonly<Record<ExtensionTaskFailureCode, Code>> = {
   HOST_NOT_READY: Code.Unavailable, IDEMPOTENCY_CONFLICT: Code.AlreadyExists, INVALID_REQUEST: Code.InvalidArgument,
   PERMISSION_DENIED: Code.PermissionDenied, RECONCILING: Code.Unavailable, ROUTE_UNAVAILABLE: Code.FailedPrecondition,
   RUN_NOT_FOUND: Code.NotFound, STALE_REVISION: Code.Aborted, TASK_BUSY: Code.FailedPrecondition, TASK_NOT_FOUND: Code.NotFound,
-  UNSUPPORTED_PERMISSION_MODE: Code.FailedPrecondition, CONFIRMATION_REQUIRED: Code.PermissionDenied
+  UNSUPPORTED_PERMISSION_MODE: Code.FailedPrecondition, CONFIRMATION_REQUIRED: Code.PermissionDenied,
+  INVALID_INVOCATION: Code.FailedPrecondition
 };
 
 /** Host settings and user takeover only; the author runtime cannot call this service. */
