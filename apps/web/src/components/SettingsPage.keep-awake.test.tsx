@@ -170,6 +170,7 @@ function installAwayGuard(initial: Promise<AwayState>) {
     get: vi.fn(async () => awayOff).mockReturnValueOnce(initial),
     setEnabled: vi.fn(async () => awayOn),
     setDelay: vi.fn(async () => awayOn),
+    setAppearance: vi.fn(async (appearance: "black" | "default"): Promise<AwayState> => ({ ...awayOn, appearance })),
     preview: vi.fn(async () => ({ ok: true as const })),
     configureShortcut: vi.fn(async () => true),
     onChanged: vi.fn((listener: (next: AwayState) => void) => {
@@ -214,6 +215,32 @@ it("keeps newer Away Guard broadcasts across late reads, confirmations and deskt
   await act(async () => { first.emit(awayOn); old.resolve(awayOn); });
   expect(awayToggle(container).getAttribute("aria-checked")).toBe("false");
   expect(keepAwakeToggle(container).disabled).toBe(false);
+});
+
+it("changes the active privacy screen appearance through Main and restores the durable value on failure", async () => {
+  const { api, emit } = installAwayGuard(Promise.resolve(awayOff));
+  const { container } = await mount(general());
+  const select = () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Privacy screen appearance"]');
+  expect(select()).toBeNull();
+  await act(async () => emit(awayOn));
+  expect(select()?.textContent).toContain("Status and instructions");
+  const choose = async (label: string) => {
+    await act(async () => select()!.click());
+    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent === label);
+    await act(async () => option!.click());
+  };
+  await choose("Black screen");
+  expect(api.setAppearance).toHaveBeenCalledExactlyOnceWith("black");
+  expect(select()?.textContent).toContain("Black screen");
+  api.setAppearance.mockRejectedValueOnce(new Error("private path"));
+  api.get.mockResolvedValueOnce({ ...awayOn, appearance: "black" });
+  await choose("Status and instructions");
+  expect(api.setAppearance).toHaveBeenLastCalledWith("default");
+  expect(select()?.textContent).toContain("Black screen");
+  expect(container.textContent).toContain("Could not save Away Guard settings.");
+  expect(container.textContent).not.toContain("private path");
+  await act(async () => emit(awayOff));
+  expect(select()).toBeNull();
 });
 
 it("recovers Away Guard and keep-awake from Main after failed saves without blaming Accessibility", async () => {

@@ -7,6 +7,8 @@ import { reserveMacLockShortcut } from "./mac-lock-shortcut.js";
 
 const state = vi.hoisted(() => ({
   overlay: undefined as DesktopAwayGuardOverlayOptions | undefined,
+  read: vi.fn<() => Promise<unknown>>(),
+  replace: vi.fn<(html: string) => Promise<void>>(),
   write: vi.fn<(path: string, value: unknown, beforePublish?: () => void) => Promise<void>>(),
   readLock: vi.fn<(done: (error: Error | null, result?: { stdout: string }) => void) => void>(),
   register: vi.fn<(accelerator: string, handler: () => void) => boolean>(),
@@ -36,7 +38,7 @@ vi.mock("./away-guard.js", async importOriginal => {
   return { ...actual, isAwayGuardSupportedPlatform: () => true,
     consoleSessionLocked: (output: string) => actual.consoleSessionLocked(output, 501) };
 });
-vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: async () => undefined, writeDesktopSettingsJson: state.write }));
+vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: state.read, writeDesktopSettingsJson: state.write }));
 vi.mock("./remote-desktop-privacy-input.js", () => ({ watchDesktopAwayGuardInput: vi.fn() }));
 vi.mock("./remote-desktop-input.js", () => ({
   readDesktopRemoteDesktopInputPermission: state.permission.mockResolvedValue("granted"),
@@ -44,12 +46,12 @@ vi.mock("./remote-desktop-input.js", () => ({
   resolveDesktopRemoteDesktopInputBinary: vi.fn(), lockDesktopRemoteDesktopScreen: state.lock,
   verifyDesktopRemoteDesktopOwner: state.verify
 }));
-vi.mock("./away-guard-overlay.js", () => ({
-  buildAwayGuardPrivacyHtml: () => "locked",
+vi.mock("./away-guard-overlay.js", async importOriginal => ({
+  buildAwayGuardPrivacyHtml: (await importOriginal<typeof import("./away-guard-overlay.js")>()).buildAwayGuardPrivacyHtml,
   DesktopAwayGuardOverlay: class {
     constructor(options: DesktopAwayGuardOverlayOptions) { state.overlay = options; }
     async show() {}
-    async replacePage() {}
+    replacePage = state.replace;
     holdInput() {}
     async releaseInput() {}
     rearmInput = state.rearm;
@@ -61,6 +63,8 @@ vi.mock("./away-guard-overlay.js", () => ({
 
 let service: DesktopAwayGuardService | undefined;
 beforeEach(() => {
+  state.read.mockResolvedValue(undefined);
+  state.replace.mockResolvedValue(undefined);
   state.write.mockResolvedValue(undefined);
 });
 afterEach(() => {
@@ -69,6 +73,43 @@ afterEach(() => {
   vi.resetAllMocks();
   state.permission.mockResolvedValue("granted");
   vi.useRealTimers();
+});
+
+it("restores a black privacy screen after restart, but keeps lock failure instructions visible", async () => {
+  const options = { settingsPath: "unused", locale: () => "en", onMenuChanged: vi.fn(),
+    onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() };
+  state.read.mockResolvedValueOnce({ enabled: true, delaySeconds: 30, appearance: "foreign" });
+  service = await createDesktopAwayGuardService(options);
+  expect(await service.getState()).toMatchObject({ appearance: "default" });
+  expect(state.overlay!.html()).toContain("JOKO");
+  await expect(service.setAppearance("custom" as "black")).rejects.toThrow("Invalid privacy screen");
+  expect(state.write).not.toHaveBeenCalled();
+  state.write.mockRejectedValueOnce(new Error("unavailable"));
+  await expect(service.setAppearance("black")).rejects.toThrow("SAVE_FAILED");
+  expect(state.overlay!.html()).toContain("JOKO");
+  expect(options.onStateChanged).not.toHaveBeenCalled();
+  await service.setAppearance("black");
+  expect(options.onStateChanged).toHaveBeenLastCalledWith(expect.objectContaining({ appearance: "black" }));
+  await service.setDelay(60);
+  const last = state.write.mock.calls.at(-1)![1];
+  expect(last).toEqual({ enabled: true, delaySeconds: 60, appearance: "black" });
+  service.dispose();
+  state.read.mockResolvedValueOnce(last);
+  service = await createDesktopAwayGuardService(options);
+  expect((await service.getState()).appearance).toBe("black");
+  const html = state.overlay!.html();
+  expect(html).toContain("background:#000");
+  expect(html).toContain("cursor:none");
+  expect(html).toContain("<body></body>");
+  expect(html).not.toMatch(/<script|JOKO|unsafe-eval/);
+  state.verify.mockResolvedValueOnce("denied");
+  state.rearm.mockResolvedValueOnce(undefined);
+  await service.coverLockFailure(() => true);
+  expect(state.replace).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("JOKO"));
+  await vi.waitFor(() => expect(state.rearm).toHaveBeenCalledOnce());
+  expect(service.isCoverUp()).toBe(true);
+  await service.setAppearance("default");
+  expect(state.overlay!.html()).toContain("JOKO");
 });
 
 it("publishes only durable settings and merges queued changes against the last successful write", async () => {

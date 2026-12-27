@@ -47,6 +47,20 @@ describe("settings search", () => {
     expect(searchSettings(english, " font ").map(({ entry }) => entry.id)).toEqual(searchSettings(english, "FONT").map(({ entry }) => entry.id));
   });
 
+  it("takes black screen searches to the privacy switch until the appearance setting becomes visible", () => {
+    const native = buildSettingsSearchDocuments(t, { ...context, desktopCapabilities: ["away.guard"] });
+    expect(searchSettings(buildSettingsSearchDocuments(t, context), "black screen")).toEqual([]);
+    const documentHit = required(searchSettings(native, "黑屏")[0]);
+    expect(searchSettings(native, "black screen")[0]?.entry).toBe(documentHit.entry);
+    expect(documentHit.entry.titleKey).toBe("settings.awayGuard.appearance");
+    const pane = document.createElement("div");
+    document.body.append(pane);
+    pane.innerHTML = '<div class="setting-row"><strong id="away-guard-setting">Use privacy screen when away</strong></div>';
+    expect(resolveSettingsSearchTarget(pane, documentHit.entry, t)?.textContent).toContain("Use privacy screen");
+    pane.insertAdjacentHTML("beforeend", '<div class="setting-row"><strong id="away-guard-appearance">Privacy screen appearance</strong></div>');
+    expect(resolveSettingsSearchTarget(pane, documentHit.entry, t)?.textContent).toContain("Privacy screen appearance");
+  });
+
   it("keeps platform entries out of the catalog and accepts only an exact visible navigation identity", () => {
     const documents = buildSettingsSearchDocuments(t, context);
     expect(documents.some(({ entry }) => entry.section === "taskStatus" || entry.capability !== undefined)).toBe(false);

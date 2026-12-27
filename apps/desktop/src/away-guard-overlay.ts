@@ -1,4 +1,5 @@
 import { BrowserWindow, screen, session, type Display } from "electron";
+import type { AwayGuardAppearance } from "./away-guard.js";
 import type { AwayGuardInputMonitor } from "./remote-desktop-privacy-input.js";
 
 const AWAY_MASK_OPACITY = 0.99;
@@ -22,7 +23,11 @@ function pageUrl(html: string): string {
  * Industrial dark Away Guard privacy overlay (square geometry, subtle ambient
  * dim after 10 seconds with slow drift, wakes cleanly on pointer movement).
  */
-export function buildAwayGuardPrivacyHtml(status: string, hint: string): string {
+export function buildAwayGuardPrivacyHtml(status: string, hint: string, appearance: AwayGuardAppearance = "default"): string {
+  if (appearance === "black") {
+    return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>html,body{background:#000;height:100%;margin:0;cursor:none;overflow:hidden}</style></head><body></body></html>`;
+  }
   const escape = (value: string): string =>
     value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><style>

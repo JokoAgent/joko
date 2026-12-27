@@ -209,6 +209,7 @@ const DESKTOP_CHANNELS = {
   awayGuardGet: "joko:away-guard:get",
   awayGuardSetEnabled: "joko:away-guard:set-enabled",
   awayGuardSetDelay: "joko:away-guard:set-delay",
+  awayGuardSetAppearance: "joko:away-guard:set-appearance",
   awayGuardPreview: "joko:away-guard:preview",
   awayGuardShortcutConfigure: "joko:away-guard:shortcut:configure",
   awayGuardChanged: "joko:away-guard:changed",
@@ -489,12 +490,14 @@ const desktopApi = Object.freeze({
     get: (): Promise<{
       readonly available: boolean;
       readonly enabled: boolean;
+      readonly appearance: "default" | "black";
       readonly delaySeconds: 30 | 60 | 120 | 300 | null;
       readonly permission: "granted" | "missing" | "unknown";
       readonly permissionAppPath?: string;
       readonly backgroundFailure?: "permission" | "unavailable";
     }> => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardGet),
     setEnabled: (enabled: boolean) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetEnabled, enabled),
+    setAppearance: (appearance: "default" | "black") => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetAppearance, appearance),
     setDelay: (delaySeconds: 30 | 60 | 120 | 300 | null) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetDelay, delaySeconds),
     preview: (): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardPreview),
@@ -503,6 +506,7 @@ const desktopApi = Object.freeze({
     onChanged: (listener: (state: {
       readonly available: boolean;
       readonly enabled: boolean;
+      readonly appearance: "default" | "black";
       readonly delaySeconds: 30 | 60 | 120 | 300 | null;
       readonly permission: "granted" | "missing" | "unknown";
       readonly permissionAppPath?: string;

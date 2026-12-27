@@ -8,7 +8,14 @@ export const AWAY_GUARD_RETRY_MS = 60_000;
 export const AWAY_GUARD_PREVIEW_MS = 2 * 60_000;
 export const AWAY_GUARD_PREVIEW_DELAY_MS = 3_000;
 
+export type AwayGuardAppearance = "default" | "black";
+
+export function isAwayGuardAppearance(value: unknown): value is AwayGuardAppearance {
+  return value === "default" || value === "black";
+}
+
 export interface AwayGuardState {
+  readonly appearance: AwayGuardAppearance;
   readonly available: boolean;
   readonly enabled: boolean;
   readonly delaySeconds: AwayGuardDelaySeconds | null;

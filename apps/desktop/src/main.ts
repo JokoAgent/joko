@@ -430,7 +430,7 @@ import {
 } from "./remote-desktop-settings.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
 import { installSleepAware } from "./sleep-aware.js";
-import { isAwayGuardDelaySeconds, type AwayGuardState } from "./away-guard.js";
+import { isAwayGuardAppearance, isAwayGuardDelaySeconds, type AwayGuardState } from "./away-guard.js";
 import {
   atomicWritePrivateFile,
   atomicWriteUserSelectedFile,
@@ -10528,7 +10528,7 @@ function registerIpc(): void {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Away Guard get does not accept parameters.");
     if (desktopAwayGuard === undefined) {
-      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" as const };
+      return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
     return desktopAwayGuard.getState();
   });
@@ -10538,7 +10538,7 @@ function registerIpc(): void {
       throw new TypeError("Away Guard set-enabled requires one boolean.");
     }
     if (desktopAwayGuard === undefined) {
-      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" as const };
+      return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
     return desktopAwayGuard.setEnabled(parameters[0]);
   });
@@ -10548,9 +10548,17 @@ function registerIpc(): void {
       throw new TypeError("Away Guard set-delay requires a valid delay or null.");
     }
     if (desktopAwayGuard === undefined) {
-      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" as const };
+      return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
     return desktopAwayGuard.setDelay(parameters[0]);
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetAppearance, async (event, ...parameters: unknown[]) => {
+    assertTrustedIpcSender(event);
+    if (parameters.length !== 1 || !isAwayGuardAppearance(parameters[0])) {
+      throw new TypeError("Invalid privacy screen appearance.");
+    }
+    if (!desktopAwayGuard) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    return desktopAwayGuard.setAppearance(parameters[0]);
   });
   ipcMain.handle(DESKTOP_CHANNELS.awayGuardPreview, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

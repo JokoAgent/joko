@@ -97,6 +97,7 @@ export const DESKTOP_CHANNELS = {
   awayGuardGet: "joko:away-guard:get",
   awayGuardSetEnabled: "joko:away-guard:set-enabled",
   awayGuardSetDelay: "joko:away-guard:set-delay",
+  awayGuardSetAppearance: "joko:away-guard:set-appearance",
   awayGuardPreview: "joko:away-guard:preview",
   awayGuardShortcutConfigure: "joko:away-guard:shortcut:configure",
   awayGuardChanged: "joko:away-guard:changed",

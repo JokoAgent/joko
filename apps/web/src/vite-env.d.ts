@@ -529,6 +529,16 @@ type DesktopRuntimeProcessMonitorResponse = {
     | { readonly kind: "error"; readonly message: string };
 };
 
+interface JokoDesktopAwayGuardState {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly delaySeconds: 30 | 60 | 120 | 300 | null;
+  readonly appearance?: "default" | "black";
+  readonly permission: "granted" | "missing" | "unknown";
+  readonly permissionAppPath?: string;
+  readonly backgroundFailure?: "permission" | "unavailable";
+}
+
 interface JokoDesktopApi {
   readonly reviewBrowserHost?: (serverId: string, reviewId: string) => Promise<void>;
   readonly codeHostLogin?: JokoDesktopCodeHostLogin;
@@ -592,40 +602,13 @@ interface JokoDesktopApi {
       action: "attach" | "translate" | "explain" | "extract"; language: string }) => void): () => void;
   };
   readonly awayGuard?: {
-    get(): Promise<{
-      readonly available: boolean;
-      readonly enabled: boolean;
-      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
-      readonly permission: "granted" | "missing" | "unknown";
-      readonly permissionAppPath?: string;
-      readonly backgroundFailure?: "permission" | "unavailable";
-    }>;
-    setEnabled(enabled: boolean): Promise<{
-      readonly available: boolean;
-      readonly enabled: boolean;
-      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
-      readonly permission: "granted" | "missing" | "unknown";
-      readonly permissionAppPath?: string;
-      readonly backgroundFailure?: "permission" | "unavailable";
-    }>;
-    setDelay(delaySeconds: 30 | 60 | 120 | 300 | null): Promise<{
-      readonly available: boolean;
-      readonly enabled: boolean;
-      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
-      readonly permission: "granted" | "missing" | "unknown";
-      readonly permissionAppPath?: string;
-      readonly backgroundFailure?: "permission" | "unavailable";
-    }>;
+    get(): Promise<JokoDesktopAwayGuardState>;
+    setEnabled(enabled: boolean): Promise<JokoDesktopAwayGuardState>;
+    setDelay(delaySeconds: 30 | 60 | 120 | 300 | null): Promise<JokoDesktopAwayGuardState>;
+    setAppearance?(appearance: "default" | "black"): Promise<JokoDesktopAwayGuardState>;
     preview(): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }>;
     configureShortcut(accelerator: string | null): Promise<boolean>;
-    onChanged(listener: (state: {
-      readonly available: boolean;
-      readonly enabled: boolean;
-      readonly delaySeconds: 30 | 60 | 120 | 300 | null;
-      readonly permission: "granted" | "missing" | "unknown";
-      readonly permissionAppPath?: string;
-      readonly backgroundFailure?: "permission" | "unavailable";
-    }) => void): () => void;
+    onChanged(listener: (state: JokoDesktopAwayGuardState) => void): () => void;
   };
   readonly wallpaper?: {
     get(): Promise<JokoDesktopWallpaperSettings>;

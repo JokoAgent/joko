@@ -1264,7 +1264,11 @@ function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, availab
     }
   };
 
-  return { state, busy, readFailed, saveFailed, preview, refresh, setEnabled, setDelay, startPreview };
+  const setAppearance = (appearance: "default" | "black") => save(async current => {
+    if (!current.setAppearance) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    return current.setAppearance(appearance);
+  });
+  return { state, busy, readFailed, saveFailed, preview, refresh, setEnabled, setDelay, setAppearance, startPreview };
 }
 
 export function GeneralSettings({ controller, snapshot, runAction, onSuccess, showHeading = true, t }: {
@@ -1567,7 +1571,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
         <>
           <div className="setting-row">
             <div>
-              <strong><Shield aria-hidden="true" />{t("settings.awayGuard.title")}</strong>
+              <strong id="away-guard-setting"><Shield aria-hidden="true" />{t("settings.awayGuard.title")}</strong>
               <span>{t("settings.awayGuard.body")}</span>
               {awayGuard.saveFailed && <span role="alert">{t("settings.awayGuard.saveFailed")}</span>}
               {(awayGuard.preview === "permission" || (awayGuard.preview === "idle" && !awayGuard.readFailed && awayGuardActive && awayGuard.state?.permission === "missing")) && (
@@ -1635,6 +1639,26 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
                 <option value="60">{t("settings.awayGuard.delay60")}</option>
                 <option value="120">{t("settings.awayGuard.delay120")}</option>
                 <option value="300">{t("settings.awayGuard.delay300")}</option>
+              </SelectControl>
+            </div>
+          )}
+          {awayGuardActive && desktop?.awayGuard?.setAppearance && (
+            <div className="setting-row">
+              <div>
+                <strong id="away-guard-appearance">{t("settings.awayGuard.appearance")}</strong>
+                <span>{t("settings.awayGuard.appearanceBody")}</span>
+              </div>
+              <SelectControl
+                value={awayGuard.state?.appearance ?? "default"}
+                disabled={awayGuard.busy}
+                aria-label={t("settings.awayGuard.appearance")}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "default" || value === "black") void awayGuard.setAppearance(value);
+                }}
+              >
+                <option value="default">{t("settings.awayGuard.appearanceDefault")}</option>
+                <option value="black">{t("settings.awayGuard.appearanceBlack")}</option>
               </SelectControl>
             </div>
           )}

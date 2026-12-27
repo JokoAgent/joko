@@ -18,7 +18,9 @@ import {
   AwayGuardController,
   awayGuardFailure,
   consoleSessionLocked,
+  isAwayGuardAppearance,
   isAwayGuardDelaySeconds,
+  type AwayGuardAppearance,
   isAwayGuardSupportedPlatform,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
@@ -43,6 +45,7 @@ const DISPLAY_SLEEP_REFRESH_MS = 60_000;
 const LOCK_SCREEN_SETTLE_MS = 1_500;
 
 export interface AwayGuardStoredSettings {
+  readonly appearance?: AwayGuardAppearance;
   readonly enabled: boolean;
   readonly delaySeconds: AwayGuardDelaySeconds | null;
 }
@@ -59,6 +62,7 @@ export interface DesktopAwayGuardServiceOptions {
 export interface DesktopAwayGuardService {
   readonly getState: () => Promise<AwayGuardState>;
   readonly setEnabled: (enabled: boolean) => Promise<AwayGuardState>;
+  readonly setAppearance: (appearance: AwayGuardAppearance) => Promise<AwayGuardState>;
   readonly setDelay: (delaySeconds: AwayGuardDelaySeconds | null) => Promise<AwayGuardState>;
   readonly preview: () => Promise<AwayGuardPreviewResult>;
   readonly activateNow: () => Promise<void>;
@@ -79,7 +83,8 @@ function parseStoredSettings(raw: unknown): AwayGuardStoredSettings {
   const record = raw as Record<string, unknown>;
   if (typeof record["enabled"] === "boolean") {
     const delay = isAwayGuardDelaySeconds(record["delaySeconds"]) ? record["delaySeconds"] : null;
-    return { enabled: record["enabled"], delaySeconds: delay };
+    const appearance = record["appearance"];
+    return { enabled: record["enabled"], delaySeconds: delay, ...(isAwayGuardAppearance(appearance) ? { appearance } : {}) };
   }
   // Backward compatibility with legacy mac-screen-guard `{ idleDelay }` records
   if ("idleDelay" in record) {
@@ -233,7 +238,7 @@ export async function createDesktopAwayGuardService(
   const overlay = new DesktopAwayGuardOverlay({
     html: () => {
       const labels = copy();
-      return buildAwayGuardPrivacyHtml(labels.status, labels.hint);
+      return buildAwayGuardPrivacyHtml(labels.status, labels.hint, settings.appearance);
     },
     excluded: options.onExcludedWindows,
     watchInput: (ended, pointer) => watchDesktopAwayGuardInput(ended, undefined, pointer),
@@ -376,7 +381,7 @@ export async function createDesktopAwayGuardService(
     knownPermission?: "granted" | "missing" | "unknown" | "notRequired"
   ): Promise<AwayGuardState> => {
     if (!supported) {
-      return { available: false, enabled: false, delaySeconds: null, permission: "unknown" };
+      return { available: false, enabled: false, delaySeconds: null, appearance: "default", permission: "unknown" };
     }
     const status = knownPermission ?? await readDesktopRemoteDesktopInputPermission(
       () => resolveDesktopRemoteDesktopInputBinary(false)
@@ -385,6 +390,7 @@ export async function createDesktopAwayGuardService(
       available: true,
       enabled: settings.enabled,
       delaySeconds: settings.delaySeconds,
+      appearance: settings.appearance ?? "default",
       permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
       ...(settings.enabled && controller?.backgroundFailure !== undefined
         ? { backgroundFailure: controller.backgroundFailure }
@@ -692,6 +698,12 @@ export async function createDesktopAwayGuardService(
     getState: () => readState(),
     setEnabled,
     setDelay,
+    setAppearance: async appearance => {
+      if (!isAwayGuardAppearance(appearance)) throw new TypeError("Invalid privacy screen appearance.");
+      if (!supported || stopped) return readState();
+      await persistSettings({ appearance });
+      return emitState();
+    },
     preview,
     activateNow,
     coverRemoteExit: async () => {
