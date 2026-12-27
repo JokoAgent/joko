@@ -13,6 +13,7 @@ import { ReviewedExtensionPackageAttachmentSchema, type ExtensionPackageAttachme
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import { extract, list } from "tar";
 import type { ArtifactStore } from "./artifact-store.js";
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import type { PiExtensionSourcePackageInput, PiResourceManager } from "./resource-manager.js";
 
 const unsafePart = /[\\:<>"|?*\u0000-\u001f\u007f]|[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
@@ -68,6 +69,7 @@ export function assertPackageAttachment(store: OperationalStore, connection: Con
   if (artifact.sessionId !== attachment.sessionId || artifact.blob.id !== attachment.blobId
     || artifact.blob.fileName !== attachment.fileName || BigInt(artifact.blob.byteLength) !== attachment.byteSize
     || session.archived || session.deletedAt !== undefined || session.hidden || store.findPendingSessionLifecycleCleanup(attachment.sessionId)
+    || isCollaborationWorkerSession(store, attachment.sessionId)
     || (review && (
       review.artifactRevision?.value !== artifact.revision || review.sha256Hex !== artifact.blob.sha256
       || review.connectionId !== connection.id || review.backendId !== backendId

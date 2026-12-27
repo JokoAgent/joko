@@ -19,6 +19,7 @@ import { SessionHost } from "./session-host.js";
 import { mkdtemp } from "./test-paths.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
+import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { PiResourceManager } from "./resource-manager.js";
 import { PluginAuthoringTools } from "./plugin-authoring-tools.js";
 
@@ -158,6 +159,24 @@ it("rejects ordinary archives, external paths, stale Backend generations and rev
   await expect(f.preview(attachment)).rejects.toThrow();
   expect(f.resources.list()).toHaveLength(0);
 }, 30_000);
+it("refuses Worker attachments even with an earlier ordinary task review or an incomplete pairing index", async () => {
+  const f = await attachmentFixture();
+  const attachment = await f.pack(), review = await f.preview(attachment);
+  const inspect = vi.spyOn(f.resources, "inspectPackageCandidate");
+  const serviceKind = vi.spyOn(f.store, "sessionCreationServiceKind").mockReturnValue("collaboration");
+  await expect(f.preview(attachment)).rejects.toMatchObject({ code: Code.Aborted });
+  serviceKind.mockRestore();
+  f.store.setSetting("service", attachment.sessionId, sessionBindingKey, "incoming-worker");
+  await expect(f.preview(attachment)).rejects.toMatchObject({ code: Code.Aborted });
+  for (const state of ["active", "released"]) {
+    f.store.setSetting("service", incomingScope, "incoming-worker", { sessionId: attachment.sessionId, state });
+    await expect(f.preview(attachment)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(f.adopt("worker-" + state, review)).rejects.toMatchObject({ code: Code.Aborted });
+  }
+  expect(inspect).not.toHaveBeenCalled();
+  expect(f.resources.list()).toHaveLength(0);
+}, 30_000);
+
 it("discards the prepared attachment when authorization is withdrawn before the Resource commit", async () => {
   const f = await attachmentFixture();
   const review = await f.preview(await f.pack());
