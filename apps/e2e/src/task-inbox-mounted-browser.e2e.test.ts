@@ -4,7 +4,7 @@ import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
 import { JokoError } from "@joko/core";
-import { PI_LIKE_PROFILE } from "@joko/testkit";
+import { CODEX_LIKE_PROFILE, MINIMAL_PROFILE, PI_LIKE_PROFILE } from "@joko/testkit";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createManualScheduleMutation, createSessionMutation, scheduleIdFrom, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
 
@@ -455,6 +455,59 @@ mountedIt("opens the cold offline inbox from IndexedDB and applies the saved act
     await page.getByRole("button", { name: "Reconnect", exact: true }).click();
     await expect.poll(() => fixture.application.store.getSession(id).descriptor.archived, { timeout: 30_000 }).toBe(true);
   } finally { await browser.close(); await fixture.close(); }
+});
+
+mountedIt("restores two selected Agents on the original connection without admitting the third", { timeout: 90_000 }, async () => {
+  const profiles = [PI_LIKE_PROFILE, CODEX_LIKE_PROFILE, MINIMAL_PROFILE];
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles });
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    const owner = await fixture.pair("List inspector");
+    const tasks = new Map<string, string>();
+    for (const profile of profiles) {
+      tasks.set(profile.id, sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        createSessionMutation({ backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Agent " + profile.id }))));
+    }
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "List browser");
+    const visible = async (selected: typeof profiles) => {
+      for (const profile of profiles) {
+        const row = page.locator('.sidebar-main-view [data-session-id="' + tasks.get(profile.id) + '"]');
+        await row.waitFor({ state: selected.includes(profile) ? "visible" : "detached" });
+      }
+    };
+    const open = async () => {
+      await page.locator(".sidebar-list-settings > button[aria-haspopup=menu]").click();
+      await page.locator(".sidebar-list-settings__menu").getByRole("menuitem", { name: /^Filters\b/ }).click();
+      await page.getByRole("menu", { name: "Filters", exact: true }).getByRole("menuitem", { name: /^Agent\b/ }).click();
+    };
+    const agent = (name: string) => page.getByRole("menu", { name: "Agent", exact: true })
+      .getByRole("menuitemcheckbox", { name, exact: true });
+    await visible(profiles);
+    await open();
+    await agent(PI_LIKE_PROFILE.displayName).click();
+    await visible([PI_LIKE_PROFILE]);
+    await agent(CODEX_LIKE_PROFILE.displayName).click();
+    await visible([PI_LIKE_PROFILE, CODEX_LIKE_PROFILE]);
+    await page.reload();
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
+    await visible([PI_LIKE_PROFILE, CODEX_LIKE_PROFILE]);
+    await open();
+    for (const profile of profiles) {
+      expect(await agent(profile.displayName).getAttribute("aria-checked")).toBe(String(profile !== MINIMAL_PROFILE));
+    }
+    await agent(PI_LIKE_PROFILE.displayName).click();
+    await visible([CODEX_LIKE_PROFILE]);
+    await agent(CODEX_LIKE_PROFILE.displayName).click();
+    await visible(profiles);
+  } finally {
+    await browser?.close();
+    await fixture.close();
+  }
 });
 
 mountedIt("retains the empty project filter after reconnecting and shows the original project on its first task", { timeout: 90_000 }, async () => {

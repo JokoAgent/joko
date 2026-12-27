@@ -1,5 +1,7 @@
 import { Code } from "@connectrpc/connect";
-import { matchesTaskListStatus, normalizeTaskCreatorFilter, taskInboxSections, type TaskCreatorFilter, type TaskInboxSection } from "@joko/contracts";
+import { matchesTaskListStatus, normalizeTaskBackendSelection, normalizeTaskCreatorFilter, normalizeTaskPluginFilter,
+  taskBackendIds, taskInboxSections, type TaskBackendSelection, type TaskCreatorFilter, type TaskInboxSection,
+  type TaskPluginFilter, type TaskPluginInstance } from "@joko/contracts";
 import type { InteractionView, SessionView, TargetView, TimelineHistoryCursorView } from "./model.js";
 
 export type SidebarGroupBy = "project" | "flat";
@@ -13,17 +15,14 @@ export type SidebarListMode = "tasks" | "inbox";
 export type SidebarSessionInfoField = "project" | "projectName" | "backend" | "automation" | "teammate" | "remote"
   | "time" | "pr" | "worktree" | "tokens" | "cost";
 export type SidebarProjectFilter = "all" | readonly string[];
-export interface SidebarPluginInstance {
-  readonly profileScope: string;
-  readonly installationId: string;
-}
-export type SidebarTaskSource = "ordinary" | "plugins" | readonly SidebarPluginInstance[];
+export type SidebarPluginInstance = TaskPluginInstance;
+export type SidebarTaskSource = TaskPluginFilter;
 
 export const SIDEBAR_DIALOGUE_FILTER_ID = "$dialogue";
 
 export interface SidebarListDisplayFilters {
   readonly hideEmptyProjects?: boolean;
-  readonly backendId: "all" | string;
+  readonly backendId: TaskBackendSelection;
   readonly lastActivity: SidebarLastActivity;
 }
 
@@ -311,7 +310,7 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
 }
 
 function normalizeSidebarListSourceFilters(record: Record<string, unknown>): SidebarListSourceFilters {
-  const taskSource = normalizeSidebarTaskSource(record["taskSource"]);
+  const taskSource = normalizeTaskPluginFilter(record["taskSource"]);
   const creators = normalizeTaskCreatorFilter(record["creators"]);
   return {
     projectFilter: normalizeSidebarProjectFilter(record["projectFilter"]),
@@ -321,23 +320,6 @@ function normalizeSidebarListSourceFilters(record: Record<string, unknown>): Sid
     ...(record["hideTaskCreated"] === true ? { hideTaskCreated: true } : {}),
     ...(creators === undefined ? {} : { creators })
   };
-}
-
-function normalizeSidebarTaskSource(value: unknown): SidebarTaskSource | undefined {
-  if (value === "ordinary" || value === "plugins") return value;
-  if (!Array.isArray(value)) return;
-  const selected: SidebarPluginInstance[] = [], seen = new Set<string>();
-  for (const entry of value as unknown[]) {
-    if (!entry || typeof entry !== "object") continue;
-    const candidate = entry as Partial<SidebarPluginInstance>;
-    if (!validIdentity(candidate.profileScope) || !validIdentity(candidate.installationId)) continue;
-    const key = JSON.stringify([candidate.profileScope, candidate.installationId]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    selected.push({ profileScope: candidate.profileScope, installationId: candidate.installationId });
-    if (selected.length >= MAXIMUM_ORDERED_IDENTITIES) break;
-  }
-  return selected.length > 0 ? selected : undefined;
 }
 
 export function normalizeSidebarDisplayPreferences(value: unknown): SidebarDisplayPreferences {
@@ -371,7 +353,7 @@ function normalizeSidebarListDisplayFilters(record: Record<string, unknown>): Si
   const lastActivity = record["lastActivity"];
   return {
     ...(record["hideEmptyProjects"] === true ? { hideEmptyProjects: true } : {}),
-    backendId: validIdentity(record["backendId"]) ? record["backendId"] : "all",
+    backendId: normalizeTaskBackendSelection(record["backendId"]) ?? "all",
     lastActivity: lastActivity === "1d" || lastActivity === "3d" || lastActivity === "7d" || lastActivity === "30d" ? lastActivity : "all"
   };
 }
@@ -435,8 +417,9 @@ export function filterSidebarSessions(
   if (!Number.isFinite(nowMs)) throw new Error("Sidebar filter clock must be finite.");
   const projectIds = layout.projectFilter === "all" ? undefined : new Set(layout.projectFilter);
   const cutoff = sidebarLastActivityCutoff(layout.lastActivity, nowMs);
+  const backends = taskBackendIds(layout.backendId);
   return sessions.filter((session) => {
-    if (layout.backendId !== "all" && session.backendId !== layout.backendId) return false;
+    if (backends.length && !backends.includes(session.backendId)) return false;
     if (cutoff !== undefined && session.updatedAt < cutoff) return false;
     if (projectIds === undefined) return true;
     const projectId = sidebarNavigationProjectId(session, hiddenProjectIds);

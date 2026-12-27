@@ -1140,6 +1140,61 @@ describe("Sidebar organizer display controls", () => {
     expect(rendered.container.querySelector('[data-session-id="remote-run"]')).not.toBeNull();
   });
 
+  it("keeps a remote-only Agent selected across disconnection, adds a second and filters Inbox independently", async () => {
+    const local = activeProfileMachineControl("local");
+    const remote = { id: "peer", deviceId: "device", serverId: "server", name: "Studio", origin: "https://studio.example" };
+    const task = (id: string, backendId: string) => ({
+      ...session(), id, name: id, backendId, generation: 1n, inboxSnoozeAllowed: true
+    });
+    const backend = (id: string) => ({ id, name: id.toUpperCase(), version: "1", health: "healthy" as const, capabilities: new Map() });
+    const snapshot = { ...scheduleSnapshot([task("here", "pi"), task("other", "codex")]), backends: [backend("pi"), backend("codex")] };
+    const peer = { ...scheduleSnapshot([task("there", "ext-review"), task("remote-codex", "codex")]),
+      generation: 1n, backends: [backend("ext-review"), backend("codex")] };
+    const connected = { ...local, profiles: [...local.profiles, remote], caches: [machineCacheFromSnapshot(remote, peer)],
+      presenceByProfile: { local: "current", peer: "online" } as const, liveProjectSources: [{ profile: remote, snapshot: peer, epoch: 1 }] };
+    const change = vi.fn();
+    const base = { ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, backendId: "ext-review" };
+    const view = await renderSidebar(base, change, { snapshot, machineControl: connected });
+    const visible = (id: string) => !!view.container.querySelector(`[data-session-id="${id}"]`);
+    expect(["here", "other", "there", "remote-codex"].map(visible)).toEqual([false, false, true, false]);
+    await view.rerenderMachineControl({ ...connected, presenceByProfile: { local: "current", peer: "offline" }, liveProjectSources: [] });
+    expect(["here", "there", "remote-codex"].map(visible)).toEqual([false, true, false]);
+    for (const peer of ["accessDenied", "identityMismatch"] as const) {
+      await view.rerenderMachineControl({ ...connected, presenceByProfile: { local: "current", peer } });
+      expect(visible("there")).toBe(false);
+    }
+    for (const stale of [{ deviceId: "other" }, { serverId: "other" }, { origin: "https://other.example" }]) {
+      await view.rerenderMachineControl({ ...connected, caches: [{ ...connected.caches[0]!, ...stale }] });
+      expect(visible("there")).toBe(false);
+    }
+    await view.rerenderMachineControl({ ...connected, caches: [], liveProjectSources: [] });
+    expect(["here", "other", "there", "remote-codex"].map(visible)).toEqual([false, false, false, false]);
+    await view.rerenderMachineControl(connected);
+    expect(change).not.toHaveBeenCalled();
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.filters").click());
+    const filters = required(document.body.querySelector<HTMLElement>(".sidebar-list-settings__submenu"));
+    await act(async () => buttonWithText(filters, "nav.searchAgent").click());
+    const choices = () => required(document.body.querySelectorAll<HTMLElement>(".sidebar-list-settings__submenu").item(1));
+    expect(buttonWithExactText(choices(), "EXT-REVIEW").getAttribute("aria-checked")).toBe("true");
+    const pi = buttonWithExactText(choices(), "PI");
+    expect(pi.getAttribute("role")).toBe("menuitemcheckbox");
+    await act(async () => pi.click());
+    const both = { ...base, backendId: ["ext-review", "pi"] };
+    expect(change).toHaveBeenLastCalledWith({ backendId: both.backendId });
+    await view.rerender(both);
+    expect(["here", "other", "there", "remote-codex"].map(visible)).toEqual([true, false, true, false]);
+    await act(async () => buttonWithExactText(choices(), "EXT-REVIEW").click());
+    expect(change).toHaveBeenLastCalledWith({ backendId: "pi" });
+    await view.rerender({ ...base, backendId: "pi" });
+    await act(async () => buttonWithExactText(choices(), "PI").click());
+    expect(change).toHaveBeenLastCalledWith({ backendId: "all" });
+    await view.rerender({ ...both, listMode: "inbox", inboxDisplayFilters: { backendId: ["ext-review", "codex"] } });
+    expect(["here", "other", "there", "remote-codex"].map(visible)).toEqual([false, true, true, true]);
+    await view.rerender(both);
+    expect(["here", "other", "there", "remote-codex"].map(visible)).toEqual([true, false, true, false]);
+  });
+
   it("uses the cached Agent identity in expanded and rail lists and keeps same-named remote projects separate", async () => {
     const local = activeProfileMachineControl("local");
     const remote = { id: "remote", serverId: "remote-server", deviceId: "remote-device", origin: "https://remote.example", name: "Remote node" };

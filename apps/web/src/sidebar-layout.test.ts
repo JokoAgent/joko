@@ -224,6 +224,13 @@ describe("owner-scoped sidebar layout", () => {
       lastActivity: "7d",
       projectFilter: ["target-a"]
     }, now).map((candidate) => candidate.id)).toEqual(["project"]);
+    const display = normalizeSidebarDisplayPreferences({ backendId: ["backend-b", null, "backend-a", "backend-b", "all"],
+      inboxDisplayFilters: { backendId: ["backend-b", {}] } });
+    expect(display.backendId).toEqual(["backend-b", "backend-a"]);
+    expect(display.inboxDisplayFilters?.backendId).toBe("backend-b");
+    expect(filterSidebarSessions([project, old, dialogue, other], {
+      ...display, lastActivity: "7d", projectFilter: ["target-a"]
+    }, now).map(candidate => candidate.id)).toEqual(["project", "other"]);
     expect(toggleSidebarProjectFilter("all", "target-a")).toEqual(["target-a"]);
     expect(toggleSidebarProjectFilter(["target-a"], "target-a")).toBe("all");
   });
