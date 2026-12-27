@@ -10,11 +10,13 @@ const settings = readFileSync(new URL("src/MobileSettingsScreen.tsx", project), 
 const messages = readFileSync(new URL("src/mobile-messages.ts", project), "utf8");
 
 describe("mobile local diagnostics native boundary", () => {
-  it("records only explicit app lifecycle, connection-state, and bounded stall events", () => {
+  it("records explicit lifecycle, connection-state, bounded stall and opted-in iOS hold events", () => {
     expect(app).toContain('mobileDiagnostics.record("app.started"');
     expect(app).toContain('mobileDiagnostics.record("app.lifecycle"');
     expect(app).toContain('mobileDiagnostics.record("connection.state"');
     expect(app).toContain('mobileDiagnostics.record("js.stall"');
+    expect(app).toContain('Platform.OS === "ios" && diagnostics.enabled');
+    expect(app).toContain("observeHoldInterruptions(mobileDiagnostics)");
     expect(app).toContain("mobileDiagnostics.flush()");
     expect(app).toContain('AppState.addEventListener("change"');
     expect(diagnostics).not.toMatch(/fetch\(|WebSocket|XMLHttpRequest|upload/iu);
@@ -54,6 +56,18 @@ describe("mobile local diagnostics native boundary", () => {
     expect(verifyMobileDiagnosticJournal(bytes, platform)).toEqual(bytes);
     expect(JSON.parse(new TextDecoder().decode(bytes)).events).toEqual(expected);
     expect(() => verifyMobileDiagnosticJournal(bytes, platform === "ios" ? "android" : "ios")).toThrow();
+  });
+
+  it("rejects a hold event in an Android envelope or with injected transcript content", () => {
+    const at = 1_800_000_000_000;
+    const event = { at, name: "hold.interrupted", fields: { source: "audioInterruption", tapMode: false,
+      targetInWindow: true, nativeElapsedMs: 500, touchElapsedMs: 900, audioReason: 1 } };
+    const encode = (platform, data) => new TextEncoder().encode(JSON.stringify({
+      format: "joko.mobile.diagnostics", version: 1, generatedAt: at, app: { appVersion: "1", platform }, retentionDays: 7, events: [data]
+    }));
+    expect(verifyMobileDiagnosticJournal(encode("ios", event), "ios")).toEqual(encode("ios", event));
+    expect(() => verifyMobileDiagnosticJournal(encode("android", event), "android")).toThrow();
+    expect(() => verifyMobileDiagnosticJournal(encode("ios", { ...event, fields: { ...event.fields, text: "private" } }), "ios")).toThrow();
   });
 
   it("stages one verified JSON file in the Joko app cache and delegates only to the native share sheet", () => {

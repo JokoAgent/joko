@@ -351,6 +351,7 @@ import { buildMobileMessageActions, buildMobileMessageCopyText, captureMobileMes
   type MobileMessageActionId, type MobileMessageReferenceLease } from "./task-actions";
 import { useMobileVoiceInput, type MobileVoiceInputBinding } from "./use-mobile-voice-input";
 import { emptyHoldToTalkDraft } from "./mobile-hold-to-talk";
+import { observeHoldInterruptions } from "./mobile-hold-diagnostics";
 import { mobileHandheld } from "./mobile-handheld";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
 import { useMobileVoicePermissionSettings } from "./use-mobile-voice-permission-settings";
@@ -1051,6 +1052,10 @@ export function App() {
       if (appMountedRef.current) setNativeIntentRevision((value) => value + 1);
     });
   }, [foreground, locale.status, nativeIntentRevision, setPage, state.status, theme.status]);
+
+  useEffect(() => {
+    if (Platform.OS === "ios" && diagnostics.enabled) return observeHoldInterruptions(mobileDiagnostics);
+  }, [diagnostics.enabled]);
 
   useEffect(() => {
     if (!diagnostics.enabled) {

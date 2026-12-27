@@ -3,8 +3,29 @@ import UIKit
 import WebKit
 
 public final class JokoHoldToTalkModule: Module {
+  private var interruptionObserver: NSObjectProtocol?
+
+  private func stopObservingInterruptions() {
+    if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
+    interruptionObserver = nil
+  }
+
   public func definition() -> ModuleDefinition {
     Name("JokoHoldToTalk")
+    Constant("supportsInterruptionDiagnostics") { true }
+    Events("onHoldInterruption")
+    OnStartObserving("onHoldInterruption") {
+      self.stopObservingInterruptions()
+      self.interruptionObserver = NotificationCenter.default.addObserver(
+        forName: HoldToTalkInterruption.notification, object: nil, queue: .main
+      ) { [weak self] notification in
+        if let fields = notification.userInfo as? [String: Any] {
+          self?.sendEvent("onHoldInterruption", fields)
+        }
+      }
+    }
+    OnStopObserving("onHoldInterruption") { self.stopObservingInterruptions() }
+    OnDestroy { self.stopObservingInterruptions() }
     AsyncFunction("availability") { (locale: String) async -> String in
       guard #available(iOS 26, *) else { return "unsupported" }
       return await HoldToTalkRecognizer.availability(locale: Locale(identifier: locale)).rawValue
@@ -19,6 +40,27 @@ public final class JokoHoldToTalkModule: Module {
   }
 }
 
+private final class ComposerHoldGesture: UILongPressGestureRecognizer {
+  private(set) var touchStart: TimeInterval?
+  private(set) var touchCancelled = false
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    if touchStart == nil { touchStart = touches.first?.timestamp }
+    super.touchesBegan(touches, with: event)
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    touchCancelled = true
+    super.touchesCancelled(touches, with: event)
+  }
+
+  override func reset() {
+    super.reset()
+    touchStart = nil
+    touchCancelled = false
+  }
+}
+
 final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
   let onHoldStart = EventDispatcher()
   let onOutcome = EventDispatcher()
@@ -28,13 +70,15 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
   var enabled = false {
     didSet {
       isAccessibilityElement = enabled
+      if !enabled, #available(iOS 26, *) { HoldToTalkDriver.shared.interrupt(owner: self, source: .gestureCancelled) }
       press.isEnabled = enabled
-      if !enabled, #available(iOS 26, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
     }
   }
   private weak var composer: UIView?
-  private lazy var press: UILongPressGestureRecognizer = {
-    let press = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+  private weak var boundWindow: UIWindow?
+  var touchStart: TimeInterval? { press.touchStart }
+  private lazy var press: ComposerHoldGesture = {
+    let press = ComposerHoldGesture(target: self, action: #selector(held(_:)))
     press.minimumPressDuration = 0.3
     press.allowableMovement = 24
     press.isEnabled = enabled
@@ -55,11 +99,25 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
   override func didMoveToWindow() { super.didMoveToWindow(); attach() }
 
   private func attach() {
+    // A React layout commit can detach and reattach the same view in one turn.
+    if window == nil, composer != nil {
+      DispatchQueue.main.async { [self] in
+        if window == nil { bindComposer() }
+      }
+      return
+    }
+    bindComposer()
+  }
+
+  private func bindComposer() {
     let next = window == nil ? nil : superview
-    guard next !== composer else { return }
-    if #available(iOS 26, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
+    guard next !== composer || window !== boundWindow else { return }
+    if #available(iOS 26, *) {
+      HoldToTalkDriver.shared.interrupt(owner: self, source: window == nil ? .windowDetached : .windowChanged)
+    }
     composer?.removeGestureRecognizer(press)
     composer = next
+    boundWindow = window
     next?.addGestureRecognizer(press)
   }
 
@@ -97,13 +155,19 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
 
   @objc private func held(_ gesture: UILongPressGestureRecognizer) {
     guard #available(iOS 26, *) else { return }
+    if gesture.state == .ended, window == nil || window !== boundWindow || superview !== composer {
+      HoldToTalkDriver.shared.interrupt(owner: self, source: .releaseWhileDetached)
+      return
+    }
     let point = gesture.location(in: nil)
     switch gesture.state {
     case .began:
       if begin(tapMode: false) { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
     case .changed: HoldToTalkDriver.shared.move(owner: self, to: point)
     case .ended: HoldToTalkDriver.shared.release(owner: self, at: point)
-    case .cancelled, .failed: HoldToTalkDriver.shared.interrupt(owner: self)
+    case .cancelled:
+      HoldToTalkDriver.shared.interrupt(owner: self, source: press.touchCancelled ? .touchCancelled : .gestureCancelled)
+    case .failed: HoldToTalkDriver.shared.interrupt(owner: self, source: .gestureFailed)
     default: break
     }
   }

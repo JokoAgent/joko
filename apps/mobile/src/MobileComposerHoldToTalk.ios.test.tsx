@@ -18,6 +18,41 @@ vi.mock("expo-modules-core", () => ({ requireNativeViewManager: () => (target: t
 vi.mock("react-native", () => ({ AppState: probe.state, StyleSheet: { absoluteFill: {} }, processColor: (value: string) => value }));
 
 describe("iOS composer dictation", () => {
+  it("observes only opted-in interruptions, ignores late callbacks and rejects transcripts, IDs and out-of-range fields", async () => {
+    const { observeHoldInterruptions } = await import("./mobile-hold-diagnostics");
+    const { MobileDiagnosticsStore } = await import("./mobile-diagnostics");
+    let saved: string | null = null;
+    const diagnostics = new MobileDiagnosticsStore({ getItem: async () => saved, setItem: async (_, value) => { saved = value; } });
+    const remove = vi.fn(), addListener = vi.fn((_name: string, _listener: (event: unknown) => void) => ({ remove }));
+    const load = vi.fn(() => ({ supportsInterruptionDiagnostics: true, addListener }));
+    await diagnostics.hydrate();
+    expect(observeHoldInterruptions(diagnostics, load)).toBeUndefined();
+    expect(load).not.toHaveBeenCalled();
+    await diagnostics.setEnabled(true);
+    expect(observeHoldInterruptions(diagnostics, () => ({ addListener }))).toBeUndefined();
+    expect(observeHoldInterruptions(diagnostics, () => { throw new Error("unavailable"); })).toBeUndefined();
+    const stop = observeHoldInterruptions(diagnostics, load);
+    expect(addListener).toHaveBeenCalledExactlyOnceWith("onHoldInterruption", expect.any(Function));
+    const emit = addListener.mock.calls[0]![1];
+    const fields = { source: "windowDetached", tapMode: false, targetInWindow: false, nativeElapsedMs: 200, touchElapsedMs: 504 };
+    emit(fields);
+    for (const extra of [{ source: "private" }, { holdId: "ABCDEF12" }, { text: "private" }, { audioReason: 1 },
+      { tapMode: true }, { nativeElapsedMs: 1.1 }, { touchElapsedMs: -1 }, { targetInWindow: "true" },
+      { source: "audioInterruption", audioReason: 256 }, { nativeElapsedMs: 86_400_001 }]) emit({ ...fields, ...extra });
+    stop!();
+    expect(remove).toHaveBeenCalledOnce();
+    emit(fields);
+    await diagnostics.flush();
+    expect(JSON.parse(saved!).events).toEqual([{ name: "hold.interrupted", at: expect.any(Number), fields }]);
+    expect(diagnostics.hasTaskEvents("recent")).toBe(false);
+    expect(diagnostics.hasTaskEvents("recent", true)).toBe(true);
+    const metadata = { platform: "ios" as const, appVersion: "1" };
+    expect(await diagnostics.taskAttachment(metadata)).toBeUndefined();
+    const bytes = await diagnostics.taskAttachment(metadata, "recent", true);
+    expect(bytes?.byteLength).toBeGreaterThan(0);
+    expect(diagnostics.estimateTaskAttachment(metadata, "recent", true)).toBe(bytes?.byteLength);
+  });
+
   it("only starts on a completely empty composer", () => {
     const empty = emptyMobileComposerDraft();
     expect(emptyHoldToTalkDraft(empty)).toBe(true);

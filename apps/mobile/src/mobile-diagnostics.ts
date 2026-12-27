@@ -279,20 +279,21 @@ export class MobileDiagnosticsStore {
     }
   }
 
-  estimateTaskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange): number {
-    return this.#journal(metadata, range)?.byteLength ?? 0;
+  estimateTaskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange, includeHold = false): number {
+    return this.#journal(metadata, range, includeHold)?.byteLength ?? 0;
   }
 
-  hasTaskEvents(range: DiagnosticRange): boolean {
+  hasTaskEvents(range: DiagnosticRange, includeHold = false): boolean {
     const now = this.now();
     const since = this.#taskRangeStart(range, now);
-    return since !== undefined && this.#events.some(event => event.at >= since && event.at <= now);
+    return since !== undefined && this.#events.some(event => event.at >= since && event.at <= now
+      && (includeHold || event.name !== "hold.interrupted"));
   }
 
-  async taskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange = "recent"): Promise<Uint8Array | undefined> {
+  async taskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange = "recent", includeHold = false): Promise<Uint8Array | undefined> {
     if (!this.#hydrated) await this.hydrate();
     if (!this.recordingActive() || this.#state.saving) return undefined;
-    return this.#journal(metadata, range);
+    return this.#journal(metadata, range, includeHold);
   }
 
   #taskRangeStart(range: DiagnosticRange, now: number): number | undefined {
@@ -300,11 +301,12 @@ export class MobileDiagnosticsStore {
     return Math.max(this.#enabledAt ?? 0, this.#task?.startedAt ?? 0, now - (range === "recent" ? 30 * 60_000 : MOBILE_DIAGNOSTIC_RETENTION_MS));
   }
 
-  #journal(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange): Uint8Array | undefined {
+  #journal(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange, includeHold: boolean): Uint8Array | undefined {
     const now = this.now();
     const since = this.#taskRangeStart(range, now);
     if (since === undefined) return;
-    const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= since);
+    const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= since
+      && (event.name !== "hold.interrupted" || (includeHold && metadata.platform === "ios")));
     return events.length ? encodeMobileDiagnosticJournal(metadata, events, now) : undefined;
   }
 

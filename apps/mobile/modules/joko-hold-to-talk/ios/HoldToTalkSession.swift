@@ -245,6 +245,7 @@ final class HoldToTalkDriver {
   private var current: HoldToTalkController?
   private weak var owner: AnyObject?
   private var watchers: [NSObjectProtocol] = []
+  private var overlayStart: TimeInterval = 0
 
   var active: Bool { current != nil }
 
@@ -270,7 +271,8 @@ final class HoldToTalkDriver {
       finish(.failed(.microphoneUnavailable))
       return false
     }
-    watchInterruptions()
+    overlayStart = ProcessInfo.processInfo.systemUptime
+    watchInterruptions(controller)
     controller.begin()
     return true
   }
@@ -285,9 +287,22 @@ final class HoldToTalkDriver {
     current?.release(at: point)
   }
 
-  func interrupt(owner: AnyObject) {
-    guard owner === self.owner else { return }
-    current?.interrupt()
+  func interrupt(owner: AnyObject, source: HoldToTalkInterruption) {
+    guard owner === self.owner, let current else { return }
+    interrupt(current, source: source)
+  }
+
+  private func interrupt(_ session: HoldToTalkController, source: HoldToTalkInterruption, audioReason: UInt? = nil) {
+    guard current === session else { return }
+    if !session.closing {
+      let target = owner as? JokoHoldToTalkTarget
+      let fields = source.fields(now: ProcessInfo.processInfo.systemUptime, started: overlayStart,
+                                 touch: target?.touchStart, tapMode: session.tapMode,
+                                 inWindow: target?.window != nil, audioReason: audioReason)
+      NotificationCenter.default.post(name: HoldToTalkInterruption.notification, object: nil, userInfo: fields)
+    }
+    // Even while finalizing, an interruption must turn a pending send into a draft.
+    session.interrupt()
   }
 
   private static func makeSource() -> any HoldToTalkAudioSource {
@@ -297,16 +312,21 @@ final class HoldToTalkDriver {
     return HoldToTalkMicrophone()
   }
 
-  private func watchInterruptions() {
+  private func watchInterruptions(_ session: HoldToTalkController) {
     let center = NotificationCenter.default
     watchers = [
-      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.current?.interrupt() }
+      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self, weak session] _ in
+        MainActor.assumeIsolated {
+          if let session { self?.interrupt(session, source: .appBackground) }
+        }
       },
-      center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+      center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self, weak session] note in
         let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         guard raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began else { return }
-        MainActor.assumeIsolated { self?.current?.interrupt() }
+        let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+        MainActor.assumeIsolated {
+          if let session { self?.interrupt(session, source: .audioInterruption, audioReason: reason) }
+        }
       },
     ]
   }

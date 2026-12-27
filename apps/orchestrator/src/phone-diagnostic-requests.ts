@@ -77,6 +77,7 @@ export class PhoneDiagnosticRequests {
     if (!previous && this.#active.size >= 256) throw new ConnectError("Too many pending phone requests.", Code.ResourceExhausted);
     const value = create(PhoneDiagnosticRequestSchema, {
       requestId: randomUUID(), revision: 1n, sessionId, sessionGeneration: BigInt(generation), purpose,
+      supportsHoldInterruption: platform === "ios",
       computerName: this.options.computerName, expiresAtMs: BigInt(this.#now() + 10 * 60_000)
     });
     this.#active.set(sessionId, { value, connection, runId: run.id, targetId, platform });

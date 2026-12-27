@@ -5,6 +5,17 @@ struct HoldToTalkFinalizationChecks {
   @MainActor
   static func main() async {
     guard #available(macOS 13.0, *) else { fatalError("Duration-based timeout unavailable") }
+    let audio = HoldToTalkInterruption.audioInterruption.fields(now: 6, started: 5.5, touch: 5,
+      tapMode: false, inWindow: true, audioReason: 1)
+    precondition(NSDictionary(dictionary: audio).isEqual(to: ["source": "audioInterruption", "tapMode": false,
+      "targetInWindow": true, "touchElapsedMs": 1_000, "nativeElapsedMs": 500, "audioReason": 1]))
+    let detached = HoldToTalkInterruption.releaseWhileDetached.fields(now: 0, started: 1, touch: 0,
+      tapMode: true, inWindow: false, audioReason: 1)
+    precondition(NSDictionary(dictionary: detached).isEqual(to: ["source": "releaseWhileDetached",
+      "tapMode": true, "targetInWindow": false, "nativeElapsedMs": 0]))
+    let delayed = HoldToTalkInterruption.audioInterruption.fields(now: 90_000, started: 0, touch: nil,
+      tapMode: false, inWindow: false, audioReason: UInt.max)
+    precondition(delayed["nativeElapsedMs"] as? Int == 86_400_000 && delayed["audioReason"] == nil)
     precondition(HoldToTalkFinalization.finishWait == .milliseconds(1_500))
     var transcript = HoldToTalkTranscript(settled: "Meet ", pending: "at 5")
     var reads = 0

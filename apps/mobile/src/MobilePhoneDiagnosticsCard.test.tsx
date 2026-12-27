@@ -239,6 +239,43 @@ it("estimates only the selected journal and drops the previous attachment when n
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
+it("requires a fresh decision and drops hold interruptions when the receiving iOS journal capability disappears", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const events = [{ at: now, name: "js.stall", fields: { elapsedMs: 100 } },
+    { at: now, name: "hold.interrupted", fields: { source: "appBackground", tapMode: true, targetInWindow: true, nativeElapsedMs: 900 } }];
+  const diagnostics = new MobileDiagnosticsStore({
+    getItem: async () => JSON.stringify({ version: 1, enabled: true, events }), setItem: async () => undefined
+  });
+  const original = create(PhoneDiagnosticRequestSchema, { requestId: "voice", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check dictation.", computerName: "Office", expiresAtMs: BigInt(now + 60_000),
+    supportsHoldInterruption: true });
+  const read = vi.fn<MobilePhoneDiagnosticsTransport["read"]>().mockResolvedValueOnce(original)
+    .mockResolvedValue({ ...original, supportsHoldInterruption: false });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>()
+    .mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue(undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await diagnostics.hydrate();
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read, finish }, diagnostics, locale: "en", colors,
+      metadata: { appVersion: "0.1.0", platform: "ios" }
+    })));
+    expect(host.textContent).toContain("Audio and transcripts are excluded");
+    await act(async () => capturePress(host, "Share diagnostics")());
+    const late = capturePress(host, "Share diagnostics");
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[0]![1])).events).toEqual(events);
+    await act(async () => vi.advanceTimersByTimeAsync(2_500));
+    expect(host.textContent).not.toContain("Audio and transcripts are excluded");
+    await act(async () => late());
+    expect(finish).toHaveBeenCalledOnce();
+    await act(async () => capturePress(host, "Share diagnostics")());
+    expect(finish).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[1]![1])).events).toEqual(events.slice(0, 1));
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
+});
+
 it("drops a prepared attachment and its queued retry when a poll changes the stated purpose", async () => {
   vi.useFakeTimers();
   const now = Date.now();

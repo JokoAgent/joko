@@ -64,12 +64,15 @@ it.each(["android", "ios"] as const)("asks the original phone viewing the task a
     await send("Request logs from my original phone while I view this task.");
     const opened = await api.getPhoneDiagnosticRequest(start());
     const pending = opened.request;
-    expect(pending).toMatchObject({ ...start(), purpose, revision: 1n });
+    expect(pending).toMatchObject({ ...start(), purpose, revision: 1n, supportsHoldInterruption: platform === "ios" });
     if (!pending) throw new Error("The original phone did not receive its diagnostic request.");
     expect((await bystander.getPhoneDiagnosticRequest(start())).request).toBeUndefined();
     const now = Date.now();
     const journal = (source: "android" | "ios") => encodeMobileDiagnosticJournal({ appVersion: "0.1.0", platform: source },
-      [{ at: now - 1, name: "js.stall", fields: { elapsedMs: 1_234 } }], now);
+      [{ at: now - 1, name: "js.stall", fields: { elapsedMs: 1_234 } },
+        ...(source === "ios" ? [{ at: now, name: "hold.interrupted" as const, fields: {
+          source: "audioInterruption", tapMode: false, targetInWindow: true, nativeElapsedMs: 100, touchElapsedMs: 404, audioReason: 1
+        } }] : [])], now);
     const bytes = journal(platform);
     const approve = { ...start(), requestId: pending.requestId, expectedRevision: pending.revision,
       decision: PhoneDiagnosticDecision.SHARE, diagnosticsJson: bytes };

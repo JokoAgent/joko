@@ -16,6 +16,8 @@ message PhoneDiagnosticRequest {
   string purpose = 5;
   string computer_name = 6;
   uint64 expires_at_ms = 7;
+  // Absent on older hosts. Keep their original journal event set.
+  bool supports_hold_interruption = 8;
 }
 
 message GetPhoneDiagnosticRequestRequest {

@@ -5,7 +5,10 @@ export const MOBILE_DIAGNOSTIC_STORAGE_BYTES = 256 * 1_024;
 const connectionStates = ["starting", "unpaired", "connecting", "connected", "offline", "revoked"] as const;
 const appStates = ["active", "inactive", "background", "unknown"] as const;
 
-export type MobileDiagnosticEventName = "app.started" | "app.lifecycle" | "connection.state" | "js.stall";
+const holdSources = ["touchCancelled", "gestureCancelled", "gestureFailed", "windowDetached", "windowChanged",
+  "releaseWhileDetached", "appBackground", "audioInterruption"] as const;
+
+export type MobileDiagnosticEventName = "app.started" | "app.lifecycle" | "connection.state" | "js.stall" | "hold.interrupted";
 export type MobileDiagnosticField = boolean | number | string;
 
 export interface MobileDiagnosticEvent {
@@ -45,6 +48,17 @@ export function projectMobileDiagnosticEvent(value: unknown, now = Date.now()): 
       if (!exactKeys(fields, ["foreground", "state"]) || !includes(connectionStates, fields.state)
         || typeof fields.foreground !== "boolean") return undefined;
       return { at, name, fields: { foreground: fields.foreground, state: fields.state } };
+    case "hold.interrupted": {
+      const { source, tapMode, targetInWindow, nativeElapsedMs, touchElapsedMs, audioReason } = fields;
+      const duration = (ms: unknown): ms is number => typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 && ms <= 86_400_000;
+      if (!includes(holdSources, source) || typeof tapMode !== "boolean" || typeof targetInWindow !== "boolean"
+        || !duration(nativeElapsedMs) || (touchElapsedMs !== undefined && (tapMode || !duration(touchElapsedMs)))
+        || (audioReason !== undefined && (source !== "audioInterruption" || !duration(audioReason) || audioReason > 255))) return undefined;
+      const projected = { source, tapMode, targetInWindow, nativeElapsedMs,
+        ...(touchElapsedMs !== undefined && { touchElapsedMs }), ...(audioReason !== undefined && { audioReason }) };
+      if (!exactKeys(fields, Object.keys(projected).sort())) return undefined;
+      return { at, name, fields: projected };
+    }
     case "js.stall":
       if (!exactKeys(fields, ["elapsedMs"]) || typeof fields.elapsedMs !== "number" || !Number.isFinite(fields.elapsedMs)
         || fields.elapsedMs < 0 || fields.elapsedMs > 86_400_000) return undefined;
@@ -92,6 +106,8 @@ export function verifyMobileDiagnosticJournal(bytes: Uint8Array, platform: "andr
     throw new TypeError("Invalid mobile diagnostics journal.");
   }
   const events = restoreMobileDiagnosticEvents(value.events, value.generatedAt);
-  if (!events.length || events.length !== value.events.length) throw new TypeError("Invalid mobile diagnostic events.");
+  if (!events.length || events.length !== value.events.length || (platform !== "ios" && events.some(event => event.name === "hold.interrupted"))) {
+    throw new TypeError("Invalid mobile diagnostic events.");
+  }
   return encodeMobileDiagnosticJournal({ appVersion: value.app.appVersion, platform }, events, value.generatedAt);
 }

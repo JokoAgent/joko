@@ -1828,7 +1828,7 @@ describe("mobile current task delegated reads", () => {
     const bytes = new Uint8Array([1, 2]);
     expect(await transport.read(signal)).toEqual(request);
     for (const change of [{ revision: 2n }, { purpose: "Check another problem." }, { computerName: "Home" },
-      { sessionGeneration: 9n }, { requestId: "diagnostics-2" }, { expiresAtMs: request.expiresAtMs + 1n }]) {
+      { supportsHoldInterruption: true }, { sessionGeneration: 9n }, { requestId: "diagnostics-2" }, { expiresAtMs: request.expiresAtMs + 1n }]) {
       get.mockResolvedValueOnce({ ...request, ...change });
       await expect(transport.finish(request, bytes, signal)).rejects.toThrow();
     }

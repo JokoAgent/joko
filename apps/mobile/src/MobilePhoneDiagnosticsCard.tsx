@@ -25,7 +25,7 @@ interface Props {
 
 function requestKey(ownerKey: string, request: PhoneDiagnosticRequest): string {
   return JSON.stringify([ownerKey, request.requestId, request.revision.toString(),
-    request.computerName, request.purpose, request.expiresAtMs.toString()]);
+    request.computerName, request.purpose, request.expiresAtMs.toString(), request.supportsHoldInterruption]);
 }
 
 export function MobilePhoneDiagnosticsCard({ transport, ...props }: Props) {
@@ -80,6 +80,7 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   const range = diagnostics.recordingFor(source) ? "recording" : selection;
   const [revision, setRevision] = useState(0);
   const { appVersion, platform } = metadata;
+  const includeHold = platform === "ios" && request.supportsHoldInterruption === true;
   const disabled = busy || state.saving || state.status === "loading";
   // A queued native press belongs to the displayed choices, even if the
   // user later changes back to the same range or automatic stop setting.
@@ -92,14 +93,14 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   const canDecide = () => currentConsent.current === consent && !disabled && !active.current;
   // A full journal can roll over without changing its count. The first
   // eligible event needs an estimate even during the refresh interval.
-  const hasEvents = diagnostics.hasTaskEvents(range);
+  const hasEvents = diagnostics.hasTaskEvents(range, includeHold);
   const estimate = useMemo(() => {
     if (!state.enabled || state.saving) return;
     if (preparedSize !== undefined) return preparedSize;
     if (!hasEvents) return 0;
-    try { return diagnostics.estimateTaskAttachment({ appVersion, platform }, range); }
+    try { return diagnostics.estimateTaskAttachment({ appVersion, platform }, range, includeHold); }
     catch { return null; }
-  }, [diagnostics, appVersion, platform, state.enabled, state.saving, range, revision, hasEvents, preparedSize]);
+  }, [diagnostics, appVersion, platform, state.enabled, state.saving, range, revision, hasEvents, preparedSize, includeHold]);
   useEffect(() => {
     if (notice === "empty" && estimate) setNotice(undefined);
   }, [notice, estimate]);
@@ -153,7 +154,7 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
       }
       if (choice === "share") {
         if (!diagnostics.recordingActive() || estimate == null) return;
-        const prepared = attachment.current ?? await diagnostics.taskAttachment(metadata, range);
+        const prepared = attachment.current ?? await diagnostics.taskAttachment(metadata, range, includeHold);
         abort.signal.throwIfAborted();
         if (request.expiresAtMs <= BigInt(Date.now())) { onFinished(); return; }
         if (!diagnostics.recordingActive() || diagnostics.snapshot.saving) return;
@@ -196,6 +197,7 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "phoneDiagnostics.title", { computer: request.computerName })}</Text>
     <Text style={{ color: colors.ink }}>{request.purpose}</Text>
     <Text style={{ color: colors.muted }}>{mobileMessage(locale, state.enabled ? "phoneDiagnostics.shareBody" : "phoneDiagnostics.recordBody")}</Text>
+    {includeHold && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "phoneDiagnostics.hold")}</Text>}
     {!state.enabled && <View style={styles.option}>
       <Text style={{ color: colors.ink, flex: 1 }}>{mobileMessage(locale, "phoneDiagnostics.autoStop")}</Text>
       <Switch accessibilityLabel={mobileMessage(locale, "phoneDiagnostics.autoStop")} value={autoStop}

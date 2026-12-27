@@ -3134,6 +3134,7 @@ export class MobileClient {
           assertCurrent(signal);
           if (!current || !matches(current) || current.requestId !== request.requestId || current.revision !== request.revision
             || current.purpose !== request.purpose || current.computerName !== request.computerName
+            || current.supportsHoldInterruption !== request.supportsHoldInterruption
             || current.expiresAtMs !== request.expiresAtMs || current.expiresAtMs <= BigInt(Date.now())) {
             throw new Error("The phone diagnostic request changed.");
           }
