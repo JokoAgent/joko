@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { TaskTagColor } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { MobilePdfFindButton } from "./MobilePdfFindButton.ios";
 import { MobileTaskOptionsSheet } from "./MobileTaskOptionsSheet.ios";
 import { MobileTaskTagsNative } from "./MobileTaskTagsNative.ios";
 import type { MobileTaskTagsNativeProps } from "./MobileTaskTagsNative";
@@ -13,8 +14,8 @@ const native = vi.hoisted(() => ({ state: "active", sheet: undefined as undefine
 vi.mock("react-native", () => ({ AppState: { get currentState() { return native.state; }, addEventListener: (_kind: string, listener: (state: string) => void) => {
   native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) }; } }, AccessibilityInfo: { announceForAccessibility: native.announce } }));
 vi.mock("@expo/ui", async () => { const React = await import("react"); return { Host: ({ children }: { children: ReactNode }) => React.createElement("div", {}, children) }; });
-vi.mock("@expo/ui/swift-ui/modifiers", () => ({ shapes: { rectangle: () => "rectangle" },
-  ...Object.fromEntries(["accessibilityLabel", "accessibilityAddTraits", "buttonStyle", "contentShape", "deleteDisabled", "disabled", "environment", "foregroundStyle", "frame", "interactiveDismissDisabled", "moveDisabled", "pickerStyle", "presentationDragIndicator", "strokeBorder", "tag"].map(key => [key, (value: unknown, detail?: unknown) => ({ key, value, detail })])) }));
+vi.mock("@expo/ui/swift-ui/modifiers", () => ({ shapes: { rectangle: () => "rectangle", roundedRectangle: () => "rounded" },
+  ...Object.fromEntries(["accessibilityLabel", "accessibilityElement", "accessibilityAddTraits", "background", "padding", "font", "buttonStyle", "contentShape", "deleteDisabled", "disabled", "environment", "foregroundStyle", "frame", "interactiveDismissDisabled", "moveDisabled", "pickerStyle", "presentationDragIndicator", "strokeBorder", "tag"].map(key => [key, (value: unknown, detail?: unknown) => ({ key, value, detail })])) }));
 vi.mock("@expo/ui/swift-ui", async () => {
   const React = await import("react"); const container = ({ children }: { children: ReactNode }) => React.createElement("div", {}, children);
   return { Group: container, HStack: container, VStack: container, ZStack: container, Form: ({ children, modifiers = [] }: { children: ReactNode; modifiers?: Array<{ key: string; value: unknown; detail: unknown }> }) => {
@@ -42,6 +43,26 @@ vi.mock("@expo/ui/swift-ui", async () => {
 afterEach(() => { native.state = "active"; native.sheet = undefined; native.buttons.clear(); native.targets.clear(); native.listeners.clear(); native.announce.mockReset(); });
 
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#777", accent: "#f90", border: "#ddd", negative: "#b00", brandBackground: "#ffe" };
+it("sizes the actual SwiftUI Find label and dispatches one enabled PDF action", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host), action = vi.fn();
+  const show = (disabled: boolean) => act(() => root.render(createElement(MobilePdfFindButton,
+    { label: "Find", accessibilityLabel: "Find in PDF", disabled, ink: colors.ink, surface: colors.surface, onPress: action })));
+  try {
+    await show(true);
+    host.querySelector("button")!.click();
+    expect(action).not.toHaveBeenCalled();
+    await show(false);
+    expect(native.targets.get("Find in PDF")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "frame", value: { minWidth: 44, minHeight: 44 } }),
+      expect.objectContaining({ key: "contentShape", value: "rectangle" })
+    ]));
+    expect(host.querySelectorAll("button")).toHaveLength(1);
+    host.querySelector("button")!.click();
+    expect(action).toHaveBeenCalledOnce();
+  } finally { await act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
+});
+
 it("runs a native task option only after its actual dismissal and rejects a previous presentation's dismissal", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
   const close = vi.fn(), action = vi.fn();

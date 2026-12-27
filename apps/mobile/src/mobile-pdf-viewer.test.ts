@@ -39,6 +39,11 @@ describe("mobile PDF viewer protocol", () => {
     }
     expect(parseMobilePdfViewerMessage(JSON.stringify({ ...status, findSequence: 4 }), "pdf-1"))
       .toEqual({ ...status, findSequence: 4 });
+    const open = { ...status, findOpen: true, findSequence: 4 };
+    expect(parseMobilePdfViewerMessage(JSON.stringify(open), "pdf-1")).toEqual(open);
+    for (const invalid of [{ ...status, findOpen: true }, { ...open, canFind: false }, { ...open, findOpen: "true" }]) {
+      expect(parseMobilePdfViewerMessage(JSON.stringify(invalid), "pdf-1")).toBeUndefined();
+    }
     expect(parseMobilePdfViewerMessage(JSON.stringify({
       type: "joko-pdf-viewer/status", instanceId: "pdf-1", state: "rendering",
       pageCount: 12, currentPage: 3, renderedPages: 4, zoomPercent: 125, error: null

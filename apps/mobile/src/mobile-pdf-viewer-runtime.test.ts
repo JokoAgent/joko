@@ -176,7 +176,7 @@ describe("offline mobile PDF viewer runtime", () => {
     getPage.mockClear();
     const find = buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 1 });
     dispatch(find);
-    expect(posted.at(-1)).toMatchObject({ type: "joko-pdf-viewer/status", findSequence: 1 });
+    expect(posted.at(-1)).toMatchObject({ type: "joko-pdf-viewer/status", findSequence: 1, findOpen: true });
     document.querySelector<HTMLInputElement>("#find-text")!.value = "absent";
     dispatch(find);
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);
@@ -186,7 +186,10 @@ describe("offline mobile PDF viewer runtime", () => {
     expect(getPage.mock.calls).toEqual([[1], [2], [3], [4], [5], [6], [7], [8]]);
     expect(proxies[1]!.cleanup).toHaveBeenCalledTimes(2);
     document.getElementById("find-close")!.click();
+    expect(posted.at(-1)).toMatchObject({ type: "joko-pdf-viewer/status", findSequence: 1 });
+    expect(posted.at(-1)).not.toHaveProperty("findOpen");
     dispatch(find);
+    expect(posted.at(-1)).not.toHaveProperty("findOpen");
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(true);
     dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "find", sequence: 2 }));
     expect(document.querySelector<HTMLFormElement>("#find-form")!.hidden).toBe(false);

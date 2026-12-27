@@ -708,7 +708,8 @@ final class JokoConnectionUITests: XCTestCase {
         waitForStableLayout(findButton, requireButton: true)
         findButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.12)
         reportCheckpoint("11-pdf-find-tapped")
-        XCTAssertTrue(closeFind.waitForExistence(timeout: 14), "The native Find action must open the PDF reader search form.")
+        XCTAssertTrue(closeFind.waitForExistence(timeout: 14),
+                      "The native Find action must open the PDF reader search form. Reader acknowledged open=\(findButton.exists && findButton.isSelected).")
         reportCheckpoint("11-pdf-find-opened")
         let findField = app.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND (elementType == %d OR elementType == %d)", "Find in PDF",

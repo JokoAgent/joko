@@ -24,6 +24,7 @@ import {
   type MobilePdfViewerStatus
 } from "./mobile-pdf-viewer";
 import { MobilePreviewControlBar, MobilePreviewControlButton } from "./MobilePreviewControls";
+import { MobilePdfFindButton } from "./MobilePdfFindButton";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
 
 interface MobilePdfWebViewHandle {
@@ -291,7 +292,8 @@ export function MobilePdfViewer({
       <MobilePreviewControlButton accessibilityLabel={mobileMessage(locale, "preview.pdfZoomIn")}
         disabled={!controllable || (viewerStatus?.zoomPercent ?? 100) >= 500} ink={ink} label="+"
         onPress={() => sendControl("zoom-in")} surface={background} />
-      <MobilePreviewControlButton accessibilityLabel={mobileMessage(locale, "preview.pdfFind")}
+      <MobilePdfFindButton accessibilityLabel={mobileMessage(locale, "preview.pdfFind")}
+        selected={viewerStatus?.findOpen === true && viewerStatus.findSequence === findSequence.current}
         disabled={!controllable || !viewerStatus?.canFind} ink={ink} label={mobileMessage(locale, "preview.pdfFindButton")}
         onPress={() => sendControl("find")} surface={background} />
     </MobilePreviewControlBar>

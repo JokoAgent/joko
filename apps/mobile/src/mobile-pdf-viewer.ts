@@ -27,6 +27,7 @@ export interface MobilePdfViewerStatus {
   readonly error: string | null;
   readonly canFind?: boolean;
   readonly findSequence?: number;
+  readonly findOpen?: true;
 }
 
 export interface MobilePdfViewerAck {
@@ -149,6 +150,8 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
     if (value["type"] !== "joko-pdf-viewer/status"
       || !exactKeys(value, ["type", "instanceId", "state", "pageCount", "currentPage", "renderedPages", "zoomPercent", "error",
         ...(typeof value["canFind"] === "boolean" ? ["canFind"] : []),
+        ...(value["findOpen"] === true && value["canFind"] === true && value["state"] !== "error"
+          && typeof value["findSequence"] === "number" && Number(value["pageCount"]) > 0 ? ["findOpen"] : []),
         ...(safeCount(value["findSequence"], Number.MAX_SAFE_INTEGER) && value["findSequence"] > 0 ? ["findSequence"] : [])])
       || !pdfViewerState(value["state"]) || !safeCount(value["pageCount"], mobilePdfViewerLimits.maximumPageCount)
       || !safeCurrentPage(value["currentPage"], value["pageCount"] as number)
@@ -165,6 +168,7 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
       zoomPercent: value["zoomPercent"] as number,
       error: value["error"],
       ...(typeof value["findSequence"] === "number" ? { findSequence: value["findSequence"] } : {}),
+      ...(value["findOpen"] === true ? { findOpen: true } : {}),
       ...(value["canFind"] === true ? { canFind: true } : {})
     };
   } catch {
@@ -367,6 +371,7 @@ export function buildMobilePdfViewerHtml({
           pageCount: pageCount, currentPage: currentPage, renderedPages: seen.size,
           zoomPercent: zoomPercent, canFind: textSelectionAllowed && pageCount > 0,
           findSequence: findSequence || undefined,
+          findOpen: findSequence && !findForm.hidden && state !== 'error' && textSelectionAllowed && pageCount > 0 ? true : undefined,
           error: state === 'error' ? cleanError(error) : null });
       }
       function ack(command, index) {
@@ -1020,7 +1025,10 @@ export function buildMobilePdfViewerHtml({
           document.getElementById('page-' + first).scrollIntoView({ block: 'start' }); emit(currentState, null);
         }
       }
-      document.getElementById('find-close').addEventListener('click', closeFind, listenerOptions);
+      document.getElementById('find-close').addEventListener('click', function () {
+        closeFind();
+        if (findSequence) emit(currentState, null);
+      }, listenerOptions);
       findText.addEventListener('input', cancelFind, listenerOptions);
       findForm.addEventListener('submit', function (event) {
         event.preventDefault();
