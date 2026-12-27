@@ -1045,6 +1045,26 @@ describe("SessionHelperToolBridgeProvider", () => {
     } });
     expect(queued.body.text).toBe("Visible message");
   });
+  it("keeps unavailable remote task replies here without resolving a qualified address in the local store", async () => {
+    const { store, provider, hostState } = fixture();
+    const other = "peer::session-b";
+    createSession(store, { ...store.getSession("session-b").descriptor, id: other, title: "Local collision" });
+    const send = (target_session_id: string) => callNested(provider, "send_to_session", { target_session_id, message: "Keep this result" });
+    for (const id of [other, "d".repeat(256) + "::" + "t".repeat(256)]) {
+      expect(errorData(await send(id))).toMatchObject({
+        errorCode: "CAPABILITY_NOT_AVAILABLE", message: expect.stringMatching(/another computer.*current task/u)
+      });
+    }
+    for (const id of ["peer::", "::session-b", "peer::local::session-b"]) {
+      expect(errorData(await send(id))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(hostState.enqueueServiceInput).not.toHaveBeenCalled();
+    expect(hostState.resume).not.toHaveBeenCalled();
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    expect(resultData(await send("local::session-b"))).toMatchObject({ target_session_id: "session-b" });
+    expect(hostState.enqueueServiceInput).toHaveBeenCalledTimes(1);
+  });
+
   it("persists handoff messages before return and enforces per-caller queue edit and cancel ownership", async () => {
     const { store, provider, hostState } = fixture();
     const sent = resultData(await callNested(provider, "send_to_session", {

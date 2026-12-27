@@ -804,12 +804,12 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "send_to_session",
     "handoff",
-    "Send to an exact existing task or create a visible task. Existing tasks queue while busy. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
+    "Send to an exact local task or create a visible task. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
       ...MODEL_LOCATION,
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 256 },
-      target_session_id: ID_SCHEMA,
+      target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Local task ID, optionally prefixed with local::." },
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH },
       title: { type: "string", minLength: 1, maxLength: 120 },
       use_worktree: { type: "boolean" },
@@ -4215,8 +4215,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       "fast"
     ]);
     const message = requiredText(input, "message", MAXIMUM_MESSAGE_LENGTH);
-    const targetSessionId = optionalId(input["target_session_id"], "target_session_id");
+    const targetAddress = input["target_session_id"] === undefined ? undefined : inboxBatchIds([input["target_session_id"]], true);
+    const targetSessionId = targetAddress?.ids[0];
     context.assertCurrent?.();
+    // A qualified history result is never a local handoff authority, even
+    // when the entire address happens to be an existing local task ID.
+    if (targetAddress && targetAddress.device !== "local") {
+      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE",
+        "This task cannot send a reply to another computer. No message was sent. Leave the result in the current task.");
+    }
     if (!this.#canSendTaskMessage(caller, targetSessionId)) {
       throw new SessionHelperError("NEEDS_OWNER_REQUEST", "This automatic follow-up cannot send a message to that task without an Owner request.");
     }
