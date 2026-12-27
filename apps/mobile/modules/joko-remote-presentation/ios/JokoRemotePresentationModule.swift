@@ -1,6 +1,7 @@
 import ExpoModulesCore
 import UIKit
 import AVFoundation
+import AVKit
 import UniformTypeIdentifiers
 import WebRTC
 import JokoPartnerAudio
@@ -47,7 +48,8 @@ public class JokoRemotePresentationModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("JokoRemotePresentation")
-    Constants(["nativeVideo": true, "windowLayoutAvailable": true])
+    Constants(["nativeVideo": true, "windowLayoutAvailable": true,
+               "pluginScreenPresentation": AVPictureInPictureController.isPictureInPictureSupported()])
 
     OnDestroy {
       DispatchQueue.main.async { self.releasePlayback() }
@@ -72,6 +74,14 @@ public class JokoRemotePresentationModule: Module {
     View(JokoWindowLayoutView.self) {
       ViewName("WindowLayout")
       Events("onGeometryChange")
+    }
+
+    View(PluginScreenPresentationView.self) {
+      ViewName("PluginScreenPresentation")
+      Events("onPresentation")
+      Prop("sample") { (view: PluginScreenPresentationView, sample: [String: Any]) in
+        view.receive(sample)
+      }
     }
 
     AsyncFunction("rotate") { (landscape: Bool, promise: Promise) in

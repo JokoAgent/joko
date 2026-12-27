@@ -3088,7 +3088,16 @@ export class MobileClient {
     if (!credential || !task || !ownerKey || generation === undefined || !this.network.extensionSettingsApi
       || this.#joinedTask || !this.#foreground || this.#state.status !== "connected" || task.archived
       || task.collaborationWorker || task.derivationOrigin?.sideChat) return undefined;
+    const authority = this.#taskAuthorityKey();
     return { ownerKey, sessionId: task.sessionId, generation, api: this.network.extensionSettingsApi(credential),
+      presentationScope: JSON.stringify([credential.profileId, credential.serverId, credential.connectionId, credential.deviceId,
+        task.sessionId, task.backendId, task.targetId, generation.toString()]),
+      canContinuePresentation: () => {
+        const selected = this.#selectedSession();
+        return !!authority && !this.#disposed && this.#credential === credential && !this.#joinedTask && !!selected
+          && !selected.archived && !selected.collaborationWorker && !selected.derivationOrigin?.sideChat
+          && this.#localTaskAuthorityKey(false) === authority;
+      },
       assertCurrent: () => {
         if (this.#credential !== credential || this.taskHeaderSourceKey() !== ownerKey || this.#joinedTask
           || !this.#foreground || this.#state.status !== "connected" || this.#selectedSession()?.archived) {
@@ -19420,6 +19429,12 @@ export class MobileClient {
         member.memberGeneration.toString(), detail.generation.toString(), session.sessionId, session.backendId,
         session.targetId, session.nativeBinding.runtimeGeneration.toString()]);
     }
+    return this.#foreground ? this.#localTaskAuthorityKey(offlinePresentation) : undefined;
+  }
+
+  // Only an already open, view-only native presentation can retain an owner
+  // while the normal foreground transport and its command epoch are retired.
+  #localTaskAuthorityKey(offlinePresentation: boolean): string | undefined {
     const offline = offlinePresentation && this.#hasOfflineProjection()
       && (this.#state.status === "offline" || this.#state.status === "connecting");
     const credential = this.#credential ?? (offline ? this.#profiles.find((item) => item.profileId === this.#activeProfileId) : undefined);
@@ -19427,7 +19442,7 @@ export class MobileClient {
     const detail = this.#state.detail;
     const sessionId = this.#state.selectedId;
     if (!credential || !owner || !detail || !sessionId
-      || !this.#foreground || (this.#state.status !== "connected" && !offline)
+      || (this.#state.status !== "connected" && !offline)
       || (!offline && detail.generation !== owner.generation) || this.#state.activeProfileId !== credential.profileId
       || this.#state.node?.serverId !== credential.serverId
       || owner.server?.serverId !== credential.serverId || detail.server?.serverId !== credential.serverId) return undefined;

@@ -1302,6 +1302,7 @@ export function App() {
                   setPage("partner-directory");
                 }} /> :
                 page === "task" ? <TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
+                  allowScreenPresentation={!updates.prompt && !updates.forced}
                   readingPosition={homeReadingPosition} onReadingPositionHandled={handleReadingPosition}
                   onTaskSharing={() => {
                     setSharingSessionId(state.taskSource?.kind === "joined" ? undefined : state.selectedId);
@@ -5178,7 +5179,8 @@ interface MobileTaskTimelineFollow {
 }
 
 export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFiles, onOpenPartnerThread, onRemoteDesktop, focusComposer, onComposerFocused, onTaskSharing,
-  messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation, voiceSurfaceActive = true }: ScreenProps & {
+  messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation,
+  voiceSurfaceActive = true, allowScreenPresentation = false }: ScreenProps & {
   onBack: () => void; onHome: () => void; onNew: () => void; onFiles: (source?: MobileFilesComposerSource) => void;
   onOpenPartnerThread: (preview: NonNullable<TimelineRow["partnerPrivatePreview"]>) => void;
   onRemoteDesktop: (targetDeviceId: string) => void;
@@ -5193,6 +5195,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   onPartnerSettingsEntryConsumed?: () => void;
   homeNavigation?: TaskHomeNavigationProps;
   voiceSurfaceActive?: boolean;
+  allowScreenPresentation?: boolean;
 }) {
   useMobileTaskActivityView(state.taskSource?.kind === "joined" ? undefined : state.selectedId);
   const taskDraftProfileId = client.taskDraftProfileId();
@@ -6768,12 +6771,18 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const liveScreenSource = ordinaryReadingTask && voiceSurfaceActive && !conversationShare.active && !drawerMounted
     ? client.taskExtensionLiveScreenSource() : undefined;
   const taskLiveScreens = useMobileExtensionLiveScreens(liveScreenSource);
-  const [selectedLiveScreen, setSelectedLiveScreen] = useState<{ readonly ownerKey: string;
-    readonly screen: import("@joko/contracts").ExtensionLiveScreen }>();
-  const openedLiveScreen = selectedLiveScreen?.ownerKey === liveScreenSource?.ownerKey ? selectedLiveScreen : undefined;
+  const [selectedLiveScreen, setSelectedLiveScreen] = useState<{ readonly source: NonNullable<typeof liveScreenSource>;
+    readonly presenting: boolean; readonly screen: import("@joko/contracts").ExtensionLiveScreen }>();
+  const keepPresentation = selectedLiveScreen?.presenting && allowScreenPresentation && !conversationShare.active
+    && !drawerMounted && !partnerIdentity.partner && !headerRole.failed && (!headerRole.role || headerRole.role === "ordinary")
+    && selectedLiveScreen.source.canContinuePresentation();
+  const openedLiveScreen = (selectedLiveScreen?.presenting ? keepPresentation : selectedLiveScreen?.source.ownerKey === liveScreenSource?.ownerKey)
+    ? selectedLiveScreen : undefined;
   useEffect(() => {
-    setSelectedLiveScreen(previous => previous?.ownerKey === liveScreenSource?.ownerKey ? previous : undefined);
-  }, [liveScreenSource?.ownerKey]);
+    if (selectedLiveScreen && !openedLiveScreen) {
+      setSelectedLiveScreen(previous => previous === selectedLiveScreen ? undefined : previous);
+    }
+  }, [selectedLiveScreen, openedLiveScreen]);
   const composerEditOwnerReady = composerOwnerReady && queueEdit === undefined
     && !composerOperationPending && !conversationShare.active
     && !voice.busy && !attachmentBusy;
@@ -8964,7 +8973,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           const key = "screen:" + mobileLiveScreenKey(screen);
           return { id: `shortcut:${key}`, label: screen.name, shortcut: { icon: "screen", key }, disabled: !liveScreenSource,
             onPress: () => { if (liveScreenSource && liveScreenSource.ownerKey === client.taskHeaderSourceKey()) {
-              setSelectedLiveScreen({ ownerKey: liveScreenSource.ownerKey, screen });
+              setSelectedLiveScreen({ source: liveScreenSource, screen, presenting: false });
             } } };
         }),
         ...(partnerIdentity.partner && partnerCall ? [{ id: "partner-voice" as const, label: mobilePartnerVoiceCopy(locale).title,
@@ -10008,8 +10017,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileTaskTagsSheet visible={taskTagsVisible && state.status === "connected"} session={session}
       catalog={state.owner?.taskTagCatalog} client={client} colors={colors} locale={locale}
       onClose={() => setTaskTagsVisible(false)} />
-    {liveScreenSource && openedLiveScreen && <MobileExtensionLiveScreen key={mobileLiveScreenKey(openedLiveScreen.screen)}
-      source={liveScreenSource} screen={openedLiveScreen.screen} colors={colors} locale={locale}
+    {openedLiveScreen && <MobileExtensionLiveScreen key={JSON.stringify([openedLiveScreen.source.ownerKey, mobileLiveScreenKey(openedLiveScreen.screen)])}
+      source={openedLiveScreen.source} screen={openedLiveScreen.screen} colors={colors} locale={locale}
+      {...(state.saved.some(profile => profile.profileId === state.activeProfileId) ? { preferences: mobilePlainStorage } : {})}
+      onPresentationChange={presenting => setSelectedLiveScreen(previous => previous?.source === openedLiveScreen.source
+        && previous.screen === openedLiveScreen.screen && previous.presenting !== presenting ? { ...previous, presenting } : previous)}
       onClose={() => setSelectedLiveScreen(undefined)} />}
     </View>
     <MobileDrawer visible={drawerOpen} width={drawerWidthRef.current} backgroundColor={colors.surface}

@@ -1895,6 +1895,28 @@ describe("mobile current task delegated reads", () => {
     expect(network.readTaskHeaderRole).toHaveBeenCalledOnce();
   });
 
+  it("fences an already open plugin screen presentation to the original owner while retiring all foreground controls", async () => {
+    const { network, owner, detail } = delegatedNetwork();
+    network.extensionSettingsApi = vi.fn(() => ({}) as ReturnType<NonNullable<MobileNetwork["extensionSettingsApi"]>>);
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const source = app.taskExtensionLiveScreenSource()!;
+    expect(source.canContinuePresentation()).toBe(true);
+    source.assertCurrent();
+    app.setForeground(false);
+    expect(app.taskHeaderSourceKey()).toBeUndefined();
+    expect(app.taskExtensionLiveScreenSource()).toBeUndefined();
+    expect(() => source.assertCurrent()).toThrow("live-screen task changed");
+    expect(source.canContinuePresentation()).toBe(true);
+    owner.devices[0]!.revoked = true;
+    expect(source.canContinuePresentation()).toBe(false);
+    owner.devices[0]!.revoked = false;
+    owner.sessions[0]!.nativeBinding!.runtimeGeneration = 2n;
+    detail.sessions[0]!.nativeBinding!.runtimeGeneration = 2n;
+    expect(source.canContinuePresentation()).toBe(false);
+    expect(network.extensionSettingsApi).toHaveBeenCalledOnce();
+  });
+
   it("reads the original runtime handoff from the active task and retires a late preview", async () => {
     const { network } = delegatedNetwork();
     const response = create(RuntimeHandoffInspectionSchema, { preview: "Visible history from this task", characters: 30, consumed: true });

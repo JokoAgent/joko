@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, TextInput, View,
   type GestureResponderEvent, type LayoutRectangle
@@ -10,8 +10,10 @@ import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
 import { mobileRadius } from "./mobile-surface-style";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import type { MobilePlainStorageDriver } from "./connection-storage";
 import { AppState } from "./mobile-app-state";
-import { mobileLiveScreenKey, type MobileTaskLiveScreenSource } from "./mobile-extension-live-screens";
+import { mobileLiveScreenKey, type MobileTaskLiveScreenSource, usePluginScreenPresentationPreference } from "./mobile-extension-live-screens";
+import { MobilePluginScreenPresentation, type PluginScreenPresentationStatus } from "./MobilePluginScreenPresentation";
 
 type ScreenEvent = MessageInitShape<typeof ExtensionLiveScreenInputSchema>;
 type TouchPhase = "down" | "move" | "up" | "cancel";
@@ -25,13 +27,17 @@ interface ScreenStream {
   writing: boolean;
   sequence: bigint;
   geometryRevision: number;
+  presentation: "off" | "ready" | "active";
+  transition?: ReturnType<typeof setTimeout> | undefined;
 }
 
-export function MobileExtensionLiveScreen({ source, screen, locale, colors, onClose }: {
+export function MobileExtensionLiveScreen({ source, screen, locale, colors, preferences, onPresentationChange, onClose }: {
   readonly source: MobileTaskLiveScreenSource;
   readonly screen: ExtensionLiveScreen;
   readonly locale: MobileSupportedLocale;
   readonly colors: MobileInteractionSheetColors;
+  readonly preferences?: Pick<MobilePlainStorageDriver, "getItem" | "setItem">;
+  readonly onPresentationChange?: (active: boolean) => void;
   readonly onClose: () => void;
 }) {
   const zh = locale.startsWith("zh");
@@ -45,13 +51,27 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
   const closing = useRef<Promise<void>>(Promise.resolve());
   const touches = useRef(new Set<number>());
   const key = mobileLiveScreenKey(screen);
-  const identity = useRef({ source, screen });
-  identity.current = { source, screen };
+  const supportsPresentation = !!MobilePluginScreenPresentation && !!onPresentationChange;
+  const pip = usePluginScreenPresentationPreference(source.presentationScope, key, supportsPresentation ? preferences : undefined);
+  const [manualStart, setManualStart] = useState(false);
+  const [presentationFailed, setPresentationFailed] = useState(false);
+  const identity = useRef({ source, screen, onPresentationChange });
+  identity.current = { source, screen, onPresentationChange };
+
+  const releasePresentation = (active: ScreenStream) => {
+    clearTimeout(active.transition);
+    if (active.presentation === "off") return;
+    active.presentation = "off";
+    if (stream.current === active) identity.current.onPresentationChange?.(false);
+  };
+  const mayPresent = (active: ScreenStream) => active.presentation !== "off" && active.lease?.control === false
+    && active.source.canContinuePresentation();
 
   useEffect(() => {
     const owner = identity.current.source, selection = identity.current.screen;
     const active: ScreenStream = {
-      controller: new AbortController(), source: owner, pending: [], frameReady: false, writing: false, sequence: 0n, geometryRevision: 0
+      controller: new AbortController(), source: owner, pending: [], frameReady: false, writing: false, sequence: 0n,
+      geometryRevision: 0, presentation: "off"
     };
     const { signal } = active.controller;
     const previous = closing.current;
@@ -59,7 +79,8 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
     touches.current.clear();
     const current = () => {
       signal.throwIfAborted();
-      owner.assertCurrent();
+      if (active.presentation === "off") owner.assertCurrent();
+      else if (!mayPresent(active)) throw new Error("The screen presentation changed.");
     };
     const run = (async () => {
       try {
@@ -106,16 +127,32 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
         if (!signal.aborted) { setFailed(true); setDisplay(undefined); }
       } finally {
         active.controller.abort();
+        releasePresentation(active);
         if (active.lease?.leaseId) {
           await owner.api.closeExtensionLiveScreen({ leaseId: active.lease.leaseId }, { timeoutMs: 4_000 }).catch(() => undefined);
         }
       }
     })();
     const subscription = AppState.addEventListener("change", value => {
-      if (value !== "active") active.controller.abort();
+      if (value === "active") { clearTimeout(active.transition); active.transition = undefined; return; }
+      if (!mayPresent(active)) {
+        active.controller.abort();
+        setDisplay(undefined);
+        releasePresentation(active);
+        return;
+      }
+      if (value === "background" && active.presentation === "ready" && !active.transition) {
+        active.transition = setTimeout(() => {
+          if (signal.aborted || active.presentation === "active") return;
+          active.controller.abort();
+          setDisplay(undefined);
+          releasePresentation(active);
+        }, 4_000);
+      }
     });
     return () => {
       active.controller.abort();
+      clearTimeout(active.transition);
       subscription.remove();
       closing.current = run;
       if (stream.current === active) stream.current = undefined;
@@ -123,7 +160,13 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
   }, [source.ownerKey, key, settings]);
 
   const restart = (control: boolean, video?: { fps?: number; quality?: string }) => {
-    stream.current?.controller.abort();
+    if (stream.current) {
+      stream.current.controller.abort();
+      releasePresentation(stream.current);
+    }
+    if (control) pip.change(false, false);
+    setManualStart(false);
+    setPresentationFailed(false);
     setDisplay(undefined);
     setFailed(false);
     setTyped("");
@@ -168,6 +211,34 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
     })();
   };
   const lease = display?.lease;
+  const presentation = supportsPresentation && pip.enabled && !!lease?.video && !lease.control;
+  const instance = useMemo(() => presentation ? { lease } : undefined, [presentation, lease]);
+  const latestInstance = useRef(instance);
+  latestInstance.current = instance;
+  const presentationStatus = (leaseId: string, status: PluginScreenPresentationStatus) => {
+    const active = stream.current;
+    if (!instance || latestInstance.current !== instance || !active || active.controller.signal.aborted
+      || !lease || lease.leaseId !== leaseId || active.lease !== lease) return;
+    if ((status === "ready" || status === "active") && active.source.canContinuePresentation()) {
+      if (status === "active") clearTimeout(active.transition);
+      if (active.presentation === "off") identity.current.onPresentationChange?.(true);
+      active.presentation = status;
+      return;
+    }
+    latestInstance.current = undefined;
+    releasePresentation(active);
+    pip.change(false, false);
+    setManualStart(false);
+    setPresentationFailed(status === "failed");
+    try {
+      if (AppState.currentState !== "active") throw new Error("No inline presentation.");
+      active.source.assertCurrent();
+    } catch {
+      active.controller.abort();
+      setDisplay(undefined);
+      onClose();
+    }
+  };
   const width = display && layout ? Math.min(layout.width, layout.height * display.ratio) : 0;
   const height = display ? width / display.ratio : 0;
   const touch = (phase: TouchPhase, event: GestureResponderEvent) => {
@@ -208,13 +279,26 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
         {action(zh ? "自动" : "Auto", () => restart(lease.control, { quality: "auto" }), settings.quality === "auto")}
         {action(zh ? "省流" : "Data saver", () => restart(lease.control, { quality: "saver" }), settings.quality === "saver")}
         {action(zh ? "高清" : "HD", () => restart(lease.control, { quality: "hd" }), settings.quality === "hd")}
+        {supportsPresentation && !presentation && action(zh ? "启用画中画" : "Enable Picture in Picture", () => {
+          setPresentationFailed(false);
+          pip.change(true);
+          if (lease.control) restart(false);
+          setShowSettings(false);
+        })}
       </View>}
+      {presentationFailed && <Text accessibilityRole="alert" style={{ color: colors.ink }}>
+        {zh ? "无法启动画中画。可在此继续观看。" : "Picture in Picture is unavailable. Continue watching here."}
+      </Text>}
       <View style={styles.viewport} onLayout={event => setLayout(event.nativeEvent.layout)}>
         {display ? <View collapsable={false} onTouchStart={event => touch("down", event)}
           onTouchMove={event => touch("move", event)} onTouchEnd={event => touch("up", event)} onTouchCancel={event => touch("cancel", event)}
           style={{ width, height, overflow: "hidden", borderRadius: Math.min(width, height) * display.lease.cornerRadius }}>
           <View pointerEvents="none" style={styles.frame}>
-            <Image accessibilityLabel={screen.name} resizeMode="stretch" source={{ uri: display.uri }} fadeDuration={0} style={styles.frame} />
+            {presentation && MobilePluginScreenPresentation ? <MobilePluginScreenPresentation key={display.lease.leaseId}
+              accessibilityLabel={screen.name} style={styles.frame}
+              sample={{ leaseId: display.lease.leaseId, uri: display.uri, start: manualStart }}
+              onPresentation={({ nativeEvent }) => presentationStatus(nativeEvent.leaseId, nativeEvent.status)} />
+              : <Image accessibilityLabel={screen.name} resizeMode="stretch" source={{ uri: display.uri }} fadeDuration={0} style={styles.frame} />}
           </View>
         </View> : failed ? <View style={styles.failure}>
           <Text accessibilityRole="alert" style={{ color: colors.ink }}>{zh ? "插件屏幕已断开。" : "The plugin screen disconnected."}</Text>
@@ -222,7 +306,16 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
         </View> : <ActivityIndicator color={colors.accent} accessibilityLabel={zh ? "正在打开屏幕" : "Opening screen"} />}
       </View>
       {lease && <View style={[styles.controls, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-        {action(lease.control ? (zh ? "结束控制" : "Stop controlling") : (zh ? "控制屏幕" : "Control screen"),
+        {presentation ? <>
+          <Text style={{ color: colors.muted }}>{zh ? "离开应用时自动进入画中画，仅可观看" : "Automatic Picture in Picture · View only"}</Text>
+          {action(zh ? "立即进入" : "Start now", () => setManualStart(true), manualStart)}
+          {action(zh ? "关闭画中画" : "Turn off Picture in Picture", () => {
+            latestInstance.current = undefined;
+            if (stream.current) releasePresentation(stream.current);
+            pip.change(false);
+            setManualStart(false);
+          })}
+        </> : action(lease.control ? (zh ? "结束控制" : "Stop controlling") : (zh ? "控制屏幕" : "Control screen"),
           () => restart(!lease.control))}
         {lease.control && lease.buttons.map(button => <View key={button.buttonId}>
           {action(button.label, () => send({ event: { case: "buttonId", value: button.buttonId } }))}

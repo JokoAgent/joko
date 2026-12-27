@@ -17,6 +17,8 @@ import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobileObjectiveApi } from "./mobile-objective";
 import type { MobileCollaborationApi } from "./mobile-collaboration";
 import { PermissionMode, RuntimeHandoffInspectionSchema } from "@joko/contracts";
+import { ExtensionLiveScreenLeaseSchema, ExtensionLiveScreenSchema, WatchExtensionLiveScreenResponseSchema } from "@joko/contracts";
+import type { MobileTaskLiveScreenSource } from "./mobile-extension-live-screens";
 import type { MobileObjectiveSheetProps } from "./MobileObjectiveSheet";
 import type { MobileTaskHeader } from "./MobileTaskHeader";
 import type { MobileContextSheet } from "./MobileContextSheet";
@@ -82,6 +84,8 @@ let objectiveSheet: MobileObjectiveSheetProps;
 let activeObjectiveApi: MobileObjectiveApi | undefined;
 let activeCollaborationApi: MobileCollaborationApi | undefined;
 let activeInputHandoffApi: import("./mobile-input-handoff").MobileInputHandoffApi | undefined;
+let pluginScreenSource: MobileTaskLiveScreenSource | undefined;
+let notifyPresentation: ((status: string) => void) | undefined;
 let providerUsage: MobileProviderUsageTransport | undefined;
 let taskRole: "ordinary" | "lead" | "worker" | undefined = "ordinary";
 let root: Root;
@@ -173,6 +177,7 @@ const client = new Proxy({
   taskObjectiveApi: () => current ? activeObjectiveApi : undefined,
   taskCollaborationApi: () => current ? activeCollaborationApi : undefined,
   taskInputHandoffApi: () => current ? activeInputHandoffApi : undefined,
+  taskExtensionLiveScreenSource: () => pluginScreenSource,
   taskCatalogMentionControls: () => undefined, taskTimelineRows: () => empty,
   partnerConversationTransport: () => activePartner ? { ownerKey: "private-task", sessionId: "session" }
     : ordinaryTimelineTransportKey && renderedState.status === "connected" ? { ownerKey: ordinaryTimelineTransportKey, sessionId: "session" } : undefined,
@@ -267,6 +272,12 @@ beforeAll(async () => {
   vi.doMock("./MobileRuntimeCommandPalette", () => ({ MobileRuntimeCommandPalette: (_props: ComponentProps<typeof MobileRuntimeCommandPalette>) => { palette = _props; return null; } }));
   vi.doMock("./MobileFilesToolbar", () => ({ MobileFilesToolbar: (props: { onQueryChange(value: string): void }) => { filesToolbar = props; return null; } }));
   vi.doMock("./MobileInputHandoffPanel", () => ({ MobileInputHandoffPanel: (props: { api: import("./mobile-input-handoff").MobileInputHandoffApi }) => createElement("div", { "data-input-handoff-owner": props.api.ownerKey }, "Owner input handoff") }));
+  vi.doMock("./MobilePluginScreenPresentation", () => ({ MobilePluginScreenPresentation: (props: {
+    sample: { leaseId: string }; onPresentation(event: { nativeEvent: { leaseId: string; status: string } }): void;
+  }) => {
+    notifyPresentation = status => props.onPresentation({ nativeEvent: { leaseId: props.sample.leaseId, status } });
+    return createElement("div", { "data-plugin-screen": props.sample.leaseId });
+  } }));
   const screens = ["MobileSharedConnectionScreen", "MobileFileTextPreview", "MobileFilesPreviewPager", "MobileTimelineImage", "MobileNativeIntentNotice", "MobilePhotoLibrarySheet", "MobileThinkingCard", "MobileWorkGroupCard", "MobilePlanCard", "MobileAudioMetadataCard", "MobileToolCallCard", "MobileDelegatedTaskCard", "MobileDrawer", "MobileTaskDerivationSheet", "MobileMessageRewindSheet", "MobileSessionDerivationMarker", "MobileComposerAtomSheet", "MobileCommandHelpSheet", "MobileQuoteSelectionSheet", "MobileRuntimeControlsSheet", "MobileNativeTreeSheet", "MobileSessionMentionSheet", "MobileWorkspaceMentionSheet", "MobileCatalogMentionSheet", "MobileConversationShareBar", "MobileConversationShareRenderer", "MobileImageLightbox", "MobileMediaPlayer", "MobilePdfViewer", "MobileModelViewer", "MobileOfflineNotice", "MobileAutomationsScreen", "MobilePartnersScreen", "MobilePartnerDirectoryScreen", "MobilePartnerWorkingStatus", "MobilePartnerProfileSheet", "MobilePartnerResourcesScreen", "MobileExtensionsScreen", "MobileFilesBrowser", "MobileSettingsScreen", "MobileRemoteDesktopScreen", "MobileUpdateSurface"];
   for (const name of screens) vi.doMock(`./${name}`, () => new Proxy({}, {
     get: (_object, key) => key === "then" ? undefined : key === "MobileFilesPreviewPager" ? surface : () => null,
@@ -331,6 +342,7 @@ beforeEach(async () => {
   sendFollowSourceKey = undefined; sendFollowPresentationKey = undefined; ordinaryTimelineTransportKey = undefined;
   activePartner = undefined; taskReadFailed = false; renderedState = state; privateDirectory.mockClear(); openPrivateThread.mockClear();
   activeObjectiveApi = undefined;
+  pluginScreenSource = undefined; notifyPresentation = undefined;
   activeCollaborationApi = undefined; activeInputHandoffApi = undefined; providerUsage = undefined; taskRole = "ordinary";
   drafts.save(identity, plainTextMobileComposerDraft("/an arguments")); await drafts.flush(identity);
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
@@ -350,6 +362,54 @@ async function render(assertPalette = true): Promise<void> {
   await act(async () => {});
   if (assertPalette) { expect(input.editable).toBe(true); expect(input.selection).toEqual({ start: 3, end: 3 }); expect(palette.visible).toBe(true); expect(palette.checkingDraft).toBe(false); }
 }
+
+it("keeps a confirmed plugin screen presentation on the original task only until its authority retires", async () => {
+  const screen = create(ExtensionLiveScreenSchema, { extensionId: "device", extensionRevision: { value: 4n },
+    screenId: "phone", name: "Phone display", extensionName: "Device" });
+  const leaseId = "extension_screen_" + "c".repeat(32);
+  const open = vi.fn(async () => ({ lease: create(ExtensionLiveScreenLeaseSchema, { leaseId, sessionId: "session",
+    screen, width: 100, height: 150, control: false, video: { fps: 30, quality: "auto" } }) }));
+  const close = vi.fn(async () => ({ closed: true }));
+  const list = vi.fn(async () => ({ screens: [screen] }));
+  async function* watch(_request: unknown, { signal }: { signal: AbortSignal }) {
+    yield create(WatchExtensionLiveScreenResponseSchema, { mediaType: "image/png", frame: Uint8Array.of(1, 2, 3),
+      width: 100, height: 150, geometryRevision: 1 });
+    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  }
+  const ownerKey = sendFollowSourceKey = "plugin-screen-owner";
+  const mayPresent = vi.fn(() => true);
+  pluginScreenSource = { ownerKey, sessionId: "session", generation: 7n, presentationScope: ownerKey,
+    canContinuePresentation: mayPresent,
+    assertCurrent() { if (sendFollowSourceKey !== ownerKey) throw new Error("Retired foreground owner"); },
+    api: { listExtensionLiveScreens: list, openExtensionLiveScreen: open, closeExtensionLiveScreen: close,
+      watchExtensionLiveScreen: watch } as unknown as MobileTaskLiveScreenSource["api"] };
+  const show = (foreground: boolean) => root.render(cloneElement(taskScreen(), {
+    voiceSurfaceActive: foreground, allowScreenPresentation: true
+  }));
+  await act(async () => show(true));
+  await act(async () => header.actions.find(item => item.label === "Phone display")!.onPress());
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session", expectedSessionGeneration: 7n,
+    screenId: "phone", expectedRevision: screen.extensionRevision, control: false }), expect.anything());
+  for (const text of ["Display settings", "Enable Picture in Picture"]) {
+    await act(async () => Array.from(host.querySelectorAll("button")).find(item => item.textContent === text)!.click());
+  }
+  await act(async () => notifyPresentation!("ready"));
+  await act(async () => {
+    changeNativeAppStatus("inactive");
+    sendFollowSourceKey = undefined; taskRole = undefined; pluginScreenSource = undefined;
+    changeNativeAppStatus("background"); show(false);
+  });
+  await act(async () => notifyPresentation!("active"));
+  expect(header.actions.some(item => item.label === "Phone display")).toBe(false);
+  expect(host.querySelector("[data-plugin-screen]")?.getAttribute("data-plugin-screen")).toBe(leaseId);
+  expect(close).not.toHaveBeenCalled();
+  mayPresent.mockReturnValue(false);
+  await act(async () => show(false));
+  expect(host.querySelector("[data-plugin-screen]")).toBeNull();
+  expect(close).toHaveBeenCalledWith({ leaseId }, expect.anything());
+  expect(list).toHaveBeenCalledOnce();
+  expect(open).toHaveBeenCalledOnce();
+});
 
 it("protects the task loading, live and retry text only while a wallpaper is visible", async () => {
   taskReadFailed = true;

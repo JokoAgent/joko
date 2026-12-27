@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Execute the actual receiver and clipboard budgets on macOS. Only receiver SDK
 // imports are replaced; production state machines and limits are unchanged.
@@ -26,6 +27,12 @@ try {
   writeFileSync(input, numbers + "\n" + clipboard + "\n" + source + "\n" + fixture);
   execFileSync("xcrun", ["swiftc", "-parse-as-library", input, "-o", executable], { stdio: "inherit" });
   execFileSync(executable, [], { stdio: "inherit" });
+  const imageChecks = join(directory, "plugin-screen-image-tests");
+  execFileSync("xcrun", ["swiftc", "-parse-as-library",
+    fileURLToPath(new URL("../modules/joko-remote-presentation/ios/PluginScreenImage.swift", import.meta.url)),
+    fileURLToPath(new URL("./fixtures/plugin-screen-images.swift", import.meta.url)), "-o", imageChecks
+  ], { stdio: "inherit" });
+  execFileSync(imageChecks, [], { stdio: "inherit" });
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
