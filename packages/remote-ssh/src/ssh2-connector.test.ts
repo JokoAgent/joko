@@ -500,6 +500,24 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     } finally { await connection.close(); }
   });
 
+  it("transfers the full 100 MiB delivery over SSH without changing the general file limit", { timeout: 60_000 }, async () => {
+    const source = Buffer.alloc(100 * 1024 * 1024);
+    source[0] = 123;
+    source[source.length - 1] = 234;
+    const server = await startSshServer({ deliveryFile: source });
+    const connection = await connect(server.port);
+    try {
+      const files = connection.files!, path = "/project/report.bin";
+      const expected = await files.stat(path);
+      expect(expected.size).toBe(source.length);
+      await expect(files.read({ path, maximumBytes: expected.size })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      const bytes = await files.read({ path, maximumBytes: expected.size,
+        delivery: { root: "/project", expected, assertCurrent() {} } });
+      expect(bytes.byteLength).toBe(source.length);
+      expect(source.equals(bytes)).toBe(true);
+    } finally { await connection.close(); }
+  });
+
   it("uses a real SFTP subsystem for bounded atomic workspace file operations", { timeout: 15_000 }, async () => {
     const server = await startSshServer();
     const connection = await connect(server.port);
@@ -868,6 +886,7 @@ async function startSshServer(options: {
   holdProcess?: (accept: () => ServerChannel) => void;
   holdSftpLstat?: (path: string) => boolean;
   onSftpRemove?: (path: string) => void;
+  deliveryFile?: Buffer;
 } = {}): Promise<TestSshServer> {
   const commands: string[] = [];
   const terminalChannels: ServerChannel[] = [];
@@ -965,7 +984,7 @@ async function startSshServer(options: {
           }
           echoProcess(stream);
         });
-        session.on("sftp", (acceptSftp) => installMemorySftp(acceptSftp(), options.holdSftpLstat, options.onSftpRemove));
+        session.on("sftp", (acceptSftp) => installMemorySftp(acceptSftp(), options.holdSftpLstat, options.onSftpRemove, options.deliveryFile));
       });
       client.on("tcpip", (acceptForward, reject, info) => {
         if (
@@ -1045,13 +1064,17 @@ interface MemoryHandle {
   sent?: boolean;
 }
 
-function installMemorySftp(sftp: SFTPWrapper, holdLstat?: (path: string) => boolean, onRemove?: (path: string) => void): void {
+function installMemorySftp(sftp: SFTPWrapper, holdLstat?: (path: string) => boolean, onRemove?: (path: string) => void, deliveryFile?: Buffer): void {
   const { OPEN_MODE, STATUS_CODE } = ssh2.utils.sftp;
   const files = new Map<string, MemoryFile>([[
     "/",
     { kind: "directory", content: Buffer.alloc(0), mode: 0o700, modifiedAt: Date.now() }
   ]]);
   const handles = new Map<number, MemoryHandle>();
+  if (deliveryFile) {
+    files.set("/project", { kind: "directory", content: Buffer.alloc(0), mode: 0o700, modifiedAt: Date.now() });
+    files.set("/project/report.bin", { kind: "file", content: deliveryFile, mode: 0o600, modifiedAt: Date.now() });
+  }
   let nextHandle = 1;
   const okay = (requestId: number): void => sftp.status(requestId, STATUS_CODE.OK);
   const missing = (requestId: number): void => sftp.status(requestId, STATUS_CODE.NO_SUCH_FILE);
