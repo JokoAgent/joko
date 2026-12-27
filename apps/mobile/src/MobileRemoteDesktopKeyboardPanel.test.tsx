@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { RemoteDesktopCapabilitiesSchema } from "@joko/contracts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileRemoteDesktopKeyboardPanel, MobileRemoteDesktopShortcutTools, type MobileRemoteDesktopKeyboardController } from "./MobileRemoteDesktopKeyboardPanel";
 import { MobileKeyboardAvoidingView } from "./MobileKeyboardAvoidingView";
 import { MOBILE_SUPPORTED_LOCALES, type MobileSupportedLocale } from "./mobile-locale-preference";
@@ -29,7 +29,12 @@ vi.mock("react-native", async () => {
 });
 const colors = { background: "#fafafa", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00" };
 const roots: Root[] = [];
-afterEach(() => { for (const root of roots.splice(0)) act(() => root.unmount()); viewport.width = 390; viewport.height = 844; });
+beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  vi.unstubAllGlobals();
+  viewport.width = 390; viewport.height = 844;
+});
 function mount(locale: MobileSupportedLocale = "en") {
   const host = document.createElement("div"), root = createRoot(host); roots.push(root);
   const grant = Object.freeze({ id: 1, occurrence: 1 });
@@ -51,6 +56,17 @@ function mouse(host: HTMLElement, label: string, event: "mousedown" | "mouseup")
   act(() => button(host, label).dispatchEvent(new MouseEvent(event, { bubbles: true })));
 }
 describe("Mobile actual computer keyboard panel", () => {
+  it("shows right modifiers only for an extended keyboard host and latches on-screen Caps Lock locally", () => {
+    const view = mount();
+    expect(view.host.querySelector('[aria-label="Control R"]')).toBeNull();
+    act(() => button(view.host, "Caps Lock").click());
+    expect(view.controller.toggleKeyboardModifier).toHaveBeenCalledWith("CapsLock");
+    view.render({ capabilities: { ...view.snapshot.capabilities!, extendedKeys: true }, keyboardCapsLock: true });
+    for (const [label, code] of [["Control R", "ControlRight"], ["Shift R", "ShiftRight"], ["Option R", "AltRight"], ["Command R", "MetaRight"]] as const) {
+      act(() => button(view.host, label).click());
+      expect(view.controller.toggleKeyboardModifier).toHaveBeenCalledWith(code);
+    }
+  });
   it.each(MOBILE_SUPPORTED_LOCALES)("renders both modes/pages, modifier combo and platform shortcuts in %s", locale => {
     const view = mount(locale), copy = mobileRemoteDesktopCopy(locale);
     act(() => button(view.host, copy.inputMethod).click()); expect(view.controller.selectKeyboardMode).toHaveBeenCalledWith("inputMethod");

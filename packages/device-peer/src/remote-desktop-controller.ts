@@ -1,4 +1,4 @@
-import { isRemoteDesktopClipboardVersion } from "@joko/contracts";
+import { isRemoteDesktopClipboardVersion, remoteDesktopKeyCodes } from "@joko/contracts";
 import type { RemoteDesktopHostIceServer } from "./remote-desktop-ice-config.js";
 import {
   REMOTE_DESKTOP_FRAME_INTERVAL_MS,
@@ -144,6 +144,7 @@ interface ActiveRemoteDesktopLease {
   readonly sourceDisplayId: string;
   display: RemoteDesktopLease["display"];
   readonly canControl: boolean;
+  readonly extendedKeys: boolean;
   readonly displayModes: boolean;
   readonly resolutionRestore: boolean;
   readonly viewerDisplay: boolean;
@@ -580,6 +581,10 @@ export class RemoteDesktopController {
     if (this.#displayModePending) throw new Error("REMOTE_DESKTOP_DISPLAY_BUSY");
     if (!active.controlling) throw new Error("REMOTE_DESKTOP_VIEW_ONLY");
     if (sequence <= active.sequence) return;
+    if (!active.extendedKeys && request.events.some(event =>
+      event.kind === "key" && !remoteDesktopKeyCodes().includes(event.code))) {
+      throw new Error("INVALID_REMOTE_DESKTOP_REQUEST");
+    }
     active.sequence = sequence;
     if (active.handoff) {
       // DataChannel delivery is ordered, but source authority validation is
@@ -887,6 +892,7 @@ export class RemoteDesktopController {
         display: Object.freeze({ ...display, ...(handoff ? { width: handoff.width, height: handoff.height, name: handoff.app } : {}) }),
         ...(handoff ? { handoff } : {}),
         canControl: capabilities.canControl,
+        extendedKeys: !handoff && capabilities.extendedKeys === true,
         displayModes: !handoff && capabilities.displayModes,
         resolutionRestore: !handoff && capabilities.resolutionRestore,
         viewerDisplay: !handoff && capabilities.viewerDisplay,

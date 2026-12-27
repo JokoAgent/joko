@@ -1,6 +1,6 @@
 import { mobileRadius } from "./mobile-surface-style";
 import type { MobileRemoteDesktopViewerCommand } from "./remote-desktop-controller";
-import { REMOTE_DESKTOP_ICE_LIMITS } from '@joko/contracts';
+import { REMOTE_DESKTOP_ICE_LIMITS, remoteDesktopKeyCodes } from '@joko/contracts';
 
 export const RTC_NETWORK = Object.freeze({
   ...REMOTE_DESKTOP_ICE_LIMITS,
@@ -13,15 +13,7 @@ export const RTC_NETWORK = Object.freeze({
   retryMs: Object.freeze([1_000, 3_000, 8_000])
 });
 
-export const MOBILE_REMOTE_DESKTOP_KEY_CODES = Object.freeze([
-  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
-  ..."0123456789".split("").map((key) => `Digit${key}`),
-  ...Array.from({ length: 12 }, (_value, index) => `F${index + 1}`),
-  "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End",
-  "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft",
-  "ControlLeft", "AltLeft", "MetaLeft", "Minus", "Equal", "BracketLeft", "BracketRight",
-  "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash"
-]);
+export const MOBILE_REMOTE_DESKTOP_KEY_CODES = remoteDesktopKeyCodes();
 
 export function remoteDesktopViewerHtml(surface: string, foreground: string, nativeMedia = false): string {
   const background = color(surface, "#15191d");
@@ -41,7 +33,7 @@ export function remoteDesktopViewerHtml(surface: string, foreground: string, nat
   </style></head><body><div id="stage"><div id="bg"><canvas id="bg-canvas"></canvas></div><img id="image" alt=""><video id="video" autoplay muted playsinline></video><div id="cursor"><img id="cursor-image" alt=""></div></div>
   <div id="mouse-buttons">${(["left", "right"] as const).map((button) => `<button type="button" id="mouse-${button}" class="mouse-button" aria-pressed="false"><svg viewBox="0 0 24 32" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="2" width="18" height="28" rx="9"/><path d="M12 2v12M3 14h18"/><path d="${button === "left" ? "M11 3C6 3 4 6 4 10v3h7Z" : "M13 3c5 0 7 3 7 7v3h-7Z"}" fill="currentColor" stroke="none"/></svg></button>`).join("")}<button type="button" id="mouse-wheel"><span aria-hidden="true">▴</span><svg id="mouse-wheel-grip" viewBox="0 0 20 34" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="1" width="18" height="32" rx="8"/><path d="M3 10h14M2 17h16M3 24h14"/></svg><span aria-hidden="true">▾</span></button></div>
   <textarea id="keyboard" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Keyboard"></textarea><script>
-const net=${JSON.stringify(RTC_NETWORK)},validKeys=new Set(${JSON.stringify(MOBILE_REMOTE_DESKTOP_KEY_CODES)}),nativeMedia=${nativeMedia === true};
+const net=${JSON.stringify(RTC_NETWORK)},validKeys=new Set(${JSON.stringify(remoteDesktopKeyCodes(true))}),nativeMedia=${nativeMedia === true};
 ${VIEWER_SCRIPT}
 </script></body></html>`;
 }
@@ -70,6 +62,7 @@ const VIEWER_SCRIPT = String.raw`
   let congestionAt=null,integerScroll=false;
   const pointers=new Map();let cx=.5,cy=.5,composing=false,keyboardEnabled=false;
   const heldKeyCodes=new Set();
+  let extendedKeys=false,macKeyboard=false;
   const heldMouse=new Map(),mouseControlHandlers=new Map();let showMouseButtons=false,nativeMouseControls=false,wheelY=null;
   let nativeTouchpad=null,fitToInsets=false,topInset=0,bottomInset=0,cursorNeedsEntry=true;
   let bgContext=null,bgRects=null,bgAxis='x',bgDpr=1,bgDrawFrame=null,bgLoopFrame=null;
@@ -276,8 +269,15 @@ const VIEWER_SCRIPT = String.raw`
   function keyboardKey(code){if(!keyboardEnabled||!control)return;queue({kind:'key',code,down:true});queue({kind:'key',code,down:false});flush();}
   function commitKeyboard(){if(!keyboardEnabled||!control||composing)return;const text=keyboard.value.replace(sentinel,'');if(text){for(let index=0;index<text.length;index+=4096)queue({kind:'text',text:text.slice(index,index+4096)});flush();}resetKeyboard();}
   keyboard.addEventListener('compositionstart',()=>{composing=true;});keyboard.addEventListener('compositionend',()=>{composing=false;commitKeyboard();});keyboard.addEventListener('input',event=>{if(!event.isComposing)commitKeyboard();});keyboard.addEventListener('beforeinput',event=>{if(composing||event.isComposing)return;if(event.inputType==='deleteContentBackward'){event.preventDefault();keyboardKey('Backspace');}else if(event.inputType==='insertLineBreak'||event.inputType==='insertParagraph'){event.preventDefault();keyboardKey('Enter');}});
-  const normalizedKey=code=>/^(Shift|Control|Alt|Meta)Right$/.test(code)?code.replace(/Right$/,'Left'):code;
+  const normalizedKey=code=>!extendedKeys&&/^(Shift|Control|Alt|Meta)Right$/.test(code)?code.replace(/Right$/,'Left'):!extendedKeys&&code==='CapsLock'?null:code;
+  function tapMacCapsLock(event){
+    if(!control||!macKeyboard||!extendedKeys||event.code!=='CapsLock'||mouseButtons.contains(event.target))return false;
+    event.preventDefault();
+    if(!event.repeat){queue({kind:'key',code:event.code,down:true});queue({kind:'key',code:event.code,down:false});}
+    return true;
+  }
   document.addEventListener('keydown',event=>{
+    if(tapMacCapsLock(event))return;
     const code=normalizedKey(event.code);
     if(!control||!validKeys.has(code)||mouseButtons.contains(event.target))return;
     const localText=keyboardEnabled&&document.activeElement===keyboard&&!event.ctrlKey&&!event.metaKey&&!event.altKey
@@ -286,6 +286,7 @@ const VIEWER_SCRIPT = String.raw`
     event.preventDefault();heldKeyCodes.add(event.code);queue({kind:'key',code,down:true});
   });
   document.addEventListener('keyup',event=>{
+    if(tapMacCapsLock(event))return;
     if(!heldKeyCodes.delete(event.code)||!control)return;
     event.preventDefault();queue({kind:'key',code:normalizedKey(event.code),down:false});
   });
@@ -319,6 +320,7 @@ const VIEWER_SCRIPT = String.raw`
         try{dc.send(wire);}catch{post({type:'channelReply',attemptId,reply:{type:'reply',id:request.id,ok:false,error:'REMOTE_DESKTOP_REQUEST_RESULT_UNKNOWN'}});}break;
       }
       case'init':
+        extendedKeys=message.extendedKeys===true;macKeyboard=message.macKeyboard===true;
         release();showMouseButtons=false;nativeMouseControls=false;updateMouseButtons();nativeAttempt=null;hideNativeVideo();cursorOverlay=message.cursorOverlay===true;resetCursor();pending=[];sending=false;congestionAt=null;
         clearInputTimer();control=false;controlGeneration=0;integerScroll=message.integerScroll===true;
         seq=Number.isSafeInteger(message.sequenceBase)&&message.sequenceBase>=0?message.sequenceBase:0;

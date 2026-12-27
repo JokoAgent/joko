@@ -187,7 +187,8 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
         });
       }
       const viewerMessage = message.type === "init"
-        ? { ...message, integerScroll: controller.snapshot.capabilities?.platform === "darwin" }
+        ? { ...message, integerScroll: controller.snapshot.capabilities?.platform === "darwin",
+          extendedKeys: controller.snapshot.capabilities?.extendedKeys === true, macKeyboard: Platform.OS === "ios" }
         : message;
       webView.current?.injectJavaScript(remoteDesktopViewerCommand(viewerMessage));
     });

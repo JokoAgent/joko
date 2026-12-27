@@ -975,7 +975,9 @@ func handoffDetectQr(_ data: Data) -> [[String: Any]] {
   guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return [] }
   var found: [[String: Any]] = []
   var seen = Set<String>()
-  for case let code as VNBarcodeObservation in request.results ?? [] {
+  // Older Vision SDKs expose the untyped observation array here.
+  let observations: [VNObservation] = request.results ?? []
+  for case let code as VNBarcodeObservation in observations {
     guard let text = code.payloadStringValue, !text.isEmpty, text.utf16.count <= 2048, seen.insert(text).inserted else { continue }
     let box = code.boundingBox
     found.append(["text": text, "box": [Double(box.minX), Double(1 - box.maxY), Double(box.width), Double(box.height)]])
@@ -1190,6 +1192,7 @@ if inputArguments == ["--away-guard"] {
 let source = CGEventSource(stateID: .privateState)
 let keyMetadataSource = CGEventSource(stateID: .privateState)
 var keys = Set<CGKeyCode>()
+var remoteModifiers = RemoteKeyboardModifiers()
 var buttons = Set<Int>()
 var location = CGPoint.zero
 var lastSeen = Date()
@@ -1206,26 +1209,26 @@ let keyCodes: [String: CGKeyCode] = [
   "BracketLeft":33,"KeyI":34,"KeyP":35,"Enter":36,"KeyL":37,"KeyJ":38,"Quote":39,"KeyK":40,
   "Semicolon":41,"Backslash":42,"Comma":43,"Slash":44,"KeyN":45,"KeyM":46,"Period":47,
   "Tab":48,"Space":49,"Backquote":50,"Backspace":51,"Escape":53,"MetaLeft":55,"ShiftLeft":56,
+  "MetaRight":54,"CapsLock":57,"ShiftRight":60,"AltRight":61,"ControlRight":62,
   "AltLeft":58,"ControlLeft":59,"F1":122,"F2":120,"F3":99,"F4":118,"F5":96,"F6":97,"F7":98,
   "F8":100,"F9":101,"F10":109,"F11":103,"F12":111,"Insert":114,"Home":115,"PageUp":116,
   "Delete":117,"End":119,"PageDown":121,"ArrowLeft":123,"ArrowRight":124,"ArrowDown":125,"ArrowUp":126
 ]
 
 func flags() -> CGEventFlags {
-  var result: CGEventFlags = []
-  for (key, flag) in [(55, CGEventFlags.maskCommand), (56, .maskShift),
-    (58, .maskAlternate), (59, .maskControl)] where keys.contains(CGKeyCode(key)) {
-    result.insert(flag)
-  }
-  return result
+  remoteModifiers.flags(keys)
 }
 
 func key(_ code: CGKeyCode, _ down: Bool) {
   if down { keys.insert(code) } else { keys.remove(code) }
-  guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
-  var nativeFlags = CGEvent(keyboardEventSource: keyMetadataSource, virtualKey: code, keyDown: down)?.flags ?? []
-  nativeFlags.subtract([.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskAlphaShift])
-  event.flags = nativeFlags.union(flags())
+  let pressed: Bool
+  if code == 57 {
+    guard let active = remoteModifiers.updateCapsLock(down) else { return }
+    pressed = active
+  } else { pressed = down }
+  guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: pressed) else { return }
+  let nativeFlags = CGEvent(keyboardEventSource: keyMetadataSource, virtualKey: code, keyDown: pressed)?.flags ?? []
+  event.flags = remoteModifiers.flags(keys, metadata: nativeFlags)
   event.post(tap: .cghidEventTap)
   usleep(8_000)
 }
@@ -1311,7 +1314,8 @@ func confined(_ event: [String: Any], _ c: HandoffConfine) -> [String: Any]? {
     guard let code = event["code"] as? String, let native = keyCodes[code], let down = event["down"] as? Bool else { return nil }
     if !down { return keys.contains(native) ? event : nil }
     if code.hasPrefix("F"), code.count <= 3, Int(code.dropFirst()) != nil { return nil }
-    let command = keys.contains(55), control = keys.contains(59)
+    if native == 57 { return nil }
+    let command = flags().contains(.maskCommand), control = flags().contains(.maskControl)
     if (command || control) && confineSystemKeys.contains(code) || command && control { return nil }
     return confineFocusedWindow(c) ? event : nil
   case "text":

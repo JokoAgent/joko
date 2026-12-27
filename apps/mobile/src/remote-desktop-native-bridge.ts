@@ -1,5 +1,5 @@
-import { MOBILE_REMOTE_DESKTOP_KEY_CODES, RTC_NETWORK } from "./remote-desktop-viewer";
-import { parseRemoteDesktopChannelReply, parseRemoteDesktopChannelRequest, type RemoteDesktopChannelRequest, type RemoteDesktopChannelReply } from "@joko/contracts";
+import { RTC_NETWORK } from "./remote-desktop-viewer";
+import { remoteDesktopKeyCodes, parseRemoteDesktopChannelReply, parseRemoteDesktopChannelRequest, type RemoteDesktopChannelRequest, type RemoteDesktopChannelReply } from "@joko/contracts";
 
 export interface MobileRemoteDesktopNativeScope {
   readonly epoch: string;
@@ -108,7 +108,7 @@ export interface MobileRemoteDesktopNativeHandle {
 }
 
 const ATTEMPT = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const KEY_CODES = new Set<string>(MOBILE_REMOTE_DESKTOP_KEY_CODES);
+const KEY_CODES = new Set(remoteDesktopKeyCodes(true));
 const FALLBACK_REASONS = new Set<MobileRemoteDesktopNativeFallbackReason>([
   "setup", "offer", "answer", "candidates", "candidate-limit", "transport", "disconnected",
   "answer-timeout", "connect-timeout", "host", "background", "capture-pending"

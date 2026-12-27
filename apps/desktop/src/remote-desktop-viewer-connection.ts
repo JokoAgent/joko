@@ -243,7 +243,7 @@ export class DesktopRemoteDesktopViewerConnection {
         if (caps.platform !== "darwin" || !caps.handoffWindow) throw new ConnectError("Input window is unavailable.", Code.FailedPrecondition);
         output.capabilities = { ...caps, systemAudio: false, clipboardText: false, clipboardContent: false, clipboardSync: false,
           clipboardInline: false, displayModes: false, resolutionRestore: false, viewerDisplay: false, viewerDisplayRestore: false,
-          hostMute: false, lockOnExit: false, hostIdle: false, privacyOnExit: false,
+          hostMute: false, lockOnExit: false, hostIdle: false, privacyOnExit: false, extendedKeys: false,
           privacyScreen: false, nativeCredentials: false, workspaceNavigation: false, systemMenu: false };
       }
       if (output.capabilities !== undefined) this.#caps = output.capabilities;

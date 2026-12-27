@@ -19,10 +19,11 @@ const KEY_CODES = {
   ]
 } as const;
 const MODIFIERS = ["ControlLeft", "ShiftLeft", "AltLeft", "MetaLeft"] as const;
+const RIGHT_MODIFIERS = ["ControlRight", "ShiftRight", "AltRight", "MetaRight"] as const;
 
 export type MobileRemoteDesktopKeyCode = Exclude<
   (typeof KEY_CODES)[MobileRemoteDesktopKeyboardPage][number][number], null
-> | (typeof MODIFIERS)[number];
+> | (typeof MODIFIERS)[number] | (typeof RIGHT_MODIFIERS)[number] | "CapsLock";
 
 export interface MobileRemoteDesktopKeyboardKey {
   readonly label: string;
@@ -41,6 +42,11 @@ const MAC_LABELS: Partial<Readonly<Record<MobileRemoteDesktopKeyCode, string>>> 
 
 /** Platform affects the meaning printed on an existing key, never its wire code. */
 export function mobileRemoteDesktopKeyboardLabel(code: MobileRemoteDesktopKeyCode, platform?: string): string {
+  if (code === "CapsLock") return "Caps Lock";
+  if (RIGHT_MODIFIERS.some(modifier => code === modifier)) {
+    const left = code.replace(/Right$/u, "Left") as (typeof MODIFIERS)[number];
+    return `${mobileRemoteDesktopKeyboardLabel(left, platform)} R`;
+  }
   if (platform === "darwin" && MAC_LABELS[code] !== undefined) return MAC_LABELS[code]!;
   if (code === "MetaLeft") return platform === "win32" ? "Win" : platform === "linux" ? "Super" : "Meta";
   if (code === "Backspace" && platform !== "darwin") return "Backspace";
@@ -62,6 +68,15 @@ export const mobileRemoteDesktopKeyPages: Readonly<Record<MobileRemoteDesktopKey
 export const mobileRemoteDesktopModifiers: readonly MobileRemoteDesktopKeyboardKey[] = Object.freeze(
   MODIFIERS.map(code => Object.freeze({ code, label: mobileRemoteDesktopKeyboardLabel(code) }))
 );
+
+const allModifiers = Object.freeze([
+  ...mobileRemoteDesktopModifiers,
+  ...RIGHT_MODIFIERS.map(code => Object.freeze({ code, label: mobileRemoteDesktopKeyboardLabel(code) }))
+]);
+
+export function mobileRemoteDesktopModifierKeys(extendedKeys = false): readonly MobileRemoteDesktopKeyboardKey[] {
+  return extendedKeys === true ? allModifiers : mobileRemoteDesktopModifiers;
+}
 
 export interface MobileRemoteDesktopShortcut {
   readonly id: "allWindows" | "showDesktop";

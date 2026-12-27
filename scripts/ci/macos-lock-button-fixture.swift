@@ -1,3 +1,5 @@
+import ApplicationServices
+
 @main
 struct ConsoleLockButtonFixture {
   static func main() {
@@ -18,5 +20,19 @@ struct ConsoleLockButtonFixture {
     gate.acknowledge(2, at: 3.5)
     precondition(gate.pending && gate.expired(at: 3.5))
     print("Physical lock button, duplicate taps, stale acknowledgements and fallback deadline verified.")
+    var keyboard = RemoteKeyboardModifiers()
+    precondition(keyboard.updateCapsLock(true) == true)
+    precondition(keyboard.updateCapsLock(true) == nil)
+    precondition(keyboard.updateCapsLock(false) == nil)
+    precondition(keyboard.flags([]).contains(.maskAlphaShift))
+    precondition(keyboard.updateCapsLock(true) == false)
+    precondition(keyboard.updateCapsLock(false) == nil)
+    let right = keyboard.flags([54, 60, 61, 62])
+    precondition(right.contains([.maskCommand, .maskShift, .maskAlternate, .maskControl]))
+    precondition(right.rawValue & 0x207f == 0x2054)
+    let left = keyboard.flags([55, 56, 58, 59], metadata: right)
+    precondition(left.rawValue & 0x207f == 0x002b)
+    precondition(keyboard.flags([], metadata: left).isEmpty)
+    print("Remote left and right modifier flags, stale metadata and Caps Lock edges verified.")
   }
 }

@@ -3,6 +3,31 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteDesktopViewerHtml } from "./remote-desktop-viewer";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); document.documentElement.innerHTML = "<head></head><body></body>"; });
+it("sends extended hardware keys and paired iPad lock taps only on the current supporting host", async () => {
+  vi.useFakeTimers(); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const received: string[] = [];
+  const scope = window as unknown as { ReactNativeWebView: { postMessage(value: string): void }; __jokoRemoteDesktop: { receive(value: object): void } };
+  scope.ReactNativeWebView = { postMessage(value) {
+    const message = JSON.parse(value);
+    if (message.type === "input") for (const event of message.events) {
+      if (event.kind === "key") received.push((event.down ? "+" : "-") + event.code);
+    }
+  } };
+  const html = remoteDesktopViewerHtml("#111111", "#eeeeee"); document.documentElement.innerHTML = html;
+  new Function(html.match(/<script>([\s\S]*?)<\/script>/u)![1]!)();
+  for (const extendedKeys of [true, false]) {
+    scope.__jokoRemoteDesktop.receive({ type: "init", epoch: String(extendedKeys), width: 1200, height: 800, webrtc: false, extendedKeys, macKeyboard: true });
+    scope.__jokoRemoteDesktop.receive({ type: "control", enabled: true, controlGeneration: 1 });
+    received.length = 0;
+    for (const code of ["ShiftRight", "CapsLock"]) for (const type of ["keydown", "keyup"]) {
+      document.dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true }));
+    }
+    await vi.advanceTimersByTimeAsync(35);
+    expect(received).toEqual(extendedKeys ? ["+ShiftRight", "-ShiftRight", "+CapsLock", "-CapsLock", "+CapsLock", "-CapsLock"]
+      : ["+ShiftLeft", "-ShiftLeft"]);
+  }
+  scope.__jokoRemoteDesktop.receive({ type: "stop" });
+});
 it("keeps release and replacement key presses ordered behind the outstanding HTTP input ACK", async () => {
   vi.useFakeTimers(); vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const posted: { type: string; sequence: number; events: object[] }[] = [];

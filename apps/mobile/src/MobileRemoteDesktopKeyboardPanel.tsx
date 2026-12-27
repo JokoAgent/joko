@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } fr
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileRemoteDesktopColors } from "./MobileRemoteDesktopScreen";
 import type { MobileRemoteDesktopController, MobileRemoteDesktopKeyPress, MobileRemoteDesktopSnapshot } from "./remote-desktop-controller";
-import { mobileRemoteDesktopKeyboardLabel, mobileRemoteDesktopKeyPages, mobileRemoteDesktopModifiers,
+import { mobileRemoteDesktopKeyboardLabel, mobileRemoteDesktopKeyPages, mobileRemoteDesktopModifierKeys,
   mobileRemoteDesktopShortcuts, type MobileRemoteDesktopKeyCode } from "./remote-desktop-keyboard";
 import { mobileRemoteDesktopCopy } from "./remote-desktop-presentation";
 import { mobileRadius } from "./mobile-surface-style";
@@ -11,7 +11,7 @@ import { mobileRadius } from "./mobile-surface-style";
 export type MobileRemoteDesktopKeyboardController = Pick<MobileRemoteDesktopController, "selectKeyboardMode" | "selectKeyboardPage"
   | "toggleKeyboardCombo" | "toggleKeyboardModifier" | "pressKeyboardKey" | "releaseKeyboardKey" | "closeKeyboard" | "performKeyboardShortcut">;
 type Snapshot = Pick<MobileRemoteDesktopSnapshot, "capabilities" | "status" | "controlling" | "wantedControl" | "exitStatus"
-  | "displayModeBusy" | "keyboardOpen" | "keyboardMode" | "keyboardPage" | "keyboardCombo" | "keyboardModifiers" | "keyboardOccurrence">;
+  | "displayModeBusy" | "keyboardOpen" | "keyboardMode" | "keyboardPage" | "keyboardCombo" | "keyboardModifiers" | "keyboardCapsLock" | "keyboardOccurrence">;
 interface Props {
   readonly snapshot: Snapshot;
   readonly controller: MobileRemoteDesktopKeyboardController;
@@ -54,7 +54,9 @@ export function MobileRemoteDesktopKeyboardPanel(props: Props) {
       <View style={styles.row}>
         <PanelButton label={copy.comboMode} colors={colors} disabled={inactive} selected={snapshot.keyboardCombo}
           onPress={() => controller.toggleKeyboardCombo()} />
-        {mobileRemoteDesktopModifiers.map(modifier => <KeyboardKey key={`${snapshot.keyboardOccurrence}/${modifier.code}`}
+        <PanelButton label={mobileRemoteDesktopKeyboardLabel("CapsLock")} colors={colors} disabled={inactive} selected={snapshot.keyboardCapsLock}
+          onPress={() => controller.toggleKeyboardModifier("CapsLock")} />
+        {mobileRemoteDesktopModifierKeys(snapshot.capabilities?.extendedKeys).map(modifier => <KeyboardKey key={`${snapshot.keyboardOccurrence}/${modifier.code}`}
           code={modifier.code} label={mobileRemoteDesktopKeyboardLabel(modifier.code, snapshot.capabilities?.platform)}
           selected={snapshot.keyboardModifiers.includes(modifier.code)} disabled={inactive} colors={colors} controller={controller}
           onTap={snapshot.keyboardCombo ? () => controller.toggleKeyboardModifier(modifier.code) : undefined} />)}

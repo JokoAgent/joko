@@ -1976,6 +1976,21 @@ describe("RemoteDesktopCoordinator", () => {
     });
   });
 
+  it("transports only the five additional extended keys on the current input route", async () => {
+    const fake = new FakeDevicePeerOwner();
+    const coordinator = fakeCoordinator(fake).coordinator;
+    await start(coordinator);
+    const send = (codes: string[]) => coordinator.sendInput(connection, identity, {
+      leaseId: "lease-1", controlGeneration: 1n, sequence: 1n,
+      events: codes.map(code => create(contract.RemoteDesktopInputEventSchema, { event: { case: "key", value: { code, down: true } } }))
+    }, signal);
+    const count = fake.calls.length;
+    await expect(send(["MetaRight", "AltGr"])).rejects.toMatchObject({ code: "invalid_argument" });
+    expect(fake.calls).toHaveLength(count);
+    await expect(send(["ShiftRight", "ControlRight", "AltRight", "MetaRight", "CapsLock"])).resolves.toBeUndefined();
+    expect(fake.calls).toHaveLength(count + 1);
+  });
+
   it("rejects representative input, SDP, ICE, and JPEG over-budget boundaries", async () => {
     const fake = new FakeDevicePeerOwner();
     const coordinator = fakeCoordinator(fake).coordinator;

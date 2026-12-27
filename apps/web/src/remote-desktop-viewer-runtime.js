@@ -12,6 +12,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   const { net, iceServers } = config;
   let nativeVideoActive = false;
   const validKeys = new Set(config.keyCodes);
+  const hardwareKeys = new Set();
+  let extendedKeys = false, macKeyboard = false;
   const transform =
     /* BEGIN TRANSFORM */
     function desktopTransform(
@@ -912,6 +914,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     stopEdgePan();
     desktopPan = null;
     deferredClipboardModifier = null;
+    hardwareKeys.clear();
     clearTimeout(hold);
     if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
     gestureFrame = null;
@@ -1472,10 +1475,21 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   listen(stage, "selectstart", (e) => e.preventDefault());
   listen(stage, "dragstart", (e) => e.preventDefault());
   const normalizedKey = (code) =>
-    /^(Shift|Control|Alt|Meta)Right$/.test(code)
+    !extendedKeys && /^(Shift|Control|Alt|Meta)Right$/.test(code)
       ? code.replace(/Right$/, "Left")
-      : code;
-  const hardwareKeys = new Set();
+      : !extendedKeys && code === "CapsLock" ? null : code;
+  // macOS reports a separate edge for each tap of the latching key.
+  function tapMacCapsLock(event) {
+    if (!macKeyboard || !extendedKeys || !control || event.code !== "CapsLock" ||
+        document.activeElement !== keyboardInput || !validKeys.has(event.code)) return false;
+    event.preventDefault();
+    if (!event.repeat) {
+      flushClipboardModifier();
+      queue({ kind: "key", code: event.code, down: true });
+      queue({ kind: "key", code: event.code, down: false });
+    }
+    return true;
+  }
   function flushClipboardModifier() {
     if (!deferredClipboardModifier) return;
     const code = deferredClipboardModifier;
@@ -1499,13 +1513,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       )
         return;
       if ((e.metaKey || e.ctrlKey) && e.code === "KeyW") return; // always retain a local close shortcut
+      if (tapMacCapsLock(e)) return;
       if (
         control &&
         clipboardShortcuts &&
-        normalizedKey(e.code) ===
-          (clipboardModifier === "meta" ? "MetaLeft" : "ControlLeft")
+        (clipboardModifier === "meta" ? ["MetaLeft", "MetaRight"] : ["ControlLeft", "ControlRight"])
+          .includes(normalizedKey(e.code))
       ) {
         e.preventDefault();
+        if (deferredClipboardModifier && deferredClipboardModifier !== normalizedKey(e.code)) flushClipboardModifier();
         if (!hardwareKeys.has(normalizedKey(e.code)))
           deferredClipboardModifier = normalizedKey(e.code);
         return;
@@ -1555,6 +1571,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   });
   listen(document, "keyup", (e) => {
+    if (tapMacCapsLock(e)) return;
     const code = normalizedKey(e.code);
     if (config.desktop && control && deferredClipboardModifier === code) {
       flushClipboardModifier();
@@ -2320,6 +2337,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         sending = false;
         seq = Number.isSafeInteger(message.inputSequenceBase) ? message.inputSequenceBase : 0;
         epoch = message.epoch;
+        extendedKeys = message.extendedKeys === true;
+        macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardShortcuts =
           config.desktop && message.clipboardShortcuts === true;
         clipboardModifier =

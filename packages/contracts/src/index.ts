@@ -26,6 +26,7 @@ export * from "./desktop-remote-desktop.js";
 export * from "./native-file-action.js";
 export * from "./task-link-source.js";
 export * from "./remote-desktop-system-action.js";
+export * from "./remote-desktop-keys.js";
 export * from "./remote-desktop-clipboard-version.js";
 export * from "./extension-library-clipboard.js";
 export * from "./extension-library-sql.js";

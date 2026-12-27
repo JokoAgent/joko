@@ -7,7 +7,7 @@ import { RTC_NETWORK } from "./remote-desktop-viewer";
 import { RemoteDesktopChannelClient, RemoteDesktopControlStateSchema, RemoteDesktopHostMuteResultSchema, RemoteDesktopPrivacyScreenResultSchema,
   RemoteDesktopClipboardSyncResultSchema, RemoteDesktopClipboardVersionResultSchema, RemoteDesktopDisplayModeSchema,
   parseRemoteDesktopChannelReply, isRemoteDesktopChannelId, type RemoteDesktopChannelRequest } from "@joko/contracts";
-import { mobileRemoteDesktopModifiers, mobileRemoteDesktopShortcuts, type MobileRemoteDesktopKeyboardPage,
+import { mobileRemoteDesktopModifierKeys, mobileRemoteDesktopShortcuts, type MobileRemoteDesktopKeyboardPage,
   type MobileRemoteDesktopKeyCode } from "./remote-desktop-keyboard";
 import {
   RemoteDesktopFailureReason,
@@ -27,6 +27,7 @@ import {
   RemoteDesktopClipboardVersionRequestSchema,
   RemoteDesktopInputEventSchema,
   RemoteDesktopKeyInputSchema,
+  remoteDesktopKeyCodes,
   RemoteDesktopMouseButton,
   RemoteDesktopPermissionStatus,
   RemoteDesktopPointerButtonInputSchema,
@@ -158,6 +159,7 @@ export interface MobileRemoteDesktopSnapshot {
   readonly keyboardPage: MobileRemoteDesktopKeyboardPage;
   readonly keyboardCombo: boolean;
   readonly keyboardModifiers: readonly MobileRemoteDesktopKeyCode[];
+  readonly keyboardCapsLock: boolean;
   readonly keyboardOccurrence: number;
   readonly backgroundViewing: boolean;
   readonly restoreRequest?: string;
@@ -403,7 +405,7 @@ const initialSnapshot = (): MobileRemoteDesktopSnapshot => Object.freeze({
   mouseOccurrence: 0,
   touchpadOccurrence: 0,
   keyboardOpen: false, keyboardMode: "inputMethod", keyboardPage: "abc", keyboardCombo: true,
-  keyboardModifiers: Object.freeze([]), keyboardOccurrence: 0,
+  keyboardModifiers: Object.freeze([]), keyboardCapsLock: false, keyboardOccurrence: 0,
   backgroundViewing: false,
   media: "none",
   hasFrame: false,
@@ -448,15 +450,6 @@ const PUBLIC_STUN = Object.freeze([
 ]);
 const ATTEMPT = /^[a-zA-Z0-9_-]{1,128}$/u;
 const REMOTE_DESKTOP_MODE_ID = /^[0-9]{1,10}$/u;
-const KEY_CODES = new Set([
-  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
-  ..."0123456789".split("").map((key) => `Digit${key}`),
-  ...Array.from({ length: 12 }, (_value, index) => `F${index + 1}`),
-  "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End",
-  "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft",
-  "ControlLeft", "AltLeft", "MetaLeft", "Minus", "Equal", "BracketLeft", "BracketRight",
-  "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash"
-]);
 
 export class MobileRemoteDesktopController {
   #snapshot = initialSnapshot();
@@ -528,7 +521,7 @@ export class MobileRemoteDesktopController {
   readonly #touchpadGrants = new Map<MobileRemoteDesktopTouchpadGrant, MobileMouseScope>();
   #keyPressSequence = 0;
   readonly #keyPresses = new Map<MobileRemoteDesktopKeyPress, { readonly code: MobileRemoteDesktopKeyCode;
-    readonly keys: readonly MobileRemoteDesktopKeyCode[]; readonly scope: MobileKeyboardScope }>();
+    readonly keys: readonly MobileRemoteDesktopKeyCode[]; readonly suppressShift: boolean; readonly scope: MobileKeyboardScope }>();
   #displayModeOperation?: { readonly request: AbortController };
   #displayModeReconnect?: DisplayModeReconnect;
   readonly #rememberedDisplayAttempts = new Set<string>();
@@ -1830,8 +1823,14 @@ export class MobileRemoteDesktopController {
     this.#set({ ...this.#snapshot, keyboardCombo: !this.#snapshot.keyboardCombo });
   }
   toggleKeyboardModifier(code: MobileRemoteDesktopKeyCode): void {
-    if (!this.#snapshot.keyboardOpen || this.#snapshot.keyboardMode !== "computer" || !this.#snapshot.keyboardCombo
-      || !this.#captureKeyboardScope() || !mobileRemoteDesktopModifiers.some(modifier => modifier.code === code)) return;
+    if (!this.#snapshot.keyboardOpen || this.#snapshot.keyboardMode !== "computer" || !this.#captureKeyboardScope()) return;
+    // The on-screen Caps Lock latch is local, so legacy hosts need no new key.
+    if (code === "CapsLock") {
+      this.#set({ ...this.#snapshot, keyboardCapsLock: !this.#snapshot.keyboardCapsLock });
+      return;
+    }
+    if (!this.#snapshot.keyboardCombo ||
+      !mobileRemoteDesktopModifierKeys(this.#snapshot.capabilities?.extendedKeys).some(modifier => modifier.code === code)) return;
     const selected = this.#snapshot.keyboardModifiers;
     this.#set({ ...this.#snapshot, keyboardModifiers: Object.freeze(selected.includes(code)
       ? selected.filter(key => key !== code) : [...selected, code]) });
@@ -1839,13 +1838,19 @@ export class MobileRemoteDesktopController {
   pressKeyboardKey(code: MobileRemoteDesktopKeyCode): MobileRemoteDesktopKeyPress | undefined {
     const scope = this.#keyboardScope;
     if (!scope || !this.#keyboardScopeCurrent(scope) || !this.#snapshot.keyboardOpen || this.#snapshot.keyboardMode !== "computer"
-      || !KEY_CODES.has(code) || [...this.#keyPresses.values()].some(press => press.code === code)
-      || (this.#snapshot.keyboardCombo && mobileRemoteDesktopModifiers.some(modifier => modifier.code === code))) return;
-    const alreadyHeld = new Set([...this.#keyPresses.values()].flatMap(press => [...press.keys]));
-    const keys = Object.freeze(this.#snapshot.keyboardCombo ? [...this.#snapshot.keyboardModifiers, code] : [code]);
+      || code === "CapsLock" || !remoteDesktopKeyCodes(this.#snapshot.capabilities?.extendedKeys).includes(code)
+      || [...this.#keyPresses.values()].some(press => press.code === code)
+      || (this.#snapshot.keyboardCombo && mobileRemoteDesktopModifierKeys(true).some(modifier => modifier.code === code))) return;
+    const alreadyHeld = this.#heldKeyboardKeys();
+    const modifiers = this.#snapshot.keyboardCombo ? this.#snapshot.keyboardModifiers : [];
+    const capsLetter = this.#snapshot.keyboardCapsLock && /^Key[A-Z]$/u.test(code);
+    const isShift = (key: MobileRemoteDesktopKeyCode) => key === "ShiftLeft" || key === "ShiftRight";
+    const suppressShift = capsLetter && (modifiers.some(isShift) || [...this.#keyPresses.values()].some(press => isShift(press.code)));
+    const keys: readonly MobileRemoteDesktopKeyCode[] = Object.freeze(capsLetter && !suppressShift
+      ? [...modifiers, "ShiftLeft" as const, code] : [...modifiers, code]);
     const grant = Object.freeze({ id: ++this.#keyPressSequence, occurrence: this.#snapshot.keyboardOccurrence });
-    this.#keyPresses.set(grant, { code, keys, scope });
-    this.#emit({ type: "events", events: keys.filter(key => !alreadyHeld.has(key)).map(key => ({ kind: "key", code: key, down: true })) });
+    this.#keyPresses.set(grant, { code, keys, suppressShift, scope });
+    this.#syncKeyboardKeys(alreadyHeld);
     this.#publishHeldModifiers();
     return grant;
   }
@@ -1853,11 +1858,26 @@ export class MobileRemoteDesktopController {
     if (!grant) return;
     const press = this.#keyPresses.get(grant);
     if (!press || !this.#keyboardScopeCurrent(press.scope)) return;
+    const alreadyHeld = this.#heldKeyboardKeys();
     this.#keyPresses.delete(grant);
-    const stillHeld = new Set([...this.#keyPresses.values()].flatMap(value => [...value.keys]));
-    this.#emit({ type: "events", events: [...press.keys].reverse().filter(key => !stillHeld.has(key))
-      .map(key => ({ kind: "key", code: key, down: false })) });
+    this.#syncKeyboardKeys(alreadyHeld);
     this.#publishHeldModifiers();
+  }
+  #heldKeyboardKeys(): Set<MobileRemoteDesktopKeyCode> {
+    const presses = [...this.#keyPresses.values()];
+    const keys = new Set(presses.flatMap(press => [...press.keys]));
+    if (presses.some(press => press.suppressShift)) {
+      keys.delete("ShiftLeft"); keys.delete("ShiftRight");
+    }
+    return keys;
+  }
+  #syncKeyboardKeys(before: ReadonlySet<MobileRemoteDesktopKeyCode>): void {
+    const after = this.#heldKeyboardKeys();
+    const events = [
+      ...[...before].reverse().filter(code => !after.has(code)).map(code => ({ kind: "key", code, down: false })),
+      ...[...after].filter(code => !before.has(code)).map(code => ({ kind: "key", code, down: true }))
+    ];
+    if (events.length) this.#emit({ type: "events", events });
   }
   performKeyboardShortcut(id: "allWindows" | "showDesktop"): void {
     if (!this.#captureKeyboardScope() || !this.#snapshot.capabilities) return;
@@ -1885,8 +1905,8 @@ export class MobileRemoteDesktopController {
   }
   #publishHeldModifiers(): void {
     if (this.#snapshot.keyboardCombo) return;
-    const held = new Set([...this.#keyPresses.values()].flatMap(press => [...press.keys]));
-    this.#set({ ...this.#snapshot, keyboardModifiers: Object.freeze(mobileRemoteDesktopModifiers
+    const held = new Set([...this.#keyPresses.values()].map(press => press.code));
+    this.#set({ ...this.#snapshot, keyboardModifiers: Object.freeze(mobileRemoteDesktopModifierKeys(this.#snapshot.capabilities?.extendedKeys)
       .filter(modifier => held.has(modifier.code)).map(modifier => modifier.code)) });
   }
   #retireKeyboardTools(close: boolean): void {
@@ -1894,7 +1914,7 @@ export class MobileRemoteDesktopController {
     this.#keyboardScope = close ? undefined : this.#captureKeyboardScope();
     if (!this.#snapshot.keyboardOpen && this.#snapshot.keyboardModifiers.length === 0) return;
     this.#snapshot = Object.freeze({ ...this.#snapshot, keyboardOpen: close ? false : this.#snapshot.keyboardOpen,
-      keyboardModifiers: Object.freeze([]), keyboardOccurrence: this.#snapshot.keyboardOccurrence + 1 });
+      keyboardModifiers: Object.freeze([]), keyboardCapsLock: false, keyboardOccurrence: this.#snapshot.keyboardOccurrence + 1 });
     if (close) this.#viewerSink({ type: "keyboard", enabled: false });
     this.#syncMouseControls();
     for (const listener of this.#listeners) listener();
@@ -3101,7 +3121,7 @@ export class MobileRemoteDesktopController {
   }
 
   async #input(sequence: number, rawEvents: unknown): Promise<void> {
-    const events = parseInputEvents(rawEvents);
+    const events = parseInputEvents(rawEvents, this.#snapshot.capabilities?.extendedKeys);
     const host = this.#snapshot.host;
     const lease = this.#lease;
     const generation = this.#generation;
@@ -4187,7 +4207,7 @@ function validMouseControl(value: unknown): value is MobileRemoteDesktopMouseCon
   return value === "left" || value === "right" || value === "wheel";
 }
 
-function parseInputEvents(value: unknown): readonly RemoteDesktopInputEvent[] | undefined {
+function parseInputEvents(value: unknown, extendedKeys = false): readonly RemoteDesktopInputEvent[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > 64 || JSON.stringify(value).length > 16_384) return undefined;
   const events: RemoteDesktopInputEvent[] = [];
   for (const item of value) {
@@ -4206,7 +4226,7 @@ function parseInputEvents(value: unknown): readonly RemoteDesktopInputEvent[] | 
     else if (item.kind === "scroll" && delta(item.dx) && delta(item.dy)) events.push(create(RemoteDesktopInputEventSchema, {
       event: { case: "scroll", value: create(RemoteDesktopScrollInputSchema, { deltaX: item.dx, deltaY: item.dy }) }
     }));
-    else if (item.kind === "key" && typeof item.code === "string" && KEY_CODES.has(item.code)
+    else if (item.kind === "key" && typeof item.code === "string" && remoteDesktopKeyCodes(extendedKeys).includes(item.code)
       && typeof item.down === "boolean") events.push(create(RemoteDesktopInputEventSchema, {
       event: { case: "key", value: create(RemoteDesktopKeyInputSchema, { code: item.code, down: item.down }) }
     }));
@@ -4272,6 +4292,7 @@ function validCapabilities(value: RemoteDesktopCapabilities): boolean {
     && typeof value.resolutionRestore === "boolean"
     && typeof value.lockOnExit === "boolean"
     && (!value.hostIdle || value.lockOnExit) && (!value.privacyOnExit || value.hostIdle === true)
+    && (!value.extendedKeys || value.canControl)
     && typeof value.workspaceNavigation === "boolean" && typeof value.systemMenu === "boolean"
     && (!(value.workspaceNavigation || value.systemMenu) || value.platform === "linux")
     && (!value.lockOnExit || value.platform !== "win32")

@@ -166,12 +166,13 @@ describe("Desktop Remote Desktop host", () => {
     let ready = true;
     const value = fixture({ enabled: true, platform: "win32", sessionState: "locked-logged-in",
       windowsCapabilities: async () => ({ canControl: ready, cursorOverlay: ready }) }); hosts.push(value.host);
-    expect(await value.host.getCapabilities(REQUEST)).toMatchObject({ canControl: true, cursorOverlay: true,
+    expect(await value.host.getCapabilities(REQUEST)).toMatchObject({ canControl: true, extendedKeys: true, cursorOverlay: true,
       clipboardContent: false, nativeCredentials: false, lockOnExit: false, displayModes: false });
     const request = await controlledRequest(value);
     expect(value.input.start).toHaveBeenCalledOnce(); expect(value.host.state?.controlling).toBe(true);
     ready = false;
     expect(await value.host.getCapabilities(REQUEST)).toMatchObject({ canControl: false, cursorOverlay: false });
+    expect((await value.host.getCapabilities(REQUEST)).extendedKeys).not.toBe(true);
     value.host.releaseControl();
     await expect(value.host.setControl({ ...request, enabled: true })).rejects.toMatchObject({ reason: RemoteDesktopFailureReason.VIEW_ONLY });
     value.setSessionState("unsupported");

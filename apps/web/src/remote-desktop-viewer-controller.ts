@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { base64Encode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
-  REMOTE_DESKTOP_ICE_LIMITS, RemoteDesktopStartMode, RemoteDesktopVideoQuality, RemoteDesktopMouseButton, RemoteDesktopInputEventSchema,
+  REMOTE_DESKTOP_ICE_LIMITS, remoteDesktopKeyCodes, RemoteDesktopStartMode, RemoteDesktopVideoQuality, RemoteDesktopMouseButton, RemoteDesktopInputEventSchema,
   RemoteDesktopFailureReason as Failure, RemoteDesktopFailureSchema,
   type RemoteDesktopCapabilities, type RemoteDesktopLease, type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings, type DesktopRemoteDesktopViewerApi, type DesktopRemoteDesktopViewerState,
@@ -12,11 +12,6 @@ import {
 import { createDesktopRemoteDesktopViewerClient } from "./remote-desktop-viewer-bridge.js";
 import { mountRemoteDesktopViewer } from "./remote-desktop-viewer-runtime.js";
 
-const KEYS = [ ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
-  ..."0123456789".split("").map((key) => `Digit${key}`), ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
-  "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
-  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ControlLeft", "AltLeft", "MetaLeft",
-  "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash" ];
 const NETWORK = { iceConfigMs: 10000, iceConfigBridgeMs: 500, ...REMOTE_DESKTOP_ICE_LIMITS, pollMs: 250,
   exchangeMs: 30000, disconnectedMs: 5000, answerMs: 32000, connectMs: 15000, gatherMs: 5000,
   stableMs: 30000, retryMs: [1000, 3000, 8000] };
@@ -124,7 +119,7 @@ export class DesktopRemoteDesktopViewerController {
   constructor(private readonly api: DesktopRemoteDesktopViewerApi, private readonly root: HTMLElement,
     private readonly changed: (snapshot: DesktopViewerSnapshot) => void) {
     this.#runtime = mountRemoteDesktopViewer(root, (message) => this.message(message),
-      { desktop: true, net: NETWORK, iceServers: [], keyCodes: KEYS });
+      { desktop: true, net: NETWORK, iceServers: [], keyCodes: remoteDesktopKeyCodes(true) });
     this.#off = api.onState((scope) => this.scope(scope));
     void api.state().then((scope) => {
       if (this.#disposed) return;
@@ -306,6 +301,7 @@ export class DesktopRemoteDesktopViewerController {
       inputSequenceBase: this.#sequenceBase, fillHeight: false, webrtcVideo: caps.webrtcVideo,
       trickleIce: caps.trickleIce, audio: caps.systemAudio && settings.audio,
       clipboardShortcuts: caps.clipboardContent || caps.clipboardText, clipboardModifier: this.api.platform === "darwin" ? "meta" : "control",
+      extendedKeys: caps.extendedKeys === true, macKeyboard: this.api.platform === "darwin",
       pasteOnHost: Boolean(this.#scope?.target?.inputHandoffRequestId) });
     this.#runtime.receive({ type: "mode", mode: "pointer" });
     this.syncControl();
@@ -620,7 +616,7 @@ export class DesktopRemoteDesktopViewerController {
       const current = () => this.current(epoch) && runtimeEpoch === this.#runtimeEpoch
         && this.#snapshot.lease?.controlGeneration === lease.controlGeneration;
       try {
-        const inputs = events.map(desktopViewerInput);
+        const inputs = events.map(event => desktopViewerInput(event, this.#snapshot.caps?.extendedKeys));
         void this.#client?.sendRemoteDesktopInput({ leaseId: lease.leaseId, controlGeneration: lease.controlGeneration,
           sequence: BigInt(sequence as number), events: inputs }, this.options())
           .catch(() => { if (current()) void this.control(false); })
@@ -869,7 +865,8 @@ export class DesktopRemoteDesktopViewerController {
   focusInput(): void { this.syncControl(); this.#runtime.receive({ type: "keyboard", enabled: true }); }
   dismissNotice(): void { if (["clipboard", "display", "preferences"].includes(this.#snapshot.error ?? "")) this.publish({ error: undefined }); }
   keys(codes: readonly string[]): void {
-    if (!this.#snapshot.controlling || !this.#snapshot.ready || !codes.every((code) => KEYS.includes(code))) return;
+    if (!this.#snapshot.controlling || !this.#snapshot.ready ||
+      !codes.every(code => remoteDesktopKeyCodes(this.#snapshot.caps?.extendedKeys).includes(code))) return;
     this.#runtime.receive({ type: "events", events: [...codes.map((code) => ({ kind: "key", code, down: true })),
       ...[...codes].reverse().map((code) => ({ kind: "key", code, down: false }))] });
   }
@@ -913,7 +910,7 @@ export function desktopViewerDisplaySize(width: number, height: number): { width
   const result = { width: Math.round(width * scale / 2) * 2, height: Math.round(height * scale / 2) * 2 };
   return Math.min(result.width, result.height) >= 320 ? result : undefined;
 }
-export function desktopViewerInput(value: unknown) {
+export function desktopViewerInput(value: unknown, extendedKeys = false) {
   if (typeof value !== "object" || value === null) throw new TypeError("Invalid viewer input.");
   const event = value as Record<string, unknown>;
   switch (event["kind"]) {
@@ -922,7 +919,7 @@ export function desktopViewerInput(value: unknown) {
       x: event["x"] as number, y: event["y"] as number, down: event["down"] === true,
       button: event["button"] === 0 ? RemoteDesktopMouseButton.LEFT : event["button"] === 1 ? RemoteDesktopMouseButton.MIDDLE : RemoteDesktopMouseButton.RIGHT } } });
     case "scroll": return create(RemoteDesktopInputEventSchema, { event: { case: "scroll", value: { deltaX: event["dx"] as number, deltaY: event["dy"] as number } } });
-    case "key": if (!KEYS.includes(String(event["code"]))) throw new TypeError("Invalid key.");
+    case "key": if (!remoteDesktopKeyCodes(extendedKeys).includes(String(event["code"]))) throw new TypeError("Invalid key.");
       return create(RemoteDesktopInputEventSchema, { event: { case: "key", value: { code: String(event["code"]), down: event["down"] === true } } });
     case "text": if (typeof event["text"] !== "string" || event["text"].length > 4096) throw new TypeError("Invalid text.");
       return create(RemoteDesktopInputEventSchema, { event: { case: "text", value: { text: event["text"] } } });

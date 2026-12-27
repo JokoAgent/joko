@@ -152,6 +152,7 @@ import {
   REMOTE_DESKTOP_CLIPBOARD_CHUNK_CHARACTERS,
   REMOTE_DESKTOP_CLIPBOARD_MAX_CHARACTERS,
   REMOTE_DESKTOP_CLIPBOARD_TRANSFER_IDLE_MS,
+  REMOTE_DESKTOP_KEY_CODES,
   REMOTE_DESKTOP_MAX_CLIPBOARD_TEXT_CHARACTERS,
   stringifyRemoteDesktopClipboardContent
 } from "./remote-desktop.js";
@@ -196,15 +197,7 @@ const MAXIMUM_REMOTE_DESKTOP_DIMENSION = 32_768;
 const MAXIMUM_REMOTE_DESKTOP_DISPLAY_MODES = 256;
 const MAXIMUM_REMOTE_DESKTOP_CURSOR_DIMENSION = 256;
 const RESOURCE_RETIRE_TIMEOUT_MS = 5_000;
-const REMOTE_DESKTOP_KEY_CODES = new Set([
-  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
-  ..."0123456789".split("").map((key) => `Digit${key}`),
-  ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
-  "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert",
-  "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "ShiftLeft", "ControlLeft", "AltLeft", "MetaLeft", "Minus", "Equal", "BracketLeft",
-  "BracketRight", "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash"
-]);
+const remoteDesktopKeyCodes = new Set(REMOTE_DESKTOP_KEY_CODES);
 
 type AgentPayload = DevicePeerAgentResult["payload"];
 type RetirementResource = "terminal" | "remote_desktop" | "listener" | "native_agents";
@@ -2611,7 +2604,7 @@ function remoteDesktopInputEvents(events: readonly RemoteDesktopInputEvent[]): v
         }
         break;
       case "key":
-        if (!REMOTE_DESKTOP_KEY_CODES.has(event.event.value.code)
+        if (!remoteDesktopKeyCodes.has(event.event.value.code)
           || typeof event.event.value.down !== "boolean") {
           throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
         }
@@ -2660,6 +2653,7 @@ function validateRemoteDesktopCapabilities(value: RemoteDesktopCapabilities): vo
     || typeof value.hostMute !== "boolean"
     || typeof value.lockOnExit !== "boolean"
     || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
+    || (value.extendedKeys && !value.canControl)
     || typeof value.clipboardSync !== "boolean" || typeof value.clipboardInline !== "boolean"
     || typeof value.privacyScreen !== "boolean"
     || typeof value.nativeCredentials !== "boolean"

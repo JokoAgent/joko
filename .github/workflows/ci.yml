@@ -629,10 +629,10 @@ jobs:
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-native-build.test.ts test/remote-desktop-native-input-build.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-windows.test.ts test/remote-desktop-privacy-input.test.ts test/remote-desktop-input.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SettingsPage.keep-awake.test.tsx src/components/SettingsSearch.test.tsx
-          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/remote-desktop.test.ts src/node-agent-executor.test.ts -t 'privacy|terminal lock|lock exit'
+          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/remote-desktop.test.ts src/node-agent-executor.test.ts -t 'privacy|terminal lock|lock exit|extended keys'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-viewer-connection.test.ts src/remote-desktop-consent-prompt.test.ts test/remote-desktop-settings.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopRemoteDesktopViewerWindow.test.tsx
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/remote-desktop-controller.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopRemoteDesktopViewerWindow.test.tsx src/remote-desktop-viewer-runtime-keys.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/remote-desktop-controller.test.ts src/remote-desktop-keyboard.test.ts src/remote-desktop-native-bridge.test.ts src/remote-desktop-viewer-input-tools.test.ts src/MobileRemoteDesktopKeyboardPanel.test.tsx
       - name: Verify Mobile draft recovery, retirement and joined attachment reads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

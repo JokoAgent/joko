@@ -944,9 +944,10 @@ describe("Mobile remote desktop system actions", () => {
 });
 
 describe("Mobile remote desktop input tools", () => {
-  async function tools(platform = "darwin") {
+  async function tools(platform = "darwin", extendedKeys = false) {
     const value = fixture(false, true, false, true), commands: Record<string, unknown>[] = [];
     value.host.platform = platform; value.capabilities.platform = platform;
+    if (extendedKeys) value.capabilities.extendedKeys = true;
     if (platform === "win32") { value.capabilities.displayModes = false; value.capabilities.lockOnExit = false; }
     value.heartbeat.mockImplementation(async () => create(RemoteDesktopControlStateSchema, { controlling: true, controlGeneration: 1n }));
     const controller = new MobileRemoteDesktopController(value.transport, undefined, clipboardFixture(false).clipboard);
@@ -955,6 +956,33 @@ describe("Mobile remote desktop input tools", () => {
     controller.showKeyboard(); controller.selectKeyboardMode("computer"); commands.length = 0;
     return { ...value, controller, commands, events: () => commands.filter(command => command.type === "events").flatMap(command => command.events as object[]) };
   }
+  it.each([false, true])("limits right modifiers to extended keys (%s) and inverts the local Caps Lock shift once per letter", async extended => {
+    vi.useFakeTimers();
+    const value = await tools("win32", extended);
+    const shifted = extended ? "ShiftRight" : "ShiftLeft";
+    value.controller.toggleKeyboardModifier("ShiftRight");
+    expect(value.controller.snapshot.keyboardModifiers).toEqual(extended ? ["ShiftRight"] : []);
+    if (!extended) value.controller.toggleKeyboardModifier("ShiftLeft");
+    const tap = (code: MobileRemoteDesktopKeyCode) => value.controller.releaseKeyboardKey(value.controller.pressKeyboardKey(code));
+    tap("KeyA");
+    value.controller.toggleKeyboardModifier("CapsLock");
+    expect(value.controller.snapshot.keyboardCapsLock).toBe(true);
+    tap("KeyB");
+    value.controller.toggleKeyboardModifier(shifted);
+    tap("KeyC");
+    tap("Digit1");
+    expect(value.events().map(event => {
+      const { code, down } = event as { code: string; down: boolean };
+      return (down ? "+" : "-") + code;
+    })).toEqual(["+" + shifted, "+KeyA", "-KeyA", "-" + shifted, "+KeyB", "-KeyB", "+ShiftLeft", "+KeyC", "-KeyC", "-ShiftLeft", "+Digit1", "-Digit1"]);
+    for (const code of ["ShiftRight", "ControlRight", "AltRight", "MetaRight", "CapsLock"]) {
+      const event = [{ kind: "key", code, down: true }];
+      expect(mobileRemoteDesktopTesting.parseInputEvents(event, extended)?.length).toBe(extended ? 1 : undefined);
+    }
+    value.controller.releaseInput();
+    expect(value.controller.snapshot.keyboardCapsLock).toBe(false);
+    await value.controller.close();
+  });
   it("deduplicates shared modifiers across overlapping presses and releases the last owner in reverse order", async () => {
     vi.useFakeTimers(); const value = await tools();
     value.controller.toggleKeyboardModifier("ControlLeft"); value.controller.toggleKeyboardModifier("ShiftLeft");
@@ -969,6 +997,26 @@ describe("Mobile remote desktop input tools", () => {
       { kind: "key", code: "ShiftLeft", down: false }, { kind: "key", code: "ControlLeft", down: false }
     ]);
     expect(value.controller.snapshot.keyboardModifiers).toEqual(["ControlLeft", "ShiftLeft"]); await value.controller.close();
+  });
+  it("restores a held right Shift after a local Caps Lock letter only while its owner is current", async () => {
+    vi.useFakeTimers();
+    const value = await tools("linux", true);
+    value.controller.toggleKeyboardCombo();
+    value.controller.toggleKeyboardModifier("CapsLock");
+    const shift = value.controller.pressKeyboardKey("ShiftRight");
+    const letter = value.controller.pressKeyboardKey("KeyQ");
+    value.controller.releaseKeyboardKey(letter);
+    value.controller.releaseKeyboardKey(shift);
+    expect(value.events()).toEqual(["ShiftRight", "KeyQ", "ShiftRight"].flatMap(code =>
+      [true, false].map(down => ({ kind: "key", code, down }))));
+    const shifted = value.controller.pressKeyboardKey("ShiftRight");
+    const pending = value.controller.pressKeyboardKey("KeyR");
+    value.controller.releaseInput();
+    value.commands.length = 0;
+    value.controller.releaseKeyboardKey(pending);
+    value.controller.releaseKeyboardKey(shifted);
+    expect(value.events()).toEqual([]);
+    await value.controller.close();
   });
   it("holds physical modifiers independently and admits all 78 visible key codes through the existing input parser", async () => {
     vi.useFakeTimers(); const value = await tools(); value.controller.toggleKeyboardCombo(); value.commands.length = 0;

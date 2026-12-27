@@ -701,6 +701,7 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       readonly hostMute: boolean;
       readonly lockOnExit: boolean;
       readonly hostIdle?: boolean;
+      readonly extendedKeys?: boolean;
       readonly privacyOnExit?: boolean;
       readonly clipboardSync: boolean;
       readonly clipboardInline: boolean;
@@ -748,6 +749,7 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       hostMute: value.hostMute,
       lockOnExit: value.lockOnExit,
       hostIdle: value.hostIdle,
+      extendedKeys: value.extendedKeys,
       privacyOnExit: value.privacyOnExit,
       clipboardSync: value.clipboardSync,
       clipboardInline: value.clipboardInline,
@@ -1325,12 +1327,14 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       || await this.#dependencies.credentials!.lockState!(this.#signal()) !== "unavailable");
     await this.#refreshSessionState();
     await validate();
+    const canControl = (this.#sessionState === "unlocked" && (this.#dependencies.platform !== "linux" || linux?.canControl === true))
+      || this.#sessionState === "locked-logged-in" && windows?.canControl === true;
     return Object.freeze({
       version: 1,
       enabled: true,
       handoffWindow: this.#dependencies.platform === "darwin" && this.#dependencies.handoff !== undefined,
-      canControl: (this.#sessionState === "unlocked" && (this.#dependencies.platform !== "linux" || linux?.canControl === true))
-        || this.#sessionState === "locked-logged-in" && windows?.canControl === true,
+      canControl,
+      ...(canControl && { extendedKeys: true }),
       clipboardText: this.#sessionState === "unlocked" && this.#dependencies.clipboard !== undefined,
       clipboardContent: this.#sessionState === "unlocked" && this.#dependencies.clipboard !== undefined,
       videoSettings: true,

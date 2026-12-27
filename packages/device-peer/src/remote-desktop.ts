@@ -4,7 +4,7 @@ import {
   parseRemoteDesktopIceCandidates,
   type RemoteDesktopIceRequest
 } from "./remote-desktop-ice.js";
-import type { RemoteDesktopClipboardContent, RemoteDesktopSystemAction } from "@joko/contracts";
+import { remoteDesktopKeyCodes, type RemoteDesktopClipboardContent, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { parseRemoteDesktopHostIceServers, type RemoteDesktopHostIceServer } from "./remote-desktop-ice-config.js";
 
 export const REMOTE_DESKTOP_PROTOCOL_VERSION = 1 as const;
@@ -38,15 +38,7 @@ export type RemoteDesktopInput =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "release" };
 
-export const REMOTE_DESKTOP_KEY_CODES = Object.freeze([
-  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
-  ..."0123456789".split("").map((key) => `Digit${key}`),
-  ...Array.from({ length: 12 }, (_value, index) => `F${index + 1}`),
-  "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End",
-  "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft",
-  "ControlLeft", "AltLeft", "MetaLeft", "Minus", "Equal", "BracketLeft", "BracketRight",
-  "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash"
-] as const);
+export const REMOTE_DESKTOP_KEY_CODES = remoteDesktopKeyCodes(true);
 
 export type RemoteDesktopKeyCode = (typeof REMOTE_DESKTOP_KEY_CODES)[number];
 const REMOTE_DESKTOP_KEY_CODE_SET = new Set<string>(REMOTE_DESKTOP_KEY_CODES);
@@ -124,6 +116,7 @@ export interface RemoteDesktopCapabilities {
   readonly hostMute: boolean;
   readonly lockOnExit: boolean;
   readonly hostIdle?: boolean;
+  readonly extendedKeys?: boolean;
   readonly privacyOnExit?: boolean;
   readonly clipboardSync: boolean;
   readonly clipboardInline: boolean;
@@ -265,6 +258,8 @@ export function parseRemoteDesktopHostCapabilities(value: unknown): RemoteDeskto
     || typeof value.hostMute !== "boolean"
     || typeof value.lockOnExit !== "boolean"
     || (value.hostIdle !== undefined && typeof value.hostIdle !== "boolean")
+    || (value.extendedKeys !== undefined && typeof value.extendedKeys !== "boolean")
+    || (value.extendedKeys && !value.canControl)
     || (value.privacyOnExit !== undefined && typeof value.privacyOnExit !== "boolean")
     || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
     || typeof value.clipboardSync !== "boolean"
@@ -319,6 +314,7 @@ export function parseRemoteDesktopHostCapabilities(value: unknown): RemoteDeskto
     hostMute: value.hostMute,
     lockOnExit: value.lockOnExit,
     ...(value.hostIdle && { hostIdle: true }),
+    ...(value.extendedKeys && { extendedKeys: true }),
     ...(value.privacyOnExit && { privacyOnExit: true }),
     clipboardSync: value.clipboardSync,
     clipboardInline: value.clipboardInline,

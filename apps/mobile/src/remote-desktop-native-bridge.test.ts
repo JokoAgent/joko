@@ -85,6 +85,12 @@ describe("native Remote Desktop private commands", () => {
 });
 
 describe("native input boundary", () => {
+  it("preserves five extended key codes without admitting arbitrary named keys", () => {
+    const events = ["ShiftRight", "ControlRight", "AltRight", "MetaRight", "CapsLock"]
+      .flatMap(code => [true, false].map(down => ({ kind: "key", code, down })));
+    expect(parseMobileRemoteDesktopNativeInputBatch({ ...batch, events })?.events).toEqual(events);
+    expect(parseMobileRemoteDesktopNativeInputBatch({ ...batch, events: [{ kind: "key", code: "AltGr", down: true }] })).toBeUndefined();
+  });
   it("accepts the six existing event kinds and exact sequence window", () => {
     const events = [
       { kind: "move", x: 0, y: 1 }, { kind: "button", button: 2, down: false, x: 0.5, y: 0.5 },

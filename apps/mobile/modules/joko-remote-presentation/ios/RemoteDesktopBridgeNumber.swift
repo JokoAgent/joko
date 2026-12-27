@@ -73,6 +73,7 @@ enum RemoteDesktopInputWire {
     (1...12).map { "F\($0)" } + [
       "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End",
       "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft",
+      "ShiftRight", "ControlRight", "AltRight", "MetaRight", "CapsLock",
       "ControlLeft", "AltLeft", "MetaLeft", "Minus", "Equal", "BracketLeft", "BracketRight",
       "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash"
     ])

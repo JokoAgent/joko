@@ -1122,6 +1122,7 @@ const INPUT_KEYS = new Set([
   ...Array.from({ length: 12 }, (_value, index) => `F${index + 1}`),
   "Enter", "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
   "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ShiftLeft", "ControlLeft", "AltLeft", "MetaLeft",
+  "ShiftRight", "ControlRight", "AltRight", "MetaRight", "CapsLock",
   "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash"
 ]);
 function validInput(value: unknown): boolean {

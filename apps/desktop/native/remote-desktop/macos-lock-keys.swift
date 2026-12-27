@@ -3,6 +3,40 @@ import ApplicationServices
 import Darwin
 import Foundation
 
+// Kept separate from the physical console button below. A repeated key down
+// or the release at the end of a control lease must not toggle Caps Lock.
+struct RemoteKeyboardModifiers {
+  private(set) var capsLock = false
+  private var capsPressed = false
+
+  mutating func updateCapsLock(_ down: Bool) -> Bool? {
+    defer { capsPressed = down }
+    guard down, !capsPressed else { return nil }
+    capsLock.toggle()
+    return capsLock
+  }
+
+  // CGEvent consumers can distinguish the side via the device-dependent bits.
+  private static let modifiers: [(CGKeyCode, CGEventFlags, UInt64)] = [
+    (55, .maskCommand, 0x08), (54, .maskCommand, 0x10),
+    (56, .maskShift, 0x02), (60, .maskShift, 0x04),
+    (58, .maskAlternate, 0x20), (61, .maskAlternate, 0x40),
+    (59, .maskControl, 0x01), (62, .maskControl, 0x2000)
+  ]
+
+  func flags(_ keys: Set<CGKeyCode>, metadata: CGEventFlags = []) -> CGEventFlags {
+    var raw = metadata.rawValue & ~CGEventFlags.maskAlphaShift.rawValue
+    for (_, mask, side) in Self.modifiers {
+      raw &= ~(mask.rawValue | side)
+    }
+    for (code, mask, side) in Self.modifiers where keys.contains(code) {
+      raw |= mask.rawValue | side
+    }
+    if capsLock { raw |= CGEventFlags.maskAlphaShift.rawValue }
+    return CGEventFlags(rawValue: raw)
+  }
+}
+
 // No keyboard events, key codes, or biometric data are requested. Only the
 // physical lock button's system-defined notification is eligible for handoff.
 struct ConsoleLockButton {

@@ -45,13 +45,7 @@ const CREDENTIAL_HANDLE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][
 const CLIPBOARD_CHUNK_CHARACTERS = 64 * 1_024;
 const CLIPBOARD_MAX_CHARACTERS = 32 * 1_024 * 1_024;
 const ATTEMPT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
-const SIMPLE_KEY_CODE_PATTERN = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-2]))$/u;
-const NAMED_KEY_CODES = new Set([
-  "AltLeft", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp", "Backquote", "Backslash", "Backspace",
-  "BracketLeft", "BracketRight", "Comma", "ControlLeft", "Delete", "End", "Enter", "Equal", "Escape",
-  "Home", "Insert", "MetaLeft", "Minus", "PageDown", "PageUp", "Period", "Quote", "Semicolon",
-  "ShiftLeft", "Slash", "Space", "Tab"
-]);
+const REMOTE_DESKTOP_KEY_CODES = new Set(contract.remoteDesktopKeyCodes(true));
 
 export type RemoteDesktopCoordinatorErrorCode =
   | "invalid_argument"
@@ -1843,6 +1837,7 @@ function validateCapabilities(value: contract.RemoteDesktopCapabilities): void {
     || typeof value.cursorOverlay !== "boolean" || typeof value.hostMute !== "boolean"
     || typeof value.lockOnExit !== "boolean" || typeof value.clipboardSync !== "boolean"
     || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
+    || (value.extendedKeys && !value.canControl)
     || typeof value.privacyScreen !== "boolean" || typeof value.nativeCredentials !== "boolean"
     || typeof value.resolutionRestore !== "boolean"
     || typeof value.viewerDisplay !== "boolean" || typeof value.viewerDisplayRestore !== "boolean"
@@ -2150,7 +2145,7 @@ function validateInput(sequence: bigint, events: readonly contract.RemoteDesktop
         }
         break;
       case "key":
-        if (!SIMPLE_KEY_CODE_PATTERN.test(input.event.value.code) && !NAMED_KEY_CODES.has(input.event.value.code)) {
+        if (!REMOTE_DESKTOP_KEY_CODES.has(input.event.value.code)) {
           throw invalidArgument("Remote Desktop key input is not supported.");
         }
         break;

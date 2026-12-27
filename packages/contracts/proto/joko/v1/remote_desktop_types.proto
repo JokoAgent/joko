@@ -89,6 +89,8 @@ message RemoteDesktopCapabilities {
   optional bool host_idle = 34;
   // A protected exit may retain a physical privacy screen on this host.
   optional bool privacy_on_exit = 35;
+  // Only hosts advertising this bit accept CapsLock and right-side modifier codes.
+  optional bool extended_keys = 36;
 }
 
 enum RemoteDesktopSystemActionKind {

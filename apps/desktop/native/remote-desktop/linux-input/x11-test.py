@@ -111,6 +111,15 @@ with tempfile.TemporaryDirectory(prefix='joko-x11-test-') as temp:
         send(p,[dict(kind='button',x=0,y=0,button=0,down=True),dict(kind='key',code='ShiftLeft',down=True)])
         assert pointer()[2] & 256 and any(keys())
         send(p,[dict(kind='release')]); assert not any(keys()) and not(pointer()[2]&256)
+        # Inspect raw evdev positions so a layout-specific AltGr symbol is valid.
+        for code,evdev in [('ShiftRight',54),('ControlRight',97),('AltRight',100),('MetaRight',126),('CapsLock',58)]:
+            for _ in range(2 if code == 'CapsLock' else 1):
+                send(p,[dict(kind='key',code=code,down=True)])
+                index=evdev+8
+                assert keys()[index//8] & (1 << (index%8)), code
+                send(p,[dict(kind='key',code=code,down=False)])
+                assert not any(keys()), code
+        print('PASS: right Shift, Control, Alt, Meta and paired Caps Lock presses on the private X server')
         seen=send(p,[dict(kind='scroll',dx=40,dy=-40)])
         assert (4,7) in seen and (4,4) in seen,seen
         seen=send(p,[dict(kind='text',text='a中🙂')])

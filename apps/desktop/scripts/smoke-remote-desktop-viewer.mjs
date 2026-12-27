@@ -43,7 +43,8 @@ async function runHost() {
     node: process.versions.node, electron: process.versions.electron,
     sources: ["scripts/smoke-remote-desktop-viewer.mjs", "src/remote-desktop-viewer-windows.ts",
       "src/remote-desktop-viewer-presentation.ts", "src/remote-desktop-viewer-preload.cts",
-      "../web/src/components/DesktopRemoteDesktopViewerWindow.tsx", "../web/src/remote-desktop-viewer-controller.ts"].map(identity),
+      "../web/src/components/DesktopRemoteDesktopViewerWindow.tsx", "../web/src/remote-desktop-viewer-controller.ts",
+      "../web/src/remote-desktop-viewer-runtime.js", "../../packages/contracts/src/remote-desktop-keys.ts"].map(identity),
     consumedArtifacts: ["dist/remote-desktop-viewer-windows.js", "dist/remote-desktop-viewer-presentation.js",
       "dist/remote-desktop-viewer-preload.cjs", "dist/web/index.html"].map(identity) }, null, 2));
   protocol.registerSchemesAsPrivileged([{ scheme: "joko", privileges: { standard: true, secure: true, supportFetchAPI: true,
@@ -73,6 +74,8 @@ async function runHost() {
   let httpRequests = 0, authReads = 0, preferenceReads = 0, credentialFactories = 0, credentialNativeRequests = 0;
   let clipboardFactories = 0, clipboardNativeReads = 0, clipboardNativeWrites = 0;
   let inputRequests = 0, inputAcks = 0, inputSequence = 0n;
+  const keyboardReceipts = [];
+  let keyboardProbe;
   const controlCalls = [];
   let hostMute = false, muteRequests = 0, failNextMute = true;
   let privacyScreen = false, privacyLockOnExit = false, privacyRequests = 0, failNextPrivacy = true;
@@ -125,6 +128,7 @@ async function runHost() {
       getRemoteDesktopCapabilities: (_input, ctx) => {
         rpc(ctx);
         if (fixtureFlavor !== "mac") return { peer, capabilities: { protocolVersion: 1, enabled: true, canControl: fixtureFlavor !== "linux-portal",
+          extendedKeys: fixtureFlavor === "linux-native",
           platform: "linux", displays: [lease().display], automaticReconnect: true, connectionTakeover: true,
           webrtcVideo: fixtureFlavor === "linux-portal" || fixtureFlavor === "linux-audio", trickleIce: true, jpegFallback: true, videoSettings: true,
           systemAudio: fixtureFlavor === "linux-audio",
@@ -187,6 +191,14 @@ async function runHost() {
           throw failure(contracts.RemoteDesktopFailureReason.STOPPED, "Input authority retired");
         }
         // ACK generated input only; this fixture never injects physical OS input.
+        if (keyboardProbe) {
+          if (input.leaseId !== keyboardProbe.leaseId || input.controlGeneration !== controlGeneration ||
+            String(input.controlGeneration) !== keyboardProbe.controlGeneration) throw new Error("Keyboard control was replaced.");
+          for (const { event } of input.events) if (event.case === "key") {
+            keyboardProbe.edges.push((event.value.down ? "+" : "-") + event.value.code);
+          }
+          keyboardProbe.lastSequence = String(input.sequence);
+        }
         inputSequence = input.sequence; inputAcks++; return { peer };
       },
       setRemoteDesktopPrivacyScreen: (input, ctx) => {
@@ -1137,6 +1149,41 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
     };
     const headingIncludes = (text) => viewer.webContents.executeJavaScript(`document.querySelector('.remote-viewer-heading')?.textContent.includes(${JSON.stringify(text)})`);
     const pendingHeading = "Waiting for screen sharing approval on the host";
+    const verifyHardwareKeys = async extended => {
+      const current = await focusInteraction();
+      const contents = current.webContents;
+      const focused = await contents.executeJavaScript(`(() => {
+        const input = document.getElementById("keyboard-input");
+        input.focus();
+        return document.activeElement === input;
+      })()`);
+      if (!focused || current !== viewer) throw new Error("Viewer keyboard unavailable.");
+      const probe = { extended, leaseId: activeLeaseId, controlGeneration: String(controlGeneration), edges: [] };
+      // Chromium supplies trusted KeyboardEvents only to the fixture's renderer.
+      // A final arrow pair fences the dropped legacy Caps Lock events.
+      const keys = [["ShiftRight", "Shift", 16], ["ControlRight", "Control", 17],
+        ["AltRight", "Alt", 18], ["MetaRight", "Meta", 92], ["CapsLock", "CapsLock", 20], ["ArrowDown", "ArrowDown", 40]];
+      const expected = (extended ? ["ShiftRight", "ControlRight", "AltRight", "MetaRight", "CapsLock", "CapsLock", "ArrowDown"]
+        : ["ShiftLeft", "ControlLeft", "AltLeft", "MetaLeft", "ArrowDown"]).flatMap(code => ["+" + code, "-" + code]);
+      contents.debugger.attach("1.3");
+      try {
+        keyboardProbe = probe;
+        for (const [code, key, windowsVirtualKeyCode] of keys) {
+          for (const type of ["rawKeyDown", "keyUp"]) {
+            await contents.debugger.sendCommand("Input.dispatchKeyEvent", {
+              type, key, code, windowsVirtualKeyCode, location: code.endsWith("Right") ? 2 : 0
+            });
+          }
+        }
+        await until(() => probe.edges.at(-1) === "-ArrowDown");
+        if (probe.edges.join() !== expected.join()) throw new Error(`Unexpected keyboard edges: ${probe.edges.join()}`);
+        keyboardReceipts.push(probe);
+        process.stdout.write(`Confirmed ${extended ? "extended" : "legacy"} viewer keys via HTTP: ${JSON.stringify(probe)}\n`);
+      } finally {
+        keyboardProbe = undefined;
+        if (contents.debugger.isAttached()) contents.debugger.detach();
+      }
+    };
 
     stage = "Linux native capabilities, cursor and confirmed control";
     await openLinux("linux-native");
@@ -1144,6 +1191,8 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
     const nativeInputBefore = inputAcks;
     await interact(`document.querySelector('button[aria-label="All windows"]').click()`);
     await until(() => inputAcks > nativeInputBefore);
+    stage = "extended keyboard on the original Linux input lease";
+    await verifyHardwareKeys(true);
     writeFileSync(resolve(output, "viewer-linux-native.png"), (await captureViewport(viewer)).toPNG());
     await retireLinux();
 
@@ -1205,6 +1254,9 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
     remoteClipboard = JSON.stringify({ text: "synthetic Linux remote baseline" }); clipboardVersion++;
     await openLinux("linux-clipboard");
     await until(async () => control && await headingIncludes("Connected"));
+    stage = "legacy keyboard after host replacement";
+    await verifyHardwareKeys(false);
+    stage = "Linux clipboard explicit Copy and Paste use the injected system-only port";
     await interact(`document.querySelector('button[aria-label="Clipboard"]').click()`);
     const clipboardAction = async (label) => {
       await until(async () => viewer.webContents.executeJavaScript(`(()=> {
@@ -1355,7 +1407,7 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
     await retireLinux();
 
     writeFileSync(resolve(output, "result.json"), JSON.stringify({ passed: true, scope, platform: process.platform, electron: process.versions.electron,
-      starts, stops, frames, muteRequests, lockRequests, lockCalls, expiredLockReplies, locks, inputRequests, inputAcks, controlCalls,
+      starts, stops, frames, muteRequests, lockRequests, lockCalls, expiredLockReplies, locks, inputRequests, inputAcks, controlCalls, keyboardReceipts,
       privacyRequests, clipboardSyncEnables, clipboardCopies, clipboardRemoteWrites, clipboardLocalWrites, resizedBounds, workArea: screen.getDisplayMatching(resizedBounds).workArea,
       credentialPrepares, credentialBegins, credentialPasswords, credentialReceipts, credentialEnds, credentialSettings,
       modeRequests, modeRestores, modeRestoreRefusals, currentMode, display,
