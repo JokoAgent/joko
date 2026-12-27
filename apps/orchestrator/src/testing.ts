@@ -1,6 +1,7 @@
 export { TaskArchiveManager } from "./task-archive.js";
 export { SOURCE_ADAPTERS } from "@joko/agent-import";
 export { BoundedCommandRunner, ComputerRuntime, ComputerToolProvider } from "@joko/tool-computer";
+export { ComputerAutomationSettingsController, type ComputerAutomationProbe } from "./computer-automation-settings.js";
 export { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 export { ExternalSessionImportManager } from "./external-session-import.js";
 export { PartnerGroupAttachments } from "./partner-group-attachments.js";

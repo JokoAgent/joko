@@ -153,6 +153,7 @@ jobs:
           JOKO_MOUNTED_WEB_DIR: ${{ steps.portable_browser.outputs.web }}
         shell: bash
         run: |
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/computer-driver-maintenance.e2e.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings|keeps a disabled Android provider callable only through an already-frozen two-tool grant'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/tool-policy-settings.test.ts src/lsp-tool-bridge.test.ts src/browser-settings.test.ts src/provider-fast-policy.test.ts

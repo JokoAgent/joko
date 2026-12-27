@@ -84,7 +84,7 @@ type FixtureAuxiliaryServices = Pick<OrchestratorApplication,
   "auxiliaryText" | "subagentModels" | "runtimeGovernance" | "sessionNavigation" | "providers" | "providerAuth"
   | "refreshPiGeneration" | "mcpRouter" | "sshKeys" | "credentials" | "remoteHosts" | "browser"
   | "messageSearch" | "providerAccountBalance"
-  | "browserSettings" | "browserState" | "voiceInput" | "diagnosticsBundles" | "externalSessionImport">;
+  | "computerAutomation" | "browserSettings" | "browserState" | "voiceInput" | "diagnosticsBundles" | "externalSessionImport">;
 
 export interface FixtureOptions {
   readonly taskModelGroups?: boolean;
@@ -694,6 +694,7 @@ export class OrchestratorE2eFixture {
         const attempt = async (cleanup: () => unknown): Promise<void> => {
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
+        await attempt(() => auxiliaryServices?.computerAutomation?.stopMaintenance());
         await attempt(() => taskArchive?.close());
         for (const cleanup of serviceCleanups) await attempt(cleanup);
         await attempt(() => deviceTerminals?.dispose());
