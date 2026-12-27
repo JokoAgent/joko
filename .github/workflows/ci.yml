@@ -2108,7 +2108,7 @@ jobs:
       - name: Verify project preferences and saved automation ownership
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.preferences.test.tsx src/controller.catalog-node.test.tsx -t 'per-project worktree preferences|routes a saved automation link'
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.preferences.test.tsx src/controller.catalog-node.test.tsx -t 'publishes the empty project filter|per-project worktree preferences|routes a saved automation link'
 
       - name: Verify isolated HTML previews and scrolling in the managed browser
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
