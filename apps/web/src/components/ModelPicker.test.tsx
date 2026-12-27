@@ -112,6 +112,39 @@ describe("ModelPicker", () => {
     } finally { window.history.replaceState(null, "", originalUrl); }
   });
 
+  it.each(["declared", "missing", "cold"] as const)("keeps a %s shared model on the sharing route during a local directory failure", async variant => {
+    const selection = { ...models[0]!, backendId: "shared-provider-" + "c".repeat(32) };
+    const route = variant !== "declared" ? undefined : { ...selection, available: false, source: { kind: "share" as const,
+      displayName: "Original", nodeId: "original", nodeName: "Home", nativeAdapterKind: "codex", grouped: false, groupMemberCount: 0 } };
+    const backend = variant === "cold" ? undefined : { id: selection.backendId, name: "Original backend", version: "1", health: "unavailable",
+      capabilities: new Map([["model.remote_execution", { name: "model.remote_execution", supported: true, options: [] }]]) } as BackendView;
+    const grant = { joinId: "original", backendId: selection.backendId, providerId: selection.providerId, state: "paused" };
+    const list = vi.fn(async () => { throw new Error("Local shared directory is not ready"); });
+    const check = vi.fn(async () => create(RefreshProviderSharingResponseSchema, { received: [grant] }));
+    const refresh = vi.fn(async () => undefined), refreshProviderModels = vi.fn(async () => undefined);
+    const controller = { refresh, refreshProviderModels, providerSharing: { list, refresh: check }, getArtifactUrl: vi.fn(),
+      state: { connectionState: "connected", connectionGeneration: 1, snapshot: { providers: [], generation: 1n } }
+    } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+    roots.push(root);
+    const originalUrl = window.location.href;
+    const click = (key: string) => act(async () => required(
+      [...container.querySelectorAll("button")].find(button => button.textContent === key)).click());
+    try {
+      await act(async () => root.render(<ModelSourceNotice controller={controller} backend={backend} selection={selection} model={route} t={key => key} />));
+      expect(container.textContent).toContain("modelPicker.shareDirectoryUnknown");
+      expect(container.textContent).not.toMatch(/shareUnavailable|sourceDisconnected|modelMissing|providerLogin|sharePaused/u);
+      await click("modelPicker.connectSource");
+      expect(window.location.hash).toBe("#/settings/sharing");
+      await click("modelPicker.checkSource");
+      expect(check).toHaveBeenCalledOnce();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(refreshProviderModels).not.toHaveBeenCalled();
+      expect(container.textContent).toContain("modelPicker.sharePaused");
+      expect(container.textContent).not.toContain("modelPicker.shareDirectoryUnknown");
+    } finally { window.history.replaceState(null, "", originalUrl); }
+  });
+
   it("ignores a retired pairing's grant and an unrelated current grant", async () => {
     const selection = models[0]!;
     const exactGrant = { joinId: "retired-grant", backendId: selection.backendId, providerId: selection.providerId, state: "paused" };

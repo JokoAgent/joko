@@ -1,5 +1,6 @@
 import type { ProviderModel } from "@joko/core";
 import type { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
+import { PROVIDER_SHARING_BACKEND_PREFIX } from "@joko/contracts";
 import { createHash } from "node:crypto";
 
 export interface ProviderSharingReceivedIdentity {
@@ -30,7 +31,7 @@ export interface ProviderSharingDirectoryPort {
   trustForCredentials?(identity: ProviderSharingReceivedIdentity, signal?: AbortSignal): Promise<void>;
 }
 export function providerSharingBackendId(joinId: string, nativeBackendId: string): string {
-  return "shared-provider-" + createHash("sha256").update(JSON.stringify([joinId, nativeBackendId])).digest("hex").slice(0, 32);
+  return PROVIDER_SHARING_BACKEND_PREFIX + createHash("sha256").update(JSON.stringify([joinId, nativeBackendId])).digest("hex").slice(0, 32);
 }
 export function providerSharingReshareKey(recipient: Pick<ProviderSharingRecipient, "shareId" | "memberId">): string {
   return createHash("sha256").update(`provider-reshare\0${recipient.shareId}\0${recipient.memberId}`).digest("hex").slice(0, 32);

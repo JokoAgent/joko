@@ -7587,6 +7587,7 @@ const en = {
   ,"modelPicker.keyboardHint": "↑↓ navigate · Enter choose · Esc close"
   ,"modelPicker.sourceDisconnected": "Source disconnected"
   ,"modelPicker.modelMissing": "The selected model is no longer in this source's catalog."
+  ,"modelPicker.shareDirectoryUnknown": "Could not confirm access to this shared model. Check Account sharing and try again."
   ,"modelPicker.sharePaused": "Access to this shared model is paused."
   ,"modelPicker.shareRemoved": "Access to this shared model has ended."
   ,"modelPicker.shareUnavailable": "The computer or Provider sharing this model is currently unavailable."
@@ -12846,6 +12847,7 @@ const zhBase: Record<MessageKey, string> = {
   "modelPicker.groupUsage": "已使用 {percent}%",
   "modelPicker.groupPrivateUsage": "分享账户的配额不对外显示",
   "modelPicker.modelMissing": "所选模型已不在此来源的目录中。",
+  "modelPicker.shareDirectoryUnknown": "暂时无法确认此共享模型的访问权限。请检查账号共享后重试。",
   "modelPicker.sharePaused": "此共享模型的访问已暂停。",
   "modelPicker.shareRemoved": "此共享模型的访问已结束。",
   "modelPicker.shareUnavailable": "共享此模型的电脑或供应商当前不可用。",

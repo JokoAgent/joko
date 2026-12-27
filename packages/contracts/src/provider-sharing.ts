@@ -3,6 +3,12 @@ import { ProviderSharingService } from "./gen/joko/v1/provider_sharing_pb.js";
 import { taskShareEndpointPublicKey, taskShareOrigin } from "./task-sharing.js";
 
 export const PROVIDER_SHARING_LINK_PATH = "/provider-share/join";
+export const PROVIDER_SHARING_BACKEND_PREFIX = "shared-provider-";
+/** Display routing only. The original grant always comes from the authenticated directory. */
+export function isProviderSharingBackendId(value: string): boolean {
+  return value.startsWith(PROVIDER_SHARING_BACKEND_PREFIX)
+    && /^[a-f0-9]{32}$/u.test(value.slice(PROVIDER_SHARING_BACKEND_PREFIX.length));
+}
 export const MAX_PROVIDER_SHARE_NOTE_LENGTH = 80;
 export function normalizeProviderShareNote(value: string): string {
   return value.replace(/[\p{Cc}\u2028\u2029]/gu, " ").trim();

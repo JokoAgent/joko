@@ -1,4 +1,4 @@
-import type { ProviderSharingApi, ProviderSharingReceived } from "@joko/contracts";
+import { isProviderSharingBackendId, type ProviderSharingApi, type ProviderSharingReceived } from "@joko/contracts";
 import { AlertTriangle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { AppController } from "../controller.js";
@@ -35,8 +35,12 @@ export function ModelSourceNotice({ controller, backend, selection, model, t }: 
   const access = modelSourceAccess(backend, selection, model, controller.state.snapshot.providers);
   const { activeProfile, connectionState, connectionGeneration, snapshot } = controller.state;
   const routeBackendId = selection?.backendId, routeProviderId = selection?.providerId, routeModelId = selection?.modelId;
-  const declaredShare = model?.source?.kind === "share" && model.backendId === routeBackendId
-    && model.providerId === routeProviderId && model.modelId === routeModelId;
+  // A withdrawn or still-loading directory can have no model row at all.
+  // Keep the correct recovery destination without treating a name as a grant.
+  const declaredShare = model?.source
+    ? model.source.kind === "share" && model.backendId === routeBackendId && model.providerId === routeProviderId && model.modelId === routeModelId
+    : !!routeBackendId && isProviderSharingBackendId(routeBackendId) && (!backend || backend.id === routeBackendId
+      && backend.capabilities?.get("model.remote_execution")?.supported === true);
   const checkDirectory = !access.available && connectionState === "connected" && (declaredShare || model?.source === undefined);
   const api = controller.providerSharing;
   const shareOwner = useMemo<ShareOwner | undefined>(() => checkDirectory && api && routeBackendId && routeProviderId
@@ -58,7 +62,8 @@ export function ModelSourceNotice({ controller, backend, selection, model, t }: 
   const readingShare = shareOwner !== undefined && shareRead?.owner !== shareOwner;
   const shareReason = received?.state === "paused" ? "modelPicker.sharePaused"
     : received?.state === "removed" ? "modelPicker.shareRemoved"
-    : received?.state === "unavailable" ? "modelPicker.shareUnavailable" : undefined;
+    : received?.state === "unavailable" ? "modelPicker.shareUnavailable"
+    : declaredShare && !received ? readingShare ? "common.working" : "modelPicker.shareDirectoryUnknown" : undefined;
   useEffect(() => {
     const owner = new AbortController(); checkOwnerRef.current = owner;
     checkFlightRef.current = undefined;
