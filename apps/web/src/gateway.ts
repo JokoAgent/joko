@@ -1,4 +1,5 @@
-import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
+import { callExtensionComposer } from "./composer-extensions.js";
+import { extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
@@ -8421,6 +8422,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (response.surface?.surfaceId) void client.closeExtensionMainView({ surfaceId: response.surface.surfaceId }, { timeoutMs: 5_000 }).catch(() => undefined);
       throw error;
     }
+  }
+
+  async callExtensionComposer(input: import("./model.js").ExtensionComposerRequest, signal: AbortSignal) {
+    const scope = this.captureActionScope();
+    return callExtensionComposer(createClient(ExtensionService, scope.transport), input, signal, scope.signal);
   }
 
   async runExtensionHostUi(input: import("./model.js").ExtensionHostUiActionView, signal: AbortSignal) {
@@ -22310,10 +22316,20 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
       throw new GatewayError("Invalid plugin message filter.");
     const match = roles.length || tools.length || plugins.length
       ? { ...(roles.length && { roles }), ...(tools.length && { tools }), ...(plugins.length && { plugins }) } : undefined;
+    const trigger = item.trigger;
+    const accept = {
+      ...(item.acceptExtensions?.length && { extensions: item.acceptExtensions }),
+      ...(item.acceptMimeTypes?.length && { mimeTypes: item.acceptMimeTypes })
+    };
+    if ((position === "composer.completion" || position === "composer.attachment") && (!item.invokesTool || options.length || match)
+      || (position === "composer.completion" ? trigger !== "/" && trigger !== "@" : trigger !== undefined)
+      || (position === "composer.attachment" ? !isExtensionComposerAccept(accept) : Object.keys(accept).length > 0))
+      throw new GatewayError("Invalid plugin composer provider.");
     if (item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
       || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
       throw new GatewayError("Invalid plugin action.");
     return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),
+      ...(trigger === "/" || trigger === "@" ? { trigger: trigger as "/" | "@" } : {}), ...(position === "composer.attachment" && { accept }),
       ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }), ...(match && { match }) }];
   });
   const declaredCommands = value.commands ?? [];

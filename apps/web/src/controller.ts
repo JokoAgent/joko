@@ -6069,6 +6069,14 @@ export function useAppController(): AppController {
       catalogGateway().openExtensionMainView(extensionId, expectedRevision, signal),
     openExtensionTaskView: async (extensionId, expectedRevision, sessionId, signal) =>
       catalogGateway().openExtensionTaskView(extensionId, expectedRevision, sessionId, signal),
+    callExtensionComposer: async (input, signal) => {
+      const gateway = catalogGateway();
+      if (!gateway.callExtensionComposer) throw new Error("Plugin composer providers are unavailable.");
+      const result = await gateway.callExtensionComposer(input, signal);
+      signal.throwIfAborted();
+      if (catalogGateway() !== gateway) throw new Error("The plugin connection changed.");
+      return result;
+    },
     runExtensionHostUi: async (input, signal) => {
       const gateway = catalogGateway();
       if (!gateway.runExtensionHostUi) throw new Error("Plugin controls are unavailable.");

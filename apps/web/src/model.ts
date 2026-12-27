@@ -4800,6 +4800,8 @@ export interface ExtensionHostUiView {
     readonly invokesTool?: true;
     readonly dynamicItems?: true;
     readonly options?: readonly ExtensionHostUiOptionView[];
+    readonly trigger?: "/" | "@";
+    readonly accept?: import("@joko/contracts").ExtensionComposerAccept;
     readonly match?: { readonly roles?: readonly string[]; readonly tools?: readonly string[]; readonly plugins?: readonly string[] };
   }[];
   readonly composerPet?: {
@@ -4827,6 +4829,17 @@ export interface ExtensionHostUiOptionView {
   readonly disabled: boolean;
 }
 
+export type ExtensionComposerRequest = {
+  readonly extensionId: string; readonly revision: bigint; readonly sessionId: string; readonly generation: bigint;
+  readonly id: string;
+} & ({ readonly kind: "completion"; readonly trigger: "/" | "@"; readonly query: string } |
+  { readonly kind: "attachment"; readonly file: File });
+export interface ExtensionComposerResponse {
+  readonly items: readonly { readonly id: string; readonly label: string; readonly insertText: string; readonly description?: string }[];
+  readonly handled: boolean;
+  readonly text?: string;
+  readonly files: readonly File[];
+}
 export interface ExtensionHostUiActionView {
   readonly extensionId: string; readonly revision: bigint;
   readonly sessionId: string; readonly generation: bigint;
@@ -7427,6 +7440,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getExtension(extensionId: string, sessionId?: string, signal?: AbortSignal, includeProjectDisabled?: boolean): Promise<ExtensionCatalogView>;
   openExtensionMainView(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
+  callExtensionComposer?(input: ExtensionComposerRequest, signal: AbortSignal): Promise<ExtensionComposerResponse>;
   runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string } | undefined>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
     sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView>;

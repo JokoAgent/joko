@@ -872,6 +872,9 @@ message ExtensionHostUiContribution {
   repeated string match_roles = 10;
   repeated string match_tools = 11;
   repeated string match_plugins = 12;
+  optional string trigger = 13;
+  repeated string accept_extensions = 14;
+  repeated string accept_mime_types = 15;
 }
 
 message ExtensionHostUiOption {

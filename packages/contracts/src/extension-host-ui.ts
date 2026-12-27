@@ -1,10 +1,14 @@
 export const EXTENSION_HOST_UI_PERMISSION = "extension-host-ui";
 export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
+export const EXTENSION_COMPOSER_COMPLETION_PERMISSION = "extension-composer-completion";
+export const EXTENSION_COMPOSER_ATTACHMENT_PERMISSION = "extension-composer-attachment";
 export const EXTENSION_COMPOSER_PET_PERMISSION = "extension-composer-pet";
 
 export const EXTENSION_HOST_UI_POSITIONS = [
   "composer.header",
   "composer.toolbar",
+  "composer.completion",
+  "composer.attachment",
   "session.header",
   "session.menu",
   "window.titlebar",
@@ -26,6 +30,26 @@ export type ExtensionHostUiPosition = typeof EXTENSION_HOST_UI_POSITIONS[number]
 export type ExtensionHostUiPlacement = { readonly kind: "contribution" | "command" | "page"; readonly id: string }
   | { readonly kind: "composerPet" };
 
+export const EXTENSION_COMPOSER_FILE_LIMIT = 64 * 1024 * 1024;
+export const EXTENSION_COMPOSER_FILE_COUNT = 4;
+export const EXTENSION_COMPOSER_PART_LIMIT = 256 * 1024;
+export interface ExtensionComposerAccept {
+  readonly extensions?: readonly string[];
+  readonly mimeTypes?: readonly string[];
+}
+export function extensionComposerAccepts(accept: ExtensionComposerAccept, name: string, type: string): boolean {
+  const lower = name.toLowerCase(), mime = type.toLowerCase().split(";")[0]!.trim();
+  return !!(accept.extensions?.some(ext => lower.endsWith(ext)) || accept.mimeTypes?.some(pattern =>
+    pattern === "*/*" || mime === pattern || pattern.endsWith("/*") && mime.startsWith(pattern.slice(0, -1))));
+}
+export function isExtensionComposerAccept(accept: ExtensionComposerAccept): boolean {
+  const valid = (values: readonly string[] | undefined, pattern: RegExp) => values === undefined ||
+    Array.isArray(values) && values.length > 0 && values.length <= 64 && values.every(value =>
+      typeof value === "string" && value.length <= 256 && pattern.test(value));
+  return !!(accept.extensions || accept.mimeTypes)
+    && valid(accept.extensions, /^\.[a-z0-9][a-z0-9._+-]{0,31}$/u)
+    && valid(accept.mimeTypes, /^(?:\*\/\*|[a-z0-9!#$&^_.+-]+\/(?:\*|[a-z0-9!#$&^_.+-]+))$/u);
+}
 export function isExtensionHostUiPosition(value: unknown): value is ExtensionHostUiPosition {
   return EXTENSION_HOST_UI_POSITIONS.some(position => position === value);
 }

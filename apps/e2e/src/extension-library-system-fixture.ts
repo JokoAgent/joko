@@ -347,6 +347,8 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                   arguments: { scope: "fixed" } },
                 { id: "priority", title: "Plugin priority", position: "composer.toolbar", tool: "host_action", kind: "select",
                   options: [{ label: "High", value: "high" }], arguments: { scope: "priority" } },
+                { id: "suggest", title: "Offer a completion", position: "composer.completion", trigger: "/", tool: "host_action" },
+                { id: "convert", title: "Process notes", position: "composer.attachment", accept: { extensions: [".notes"] }, tool: "host_action" },
                 { id: "directory", title: "Inspect this folder", position: "workdir.menu", view: "task-view" },
                 { id: "task-title", title: "Task controls", position: "window.titlebar", view: "task-view" },
                 { id: "answer", title: "Answer details", position: "message.body", view: "task-view", match: { roles: ["assistant"] } }
@@ -395,7 +397,16 @@ joko.hostUi.registerItems("options-list", ({ sessionId }) => ({
   items: [{ id: "two", title: active.get(sessionId) || "Set option two" },
     { id: "locked", title: "Locked choice", disabled: true }, { id: "hidden", title: "Hidden choice", visible: false }]
 }));
-joko.tools.register("host_action", async ({ sessionId, arguments: args }) => {
+joko.tools.register("host_action", async ({ sessionId, arguments: args, composer }) => {
+  if (args.trigger === "/" && args.query === "preview" && !composer)
+    return { ok: true, result: { items: [{ id: "one", label: "Preview plugin note", insertText: "Note selected" }] } };
+  if (args.attachment) {
+    const bytes = await composer.read(args.attachment.uri);
+    if (args.attachment.name !== "Input.NOTES" || bytes.length !== 270000 || bytes[0] !== 41 || bytes[269999] !== 42) return { ok: false };
+    bytes[0] = 43;
+    const file = await composer.stage({ name: "Processed.txt", bytes, mimeType: "text/plain" });
+    return { ok: true, result: { handled: true, text: "Note processed", files: [file] } };
+  }
   const title = args.scope === "fixed" && args.value === "two" ? "Option two selected"
     : args.scope === "priority" && args.value === "high" ? "High priority"
     : args.scope === "command" && args.value === undefined ? "Task confirmed" : null;

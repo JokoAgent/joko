@@ -1,6 +1,6 @@
 import { extname, posix } from "node:path";
 import {
-  isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, parseMailReader, validExtensionCategory,
+  isExtensionComposerAccept, type ExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, parseMailReader, validExtensionCategory,
   type ExtensionHostUiPlacement, type ExtensionHostUiPosition, type MailReaderDeclaration
 } from "@joko/contracts";
 import { extensionIconFormat } from "./extension-listing.js";
@@ -54,6 +54,8 @@ export interface ExtensionHostUiContribution {
   readonly tool?: string;
   readonly arguments?: Readonly<Record<string, unknown>>;
   readonly dynamicItems?: true;
+  readonly trigger?: "/" | "@";
+  readonly accept?: ExtensionComposerAccept;
   readonly visible?: boolean;
   readonly options?: readonly { readonly value: string; readonly label: string }[];
   readonly match?: { readonly roles?: readonly string[]; readonly tools?: readonly string[]; readonly plugins?: readonly string[] };
@@ -687,7 +689,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
   const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
-    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match"], ["id", "title", "position"], "Host contribution");
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match", "trigger", "accept"], ["id", "title", "position"], "Host contribution");
     if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
       throw new Error("Extension host contribution identity or position is invalid.");
     }
@@ -709,9 +711,23 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
         match[key] = [...values];
       }
     }
+    const completion = item.position === "composer.completion", attachment = item.position === "composer.attachment";
+    if (completion !== (item.trigger !== undefined) || attachment !== (item.accept !== undefined)
+      || completion && item.trigger !== "/" && item.trigger !== "@"
+      || (completion || attachment) && (item.tool === undefined || item.kind !== undefined && item.kind !== "button"))
+      throw new Error("Invalid extension composer provider.");
+    let accept: ExtensionComposerAccept | undefined;
+    if (attachment) {
+      const types = requirePlainObject(item.accept, "Attachment types");
+      requireExactKeys(types, ["extensions", "mimeTypes"], [], "Attachment types");
+      if (!isExtensionComposerAccept(types)) throw new Error("Invalid attachment types.");
+      accept = structuredClone(types);
+    }
     const selection = item.match === undefined ? {} : { match };
     if (item.tool !== undefined) {
       const tool = hostTool(item);
+      if ((completion || attachment) && tool.arguments && ["attachment", "trigger", "query"].some(key => Object.hasOwn(tool.arguments!, key)))
+        throw new Error("Composer input is supplied by the host.");
       if (item.inline !== undefined || item.position === "settings.section" || item.position === "sidebar.section"
         || item.kind !== undefined && item.kind !== "button" && item.kind !== "select"
         || item.dynamicItems !== undefined && typeof item.dynamicItems !== "boolean"
@@ -727,6 +743,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
         || (item.dynamicItems || options.length) && tool.arguments && Object.hasOwn(tool.arguments, "value"))
         throw new Error("Extension host choices require distinct, host-selected values.");
       return { id: item.id, title: requireTitle(item.title), position: item.position, ...selection, ...tool,
+        ...(completion ? { trigger: item.trigger as "/" | "@" } : {}), ...(accept ? { accept } : {}),
         ...(item.dynamicItems === true && { dynamicItems: true as const }), ...(options.length && { kind: "select" as const, options }),
         ...(typeof item.visible === "boolean" && { visible: item.visible }) };
     }

@@ -5,6 +5,38 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   const target = window;
   const transport = target.__jokoExtensionRequest.bind(window);
   const acceptTool = target.__jokoExtensionToolAccepted.bind(window);
+  const composerFiles = ({ callId, arguments: { attachment } }, signal) => {
+    const send = async part => {
+      signal.throwIfAborted();
+      const result = await target.__jokoExtensionComposerFile(callId, part);
+      if (result === null) throw new Error("Composer file unavailable.");
+      signal.throwIfAborted();
+      return result;
+    };
+    return Object.freeze({
+      read: async uri => {
+        if (uri !== attachment.uri) throw new Error("Invalid composer file.");
+        const bytes = new Uint8Array(attachment.size);
+        for (let offset = 0; offset < bytes.length;) {
+          const chunk = atob(await send({ kind: "read", uri, offset }));
+          if (!chunk.length || offset + chunk.length > bytes.length) throw new Error("Invalid composer chunk.");
+          for (let i = 0; i < chunk.length; i++) bytes[offset++] = chunk.charCodeAt(i);
+        }
+        return bytes;
+      },
+      stage: async ({ name, mimeType = "", bytes }) => {
+        if (!(bytes instanceof Uint8Array)) throw new Error("Expected composer file bytes.");
+        const uri = await send({ kind: "create", name, mimeType, size: bytes.length });
+        for (let offset = 0; offset < bytes.length;) {
+          const chunk = bytes.subarray(offset, offset + 256 * 1024);
+          let data = "";
+          for (let i = 0; i < chunk.length; i += 8192) data += String.fromCharCode(...chunk.subarray(i, i + 8192));
+          offset = await send({ kind: "append", uri, offset, data: btoa(data) });
+        }
+        return { type: "resource_link", uri, name };
+      }
+    });
+  };
   const request = payload => {
     const serialized = JSON.stringify(payload);
     if (serialized === undefined) throw new Error("Invalid extension message.");
@@ -85,7 +117,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
         return JSON.parse(serialized);
       } finally { calls.delete(callId); }
     },
-    async tool({ usageNonce, ...input }) {
+    async tool({ usageNonce, composerFile, ...input }) {
       const handler = handlers.get(input.name); if (!handler) throw new Error("Tool handler unavailable.");
       const controller = new AbortController(); calls.set(input.callId, controller);
       try {
@@ -93,7 +125,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
           if (!await acceptTool(input.callId, usageNonce)) throw new Error("Extension tool dispatch expired.");
           controller.signal.throwIfAborted();
         }
-        return await handler({ ...input, signal: controller.signal });
+        return await handler({ ...input, signal: controller.signal, ...(composerFile ? { composer: composerFiles(input, controller.signal) } : {}) });
       } finally { calls.delete(input.callId); }
     },
     event(event) {

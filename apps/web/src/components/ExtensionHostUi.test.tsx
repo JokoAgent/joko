@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
-import type { SessionView } from "../model.js";
-import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import type { InteractionView, SessionView } from "../model.js";
+import { ExtensionComposerLayer, ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 
 const t = (key: Parameters<typeof translate>[1]) => translate("en", key);
 const roots: Root[] = [];
@@ -41,6 +41,42 @@ it("offers only explicit plugin choices and invokes the displayed item on the ve
   await act(async () => { select.value = "urgent"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(run.mock.calls.at(-1)?.[0]).toMatchObject({ extensionId: "original", sessionId: "task", generation: 7n, id: "select", value: "urgent" });
 });
+it.each(["task", "reconnect", "revoked", "other approval"])("keeps the original pending control inert and retires it on %s", async change => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  let release!: () => void;
+  const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(async input => {
+    if (input.list) return choices;
+    await new Promise<void>(resolve => { release = resolve; });
+  });
+  const render = async (prompt = false, switched = false) => {
+    const extensions = switched && change === "revoked" ? [] : [entry];
+    const controller = { state: { activeProfile: { id: "original", serverId: "local", origin: "https://orchestrator.example/" },
+      connectionGeneration: switched && change === "reconnect" ? 2 : 1, connectionState: "connected",
+      snapshot: { extensionCatalogRevision: 3n, extensions } }, listExtensions: vi.fn(async () => ({ extensions })),
+      runExtensionHostUi: run } as unknown as AppController;
+    const session = { id: switched && change === "task" ? "another" : "task", generation: 7n } as SessionView;
+    const interaction = prompt ? { kind: "permission", id: "mcp-app-permission-request", sessionId: "task", generation: 7n,
+      permissionSubject: { kind: "customTool", toolId: switched && change === "other approval" ? "foreign/approved" : "original-runtime/approved",
+        displayName: "approved", arguments: [] } } as unknown as InteractionView : undefined;
+    await act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t} session={session}>
+      <ExtensionComposerLayer interaction={interaction} hidden={false}><ExtensionHostUiSlot position="composer.header" t={t} /></ExtensionComposerLayer>
+    </ExtensionHostUiScope>));
+  };
+  await render();
+  const control = document.querySelector("button")!;
+  await act(async () => control.click());
+  const signal = run.mock.calls[1]![1];
+  await render(true);
+  expect(control.isConnected).toBe(true);
+  expect(control.closest("[hidden][inert]")).not.toBeNull();
+  expect(signal.aborted).toBe(false);
+  await render(true, true);
+  expect(signal.aborted).toBe(true);
+  expect(control.isConnected).toBe(false);
+  await act(async () => release());
+});
+
 it("retires a late dynamic plugin list on a same-ID generation change", async () => {
   let release!: () => void;
   const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(async input => {

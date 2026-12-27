@@ -104,7 +104,7 @@ import {
 } from "../usage-limit-recovery.js";
 import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
 import { TaskLiveScreens } from "./TaskLiveScreens.js";
-import { ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
+import { ExtensionComposerLayer, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
 import { SessionHeaderActionsMenu } from "./SessionHeaderActionsMenu.js";
 import { SessionPullRequestAssociations } from "./SessionPullRequestAssociations.js";
 import { PartnerConversationHeader } from "./PartnerConversationHeader.js";
@@ -3456,7 +3456,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         </Button>
       </div>}
       {currentShareSelection !== undefined && <ShareSelectionBar ownerKey={`${timelineResourceOwnerKey}:${session.generation}`} sessionId={session.id} sessionName={session.name} messages={shareableMessages} selectedIds={currentShareSelection.selectedIds} locale={controller.state.effectiveLocale} t={t} getTimelineRoot={getTimelineRoot} onToggleAll={toggleAllShareMessages} onCancel={closeShareSelection} />}
-{(interaction === undefined || guest) && <div className="session-composer-layer" hidden={currentShareSelection !== undefined}>
+      <ExtensionComposerLayer interaction={guest ? undefined : interaction} hidden={currentShareSelection !== undefined}>
         {objectiveReadable && <ObjectiveIndicator
           controller={controller}
           session={session}
@@ -3482,7 +3482,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           const owner = objectiveDialogOwnerFence(controller, session);
           if (owner !== undefined) setObjectiveDialogRequest({ ...owner, id: ++objectiveDialogRequestIdRef.current, onSaved });
         } : undefined} onStop={canStop ? stopRun : undefined} stopInFlight={stopInFlight} onCompact={canRequestCompaction ? requestCompact : undefined} onJumpToMessage={requestLocalTimelineMessageFocus} />
-      </div>}
+      </ExtensionComposerLayer>
       <ExtensionWidgets widgets={extensionWidgets.filter((widget) => widget.placement === "belowEditor")} label={t("a11y.extensionWidgets")} />
       </div>
 

@@ -48,7 +48,8 @@ import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActi
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
-import { ExtensionComposerPet, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionComposerPet, ExtensionHostUiSlot, useExtensionComposerScope, usePluginApprovalPending } from "./ExtensionHostUi.js";
+import { useExtensionComposer, type PluginSuggestion } from "./extension-composer.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
 import { editImageAttachment } from "../image-attachment.js";
 import { composerCaretTextOffset, composerDirectoryQueryToken, composerMentionCatalog, composerMentionNeedsTrailingSeparator, composerMentionsFromRanges, composerSelectionTextRange, detectComposerInlineMention, firstEnabledComposerMentionIndex, remapComposerInlineMentionRanges, replaceComposerDocumentTextRange, resolveComposerInlineMentionKey, resolveComposerMentionResults, restoreComposerInlineMentionRanges, setComposerCaretTextOffset, type ComposerInlineMentionActivation, type ComposerInlineMentionRange, type ComposerMentionCatalogItem, type ComposerMentionProviderState } from "./composer-inline-mention.js";
@@ -317,7 +318,11 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const mentionPolicy = useMemo(() => resolveComposerMentionPolicy(mentionCapability, trustedLocalWorkspace), [mentionCapability, trustedLocalWorkspace]);
   const directoryReferencesAllowed = composerDirectoryReferencesAllowed(editorDocument, mentionPolicy.directories, workspace?.id);
   const workspaceMentionsAvailable = mentionPolicy.files || mentionPolicy.directories;
-  const canMention = workspaceMentionsAvailable || mentionPolicy.resources || mentionPolicy.artifacts || mentionPolicy.sessions;
+  const pluginScope = useExtensionComposerScope();
+  const pluginApproval = usePluginApprovalPending();
+  const canMention = workspaceMentionsAvailable || mentionPolicy.resources || mentionPolicy.artifacts || mentionPolicy.sessions
+    || !!(!beforeCheckout && pluginScope?.session.id === session.id && pluginScope.entries.some(entry =>
+      entry.hostUi.contributions.some(item => item.trigger === "@")));
 
   useEffect(() => {
     if (!workspaceMentionsAvailable || workspace === undefined) {
@@ -607,15 +612,23 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => { window.clearTimeout(timer); request.abort(); };
   }, [readOnly, effectiveBashMode, hydratedSession, session.id, session.generation, session.provisionalDraftId, submissionKind, turnRunning,
     controller.state.connectionState, controller.prewarmSession, backend?.capabilities, prewarmInputOwner, draftPrewarmOwner, text, attachments.length, browserComments.length, voiceActive]);
-  const composerLocked = readOnly || hydratedSession === undefined
+  const editorBusy = readOnly || hydratedSession === undefined
     || (partnerConversation !== undefined && !partnerConversation.confirmed && !offlineOrdinaryTask) || submissionKind !== undefined || voiceActive;
-  const composerEditorLocked = readOnly || hydratedSession === undefined || (submissionKind !== undefined && submissionKind !== "send") || voiceActive;
+  const pluginActivation = palette === "commands" && commandActivation
+    ? { ...commandActivation, trigger: "/" as const }
+    : palette === "mention" && inlineMentionActivation?.source === "typed"
+      ? { ...inlineMentionActivation, trigger: "@" as const } : undefined;
+  const pluginComposer = useExtensionComposer(session.id, !editorBusy && !effectiveBashMode && !beforeCheckout && hydratedSession === session.id,
+    pluginActivation);
+  const composerLocked = editorBusy || pluginComposer.handlingFiles || pluginApproval;
+  const composerEditorLocked = readOnly || hydratedSession === undefined || (submissionKind !== undefined && submissionKind !== "send")
+    || voiceActive || pluginComposer.handlingFiles || pluginApproval;
   const cancelVoiceInput = voice.cancel;
   const stopVoiceInput = (): void => { void voice.finish(); };
   const retryVoiceInput = (): void => { voice.start(); };
   const useRetainedVoiceTranscript = voice.useTranscript;
   useGamepadVoiceInput(voiceRoot, voice.scope, {
-    enabled: voice.supported && !readOnly && submissionKind === undefined && !effectiveBashMode && hydratedSession === session.id,
+    enabled: voice.supported && !pluginApproval && !readOnly && submissionKind === undefined && !effectiveBashMode && hydratedSession === session.id,
     isActive: voice.isActive, getCaptureIdentity: voice.getCaptureIdentity, start: voice.start, finish: voice.finish, cancel: voice.cancel
   });
   const sendRouteKey = JSON.stringify([session.backendId, session.targetId, session.model?.providerId, session.model?.modelId, session.effort, session.fastMode]);
@@ -741,7 +754,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   useLayoutEffect(() => () => { voiceSendFlight.current = undefined; }, [sendOwner]);
   const heldVoice = useHeldVoiceInput({
     scope: voice.scope, root: voiceRoot, sendTarget: voiceSendTarget, canSend: canFinishVoiceSend,
-    enabled: voice.supported && !readOnly && submissionKind === undefined && !effectiveBashMode && hydratedSession === session.id,
+    enabled: voice.supported && !pluginApproval && !readOnly && submissionKind === undefined && !effectiveBashMode && hydratedSession === session.id,
     phase: voice.phase, shortcut: voice.preferences.shortcut,
     nativeShortcut: window.jokoDesktop?.capabilities.includes("voice.globalDictation") === true,
     isActive: voice.isActive, start: voice.start, finish: voice.finish, cancel: voice.cancel, onSend: finishVoiceAndSend,
@@ -1377,6 +1390,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const ownerWindow = ownerDocument?.defaultView;
     if (ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined) return;
     const trackComposerSelection = (): void => {
+      if (pluginApproval) return;
       const root = composerStackRef.current?.querySelector<HTMLElement>(".composer-rich-editor__content") ?? null;
       const selection = ownerWindow.getSelection();
       const caret = composerCaretTextOffset(root, selection);
@@ -1414,7 +1428,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     };
     ownerDocument.addEventListener("selectionchange", trackComposerSelection);
     return () => ownerDocument.removeEventListener("selectionchange", trackComposerSelection);
-  }, [composerLocked, effectiveBashMode, canMention, voiceRoot?.ownerDocument]);
+  }, [composerLocked, effectiveBashMode, canMention, voiceRoot?.ownerDocument, pluginApproval]);
 
   const handleHistoryNavigation = (event: KeyboardEvent, activeDocument: JSONContent): boolean => {
     if (composerLocked || palette !== undefined || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
@@ -1481,6 +1495,41 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     }
   };
 
+  const addUserFiles = (source: FileList | readonly File[]) => {
+    if (composerLocked || effectiveBashMode) return;
+    const files = Array.from(source);
+    if (!files.length) return;
+    if (!files.some(pluginComposer.matchesFile)) { addFiles(files); return; }
+    const guard = operationGuardRef.current, token = guard.capture(session.id);
+    const epoch = sendEpochRef.current, sourceText = textRef.current, sourceDocument = editorDocumentRef.current;
+    const insertText = insertAppTextRef.current;
+    const currentDraft = () => composerMountedRef.current && sendEpochRef.current === epoch && epoch !== undefined
+      && resourceCommandStateRef.current.owner === sendOwner && guard === operationGuardRef.current && guard.ownsActivation(token)
+      && guard.draftUnchanged(token) && sourceText === textRef.current && sourceDocument === editorDocumentRef.current;
+    const fail = () => setAttachmentError(t("extensions.composer.failed"));
+    const maximum = attachmentPolicy.maximumItems;
+    if (maximum !== undefined && files.length + attachments.length + browserComments.length > maximum) {
+      // Preserve the existing admission limit before sharing any selected bytes.
+      setAttachmentError(t("composer.attachmentCount", { count: maximum }));
+      return;
+    }
+    setAttachmentError(undefined);
+    const processing = pluginComposer.handleFiles(files, currentDraft, result => {
+      if (maximum !== undefined && result.files.length + attachments.length + browserComments.length > maximum) {
+        setAttachmentError(t("composer.attachmentCount", { count: maximum }));
+        return;
+      }
+      if (result.files.some(file => file.type.startsWith("image/") ? !attachmentPolicy.images : !attachmentPolicy.files)
+        || attachmentPolicy.maximumBytes !== undefined && result.files.some(file => file.size > attachmentPolicy.maximumBytes!)) {
+        fail();
+        return;
+      }
+      if (result.text && !insertText(result.text)) { fail(); return; }
+      if (result.files.length) addFiles(result.files);
+    }, fail);
+    if (!processing) addFiles(files);
+  };
+
   const attachmentPickerAdmission = () => ({
     owner: sendOwner,
     epoch: sendEpochRef.current,
@@ -1497,7 +1546,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
   const consumeAttachmentPicker = (input: HTMLInputElement): void => {
     const files = attachmentPicker.consume(input, input.files, attachmentPickerAdmission());
-    if (files.length > 0) addFiles(files);
+    if (files.length > 0) addUserFiles(files);
   };
 
   const updateInternalDrop = (dataTransfer: DataTransfer, clientX: number, clientY: number): boolean => {
@@ -2457,7 +2506,31 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     requestComposerFrame(() => richEditorRef.current?.focus());
   };
 
+  const acceptSuggestion = (item: PluginSuggestion) => {
+    if (composerLocked || effectiveBashMode || !pluginActivation || !pluginComposer.items.includes(item)) return;
+    const { from, to, trigger } = pluginActivation;
+    const current = trigger === "/" ? commandActivationRef.current : inlineMentionActivationRef.current;
+    if (!current || current.from !== from || current.to !== to || current.query !== pluginActivation.query
+      || textRef.current[from] !== trigger || composerIsComposingRef.current) return;
+    const document = replaceComposerDocumentTextRange(editorDocumentRef.current, from, to, item.value);
+    if (!document) return;
+    const ranges = remapComposerInlineMentionReplacement(inlineMentionRangesRef.current, from, to, item.value.length);
+    markDraftEdited(session.id);
+    resetHistoryNavigation();
+    editorRevisionRef.current += 1;
+    editorDocumentRef.current = document;
+    textRef.current = composerDocumentPlainText(document);
+    setEditorDocument(document);
+    setText(textRef.current);
+    replaceInlineMentionRanges(ranges);
+    setMentions(currentMentions => composerMentionsFromRanges(currentMentions, ranges));
+    lastComposerCaretRef.current = from + item.value.length;
+    closePalette();
+    focusComposerAt(lastComposerCaretRef.current);
+  };
+
   const insert = (item: ComposerPaletteItem): void => {
+    if (item.pluginSuggestion) { acceptSuggestion(item.pluginSuggestion); return; }
     const command = item.resourceCommand;
     if (command === undefined) { insertResolved(item); return; }
     if (composerLocked || effectiveBashMode || !commandOptions.resourceMentionSupported
@@ -2565,6 +2638,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
 
   const selectInlineMention = (item: ComposerMentionCatalogItem, reference = false): void => {
+    if (item.pluginSuggestion) { acceptSuggestion(item.pluginSuggestion); return; }
     if (composerLocked || item.disabled === true || !canMention) return;
     const activation = inlineMentionActivationRef.current;
     if (activation === undefined) return;
@@ -2730,7 +2804,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     insertText: (value) => insertAppTextRef.current(value),
     insertSkill: (binding) => receiveGamepadSkillRef.current(binding),
     voice: {
-      enabled: voice.supported && !readOnly && submissionKind === undefined && !effectiveBashMode && hydratedSession === session.id,
+      enabled: voice.supported && !pluginApproval && !readOnly && submissionKind === undefined && !effectiveBashMode && hydratedSession === session.id,
       isActive: voice.isActive,
       getCaptureIdentity: voice.getCaptureIdentity,
       start: voice.start,
@@ -2836,8 +2910,15 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     [matchingWorkspaceMentionIndex, mentionCatalogItems, t]
   );
   const mentionResults = useMemo(
-    () => resolveComposerMentionResults(mentionProviderState, inlineMentionActivation?.query ?? "", undefined, workspacePathStyle),
-    [inlineMentionActivation?.query, mentionProviderState, workspacePathStyle]
+    () => {
+      const results = resolveComposerMentionResults(mentionProviderState, inlineMentionActivation?.query ?? "", undefined, workspacePathStyle);
+      if (pluginActivation?.trigger !== "@" || !pluginComposer.items.length) return results;
+      const pluginItems = pluginComposer.items.map((item): ComposerMentionCatalogItem => ({
+        id: item.id, name: item.label, kind: "completion", path: "", meta: item.meta, pluginSuggestion: item
+      }));
+      return { ...results, items: [...results.items, ...pluginItems] };
+    },
+    [inlineMentionActivation?.query, mentionProviderState, workspacePathStyle, pluginActivation?.trigger, pluginComposer.items]
   );
 
   useEffect(() => {
@@ -2848,7 +2929,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
 
   const typedCommandItems = commandActivation === undefined
     ? []
-    : filterComposerPaletteItems(availableCommandItems, commandActivation.query);
+    : [...filterComposerPaletteItems(availableCommandItems, commandActivation.query),
+      ...(pluginActivation?.trigger === "/" ? pluginComposer.items.map(item => ({ ...item, pluginSuggestion: item })) : [])];
   const selectedCommandIndex = typedCommandItems.length > 0
     ? Math.min(commandActiveIndex, typedCommandItems.length - 1)
     : 0;
@@ -3092,7 +3174,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           preventDrag(event);
           setDragging(false);
           if (consumeInternalDrop(event.dataTransfer, event.clientX, event.clientY)) return;
-          if (!effectiveBashMode && !composerLocked) addFiles(event.dataTransfer.files);
+          if (!effectiveBashMode && !composerLocked) addUserFiles(event.dataTransfer.files);
         }}
       >
         {partnerConversation?.todoQuote && <div className="composer-reference-list"><div className="composer-reference-chip"><span>{partnerConversation.todoQuote.title}</span>
@@ -3102,6 +3184,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           <IconButton label={t('common.close')} disabled={composerLocked} onClick={partnerConversation.clearReplyQuote}><X aria-hidden="true" /></IconButton>
         </div></div>}
         {!readOnly && !effectiveBashMode && <><ExtensionComposerPet t={t} /><ExtensionHostUiSlot position="composer.header" t={t} /></>}
+        {pluginComposer.handlingFiles && <div className="extension-host-slot" data-position="composer.header" role="status">
+          <div className="extension-host-slot__controls">{t("extensions.composer.processing")}
+            <Button type="button" onClick={pluginComposer.cancel}>{t("common.cancel")}</Button></div>
+        </div>}
         {dragging && !effectiveBashMode && <div className="composer__drop"><Paperclip aria-hidden="true" /><span>{t("composer.drop")}</span></div>}
         {effectiveBashMode && <div className="composer__bash-notice" role="status"><Terminal aria-hidden="true" /><div><strong>{t("composer.shell")}</strong><span>{t("composer.shellHelp")}</span>{!bashPermitted && <em>{t("composer.shellUnavailable")}</em>}{attachments.length > 0 && <em>{t("composer.shellAttachments")}</em>}</div></div>}
         {mentions.some((mention) => mention.kind === "message") && (
@@ -3228,7 +3314,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
                 if (mode !== undefined) sendDraft(mode);
               });
             }}
-            onClipboardFiles={(files) => { if (!effectiveBashMode && !composerLocked) addFiles(files); }}
+            onClipboardFiles={(files) => { if (!effectiveBashMode && !composerLocked) addUserFiles(files); }}
             pastedTextLabel={(lines) => t("composer.pastedTextChip", { lines })}
             onPastedTextOpen={setPastedTextTarget}
             workingDirectory={workspace?.serverPath}

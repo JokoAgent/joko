@@ -1,7 +1,8 @@
-import { EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
+import { ComposerTransfer } from "./extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction } from "./extension-host-actions.js";
 
 const request: ExtensionHostAction = { connectionId: "owner", extensionId: "extension", revision: 1n, sessionId: "task", generation: 1n,
@@ -43,6 +44,29 @@ it("resolves only the inspected tool and arguments under a current approved loca
     for (const patch of [{ generation: 2n }, { revision: 2n }, { value: "two" }, { kind: "command" as const, value: "forged" },
       { id: "dynamic", value: "one" }, { id: "missing" }, { signal: AbortSignal.abort() }])
       expect(() => resolveHostAction({ ...request, ...patch }, extension, store)).toThrow();
+    const declared: ExtensionCatalogDescriptor = { ...extension, hostUi: { ...extension.hostUi!, contributions: [
+      { id: "suggest", title: "Complete", tool: "approved", position: "composer.completion", trigger: "/" },
+      { id: "convert", title: "Convert", tool: "approved", position: "composer.attachment", accept: { extensions: [".notes"] } }
+    ] } };
+    const grant = (id: string) => ({ ...declared, permissions: [...declared.permissions, {
+      id, label: "Extra", description: "Use this input", granted: true, required: false
+    }] });
+    const suggestion: ExtensionHostAction = { ...request, id: "suggest", composer: { type: "completion", query: { trigger: "/", query: "type" } } };
+    const transfer = new ComposerTransfer({ name: "input.notes", mimeType: "", size: 2, bytes: Buffer.of(1, 2) }, () => {});
+    const file: ExtensionHostAction = { ...request, id: "convert", composer: { type: "attachment", transfer } };
+    for (const [provider, permission, wrong] of [
+      [suggestion, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION],
+      [file, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION]
+    ] as const) {
+      expect(() => resolveHostAction(provider, declared, store)).toThrow();
+      expect(() => resolveHostAction(provider, grant(wrong), store)).toThrow();
+      expect(() => resolveHostAction({ ...request, id: provider.id }, grant(permission), store)).toThrow();
+      expect(resolveHostAction(provider, grant(permission), store).tool).toBe("approved");
+      expect(() => resolveHostAction({ ...provider, generation: 2n }, grant(permission), store)).toThrow();
+      expect(() => resolveHostAction(provider, { ...grant(permission), revision: 2n }, store)).toThrow();
+    }
+    transfer.close();
+    expect(() => resolveHostAction(file, grant(EXTENSION_COMPOSER_ATTACHMENT_PERMISSION), store)).toThrow();
     const valid = { ...request, value: "one" };
     expect(() => resolveHostAction(valid, { ...extension, permissions: [] }, store)).toThrow();
     expect(() => resolveHostAction(valid, { ...extension, runtime: { ...extension.runtime!, mcpApps: {

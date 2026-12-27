@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ExtensionHostUiPosition, ExtensionTaskPage } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
+import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill } from "./ui.js";
@@ -19,7 +19,11 @@ type Selection = {
 };
 const PET_PLACEMENT = { kind: "composerPet" } as const;
 
+const WaitingForApproval = createContext(false);
+type PendingTool = { readonly owner: string; readonly id: string; readonly revision: bigint };
 const HostUiContext = createContext<{
+  readonly pending: readonly PendingTool[];
+  readonly duringTool: <T>(id: string, revision: bigint, invoke: () => Promise<T>) => Promise<T>;
   readonly controller: AppController;
   readonly owner: string;
   readonly session?: SessionView;
@@ -27,6 +31,45 @@ const HostUiContext = createContext<{
   readonly selected?: Selection;
   readonly select: (next: Selection | undefined) => void;
 } | undefined>(undefined);
+
+export function useExtensionComposerScope() {
+  const scope = useContext(HostUiContext);
+  const call = scope?.controller.callExtensionComposer;
+  return scope?.session && call ? { owner: scope.owner, entries: scope.entries, session: scope.session,
+    call: (input: Parameters<typeof call>[0], signal: AbortSignal) =>
+      scope.duringTool(input.extensionId, input.revision, () => call(input, signal)) } : undefined;
+}
+
+export function usePluginApprovalPending() { return useContext(WaitingForApproval); }
+
+/** Unmounting the caller would cancel its own pending approval. Preserve just
+ * this task's original composer until that decision, without keyboard access. */
+export function ExtensionComposerLayer({ interaction, hidden, children }: {
+  readonly interaction?: InteractionView;
+  readonly hidden: boolean;
+  readonly children: ReactNode;
+}) {
+  const scope = useContext(HostUiContext);
+  const retained = useRef<{ request: string; plugin: PendingTool } | undefined>(undefined);
+  const prompt = interaction?.kind === "permission" && interaction.id.startsWith("mcp-app-permission-")
+    && !interaction.runId && scope?.session?.id === interaction.sessionId && scope.session.generation === interaction.generation
+    ? interaction : undefined;
+  const subject = prompt?.permissionSubject;
+  const matches = (item: PendingTool) => item.owner === scope?.owner &&
+    (subject?.kind === "mcp" && subject.serverId === item.id + "-runtime"
+      || subject?.kind === "customTool" && subject.toolId.startsWith(item.id + "-runtime/"));
+  const plugin = scope?.pending.find(matches);
+  if (plugin && prompt) retained.current = { request: prompt.id, plugin };
+  const last = retained.current;
+  const waiting = !!(last && prompt && scope && last.request === prompt.id && last.plugin.owner === scope.owner
+    && matches(last.plugin)
+    && scope.entries.some(entry => entry.id === last.plugin.id && entry.revision === last.plugin.revision));
+  if (!waiting) retained.current = undefined;
+  if (interaction && !waiting) return null;
+  return <WaitingForApproval.Provider value={waiting}>
+    <div className="session-composer-layer" hidden={hidden || waiting} inert={waiting || hidden}>{children}</div>
+  </WaitingForApproval.Provider>;
+}
 
 export function ExtensionHostUiScope({ controller, session, enabled = true, t, children }: {
   readonly controller: AppController;
@@ -44,6 +87,13 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
     activeProfile?.endpointPublicKey, connectionGeneration, session?.id, session?.generation.toString(10), snapshot.extensionCatalogRevision.toString(10)]);
   const [verified, setVerified] = useState<{ owner: string; entries: readonly CatalogItem[] }>();
   const [selected, select] = useState<Selection>();
+  const [pending, setPending] = useState<readonly PendingTool[]>([]);
+  const duringTool = async <T,>(id: string, revision: bigint, invoke: () => Promise<T>) => {
+    const item = { owner, id, revision };
+    setPending(list => [...list, item]);
+    try { return await invoke(); }
+    finally { setPending(list => list.filter(candidate => candidate !== item)); }
+  };
   const sessionId = session?.id;
   useEffect(() => {
     if (!active || !sessionId) return;
@@ -64,7 +114,7 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   useEffect(() => {
     if (!active || selected && selected.owner !== owner) select(undefined);
   }, [active, owner, selected]);
-  return <HostUiContext.Provider value={{ controller, owner, session, entries, selected: selection, select }}>
+  return <HostUiContext.Provider value={{ controller, owner, session, entries, selected: selection, select, pending, duringTool }}>
     {children}
     {selection && choice && selectedExtension && !opensInline(choice) && <Modal open showClose title={choice.title} onClose={close}
       ownerDocument={selection.document}
@@ -233,6 +283,7 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
   readonly controller: AppController; readonly extension: CatalogItem; readonly item: Contribution;
   readonly session: SessionView; readonly t: Translator; readonly onInvoke?: () => void;
 }) {
+  const scope = useContext(HostUiContext);
   const active = useRef(controller), running = useRef<AbortController | undefined>(undefined);
   active.current = controller;
   const [choices, setChoices] = useState<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string }>();
@@ -257,12 +308,13 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
     return () => { abort.abort(); clearTimeout(timer); };
   }, [busy, extensionId, generation, id, item.dynamicItems, revision, sessionId]);
   const invoke = async (value?: string) => {
-    if (running.current || !controller.runExtensionHostUi || document.visibilityState === "hidden") return;
+    if (running.current || !controller.runExtensionHostUi || !scope || document.visibilityState === "hidden") return;
     const abort = new AbortController();
     running.current = abort; setBusy(true); setError(false);
     try {
-      await controller.runExtensionHostUi({ extensionId, revision, sessionId, generation, id, kind: "contribution", value,
-        selectionToken: choices?.selectionToken }, abort.signal);
+      await scope.duringTool(extensionId, revision, () => controller.runExtensionHostUi!({
+        extensionId, revision, sessionId, generation, id, kind: "contribution", value,
+        selectionToken: choices?.selectionToken }, abort.signal));
       if (!abort.signal.aborted) onInvoke?.();
     } catch { if (!abort.signal.aborted) setError(true); }
     finally { running.current = undefined; if (!abort.signal.aborted) setBusy(false); }

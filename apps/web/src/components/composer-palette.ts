@@ -8,6 +8,7 @@ import { activeComposerMentions } from "../message-reference.js";
 import { serializeComposerMentionPath } from "./composer-inline-mention.js";
 
 export interface ComposerPaletteItem {
+  readonly pluginSuggestion?: import("./extension-composer.js").PluginSuggestion;
   readonly id: string;
   readonly label: string;
   readonly value: string;

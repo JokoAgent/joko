@@ -31,7 +31,8 @@ export { composerDirectoryQueryToken, serializeComposerMentionPath } from "../co
 
 export interface ComposerMentionCatalogItem {
   readonly id: string;
-  readonly kind: "file" | "directory" | "resource" | "artifact" | "session";
+  readonly kind: "file" | "directory" | "resource" | "artifact" | "session" | "completion";
+  readonly pluginSuggestion?: import("./extension-composer.js").PluginSuggestion;
   readonly name: string;
   readonly path: string;
   readonly meta: string;

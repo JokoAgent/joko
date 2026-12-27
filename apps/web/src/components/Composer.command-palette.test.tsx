@@ -15,6 +15,7 @@ import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { GAMEPAD_SKILL_EVENT } from "../gamepad-client.js";
 import { emptySnapshot, type BackendView, type ComposerDraft, type ComposerInlineMentionRange, type ModelView, type ObjectiveView, type RuntimeCommandView, type SessionView } from "../model.js";
 import { replaceComposerDocumentTextRange } from "./composer-inline-mention.js";
+import { ExtensionHostUiScope } from "./ExtensionHostUi.js";
 import { Composer, type PrepareRewindDraft, type RewindDraftContinuation } from "./Composer.js";
 import type { ObjectiveDialogHandoffRequest } from "./ObjectiveIndicator.js";
 import { WORKSPACE_ENTRY_DRAG_MIME, encodeWorkspaceEntryDragPayload } from "./workspace-tree-state.js";
@@ -590,7 +591,9 @@ it("keeps the current Skill on the task when an attachment-only first input is r
   await view.render(baseSession, { ...view.api, state: { ...view.api.state, rejectedFirstInputRecovery: {
     eventId: 1, sessionId: baseSession.id, input, draft: recovered, revision: 2
   } } });
-  await vi.waitFor(() => expect(view.drafts.get(baseSession.id)).toMatchObject({ text: current.text, builtinSkillIntent: "plugin_creator", attachments: [file] }));
+  await act(async () => {
+    await vi.waitFor(() => expect(view.drafts.get(baseSession.id)).toMatchObject({ text: current.text, builtinSkillIntent: "plugin_creator", attachments: [file] }));
+  });
   expect(view.api.send).not.toHaveBeenCalled();
   await act(async () => view.send().click());
   await settleActions(view.actions);
@@ -1268,7 +1271,7 @@ async function mount(
   ) => {
     activeController = nextController;
     activeObjectiveDialogHandoff = nextObjectiveDialogHandoff;
-    await act(async () => root.render(<Composer
+    const composer = <Composer
       controller={activeController}
       session={session}
       backend={nextBackend}
@@ -1295,7 +1298,10 @@ async function mount(
       onLocalSend={() => undefined}
       onOpenObjective={objectiveEnabled ? openObjective : undefined}
       onObjectiveDialogHandoffRejected={rejectObjectiveDialogHandoff}
-    />));
+    />;
+    await act(async () => root.render(activeController.callExtensionComposer
+      ? <ExtensionHostUiScope controller={activeController} session={session} t={key => key}>{composer}</ExtensionHostUiScope>
+      : composer));
   };
   await render(baseSession);
   return {
@@ -1316,6 +1322,50 @@ async function mount(
     shell: () => host.querySelector<HTMLButtonElement>('button[aria-label="composer.shellEnter"]')!
   };
 }
+
+it("inserts only current plugin suggestions in the original slash and mention ranges without sending", async () => {
+  vi.useFakeTimers();
+  const view = await mount(draft(""));
+  const entry = { id: "approved", name: "Review", revision: 3n, owner: { kind: "resource" }, installed: true, enabled: true,
+    installState: "installed", setup: { state: "ready" }, hostUi: { contributions: ["/", "@"].map(trigger => ({
+      title: "Test", contributionId: trigger === "/" ? "command" : "at", position: "composer.completion", invokesTool: true, trigger,
+      taskScoped: true, status: false, inline: false
+    })) } };
+  const call = vi.fn<NonNullable<AppController["callExtensionComposer"]>>(async input => {
+    if (input.kind !== "completion") throw new Error("Missing query.");
+    return { handled: true, files: [], items: [{ id: "first", label: "Plugin suggestion " + input.query, insertText: "Approved text" }] };
+  });
+  const api = { ...view.api, callExtensionComposer: call, state: { ...view.api.state,
+    snapshot: { ...view.api.state.snapshot, extensionCatalogRevision: 3n, extensions: [entry] } },
+    listExtensions: async () => ({ extensions: [entry] }) } as unknown as AppController;
+  await view.render(baseSession, api);
+  const suggest = async (text: string) => {
+    await input(view.editor(), text, text.length);
+    await act(async () => { await vi.advanceTimersByTimeAsync(210); });
+  };
+  const option = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("Plugin suggestion"));
+  await suggest("/first");
+  expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ id: "command", trigger: "/", query: "first",
+    sessionId: baseSession.id, generation: baseSession.generation, revision: 3n }), expect.anything());
+  await act(async () => option()!.click());
+  expect(view.editor().value).toBe("Approved text");
+  await input(view.editor(), "Hello @a", 8);
+  await suggest("Hello @atom");
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ id: "at", trigger: "@", query: "atom" }), expect.anything());
+  await act(async () => option()!.click());
+  expect(view.editor().value).toBe("Hello Approved text");
+  await suggest("/retired");
+  const signal = call.mock.calls.at(-1)![1];
+  expect(option()).toBeDefined();
+  await view.render(baseSession, { ...api, state: { ...api.state, connectionGeneration: 2 } });
+  expect(signal.aborted).toBe(true);
+  expect(option()).toBeUndefined();
+  await act(async () => { await vi.advanceTimersByTimeAsync(210); });
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(option()).toBeUndefined();
+  expect(view.api.send).not.toHaveBeenCalled();
+});
 
 it("saves an offline edit for the original paired task on leaving the editor", async () => {
   vi.useFakeTimers();

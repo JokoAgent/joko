@@ -1,10 +1,11 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
-import { EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
 import { localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
 import { hostActionVisible } from "./extension-surface-manifest.js";
+import { composerArguments, type ComposerInput } from "./extension-composer.js";
 import { policySnapshotFor } from "./policy-settings.js";
 
 export interface ExtensionHostAction {
@@ -12,6 +13,7 @@ export interface ExtensionHostAction {
   readonly sessionId: string; readonly generation: bigint;
   readonly kind: "command" | "contribution"; readonly id: string;
   readonly connectionId: string; readonly signal: AbortSignal; readonly assertCurrent: () => void;
+  readonly composer?: ComposerInput;
   readonly list?: true; readonly value?: string; readonly selectionToken?: string;
 }
 
@@ -39,6 +41,11 @@ export function resolveHostAction(request: ExtensionHostAction, extension: Exten
     || extension.permissions.some(item => item.required && !item.granted)) throw new Error("The original plugin control is unavailable.");
   const control = request.kind === "contribution" ? host.contributions.find(item => item.id === request.id) : undefined;
   const action = request.kind === "command" ? host.commands?.find(item => item.id === request.id) : control;
+  if (request.composer) {
+    const permission = request.composer.type === "attachment" ? EXTENSION_COMPOSER_ATTACHMENT_PERMISSION : EXTENSION_COMPOSER_COMPLETION_PERMISSION;
+    if (!extension.permissions.some(item => item.id === permission && item.granted))
+      throw new Error("Composer input is not approved.");
+  }
   const tool = action?.tool;
   if (!tool || control?.visible === false && !control.dynamicItems || !extension.runtime.tools.some(item => item.name === tool)
     || !hostActionVisible(extension.runtime, tool))
@@ -51,7 +58,7 @@ export function resolveHostAction(request: ExtensionHostAction, extension: Exten
     throw new Error("The plugin choice was not declared.");
   return { session, tool, dynamic: control?.dynamicItems === true, visible: control?.visible === true,
     policyGeneration: policySnapshotFor(store, store.getTarget(session.targetId).descriptor).generation,
-    args: { ...action.arguments, ...(request.value === undefined ? {} : { value: request.value }) } };
+    args: { ...action.arguments, ...composerArguments(control, request.composer), ...(request.value === undefined ? {} : { value: request.value }) } };
 }
 
 /** Never accept a selection from another task, connection, sandbox or prior

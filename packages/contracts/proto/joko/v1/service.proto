@@ -597,6 +597,8 @@ service ExtensionService {
   rpc OpenExtensionHostUi(OpenExtensionHostUiRequest) returns (OpenExtensionHostUiResponse);
   rpc ListExtensionHostUiItems(ListExtensionHostUiItemsRequest) returns (ListExtensionHostUiItemsResponse);
   rpc InvokeExtensionHostUi(InvokeExtensionHostUiRequest) returns (InvokeExtensionHostUiResponse);
+  rpc PushExtensionComposerAttachment(PushExtensionComposerAttachmentRequest) returns (PushExtensionComposerAttachmentResponse);
+  rpc CallExtensionComposerProvider(CallExtensionComposerProviderRequest) returns (stream CallExtensionComposerProviderResponse);
   rpc ListExtensionLiveScreens(ListExtensionLiveScreensRequest) returns (ListExtensionLiveScreensResponse);
   rpc OpenExtensionLiveScreen(OpenExtensionLiveScreenRequest) returns (OpenExtensionLiveScreenResponse);
   rpc WatchExtensionLiveScreen(WatchExtensionLiveScreenRequest) returns (stream WatchExtensionLiveScreenResponse);
@@ -3301,6 +3303,60 @@ message InvokeExtensionHostUiRequest {
 }
 message InvokeExtensionHostUiResponse {
   bool completed = 1;
+}
+// Composer providers are task-scoped. A file is staged only for one provider
+// on one authenticated connection, never as a workspace path or a reusable blob.
+message ExtensionComposerProvider {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  string session_id = 3;
+  uint64 expected_session_generation = 4;
+  string contribution_id = 5;
+}
+message ExtensionComposerFilePart {
+  string name = 1;
+  string mime_type = 2;
+  uint32 size = 3;
+  uint32 offset = 4;
+  bytes data = 5;
+}
+message PushExtensionComposerAttachmentRequest {
+  ExtensionComposerProvider provider = 1;
+  optional string upload_id = 2;
+  ExtensionComposerFilePart part = 3;
+  bool discard = 4;
+}
+message PushExtensionComposerAttachmentResponse { string upload_id = 1; }
+message CallExtensionComposerProviderRequest {
+  ExtensionComposerProvider provider = 1;
+  oneof input {
+    ExtensionComposerQuery completion = 2;
+    string upload_id = 3;
+  }
+}
+message ExtensionComposerQuery {
+  string trigger = 1;
+  string query = 2;
+}
+message ExtensionComposerSuggestion {
+  string id = 1;
+  string label = 2;
+  string insert_text = 3;
+  optional string description = 4;
+}
+message ExtensionComposerResult {
+  repeated ExtensionComposerSuggestion items = 1;
+  bool handled = 2;
+  optional string text = 3;
+  uint32 file_count = 4;
+}
+message CallExtensionComposerProviderResponse {
+  // Complete files are sent in order. Discard all parts on cancellation,
+  // missing terminal result, changed task or failed authorization.
+  oneof event {
+    ExtensionComposerFilePart part = 1;
+    ExtensionComposerResult result = 2;
+  }
 }
 message ListExtensionLiveScreensRequest { string session_id = 1; }
 message ListExtensionLiveScreensResponse { repeated ExtensionLiveScreen screens = 1; }

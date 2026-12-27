@@ -3,7 +3,7 @@ import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-m
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
-import { EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
@@ -867,6 +867,7 @@ export class ExtensionCatalogManager {
             && record.authorization.values[taskEnginePermissionId(permission.id.slice("task-engine-model:".length))] === true
           : permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
             || permission.id === EXTENSION_HOST_UI_PERMISSION || permission.id === EXTENSION_HOST_UI_CONTEXT_PERMISSION
+            || permission.id === EXTENSION_COMPOSER_ATTACHMENT_PERMISSION || permission.id === EXTENSION_COMPOSER_COMPLETION_PERMISSION
             || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
@@ -1016,6 +1017,16 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
     ...(hostUi.capabilities?.includes("context") ? [{
       id: EXTENSION_HOST_UI_CONTEXT_PERMISSION, label: "Selected task content · 选中的任务内容",
       description: "When you select a plugin display, it can read that message, tool detail or working directory. · 当你选择插件视图时，允许它读取该条消息、工具详情或工作目录。",
+      kind: "confirmation" as const, required: false
+    }] : []),
+    ...(hostUi.contributions.some(item => item.position === "composer.completion") ? [{
+      id: EXTENSION_COMPOSER_COMPLETION_PERMISSION, label: "Composer suggestions · 输入框补全",
+      description: "Share matching / or @ queries with this plugin as you type to suggest text. · 输入时向此插件提供匹配的 / 或 @ 查询以获取补全文本。",
+      kind: "confirmation" as const, required: false
+    }] : []),
+    ...(hostUi.contributions.some(item => item.position === "composer.attachment") ? [{
+      id: EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, label: "Process attachments · 处理附件",
+      description: "Pass matching files you select, drop or paste to this plugin. It can return draft text and files. · 允许此插件读取你选择、拖放或粘贴的匹配文件，并返回草稿文字及附件。",
       kind: "confirmation" as const, required: false
     }] : []),
     ...(hostUi.composerPet ? [{

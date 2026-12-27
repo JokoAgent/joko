@@ -269,6 +269,7 @@ import {
   type ExtensionMainViewManager,
   type ExtensionMainViewSurface as NativeExtensionMainViewSurface
 } from "./extension-main-view-manager.js";
+import { composerProvider, ExtensionComposerUploads } from "./extension-composer-uploads.js";
 import { localExtensionTaskViewSession, type ExtensionTaskViewDispatcher, type ExtensionTaskViewOpen } from "./extension-task-view-dispatcher.js";
 import type { ExtensionLiveScreens, LiveScreenCaller } from "./extension-live-screens.js";
 import type {
@@ -6115,6 +6116,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
     };
     return { screens: dependencies.extensionLiveScreens, caller };
   };
+  const composerUploads = new ExtensionComposerUploads();
+  application.registerServiceCleanup?.(() => composerUploads.close());
   const hostAction = async (request: contract.ListExtensionHostUiItemsRequest | contract.InvokeExtensionHostUiRequest, context: HandlerContext) => {
     const connection = authenticate(context);
     if (!dependencies.extensionHostActions) throw new ConnectError("Plugin actions are unavailable.", Code.Unimplemented);
@@ -6427,12 +6430,54 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     listExtensionHostUiItems: async (request, context) => {
       const result = await hostAction(request, context);
-      if (!result) throw new ConnectError("The plugin list is unavailable.", Code.FailedPrecondition);
+      if (!result || !("selectionToken" in result)) throw new ConnectError("The plugin list is unavailable.", Code.FailedPrecondition);
       return result;
     },
     invokeExtensionHostUi: async (request, context) => {
       await hostAction(request, context);
       return { completed: true };
+    },
+    pushExtensionComposerAttachment: (request, context) => {
+      const connection = authenticate(context);
+      const assertCurrent = () => { context.signal.throwIfAborted(); dependencies.connections.fence(connection); };
+      try {
+        const action = composerProvider(request.provider, connection.id, context.signal, assertCurrent);
+        if (!request.discard) {
+          const extension = dependencies.extensionCatalog?.get(action.extensionId);
+          const control = extension?.hostUi?.contributions.find(item => item.id === action.id);
+          const task = localExtensionTaskViewSession(dependencies.store, action.sessionId);
+          if (!dependencies.extensionHostActions || !task || BigInt(task.binding.generation) !== action.generation
+            || !extension?.enabled || extension.revision !== action.revision
+            || !extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_PERMISSION && item.granted)
+            || !extension.permissions.some(item => item.id === contract.EXTENSION_COMPOSER_ATTACHMENT_PERMISSION && item.granted)
+            || control?.position !== "composer.attachment" || !control.accept || control.visible === false || !request.part
+            || !contract.extensionComposerAccepts(control.accept, request.part.name, request.part.mimeType))
+            throw invalidArgument("The composer file or provider changed.");
+        }
+        return { uploadId: composerUploads.push(action, request, listener => dependencies.connections.onRevoked(connection.id, listener)) };
+      } catch {
+        assertCurrent();
+        throw new ConnectError("The original composer upload is unavailable.", Code.FailedPrecondition);
+      }
+    },
+    callExtensionComposerProvider: async function* (request, context) {
+      const connection = authenticate(context);
+      const runtime = dependencies.extensionHostActions;
+      if (!runtime) throw new ConnectError("Plugin actions are unavailable.", Code.Unimplemented);
+      const owner = captureConnectionRevocation(dependencies.connections, connection);
+      const signal = AbortSignal.any([context.signal, owner.signal, ...(projectionShutdownSignal ? [projectionShutdownSignal] : [])]);
+      const assertCurrent = () => { signal.throwIfAborted(); dependencies.connections.fence(connection); };
+      try {
+        const action = composerProvider(request.provider, connection.id, signal, assertCurrent);
+        yield* composerUploads.call(action, request.input, async call => {
+          const response = await runtime.hostAction(call);
+          if (!response || !("files" in response)) throw new Error("Missing composer result.");
+          return response;
+        });
+      } catch {
+        assertCurrent();
+        throw new ConnectError("The original composer provider is unavailable.", Code.FailedPrecondition);
+      } finally { owner.dispose(); }
     },
     openExtensionHostUi: async (request, context) => {
       const connection = authenticate(context);
@@ -14106,9 +14151,12 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   permissions: NativeExtensionCatalogDescriptor["permissions"]): contract.ExtensionHostUiDescriptor | undefined {
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
   const controls = allowed(contract.EXTENSION_HOST_UI_PERMISSION);
-  const contributions = controls ? hostUi.contributions.filter(item => item.visible !== false || item.dynamicItems).map(item => create(contract.ExtensionHostUiContributionSchema, {
+  const contributions = controls ? hostUi.contributions.filter(item => (item.visible !== false || item.dynamicItems)
+    && (item.position !== "composer.completion" || allowed(contract.EXTENSION_COMPOSER_COMPLETION_PERMISSION))
+    && (item.position !== "composer.attachment" || allowed(contract.EXTENSION_COMPOSER_ATTACHMENT_PERMISSION))).map(item => create(contract.ExtensionHostUiContributionSchema, {
     contributionId: item.id, title: item.title, position: item.position, status: item.kind === "status",
     invokesTool: !!item.tool, dynamicItems: !!item.dynamicItems,
+    trigger: item.trigger, acceptExtensions: [...item.accept?.extensions ?? []], acceptMimeTypes: [...item.accept?.mimeTypes ?? []],
     matchRoles: [...item.match?.roles ?? []], matchTools: [...item.match?.tools ?? []], matchPlugins: [...item.match?.plugins ?? []],
     options: item.options?.map(option => create(contract.ExtensionHostUiOptionSchema, { value: option.value, title: option.label, disabled: false })) ?? [],
     taskScoped: !!item.tool || hostUi.views.some(view => view.id === item.view && view.scope === "task"), inline: item.inline === true

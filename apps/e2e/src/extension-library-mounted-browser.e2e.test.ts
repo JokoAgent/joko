@@ -5,6 +5,7 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
   EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
+  EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState
@@ -41,8 +42,9 @@ describe("mounted Extension Library main-view bridge", () => {
     fixture = undefined;
   });
 
-  mountedIt("mounts approved host views and the companion in the original task and retires them after disable", async () => {
-    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });
+  const mountPlugin = async (targetCase: "views" | "pages" | "composer") => {
+    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE") });
     const owner = await fixture.pair("Plugin control owner");
     const installed = await installLibraryExtension(fixture, owner);
     const { extensionId } = installed;
@@ -75,7 +77,8 @@ describe("mounted Extension Library main-view bridge", () => {
     binding = await getExtension();
     const attemptId = binding.setup?.attemptId;
     if (!attemptId) throw new Error("The original plugin setup attempt was not created.");
-    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
+    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
+      EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
         extensionId, expectedRevision: binding.revision, attemptId, fieldId, value: { case: "confirmed", value: true }
       } });
@@ -86,7 +89,7 @@ describe("mounted Extension Library main-view bridge", () => {
     const currentRequest = { ...request, expectedRevision: binding.revision };
     expect(binding.hostUi?.contributions.map(item => item.contributionId))
       .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority",
-        "directory", "task-title", "answer"]);
+        "suggest", "convert", "directory", "task-title", "answer"]);
     expect(binding.hostUi?.contextEnabled).toBe(true);
     expect(binding.hostUi?.supportsTaskPages).toBe(true);
     expect(binding.hostUi?.contributions.at(-1)?.matchRoles).toEqual(["assistant"]);
@@ -122,17 +125,45 @@ describe("mounted Extension Library main-view bridge", () => {
     await closeCompactNavigationDrawer(page);
     const details = page.locator(".inspector-dock-layout").getByRole("button", { name: "Close details", exact: true }).first();
     if (await details.isVisible()) await details.click();
-    const approveTool = async () => {
+    const approveTool = async (fromComposer = true) => {
       const approval = await waitFor(async () => (await owner.clients.interaction.listInteractions({ sessionId })).interactions
         .find(item => item.state === InteractionState.PENDING && item.request.case === "permission"),
       item => !!item, "permission for the original plugin action");
       if (approval?.request.case !== "permission") throw new Error("Missing the plugin tool approval.");
       expect(approval.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
+      if (fromComposer) {
+        const waiting = page.locator(".session-composer-layer[hidden][inert] .composer");
+        await waiting.waitFor({ state: "attached" });
+        expect(await waiting.evaluate(element => element.contains(element.ownerDocument.activeElement))).toBe(false);
+      }
       await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click();
       const resolved = await waitFor(() => owner.clients.interaction.getInteraction({ interactionId: approval.interactionId }),
         result => result.interaction?.state === InteractionState.RESOLVED, "the current plugin tool approval");
       expect(resolved.interaction?.resolution?.decision).toMatchObject({ case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE } });
     };
+    if (targetCase === "composer") {
+      for (const id of ["suggest", "convert"]) await expect(owner.clients.extension.invokeExtensionHostUi({
+        ...action, placement: { case: "contributionId", value: id }
+      })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const editor = composer.locator(".composer-rich-editor__content[contenteditable=true]");
+      await editor.click();
+      await page.keyboard.insertText("/preview");
+      await approveTool();
+      await composer.getByText("Preview plugin note", { exact: true }).click();
+      await waitFor(() => editor.textContent(), text => text === "Note selected", "an approved completion in the original draft");
+      await composer.evaluate(element => {
+        const transfer = new DataTransfer(), bytes = new Uint8Array(270000);
+        bytes[0] = 41;
+        bytes[269999] = 42;
+        transfer.items.add(new File([bytes], "Input.NOTES", { type: "application/octet-stream" }));
+        element.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      });
+      await approveTool();
+      await waitFor(() => editor.textContent(), text => text === "Note selected Note processed", "processed plugin text in the original draft");
+      await composer.getByText("Processed.txt", { exact: true }).waitFor();
+      expect(await composer.getByText("Input.NOTES", { exact: true }).count()).toBe(0);
+      return;
+    }
     await composer.getByRole("button", { name: "Set option two" }).waitFor();
     expect(await composer.getByRole("button", { name: "Hidden choice" }).count()).toBe(0);
     expect(await composer.getByRole("button", { name: "Locked choice" }).isDisabled()).toBe(true);
@@ -146,47 +177,51 @@ describe("mounted Extension Library main-view bridge", () => {
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, placement: { case: "pageId", value: dashboard.pageId } }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value: "two" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await composer.getByRole("combobox", { name: "Plugin priority" }).selectOption("high");
-    await approveTool();
-    await waitFor(async () => (await list()).items[0]?.title, title => title === "High priority", "approved option and fixed arguments");
+    if (targetCase === "views") {
+      await composer.getByRole("combobox", { name: "Plugin priority" }).selectOption("high");
+      await approveTool();
+      await waitFor(async () => (await list()).items[0]?.title, title => title === "High priority", "approved option and fixed arguments");
+    }
     await control.click();
     const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
     expect(await task.evaluate(() => "presentation" in Reflect.get(window, "joko").taskContext)).toBe(false);
     await page.locator("[data-position='statusbar.trailing']").getByText("Plugin connected", { exact: true }).waitFor();
     const companion = composer.getByRole("button", { name: "Test companion" });
-    await companion.focus();
-    await companion.press("Enter");
-    await page.getByRole("dialog", { name: "Test companion" }).getByRole("button", { name: "Wave" }).click();
-    const pet = composer.frameLocator("iframe[title='Test companion']");
-    await waitFor(() => pet.locator("#pet-event").textContent(), text => text === "wave", "declared companion menu action");
-    expect(await pet.locator("#pet-event").evaluate(() => "joko" in window)).toBe(false);
-    await control.focus();
-    await page.keyboard.press("Control+Shift+P");
-    const palette = page.getByRole("dialog", { name: "Commands", exact: true });
-    const search = palette.getByRole("combobox");
-    await search.fill("Confirm plugin task");
-    await palette.getByRole("option", { name: /Confirm plugin task/u }).waitFor();
-    await search.press("Enter");
-    await approveTool();
-    await waitFor(async () => (await list()).items[0]?.title, title => title === "Task confirmed", "tool command on the focused original task");
-    await control.focus();
-    await page.keyboard.press("Control+Shift+P");
-    await search.fill("Inspect task from command palette");
-    await palette.getByRole("option", { name: /Inspect task from command palette/u }).waitFor();
-    await search.press("Enter");
     const commandView = page.getByRole("dialog", { name: "Inspect task from command palette", exact: true });
     const commandTask = commandView.frameLocator("iframe[title='Task controls']").locator("#original-task");
-    await waitFor(() => commandTask.textContent(), text => text === sessionId, "scoped command in the original plugin page");
-    await commandView.getByRole("button", { name: "Close", exact: true }).click();
-    const sessionMenu = page.locator("details.session-header-menu");
-    await sessionMenu.locator('summary[aria-label="Actions for Original plugin task"]').click();
-    await sessionMenu.getByRole("menuitem", { name: "Inspect this task from its menu", exact: true }).click();
-    const menuView = page.getByRole("dialog", { name: "Inspect this task from its menu", exact: true });
-    const menuTask = menuView.frameLocator("iframe[title='Task controls']").locator("#original-task");
-    await waitFor(() => menuTask.textContent(), text => text === sessionId, "scoped page from the task menu");
-    await menuView.getByRole("button", { name: "Close", exact: true }).click();
+    if (targetCase === "views") {
+      await companion.focus();
+      await companion.press("Enter");
+      await page.getByRole("dialog", { name: "Test companion" }).getByRole("button", { name: "Wave" }).click();
+      const pet = composer.frameLocator("iframe[title='Test companion']");
+      await waitFor(() => pet.locator("#pet-event").textContent(), text => text === "wave", "declared companion menu action");
+      expect(await pet.locator("#pet-event").evaluate(() => "joko" in window)).toBe(false);
+      await control.focus();
+      await page.keyboard.press("Control+Shift+P");
+      const palette = page.getByRole("dialog", { name: "Commands", exact: true });
+      const search = palette.getByRole("combobox");
+      await search.fill("Confirm plugin task");
+      await palette.getByRole("option", { name: /Confirm plugin task/u }).waitFor();
+      await search.press("Enter");
+      await approveTool(false);
+      await waitFor(async () => (await list()).items[0]?.title, title => title === "Task confirmed", "tool command on the focused original task");
+      await control.focus();
+      await page.keyboard.press("Control+Shift+P");
+      await search.fill("Inspect task from command palette");
+      await palette.getByRole("option", { name: /Inspect task from command palette/u }).waitFor();
+      await search.press("Enter");
+      await waitFor(() => commandTask.textContent(), text => text === sessionId, "scoped command in the original plugin page");
+      await commandView.getByRole("button", { name: "Close", exact: true }).click();
+      const sessionMenu = page.locator("details.session-header-menu");
+      await sessionMenu.locator('summary[aria-label="Actions for Original plugin task"]').click();
+      await sessionMenu.getByRole("menuitem", { name: "Inspect this task from its menu", exact: true }).click();
+      const menuView = page.getByRole("dialog", { name: "Inspect this task from its menu", exact: true });
+      const menuTask = menuView.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => menuTask.textContent(), text => text === sessionId, "scoped page from the task menu");
+      await menuView.getByRole("button", { name: "Close", exact: true }).click();
 
+    }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.locator('[data-position="window.titlebar"]').getByRole("button", { name: "Task controls" }).waitFor();
     const workspace = page.locator(".breadcrumbs details");
@@ -196,34 +231,36 @@ describe("mounted Extension Library main-view bridge", () => {
     const directoryTask = directoryView.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => directoryTask.textContent(), text => text === "directory:" + fixture!.workspaceDirectory, "selected original directory");
     await directoryView.getByRole("button", { name: "Close", exact: true }).click();
-    await page.goto(fixture.baseUrl + "/#/settings/tools");
-    const settingsSlot = page.locator('[data-position="settings.section"]');
-    await settingsSlot.getByRole("button", { name: "Open package settings" }).click();
-    const settingsPage = settingsSlot.frameLocator("iframe[title='Package settings']").locator("#package-settings");
-    await waitFor(() => settingsPage.textContent(), text => text === "Approved package settings", "declared page inside Settings");
-    expect(await settingsPage.evaluate(() => "joko" in window)).toBe(false);
-    await page.goto(fixture.baseUrl + "/#/tasks/" + sessionId);
-    await page.locator(".session-header").getByRole("button", { name: "Original plugin task", exact: true }).waitFor();
     const sidebarSlot = page.locator('[data-position="sidebar.section"]');
-    const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true }).first();
-    if (await openNavigation.isVisible()) await openNavigation.click();
-    const pageList = page.locator(".extension-task-pages");
-    await pageList.getByTitle("Open dashboard").click();
-    const dashboardView = page.getByRole("dialog", { name: "Plugin dashboard", exact: true });
-    const dashboardId = dashboardView.frameLocator("iframe[title='Task controls']").locator("#original-task");
-    await waitFor(() => dashboardId.textContent(), text => text === dashboard.pageId, "isolated plugin page identity");
-    await waitFor(async () => (await pages()).pages.find(item => item.pageId === dashboard.pageId), item => item?.unread === false, "read plugin page");
-    await dashboardView.getByRole("button", { name: "Close", exact: true }).click();
-    await expect(owner.clients.extension.updateExtensionTaskPage({ extensionId, pageId: dashboard.pageId, expectedExtensionRevision: dashboard.extensionRevision,
-      expectedPageRevision: dashboard.pageRevision, change: { case: "archived", value: true } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
-    await pageList.getByRole("button", { name: "Archive task", exact: true }).click();
-    await pageList.getByRole("button", { name: "Archived pages" }).click();
-    await pageList.getByRole("button", { name: "Unarchive task", exact: true }).click();
-    await pageList.getByTitle("Open dashboard").waitFor();
-    await sidebarSlot.getByRole("button", { name: "Open package section" }).click();
-    await sidebarSlot.frameLocator("iframe[title='Package settings']").getByText("Approved package settings", { exact: true }).waitFor();
-    await control.click();
-    await waitFor(() => task.textContent(), text => text === sessionId, "original composer control after remount");
+    if (targetCase === "pages") {
+      await page.goto(fixture.baseUrl + "/#/settings/tools");
+      const settingsSlot = page.locator('[data-position="settings.section"]');
+      await settingsSlot.getByRole("button", { name: "Open package settings" }).click();
+      const settingsPage = settingsSlot.frameLocator("iframe[title='Package settings']").locator("#package-settings");
+      await waitFor(() => settingsPage.textContent(), text => text === "Approved package settings", "declared page inside Settings");
+      expect(await settingsPage.evaluate(() => "joko" in window)).toBe(false);
+      await page.goto(fixture.baseUrl + "/#/tasks/" + sessionId);
+      await page.locator(".session-header").getByRole("button", { name: "Original plugin task", exact: true }).waitFor();
+      const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true }).first();
+      if (await openNavigation.isVisible()) await openNavigation.click();
+      const pageList = page.locator(".extension-task-pages");
+      await pageList.getByTitle("Open dashboard").click();
+      const dashboardView = page.getByRole("dialog", { name: "Plugin dashboard", exact: true });
+      const dashboardId = dashboardView.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => dashboardId.textContent(), text => text === dashboard.pageId, "isolated plugin page identity");
+      await waitFor(async () => (await pages()).pages.find(item => item.pageId === dashboard.pageId), item => item?.unread === false, "read plugin page");
+      await dashboardView.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(owner.clients.extension.updateExtensionTaskPage({ extensionId, pageId: dashboard.pageId, expectedExtensionRevision: dashboard.extensionRevision,
+        expectedPageRevision: dashboard.pageRevision, change: { case: "archived", value: true } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await pageList.getByRole("button", { name: "Archive task", exact: true }).click();
+      await pageList.getByRole("button", { name: "Archived pages" }).click();
+      await pageList.getByRole("button", { name: "Unarchive task", exact: true }).click();
+      await pageList.getByTitle("Open dashboard").waitFor();
+      await sidebarSlot.getByRole("button", { name: "Open package section" }).click();
+      await sidebarSlot.frameLocator("iframe[title='Package settings']").getByText("Approved package settings", { exact: true }).waitFor();
+      await control.click();
+      await waitFor(() => task.textContent(), text => text === sessionId, "original composer control after remount");
+    }
     await control.focus();
     await page.keyboard.press("Control+Shift+Y");
     await waitFor(() => commandTask.textContent(), text => text === sessionId, "conflict-free plugin shortcut");
@@ -236,7 +273,14 @@ describe("mounted Extension Library main-view bridge", () => {
     expect(page.url()).toContain(`#/tasks/${sessionId}`);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, expectedRevision: (await getExtension()).revision }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
-  }, 60_000);
+  };
+
+  mountedIt("mounts approved host views and the companion in the original task and retires them after disable",
+    () => mountPlugin("views"), 60_000);
+  mountedIt("mounts approved host views for independent task pages across settings, archive, restoration and revocation",
+    () => mountPlugin("pages"), 60_000);
+  mountedIt("mounts approved host views for task-bound completions and multi-part input and output attachments",
+    () => mountPlugin("composer"), 60_000);
 
   mountedIt("delivers an installed plugin form only to the original foreground Desktop document", async () => {
     fixture = await ExtensionLibrarySystemFixture.start({ desktopForms: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });

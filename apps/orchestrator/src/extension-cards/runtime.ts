@@ -41,6 +41,7 @@ import { decodeExtensionFormValues, EXTENSION_LIVE_SCREEN_PERMISSION, parseExten
 import { extensionTaskViewInstallation, type ExtensionTaskViewDispatcher } from "../extension-task-view-dispatcher.js";
 import type { ExtensionLiveScreenProvider } from "../extension-live-screens.js";
 import type { ExtensionNodeWorkers } from "./node-workers.js";
+import { composerResult, type ComposerReply, type ComposerTransfer } from "../extension-composer.js";
 import { hostActionItems, resolveHostAction, type ExtensionHostAction, type ExtensionHostItems } from "../extension-host-actions.js";
 
 interface Authority extends ExtensionCardAuthority {
@@ -57,6 +58,7 @@ interface SubscriptionQueue {
   dropped: number;
 }
 interface CallGuard {
+  composer?: ComposerTransfer;
   readonly signal: AbortSignal;
   readonly workerSignal?: AbortSignal;
   readonly assertCurrent: () => void;
@@ -191,7 +193,7 @@ export class ExtensionCardRuntime {
     try { return this.#capture(id); } catch { return; }
   }
 
-  async hostAction(input: ExtensionHostAction): Promise<ExtensionHostItems | undefined> {
+  async hostAction(input: ExtensionHostAction): Promise<ExtensionHostItems | ComposerReply | undefined> {
     const read = () => {
       const extension = this.options.catalog.get(input.extensionId);
       const action = resolveHostAction(input, extension, this.options.store);
@@ -228,11 +230,15 @@ export class ExtensionCardRuntime {
     guard();
     if (selected.dynamic) await choices();
     guard();
-    const response = await this.#call(instance, selected.tool, selected.args, input.signal, {
+    // The provider deadline starts after the user's original tool approval.
+    const signal = input.composer ? AbortSignal.any([input.signal,
+      AbortSignal.timeout(input.composer.type === "completion" ? 2_000 : 30 * 60_000)]) : input.signal;
+    const response = await this.#call(instance, selected.tool, selected.args, signal, {
       sessionId: input.sessionId, targetId: selected.session.targetId, generation: selected.session.binding.generation, assertCurrent: guard
-    });
-    guard();
+    }, input.composer?.type === "attachment" ? input.composer.transfer : undefined);
+    signal.throwIfAborted(); guard();
     if (response.isError || response.structuredContent?.setup_required) throw new Error("The declared plugin action did not complete.");
+    if (input.composer) return composerResult(input.composer, response, () => { signal.throwIfAborted(); guard(); });
   }
 
   get desktopHostLocale(): string | undefined { return this.#desktopLocale?.value; }
@@ -542,6 +548,13 @@ export class ExtensionCardRuntime {
       catch { return { ok: false }; }
       finally { instance.pending -= 1; }
     });
+    await page.exposeBinding("__jokoExtensionComposerFile", ({ frame }, callId: unknown, request: unknown) => {
+      if (frame !== page.mainFrame() || typeof callId !== "string" || !instance.calls.has(callId)) return null;
+      const guard = instance.callGuards.get(callId);
+      if (!guard?.composer) return null;
+      try { guard.assertCurrent(); return guard.composer.request(request); }
+      catch { return null; }
+    });
     await page.exposeBinding("__jokoExtensionToolAccepted", ({ frame }, callId: unknown, nonce: unknown) => {
       if (frame !== page.mainFrame() || typeof callId !== "string" || !instance.calls.has(callId)) return false;
       const guard = instance.callGuards.get(callId);
@@ -812,7 +825,7 @@ export class ExtensionCardRuntime {
       this.#projectInstances.delete(instance);
     }
   }
-  async #call(instance: Instance, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext): Promise<BridgeToolCallResult> {
+  async #call(instance: Instance, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext, composer?: ComposerTransfer): Promise<BridgeToolCallResult> {
     this.#assert(instance); signal?.throwIfAborted(); validateExtensionEnvelope(args);
     if (!instance.authority.runtime.tools.some(tool => tool.name === name) || instance.calls.size >= 16) throw new Error("Extension tool unavailable.");
     const assertCurrent = () => {
@@ -843,7 +856,7 @@ export class ExtensionCardRuntime {
     const assertCallCurrent = () => { callSignal.throwIfAborted(); assertCurrent(); };
     for (const id of instance.callGuards.keys()) if (!this.options.cards.cards.callInfoOf(id)) instance.callGuards.delete(id);
     instance.callGuards.set(callId, { signal: callSignal, workerSignal: workerAbort.signal, assertCurrent: assertCallCurrent,
-      actionAuthorities: new Set(), ...(usage ? { usage } : {}) });
+      actionAuthorities: new Set(), ...(usage ? { usage } : {}), ...(composer ? { composer } : {}) });
     instance.calls.add(callId);
     let rejectAbort: (reason?: unknown) => void = () => {};
     const cancelled = new Promise<never>((_, reject) => { rejectAbort = reject; });
@@ -865,7 +878,7 @@ export class ExtensionCardRuntime {
       }
       const value: unknown = await Promise.race([page.evaluate(async input => {
         return (window as unknown as { __jokoRuntime: { tool(value: unknown): Promise<unknown> } }).__jokoRuntime.tool(input);
-      }, { name, arguments: preparedArgs, callId, sessionId: context.sessionId,
+      }, { name, arguments: preparedArgs, callId, sessionId: context.sessionId, ...(composer && { composerFile: true }),
         ...(usage ? { usageNonce: usage.nonce } : {}),
         readOnly: this.options.store.findSessionRuntimePolicy(context.sessionId)?.policy === "review_read_only" }), cancelled]);
       assertCurrent(); validateExtensionEnvelope(value);
@@ -878,7 +891,7 @@ export class ExtensionCardRuntime {
       clearTimeout(timer); signal?.removeEventListener("abort", cancel); instance.abort.signal.removeEventListener("abort", cancel);
       workerAbort.abort();
       const guard = instance.callGuards.get(callId);
-      if (guard) delete guard.usage;
+      if (guard) { delete guard.usage; delete guard.composer; }
       instance.calls.delete(callId); if (!finalized) await this.options.cards.finalizeCall(callId);
     }
   }
