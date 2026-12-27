@@ -9,6 +9,7 @@ import { providerGroupRebalanceTarget, type ProviderGroupQuota } from "./provide
 import type { ProviderGroupMemberStatus } from "./provider-group-directory.js";
 import { isLocalOpenAiPool, localOpenAiPoolKey } from "./local-openai-pool.js";
 import { providerReconnectLimit, type ProviderReconnectProgress } from "./paired-codex-queue.js";
+import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
 const REBALANCE_CHOICE_KEY = "provider.group-rebalance-choice.v1", REBALANCE_REMEMBER_KEY = "provider.group-rebalance-auto.v1", REBALANCE_BACKOFF_KEY = "provider.group-rebalance-backoff.v1";
 export interface ProviderGroupRebalanceChoice { readonly suggestionKey: string; readonly remember: boolean; }
@@ -354,6 +355,51 @@ export class ProviderGroupService {
       if (persisted?.phase === "started" || persisted?.phase === "restoring" || providerGroupFailureSignals(error).stateMayHaveChanged) throw error;
       backoff(); settled();
     } finally { assignment.release(); if (isCurrent(current)) this.options.sessions.status(sessionId, "idle"); }
+  }
+  /** Manual recovery never advances to another destination if the one the
+   * owner chose has changed. Its preview does not acquire a lease. */
+  pluginContinuation(sessionId: string, lease: ProviderGroupRecoveryLease, signal: AbortSignal, options: {
+    readonly canLeave: (member: ProviderGroupMember, signal: AbortSignal) => Promise<boolean>;
+    readonly validate: (selection: ProviderGroupAssignment) => void;
+    readonly apply?: { readonly memberKey: string; readonly admit: (commit: () => void) => void };
+  }): Promise<ProviderGroupAssignment | undefined> {
+    return this.#serialize(sessionId, async () => {
+      const current = this.#current(sessionId, lease), combined = this.#signal(signal);
+      current(); combined.throwIfAborted();
+      const session = this.options.sessions.read(sessionId), binding = this.router.store.binding(sessionId);
+      if (!session?.eligible || session.dispatchUnknown || session.agentKind !== ACP_ENGINE_KIND || !binding || binding.ownerNodeId
+        || this.router.remote?.owns(binding.group) || binding.backendId !== session.profile.backendId
+        || binding.providerId !== session.profile.providerId || binding.modelId !== session.profile.modelId) return undefined;
+      const group = this.snapshot(binding.group), members = group.config?.members;
+      const from = members?.find(row => row.key === binding.memberKey && row.backendId === binding.backendId && row.providerId === binding.providerId);
+      if (!members || !from || group.ownerNodeId || from.kind === "share") return undefined;
+      await this.router.directory.refresh(combined); current();
+      if (!await options.canLeave(from, combined)) return undefined;
+      current();
+      const exclude = new Set(members.filter(member => member.key === from.key || member.kind === "share"
+        || options.apply && options.apply.memberKey !== member.key).map(member => member.key));
+      const pick = async (preview: boolean) => {
+        const selected = await this.router.pick({ sessionId, group: binding.group, profile: session.profile, agentKind: session.agentKind,
+          modelId: session.profile.modelId, ownTask: true, pluginSwitch: true, exclude, preview, fresh: !preview }, combined);
+        try {
+          current(); selected.assertCurrent();
+          if (selected.snapshot.revision !== group.revision || selected.member.kind === "share" || exclude.has(selected.member.key)
+            || selected.profile.modelId !== session.profile.modelId) throw new ProviderGroupUnavailableError();
+          options.validate(selected);
+          return selected;
+        } catch (error) { selected.release(); throw error; }
+      };
+      const preview = await pick(true), apply = options.apply;
+      if (!apply) return preview;
+      current(); preview.assertCurrent();
+      const selected = await pick(false);
+      try {
+        current(); preview.assertCurrent();
+        this.options.sessions.status(sessionId, "switching");
+        await this.#adopt(sessionId, { ...selected, commit: () => apply.admit(selected.commit) }, false, current, combined, lease);
+        return selected;
+      } finally { selected.release(); this.options.sessions.status(sessionId, "idle"); }
+    });
   }
   mayHandleTurnError(sessionId: string, signals: ProviderGroupFailureSignals): boolean {
     const session = this.options.sessions.read(sessionId), binding = this.router.store.binding(sessionId);

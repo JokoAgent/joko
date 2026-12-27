@@ -13,6 +13,7 @@ import { accountStrategy, eligibleEngineAccount, engineAccountQuota, EngineAccou
 import { toProtoTimestamp } from "./proto-mapper.js";
 import { finishEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { EngineAccountIdentities } from "./extension-engine-account-identity.js";
+import { PROVIDER_GROUP_QUOTA_MAX_AGE_MS } from "./provider-group-quota.js";
 
 const poolKey = "plugin-acp.accounts.v1";
 const bindingKey = "plugin-acp.account-binding.v1";
@@ -25,7 +26,7 @@ export type AccountConfig = z.infer<typeof storedAccount>;
 const storedPool = z.strictObject({ format: z.literal(1), accounts: z.array(storedAccount).max(32),
   strategy: accountStrategy.default("expiring"), providers: z.array(savedEngineProvider).max(32).default([]) });
 const ORIGINAL: AccountConfig = { id: "default", paused: false };
-interface Observation { readonly status?: EngineStatus; readonly quota?: EngineQuota; readonly expires: number }
+interface Observation { readonly status?: EngineStatus; readonly quota?: EngineQuota; readonly quotaReadFailed?: true; readonly expires: number }
 interface QuotaRead { readonly quota?: EngineQuota; readonly failed?: true }
 type AccountViewRead = { readonly kind: "cached" } | { readonly kind: "refreshUsage"; readonly accountId: string };
 type AccountChange = "observe" | "usage";
@@ -287,7 +288,7 @@ export class ExtensionEngineAccountPool {
           : status.identity && status.identity.toLowerCase() === known.status.identity?.toLowerCase()));
       const quota = usage.failed && sameAccount ? known?.quota : usage.quota;
       const complete = (!this.options.declaration.methods || status) && (!this.options.declaration.reportsUsage || usage.quota);
-      const observation = { status, quota, expires: Date.now() + (complete ? 60_000 : 5_000) };
+      const observation = { status, quota, ...(usage.failed && { quotaReadFailed: true as const }), expires: Date.now() + (complete ? 60_000 : 5_000) };
       this.observations.set(id, observation);
       if (this.options.declaration.methods?.length) {
         const account = this.settings().accounts.find(row => row.id === id);
@@ -413,6 +414,43 @@ export class ExtensionEngineAccountPool {
     return { backendId, providerId, strategy, providers: sessionId ? [] : this.providers(), authority, revision: original.revision, methods: declaration.methods?.map(method => ({
       id: method.id, label: method.label, secret: method.kind === "secret", secretLabel: method.secretLabel })), accounts,
       boundAccountId, canRefreshUsage: declaration.reportsUsage === true };
+  }
+
+  /** A stopped task may leave its member only after every account there
+   * is blocked. A destination needs positive quota evidence of its own.
+   * Cached fallback usage after a failed refresh cannot prove either. */
+  async providerGroupModel(providerId: string, modelId: string, signal: AbortSignal) {
+    this.assertCurrent(); signal.throwIfAborted();
+    const { declaration, backendId } = this.options, pool = this.settings();
+    const usesAccounts = !!declaration.methods?.length;
+    const accounts = usesAccounts ? pool.accounts : [ORIGINAL];
+    const candidates = accounts.filter(account => (account.providerId ?? backendId) === providerId);
+    if (!candidates.length || !modelId) return undefined;
+    const active = candidates.filter(account => !account.paused);
+    await Promise.all(active.map(account => this.observe(account.id, true, undefined, signal)));
+    this.assertCurrent(); signal.throwIfAborted();
+    if (pool.revision !== this.settings().revision) throw new Error("The engine accounts changed during the group quota check.");
+    const now = Date.now();
+    let exhausted = true;
+    const ready = this.members(active, accounts, modelId, now, false).flatMap((member, index) => {
+      const account = active[index]!, facts = this.observations.get(account.id);
+      if ([...this.logins.values()].some(login => login.accountId === account.id) || usesAccounts && !facts?.status) {
+        exhausted = false; return [];
+      }
+      if (usesAccounts && this.state(account, facts) !== "signed-in"
+        || facts?.status?.models && modelId !== "default" && !facts.status.models.includes(modelId)
+        || this.cooling(account.id, now).some(row => !row.model || row.model === modelId)) return [];
+      const quota = facts?.quota;
+      if (facts?.quotaReadFailed || !quota || now - quota.updatedAt > PROVIDER_GROUP_QUOTA_MAX_AGE_MS || quota.updatedAt - now > 60_000) {
+        exhausted = false; return [];
+      }
+      const scoped = engineAccountQuota(quota, modelId, now, member.running);
+      if (scoped.limited) return [];
+      exhausted = false;
+      return eligibleEngineAccount(member) && scoped.headroom !== undefined ? [scoped] : [];
+    }).sort((a, b) => (b.urgency ?? -1) - (a.urgency ?? -1))[0];
+    return { usesAccounts, exhausted, fiveHourTight: ready?.fiveHourTight ?? false,
+      ...(ready && { headroom: ready.headroom, urgency: ready.urgency }) };
   }
 
   async shareableQuotas(providerId: string, signal: AbortSignal): Promise<readonly (EngineQuota | undefined)[]> {

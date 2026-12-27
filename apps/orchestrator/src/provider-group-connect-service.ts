@@ -30,7 +30,9 @@ export interface ProviderGroupConnectOptions {
   ) => ReturnType<import("./session-host.js").SessionHost["getTaskModelGroupSwitch"]>;
   readonly authenticate: (context: HandlerContext) => ProviderGroupPrincipal | Promise<ProviderGroupPrincipal>;
   readonly assertRemoteAllowed: (key: ProviderGroupKey) => void;
-  readonly schedulingState: (key: ProviderGroupKey, modelId: string, signal: AbortSignal) => Promise<{ readonly activeTurns: number; readonly accountUsage?: ProviderAccountUsageSnapshot }>;
+  readonly schedulingState: (key: ProviderGroupKey, modelId: string, signal: AbortSignal, includePluginModel?: boolean) => Promise<{
+    readonly activeTurns: number; readonly accountUsage?: ProviderAccountUsageSnapshot; readonly pluginModel?: import("./provider-group-directory.js").PluginModelState;
+  }>;
   readonly memberAccountUsage?: (key: ProviderGroupKey, expectedRevision: bigint, memberKey: string, signal: AbortSignal) => Promise<{
     readonly state: "ready" | "unsupported" | "offline" | "shared"; readonly accountUsage?: ProviderAccountUsageSnapshot;
   }>;
@@ -251,9 +253,11 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
         state: value.state, ...(value.accountUsage ? { accountUsage: toGroupAccountUsage(value.accountUsage) } : {}) });
     }),
     getProviderSchedulingState: (request, context) => invoke(context, false, async principal => {
-      const state = await options.schedulingState(key(request.key, principal), request.modelId, context.signal);
+      if (request.includePluginModel) identity(request.modelId);
+      const state = await options.schedulingState(key(request.key, principal), request.modelId, context.signal, request.includePluginModel);
       if (!Number.isSafeInteger(state.activeTurns) || state.activeTurns < 0) throw new Error("Invalid active turn count.");
-      return create(contract.GetProviderSchedulingStateResponseSchema, { activeTurns: state.activeTurns, accountUsage: state.accountUsage === undefined ? undefined : toGroupAccountUsage(state.accountUsage) });
+      return create(contract.GetProviderSchedulingStateResponseSchema, { activeTurns: state.activeTurns,
+        ...(request.includePluginModel ? { pluginModel: state.pluginModel } : { accountUsage: state.accountUsage === undefined ? undefined : toGroupAccountUsage(state.accountUsage) }) });
     })
   };
 }

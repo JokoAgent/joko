@@ -44,7 +44,7 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
 async function fixture(taskModels: boolean | "enforceModelAccess" = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
   extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined,
-  sessionRuntimeRecoveryDelayMs?: (attempt: number) => number) {
+  sessionRuntimeRecoveryDelayMs?: (attempt: number) => number, readPluginModel?: ProviderGroupRuntimeOptions["readPluginModel"]) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability) };
@@ -52,7 +52,7 @@ async function fixture(taskModels: boolean | "enforceModelAccess" = false, openA
   const adapters = [first, second];
   if (extraBackendId !== undefined) adapters.push(new FakeBackendAdapter({ ...profile, id: extraBackendId }));
   const registry = new BackendInstanceRegistry(store); await registry.provision(adapters.map((adapter, index) => ({
-    instanceId: adapter.id, adapterKind: taskModels ? index === 0 ? "codex" : "pi" : "fake", displayName: adapter.id, create: () => adapter
+    instanceId: adapter.id, adapterKind: readPluginModel ? "plugin-acp" : taskModels ? index === 0 ? "codex" : "pi" : "fake", displayName: adapter.id, create: () => adapter
   })));
   const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true,
     ...(taskModels === "enforceModelAccess" ? { modelRoutingEnabled: (backendId: string, providerId: string, modelId: string) =>
@@ -60,7 +60,7 @@ async function fixture(taskModels: boolean | "enforceModelAccess" = false, openA
     ...(sessionRuntimeRecoveryDelayMs === undefined ? {} : { sessionRuntimeRecoveryDelayMs }) }); await host.initialize();
   const sources = { groupCatalog: () => [], installGroupSwitch: () => {}, installGroupStore: () => {}, sourceKind: () => undefined } as unknown as HostedAgentSources;
   const groups = new ProviderGroupRuntime({ store, registry, sources, nodeId: "group-node", nodeName: () => "This node", ownerGeneration: () => "owner-1",
-    now: () => Date.now(), ...(openAiAccount ? { openAiAccount } : {}),
+    now: () => Date.now(), ...(openAiAccount ? { openAiAccount } : {}), readPluginModel,
     taskModelEnabled: (backendId, providerId, modelId) => modelRoutingEnabled(store, backendId, providerId, modelId),
     sessions: host.providerGroupSessionPort(), readAccountUsage, activeTurns: (backend, provider) => host.activeProviderTurns(backend, provider), assertRemoteAllowed: () => {} }); host.installProviderGroupRuntime(groups);
   await host.registerTarget({ id: "target", backendId: first.id, displayName: "Workspace", workspaceRoot: root, managed: false, trusted: true });
@@ -1014,6 +1014,123 @@ it("retains the earliest eligible quota-limited route and its original input thr
     expect(send.mock.calls[0]?.[0].text).toContain("exact-group-waiting-input");
     expect(f.store.listRuns({ sessionId: session })).toHaveLength(1);
   } finally { clock.mockRestore(); }
+});
+
+async function stoppedPluginGroup(code = "USAGE_LIMIT") {
+  const reads = vi.fn<NonNullable<ProviderGroupRuntimeOptions["readPluginModel"]>>(async backend => ({
+    usesAccounts: true, exhausted: backend === "group-first", fiveHourTight: false, ...(backend === "group-second" && { headroom: 68 })
+  }));
+  const f = await fixture(false, undefined, undefined, undefined, undefined, reads);
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: false, members: f.members }, 0n);
+  const sessionId = (await f.create("plugin-group-start")).value.sessionId;
+  const first = vi.spyOn(f.first, "send").mockImplementationOnce(async (_input, context) => {
+    await context.emit({ type: "error", terminal: true, error: { code, message: code === "USAGE_LIMIT" ? "Quota exhausted" : code,
+      phase: "turn", retryable: false, stateMayHaveChanged: false, recovery: "Check the account." } });
+    await context.emit({ type: "done", outcome: "failed" });
+  });
+  const second = vi.spyOn(f.second, "send"), queue = f.send(sessionId, "plugin-owner-input", "private original input");
+  await until(() => f.store.getRun(queue.runId).descriptor.state === "failed" && f.store.getQueueItem(queue.queueItemId).state === "failed");
+  const signal = new AbortController().signal;
+  const request = message(contract.GetTaskModelGroupSwitchRequestSchema, { sessionId, failedRunId: queue.runId,
+    sessionGeneration: BigInt(f.store.getSession(sessionId).descriptor.binding.generation), supportsPluginContinuation: true });
+  const offer = () => f.host.getTaskModelGroupSwitch(request, signal);
+  return { ...f, sessionId, firstSend: first, secondSend: second, queue, request, signal, reads, offer };
+}
+
+it.each(["USAGE_LIMIT", "AUTH_REQUIRED"])("waits for the owner's explicit plugin group continuation after %s and never replays their input", async code => {
+  const f = await stoppedPluginGroup(code);
+  expect(await f.host.getTaskModelGroupSwitch({ ...f.request, supportsPluginContinuation: undefined }, f.signal)).toBeUndefined();
+  const reserve = vi.spyOn(f.groups.leases, "reserve");
+  const preview = await f.offer();
+  expect(preview).toMatchObject({ pluginFromMemberKey: f.members[0]!.key, selected: { source: {
+    sourceKey: f.members[1]!.key, backendId: f.second.id, providerId: "test", modelId: "text" } } });
+  expect(reserve).not.toHaveBeenCalled(); expect(f.secondSend).not.toHaveBeenCalled();
+  const exact = message(contract.TaskModelGroupSwitchSchema, preview!);
+  await f.host.applyTaskModelGroupSwitch(exact, () => f.store.authorizeConnection(f.connection.id, f.connection.authKeyDigest));
+  await until(() => f.store.findRunByParentId(f.queue.runId)?.descriptor.state === "completed");
+  expect(f.firstSend).toHaveBeenCalledOnce(); expect(f.secondSend).toHaveBeenCalledOnce();
+  const child = f.store.findRunByParentId(f.queue.runId)!.descriptor;
+  expect(child.source).toBe("system");
+  const body = f.store.findQueueItemByRunId(f.sessionId, child.id, { includeCleared: true })!.body;
+  expect(body).toMatchObject({ text: "Continue from the interrupted response. Do not repeat completed work or side effects.", images: [], files: [], mentions: [] });
+  expect(f.groups.store.binding(f.sessionId)?.memberKey).toBe(f.members[1]!.key);
+  await expect(f.host.applyTaskModelGroupSwitch(exact, () => {})).rejects.toThrow();
+  expect(f.store.listRuns({ sessionId: f.sessionId })).toHaveLength(2);
+});
+
+it("rechecks plugin group continuation quota before reservation and fences a changed member or late binding", async () => {
+  const f = await stoppedPluginGroup(), preview = await f.offer();
+  expect(preview).toBeDefined();
+  const exact = message(contract.TaskModelGroupSwitchSchema, preview!);
+  const original = f.groups.store.binding(f.sessionId)!;
+  await expect(f.host.applyTaskModelGroupSwitch({ ...exact, pluginFromMemberKey: "other" }, () => {})).rejects.toThrow();
+  await expect(f.host.applyTaskModelGroupSwitch({ ...exact, expectedRuntimeGeneration: exact.expectedRuntimeGeneration + 1n }, () => {})).rejects.toThrow();
+  f.reads.mockResolvedValueOnce({ usesAccounts: true, exhausted: false, fiveHourTight: false });
+  expect(await f.offer()).toBeUndefined();
+  let destinationReads = 0;
+  f.reads.mockImplementation(async backend => ({ usesAccounts: true, exhausted: backend === f.first.id, fiveHourTight: false,
+    ...(backend === f.second.id && ++destinationReads === 1 && { headroom: 45 }) }));
+  await expect(f.host.applyTaskModelGroupSwitch(exact, () => {})).rejects.toThrow();
+  expect(destinationReads).toBe(2);
+  expect(f.groups.store.binding(f.sessionId)).toEqual(original);
+  f.groups.store.commitBinding(f.sessionId, original, exact.configRevision);
+  expect(await f.offer()).toBeUndefined();
+  expect(f.secondSend).not.toHaveBeenCalled(); expect(f.store.listRuns({ sessionId: f.sessionId })).toHaveLength(1);
+});
+
+it("does not offer plugin group continuation for unrelated terminal errors", async () => {
+  const f = await stoppedPluginGroup("INVALID_ARGUMENT");
+  expect(await f.offer()).toBeUndefined(); expect(f.reads).not.toHaveBeenCalled();
+});
+
+it("keeps implicit effort off for plugin group continuation on an engine with no effort control", async () => {
+  const f = await stoppedPluginGroup(), sources = f.groups.sources();
+  vi.spyOn(f.groups, "sources").mockImplementation(() => sources.map(source => source.backendId !== f.second.id ? source : {
+    ...source, models: source.models.map(model => ({ ...model, thinkingLevels: [] }))
+  }));
+  const options = { sessionId: f.sessionId, group: f.key, agentKind: "plugin-acp", modelId: "text", ownTask: true,
+    pluginSwitch: true, exclude: new Set([f.members[0]!.key]), preview: true };
+  const profile = { ...f.key, modelId: "text", fastMode: false, effort: "off" };
+  const candidate = await f.groups.router.pick({ ...options, profile }, f.signal);
+  expect(candidate.member.key).toBe(f.members[1]!.key); expect(candidate.profile.effort).toBeUndefined();
+  expect(() => candidate.commit()).toThrow("preview");
+  await expect(f.groups.router.pick({ ...options, profile: { ...profile, effort: "high" } }, f.signal)).rejects.toThrow();
+});
+
+it("fences an owner revoked during plugin group continuation and leaves the original failure untouched", async () => {
+  const f = await stoppedPluginGroup(), preview = await f.offer();
+  expect(preview).toBeDefined();
+  const exact = message(contract.TaskModelGroupSwitchSchema, preview!);
+  let current = true;
+  f.reads.mockImplementation(async backend => {
+    if (backend === f.second.id) current = false;
+    return { usesAccounts: true, exhausted: backend === f.first.id, fiveHourTight: false, headroom: 45 };
+  });
+  await expect(f.host.applyTaskModelGroupSwitch(exact, () => { if (!current) throw Error("Controller revoked"); })).rejects.toThrow("revoked");
+  expect(f.groups.store.binding(f.sessionId)?.memberKey).toBe(f.members[0]!.key);
+  expect(f.secondSend).not.toHaveBeenCalled(); expect(f.store.listRuns({ sessionId: f.sessionId })).toHaveLength(1);
+});
+
+it("limits paired plugin group continuation reads to a live scheduling principal and an explicit model request", async () => {
+  let current = true;
+  const reads = vi.fn<NonNullable<ProviderGroupRuntimeOptions["readPluginModel"]>>(async () => ({ usesAccounts: true,
+    exhausted: false, headroom: 34, fiveHourTight: false }));
+  const f = await fixture(false, undefined, undefined, undefined, undefined, reads);
+  const client = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "paired", management: false, trust: "owner",
+      assertCurrent() { if (!current) throw new Error("Pairing revoked"); } }))))));
+  const request = { key: f.key, modelId: "text" };
+  expect((await client.getProviderSchedulingState(request)).pluginModel).toBeUndefined();
+  expect(reads).not.toHaveBeenCalled();
+  await expect(client.getProviderSchedulingState({ key: f.key, includePluginModel: true })).rejects.toMatchObject({ code: Code.InvalidArgument });
+  const response = await client.getProviderSchedulingState({ ...request, includePluginModel: true });
+  expect(response.pluginModel).toMatchObject({ usesAccounts: true, exhausted: false, headroom: 34 });
+  expect(response.accountUsage).toBeUndefined();
+  expect(reads).toHaveBeenCalledWith(f.key.backendId, f.key.providerId, "text", expect.any(AbortSignal));
+  await expect(client.getTaskModelGroupSwitch({ sessionId: "owner", sessionGeneration: 1n, failedRunId: "failed", supportsPluginContinuation: true }))
+    .rejects.toMatchObject({ code: Code.PermissionDenied });
+  reads.mockImplementationOnce(async () => { current = false; return { usesAccounts: false, exhausted: false, headroom: 26, fiveHourTight: false }; });
+  await expect(client.getProviderSchedulingState({ ...request, includePluginModel: true })).rejects.toThrow();
 });
 
 it("offers a same-computer group source for the exact settled quota error and rebinds through the ordinary runtime control", async () => {

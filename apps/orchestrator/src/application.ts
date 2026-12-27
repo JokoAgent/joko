@@ -2856,6 +2856,19 @@ export async function createOrchestratorApplication(
     activeTurns: (backendId, providerId) => sessionHost.activeProviderTurns(backendId, providerId) + hostedAgents.endpoint.activeProviderTurns(backendId, providerId),
     assertRemoteAllowed: key => { if (!hostedAgents.settings.providerEnabled(key.backendId, key.providerId)) throw new Error("Remote Provider use is disabled."); },
     sharing: providerSharing.directory, ownedRecipients: key => providerSharing!.host.ownedRecipients(key.backendId, key.providerId),
+    readPluginModel: (backendId, providerId, modelId, signal) => sessionHost.invokeBackendAdapter(backendId, async adapter => {
+      if (!(adapter instanceof ExtensionAcpAdapter)) return undefined;
+      const pool = adapter.engineAccountPool;
+      const enabled = () => backendInstances.get(backendId).descriptor.models.some(model => model.providerId === providerId && model.modelId === modelId)
+        && modelRoutingEnabled(store, backendId, providerId, modelId);
+      if (!enabled()) return undefined;
+      // An engine without an account worker has no local account switch.
+      // It can be a source, but never a destination without quota evidence.
+      if (!pool) return { usesAccounts: false, exhausted: false, fiveHourTight: false };
+      const state = await pool.providerGroupModel(providerId, modelId, signal);
+      signal.throwIfAborted();
+      return adapter.engineAccountPool === pool && enabled() ? state : undefined;
+    }),
     readAccountUsage: async (backendId, providerId, signal) => {
       signal.throwIfAborted(); const backend = backendInstances.get(backendId).descriptor;
       const managed = providers.list(backendId).find(entry => entry.provider.id === providerId);

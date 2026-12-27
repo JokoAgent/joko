@@ -131,6 +131,9 @@ message GetTaskModelGroupSwitchRequest {
   string session_id = 1;
   uint64 session_generation = 2;
   string failed_run_id = 3;
+  // Older clients retry the original input after switching. Only clients
+  // that understand a server-admitted continuation may receive this offer.
+  optional bool supports_plugin_continuation = 4;
 }
 message TaskModelGroupSwitch {
   string session_id = 1;
@@ -140,6 +143,9 @@ message TaskModelGroupSwitch {
   string failed_run_id = 5;
   string group_name = 6;
   TaskModelGroupSource selected = 7;
+  // Present for a stopped ACP task. The selected source key identifies the
+  // exact destination. Applying it also continues the interrupted task.
+  optional string plugin_from_member_key = 8;
 }
 message GetTaskModelGroupSwitchResponse { TaskModelGroupSwitch offer = 1; }
 
@@ -287,8 +293,26 @@ message ReportProviderGroupUsageRequest {
   repeated ProviderGroupUsageRow rows = 5;
 }
 message ReportProviderGroupUsageResponse { bool accepted = 1; bool complete = 2; }
-message GetProviderSchedulingStateRequest { ProviderGroupKey key = 1; string model_id = 2; }
-message GetProviderSchedulingStateResponse { uint32 active_turns = 1; ProviderAccountUsageSnapshot account_usage = 2; }
+message GetProviderSchedulingStateRequest {
+  ProviderGroupKey key = 1;
+  string model_id = 2;
+  optional bool include_plugin_model = 3;
+}
+// Model-scoped aggregate only. Account identities, directories, sign-in
+// details and per-account windows stay on the original engine host.
+message ProviderPluginModelState {
+  bool uses_accounts = 1;
+  bool exhausted = 2;
+  // Only present for a usable account with live, timed model quota.
+  optional double headroom = 3;
+  optional double urgency = 4;
+  bool five_hour_tight = 5;
+}
+message GetProviderSchedulingStateResponse {
+  uint32 active_turns = 1;
+  ProviderAccountUsageSnapshot account_usage = 2;
+  ProviderPluginModelState plugin_model = 3;
+}
 message GetProviderGroupMemberAccountUsageRequest {
   ProviderGroupKey key = 1; uint64 expected_revision = 2; string member_key = 3;
 }

@@ -5,6 +5,8 @@ import type { ProviderGroupQuota, ProviderGroupQuotaReader } from "./provider-gr
 import type { LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 
+export type PluginModelState = Omit<import("@joko/contracts").ProviderPluginModelState, "$typeName">;
+
 export interface ProviderGroupDirectorySource extends ProviderGroupKey {
   readonly openAiAccount?: (modelId: string) => LocalOpenAiAccountIdentity | undefined;
   readonly key: string; readonly kind: ProviderGroupMember["kind"]; readonly nodeId: string; readonly displayName: string;
@@ -39,6 +41,7 @@ export interface ProviderGroupDirectoryOptions {
   readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly refresh?: (signal: AbortSignal) => Promise<void>;
   readonly quotas: ProviderGroupQuotaReader;
+  readonly readPluginModel?: (member: ProviderGroupMember, modelId: string, signal: AbortSignal) => Promise<PluginModelState | undefined>;
   readonly running: (source: ProviderGroupDirectorySource) => number;
   readonly sharing?: ProviderSharingDirectoryPort;
   /** Captures the owning account incarnation; late directory reads are discarded. */
@@ -46,6 +49,8 @@ export interface ProviderGroupDirectoryOptions {
 }
 export interface ProviderGroupDirectoryRequest {
   readonly localAccounts?: boolean;
+  /** Manual continuation requires a live, model-specific quota window. */
+  readonly pluginSwitch?: boolean;
   /** Existing native bindings keep their adopted route when an owner disables new work. */
   readonly newAssignment?: boolean;
   readonly agentKind: string; readonly modelId: string; readonly logicalModelId?: string;
@@ -70,6 +75,17 @@ export class ProviderGroupDirectory {
   async refresh(signal: AbortSignal): Promise<void> {
     const generation = this.options.ownerGeneration(); await this.options.refresh?.(signal);
     signal.throwIfAborted(); if (generation !== this.options.ownerGeneration()) throw new Error("Provider group owner changed.");
+  }
+  async pluginModel(member: ProviderGroupMember, modelId: string, signal: AbortSignal): Promise<PluginModelState | undefined> {
+    const source = this.sourceForMember(member), generation = this.options.ownerGeneration();
+    if (!source?.available || source.agentKind !== ACP_ENGINE_KIND || source.kind === "share" || member.kind !== source.kind
+      || source.nativeBackendId !== member.nativeBackendId || source.remoteGroup || source.kind === "device" && !source.remotelyEnabled
+      || !source.models.some(model => model.modelId === modelId)) return undefined;
+    signal.throwIfAborted(); source.assertCurrent();
+    const state = await this.options.readPluginModel?.(member, modelId, signal);
+    signal.throwIfAborted(); source.assertCurrent();
+    if (generation !== this.options.ownerGeneration()) throw new Error("Provider group owner changed.");
+    return state;
   }
   async read(member: ProviderGroupMember, request: ProviderGroupDirectoryRequest, signal: AbortSignal): Promise<ProviderGroupMemberStatus> {
     signal.throwIfAborted(); const generation = this.options.ownerGeneration();
@@ -103,6 +119,15 @@ export class ProviderGroupDirectory {
       }
     };
     try { assertCurrent(); } catch { return unavailable("authorization"); }
+    if (request.pluginSwitch) {
+      if (!request.ownTask || member.paused || model.modelId !== request.modelId) return unavailable("model");
+      const state = await this.pluginModel(member, model.modelId, signal).catch(() => undefined);
+      assertCurrent();
+      if (!state || state.exhausted || state.headroom === undefined || !Number.isFinite(state.headroom)
+        || state.headroom <= 0 || state.headroom > 100 || state.urgency !== undefined && !Number.isFinite(state.urgency)) return unavailable("quota");
+      return { member, available: true, reachable: true, model, running: this.options.running(source), assertCurrent,
+        quota: { limited: false, headroom: state.headroom, urgency: state.urgency, fiveHourTight: state.fiveHourTight } };
+    }
     const observed = await this.options.quotas.read(member, model.modelId, signal);
     assertCurrent();
     const quota = account?.retryAt === undefined ? observed : {

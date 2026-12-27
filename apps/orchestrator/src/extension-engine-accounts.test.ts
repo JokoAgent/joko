@@ -234,6 +234,39 @@ it("rechecks the selected account after native verification and keeps other acco
   } finally { await close(); }
 });
 
+it("requires fresh timed quota for the exact plugin group continuation model and never exports account details", async () => {
+  const { pool, request, backendId, close } = probeFixture(), signal = new AbortController().signal;
+  let mode: "valid" | "stale" | "failed" | "exhausted" | "unknown" | "logged-out" = "valid";
+  request.mockImplementation(async (method): ReturnType<ExtensionEngineAccountWorker["request"]> => {
+    if (method === "accountStatus") return mode === "logged-out" ? { state: "signed-out" } : status("Private identity");
+    if (mode === "failed") throw Error("The live quota read failed");
+    return { updatedAt: Date.now() - (mode === "stale" ? 11 * 60_000 : 0), windows: [
+      { label: "Private name", models: ["alpha"], remainingPercent: mode === "exhausted" ? 0 : 53,
+        ...(mode !== "unknown" && { windowMinutes: 300 }) },
+      { label: "Expired", remainingPercent: 0, resetsAt: Date.now() - 10_000 }
+    ] };
+  });
+  const read = (model = "alpha") => pool.providerGroupModel(backendId, model, signal);
+  try {
+    const ready = await read();
+    expect(ready).toMatchObject({ usesAccounts: true, exhausted: false, headroom: 53 });
+    expect(JSON.stringify(ready)).not.toContain("Private");
+    mode = "failed";
+    expect((await read())?.headroom).toBeUndefined();
+    mode = "valid";
+    expect((await read("beta"))?.headroom).toBeUndefined();
+    mode = "unknown";
+    expect((await read())?.headroom).toBeUndefined();
+    mode = "stale";
+    expect((await read())?.headroom).toBeUndefined();
+    mode = "exhausted";
+    expect((await read())?.exhausted).toBe(true);
+    mode = "logged-out";
+    expect((await read())?.exhausted).toBe(true);
+    expect(await pool.providerGroupModel(backendId + "-abcdef01", "alpha", signal)).toBeUndefined();
+  } finally { await close(); }
+});
+
 it("publishes only current anonymous quota for accounts still serving the granted Provider after a probe", async () => {
   const { pool, request, backendId, close } = probeFixture(), signal = new AbortController().signal;
   const [active, moved, loggedOut, changed] = ["1", "2", "3", "4"].map(number => "account-" + number.repeat(32)) as [string, string, string, string];

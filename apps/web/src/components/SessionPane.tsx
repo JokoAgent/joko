@@ -64,7 +64,7 @@ import { RecoveryActionSingleFlight, executableRecoveryActions, nextPermissionMo
 import { SessionScopedRequestGuard, type SessionScopedRequest } from "./compact-request-behavior.js";
 import { hasContextToCompact, resolveActiveCompaction } from "./compaction-status-behavior.js";
 import { hasPendingComposerQueueItems, pauseQueueThenAbort, pauseQueueThenAbortRetry, resolveComposerAttachmentPolicy } from "./composer-behavior.js";
-import { ErrorTailLocalProjectionStore, explicitErrorAttentionCursor, findFailedInputUsageLimit, hasErrorTailQueueContinuation, resolveErrorTail } from "./error-tail-behavior.js";
+import { ErrorTailLocalProjectionStore, explicitErrorAttentionCursor, findFailedInputUsageLimit, hasErrorTailQueueContinuation, latestFailedOwnerInput, resolveErrorTail } from "./error-tail-behavior.js";
 import { hidesFromTimelineHistory, resolveActiveRetry, resolveRetryEscapeIntent, resolveRetryStopAction, type RetryEscapeInput, type RetryEscapeTarget } from "./retry-status-behavior.js";
 import { projectRuntimeRecoveryTimeline } from "../runtime-recovery.js";
 import { timelineHistoryOwnerKey } from "../timeline-history-cache.js";
@@ -1252,6 +1252,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const taskModelsApi = controller.state.snapshot.settings.taskModelGroupsAvailable === true
     && !guest && !reviewReadOnly && !running && !session.archived
     ? controller.providerGroups?.taskModels : undefined;
+  const historyPluginFailure = taskModelsApi?.applySwitch && !historyUsageLimitRecovery && !errorTailProjection?.bannerVisible
+    && models.some(model => model.backendId === session.backendId && model.providerId === session.model?.providerId
+      && model.source?.nativeAdapterKind === "plugin-acp" && model.source.kind !== "share")
+    ? latestFailedOwnerInput(session.id, visibleTimeline, queue) : undefined;
   const modelGroupRecovery = (runId: string | undefined) => taskModelsApi?.applySwitch === undefined || runId === undefined ? undefined
     : <TaskModelGroupSwitchAction key={JSON.stringify([session.id, session.generation.toString(), runId])}
         api={taskModelsApi} sessionId={session.id} generation={session.generation} runId={runId} t={t}
@@ -3390,6 +3394,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         </Button>
         {errorTailProjection?.bannerVisible !== true && modelGroupRecovery(historyUsageLimitRecovery.item.failedInput?.runId)}
       </div>}
+      {historyPluginFailure && modelGroupRecovery(historyPluginFailure.failedInput?.runId)}
       {currentCompactFeedback !== undefined && !(currentCompactFeedback.phase === "busy" && activeCompaction !== undefined) && <CompactActionFeedback
         feedback={currentCompactFeedback}
         t={t}

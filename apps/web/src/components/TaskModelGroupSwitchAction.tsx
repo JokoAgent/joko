@@ -22,7 +22,7 @@ export function TaskModelGroupSwitchAction({ api, sessionId, generation, runId, 
     setOffer(undefined);
     setBusy(false);
     setFailed(false);
-    void api.switchOffer({ sessionId, sessionGeneration: generation, failedRunId: runId }, controller.signal).then(result => {
+    void api.switchOffer({ sessionId, sessionGeneration: generation, failedRunId: runId, supportsPluginContinuation: true }, controller.signal).then(result => {
       if (!controller.signal.aborted) setOffer(result);
     }).catch(() => undefined);
     return () => { controller.abort(); };
@@ -30,6 +30,7 @@ export function TaskModelGroupSwitchAction({ api, sessionId, generation, runId, 
   if (offer?.selected === undefined || offer.sessionId !== sessionId || offer.sessionGeneration !== generation || offer.failedRunId !== runId
     || api.applySwitch === undefined) return null;
   const apply = api.applySwitch;
+  const plugin = offer.pluginFromMemberKey !== undefined;
   const activate = async () => {
     const signal = request.current?.signal;
     if (signal === undefined || signal.aborted || busy) return;
@@ -37,7 +38,7 @@ export function TaskModelGroupSwitchAction({ api, sessionId, generation, runId, 
     setFailed(false);
     try {
       await apply(offer, signal);
-      if (!signal.aborted) await retry?.(runId);
+      if (!signal.aborted && !plugin) await retry?.(runId);
       if (!signal.aborted) setOffer(undefined);
     } catch {
       if (!signal.aborted) setFailed(true);
@@ -45,9 +46,10 @@ export function TaskModelGroupSwitchAction({ api, sessionId, generation, runId, 
       if (!signal.aborted) setBusy(false);
     }
   };
-  const model = `${offer.selected.modelName} · ${offer.selected.providerName}`;
+  const model = [offer.selected.modelName, offer.selected.providerName, plugin && offer.selected.computerName].filter(Boolean).join(" · ");
   return <>
-    <Button tone="ghost" disabled={busy} onClick={() => void activate()}>{t(retry ? "modelGroups.switchAndRetry" : "modelGroups.switch", { model })}</Button>
-    {failed && <small role="alert">{t("modelGroups.switchError")}</small>}
+    <Button tone="ghost" disabled={busy} onClick={() => void activate()}>{t(plugin ? "modelGroups.switchAndContinue"
+      : retry ? "modelGroups.switchAndRetry" : "modelGroups.switch", { model })}</Button>
+    {failed && <small role="alert">{t(plugin ? "modelGroups.continueError" : "modelGroups.switchError")}</small>}
   </>;
 }

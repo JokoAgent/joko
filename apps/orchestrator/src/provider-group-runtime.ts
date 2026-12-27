@@ -37,6 +37,8 @@ export interface ProviderGroupRuntimeOptions {
   readonly taskModelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly openAiAccount?: (backendId: string, providerId: string, modelId: string) => LocalOpenAiAccountIdentity | undefined;
   readonly readAccountUsage: (backendId: string, providerId: string, signal: AbortSignal) => Promise<ProviderAccountUsageSnapshot | undefined>;
+  readonly readPluginModel?: (backendId: string, providerId: string, modelId: string, signal: AbortSignal) =>
+    Promise<import("./provider-group-directory.js").PluginModelState | undefined>;
   /** Count active turns on the native execution node, including direct and
    * hosted use. This is not the count of open native sessions. */
   readonly activeTurns: (backendId: string, providerId: string) => number;
@@ -141,6 +143,17 @@ export class ProviderGroupRuntime {
       } });
     this.directory = new ProviderGroupDirectory({ sources: () => this.sources(), quotas, ownerGeneration: options.ownerGeneration,
       modelEnabled: options.taskModelEnabled,
+      readPluginModel: async (member, modelId, signal) => {
+        if (member.kind === "local") return options.readPluginModel?.(member.backendId, member.providerId, modelId, signal);
+        if (member.kind !== "device") return undefined;
+        const captured = options.sources.captureGroupPeer(member.backendId);
+        if (captured.nativeBackendId !== member.nativeBackendId) return undefined;
+        const state = await createClient(contract.ProviderGroupService, captured.transport).getProviderSchedulingState({
+          key: { backendId: member.nativeBackendId, providerId: member.providerId }, modelId, includePluginModel: true
+        }, { signal });
+        captured.assertCurrent(); this.#remoteRunning.set(member.key, state.activeTurns);
+        return state.pluginModel;
+      },
       running: source => source.kind === "local" ? options.activeTurns(source.backendId, source.providerId) : this.#remoteRunning.get(source.key) ?? 0,
       ...(options.refreshSources ? { refresh: options.refreshSources } : {}), ...(options.sharing ? { sharing: options.sharing } : {}) });
     this.localOpenAiPools = new LocalOpenAiPools(this.store, this.directory);
@@ -230,8 +243,13 @@ export class ProviderGroupRuntime {
         assertRemoteAllowed: this.#options.assertRemoteAllowed
       }, bytes, signal, check),
       memberAccountUsage: (key, revision, memberKey, signal) => this.memberAccountUsage(key, revision, memberKey, signal),
-      schedulingState: async (key, _modelId, signal) => {
+      schedulingState: async (key, modelId, signal, includePluginModel) => {
         this.#options.assertRemoteAllowed(key);
+        if (includePluginModel) {
+          const pluginModel = await this.#options.readPluginModel?.(key.backendId, key.providerId, modelId, signal);
+          signal.throwIfAborted(); this.#options.assertRemoteAllowed(key);
+          return { activeTurns: this.#options.activeTurns(key.backendId, key.providerId), pluginModel };
+        }
         const accountUsage = await this.#options.readAccountUsage(key.backendId, key.providerId, signal);
         return { activeTurns: this.#options.activeTurns(key.backendId, key.providerId), ...(accountUsage ? { accountUsage } : {}) };
       }, ...(this.#options.now ? { now: this.#options.now } : {}) };

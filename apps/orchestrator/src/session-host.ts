@@ -3575,7 +3575,11 @@ export class SessionHost {
     signal: AbortSignal
   ): Promise<import("@bufbuild/protobuf").MessageInitShape<typeof import("@joko/contracts").TaskModelGroupSwitchSchema> | undefined> {
     const resolved = await this.#resolveTaskModelGroupSwitch(input, signal);
-    if (!resolved) return undefined;
+    if (!resolved) {
+      if (!input.supportsPluginContinuation) return undefined;
+      try { return await this.#pluginGroupContinuation(input, signal, () => signal.throwIfAborted()); }
+      catch { signal.throwIfAborted(); return undefined; }
+    }
     return {
       sessionId: input.sessionId, sessionGeneration: input.sessionGeneration, failedRunId: input.failedRunId,
       expectedRuntimeGeneration: BigInt(resolved.runtimeGeneration), configRevision: resolved.revision, groupName: resolved.choice.groupName,
@@ -3593,8 +3597,105 @@ export class SessionHost {
   ): Promise<void> {
     const lifetime = this.#lifetime.signal;
     const signal = callerSignal === undefined ? lifetime : AbortSignal.any([lifetime, callerSignal]);
+    if (offered.pluginFromMemberKey !== undefined) {
+      const applied = await this.#pluginGroupContinuation(offered, signal, assertOwner, offered);
+      if (!applied) throw new StoreError("The plugin group continuation offer expired.");
+      return;
+    }
     const bind = await this.#prepareTaskModelGroupSwitch(offered, assertOwner, signal, offered);
     bind();
+  }
+
+  async #pluginGroupContinuation(
+    input: Pick<import("@joko/contracts").TaskModelGroupSwitch, "sessionId" | "sessionGeneration" | "failedRunId">,
+    signal: AbortSignal, assertOwner: () => void, offered?: import("@joko/contracts").TaskModelGroupSwitch
+  ) {
+    this.#assertOpen(); assertOwner(); signal.throwIfAborted();
+    const { sessionId, sessionGeneration, failedRunId } = input, runtime = this.#providerGroups;
+    const stored = this.#store.findSession(sessionId), run = this.#store.findRun(failedRunId);
+    if (!runtime || !stored || run?.descriptor.sessionId !== sessionId || run.descriptor.source !== "user"
+      || run.descriptor.state !== "failed" || run.descriptor.endedAt === undefined || !run.descriptor.error
+      || BigInt(stored.descriptor.binding.generation) !== sessionGeneration || !this.#taskModelGroupSwitchAllowed(stored)) return undefined;
+    const signals = providerGroupFailureSignals(run.descriptor.error), failure = decideProviderGroupFailure(signals, "run");
+    if (failure.action !== "switch" || failure.cause !== "usage-limit" && failure.cause !== "auth") return undefined;
+    const queue = this.#store.findQueueItemByRunId(sessionId, failedRunId, { includeCleared: true });
+    if (queue?.state !== "failed" || queue.disposition !== "prompt" || !queue.attemptId || queue.attemptId !== run.descriptor.activeAttemptId
+      || !this.isOwnerRunInput(queue) || hasTurnRouteOverrides(queue.executionOverrides) || queue.body.nativeSteerTarget) return undefined;
+    const attempt = this.#store.getAttempt(queue.attemptId), control = this.getSessionRuntimeControl(sessionId);
+    const source = runtime.store.binding(sessionId, attempt.revision), profile = control.effective;
+    if (!source || !profile || control.pending || control.handoffState || runtime.taskModels.ownsRoute(sessionId, profile)
+      || attempt.descriptor.runId !== failedRunId || attempt.descriptor.endedAt === undefined || BigInt(attempt.descriptor.generation) !== sessionGeneration
+      || source.backendId !== stored.descriptor.backendId || source.providerId !== profile.providerId || source.modelId !== profile.modelId
+      || signals.providerId && signals.providerId !== source.providerId) return undefined;
+    const group = runtime.store.snapshot(source.group), target = offered?.selected?.source;
+    const member = group.config?.members.find(row => row.key === source.memberKey);
+    const origin = member && runtime.directory.sourceForMember(member);
+    if (!member || !origin || origin.kind === "share" || origin.remoteGroup || origin.agentKind !== ACP_ENGINE_KIND
+      || origin.nativeBackendId !== member.nativeBackendId || origin.kind !== member.kind
+      || attempt.descriptor.backendInstanceGeneration !== undefined
+        && this.#store.getBackend(source.backendId).descriptor.instanceGeneration !== attempt.descriptor.backendInstanceGeneration) return undefined;
+    if (offered && (!target?.sourceKey || offered.pluginFromMemberKey !== source.memberKey || offered.configRevision !== group.revision
+      || offered.expectedRuntimeGeneration !== BigInt(control.generation))) return undefined;
+    const original = this.#snapshotProviderGroupRecovery(sessionId, failedRunId, { type: "error", terminal: true, error: run.descriptor.error });
+    if (!original) return undefined;
+    let handoff: ProviderGroupRecoveryHandoff | undefined;
+    const lease: ProviderGroupRecoveryLease = {
+      isCurrent: () => {
+        assertOwner(); signal.throwIfAborted(); origin.assertCurrent();
+        const session = this.#store.getSession(sessionId);
+        return !this.#disposed && this.#providerGroups === runtime && this.#taskModelGroupSwitchAllowed(session)
+          && !this.#providerGroupRecoveries.has(sessionId) && !this.#hasHeldProviderGroupRecovery(sessionId)
+          && !this.#sessionRuntimeRecoveries.get(sessionId)?.current && !this.#store.getQueueControl(sessionId).paused
+          && this.#store.getRun(failedRunId).revision === run.revision && this.#store.getQueueItem(queue.id).revision === queue.revision
+          && this.#store.getAttempt(queue.attemptId!).revision === attempt.revision && this.isOwnerRunInput(queue)
+          && this.#store.findLatestRunForSessionGeneration(sessionId, original.generation)?.descriptor.id === failedRunId
+          && !this.#store.findRunByParentId(failedRunId) && this.nextQueueItemForDispatch(sessionId) === undefined
+          && !this.#store.listRuns({ sessionId, activeOnly: true, limit: 1 }).length
+          && runtime.store.binding(sessionId, attempt.revision)?.memberKey === source.memberKey
+          && runtime.store.snapshot(source.group).revision === group.revision
+          && this.#providerGroupRecoverySourceCurrent({ ...original, handoff });
+      },
+      onHandoffPrepared: value => { handoff = value; }
+    };
+    if (!lease.isCurrent()) return undefined;
+    const selected = await runtime.service.pluginContinuation(sessionId, lease, signal, {
+      canLeave: async (from, active) => {
+        const state = await runtime.directory.pluginModel(from, profile.modelId, active);
+        if (!lease.isCurrent() || state?.usesAccounts && !state.exhausted) return false;
+        const adapter = this.#adapters.get(from.backendId);
+        if (from.kind === "device" && adapter instanceof HostedAgentSourceAdapter && adapter.readEngineAccount) {
+          const account = await adapter.readEngineAccount(this.contextFor(stored, failedRunId, undefined, queue.operationId));
+          if (account?.available) return false;
+          if (!state) return account?.disabled === true || account?.blocked === true;
+        }
+        return state !== undefined;
+      },
+      validate: assignment => {
+        const { member, profile: next } = assignment;
+        const latest = this.getSessionRuntimeControl(sessionId);
+        if (latest.generation !== control.generation || latest.pending || latest.handoffState) throw new StoreError("The task runtime changed during plugin group selection.");
+        if (target && (member.key !== target.sourceKey || next.backendId !== target.backendId
+          || next.providerId !== target.providerId || next.modelId !== target.modelId)) throw new StoreError("The selected plugin group member changed.");
+        this.#assertRuntimeHandoffSession(stored);
+        this.#resolveRuntimeHandoffProfile(stored, next, profile);
+      },
+      ...(target && { apply: { memberKey: target.sourceKey, admit: (commit: () => void) => {
+        if (!lease.isCurrent()) throw new StoreError("The plugin group continuation was superseded.");
+        // The native handoff has been confirmed. Bind the member and admit a
+        // single continuation together, without replaying text or attachments.
+        this.enqueueServiceInput({ sessionId, source: "system", parentRunId: failedRunId,
+          operationId: stableId("plugin-group-continue", `${sessionId}:${failedRunId}`), onAdmitted: commit,
+          prompt: { text: CONTINUE_INTERRUPTED_RUN, images: [], files: [], mentions: [], disposition: "prompt" } });
+      } } })
+    });
+    if (!selected || !target && !lease.isCurrent()) return undefined;
+    const destination = runtime.directory.sourceForMember(selected.member);
+    return { sessionId, sessionGeneration, failedRunId, expectedRuntimeGeneration: BigInt(control.generation), configRevision: group.revision,
+      pluginFromMemberKey: source.memberKey, groupName: source.group.providerId,
+      selected: { source: { sourceKey: selected.member.key, backendId: selected.profile.backendId,
+        providerId: selected.profile.providerId, modelId: selected.profile.modelId },
+        modelName: selected.status.model!.displayName, providerName: destination?.providerName ?? selected.member.providerId,
+        computerName: destination?.displayName ?? selected.member.displayName, available: true, supportsImages: selected.status.model!.supportsImages } };
   }
 
   async #prepareTaskModelGroupSwitch(
@@ -9185,15 +9286,19 @@ export class SessionHost {
   }
 
   #holdProviderGroupRecovery(sessionId: string, runId: string, payload: HeldProviderGroupRecovery["payload"], kind: HeldProviderGroupRecovery["kind"] = "active-turn", resumeAt?: number): HeldProviderGroupRecovery | undefined {
+    const record = this.#snapshotProviderGroupRecovery(sessionId, runId, payload, kind, resumeAt);
+    if (record) this.#store.setSetting("session", sessionId, `provider.group-error:${runId}`, record);
+    return record;
+  }
+  #snapshotProviderGroupRecovery(sessionId: string, runId: string, payload: HeldProviderGroupRecovery["payload"], kind: HeldProviderGroupRecovery["kind"] = "active-turn", resumeAt?: number): HeldProviderGroupRecovery | undefined {
     const source = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
     const session = this.#store.getSession(sessionId).descriptor, profile = this.getSessionRuntimeControl(sessionId).effective;
     const attemptId = source?.attemptId ?? this.#store.getRun(runId).descriptor.activeAttemptId;
     if (!source || !attemptId || !profile) return undefined;
-    const record: HeldProviderGroupRecovery = { format: 1, kind, sessionId, runId, queueItemId: source.id, operationId: source.operationId, attemptId, payload,
+    return { format: 1, kind, sessionId, runId, queueItemId: source.id, operationId: source.operationId, attemptId, payload,
       targetId: session.targetId, targetRevision: this.#store.getTarget(session.targetId).revision.toString(), backendId: session.backendId,
       generation: session.binding.generation, nativeFingerprint: privatePromptDigest(session.binding.opaqueRef), profileFingerprint: providerGroupRuntimeProfileFingerprint(profile),
       workspaceFingerprint: this.#providerGroupRecoveryWorkspace(session), attempts: 0, ...(resumeAt === undefined ? {} : { resumeAt }) };
-    this.#store.setSetting("session", sessionId, `provider.group-error:${runId}`, record); return record;
   }
   #heldProviderGroupRecovery(sessionId: string, runId: string): HeldProviderGroupRecovery | undefined {
     const value = this.#store.findSetting<HeldProviderGroupRecovery>("session", sessionId, `provider.group-error:${runId}`)?.value;

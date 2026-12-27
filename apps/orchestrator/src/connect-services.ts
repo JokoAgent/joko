@@ -21409,7 +21409,8 @@ async function dispatchMutation(
           return;
         }
         if (modelGroupSwitch !== undefined) {
-          if (value.sessionId !== modelGroupSwitch.sessionId || value.expectedRuntimeGeneration !== modelGroupSwitch.expectedRuntimeGeneration || explicitRoute) {
+          if (value.sessionId !== modelGroupSwitch.sessionId || value.expectedRuntimeGeneration !== modelGroupSwitch.expectedRuntimeGeneration || explicitRoute
+            || modelGroupSwitch.pluginFromMemberKey !== undefined && value.workerTarget !== undefined) {
             throw invalidArgument("The model group recovery must use the exact offered task and route.");
           }
           const owner = captureConnectionRevocation(dependencies.connections, connection);

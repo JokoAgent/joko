@@ -58,11 +58,11 @@ export function hasErrorTailQueueContinuation(
 
 /** A cold reopen may put the original error in history while its failed input
  * still owns recovery. Only a current, durably failed user input qualifies. */
-export function findFailedInputUsageLimit(
+export function latestFailedOwnerInput(
   sessionId: string,
   items: readonly TimelineItemView[],
   queue: readonly QueueItemView[]
-): { readonly item: TimelineItemView; readonly hint: UsageLimitRecoveryHint } | undefined {
+): TimelineItemView | undefined {
   if (hasErrorTailQueueContinuation(queue, sessionId)) return undefined;
   let terminal: TimelineItemView | undefined;
   for (const item of items) {
@@ -75,6 +75,16 @@ export function findFailedInputUsageLimit(
   if (!queue.some(item => item.sessionId === sessionId && item.id === failedInput.queueItemId
     && item.source === "user" && item.state === "failed")) return undefined;
   if (items.some(item => item.kind === "user" && item.sequence > sequence && item.runId !== runId)) return undefined;
+  return terminal;
+}
+
+export function findFailedInputUsageLimit(
+  sessionId: string,
+  items: readonly TimelineItemView[],
+  queue: readonly QueueItemView[]
+): { readonly item: TimelineItemView; readonly hint: UsageLimitRecoveryHint } | undefined {
+  const terminal = latestFailedOwnerInput(sessionId, items, queue);
+  if (!terminal?.error) return undefined;
   const hint = usageLimitRecoveryHint(terminal.error);
   return hint === null ? undefined : { item: terminal, hint };
 }

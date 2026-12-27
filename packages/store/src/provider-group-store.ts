@@ -193,15 +193,16 @@ export class ProviderGroupStore {
     return value["authority"];
   }
   #saveHosted(value: ProviderGroupHostedBinding): void { parseHostedBinding(value); this.store.setSetting("service", SCOPE, this.#prefix + "hosted:" + digest(value.id), value); }
-  binding(sessionId: string): ProviderGroupBinding | undefined {
-    const row = this.bindingRecord(sessionId); if (!row?.binding || row.released || row.memberRemoved) return undefined;
+  binding(sessionId: string, atRevision?: bigint): ProviderGroupBinding | undefined {
+    const row = this.bindingRecord(sessionId, atRevision); if (!row?.binding || row.released || row.memberRemoved) return undefined;
     const group = this.#read(row.binding.group);
     if (!group.config?.members.some(member => member.key === row.binding!.memberKey)) return undefined;
     return structuredClone(row.binding);
   }
-  bindingRecord(sessionId: string): ProviderGroupBindingRecord | undefined {
-    identity(sessionId); const value = this.store.findSetting("service", SCOPE, this.#bindingKey(sessionId))?.value;
-    return value === undefined ? undefined : structuredClone(parseBinding(value));
+  bindingRecord(sessionId: string, atRevision?: bigint): ProviderGroupBindingRecord | undefined {
+    identity(sessionId); const row = this.store.findSetting("service", SCOPE, this.#bindingKey(sessionId));
+    if (!row || atRevision !== undefined && row.revision > atRevision) return undefined;
+    return structuredClone(parseBinding(row.value));
   }
   commitBinding(sessionId: string, binding: ProviderGroupBinding, expectedGroupRevision: bigint): void {
     identity(sessionId); assertBinding(binding);

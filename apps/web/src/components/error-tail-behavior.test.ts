@@ -1,6 +1,6 @@
 import type { QueueItemView, SessionAttentionView, TimelineItemView } from "../model.js";
 import { describe, expect, it } from "vitest";
-import { ErrorTailLocalProjectionStore, errorTailLocalKey, explicitErrorAttentionCursor, findDurableErrorTail, findFailedInputUsageLimit, hasErrorTailQueueContinuation, resolveErrorTail } from "./error-tail-behavior.js";
+import { ErrorTailLocalProjectionStore, errorTailLocalKey, explicitErrorAttentionCursor, findDurableErrorTail, findFailedInputUsageLimit, hasErrorTailQueueContinuation, latestFailedOwnerInput, resolveErrorTail } from "./error-tail-behavior.js";
 
 describe("durable error-tail projection", () => {
   it("selects only the highest-sequence durable error at the current tail", () => {
@@ -83,6 +83,20 @@ describe("durable error-tail projection", () => {
       hideFromTimeline: true,
       queueContinuation: true
     });
+  });
+
+  it("keeps the settled plugin authentication error eligible in visible history only until a new input or terminal row", () => {
+    const error = item("auth-error", 15n, "error");
+    const failed: TimelineItemView = { ...error, runId: "run-1", runTerminal: "failed",
+      error: { ...error.error!, code: "AUTH_REQUIRED", message: "Please sign in again." },
+      failedInput: { backendId: "engine", targetId: "target-a", runId: "run-1", queueItemId: "queue-original", operationId: "op-original" } };
+    const queue = [{ ...queueItem("failed", 100), id: "queue-original" }];
+    const timeline = [failed, item("diff", 20n, "diff")];
+    expect(latestFailedOwnerInput("session-a", timeline, queue)).toBe(failed);
+    expect(findFailedInputUsageLimit("session-a", timeline, queue)).toBeUndefined();
+    expect(latestFailedOwnerInput("session-a", [...timeline, { ...item("next", 21n, "user"), runId: "run-2" }], queue)).toBeUndefined();
+    expect(latestFailedOwnerInput("session-a", [...timeline, { ...item("done", 21n, "status"), runTerminal: "completed" }], queue)).toBeUndefined();
+    expect(latestFailedOwnerInput("session-a", timeline, [...queue, queueItem("accepted", 101)])).toBeUndefined();
   });
 
   it("keeps dismissals stable across remount projections without claiming remote persistence", () => {
