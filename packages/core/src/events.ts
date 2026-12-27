@@ -415,7 +415,9 @@ export type EventPayload =
       readonly readThroughCursor: string;
       readonly readThroughGeneration: number;
     }
-  | { readonly type: "error"; readonly error: PublicError; readonly terminal: boolean }
+  | { readonly type: "error"; readonly error: PublicError; readonly terminal: boolean;
+      /** Captured by the Store from the original queue, never trusted from an Adapter. */
+      readonly failedModel?: { readonly providerId: string; readonly modelId: string } }
   | { readonly type: "done"; readonly outcome: "completed" | "aborted" | "failed" };
 
 export interface MessageAutomationOrigin {

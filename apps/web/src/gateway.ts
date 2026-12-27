@@ -16323,9 +16323,12 @@ function projectTimelineEvent(
     case "terminalError": {
       const error = kind.value.error;
       const identity = event.identity;
+      const source = kind.case === "terminalError" ? kind.value.failedModel : undefined;
       const failedInput = kind.case === "terminalError" && identity?.runId && identity.queueItemId && identity.operationId
         ? { backendId: identity.backendId, targetId: identity.targetId, runId: identity.runId,
-          queueItemId: identity.queueItemId, operationId: identity.operationId }
+          queueItemId: identity.queueItemId, operationId: identity.operationId,
+          ...(source?.providerId && source.modelId && identity.backendId && identity.targetId
+            ? { failedModel: { providerId: source.providerId, modelId: source.modelId } } : {}) }
         : undefined;
       if (kind.case === "terminalError") endAssistantStreams();
       replaceOrAppend({

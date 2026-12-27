@@ -24,7 +24,8 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
     const mutate = (mutation: Parameters<typeof submit>[2]) => submit(manager.clients.operation, manager.connectionId, mutation);
     const text = "The original failed queue body";
     const failed = async (label: string, dispatch: "undispatched" | "unknown" | "accepted") => {
-      const sessionId = sessionIdFrom(await mutate(createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), displayName: label })));
+      const sessionId = sessionIdFrom(await mutate(createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId(), displayName: label,
+        ...(dispatch === "accepted" ? { providerId: "vision", modelId: "multimodal" } : {}) })));
       const control = (await manager.clients.queue.getQueueControl({ sessionId })).queueControl!;
       await mutate(pauseQueueMutation(control));
       const generation = BigInt(store.getSession(sessionId).descriptor.binding.generation);
@@ -42,11 +43,18 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
             .toMatchObject({ id: row.id, attemptId: row.attemptId, backendInstanceGeneration });
           transaction.setQueuePaused({ sessionId, paused: true, connectionId: manager.connectionId, traceId });
           transaction.updateQueueState({ queueItemId: row.id, state: "backend_accepted", traceId });
+          transaction.appendEvent({ backendId, targetId: fixture.targetId(), sessionId, generation: Number(generation),
+            attemptId: row.attemptId, operationId: row.operationId, runId: row.runId, traceId,
+            payload: { type: "error", terminal: true, error } });
         }
         transaction.updateQueueState({ queueItemId: row.id, state: "failed", error, traceId });
         transaction.updateRunState({ runId: row.runId, state: "failed", error, traceId,
           activeAttemptId: row.attemptId, operationId: row.operationId });
         transaction.finishAttempt(row.attemptId!, error);
+        if (dispatch === "accepted") {
+          const next = PI_LIKE_PROFILE.models[0]!;
+          transaction.updateSession(sessionId, { providerId: next.providerId, modelId: next.modelId });
+        }
       });
       const wire = (await manager.clients.queue.listQueueItems({ sessionId })).queueItems.find(item => item.queueItemId === input.queueItemId)!;
       return { sessionId, input, wire };
@@ -87,6 +95,7 @@ mountedIt("withdraws and replaces only the original failed input that can be pro
     expect(await cancel(unknown.input.queueItemId).count()).toBe(0);
     await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, received.sessionId);
     await row(received.input.queueItemId).waitFor();
+    await page.getByText("Selected for this input · vision · multimodal", { exact: true }).waitFor();
     expect(await cancel(received.input.queueItemId).count()).toBe(0);
     expect(await row(received.input.queueItemId).getByRole("button", { name: "Edit queued input", exact: true }).count()).toBe(0);
     await page.evaluate(id => { location.hash = `/tasks/${encodeURIComponent(id)}`; }, original.sessionId);

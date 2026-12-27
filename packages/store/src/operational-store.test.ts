@@ -4391,6 +4391,30 @@ describe("OperationalStore", () => {
     })?.id).toBe("queue-control-1");
   });
 
+  it.each([false, true])("captures the original failed queue model before a later selection (override %s)", override => {
+    const { store, prompt } = createFixture();
+    const inherited = { providerId: "first", modelId: "original" };
+    const selected = { providerId: "custom", modelId: "override" };
+    const forged = { providerId: "foreign", modelId: "wrong" };
+    store.updateSession("session-1", inherited);
+    store.createAttempt({ id: "original-attempt", runId: "run-1", ordinal: 1, generation: 0, startedAt: 2 });
+    store.runOperation({ id: "original-operation", kind: "prompt", body: prompt }, transaction => {
+      transaction.enqueueQueueItem({ id: "original-item", sessionId: "session-1", runId: "run-1", attemptId: "original-attempt",
+        operationId: "original-operation", disposition: "prompt", body: prompt, createdAt: 3,
+        ...(override ? { executionOverrides: selected } : {}) });
+      return { accepted: true };
+    });
+    const input = { backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0,
+      runId: "run-1", attemptId: "original-attempt", traceId: "queue-source", operationId: "original-operation",
+      payload: { type: "error" as const, terminal: true, error: publicTestError("QUOTA", "Exhausted"), failedModel: forged } };
+    expect(store.appendEvent({ ...input, payload: { ...input.payload, terminal: false } }).payload).not.toHaveProperty("failedModel");
+    const event = store.appendEvent(input);
+    store.updateSession("session-1", { providerId: "later", modelId: "later-model" });
+    expect(store.findEvent(event.id)?.payload).toMatchObject({ failedModel: override ? selected : inherited });
+    expect(store.appendEvent({ ...input, attemptId: undefined }).payload).not.toHaveProperty("failedModel");
+    expect(store.appendEvent({ ...input, operationId: undefined }).payload).not.toHaveProperty("failedModel");
+  });
+
   it("fences dispatch and conflicting mutations while queue interaction locks are active", () => {
     const fixture = createFixture();
     const owner = fixture.store.createConnection({

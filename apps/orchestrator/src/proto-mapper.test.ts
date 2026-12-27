@@ -58,6 +58,21 @@ describe("proto mapper", () => {
     };
     expect(toProtoQueueItem(original, routing)).toMatchObject({ dispatchOutcome: QueueInputDispatchOutcome.NOT_DISPATCHED,
       retryBeforeDispatch: false, queueItemId: original.id, sourceId: original.operationId, runId: original.runId });
+    const failedModel = { providerId: "original-provider", modelId: "original-model" };
+    const event = { id: "original-failure", backendId: "backend", targetId: "target", sessionId: original.sessionId,
+      operationId: original.operationId, runId: original.runId, attemptId: "attempt", generation: 1, sequence: 2n,
+      globalCursor: 2n, revision: 2n, emittedAt: 100, traceId: "exact-input",
+      payload: { type: "error", terminal: true, error: original.error!, failedModel } } satisfies PersistedEvent;
+    const queueItem = { ...original, attemptId: event.attemptId };
+    const mapped = (owner: boolean, row: QueueItemRecord) => fromBinary(EventSchema, toBinary(EventSchema,
+      toProtoEvent(event, { includeFailedModel: owner, queueItem: row })));
+    const wire = mapped(true, queueItem);
+    expect(wire.payload?.kind).toMatchObject({ case: "terminalError", value: { failedModel } });
+    expect(fromProtoEvent(wire).payload).toMatchObject({ failedModel });
+    for (const hidden of [mapped(false, queueItem), mapped(true, { ...queueItem, operationId: "another" }),
+      mapped(true, { ...queueItem, attemptId: "replaced" }), mapped(true, { ...queueItem, runId: "other-run" })]) {
+      expect(fromProtoEvent(hidden).payload).not.toHaveProperty("failedModel");
+    }
     const claimed = { ...original, dispatchedAt: 2, backendInstanceGeneration: 1 };
     expect(toProtoQueueItem(claimed, routing).dispatchOutcome).toBe(QueueInputDispatchOutcome.UNSPECIFIED);
     expect(toProtoQueueItem({ ...claimed, backendAcceptedAt: 3 }, routing).dispatchOutcome).toBe(QueueInputDispatchOutcome.BACKEND_ACCEPTED);

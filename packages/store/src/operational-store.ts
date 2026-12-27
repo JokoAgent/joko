@@ -13378,6 +13378,18 @@ export class OperationalStore {
       let payload = parseCurrentRunUsageEventPayload(parseCurrentTaskTagEventPayload(parseCurrentResourceUsageEventPayload(
         parseCurrentInteractionEventPayload(redactSubagentEventPayload(privateInvitationProjection(input.payload)))
       )));
+      if (payload.type === "error") {
+        // A later catalog or Session edit cannot establish which route failed this input.
+        // Discard any attribution supplied by a native or hosted Adapter.
+        const queue = payload.terminal && input.runId && input.operationId
+          ? this.findQueueItemByRunId(input.sessionId, input.runId) : undefined;
+        const providerId = queue?.executionOverrides?.providerId ?? session.descriptor.providerId;
+        const modelId = queue?.executionOverrides?.modelId ?? session.descriptor.modelId;
+        const original = queue && queue.operationId === input.operationId && queue.attemptId === input.attemptId
+          && (queue.state === "accepted" || queue.state === "dispatching" || queue.state === "backend_accepted" || queue.state === "failed");
+        payload = { type: "error", terminal: payload.terminal, error: payload.error,
+          ...(original && providerId && modelId ? { failedModel: { providerId, modelId } } : {}) };
+      }
       if (payload.type === "run_state") {
         if (payload.usage !== undefined && input.runId === undefined) throw new StoreError("A Run usage event requires exact Run routing.");
         const run = input.runId === undefined ? undefined : this.getRun(input.runId);

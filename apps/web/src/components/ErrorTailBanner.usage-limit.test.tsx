@@ -24,6 +24,18 @@ describe("ErrorTailBanner usage-limit recovery", () => {
     }
   );
 
+  it("shows the captured provider and model without granting a retry for an uncertain dispatch", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const item = { ...errorItem(), failedInput: { backendId: "pi", targetId: "target", runId: "run", queueItemId: "queue",
+      operationId: "original", failedModel: { providerId: "first-provider", modelId: "first-model" } } };
+    await act(async () => root.render(<ErrorTailBanner item={item} actions={[]} t={(key, values) => key === "errorTail.failedModel"
+      ? String(values?.provider) + " / " + String(values?.model) : String(key)} onAction={vi.fn()} />));
+    expect(container.querySelector("small")?.textContent).toBe("first-provider / first-model");
+    expect(container.querySelector("button")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("offers the prefilled schedule action for a classified Provider limit", async () => {
     const container = document.createElement("div");
     document.body.append(container);

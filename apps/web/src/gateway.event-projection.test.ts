@@ -2248,6 +2248,21 @@ describe("incremental event projection", () => {
     expect(projected.snapshot.timelineBySession.get("session-1")?.[0]?.error).toMatchObject({ runId: "run-old", code: "RATE_LIMIT", retryable: true });
   });
 
+  it("keeps a failed model only on the exact original terminal input receipt", () => {
+    const raw = create(SnapshotSchema, { resumeCursor: { generation: 4n, sequence: 0n } });
+    const failedModel = { providerId: "original-provider", modelId: "original-model" };
+    const project = (operationId: string) => {
+      const event = create(EventSchema, {
+        eventId: "failed-1", cursor: { generation: 4n, sequence: 1n },
+        identity: { backendId: "pi", targetId: "project", sessionId: "session-1", runId: "run", queueItemId: "queue", operationId },
+        payload: { kind: { case: "terminalError", value: { failedModel, error: { code: "LIMIT", message: "Stopped" } } } }
+      });
+      return projectSnapshotEvent(raw, mapSnapshot(raw), event).snapshot.timelineBySession.get("session-1")?.[0]?.failedInput;
+    };
+    expect(project("operation")).toEqual({ backendId: "pi", targetId: "project", runId: "run", queueItemId: "queue", operationId: "operation", failedModel });
+    expect(project("")).toBeUndefined();
+  });
+
   it("projects failed and aborted run terminals as durable plan-lifetime metadata", () => {
     const raw = create(SnapshotSchema, { resumeCursor: { generation: 4n, sequence: 0n } });
     const failed = create(EventSchema, {

@@ -20,6 +20,7 @@ export function ErrorTailBanner({ item, inputDispatch, actions, usageLimitRecove
   readonly onDismiss?: () => void;
 }): JSX.Element {
   const error = item.error;
+  const source = item.failedInput?.failedModel;
   const title = inputDispatch === "notDispatched" ? t("errorTail.messageNotSent")
     : inputDispatch === "backendAccepted" ? t("errorTail.replyInterrupted") : item.title ?? error?.code ?? t("timeline.error");
   return (
@@ -29,6 +30,7 @@ export function ErrorTailBanner({ item, inputDispatch, actions, usageLimitRecove
         <div className="error-tail-banner__copy">
           <strong>{title}</strong>
           <span>{error?.code === "ACP_INLINE_MEDIA_LIMIT" ? t("timeline.errorInlineMediaRecovery") : error?.message ?? item.text ?? t("errorTail.fallback")}</span>
+          {source && <small>{t("errorTail.failedModel", { provider: source.providerId, model: source.modelId })}</small>}
           {actionFailure !== undefined && <small>{t("errorTail.actionFailed", { message: actionFailure })}</small>}
         </div>
         {error !== undefined && (actions.length > 0 || usageLimitRecovery !== undefined || modelGroupSwitch !== undefined) && (

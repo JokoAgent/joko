@@ -790,4 +790,6 @@ message RecoverableErrorEvent {
 
 message TerminalErrorEvent {
   ErrorInfo error = 1;
+  // Original task owner only. Captured before a later model selection can replace the route.
+  ModelKey failed_model = 2;
 }

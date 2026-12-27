@@ -360,6 +360,7 @@ export interface EventMappingContext {
   readonly learning?: import("@joko/core").PartnerLearningFeedback;
   readonly partnerPackageOpening?: import("@joko/core").PartnerPackageOpeningMessage & { readonly starterAvailable: boolean };
   readonly queueItem?: QueueItemRecord;
+  readonly includeFailedModel?: boolean;
   readonly retryQueueInputBeforeDispatch?: boolean;
   readonly recoverFailedQueueInput?: boolean;
   readonly queueControl?: QueueControlRecord;
@@ -3725,6 +3726,10 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
     case "error":
       return payload.terminal
         ? protoPayload("terminalError", message<TerminalErrorEvent>("joko.v1.TerminalErrorEvent", {
+          ...(context.includeFailedModel && payload.failedModel && context.queueItem
+            && event.sessionId === context.queueItem.sessionId && event.runId === context.queueItem.runId
+            && event.operationId === context.queueItem.operationId && event.attemptId === context.queueItem.attemptId
+            ? { failedModel: message<ModelKey>("joko.v1.ModelKey", payload.failedModel) } : {}),
           error: toProtoErrorInfo(payload.error)
         }))
         : protoPayload("recoverableError", message<RecoverableErrorEvent>("joko.v1.RecoverableErrorEvent", {
@@ -4452,7 +4457,10 @@ function fromProtoEventPayload(
       return { type: "error", error: fromProtoErrorInfo(payload.kind.value.error), terminal: false };
     case "terminalError":
       if (payload.kind.value.error === undefined) throw missingPayload("terminal_error.error");
-      return { type: "error", error: fromProtoErrorInfo(payload.kind.value.error), terminal: true };
+      return { type: "error", error: fromProtoErrorInfo(payload.kind.value.error), terminal: true,
+        ...(payload.kind.value.failedModel === undefined ? {} : { failedModel: {
+          providerId: payload.kind.value.failedModel.providerId, modelId: payload.kind.value.failedModel.modelId
+        } }) };
     case "runDone":
       return { type: "done", outcome: "completed" };
     case "runAborted":

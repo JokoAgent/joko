@@ -9684,6 +9684,7 @@ function eventContext(
     ...(target === undefined ? {} : { target }),
     ...(run === undefined ? {} : { run, attempts: store.listAttempts(run.descriptor.id) }),
     ...(queueItem === undefined ? {} : { queueItem,
+      includeFailedModel: !sharedTask && run?.descriptor.source === "user" && item.payload.type === "error" && item.payload.terminal,
       retryQueueInputBeforeDispatch: item.payload.type === "queue_update"
         && dependencies.sessionHost.canRetryFailedQueueInput?.(queueItem) === true,
       recoverFailedQueueInput: item.payload.type === "queue_update"

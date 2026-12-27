@@ -2247,6 +2247,8 @@ export interface ErrorView {
 }
 
 export interface FailedInputIdentity {
+  /** Informational only. Never selects a route or authorizes another dispatch. */
+  readonly failedModel?: { readonly providerId: string; readonly modelId: string };
   readonly backendId: string;
   readonly targetId: string;
   readonly runId: string;
