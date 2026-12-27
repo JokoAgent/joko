@@ -751,7 +751,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
-  const computerScreenshots = verifyWorkspacePdf ? ["usage-all", "usage-source", "extensions-all", "extension-source",
+  const computerScreenshots = verifyWorkspacePdf ? ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources", "extensions-all", "extension-source",
     "diagnostics-recording", "diagnostics-shared", "account-invitations", "account-withdrawn", "account-member-note"] : [];
   const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
@@ -784,9 +784,42 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
   let protectedPdfShare, protectedPdfShareFinished;
+  let widgetUsage, widgetRead;
   const progress = [];
   const probe = createHttpServer((request, response) => {
     const computerPhase = request.url?.startsWith("/ci-computer/") ? request.url.slice("/ci-computer/".length) : undefined;
+    if (request.method === "POST" && request.url === "/ci-widget-usage" && workspacePdf?.paired && testStartedAt !== undefined) {
+      request.resume();
+      widgetRead ??= (async () => {
+        if (!isCurrent() || !owner.deviceName?.startsWith("joko-ci-")) return { verified: false };
+        const container = await sim("get_app_container", owner.simulatorUdid, owner.bundleId, "group.app.joko.mobile.widgets");
+        if (!isAbsolute(container) || !lstatSync(container).isDirectory()) return { verified: false };
+        const file = join(container, "home-surfaces-v1.json");
+        const expected = workspacePdf.computerReceipt("prepare")?.ledger;
+        for (let attempt = 0; attempt < 80 && isCurrent(); attempt++) {
+          if (existsSync(file)) {
+            const info = lstatSync(file);
+            if (!info.isFile() || info.size > 12 * 1024) return { verified: false };
+            const bytes = readFileSync(file);
+            const value = JSON.parse(bytes.toString("utf8"));
+            if (value.temporary === false && typeof value.computer === "string" && value.computer.trim()
+              && value.computer.length <= 48 && value.expiresAt > Date.now() && value.expiresAt <= Date.now() + 300_000
+              && /^[a-f0-9]{64}$/u.test(value.owner) && value.usage?.totalTokens === "37"
+              && value.usage.totalTokens + " · " + value.usage.day + " UTC" === expected
+              && Array.isArray(value.quotas) && value.quotas.length <= 12
+              && Object.keys(value).every(key => ["owner", "computer", "temporary", "expiresAt", "locale", "usage", "quotas"].includes(key))) {
+              return { verified: true, sha256: createHash("sha256").update(bytes).digest("hex") };
+            }
+          }
+          await delay(250, undefined, { signal: abort.signal });
+        }
+        return { verified: false };
+      })().catch(() => ({ verified: false })).then(receipt => { widgetUsage = receipt; });
+      if (!widgetUsage) { response.writeHead(202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify({ verified: String(widgetUsage.verified) }));
+      return;
+    }
     if (request.method === "POST" && computerPhases.includes(computerPhase) && testStartedAt !== undefined) {
       request.resume();
       const receipt = workspacePdf?.computerReceipt(computerPhase);
@@ -1012,8 +1045,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const groupPhoto = groupPhotoObservations === undefined ? undefined : { observations: groupPhotoObservations,
       passed: groupPhotoVerified(groupPhotoObservations, steps) };
     const computerObservations = workspacePdf?.computerObservations();
-    const computers = computerObservations && { ...computerObservations,
-      passed: computerObservations.verified.length === computerPhases.length && /^[a-f0-9]{64}$/u.test(computerObservations.sha256 ?? "")
+    const computers = computerObservations && { ...computerObservations, widgetUsage,
+      passed: widgetUsage?.verified === true && computerObservations.verified.length === computerPhases.length && /^[a-f0-9]{64}$/u.test(computerObservations.sha256 ?? "")
         && computerScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const protectedPdfRuns = workspacePdf?.protectedPdfRuns();
     const protectedPdf = protectedPdfRuns === undefined ? undefined : { runs: protectedPdfRuns, share: protectedPdfShare,

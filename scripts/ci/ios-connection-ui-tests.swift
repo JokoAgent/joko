@@ -870,6 +870,27 @@ final class JokoConnectionUITests: XCTestCase {
         for _ in 0..<4 where !tokens.isHittable { app.swipeUp() }
         wait(tokens, "hittable == true")
         screenshot("usage-source")
+
+        let automatic = app.buttons["Choose automatically"].firstMatch
+        for _ in 0..<4 where !automatic.isHittable { app.swipeDown() }
+        tapModelControl(automatic, "automatic usage from the seven-day ledger")
+        let grant = app.buttons["Let widgets choose among these computers"].firstMatch
+        XCTAssertTrue(grant.waitForExistence(timeout: 25))
+        wait(usageReceipt(original), "exists == false")
+        wait(usageReceipt(origin), "exists == true")
+        XCTAssertTrue(tokens.waitForExistence(timeout: 20))
+        for _ in 0..<5 where !tokens.isHittable { app.swipeUp() }
+        wait(tokens, "hittable == true")
+        screenshot("usage-automatic")
+        for _ in 0..<4 where !grant.isHittable { app.swipeUp() }
+        tapModelControl(grant, "the two-computer widget permission")
+        let approved = app.staticTexts["Choose automatically · 2"].firstMatch
+        XCTAssertTrue(approved.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !approved.isHittable { app.swipeDown() }
+        wait(approved, "hittable == true")
+        let widget = try XCTUnwrap(try pdfFixtureInput("ci-widget-usage", method: "POST", timeout: 30))
+        XCTAssertEqual(widget["verified"], "true", "WidgetKit must receive only the chosen computer’s original daily ledger.")
+        screenshot("usage-widget-sources")
         press("Back to Settings")
         press("Back to Joko")
 

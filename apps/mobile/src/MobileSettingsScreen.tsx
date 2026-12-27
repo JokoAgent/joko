@@ -17,6 +17,7 @@ import {
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { Code } from "@connectrpc/connect";
+import { usageWidgetScope, widgetComputer, type WidgetUsagePreference } from "./mobile-widget-usage";
 import { chooseUsageComputer, readUsageChoice, usageComputerKey, type UsageChoice } from "./mobile-usage-choice";
 import { mobileComputerUsage, mobileQuotaAccess, mobileUsageTokenCard, type MobileQuotaAccess } from "./mobile-computer-usage";
 import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
@@ -73,7 +74,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "usageChoice" | "rememberUsageChoice" | "readComputerUsage" | "readProviderShares" | "readPiReleaseSettings" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "setWidgetUsage" | "usageChoice" | "rememberUsageChoice" | "readComputerUsage" | "readProviderShares" | "readPiReleaseSettings" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -875,6 +876,8 @@ function usageCopy(locale: MobileSupportedLocale) {
   return locale === "zh-CN" ? {
     title: "用量与配额", choose: "选择已配对的电脑查看今日用量，不会切换当前连接。",
     automatic: "自动选择电脑", automaticHint: "比较已配对电脑近七天的用量和可用账户。常用电脑离线时，临时显示其他电脑。", away: "暂时代替",
+    widgets: "用量与配额小组件", widgetCurrent: "跟随当前连接", widgetAuto: "允许小组件在这些电脑中自动选择", widgetPin: "小组件只使用这台电脑",
+    widgetReset: "改为跟随当前连接", widgetNote: "小组件刷新时可读取已选电脑的当日用量和账户额度，并显示电脑名。自动选择会比较近七天用量。", widgetError: "无法保存小组件来源，请核对连接后重试。",
     all: "所有已配对电脑", singleLedger: "Token 只显示一台电脑最新的当日快照，不跨电脑相加。", offline: "电脑离线或暂时无法访问。",
     empty: "没有可用的配对电脑。", loading: "正在核对这台电脑的用量…", failed: "无法核实用量。请检查电脑是否在线且仍已配对。",
     source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
@@ -884,6 +887,8 @@ function usageCopy(locale: MobileSupportedLocale) {
   } : {
     title: "Usage and quotas", choose: "Choose paired computers to see today’s usage without switching your connection.",
     automatic: "Choose automatically", automaticHint: "Compare the last seven days of usage and available accounts across paired computers. If your usual computer is offline, show another one temporarily.", away: "Standing in for",
+    widgets: "Usage and quota widgets", widgetCurrent: "Current connection", widgetAuto: "Let widgets choose among these computers", widgetPin: "Use only this computer for widgets",
+    widgetReset: "Use current connection", widgetNote: "Widgets can refresh today’s usage and account limits on the selected computers and show the computer name. Automatic selection compares the last seven days.", widgetError: "Couldn’t save the widget source. Check your connection and retry.",
     all: "All paired computers", singleLedger: "Tokens come from one computer’s latest snapshot for today, not a sum.", offline: "Offline or unreachable.",
     empty: "No paired computers available.", loading: "Checking usage on this computer…", failed: "Couldn’t verify usage. Check that the computer is online and still paired.",
     source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
@@ -911,6 +916,7 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   const running = useRef(new Map<AbortController, string>());
   const started = useRef(new WeakSet<AbortController>());
   const remembered = useRef(new WeakMap<Automatic, UsageChoice>());
+  const [widgetSave, setWidgetSave] = useState<{ client: MobileSettingsClient; owner: string; failed: boolean }>();
   const [reads, setReads] = useState<Read[]>([]);
   // Keep only host decisions for this foreground owner. Expiring or replacing
   // a computer's receipt must never make an older grant visible again.
@@ -939,6 +945,19 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
     remembered.current.set(automatic, selection.choice);
     client.rememberUsageChoice?.(selection.choice);
   }, [automatic, client, selection]);
+  const widgetOwner = profiles.find(row => row.profileId === state.activeProfileId);
+  const scope = usageWidgetScope(state);
+  const widgetReady = foreground && client.setWidgetUsage && state.status === "connected" && widgetOwner;
+  const widgetRequest = widgetOwner && widgetSave?.client === client && widgetSave.owner === widgetComputer(widgetOwner) ? widgetSave : undefined;
+  const saveWidget = (preference?: WidgetUsagePreference) => {
+    if (!widgetReady || !client.setWidgetUsage || widgetRequest && !widgetRequest.failed) return;
+    const pending = { client, owner: widgetComputer(widgetReady), failed: false };
+    setWidgetSave(pending);
+    void client.setWidgetUsage(preference).then(
+      () => setWidgetSave(value => value === pending ? undefined : value),
+      () => setWidgetSave(value => value === pending ? { ...value, failed: true } : value)
+    );
+  };
   const tokenCard = mobileUsageTokenCard(displayed.map(row => row.result?.tokenCard), now);
   const tokenSource = displayed.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
   const shareReceipts = displayed.flatMap(({ result }) => result?.sharedQuota ? [result.sharedQuota] : []);
@@ -1058,6 +1077,14 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{copy.title}</Text>
       <Text style={[styles.description, { color: colors.muted }]}>{profiles.length ? copy.choose : copy.empty}</Text>
     </View>
+    {widgetReady && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <InformationRow label={copy.widgets} colors={colors} value={state.widgetUsage === null ? copy.unavailable : !scope ? copy.widgetCurrent
+        : !scope.profiles.length ? copy.unavailable : scope.preference.mode === "automatic" ? copy.automatic + " · " + scope.profiles.length
+        : scope.profiles[0]!.displayName + " · " + scope.profiles[0]!.origin} />
+      {(scope || state.widgetUsage === null) && <Button label={copy.widgetReset} onPress={() => saveWidget()}
+        disabled={widgetRequest?.failed === false} colors={colors} />}
+      {widgetRequest?.failed && <ErrorNotice text={copy.widgetError} colors={colors} />}
+    </View>}
     {foreground && profiles.length > 1 && <NavigationRow colors={colors} label={copy.automatic} description={copy.automaticHint}
       onPress={() => load(profiles, false, { previous: client.usageChoice })} />}
     {foreground && profiles.length > 1 && <NavigationRow colors={colors} label={copy.all} description={copy.singleLedger}
@@ -1097,6 +1124,14 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
         {read.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
         {result && <>
           {!read.all && tokens}
+          {!read.all && widgetReady && <>
+            <Text style={[styles.caption, { color: colors.muted }]}>{copy.widgetNote}</Text>
+            {automatic && visible.map(row => <Text style={[styles.caption, { color: colors.muted }]} key={row.read.route}>
+              {row.profile.displayName + " · " + row.profile.origin}</Text>)}
+            <Button label={automatic ? copy.widgetAuto : copy.widgetPin} colors={colors} disabled={widgetRequest?.failed === false}
+              onPress={() => saveWidget({ owner: widgetComputer(widgetReady), mode: automatic ? "automatic" : "pinned",
+                computers: visible.map(row => widgetComputer(row.profile)) })} />
+          </>}
           {!result.quotas.length && !shares.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
           {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([profile.profileId, row.backendId, row.providerId])}
             snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={now} colors={colors} locale={language} />)}

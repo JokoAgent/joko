@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { widgetComputer } from "./mobile-widget-usage";
 import { usageComputerKey } from "./mobile-usage-choice";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1463,6 +1464,30 @@ describe("MobileSettingsScreen", () => {
       expect(view.container.textContent).not.toContain("111 ·");
       expect(rememberUsageChoice).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
+  });
+
+  it("asks separately to pin, authorize automatic widget usage, and return to the current connection", async () => {
+    const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example", displayName: "Office" };
+    const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
+    const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => ({
+      profileId, name: "Node", receivedAt: now, expiresAt: now + 60_000, partial: false, isCurrent: () => !signal.aborted,
+      tokenCard: { profileId, totalTokens: 42n, day, generatedAt: now, receivedAt: now }, quotas: [] }));
+    const saved = [profile, remote];
+    const setWidgetUsage = vi.fn<NonNullable<MobileSettingsClient["setWidgetUsage"]>>(async () => undefined);
+    const client = mobileClient({ readComputerUsage: read, setWidgetUsage });
+    const mounted = mount({ state: mobileState({ saved }), client });
+    act(() => button(mounted.container, "Usage and quotas").click());
+    await act(async () => button(mounted.container, "Office · https://office.example").click());
+    expect(setWidgetUsage).not.toHaveBeenCalled();
+    await act(async () => button(mounted.container, "Use only this computer for widgets").click());
+    expect(setWidgetUsage).toHaveBeenLastCalledWith({ owner: widgetComputer(profile), mode: "pinned", computers: [widgetComputer(remote)] });
+    await act(async () => button(mounted.container, "Choose automatically").click());
+    expect(setWidgetUsage).toHaveBeenCalledTimes(1);
+    await act(async () => button(mounted.container, "Let widgets choose among these computers").click());
+    expect(setWidgetUsage).toHaveBeenLastCalledWith({ owner: widgetComputer(profile), mode: "automatic", computers: saved.map(widgetComputer) });
+    mounted.rerender({ state: mobileState({ saved, widgetUsage: setWidgetUsage.mock.calls[1]![0] }) });
+    await act(async () => button(mounted.container, "Use current connection").click());
+    expect(setWidgetUsage).toHaveBeenLastCalledWith(undefined);
   });
 
   it("only reads the tapped saved computer from Settings and clears its single-source tokens and quotas on replacement", async () => {

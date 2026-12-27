@@ -61,7 +61,8 @@ private object HomeWidgets {
 
   private data class Quota(val title: String, val remaining: Int, val resetsAt: Long)
   private data class Usage(val tokens: String, val cost: Double?, val estimated: Boolean)
-  private data class Projection(val owner: String, val language: String, val expiresAt: Long, val quotas: List<Quota>, val usage: Usage?)
+  private data class Projection(val owner: String, val language: String, val expiresAt: Long, val quotas: List<Quota>, val usage: Usage?,
+    val computer: String?, val temporary: Boolean)
 
   @Synchronized
   fun apply(context: Context, bridge: Long, sequence: Int, owner: String?, usage: String?) {
@@ -107,9 +108,14 @@ private object HomeWidgets {
     val launch = PendingIntent.getActivity(context, 0, Intent(Intent.ACTION_VIEW, Uri.parse("joko://settings"))
       .setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     val empty = if (chinese) "打开 Joko 刷新" else "Open Joko to refresh"
+    fun heading(title: String): String {
+      val name = projection?.computer ?: return title
+      val marker = if (projection.temporary) (if (chinese) "临时 " else "Temp. ") else ""
+      return title + " · " + marker + name
+    }
     if (quotaIds.isNotEmpty()) {
       val lines = quotas.take(2).map { "${it.remaining}%  ${it.title}" }
-      manager.updateAppWidget(quotaIds, tile(context, launch, if (chinese) "账户额度" else "Account quotas",
+      manager.updateAppWidget(quotaIds, tile(context, launch, heading(if (chinese) "账户额度" else "Account quotas"),
         lines.firstOrNull() ?: empty, lines.getOrNull(1) ?: ""))
     }
     if (usageIds.isNotEmpty()) {
@@ -122,7 +128,7 @@ private object HomeWidgets {
         val format = NumberFormat.getCurrencyInstance(locale).apply { currency = Currency.getInstance("USD") }
         format.format(it) + if (usage?.estimated == true) (if (chinese) "（估算）" else " estimated") else ""
       } ?: ""
-      manager.updateAppWidget(usageIds, tile(context, launch, if (chinese) "今日用量" else "Daily usage", value, cost))
+      manager.updateAppWidget(usageIds, tile(context, launch, heading(if (chinese) "今日用量" else "Daily usage"), value, cost))
     }
     if (projection != null) {
       val next = quotas.mapNotNull { it.resetsAt.takeIf { reset -> reset > now } }.minOrNull() ?: projection.expiresAt
@@ -166,6 +172,8 @@ private object HomeWidgets {
       require(datePattern.matches(row.getString("day")) && tokenPattern.matches(tokens) && (cost == null || cost.isFinite() && cost >= 0))
       Usage(tokens, cost, row.optBoolean("estimated"))
     }
-    Projection(owner, language, expiration, quotas, usage)
+    val computer = if (value.isNull("computer")) null else value.getString("computer")
+    require(computer == null || computer.length in 1..48 && computer.none { it.isISOControl() })
+    Projection(owner, language, expiration, quotas, usage, computer, value.optBoolean("temporary"))
   }.getOrNull()
 }

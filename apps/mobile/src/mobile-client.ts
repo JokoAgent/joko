@@ -499,7 +499,8 @@ import { removeMobileOwnerTask, type MobileOfflineCache, type MobileOfflineCache
 import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
 import { ProviderSharingInsightsSchema, SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { PhoneDiagnosticDecision, type PhoneDiagnosticRequest } from "@joko/contracts";
-import { readUsageChoice, usageWeek, type UsageChoice } from "./mobile-usage-choice";
+import { readWidgetComputers, usageWidgetScope, widgetComputer, type WidgetUsagePreference } from "./mobile-widget-usage";
+import { chooseUsageComputer, readUsageChoice, usageComputerKey, usageWeek, type UsageChoice } from "./mobile-usage-choice";
 import { mobileComputerUsage, mobileUsageGrantIdentity, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 import { applyShareAction, checkInvitation, readShareDirectory, sameProvider,
   type MobileShareDirectory, type MobileShareReceipt, type MobileProviderSharingApi } from "./mobile-provider-sharing";
@@ -582,6 +583,7 @@ export interface MobileState {
   readonly origin?: string;
   readonly saved: readonly SavedMobileConnection[];
   readonly automaticProfileId?: string;
+  readonly widgetUsage?: WidgetUsagePreference | null;
   readonly activeProfileId?: string;
   readonly connectionMode: "nearby" | "saved" | "add";
   readonly candidate?: { readonly origin: string; readonly node: NodeIdentity };
@@ -4759,7 +4761,7 @@ export class MobileClient {
     prove: (original?: PairedCredential) => Promise<{
       credential: PairedCredential; node: NodeIdentity; owner: Awaited<ReturnType<MobileNetwork["readOwner"]>>; key: string;
     }>;
-  }) => Promise<T>, timeoutMs = 20_000): Promise<T> {
+  }) => Promise<T>, timeoutMs = 20_000, widgetCurrent?: () => boolean): Promise<T> {
     const matches = this.#profiles.filter(item => item.profileId === profileId);
     const profile = matches.length === 1 ? matches[0] : undefined;
     if (!profile || !profileId) throw new CredentialIdentityError();
@@ -4772,7 +4774,8 @@ export class MobileClient {
       const active = this.#credential;
       if (active?.origin === profile.origin && (active.serverId !== profile.serverId || active.endpointPublicKey !== profile.endpointPublicKey
         || active.entryId !== profile.entryId || (active.transportKind ?? "https") !== (profile.transportKind ?? "https"))) return false;
-      return !signal.aborted && !this.#disposed && this.#foreground && !this.#joinedTask
+      return !signal.aborted && !this.#disposed && !this.#joinedTask
+        && (widgetCurrent ? (this.#foreground || this.platform === "ios") && widgetCurrent() : this.#foreground)
         && this.#epoch === epoch && this.#connectionAttemptEpoch === pairing && this.#profiles.includes(profile)
         && !(this.#activeProfileId === profileId && this.#state.status === "revoked")
         && rows.length === 1 && route(rows[0]!) && !["missing", "unreadable", "identity-conflict"].includes(rows[0]!.credentialState)
@@ -4896,8 +4899,26 @@ export class MobileClient {
     void this.storage.saveUsageChoice?.(choice).catch(() => undefined);
   }
 
+  async setWidgetUsage(preference: WidgetUsagePreference | undefined): Promise<void> {
+    const authority = this.mobilePushAuthority();
+    const owner = this.#state.saved.find(profile => profile.profileId === authority?.profileId);
+    if (!authority || !owner || this.#joinedTask || !this.storage.saveWidgetUsage || preference &&
+      (preference.owner !== widgetComputer(owner) || !preference.computers.length
+        || usageWidgetScope({ ...this.#state, widgetUsage: preference })?.profiles.length !== preference.computers.length)) {
+      throw new Error("The paired widget sources changed.");
+    }
+    await this.storage.saveWidgetUsage(preference);
+    if (this.#disposed) return;
+    this.#set({ widgetUsage: preference });
+    if (this.mobilePushAuthority()?.key !== authority.key || this.#joinedTask) throw new Error("The widget owner changed.");
+  }
+
   /** A foreground, single-computer read. The active task stays on its current connection. */
   async readComputerUsage(profileId: string, signal: AbortSignal, mode?: "automatic") {
+    return this.#readComputerUsage(profileId, signal, mode);
+  }
+
+  async #readComputerUsage(profileId: string, signal: AbortSignal, mode?: "automatic", widgetCurrent?: () => boolean) {
     return this.#withSavedComputer(profileId, signal, async ({ network, request, isCurrent, check, prove: proveOwner }) => {
       const read = async <T>(effect: () => Promise<T> | undefined) => {
         check();
@@ -4916,7 +4937,7 @@ export class MobileClient {
           && owner.snapshot.providers.filter(item => item.backendId === provider.backendId && item.providerId === provider.providerId).length === 1
           && !owner.snapshot.models.some(model => model.backendId === provider.backendId && model.key?.providerId === provider.providerId
             && model.source && model.source.kind !== ModelSourceKind.LOCAL));
-        const receivedShares = await read(() => network.listReceivedProviderShares?.(credential, request));
+        const receivedShares = widgetCurrent ? undefined : await read(() => network.listReceivedProviderShares?.(credential, request));
         check();
         const key = JSON.stringify([ownerKey, providers.map(mobileProviderUsageIdentity).sort(),
           receivedShares?.map(mobileUsageGrantIdentity).sort()]);
@@ -4965,6 +4986,7 @@ export class MobileClient {
       } : undefined;
       return { profileId, name: after.name, receivedAt, expiresAt, tokenCard, isCurrent: () => isCurrent() && this.now() < expiresAt,
         ...(week ? { weekTokens: week.tokens } : {}),
+        ...(widgetCurrent ? { widget: { history: tokenCard ? history : undefined, providers: after.providers } } : {}),
         ...(sharedQuota ? { sharedQuota } : {}),
         partial: fresh.length !== after.providers.length || shared.length !== shares.length
           || shared.some(row => row.insights.quotaStatus !== "ready" && row.insights.visibility?.quota !== false), quotas: fresh.map(quota => {
@@ -4972,7 +4994,7 @@ export class MobileClient {
           return { backendId: provider.backendId, providerId: provider.providerId, name: provider.displayName || provider.providerId,
             usage: quota.accounts[0]!.usage };
         }) };
-    });
+    }, widgetCurrent ? 8_000 : 20_000, widgetCurrent);
   }
 
   homeSurfaceUsage(): import("./mobile-home-surfaces").HomeSurfaceUsageSource | undefined {
@@ -5046,7 +5068,51 @@ export class MobileClient {
   }
 
   #homeSurfaceUsageSource(credential: PairedCredential, key: string, providers: readonly ProviderDescriptor[], catalog: string,
-    assertCurrent: (signal: AbortSignal) => void): import("./mobile-home-surfaces").HomeSurfaceUsageSource {
+    assertOwner: (signal: AbortSignal) => void): import("./mobile-home-surfaces").HomeSurfaceUsageSource {
+    type Source = import("./mobile-home-surfaces").HomeSurfaceUsageSource;
+    const scope = usageWidgetScope(this.#state);
+    const preference = this.#state.widgetUsage;
+    const assertCurrent = (signal: AbortSignal) => {
+      assertOwner(signal);
+      if (this.#state.widgetUsage !== preference || usageWidgetScope(this.#state)?.key !== scope?.key) {
+        throw new Error("The authorized widget computers changed.");
+      }
+    };
+    if (scope || preference === null) {
+      const scopedCatalog = JSON.stringify([catalog, scope?.key ?? "locked"]);
+      const empty: Source = { key: JSON.stringify([key, scopedCatalog]), catalog: scopedCatalog, providers: [],
+        readUsage: async () => undefined, readQuota: async () => undefined };
+      return { ...empty, select: async signal => {
+        assertCurrent(signal);
+        if (!scope || scope.preference.owner !== widgetComputer(credential)) return empty;
+        const mode = scope.preference.mode === "automatic" ? "automatic" : undefined;
+        const current = () => {
+          try { assertCurrent(signal); return true; } catch { return false; }
+        };
+        const results = await readWidgetComputers(scope.profiles, signal, profile =>
+          this.#readComputerUsage(profile.profileId, signal, mode, current));
+        assertCurrent(signal);
+        const live = results.flatMap((result, index) => {
+          if (!result?.widget || !result.isCurrent() || (!result.tokenCard && !result.quotas.length)) return [];
+          const profile = scope.profiles[index]!;
+          return [{ result, key: usageComputerKey(profile), tokens: result.weekTokens, accounts: result.quotas.length,
+            receivedAt: result.receivedAt }];
+        });
+        const selection = mode ? chooseUsageComputer(readUsageChoice(this.#usageChoice, scope.profiles), live, this.now()) : undefined;
+        const answer = mode ? live.find(row => row.key === selection?.shown.key) : live[0];
+        if (!answer?.result.widget) return empty;
+        if (selection) this.rememberUsageChoice(selection.choice);
+        const { result } = answer;
+        const { providers: available, history } = answer.result.widget;
+        const projected = result.quotas.slice(0, 12).flatMap(quota => {
+          const provider = available.find(item => item.backendId === quota.backendId && item.providerId === quota.providerId);
+          return provider ? [{ provider, usage: quota.usage }] : [];
+        });
+        return { ...empty, deviceName: result.name, temporary: !!selection && selection.shown.key !== selection.choice.key,
+          expiresAt: result.expiresAt, isCurrent: result.isCurrent, providers: projected.map(row => row.provider),
+          readUsage: async () => history, readQuota: async provider => projected.find(row => row.provider === provider)?.usage };
+      } };
+    }
     return {
       key: JSON.stringify([key, catalog]), catalog, providers,
       readQuota: async (provider, signal) => {
@@ -5218,6 +5284,12 @@ export class MobileClient {
     if (this.#timelinePreview && !this.#timelinePreviewSourceCurrent(this.#timelinePreview, next)) {
       this.#cancelTimelinePreviewLease();
       next = { ...next, timelinePreview: undefined };
+    }
+    if (patch.saved && next.widgetUsage) {
+      const current = new Set(patch.saved.filter(profile => !["missing", "identity-conflict"].includes(profile.credentialState)).map(widgetComputer));
+      const computers = next.widgetUsage.computers.filter(key => current.has(key));
+      if (!current.has(next.widgetUsage.owner)) next = { ...next, widgetUsage: undefined };
+      else if (computers.length !== next.widgetUsage.computers.length) next = { ...next, widgetUsage: { ...next.widgetUsage, computers } };
     }
     if (patch.saved && this.#usageChoice) this.#usageChoice = readUsageChoice(this.#usageChoice, patch.saved.filter(profile =>
       !["missing", "identity-conflict"].includes(profile.credentialState)));
@@ -5840,8 +5912,9 @@ export class MobileClient {
   async start(): Promise<void> {
     const epoch = this.#retire();
     try {
-      const [index, pending, choice] = await Promise.all([
-        this.storage.loadConnectionIndex(), this.storage.loadPending(), this.storage.loadUsageChoice?.().catch(() => undefined)
+      const [index, pending, choice, widgetUsage] = await Promise.all([
+        this.storage.loadConnectionIndex(), this.storage.loadPending(), this.storage.loadUsageChoice?.().catch(() => undefined),
+        this.storage.loadWidgetUsage?.().catch(() => null)
       ]);
       await this.#taskOutbox?.load();
       for (const record of [...(this.#taskOutbox?.records ?? [])]) {
@@ -5870,7 +5943,7 @@ export class MobileClient {
         taskOutbox: this.#taskOutbox?.records,
         selectedId: undefined,
         automaticProfileId: index.automaticProfileId,
-        saved: this.#savedViews(),
+        widgetUsage, saved: this.#savedViews(),
         connectionMode: index.automaticProfileId === undefined ? this.#state.connectionMode : "saved",
         status: index.automaticProfileId === undefined ? "unpaired" : "connecting",
         candidate: undefined,
@@ -6958,6 +7031,11 @@ export class MobileClient {
       this.#releaseQueueInteractionLeaseDetached(this.#queueInteractionLease);
     }
     this.#foreground = active;
+    if (active && this.#state.widgetUsage === null) {
+      void this.storage.loadWidgetUsage?.().then(widgetUsage => {
+        if (this.#foreground && !this.#disposed && this.#state.widgetUsage === null) this.#set({ widgetUsage });
+      }).catch(() => undefined);
+    }
     this.#partnerRosterEpoch++;
     this.#retire();
     if (!active) {

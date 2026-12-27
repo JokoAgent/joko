@@ -20,6 +20,14 @@ struct JokoHomeSurfaceProjection: Codable, Equatable {
   let expiresAt: Int64
   let quotas: [Quota]
   let usage: Usage?
+  let computer: String?
+  let temporary: Bool?
+
+  func heading(_ title: String) -> String {
+    guard let computer else { return title }
+    let source = temporary == true ? (chinese ? "临时 " : "Temp. ") + computer : computer
+    return title + " · " + source
+  }
 
   static let quotaKind = "JokoQuota"
   static let usageKind = "JokoUsage"
@@ -43,6 +51,7 @@ struct JokoHomeSurfaceProjection: Codable, Equatable {
   static func decode(_ bytes: Data) -> JokoHomeSurfaceProjection? {
     guard bytes.count <= maximumBytes, let result = try? JSONDecoder().decode(Self.self, from: bytes),
           validOwner(result.owner), ["en", "zh-CN"].contains(result.locale), result.quotas.count <= 12,
+          result.computer.map({ !$0.isEmpty && $0.utf16.count <= 48 && $0.rangeOfCharacter(from: .controlCharacters) == nil }) ?? true,
           result.quotas.allSatisfy({ $0.title.count <= 100 && !$0.title.isEmpty && (0...100).contains($0.remaining) }),
           result.usage.map({ !$0.day.isEmpty && $0.day.count == 10 && !$0.totalTokens.isEmpty
             && $0.totalTokens.utf8.count <= 32 && $0.totalTokens.utf8.allSatisfy({ (48...57).contains($0) })

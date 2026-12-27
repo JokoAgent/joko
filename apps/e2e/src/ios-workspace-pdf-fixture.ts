@@ -12,7 +12,7 @@ import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDra
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
-import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { assertMobileUsageComparison, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt } from "./native-mobile-wallpaper-fixture.js";
@@ -49,6 +49,7 @@ async function observePdfTask(): Promise<void> {
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
   let observeGroupPhoto: ((message: unknown) => void) | undefined;
   let observeProtectedPdf: ((message: unknown) => void) | undefined;
+  let checkOriginalUsage: (() => Promise<void>) | undefined;
   let computer: ReturnType<typeof provisionMobileComputer> | undefined;
   const observeComputer = (message: unknown) => {
     if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
@@ -56,6 +57,8 @@ async function observePdfTask(): Promise<void> {
     const { phase } = message;
     const read = async () => {
       if (phase === "prepare") {
+        if (!checkOriginalUsage) throw new Error("Missing original computer observer.");
+        await checkOriginalUsage();
         computer ??= provisionMobileComputer("ios");
         const { inputs } = await computer;
         if (inputs.origin === fixture.baseUrl || inputs.publicKey === fixture.application.linkspanIdentity?.publicKey) {
@@ -109,6 +112,7 @@ async function observePdfTask(): Promise<void> {
     await writeFile(join(docs, "manual.pdf"), bytes);
     await writeFile(join(workspace, protectedName), encryptedPdf);
     const manager = await fixture.pair("PDF fixture manager", DeviceKind.WEB);
+    checkOriginalUsage = () => assertMobileUsageComparison(manager);
     let runtimeHandoff: ReturnType<typeof provisionNativeHandoff> | undefined;
     observeRuntimeHandoff = message => {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"

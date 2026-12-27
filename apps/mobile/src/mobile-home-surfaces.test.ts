@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { CapabilitySupport, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, SessionAttentionKind, SessionAttentionSchema, SessionSchema, SessionState, SnapshotSchema, UsageHistorySchema } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MobileState, SavedMobileConnection } from "./mobile-client";
+import { readWidgetComputers, usageWidgetScope, widgetComputer } from "./mobile-widget-usage";
 import { homeSurfaceActivity, homeSurfaceOwner, readHomeSurfaceUsage, type HomeSurfaceUsageSource } from "./mobile-home-surfaces";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
@@ -76,6 +77,53 @@ it.each([
   });
   const read = create(SessionSchema, { ...unread, attention: { ...unread.attention!, unread: false } });
   expect(homeSurfaceActivity(state({ owner: { ...owner, sessions: [read] } }), "en", 30)).toBeUndefined();
+});
+
+it("limits widget usage to approved exact profiles and serializes equal origins with stable ordering", async () => {
+  const office = { ...paired, profileId: "office" };
+  const away = { ...paired, profileId: "away", origin: "https://away.example" };
+  const unseen = { ...paired, profileId: "addition" };
+  const widgetUsage = { mode: "automatic" as const, owner: widgetComputer(paired), computers: [paired, office, away].map(widgetComputer) };
+  const current = state({ saved: [unseen, away, paired, office], widgetUsage });
+  const scope = usageWidgetScope(current)!;
+  expect(scope.profiles).toEqual([paired, office, away]);
+  expect(usageWidgetScope({ ...current, activeProfileId: away.profileId })).toBeUndefined();
+  expect(usageWidgetScope({ ...current, saved: [paired, { ...office, entryId: "different" }] })?.profiles).toEqual([paired]);
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const reads: string[] = [];
+  const completed = readWidgetComputers(scope.profiles, new AbortController().signal, async profile => {
+    reads.push(profile.profileId);
+    if (profile === paired) await waiting;
+    if (profile === office) throw new Error("Offline");
+    return profile.profileId;
+  });
+  expect(reads).toEqual([paired.profileId, away.profileId]);
+  release();
+  expect(await completed).toEqual([paired.profileId, undefined, away.profileId]);
+  expect(reads).toEqual([paired.profileId, away.profileId, office.profileId]);
+});
+
+it("uses the chosen widget usage receipt only until its own deadline and never exports pairing metadata", async () => {
+  const now = Date.parse("2026-03-16T13:00:00Z");
+  vi.useFakeTimers({ now });
+  const readUsage = vi.fn(async () => undefined);
+  const local: HomeSurfaceUsageSource = { key: "secret-route", catalog: "raw-provider", providers: [],
+    readUsage, readQuota: async () => undefined };
+  let valid = true;
+  const source: HomeSurfaceUsageSource = { ...local, select: async () => ({ ...local, deviceName: "Studio\nPC", temporary: true,
+    expiresAt: now + 2500, isCurrent: () => valid,
+    readUsage: async () => create(UsageHistorySchema, { days: [{ day: "2026-03-16", usage: { totalTokens: 321n } }] }) }) };
+  const signal = new AbortController().signal;
+  expect(await readHomeSurfaceUsage(source, "a".repeat(64), "zh-CN", signal)).toEqual({
+    owner: "a".repeat(64), locale: "zh-CN", computer: "Studio PC", temporary: true,
+    expiresAt: now + 2500, usage: { day: "2026-03-16", totalTokens: "321" }, quotas: [] });
+  expect(readUsage).not.toHaveBeenCalled();
+  valid = false;
+  await expect(readHomeSurfaceUsage(source, "a".repeat(64), "en", signal)).rejects.toThrow();
+  valid = true;
+  vi.advanceTimersByTime(2500);
+  await expect(readHomeSurfaceUsage(source, "a".repeat(64), "en", signal)).rejects.toThrow();
 });
 
 it("projects fresh account quota and the current UTC ledger day without estimating unknown cost", async () => {

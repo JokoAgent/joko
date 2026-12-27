@@ -4,13 +4,14 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { emptyMobileAutomationsState } from "./mobile-automation";
 import type { MobileClient, MobileState } from "./mobile-client";
+import { widgetComputer } from "./mobile-widget-usage";
 import { homeSurfaceOwner, useMobileHomeSurfaces } from "./mobile-home-surfaces";
 import { emptyMobilePartnerPrivateState } from "./mobile-partner-private";
 import { emptyMobileFilesState } from "./workspace-files";
 
 type RefreshEvent = { id: string; expired: boolean };
 const native = vi.hoisted(() => ({
-  apply: vi.fn(async () => {}),
+  apply: vi.fn(async (_sequence: number, _owner: string | null, _usage: string | null, _task: string | null, _start: boolean) => {}),
   pendingWidgetRefresh: vi.fn<() => Promise<string | null>>(),
   completeWidgetRefresh: vi.fn(async (_id: string, _sequence: number, _owner: string | null, _usage: string | null) => {}),
   addListener: vi.fn<(_name: string, listener: (event: RefreshEvent) => void) => { remove(): void }>()
@@ -71,6 +72,40 @@ it("refreshes again in the same background session after iOS expires the previou
     await act(async () => root.unmount());
   }
   expect(remove).toHaveBeenCalledOnce();
+});
+
+it("withdraws a pinned widget on roster change and blocks the older foreground response from restoring it", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement("div"));
+  const owner = pairedState.saved[0]!;
+  const pinned = { ...owner, profileId: "office", origin: "https://office.example" };
+  const widgetUsage = { mode: "pinned" as const, owner: widgetComputer(owner), computers: [widgetComputer(pinned)] };
+  const scope = { ...pairedState, saved: [owner, pinned], widgetUsage };
+  const gate = Promise.withResolvers<void>();
+  const signalRead: AbortSignal[] = [];
+  let key = "read-one";
+  const source = { providers: [], readUsage: async () => undefined, readQuota: async () => undefined };
+  const client = { homeSurfaceUsage: () => ({ ...source, key, catalog: "same-models", select: async (signal: AbortSignal) => {
+    signalRead.push(signal);
+    if (signalRead.length === 1) { await gate.promise; return { ...source, deviceName: "Retired" }; }
+    return source;
+  } }) } as unknown as MobileClient;
+  function Screen({ state }: { state: MobileState }) {
+    useMobileHomeSurfaces(client, state, "en", true);
+    return null;
+  }
+  native.apply.mockClear();
+  try {
+    await act(async () => { root.render(<Screen state={scope} />); });
+    expect(signalRead).toHaveLength(1);
+    native.apply.mockClear();
+    key = "withdrawn";
+    await act(async () => { root.render(<Screen state={{ ...scope, saved: [owner] }} />); });
+    expect(signalRead[0]?.aborted).toBe(true);
+    expect(native.apply.mock.calls[0]?.slice(1, 3)).toEqual([homeSurfaceOwner(scope), ""]);
+    await act(async () => gate.resolve());
+    expect(JSON.stringify(native.apply.mock.calls)).not.toContain("Retired");
+  } finally { gate.resolve(); await act(async () => root.unmount()); }
 });
 
 it.each([false, true])("completes pending widget refreshes when there is no background owner, foreground %s", async foreground => {

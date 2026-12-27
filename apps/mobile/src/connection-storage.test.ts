@@ -4,6 +4,7 @@ import {
   type MobilePlainStorageDriver,
   type MobileSecureStorageDriver
 } from "./connection-storage";
+import { widgetComputer } from "./mobile-widget-usage";
 import { usageComputerKey } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
 import { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
@@ -241,6 +242,24 @@ describe("current-v1 mobile connection storage", () => {
     await expect(storage.loadConnectionIndex()).resolves.toEqual({ profiles: [] });
     await expect(storage.loadCredential(first.profileId)).resolves.toBeUndefined();
     await expect(storage.loadSelection(first.profileId)).resolves.toBeUndefined();
+  });
+
+  it("persists widget usage scopes independently, retires removed targets and never auto-enrols replacements", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    await storage.saveConnection(first);
+    await storage.saveConnection(second);
+    const preference = { mode: "pinned" as const, owner: widgetComputer(first), computers: [widgetComputer(second)] };
+    await expect(storage.saveWidgetUsage!({ ...preference, computers: [widgetComputer({ ...second, entryId: "changed" })] })).rejects.toThrow();
+    await storage.saveWidgetUsage!(preference);
+    expect([...memory.plainValues.values()].join(" ")).not.toContain(widgetComputer(first));
+    const restored = createMobileStorage(memory.plain, memory.secure);
+    expect(await restored.loadWidgetUsage!()).toEqual(preference);
+    await restored.deleteConnection(second.profileId);
+    await restored.saveConnection(second);
+    expect(await restored.loadWidgetUsage!()).toEqual({ ...preference, computers: [] });
+    await restored.deleteCredential(first.profileId);
+    expect(await restored.loadWidgetUsage!()).toBeUndefined();
   });
 
   it("stores an automatic usage score privately for the exact route without moving the automatic connection", async () => {

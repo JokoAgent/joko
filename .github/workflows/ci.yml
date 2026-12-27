@@ -718,8 +718,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-computer-usage.test.ts src/mobile-usage-choice.test.ts src/mobile-message-run-facts.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts src/connection-storage.test.ts -t 'explicit saved-computer usage reads|only reads the tapped saved computer|shows model counts|shows one copy|routes shared quota|automatic usage|cancelled or revoked late usage|all-computer reads'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-computer-usage.test.ts src/mobile-usage-choice.test.ts src/mobile-home-surfaces.test.ts src/mobile-message-run-facts.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts src/connection-storage.test.ts -t 'explicit saved-computer usage reads|only reads the tapped saved computer|shows model counts|shows one copy|routes shared quota|automatic usage|widget usage|cold iOS widget|authorized Android home widgets|cancelled or revoked late usage|all-computer reads'
       - name: Verify Web and Mobile account sharing, invitation withdrawal and the original computer
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

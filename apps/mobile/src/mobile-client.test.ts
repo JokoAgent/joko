@@ -72,6 +72,7 @@ import { MobilePartnerDeletionReceipts } from "./mobile-partner-deletion";
 import { MobilePartnerRestartReceipts } from "./mobile-partner-restart";
 import { mobilePartnerCreationDraft, MobilePartnerCreationRejected, type MobilePartnerCreationResult } from "./mobile-partner-creation";
 import { creationSnapshot } from "./test/mobile-partner-creation";
+import { widgetComputer } from "./mobile-widget-usage";
 import { createMobileStorage, MobileCredentialStorageError, profileFromCredential } from "./connection-storage";
 import type { MobileObjective, MobileObjectiveRpc } from "./mobile-objective";
 import { producedArtifactEvent, producedImageEvent, toolMediaEvent } from "./test/timeline-media";
@@ -6554,6 +6555,58 @@ describe("explicit saved-computer usage reads", () => {
     await expect(receipt.verifyInvitation({ ...invitation!, link: substitute }, signal)).rejects.toThrow();
   });
 
+  it("pins a widget to a second computer without reading shares or switching tasks and fences the retired source", async () => {
+    const { app, saved, remote, network, owner } = await fixture();
+    const before = app.state.owner, active = app.state.activeProfileId;
+    saved.storage.saveWidgetUsage = vi.fn(async () => undefined);
+    network.listReceivedProviderShares = vi.fn(async () => []);
+    const preference = { mode: "pinned" as const, owner: widgetComputer(credential), computers: [widgetComputer(remote)] };
+    await expect(app.setWidgetUsage({ ...preference, computers: [widgetComputer({ ...remote, entryId: "other" })] })).rejects.toThrow();
+    await app.setWidgetUsage(preference);
+    const signal = new AbortController().signal;
+    const source = app.homeSurfaceUsage()!;
+    const projected = await source.select!(signal);
+    expect(projected.deviceName).toBe("Office");
+    expect(projected.providers.map(row => row.backendId)).toEqual(["native"]);
+    expect((await projected.readUsage(signal))?.days[0]?.usage?.totalTokens).toBe(9_007_199_254_740_999n);
+    expect((await projected.readQuota(projected.providers[0]!, signal))?.primaryWindow?.usedPercent).toBe(21);
+    expect(network.getHomeUsage).toHaveBeenCalledExactlyOnceWith(remote, expect.any(AbortSignal));
+    expect(network.listReceivedProviderShares).not.toHaveBeenCalled();
+    expect(app.state.owner).toBe(before);
+    expect(app.state.activeProfileId).toBe(active);
+    expect(saved.storage.saveAutomaticProfile).not.toHaveBeenCalled();
+    expect(projected.isCurrent!()).toBe(true);
+    owner.device.revoked = true;
+    const refused = await source.select!(signal);
+    expect(await refused.readUsage(signal)).toBeUndefined();
+    expect(refused.providers).toEqual([]);
+    expect(network.getHomeUsage).toHaveBeenCalledTimes(1);
+    await app.setWidgetUsage(undefined);
+    expect(projected.isCurrent!()).toBe(false);
+    await expect(source.select!(signal)).rejects.toThrow();
+    expect(app.homeSurfaceUsage()!.select).toBeUndefined();
+    app.dispose();
+  });
+
+  it("restricts automatic widgets to the approved set, withholds results after backgrounding, and refuses an owner change", async () => {
+    const { app, saved, remote, network } = await fixture();
+    saved.storage.saveWidgetUsage = vi.fn(async () => undefined);
+    const approved = { mode: "automatic" as const, owner: widgetComputer(credential), computers: [widgetComputer(remote)] };
+    await expect(app.setWidgetUsage({ ...approved, owner: widgetComputer(remote) })).rejects.toThrow();
+    await app.setWidgetUsage(approved);
+    const signal = new AbortController().signal;
+    const source = app.homeSurfaceUsage()!;
+    const projected = await source.select!(signal);
+    expect(projected.deviceName).toBe("Office");
+    expect(network.getHomeUsage).toHaveBeenCalledExactlyOnceWith(remote, expect.any(AbortSignal), 7);
+    expect(network.inspect).toHaveBeenCalledTimes(2);
+    app.setForeground(false);
+    expect(projected.isCurrent!()).toBe(false);
+    await expect(source.select!(signal)).rejects.toThrow();
+    expect(network.getHomeUsage).toHaveBeenCalledTimes(1);
+    app.dispose();
+  });
+
   it("compares seven days in one automatic usage read while keeping the original model breakdown and connection", async () => {
     const { app, saved, remote, history, network } = await fixture();
     const active = app.state.owner, selected = app.state.selectedId;
@@ -6667,6 +6720,40 @@ describe("explicit saved-computer usage reads", () => {
     await expect(reading).rejects.toThrow();
     expect(network.getProviderUsage).not.toHaveBeenCalled();
   });
+});
+
+it("reads a pinned cold iOS widget only after checking both original computers and rejects a replaced owner", async () => {
+  const localDevice = create(DeviceSchema, { ...device, platform: "ios" });
+  const remoteDevice = create(DeviceSchema, { ...otherDevice, platform: "ios" });
+  const remote = { ...otherCredential, origin: "http://192.168.1.72:4318", serverId: "usage-node", entryId: "usage-entry",
+    endpointPublicKey: "ed25519:" + "c".repeat(64) };
+  const saved = memoryStorage([credential, remote]);
+  saved.storage.loadWidgetUsage = vi.fn(async () => ({ mode: "pinned" as const, owner: widgetComputer(credential), computers: [widgetComputer(remote)] }));
+  const network = fakeNetwork();
+  const remoteNode = { ...node, serverId: remote.serverId, displayName: "Studio" };
+  network.inspect = vi.fn(async origin => origin === remote.origin ? remoteNode : node);
+  network.readOwner = vi.fn(async value => value.profileId === remote.profileId
+    ? { connection: otherConnection, device: remoteDevice, snapshot: create(SnapshotSchema, { ...snapshot, devices: [remoteDevice],
+      server: { ...snapshot.server!, serverId: remote.serverId }, connections: [otherConnection] }) }
+    : { connection, device: localDevice, snapshot: create(SnapshotSchema, { ...snapshot, devices: [localDevice] }) });
+  network.getHomeUsage = vi.fn(async () => create(UsageHistorySchema, { generatedAt: { seconds: BigInt(Math.floor(Date.now() / 1000)) },
+    days: [{ day: new Date().toISOString().slice(0, 10), usage: { totalTokens: 103n } }] }));
+  const app = iosClient(network, saved.storage);
+  app.setForeground(false);
+  await app.start();
+  try {
+    const signal = new AbortController().signal;
+    const refresh = await app.homeSurfaceBackgroundUsage(signal);
+    const selected = await refresh.source.select!(signal);
+    expect(selected.deviceName).toBe("Studio");
+    expect(network.getHomeUsage).toHaveBeenCalledExactlyOnceWith(remote, expect.any(AbortSignal));
+    await refresh.verify();
+    expect(vi.mocked(network.readOwner).mock.calls.map(call => call[0].profileId))
+      .toEqual([credential.profileId, remote.profileId, remote.profileId, credential.profileId]);
+    localDevice.revoked = true;
+    await expect(refresh.verify()).rejects.toThrow();
+    expect(app.state.owner).toBeUndefined();
+  } finally { app.dispose(); }
 });
 
 it("reads a cold iOS widget refresh through the opted-in saved owner and fences a revoked response", async () => {

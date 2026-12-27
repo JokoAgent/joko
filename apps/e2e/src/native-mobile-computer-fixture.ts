@@ -3,13 +3,24 @@ import { join } from "node:path";
 import { DeviceKind, PermissionMode, RunState, verifyMobileDiagnosticJournal } from "@joko/contracts";
 
 import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
-import { waitFor } from "./fixture.js";
+import { waitFor, type PairedClient } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 export const diagnosticsTask = "Phone recording check";
 export const diagnosticsPrompt = "Check my connection";
 export const diagnosticsPurpose = "Check the connection on this phone.";
+
+// The first node's fake runtime context is not a usage receipt. Confirm the
+// ranking independently on both real ledgers before checking the native page.
+export async function assertMobileUsageComparison(manager: PairedClient) {
+  const { history } = await manager.clients.backend.getUsageHistory({ days: 7 });
+  const first = history?.days;
+  if (first?.length !== 7 || new Set(first.map(row => row.day)).size !== 7 || first.some(row => !row.usage)
+    || first.reduce((sum, row) => sum + row.usage!.totalTokens, 0n) * 5n >= 37n * 4n) {
+    throw new Error("The original computer must have a distinct lower seven-day ledger.");
+  }
+}
 
 // Keep the first paired node alive. Only this second node has the package,
 // the usage sample, and the task that can request the phone's diagnostics.
@@ -51,6 +62,10 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     const usage = await owner.clients.backend.getUsageHistory({ days: 1 });
     const day = usage.history?.days.find(row => row.day === new Date().toISOString().slice(0, 10));
     if (day?.usage?.totalTokens !== 37n) throw new Error("The original computer did not record the exact token sample.");
+    const week = (await owner.clients.backend.getUsageHistory({ days: 7 })).history?.days;
+    if (week?.length !== 7 || week.some(row => !row.usage) || week.reduce((sum, row) => sum + row.usage!.totalTokens, 0n) !== 37n) {
+      throw new Error("The second computer must have exactly the original weekly sample.");
+    }
     const inputs = { origin: fixture.baseUrl, publicKey: linkspanIdentity.publicKey, serverId: fixture.application.serverId,
       ledger: "37 · " + day.day + " UTC", extension: installed.name, title: diagnosticsTask };
     const codes: string[] = [];

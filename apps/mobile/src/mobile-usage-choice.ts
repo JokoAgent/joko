@@ -83,6 +83,7 @@ export function chooseUsageComputer(previous: UsageChoice | undefined, readings:
     }
   }
   // Do not advance the count if the local clock rolls back or several reads finish on the same day.
-  const choice: UsageChoice = { ...usual, checkedOn: Math.max(today, prior?.checkedOn ?? 0), behindDays };
+  const choice: UsageChoice = { key: usual.key, tokens: usual.tokens, accounts: usual.accounts, receivedAt: usual.receivedAt,
+    checkedOn: Math.max(today, prior?.checkedOn ?? 0), behindDays };
   return { choice, shown: readings.find(row => row.key === choice.key) ?? best };
 }

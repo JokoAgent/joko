@@ -1,3 +1,4 @@
+import { readWidgetUsagePreference, widgetComputer, type WidgetUsagePreference } from "./mobile-widget-usage";
 import { readUsageChoice, type UsageChoice } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
 import { ScheduleRunViewJournal, scheduleRunViewProfilePrefix, ViewedPartnerReplyJournal, viewedPartnerReplyProfilePrefix,
@@ -123,6 +124,8 @@ export interface MobileStorage {
   saveConnection(credential: PairedCredential): Promise<void>;
   deleteCredential(profileId: string): Promise<void>;
   deleteConnection(profileId: string): Promise<void>;
+  loadWidgetUsage?(): Promise<WidgetUsagePreference | undefined>;
+  saveWidgetUsage?(preference: WidgetUsagePreference | undefined): Promise<void>;
   loadUsageChoice?(): Promise<UsageChoice | undefined>;
   saveUsageChoice?(choice: UsageChoice): Promise<void>;
   saveAutomaticProfile(profileId?: string): Promise<void>;
@@ -153,6 +156,7 @@ export class MobileCredentialStorageError extends Error {
 }
 
 const profilesKey = "joko.mobile.connection-profiles.v1";
+const widgetUsageKey = "joko.mobile.widget-usage.v1";
 const usageChoiceKey = "joko.mobile.usage-choice.v1";
 const automaticTargetKey = "joko.mobile.automatic-target.v1";
 const connectionMutationIntentKey = "joko.mobile.connection-mutation-intent.v1";
@@ -370,6 +374,17 @@ export function createMobileStorage(
             viewedPartnerReplies(owner, () => false).key, viewedPartnerConversations(owner, () => false).key] : [];
         for (const key of viewKeys) await plain.removeItem(key);
         if (owner) {
+          const widget = await secure.getItem(widgetUsageKey);
+          if (widget) {
+            let preference: WidgetUsagePreference | undefined;
+            try { preference = readWidgetUsagePreference(widget); } catch { /* clear a corrupt authorization */ }
+            const retired = widgetComputer(owner);
+            if (!preference || preference.owner === retired) await secure.removeItem(widgetUsageKey);
+            else if (preference.computers.includes(retired)) {
+              await secure.setItem(widgetUsageKey, JSON.stringify({ ...preference,
+                computers: preference.computers.filter(key => key !== retired) }));
+            }
+          }
           const choice = await secure.getItem(usageChoiceKey);
           if (choice) {
             let remove = true;
@@ -557,6 +572,20 @@ export function createMobileStorage(
 
     deleteConnection: (profileId) => serialized(() => deleteStoredCredential(profileId, "delete-connection")),
 
+    loadWidgetUsage: () => serialized(async () => {
+      const raw = await readProtectedConnection(widgetUsageKey);
+      return raw ? readWidgetUsagePreference(raw) : undefined;
+    }),
+    saveWidgetUsage: value => serialized(async () => {
+      await secureAvailable();
+      if (!value) return secure.removeItem(widgetUsageKey);
+      const preference = readWidgetUsagePreference(JSON.stringify(value));
+      const known = new Set((await readProfiles()).map(widgetComputer));
+      if (!known.has(preference.owner) || preference.computers.some(key => !known.has(key))) {
+        throw new Error("The paired widget source changed.");
+      }
+      await secure.setItem(widgetUsageKey, JSON.stringify(preference));
+    }),
     loadUsageChoice: () => serialized(async () => {
       const raw = await readProtectedConnection(usageChoiceKey);
       if (!raw) return;

@@ -5,6 +5,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { SessionAttentionKind, SessionState, type ProviderAccountUsageSnapshot, type ProviderDescriptor, type Session, type UsageHistory } from "@joko/contracts";
 import { mobileAccountUsageStale, mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
+import { usageWidgetScope } from "./mobile-widget-usage";
 import { mobileTodayUsage, type MobileComputerUsageSource } from "./mobile-computer-usage";
 import type { MobileClient, MobileState } from "./mobile-client";
 import { parseMobileNativeIntent } from "./mobile-native-intent";
@@ -12,6 +13,11 @@ import { mobileSessionAttention } from "./mobile-session-attention";
 
 export interface HomeSurfaceUsageSource extends MobileComputerUsageSource {
   readonly catalog: string;
+  readonly deviceName?: string;
+  readonly temporary?: boolean;
+  readonly expiresAt?: number;
+  isCurrent?(): boolean;
+  select?(signal: AbortSignal): Promise<HomeSurfaceUsageSource>;
   readQuota(provider: ProviderDescriptor, signal: AbortSignal): Promise<ProviderAccountUsageSnapshot | undefined>;
   readUsage(signal: AbortSignal): Promise<UsageHistory | undefined>;
 }
@@ -78,12 +84,15 @@ export function homeSurfaceActivity(state: MobileState, locale: string, now: num
 }
 
 export async function readHomeSurfaceUsage(source: HomeSurfaceUsageSource, owner: string, locale: string, signal: AbortSignal) {
+  if (source.select) source = await source.select(signal);
+  signal.throwIfAborted();
   const [dailyRead, quotaReads] = await Promise.all([
     source.readUsage(signal).catch(() => undefined),
     Promise.allSettled(source.providers.map(async provider => ({ provider, quota: await source.readQuota(provider, signal) })))
   ]);
   signal.throwIfAborted();
   const now = Date.now(), { day, daily } = mobileTodayUsage(dailyRead, now);
+  if (source.isCurrent?.() === false || (source.expiresAt ?? Infinity) <= now) throw new Error("The widget receipt expired.");
   const usDollars = daily?.currencyTotals.find(entry => entry.currencyCode === "USD" && entry.costComplete);
   const usage = daily?.usage === undefined ? undefined : {
     day, totalTokens: daily.usage.totalTokens.toString(),
@@ -101,13 +110,16 @@ export async function readHomeSurfaceUsage(source: HomeSurfaceUsageSource, owner
     }));
   }).filter(row => row.title !== "").slice(0, 12);
   const endOfDay = Date.parse(day + "T00:00:00.000Z") + 86_400_000;
-  return { owner, locale, usage, quotas, expiresAt: Math.min(now + 15 * 60_000, endOfDay) };
+  const computer = presentationText(source.deviceName ?? "", 48);
+  return { owner, locale, usage, quotas, ...(computer ? { computer, temporary: source.temporary === true } : {}),
+    expiresAt: Math.min(now + 15 * 60_000, endOfDay, source.expiresAt ?? Infinity) };
 }
 
 export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, locale: string, foreground: boolean): void {
   const native = useMemo(nativeHomeSurfaces, []);
   const owner = native === undefined ? undefined : homeSurfaceOwner(state);
   const source = native !== undefined && foreground && owner !== undefined ? client.homeSurfaceUsage?.() : undefined;
+  const widgetKey = state.widgetUsage === null ? "locked" : usageWidgetScope(state)?.key;
   const language = locale === "zh-CN" ? "zh-CN" : "en";
   const hydrated = state.status !== "starting";
   const task = source === undefined || Platform.OS !== "ios" ? undefined : homeSurfaceActivity(state, language, 0);
@@ -116,6 +128,7 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
   current.current = { owner, source, task, foreground, language };
   const catalog = useRef<{ owner: string; key: string } | undefined>(undefined);
   const requestedRefresh = useRef<string | undefined>(undefined);
+  const lastWidgetKey = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!native || !hydrated) return;
     const apply = (usage: string | null = null): Promise<void> => {
@@ -124,11 +137,15 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
       return native.apply(++nextSequence, live.owner ?? null, usage, activity, live.foreground && live.source !== undefined);
     };
     const syncActivity = () => { void apply().catch(() => undefined); };
-    syncActivity();
+    const changed = lastWidgetKey.current !== widgetKey;
+    lastWidgetKey.current = widgetKey;
+    // Keep the activity on the connected task, even when the widget uses a different computer.
+    if (changed) void apply("").catch(() => undefined);
+    else syncActivity();
     if (!foreground || taskKey === undefined) return;
     const timer = setInterval(syncActivity, ACTIVITY_REFRESH);
     return () => clearInterval(timer);
-  }, [native, hydrated, owner, source !== undefined, foreground, taskKey]);
+  }, [native, hydrated, owner, widgetKey, source !== undefined, foreground, taskKey]);
 
   useEffect(() => {
     const original = current.current;
@@ -201,11 +218,11 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
     });
     void native.pendingWidgetRefresh().then(id => { if (id && !receivedEvent) void refresh(id); }).catch(() => undefined);
     return () => { listening = false; active?.abort(); subscription.remove(); };
-  }, [native, client, hydrated, owner, foreground, language]);
+  }, [native, client, hydrated, owner, widgetKey, foreground, language]);
 }
 
 function presentationText(value: string, length: number): string {
-  return value.replace(/[\u0000-\u001f\u007f]/gu, " ").trim().slice(0, length);
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu, " ").trim().slice(0, length).replace(/[\uD800-\uDBFF]$/u, "");
 }
 
 function durationLabel(minutes: number, locale: string): string {

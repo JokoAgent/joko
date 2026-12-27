@@ -53,8 +53,9 @@ private struct QuotaView: View {
       row.resetsAt.map { Date(timeIntervalSince1970: Double($0) / 1000) > entry.date } ?? true
     } ?? []
     VStack(alignment: .leading, spacing: 8) {
-      Label(chinese ? "账户额度" : "Account quotas", systemImage: "gauge.with.needle")
-        .font(.headline)
+      let title = chinese ? "账户额度" : "Account quotas"
+      Label(entry.projection?.heading(title) ?? title, systemImage: "gauge.with.needle")
+        .font(.headline).lineLimit(1).minimumScaleFactor(0.75).privacySensitive(entry.projection?.computer != nil)
       if quotas.isEmpty {
         Text(chinese ? "打开 Joko 刷新额度" : "Open Joko to refresh.")
           .font(.caption).foregroundStyle(.secondary)
@@ -80,8 +81,9 @@ private struct UsageWidget: Widget {
     StaticConfiguration(kind: JokoHomeSurfaceProjection.usageKind, provider: HomeProvider()) { entry in
       let chinese = entry.projection?.chinese ?? (Locale.current.language.languageCode?.identifier == "zh")
       VStack(alignment: .leading, spacing: 7) {
-        Label(chinese ? "今日用量" : "Daily usage", systemImage: "chart.bar.xaxis")
-          .font(.headline)
+        let title = chinese ? "今日用量" : "Daily usage"
+        Label(entry.projection?.heading(title) ?? title, systemImage: "chart.bar.xaxis")
+          .font(.headline).lineLimit(1).minimumScaleFactor(0.75).privacySensitive(entry.projection?.computer != nil)
         if let usage = entry.projection?.usage, let tokens = UInt64(usage.totalTokens) {
           Text(tokens.formatted()).font(.title2.bold()).monospacedDigit().privacySensitive()
           Text(chinese ? "Token · UTC" : "tokens · UTC").font(.caption).foregroundStyle(.secondary)

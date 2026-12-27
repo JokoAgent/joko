@@ -20,7 +20,7 @@ import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mo
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
-import { diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -66,7 +66,7 @@ const evidenceSteps = {
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
   "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "single-use-invitation-copy-and-revocation", "system-back-through-original-room-and-directory", "no-extra-run"] },
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
-  "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
+  "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger", "automatic-weekly-source", "two-computer-widget-consent"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
   "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-phone-viewing-task", "one-text-only-prompt",
     "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
@@ -97,7 +97,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
-  | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
+  | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
@@ -1004,7 +1004,7 @@ async function runNativeScenario(): Promise<void> {
     ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id, connectionId)],
     // Keep CONNECT-only builds isolated from direct loopback listeners.
     ...(connectionTransport === "http-connect" ? [] : [
-      ["paired computer actions", () => verifyAndroidComputers(current)] as const
+      ["paired computer actions", () => verifyAndroidComputers(current, manager)] as const
     ])
   ] as const;
   const failures: Error[] = [];
@@ -1045,7 +1045,7 @@ const shows = (item: AndroidUiNode, value: string): boolean => item.text === val
 const androidKeyboardVisible = async (): Promise<boolean> =>
   /\bmInputShown=true\b/u.test(await adb("shell", "dumpsys", "input_method"));
 
-async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<void> {
+async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: PairedClient): Promise<void> {
   await beginStep("pair-another-computer");
   await stopAndroidApplication();
   await connectSavedAndroidNode();
@@ -1075,15 +1075,17 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await completeStep();
 
     await beginStep("read-computer-usage");
+    await assertMobileUsageComparison(manager);
     await tap("Open menu");
     await tap("Settings", true);
     await tap("Usage and quotas", true);
     const computer = (url: string) => (item: AndroidUiNode) => item.enabled && item.clickable
       && item.contentDescription?.endsWith(" · " + url) === true;
-    await waitNode(computer(first.baseUrl), "the first paired computer's usage action");
-    await waitNode(computer(origin), "the second paired computer's usage action");
-    await tap("All paired computers");
-    await waitNode(item => shows(item, "Today’s tokens"), "one daily ledger across paired computers");
+    await waitNode(item => shows(item, "Choose automatically") && item.enabled && item.clickable, "the automatic usage action");
+    await scrollToNode(computer(first.baseUrl), "the first paired computer's usage action");
+    await scrollToNode(computer(origin), "the second paired computer's usage action", "later", undefined, true);
+    await tap("All paired computers", true);
+    await scrollToNode(item => shows(item, "Today’s tokens"), "one daily ledger across paired computers", "later", undefined, true);
     for (const address of [first.baseUrl, origin]) {
       await scrollToNode(item => item.text?.includes(" · " + address + " · ") === true,
         "a successful timestamped receipt from the original computer", "later", undefined, true);
@@ -1093,6 +1095,19 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await interaction("tap", () => tapNode(source));
     await scrollToNode(item => shows(item, ledger), "the exact usage on the second computer", "later", undefined, true);
     await screenshot("usage-source");
+    const automatic = await scrollToNode(item => item.enabled && item.clickable && shows(item, "Choose automatically"),
+      "the weekly usage comparison", "earlier");
+    await interaction("tap", () => tapNode(automatic));
+    const authorize = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Let widgets choose among these computers");
+    await scrollToNode(authorize, "the explicit automatic widget action", "later", undefined, true);
+    await scrollToNode(item => item.text?.includes(" · " + origin + " · ") === true,
+      "the automatically chosen computer's timestamped receipt", "earlier", undefined, true);
+    await scrollToNode(item => shows(item, ledger), "the exact automatically selected ledger", "later", undefined, true);
+    await screenshot("usage-automatic");
+    const grant = await scrollToNode(authorize, "the widget permission action");
+    await interaction("tap", () => tapNode(grant));
+    await scrollToNode(item => shows(item, "Choose automatically · 2"), "both authorized widget computers", "earlier");
+    await screenshot("usage-widget-sources");
     await completeStep();
 
     await beginStep("browse-computer-extensions");
