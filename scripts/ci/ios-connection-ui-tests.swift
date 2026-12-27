@@ -1416,13 +1416,21 @@ final class JokoConnectionUITests: XCTestCase {
         // without exposing its cells to this app's XCTest query. Locate the
         // imported two-color image in the visible grid before tapping it.
         var target: CGVector?
+        // The teardown capture can be much later than the final observation.
+        // Count only frames actually examined during this single wait.
+        let started = ProcessInfo.processInfo.systemUptime
+        var frames = 0, firstFrameMs = -1, lastFrameMs = -1
         let photo = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let frame = XCUIScreen.main.screenshot().image.cgImage else { return false }
             target = self.fixturePhotoPosition(in: frame)
+            lastFrameMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+            if frames == 0 { firstFrameMs = lastFrameMs }
+            frames += 1
             return target != nil
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [photo], timeout: 25), .completed,
-                       "The system picker must show the exact imported fixture photo.")
+                       "The system picker must show the exact imported fixture photo. " +
+                       "frames=\(frames) firstMs=\(firstFrameMs) lastMs=\(lastFrameMs) matched=\(target != nil)")
         let position = try XCTUnwrap(target)
         reportCheckpoint("wallpaper-thumbnail-found")
         app.coordinate(withNormalizedOffset: position).tap()

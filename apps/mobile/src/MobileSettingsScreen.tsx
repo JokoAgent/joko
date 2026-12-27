@@ -54,6 +54,7 @@ import type { MobileVoiceSettingsTransport } from "./mobile-voice-service-settin
 import type { MobileVoiceServiceDraft } from "./MobileVoiceServiceSettings";
 import {
   defaultWallpaperAppearance,
+  lazyWallpaperPicker,
   wallpaperVisibility,
   type MobileWallpaperStore,
   type WallpaperAppearance,
@@ -159,6 +160,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const [editingWallpaper, setEditingWallpaper] = useState(false);
   const [wallpaperDraft, setWallpaperDraft] = useState<Partial<WallpaperAppearance> | null>(null);
   const wallpaperInFlight = useRef(false);
+  // Warm the native module only. Entering Settings never opens Photos,
+  // asks for access or touches the wallpaper directory.
+  const wallpaperPicker = useMemo(lazyWallpaperPicker, []);
+  useEffect(() => {
+    if (foreground && props.wallpaper?.supported) wallpaperPicker.preload();
+  }, [foreground, props.wallpaper, wallpaperPicker]);
   const subscribeWallpaper = props.wallpaper?.subscribe ?? (() => () => {});
   const wallpaperSnapshot = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.snapshot);
   const writingWallpaper = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.saving ?? false);
@@ -509,10 +516,11 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       <Text style={[styles.section, { color: colors.muted }]}>{t("settings.wallpaper")}</Text>
       <View style={styles.actionRow}>
         <Button label={t("settings.wallpaperPick")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(async () => {
-          props.wallpaper!.preloadForPicker();
-          const picker = await import("expo-image-picker");
+          const picker = await wallpaperPicker();
           if (!ownsWallpaper()) return;
-          const result = await picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });
+          const selection = picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });
+          props.wallpaper!.preloadForPicker();
+          const result = await selection;
           if (ownsWallpaper() && !result.canceled && result.assets[0]) await props.wallpaper!.importAsset(result.assets[0]);
         })} />
         {savingWallpaper && <ActivityIndicator testID="settings.wallpaper.saving" accessibilityRole="progressbar"

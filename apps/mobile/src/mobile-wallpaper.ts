@@ -92,7 +92,15 @@ type WallpaperFiles = (() => Promise<FileManager>) & { preload?: () => void };
 
 /** Loading native support is independent of accessing a picked asset or a saved wallpaper. */
 export function lazyWallpaperFiles(load: () => Promise<FileManager> = () => import("./mobile-wallpaper-files")): WallpaperFiles {
-  let module: Promise<FileManager> | undefined;
+  return lazyWallpaperModule(load);
+}
+
+export function lazyWallpaperPicker() {
+  return lazyWallpaperModule(() => import("expo-image-picker"));
+}
+
+function lazyWallpaperModule<T>(load: () => Promise<T>) {
+  let module: Promise<T> | undefined;
   const resolve = () => module ??= Promise.resolve().then(load).catch(error => {
     module = undefined;
     throw error;

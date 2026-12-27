@@ -685,6 +685,37 @@ describe("MobileSettingsScreen", () => {
     expect(view.container.querySelector('[aria-label="Search memories"]')).toBeNull();
   });
 
+  it("warms only the wallpaper picker in foreground settings and joins the same load on tap", async () => {
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const loadFiles = vi.fn(async () => { throw new Error("No file reads during cancellation"); });
+    const picker = deferred<{ launchImageLibraryAsync: typeof native.pickWallpaper }>();
+    const load = vi.fn(() => picker.promise);
+    vi.doMock("expo-image-picker", load);
+    native.pickWallpaper.mockReset().mockResolvedValueOnce({ canceled: true, assets: null });
+    try {
+      const wallpaper = new MobileWallpaperStore(storage, true, lazyWallpaperFiles(loadFiles));
+      const { container, rerender } = mount({ wallpaper, foreground: false });
+      await act(async () => {});
+      expect(load).not.toHaveBeenCalled();
+      rerender({ foreground: true });
+      await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+      expect(native.pickWallpaper).not.toHaveBeenCalled();
+      expect(loadFiles).not.toHaveBeenCalled();
+      await act(async () => button(container, "Choose photo or video").click());
+      expect(loadFiles).not.toHaveBeenCalled();
+      await act(async () => picker.resolve({ launchImageLibraryAsync: native.pickWallpaper }));
+      expect(native.pickWallpaper).toHaveBeenCalledOnce();
+      expect(native.pickWallpaper).toHaveBeenCalledBefore(loadFiles);
+      expect(load).toHaveBeenCalledOnce();
+      expect(storage.getItem).not.toHaveBeenCalled();
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(button(container, "Choose photo or video").disabled).toBe(false);
+    } finally {
+      picker.resolve({ launchImageLibraryAsync: native.pickWallpaper });
+      vi.doMock("expo-image-picker", () => ({ launchImageLibraryAsync: native.pickWallpaper }));
+    }
+  });
+
   it.each(["ready", "retry"])("loads wallpaper support during selection without touching files until the picker confirms (%s)", async mode => {
     const asset = { uri: "file:///picker/chosen.jpg", type: "image", width: 120, height: 240 };
     const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
@@ -704,8 +735,9 @@ describe("MobileSettingsScreen", () => {
     const { container } = mount({ wallpaper });
     expect(load).not.toHaveBeenCalled();
     await act(async () => button(container, "Choose photo or video").click());
-    expect(load).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
     expect(native.pickWallpaper).toHaveBeenCalledOnce();
+    expect(native.pickWallpaper).toHaveBeenCalledBefore(load);
     expect(files.cleanUnusedCustomWallpapers).not.toHaveBeenCalled();
     expect(files.prepareCustomWallpaper).not.toHaveBeenCalled();
     expect(storage.setItem).not.toHaveBeenCalled();
