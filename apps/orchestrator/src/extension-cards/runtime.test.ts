@@ -212,10 +212,16 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           }
           const task = await joko.tasks.create({ callId: message.callId, requestKey: 'task-one', title: 'Review', hidden: true });
           const bindings = await joko.tasks.listBindings({ callId: message.callId });
+          const send = { requestKey: 'same-parent', taskId: task.taskId, expectedRevision: task.revision, text: 'Start' };
+          let invalidParent;
+          try { await joko.tasks.send({ ...send, invocationId: 'made-up' }); } catch (error) { invalidParent = error.code; }
+          const sent = await joko.tasks.send({ ...send, invocationId: message.invocationId });
           const text = await joko.text.oneshot({ prompt: 'Return a summary', expectJson: true });
           let failureCode;
           try { await joko.tasks.get({ taskId: 'foreign-task' }); } catch (error) { failureCode = error.code; }
-          return { ok: true, result: { task, bindings, text, failureCode, taskMethods: Object.keys(joko.tasks), hasCredentials: 'credential' in joko } };
+          return { ok: true, result: { task, bindings, text, failureCode, invalidParent,
+            linked: !!message.invocationId && sent.invocationId === message.invocationId,
+            taskMethods: Object.keys(joko.tasks), hasCredentials: 'credential' in joko } };
         });
         joko.tools.register('text', async message => {
           const key = message.arguments.key;
@@ -271,6 +277,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
       return [{ botId: "partner", ownerPaired: false }];
     }
     if ((input as { kind: string }).kind === "get") throw Object.assign(new Error("Not owned"), { code: "TASK_NOT_FOUND" });
+    if ((input as { kind: string }).kind === "send") {
+      expect(owner.sourceSessionId).toBeUndefined();
+      owner.invocation!.assertCurrent(); owner.invocation!.accept();
+      return { invocationId: owner.invocation!.id };
+    }
     const request = input as { requestKey?: string };
     if (request.requestKey?.startsWith("deferred-")) {
       const key = request.requestKey;
@@ -376,9 +387,12 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const client = await app.getClient();
     await expect(client.callTool({ name: "inspect" })).rejects.toThrow("MCP_APP_TOOL_NOT_VISIBLE");
     await expect(client.callTool({ name: "usage" })).resolves.toMatchObject({ isError: true, structuredContent: { nonceVisible: false } });
+    const callsBeforeTask = store.readExtensionUsage(subject).callsLast7Days;
     const managed = await provider.callTool("tasks", {}, undefined, context);
     expect(managed.structuredContent).toMatchObject({ task: { taskId: "managed-task", revision: "configuration", hidden: true, usage: "1" },
-      text: { ok: true, text: '{"summary":"Done"}' }, failureCode: "TASK_NOT_FOUND", hasCredentials: false });
+      text: { ok: true, text: '{"summary":"Done"}' }, failureCode: "TASK_NOT_FOUND", hasCredentials: false,
+      invalidParent: "INVALID_INVOCATION", linked: true });
+    expect(store.readExtensionUsage(subject).callsLast7Days).toBe(callsBeforeTask + 1n);
     expect(managed.structuredContent?.bindings).toEqual([{ botId: "partner", ownerPaired: false }]);
     expect(managed.structuredContent?.taskMethods).toEqual([
       "capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel",

@@ -19,6 +19,7 @@ import { nativeTaskFilePath } from "./extension-task-native-reviewer.js";
 import { ExtensionImLanes, extensionImOperations, isExtensionImChannel, type ExtensionImAdmission, type ExtensionImPartners } from "./extension-im-lanes.js";
 import { ExtensionImProjects, extensionImProjectOperations, type ExtensionImProjectBinding } from "./extension-im-projects.js";
 import { ExtensionTaskPages } from "./extension-task-pages.js";
+import type { ExtensionTaskInvocation } from "./extension-cards/task-invocations.js";
 import type { ExtensionTaskViewDispatcher } from "./extension-task-view-dispatcher.js";
 
 export interface ExtensionTaskRoute {
@@ -37,6 +38,7 @@ export interface ExtensionTaskOwner {
   readonly extensionId: string; readonly resourceId: string; readonly installation: string;
   readonly assertCurrent: () => void; readonly signal: AbortSignal;
   readonly sourceSessionId?: string;
+  readonly invocation?: ExtensionTaskInvocation;
 }
 interface TaskReceipt {
   readonly autoTitle?: true;
@@ -45,6 +47,7 @@ interface TaskReceipt {
   readonly operationId: string; readonly fingerprint: string; readonly sessionId?: string; readonly revoked?: boolean;
 }
 interface InputReceipt extends TaskReceipt {
+  readonly invocationId?: string;
   readonly sessionId: string; readonly runId: string; readonly queueItemId: string;
   readonly im?: ExtensionImAdmission;
 }
@@ -74,7 +77,7 @@ interface TeamPlan { readonly concurrency: number; readonly task: string; readon
 const OPERATIONS = ["capabilities", "models", "open", "archive", "createPage", "updatePage", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"] as const;
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value, (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest("hex");
-export type ExtensionTaskFailureCode = "HOST_NOT_READY" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "PERMISSION_DENIED" | "CONFIRMATION_REQUIRED"
+export type ExtensionTaskFailureCode = "HOST_NOT_READY" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "INVALID_INVOCATION" | "PERMISSION_DENIED" | "CONFIRMATION_REQUIRED"
   | "RECONCILING" | "ROUTE_UNAVAILABLE" | "RUN_NOT_FOUND" | "STALE_REVISION" | "TASK_BUSY" | "TASK_NOT_FOUND" | "UNSUPPORTED_PERMISSION_MODE";
 export class ExtensionTaskFailure extends Error {
   constructor(readonly code: ExtensionTaskFailureCode, message: string) { super(message); }
@@ -480,6 +483,7 @@ export class ExtensionTasks {
       run = store.getRun(child.runId).descriptor;
     }
     return { receipt: { ...receipt, runId: run.id, queueItemId: queue.id }, value: { runId, taskId: receipt.sessionId, status: run.state, queueState: queue.state,
+      ...(receipt.invocationId && { invocationId: receipt.invocationId }),
       acceptedAt, ...(run.endedAt ? { completedAt: run.endedAt } : {}), ...(run.error ? { error: run.error } : {}),
       usage: run.usage ?? { status: "unavailable", reason: "Per-input usage is not available." } } };
   }
@@ -764,7 +768,7 @@ export class ExtensionTasks {
       const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "autoTitle", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId", "imProject", "imOverride"], get: ["taskId"], list: ["after", "limit"],
         imProjects: [], imProjectConfig: ["imProject"], followImProject: ["taskId", "expectedRevision", "imProject", "imOverride"],
         open: ["taskId"], archive: ["taskId"],
-        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "context", "attachments", "contextAttachments", "lane", "relay"],
+        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "context", "attachments", "contextAttachments", "invocationId", "lane", "relay"],
         getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane", "progressForRun"], cancel: ["runId", "lane", "requestKey"], setHidden: ["taskId", "hidden"],
         startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId", "includeArchived"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
       if (!keys[kind]) failure("INVALID_REQUEST", "Unsupported plugin task operation.");
@@ -774,7 +778,7 @@ export class ExtensionTasks {
         return { version: 1, operations: [...(imProjects ? extensionImProjectOperations : []), ...(this.im ? extensionImOperations : []),
           ...OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation))],
           scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true,
-          autoTitle: !!this.options.autoTitle, messageContext: true, runPreview: true, runProgress: true,
+          autoTitle: !!this.options.autoTitle, invocationContext: true, messageContext: true, runPreview: true, runProgress: true,
           teamWorkerPermissions: true, teamArchivedWorkers: !!this.options.teams, companionImLanes: !!this.im,
           imProjects, imProjectOverrides: imProjects, imProjectRestore: imProjects,
           ...(this.options.artifacts && { messageAttachments: extensionTaskAttachmentLimits }),
@@ -1112,6 +1116,9 @@ export class ExtensionTasks {
       const sendOperation = (key: string) => "extension-send-" + hash([owner.extensionId, owner.installation, task.descriptor.id, key,
         ...(im ? [im.bindingId, im.generation] : [])]);
       if (kind === "send") {
+        if (request.invocationId !== undefined && text(request.invocationId, 128) !== owner.invocation?.id)
+          failure("INVALID_INVOCATION", "The original plugin invocation is unavailable.");
+        owner.invocation?.assertCurrent();
         const operationId = sendOperation(text(request.requestKey));
         const prior = this.options.store.findSetting<InputReceipt>("service", INPUTS, operationId)?.value;
         if (prior) { if (prior.fingerprint !== hash(request)) failure("IDEMPOTENCY_CONFLICT", "The request key has different input."); return this.#run(owner, prior.runId, im).value; }
@@ -1145,6 +1152,7 @@ export class ExtensionTasks {
         if (attachments.length && !this.options.artifacts) failure("HOST_NOT_READY", "Plugin attachment storage is unavailable.");
         const inputScope = taskScope(task);
         const current = () => { this.#assert(owner);
+          owner.invocation?.assertCurrent();
           if (!im) this.#assertImProject(this.#receipt(task.descriptor.id)!, task.descriptor);
           if (taskScope(scopedTask(task.descriptor.id)) !== inputScope
           || !permissionAllowed(task.descriptor.permissionMode, this.preferences(owner.extensionId).config.permissionMode)) failure("STALE_REVISION", "The task changed during attachment delivery."); };
@@ -1161,9 +1169,11 @@ export class ExtensionTasks {
           onAdmitted: (store, accepted) => {
             current();
             staging?.adopt(store, accepted);
-            const receipt: InputReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint, ...(im && { im }), ...accepted };
+            const receipt: InputReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint,
+              ...(owner.invocation && { invocationId: owner.invocation.id }), ...(im && { im }), ...accepted };
             store.setSetting("service", INPUTS, accepted.runId, receipt); store.setSetting("service", INPUTS, operationId, receipt);
           } });
+        try { owner.invocation?.accept(); } catch { /* Usage storage cannot undo a durable input. */ }
         if (!im && this.#receipt(task.descriptor.id)?.autoTitle && ["draft", "attachment"].includes(task.descriptor.titleSource ?? "manual")) {
           const first = attachments.find(item => !item.context);
           try {

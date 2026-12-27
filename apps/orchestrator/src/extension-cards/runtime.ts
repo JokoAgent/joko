@@ -3,6 +3,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { ExtensionUsageSubject, OperationalStore, PersistedEvent } from "@joko/store";
 import { ExtensionMemorySearch } from "../extension-memory-search.js";
 import { extensionTaskAttachmentLimits } from "../extension-message-attachments.js";
+import { ExtensionTaskInvocations } from "./task-invocations.js";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
 import { parseExtensionRoutingData } from "../extension-settings.js";
 import type { PiResourceManager } from "../resource-manager.js";
@@ -163,8 +164,10 @@ export class ExtensionCardRuntime {
   readonly #assistantHooks = new Set<string>();
   readonly #network: ExtensionNetwork | undefined;
   readonly #files = new ExtensionFileDeposits();
+  readonly #taskInvocations: ExtensionTaskInvocations;
   readonly memorySearch: ExtensionMemorySearch;
   constructor(private readonly options: Options) {
+    this.#taskInvocations = new ExtensionTaskInvocations(options.store);
     this.memorySearch = new ExtensionMemorySearch(options.store, (id, generation) => options.subscriptionTarget?.(id, generation),
       targetId => this.#messageHookAuthorities("will-search-memory", targetId).map(authority => {
         const { extensionId, resourceId, discoveredRevision, extensionEntry, packageName, packageVersion } = authority.surface;
@@ -667,8 +670,16 @@ export class ExtensionCardRuntime {
         if (!instance.authority.runtime.tasks || !this.options.tasks) return { ok: false, errorCode: "PERMISSION_DENIED" };
         try {
           const owner = this.#requestOwner(instance, request.callId);
+          let invocation;
+          if (request.kind === "send") {
+            try {
+              invocation = this.#taskInvocations.begin(instance.connectionId, { extensionId: id, packageName: instance.authority.surface.packageName }, request.invocationId);
+            } catch (error) {
+              if (request.invocationId !== undefined) throw error;
+            }
+          }
           const result = await this.options.tasks.request({ extensionId: id, resourceId: instance.authority.surface.resourceId, installation: this.options.tasks.installation(id, instance.authority.surface.resourceId),
-            ...owner }, request);
+            ...owner, ...(invocation && { invocation }) }, request);
           owner.assertCurrent(); return { ok: true, result: JSON.parse(JSON.stringify(result, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value)) as unknown };
         } catch (error) { return { ok: false, errorCode: typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "INTERNAL", message: "Plugin task request failed. Inspect the original request before retrying." }; }
       }
@@ -881,6 +892,7 @@ export class ExtensionCardRuntime {
         return (window as unknown as { __jokoRuntime: { tool(value: unknown): Promise<unknown> } }).__jokoRuntime.tool(input);
       }, { name, arguments: preparedArgs, callId, sessionId: context.sessionId, ...(composer && { composerFile: true }),
         ...(usage ? { usageNonce: usage.nonce } : {}),
+        ...(usage?.invocationId && { invocationId: usage.invocationId }),
         readOnly: this.options.store.findSessionRuntimePolicy(context.sessionId)?.policy === "review_read_only" }), cancelled]);
       assertCurrent(); validateExtensionEnvelope(value);
       if (!value || typeof value !== "object" || Array.isArray(value) || typeof (value as { ok?: unknown }).ok !== "boolean") throw new Error("Extension tool returned an invalid result.");
@@ -896,13 +908,17 @@ export class ExtensionCardRuntime {
       instance.calls.delete(callId); if (!finalized) await this.options.cards.finalizeCall(callId);
     }
   }
-  #captureUsage(instance: Instance, context: BridgeToolCallContext): { nonce: string; record: () => void } | undefined {
+  #captureUsage(instance: Instance, context: BridgeToolCallContext): { nonce: string; invocationId?: string; record: () => void } | undefined {
     const { store } = this.options;
     const { extensionId, packageName } = instance.authority.surface;
     const subject: ExtensionUsageSubject = { extensionId, packageName };
     try {
       if (store.getSession(context.sessionId).descriptor.remoteWorkspace || store.getTarget(context.targetId).descriptor.remoteWorkspace
         || store.findSessionRuntimePolicy(context.sessionId)?.policy === "review_read_only") return undefined;
+      if (instance.authority.runtime.tasks && !context.projectRead) {
+        const invocation = this.#taskInvocations.begin(instance.connectionId, subject);
+        return { nonce: randomUUID(), invocationId: invocation.id, record: invocation.accept };
+      }
       const generation = store.getExtensionUsageGeneration(subject);
       return { nonce: randomUUID(), record: () => store.recordExtensionUsage(subject, generation) };
     } catch {

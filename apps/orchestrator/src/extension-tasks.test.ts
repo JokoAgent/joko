@@ -16,6 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { SessionHost } from "./session-host.js";
+import { ExtensionTaskInvocations } from "./extension-cards/task-invocations.js";
 import { SnapshotProjector } from "./snapshot-projector.js";
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { ExtensionTasks, type ExtensionTaskOwner } from "./extension-tasks.js";
@@ -438,6 +439,35 @@ it("preserves the original backend's file permissions before admitting a plugin 
   await expect(f.request({ kind: "send", taskId, expectedRevision: revision, requestKey: "unsupported", text: "Summarize",
     contextAttachments: [{ base64: Buffer.from("reference").toString("base64") }] })).rejects.toThrow("input.file");
   expect(f.store.listQueueItems({ sessionId: taskId })).toHaveLength(0);
+});
+it("correlates an accepted parent without duplicating usage, granting ownership or retaining stale admission", async () => {
+  const f = await fixture();
+  const { taskId, revision } = await f.request({ kind: "create", requestKey: "metered", title: "Test" }) as { taskId: string; revision: string };
+  f.store.setQueuePaused({ sessionId: taskId, paused: true, reason: "defer dispatch", traceId: "test" });
+  const ledger = new ExtensionTaskInvocations(f.store), subject = { extensionId: f.extensionId, packageName: "@sample/plugin" };
+  const origin = ledger.begin(f.owner.installation, subject);
+  const send = { kind: "send", taskId, expectedRevision: revision, requestKey: "child", text: "Send", invocationId: origin.id };
+  await expect(f.request(send)).rejects.toMatchObject({ code: "INVALID_INVOCATION" });
+  const first = { ...send, requestKey: "parent", invocationId: undefined };
+  const admitted = await f.tasks.request({ ...f.owner, invocation: origin }, first) as { runId: string };
+  expect(admitted).toMatchObject({ invocationId: origin.id });
+  expect(await f.request({ kind: "getRun", runId: admitted.runId })).toMatchObject({ invocationId: origin.id });
+  const duplicate = ledger.begin(f.owner.installation, subject);
+  expect(await f.tasks.request({ ...f.owner, invocation: duplicate }, first)).toEqual(admitted);
+  expect(() => ledger.begin(f.owner.installation, subject, duplicate.id)).toThrow("invocation");
+  const owner = { ...f.owner, invocation: ledger.begin(f.owner.installation, subject, origin.id) };
+  await expect(f.tasks.request({ ...owner, resourceId: "foreign" }, send)).rejects.toThrow();
+  expect(await f.tasks.request(owner, send)).toMatchObject({ invocationId: origin.id });
+  expect(f.store.readExtensionUsage(subject).callsLast7Days).toBe(1n);
+  const ingest = f.artifacts.ingestBytes.bind(f.artifacts);
+  vi.spyOn(f.artifacts, "ingestBytes").mockImplementationOnce(async (input, options) => {
+    const staged = await ingest(input, options);
+    f.store.clearExtensionUsage(subject, 0n);
+    return staged;
+  });
+  await expect(f.tasks.request(owner, { ...send, requestKey: "late", attachments: [{ base64: "ZmlsZQ==" }] })).rejects.toMatchObject({ code: "INVALID_INVOCATION" });
+  expect(f.store.readExtensionUsage(subject).callsLast7Days).toBe(0n);
+  expect(f.store.listQueueItems({ sessionId: taskId })).toHaveLength(2);
 });
 it("retires staged plugin references if the installation is revoked during delivery", async () => {
   const f = await fixture();
