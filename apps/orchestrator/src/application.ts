@@ -236,6 +236,7 @@ import { isOwnedGgufProvider } from "./managed-gguf-provider.js";
 import { createOutboundStreamingFetch } from "./outbound-streaming-fetch.js";
 import { VideoGenerationBridgeToolProvider } from "./video-generation-bridge-tool-provider.js";
 import { TokenHubMediaBridge } from "./tokenhub-media-bridge.js";
+import { FileDelivery } from "./file-delivery.js";
 import { LocalCodexRuntime } from "./local-codex-runtime.js";
 import { createNativeCodexExecution } from "./native-codex-execution.js";
 import { ManagedChildWorktreeOwner } from "./managed-child-worktree-owner.js";
@@ -1456,6 +1457,15 @@ export async function createOrchestratorApplication(
     store, providers, artifacts,
     fetch: createOutboundFetch(dependencies.resolveOutboundProxy, Math.min(artifacts.maximumBlobBytes, 256 * 1024 * 1024)),
     approveDownload: (request, signal) => sessionHostForHelperTools?.requestOwnerToolApproval(request, signal) ?? Promise.resolve(false)
+  }));
+  const unregisterFileDelivery = mcpRouter.registerBridgeToolProvider(new FileDelivery({
+    store, artifacts, remote: (binding, signal) => remoteExecution.workspace(binding, signal),
+    redact: value => credentials.redactText(value),
+    group: (sessionId, operationId, root) => partnerNetwork?.captureFileDelivery(sessionId, operationId, root),
+    captureOwner: (sessionId, input) => {
+      if (!sessionHostForHelperTools) throw new Error("The file delivery owner is unavailable.");
+      return sessionHostForHelperTools.captureOwnerInputConnection(sessionId, input);
+    }
   }));
   const unregisterTokenHubMedia = mcpRouter.registerBridgeToolProvider(new TokenHubMediaBridge({
     store, providers, artifacts, usageOwnerId: serverId,
@@ -4724,6 +4734,7 @@ export async function createOrchestratorApplication(
     await attempt(() => unregisterAndroidBridge?.());
     await attempt(() => unregisterImageGenerationBridge());
     await attempt(() => unregisterVideoGenerationBridge());
+    await attempt(() => unregisterFileDelivery());
     await attempt(() => unregisterTokenHubMedia());
     await attempt(() => unregisterSessionHelperTools());
     await attempt(() => unregisterContactTools());
@@ -5104,6 +5115,7 @@ export async function createOrchestratorApplication(
         await attempt(() => unregisterAndroidBridge?.());
         await attempt(() => unregisterImageGenerationBridge());
         await attempt(() => unregisterVideoGenerationBridge());
+        await attempt(() => unregisterFileDelivery());
         await attempt(() => unregisterTokenHubMedia());
         await attempt(() => unregisterSessionHelperTools());
         await attempt(() => externalSessionImport.close());

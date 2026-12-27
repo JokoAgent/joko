@@ -479,6 +479,27 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     await connection.close();
   });
 
+  it("limits the 100 MiB delivery read to one exact SFTP root, file and live authority", async () => {
+    const server = await startSshServer();
+    const connection = await connect(server.port);
+    try {
+      const files = connection.files!;
+      const path = "/project/report.txt", maximumBytes = 100 * 1024 * 1024;
+      await files.write({ path, content: Buffer.from("Report"), createParents: true, atomic: true });
+      const expected = await files.stat(path);
+      const delivery = { root: "/project", expected, assertCurrent: vi.fn() };
+      await expect(files.read({ path, maximumBytes })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(files.read({ path, maximumBytes, delivery: { ...delivery, root: "/other" } })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(files.read({ path, maximumBytes, delivery, allowTruncated: true })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      await expect(files.read({ path, maximumBytes: maximumBytes + 1, delivery })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect(Buffer.from(await files.read({ path, maximumBytes, delivery })).toString()).toBe("Report");
+      delivery.assertCurrent.mockImplementationOnce(() => {}).mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error("Retired"); });
+      await expect(files.read({ path, maximumBytes, delivery })).rejects.toMatchObject({ code: "FILE_TRANSFER_FAILED" });
+      await files.write({ path, content: Buffer.from("Replacement") });
+      await expect(files.read({ path, maximumBytes, delivery })).rejects.toMatchObject({ code: "FILE_TRANSFER_FAILED" });
+    } finally { await connection.close(); }
+  });
+
   it("uses a real SFTP subsystem for bounded atomic workspace file operations", { timeout: 15_000 }, async () => {
     const server = await startSshServer();
     const connection = await connect(server.port);

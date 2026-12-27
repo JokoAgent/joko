@@ -8,6 +8,7 @@ import type { ArtifactStore } from "./artifact-store.js";
 import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-access.js";
 import { requestConversationInference, type ModelRouteCatalog } from "./personalization-inference.js";
 import { networkReplyLinks, networkReplyFileName, networkReplyBytes, ingestNetworkReplyFile } from "./partner-network-reply-files.js";
+import { groupDeliveryArtifact, type GroupFileDelivery } from "./file-delivery.js";
 import { networkRoom, type PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./partner-group-runtime.js";
@@ -37,6 +38,7 @@ interface ExecutionWork {
   project?: { directory: string; key: string };
 }
 interface Work extends ExecutionWork {
+  fileDelivery?: { operationId: string; root: string; before?: ReadonlyMap<string, string> };
   readonly companion: LocalCompanionSettings;
   readonly partner: PartnerProfileRecord;
   groupModel?: Awaited<ReturnType<typeof resolveCompanionGroup>>;
@@ -320,6 +322,30 @@ export class PartnerNetworkRuntime {
     try { return this.#laneWork(sessionId, lane)?.job.accessMode === "owner"; }
     catch { return false; }
   }
+  captureFileDelivery(sessionId: string, operationId: string, root: string): GroupFileDelivery | undefined {
+    const work = this.#sessions.get(sessionId);
+    if (!work) return;
+    const turn = work.fileDelivery;
+    if (!turn || turn.operationId !== operationId || turn.root !== root || !["owner", "tools", "auto"].includes(work.job.accessMode)) {
+      throw new Error("input-unavailable");
+    }
+    const assertCurrent = () => {
+      if (this.#sessions.get(sessionId) !== work || work.fileDelivery !== turn || work.sessionId !== sessionId) throw new Error("input-unavailable");
+      this.#assert(work);
+    };
+    assertCurrent();
+    return {
+      scope: networkHash([work.authorization, work.job.roomId, work.job.id, operationId]), assertCurrent,
+      assertFiles: async names => {
+        assertCurrent();
+        if (work.job.accessMode === "owner") return;
+        if (!turn.before || !this.options.planWorkspaces) throw new Error("input-unavailable");
+        const changed = new Set(await this.options.planWorkspaces.changedFiles(root, turn.before));
+        assertCurrent();
+        if (names.some(name => !changed.has(name))) throw new Error("input-unavailable");
+      }
+    };
+  }
   nativeToolAuthorization(sessionId: string, runId?: string): NativeToolAuthorization | undefined {
     const assistant = this.#assistant?.authorization(sessionId, runId);
     if (assistant) return assistant;
@@ -504,6 +530,9 @@ export class PartnerNetworkRuntime {
           if (before) work.planBefore = before;
           const root = this.options.store.getTarget(this.options.store.getSession(lane.sessionId).descriptor.targetId).descriptor.workspaceRoot;
           const guestBefore = guest && !prepared ? await this.options.planWorkspaces?.snapshot(root).catch(() => undefined) : undefined;
+          const deliveryBefore = before ?? guestBefore;
+          work.fileDelivery = { operationId: `group-input:network:${work.job.id}:${work.job.lease}:${pass}`, root,
+            ...(deliveryBefore ? { before: deliveryBefore } : {}) };
           const guarded: PartnerGroupSession = { sessionId: lane.sessionId, assertCurrent: () => { lane.assertCurrent(); this.#assert(work); } };
           const deliveryNote = delivery.unavailable.length
             ? `\n\nSome group attachments could not be included in this turn. Respect each file's explicit delivery status and never invent missing contents.\n<attachment-delivery>${JSON.stringify(delivery.unavailable).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-delivery>`
@@ -514,9 +543,9 @@ export class PartnerNetworkRuntime {
           this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           let omittedAttachments = 0;
           stage = "delivery";
-          const replyImageBatch = result.runId ? await this.#replyImages(work, result.runId, signal) : { items: [], omitted: 0 };
-          omittedAttachments += replyImageBatch.omitted;
-          const files = [...replyImageBatch.items], seen = new Set(files.map(item => item.artifact.sha256));
+          const receiptBatch = result.runId ? await this.#replyArtifacts(work, result.runId, signal) : { items: [], omitted: 0, remaining: networkReplyBytes };
+          omittedAttachments += receiptBatch.omitted;
+          const files = [...receiptBatch.items], seen = new Set(files.map(item => item.artifact.sha256));
           const linked = networkReplyLinks(text), linkedFiles = new Map<string, string>();
           text = linked.text;
           const check = () => { signal.throwIfAborted(); guarded.assertCurrent(); };
@@ -530,7 +559,7 @@ export class PartnerNetworkRuntime {
           // Plan outputs already belong to the isolated, changed-file set.
           if (linked.links.length && (!prepared || !guest)) {
             const changed = guest && guestBefore ? new Set(await this.options.planWorkspaces!.changedFiles(root, guestBefore).catch(() => [])) : undefined;
-            let budget = networkReplyBytes;
+            let budget = receiptBatch.remaining;
             const visited = new Set<string>();
             for (const link of linked.links.slice(0, 100)) {
               check();
@@ -709,23 +738,43 @@ export class PartnerNetworkRuntime {
       steps: plan.steps.map(step => ({ position: step.position, partnerName: name(step.actorId), task: step.task, status: step.status })), position: work.job.planPosition,
       handoffs, recent: [], workDir: path, branch: branch ?? null, ...(notes.length ? { userNotes: { kind: plan.steps[plan.currentStep]?.resultMessageId ? "redo" : "more", texts: notes.map(note => note!.text), attachments: notes.flatMap(note => note!.attachments.map(file => file.name)) } } : {}) });
   }
-  async #replyImages(work: Work, runId: string, signal: AbortSignal): Promise<{ readonly items: readonly { artifact: BlobRef; name: string }[]; readonly omitted: number }> {
-    const sessionId = work.sessionId; if (!sessionId) return { items: [], omitted: 0 };
+  async #replyArtifacts(work: Work, runId: string, signal: AbortSignal) {
+    const sessionId = work.sessionId; if (!sessionId) return { items: [], omitted: 0, remaining: networkReplyBytes };
     const run = this.options.store.getRun(runId).descriptor; if (run.sessionId !== sessionId || run.state !== "completed") throw new Error("input-unavailable");
+    const explicit: BlobRef[] = [];
+    const turn = work.fileDelivery;
+    const scope = turn && this.captureFileDelivery(sessionId, turn.operationId, turn.root);
     const candidates: Extract<MessageBlock, { kind: "image" }>[] = []; let final = false, cursor: bigint | undefined;
     for (;;) {
       const page = this.options.store.listEvents({ sessionId, order: "desc", limit: 500, ...(cursor === undefined ? {} : { beforeCursor: cursor }) });
       for (const event of page) if (event.runId === runId) {
         const payload = event.payload;
+        if (payload.type === "artifact" && turn && scope && event.metadata?.namespace === "joko.file_delivery") {
+          const file = groupDeliveryArtifact(this.options.store, event, scope, turn.root);
+          if (file) explicit.push(file);
+        }
         if (!final && payload.type === "message_complete" && payload.role === "assistant") { final = true; for (const block of payload.blocks) if (block.kind === "image") candidates.push(block); }
         if (payload.type === "tool_result" && payload.name === "image_generate" && !payload.isError) for (const part of payload.parts ?? []) if (part.kind === "image") candidates.push(part);
       }
       if (page.length < 500) break; cursor = page.at(-1)!.globalCursor;
     }
     const seen = new Set<string>(), result: { artifact: BlobRef; name: string }[] = [];
-    let omitted = 0;
+    let omitted = 0, remaining = networkReplyBytes;
+    const digests = new Set<string>();
+    for (const file of explicit.reverse()) {
+      signal.throwIfAborted(); this.#assert(work);
+      if (digests.has(file.sha256)) continue;
+      if (!file.fileName || file.byteLength < 1 || file.byteLength > remaining || result.length >= 20) { omitted++; continue; }
+      try {
+        const artifact = await this.options.artifacts.get(file.id);
+        signal.throwIfAborted(); this.#assert(work);
+        if (artifact.expiresAt !== undefined || artifact.sha256 !== file.sha256 || artifact.byteLength !== file.byteLength) { omitted++; continue; }
+        remaining -= file.byteLength;
+        seen.add(file.id); digests.add(file.sha256); result.push({ artifact, name: file.fileName });
+      } catch { signal.throwIfAborted(); this.#assert(work); omitted++; }
+    }
     for (const image of candidates) {
-      signal.throwIfAborted(); this.#assert(work); if (seen.has(image.blob.id)) continue;
+      signal.throwIfAborted(); this.#assert(work); if (seen.has(image.blob.id) || digests.has(image.blob.sha256)) continue;
       const owner = this.options.store.findArtifact(image.blob.id);
       if (!owner || owner.deletedAt !== undefined || owner.sessionId !== sessionId || owner.runId !== undefined && owner.runId !== runId || owner.blob.sha256 !== image.blob.sha256
         || owner.blob.byteLength !== image.blob.byteLength || owner.blob.mimeType !== image.blob.mimeType || !/^image\/(?:png|jpeg|gif|webp)$/u.test(owner.blob.mimeType)
@@ -746,7 +795,7 @@ export class PartnerNetworkRuntime {
         omitted++;
       }
     }
-    return { items: result, omitted };
+    return { items: result, omitted, remaining };
   }
   async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal, check: () => void): Promise<{ readonly uploaded: contract.PartnerNetworkAttachment[]; readonly omitted: number; byDigest: ReadonlyMap<string, string> }> {
     const byDigest = new Map<string, string>();

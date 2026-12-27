@@ -14,6 +14,7 @@ import { isPiRequestLimit, MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride
   parseNativeModelUsage, parseNativeUsageRequests, VOICE_DICTATION_INPUT_NOTE, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
+import { FILE_DELIVERY_PROVIDER_ID } from "./file-delivery.js";
 import { BROWSER_BRIDGE_PROVIDER_ID } from "./browser-tool-bridge.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
@@ -350,7 +351,7 @@ interface ActiveSession {
   externalPathDispatch?: {
     readonly queueId: string;
     readonly attemptId: string;
-    readonly authorize: (tool: "document" | "computer" | "browser") => DocumentPathAuthorizer;
+    readonly authorize: (tool: "document" | "computer" | "browser" | "file delivery") => DocumentPathAuthorizer;
   } | undefined;
   lastActivityAt: number;
 }
@@ -22033,6 +22034,7 @@ export class SessionHost {
     const scope: NonNullable<ActiveSession["externalPathDispatch"]> = {
       queueId: item.id, attemptId,
       authorize: tool => async request => {
+        if (tool === "file delivery" && request.operation !== "read") throw new DocumentPathError("File delivery is read-only.");
         const signal = request.signal === undefined ? context.signal : AbortSignal.any([context.signal, request.signal]);
         const assertCurrent = (): void => {
           signal.throwIfAborted();
@@ -22057,7 +22059,7 @@ export class SessionHost {
         const action = request.operation === "read" ? "Read" : request.overwrite ? "Write (may replace)" : "Write";
         const answer = await context.requestInteraction({
           id: `${tool}-path-${randomUUID()}`, kind: "permission",
-          title: `Allow this ${tool} path?`, toolName: tool === "document" ? "Document tools" : tool === "browser" ? "Browser tools" : "Computer tools",
+          title: `Allow this ${tool} path?`, toolName: tool === "file delivery" ? "deliver_files" : tool === "document" ? "Document tools" : tool === "browser" ? "Browser tools" : "Computer tools",
           summary: `${action}\n${request.path}`, risk: "medium", choices: ["allow_once", "deny_once"]
         }, { signal });
         assertCurrent();
@@ -22238,6 +22240,7 @@ export class SessionHost {
       assertContactInput?.();
     };
     const pathTool = serverId === DOCUMENT_TOOL_PROVIDER_ID ? "document"
+      : serverId === FILE_DELIVERY_PROVIDER_ID && toolName === "deliver_files" ? "file delivery"
       : serverId === COMPUTER_TOOL_PROVIDER_ID ? "computer" : renderArgs ? "browser" : undefined;
     const pathDispatch = pathTool !== undefined && nativeBridge ? this.#active.get(sessionId)?.externalPathDispatch : undefined;
     // A guest's one-off approval never establishes a reusable reading audience.

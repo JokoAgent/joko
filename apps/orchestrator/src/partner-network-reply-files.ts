@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,8 +89,15 @@ export function networkReplyFileName(root: string, url: string): string {
 }
 
 export const networkReplyBytes = 100 * 1024 * 1024;
+export function replyContainsSecret(content: Uint8Array) {
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(content); } catch { return false; }
+  return redactSecrets(text) !== text || textSpellsOutSecret(text);
+}
+
 export async function ingestNetworkReplyFile(root: string, name: string, artifacts: ArtifactStore, budget: number,
-  signal: AbortSignal, assertCurrent: () => void) {
+  signal: AbortSignal, assertCurrent: () => void,
+  staging?: { readonly expiresAt: number; readonly expected: BigIntStats }) {
   const check = () => { signal.throwIfAborted(); assertCurrent(); };
   check();
   if (isAbsolute(name)) throw unavailable();
@@ -100,6 +107,9 @@ export async function ingestNetworkReplyFile(root: string, name: string, artifac
   if (await realpath(root) !== root || await realpath(path) !== path) throw unavailable();
   const info = await lstat(path, { bigint: true });
   if (!info.isFile() || info.nlink !== 1n || info.size === 0n || info.size > BigInt(Math.min(budget, artifacts.maximumBlobBytes, networkReplyBytes))) throw unavailable();
+  const expected = staging?.expected;
+  if (expected && (expected.dev !== info.dev || expected.ino !== info.ino || expected.size !== info.size ||
+    expected.mtimeNs !== info.mtimeNs || expected.ctimeNs !== info.ctimeNs)) throw unavailable();
   check();
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
@@ -119,11 +129,10 @@ export async function ingestNetworkReplyFile(root: string, name: string, artifac
       offset += bytesRead;
     }
     await recheck();
-    let text: string | undefined;
-    try { text = new TextDecoder("utf-8", { fatal: true }).decode(content); } catch { /* Non-text media. */ }
-    if (text !== undefined && (redactSecrets(text) !== text || textSpellsOutSecret(text))) return;
+    if (replyContainsSecret(content)) return;
     const digest = createHash("sha256").update(content).digest("hex");
     const artifact = await artifacts.ingestFileHandle(handle, { expectedSize: content.length, fileName: basename(name),
+      ...(staging ? { expiresAt: staging.expiresAt } : {}),
       mimeType: workspaceMediaTypeForPath(name), signal, beforeFinalize: async snapshot => {
         if (snapshot.sha256 !== digest) throw unavailable();
         await recheck();

@@ -79,6 +79,7 @@ class SelectedKeyAgent extends BaseAgent {
 }
 
 const MAXIMUM_FILE_TRANSFER_BYTES = 64 * 1_024 * 1_024;
+const MAXIMUM_FILE_DELIVERY_BYTES = 100 * 1_024 * 1_024;
 const MAXIMUM_DIRECTORY_ENTRIES = 10_000;
 const MAXIMUM_DIRECTORY_DEPTH = 128;
 const MAXIMUM_PROCESS_ARGUMENT_BYTES = 256 * 1_024;
@@ -833,13 +834,24 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
 
   async read(request: RemoteFileReadRequest): Promise<Uint8Array> {
     const path = absoluteRemotePath(request.path);
+    const delivery = request.delivery;
+    if (delivery !== undefined) {
+      const relative = remotePath.relative(absoluteRemotePath(delivery.root), path);
+      if (!relative || relative === ".." || relative.startsWith("../") || request.allowTruncated || request.managedPiExecutable
+        || delivery.expected?.kind !== "file" || typeof delivery.assertCurrent !== "function") {
+        throw new RemoteSshError("INVALID_ARGUMENT", "Invalid file delivery authority.", false);
+      }
+      delivery.assertCurrent();
+    }
     const maximumBytes = boundedInteger(
       request.maximumBytes,
       "maximum file bytes",
       1,
-      fileTransferLimit(path, request.managedPiExecutable)
+      delivery ? MAXIMUM_FILE_DELIVERY_BYTES : fileTransferLimit(path, request.managedPiExecutable)
     );
     return this.withSftp(request.signal, async (sftp) => {
+      if (delivery && (await this.realpath(delivery.root, request.signal) !== delivery.root ||
+        await this.realpath(path, request.signal) !== path)) throw fileFailure();
       const info = await callbackOperation<Stats>(
         request.signal,
         (done) => sftp.lstat(path, done),
@@ -849,6 +861,12 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
         !info.isFile() || info.size < 0 ||
         (info.size > maximumBytes && request.allowTruncated !== true)
       ) throw fileFailure();
+      if (delivery) {
+        const current = statProjection(info);
+        if (current.size < 1 || current.size !== delivery.expected.size || current.modifiedAt !== delivery.expected.modifiedAt
+          || current.mode !== delivery.expected.mode || current.version !== delivery.expected.version) throw fileFailure();
+        delivery.assertCurrent();
+      }
       return new Promise<Uint8Array>((resolve, reject) => {
         const stream = sftp.createReadStream(path, request.allowTruncated === true
           ? { start: 0, end: maximumBytes - 1 }
@@ -872,7 +890,7 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
         stream.on("data", (chunk: Buffer | string) => {
           const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           bytes += value.byteLength;
-          if (bytes > maximumBytes) {
+          if (bytes > maximumBytes || delivery && bytes > info.size) {
             fail(fileFailure());
             return;
           }
@@ -881,6 +899,10 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
         stream.once("error", fail);
         stream.once("end", () => {
           if (settled) return;
+          if (delivery) {
+            if (bytes !== info.size) { fail(fileFailure()); return; }
+            try { delivery.assertCurrent(); } catch { fail(fileFailure()); return; }
+          }
           settled = true;
           cleanup();
           resolve(Buffer.concat(chunks, bytes));

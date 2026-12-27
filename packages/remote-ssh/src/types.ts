@@ -280,6 +280,8 @@ export interface RemoteFileReadRequest {
   readonly allowTruncated?: boolean;
   /** Internal transfer allowance for the staged SSH Pi release executable. */
   readonly managedPiExecutable?: true;
+  /** Service-local authority for one explicit, complete file card. Never serialized. */
+  readonly delivery?: { readonly root: string; readonly expected: RemoteFileStat; readonly assertCurrent: () => void };
   readonly signal?: AbortSignal;
 }
 

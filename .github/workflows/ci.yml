@@ -508,6 +508,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskModelGroupSwitchAction.test.tsx src/components/ErrorTailBanner.usage-limit.test.tsx src/components/error-tail-behavior.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/network.test.ts src/MobilePluginGroupContinuation.test.tsx -t 'plugin group continuation|changes an exact remote model source'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts src/task-sharing-home.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/file-delivery.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskSharingSession.test.tsx src/gateway.task-sharing.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/QueueStrip.test.tsx src/components/Timeline.viewport.test.tsx -t 'the Host participant'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts src/App.runtime-resource-command.test.tsx -t 'the Host participant'
@@ -522,6 +523,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/artifact-store.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/task-share-store.test.ts src/partner-network-plans.test.ts src/partner-network-store.test.ts src/partner-network-talk.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-sharing.e2e.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/file-delivery.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/components/CollaborationGoalPanel.runtime.test.tsx src/gateway.collaboration.test.ts src/components/RuntimeGovernanceSettings.test.tsx src/gateway.runtime-governance.test.ts
@@ -1147,7 +1149,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/config.test.ts
-          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'authenticates a dedicated paired key|authenticates through a real service-owned SSH agent endpoint|performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
+          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'authenticates a dedicated paired key|authenticates through a real service-owned SSH agent endpoint|performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection|limits the 100 MiB delivery|bounded atomic workspace file' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/remote-host-store.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/native-session-derivation.test.ts -t 'SSH checkout intent|persists remote checkout intent|native rewind with an exact generation|navigation receipt'

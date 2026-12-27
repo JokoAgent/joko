@@ -21693,6 +21693,7 @@ export class OperationalStore {
     readonly blob: BlobRef;
     readonly sessionId: string;
     readonly runId?: string;
+    readonly title?: string;
     readonly audioMetadata?: AudioArtifactMetadata;
   }): ArtifactRecord {
     return this.adoptSessionArtifactRecord(input);
@@ -21718,7 +21719,11 @@ export class OperationalStore {
           || (cover.metadata as { expiresAt?: unknown }).expiresAt !== undefined) throw new StoreError("Audio artwork must be a permanent Artifact in the same Session.");
       }
     }
-    const metadata = audio === undefined ? {} : { audio };
+    const title = input.title;
+    if (title !== undefined && (audio !== undefined || !title.trim() || title.length > 160 || /[\p{Cc}\p{Bidi_Control}]/u.test(title))) {
+      throw new StoreError("Artifact delivery title is invalid.");
+    }
+    const metadata = audio !== undefined ? { audio } : title !== undefined ? { title } : {};
     if (current.sessionId !== undefined) {
       if (current.sessionId !== input.sessionId || current.runId !== input.runId
         || operationBodyHash(current.metadata) !== operationBodyHash(metadata)) throw new StoreError("Artifact is already adopted with different ownership or metadata.");

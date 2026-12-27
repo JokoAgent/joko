@@ -16,6 +16,7 @@ import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { groupAssistantContext, readAssistantMessages } from "./partner-network-assistant-context.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { ArtifactStore } from "./artifact-store.js";
+import { FileDelivery } from "./file-delivery.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { CredentialVault } from "./credential-vault.js";
 import { PartnerNetworkHost, parsePartnerNetworkInvitation } from "./partner-network-host.js";
@@ -2382,6 +2383,65 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.host.settle(receipt, actor.ownerId).status).toBe("completed");
     expect(await readNotices()).toEqual(notices);
   });
+
+  it("settles only committed deliver_files receipts from the original group turn and restricts a guest to changed files", async () => {
+    const f = await fixture({ withPlanWorkspaces: true, adapterKind: "pi" });
+    const actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    const deliveries = new FileDelivery({ store: f.store, artifacts: f.artifacts, redact: value => value,
+      remote: async () => { throw new Error("Local execution expected."); },
+      captureOwner: () => { throw new Error("Unexpected device owner."); },
+      group: (...args) => f.network.captureFileDelivery(...args) });
+    const failures: string[] = [], successes: string[] = [];
+    let guest = false;
+    f.adapter.groupReply = async context => {
+      try {
+        const { sessionId } = context;
+        const root = context.target.workspaceRoot;
+        const active = f.store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"] })[0]!;
+        const invoke = async (path: string) => {
+          const hash = createHash("sha256").update(active.id + path).digest("hex");
+          const result = await deliveries.callTool("deliver_files", { files: [{ path }] }, context.signal, {
+            sessionId, targetId: context.target.id, generation: f.store.getSession(sessionId).descriptor.binding.generation,
+            providerGeneration: 1, localProductScope: true, assertCurrent() {}, assertNativeRoot() {},
+            requestIdentity: hash, requestBodyHash: hash, normalizeResultForStorage: value => value,
+            inputQueueItem: { id: active.id, runId: active.runId, attemptId: active.attemptId! }
+          });
+          if (!result.isError) successes.push(path);
+        };
+        const path = guest ? "guest.ts" : "owner.ts";
+        await writeFile(join(root, path), guest ? "Guest code" : "Original code");
+        if (guest) await invoke("owner.ts").catch(() => { failures.push("denied previous"); });
+        await invoke(path);
+        await invoke(path);
+        await writeFile(join(root, path), "A replacement after delivery");
+        // Text and tool output alone cannot authorize an additional file.
+        await context.emit({ type: "tool_result", callId: "untrusted", name: "deliver_files",
+          output: JSON.stringify({ ok: true, files: [{ name: "untouched.ts" }] }), isError: false });
+      } catch (error) { failures.push(String(error)); }
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "The result is attached." }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    };
+    const read = async (name: string) => {
+      const message = f.host.storage.messages(f.room.id).filter(row => row.authorId === actor.id).at(-1)!;
+      expect(message.attachments.map(item => item.name)).toEqual([name]);
+      const result = await f.foreign.media(create(contract.MediaPartnerNetworkRequestSchema,
+        { roomId: f.room.id, joinId: f.joined.joinId, action: "read", mediaId: message.attachments[0]!.id }), authority());
+      return new TextDecoder().decode(result.data);
+    };
+    await f.owner.sendPartnerNetwork({ operationId: "explicit-output", roomId: f.room.id, text: "Send the code", mentions: [actor.id] });
+    await f.network.tick(); await finished(f);
+    expect(failures).toEqual([]);
+    expect(await read("owner.ts")).toBe("Original code");
+    guest = true;
+    const changed = vi.spyOn(f.planWorkspaces!, "changedFiles").mockResolvedValue(["guest.ts"]);
+    await f.manage("set-access", actor.id, "tools");
+    await f.foreignSend("Send my code");
+    await f.network.tick(); await finished(f);
+    expect(failures).toEqual(["denied previous"]);
+    expect(changed.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(successes).toEqual(["owner.ts", "owner.ts", "guest.ts", "guest.ts"]);
+    expect(await read("guest.ts")).toBe("Guest code");
+  }, 20_000);
 
   it("delivers linked reply files once through the original group and never grants guest access to preexisting Home files", async () => {
     const f = await fixture({ withPlanWorkspaces: true });
