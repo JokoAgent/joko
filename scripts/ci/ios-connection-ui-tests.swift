@@ -1680,6 +1680,7 @@ final class JokoConnectionUITests: XCTestCase {
         typealias Line = (text: String, candidates: [String], frame: CGRect)
         let xScale = bounds.width / CGFloat(image.width)
         let yScale = bounds.height / CGFloat(image.height)
+        var recognitionErrors: [String] = []
         func recognize(_ region: CGRect, fast: Bool = false) -> [Line] {
             let crop = region.integral.intersection(pixels)
             guard !crop.isEmpty, let part = image.cropping(to: crop) else { return [] }
@@ -1690,7 +1691,11 @@ final class JokoConnectionUITests: XCTestCase {
             request.customWords = ["protected-reading", "PDF Document", "Save to Files", "Markup"]
             request.minimumTextHeight = 0.008
             do { try VNImageRequestHandler(cgImage: part).perform([request]) }
-            catch { return [] }
+            catch {
+                let failure = error as NSError
+                recognitionErrors.append("\(fast ? "fast" : "accurate") \(failure.domain) \(failure.code)")
+                return []
+            }
             return (request.results ?? []).compactMap { observation -> Line? in
                 let texts = observation.topCandidates(5).map { $0.string.trimmingCharacters(in: .whitespacesAndNewlines) }
                 guard let first = texts.first else { return nil }
@@ -1701,7 +1706,11 @@ final class JokoConnectionUITests: XCTestCase {
                 return (first, texts, frame)
             }
         }
-        let lines = recognize(pixels)
+        // The accurate recognizer can return no observations on the compact
+        // sheet. Retry that same capture with Vision's fast recognizer. Both
+        // captures still need the exact title, type and complete activity row.
+        let accurateLines = recognize(pixels)
+        let lines = accurateLines.isEmpty ? recognize(pixels, fast: true) : accurateLines
         func exactHeadings(_ observations: [Line]) -> [CGRect] {
             observations.compactMap { line -> CGRect? in
                 guard line.frame.minY > bounds.midY, line.frame.maxY < bounds.minY + bounds.height * 0.8,
@@ -1722,7 +1731,7 @@ final class JokoConnectionUITests: XCTestCase {
             headers = exactHeadings(recognize(region))
             if headers.isEmpty { headers = exactHeadings(recognize(region, fast: true)) }
         }
-        stage = "file-heading (lines \(lines.count), types \(documents.count), exact \(headers.count))"
+        stage = "file-heading (accurate \(accurateLines.count), lines \(lines.count), types \(documents.count), exact \(headers.count), errors \(recognitionErrors))"
         guard headers.count == 1, let header = headers.first else { return nil }
         stage = "file-type"
         guard let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.midY > header.midY
