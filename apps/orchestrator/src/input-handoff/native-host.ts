@@ -116,7 +116,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
   async checkSecureInputTarget(target: ComputerSecureInputTarget, signal: AbortSignal, assertCurrent: () => void): Promise<boolean> {
     const host = this.#host;
-    if (host === undefined || host.idleOnly) return false;
+    if (host === undefined || host.idleOnly) throw unavailable();
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     // The secure-only field query uses the same Main mailbox and sends no input value.
     const raw = await this.#call(host, Method.FOCUSED_FIELD, {

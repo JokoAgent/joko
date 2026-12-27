@@ -221,12 +221,18 @@ it("retires an old Main mailbox without allowing its late completion to touch th
   await expect(value).resolves.toBe("granted");
 });
 
+it.each(["win32", "linux"])("does not mistake an idle-only %s mailbox for a plain field verdict", async platform => {
+  const f = fixture(platform);
+  await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+  await expect(f.host.checkSecureInputTarget({ pid: 80 }, new AbortController().signal, () => {})).rejects.toThrow("unavailable");
+});
+
 it("admits the secure field read only on its original Main mailbox and discards a cancelled receipt", async () => {
   const f = fixture();
   const signal = new AbortController();
   const target = { pid: 80, point: { x: -10, y: 24 } };
   const assertCurrent = vi.fn();
-  await expect(f.host.checkSecureInputTarget(target, signal.signal, assertCurrent)).resolves.toBe(false);
+  await expect(f.host.checkSecureInputTarget(target, signal.signal, assertCurrent)).rejects.toThrow("unavailable");
   const { hostGeneration } = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
   const scope = { hostInstanceId: f.registration.hostInstanceId, hostGeneration };
   const poll = async () => (await f.client.pollNativeInputHandoffCommand(scope, { headers: f.headers })).command!;
@@ -240,6 +246,13 @@ it("admits the secure field read only on its original Main mailbox and discards 
   expect((await complete(command.commandId)).accepted).toBe(true);
   await expect(pending).resolves.toBe(true);
   expect(assertCurrent).toHaveBeenCalledTimes(4);
+
+  const plain = f.host.checkSecureInputTarget(target, signal.signal, assertCurrent);
+  const plainCommand = await poll();
+  expect((await f.client.admitNativeInputHandoffCommand({ ...scope, commandId: plainCommand.commandId }, { headers: f.headers })).current).toBe(true);
+  await f.client.completeNativeInputHandoffCommand({ ...scope, commandId: plainCommand.commandId,
+    success: true, payload: Buffer.from("false") }, { headers: f.headers });
+  await expect(plain).resolves.toBe(false);
 
   const cancelled = f.host.checkSecureInputTarget({ pid: 80 }, signal.signal, assertCurrent);
   const rejected = expect(cancelled).rejects.toThrow("unavailable");

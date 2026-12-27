@@ -83,5 +83,14 @@ struct MacOSInputWindowOwnershipFixture {
     precondition(protection(roles: nested, parentOverrides: [2: 1]) == nil)
     precondition(protection(roles: Array(repeating: kAXGroupRole, count: 66) + [kAXApplicationRole]) == nil)
     print("Recognized the protected ancestor beyond two parents and required a readable application root for plain text.")
+
+    let field = AXUIElementCreateApplication(pid)
+    precondition(handoffTargetProtection(nil, pid: pid, owner: { _ in pid }, classify: { _ in false }) == nil)
+    precondition(handoffTargetProtection(field, pid: pid, owner: { _ in nil }, classify: { _ in false }) == nil)
+    precondition(handoffTargetProtection(field, pid: pid, owner: { _ in pid + 1 }, classify: { _ in false }) == nil)
+    precondition(handoffTargetProtection(field, pid: pid, owner: { _ in pid }, classify: { _ in nil }) == nil)
+    precondition(handoffTargetProtection(field, pid: pid, owner: { _ in pid }, classify: { _ in true }) == true)
+    precondition(handoffTargetProtection(field, pid: pid, owner: { _ in pid }, classify: { _ in false }) == false)
+    print("Required an owned accessibility element and a definite secure field verdict.")
   }
 }

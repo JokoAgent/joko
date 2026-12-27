@@ -476,12 +476,18 @@ func handoffWithPageAccess(_ request: [String: Any], read: () -> [String: Any]) 
   let app = AXUIElementCreateApplication(pid)
   handoffPrepare(app)
   guard handoffResolveWindow(app, request) != nil else { return ["error": "target_gone"] }
+  func originalProcess() -> Bool {
+    guard let current = NSRunningApplication(processIdentifier: pid), !current.isTerminated else { return false }
+    return handoffPageLaunchTime(current) == launchTime
+  }
+  guard originalProcess() else { return ["error": "target_gone"] }
   if handoffBool(app, handoffPageAttribute) == true { return read() }
   // The host can restore this exact process if the command is retired mid-read.
   FileHandle.standardOutput.write(Data("page_access \(launchTime)\n".utf8))
   guard AXUIElementSetAttributeValue(app, handoffPageAttribute as CFString, kCFBooleanTrue) == .success else { return read() }
-  defer { AXUIElementSetAttributeValue(app, handoffPageAttribute as CFString, kCFBooleanFalse) }
+  defer { if originalProcess() { AXUIElementSetAttributeValue(app, handoffPageAttribute as CFString, kCFBooleanFalse) } }
   usleep(180000)
+  guard originalProcess(), handoffResolveWindow(app, request) != nil else { return ["error": "target_gone"] }
   return read()
 }
 func handoffRestorePageAccess(_ request: [String: Any]) -> [String: Any] {
@@ -619,17 +625,14 @@ func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
   AXUIElementSetMessagingTimeout(app, 0.5)
   var element: AXUIElement?
   if let rawPoint = request["point"] {
-    guard let point = handoffNumbers(rawPoint, count: 2) else { return ["secure": false] }
-    var hit: AXUIElement?
+    guard let point = handoffNumbers(rawPoint, count: 2) else { return ["error": "unavailable"] }
     let x = Float(point[0]), y = Float(point[1])
-    var owner: pid_t = 0
-    if x.isFinite, y.isFinite, AXUIElementCopyElementAtPosition(app, x, y, &hit) == .success,
-      let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid { element = hit }
+    guard x.isFinite, y.isFinite, AXUIElementCopyElementAtPosition(app, x, y, &element) == .success
+      else { return ["error": "unavailable"] }
   } else {
     element = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute))
   }
-  guard let element = element else { return ["secure": false] }
-  guard let secure = handoffSecureClassification(element) else { return ["error": "focus_failed"] }
+  guard let secure = handoffTargetProtection(element, pid: pid) else { return ["error": "unavailable"] }
   return ["secure": secure]
 }
 func handoffWindowList(_ request: [String: Any]) -> [String: Any] {

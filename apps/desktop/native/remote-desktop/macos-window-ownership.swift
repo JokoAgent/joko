@@ -94,6 +94,16 @@ func handoffSecureClassification(_ element: AXUIElement,
   return nil
 }
 
+func handoffTargetProtection(_ element: AXUIElement?, pid: Int32,
+  owner: (AXUIElement) -> Int32? = { target in
+    var actual: pid_t = 0
+    return AXUIElementGetPid(target, &actual) == .success ? actual : nil
+  },
+  classify: (AXUIElement) -> Bool? = { handoffSecureClassification($0) }) -> Bool? {
+  guard let element, owner(element) == pid else { return nil }
+  return classify(element)
+}
+
 func handoffControlFingerprint(_ labels: [String], textField: Bool, secure: Bool?) -> String {
   let identity = labels.joined(separator: "|")
   guard textField else { return identity }
