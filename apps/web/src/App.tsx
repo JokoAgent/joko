@@ -70,6 +70,7 @@ import { createInspectorTurnReviewRequest, type InspectorTurnReviewRequest } fro
 import { activateDetachedInspectorWindow } from "./components/inspector-detach.js";
 import { requestWorkspaceDocumentLeave } from "./workspace-document-lifecycle.js";
 import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-new-session-submission.js";
+import { useViewedWorkerAttention, workerPaneOwner, type WorkerAttentionReceipts } from "./use-viewed-worker-attention.js";
 import { ordinaryViewedTask, useViewedTaskAttention } from "./use-viewed-task-attention.js";
 import type { FirstInputAcceptance, RegionCaptureTaskAttachment } from "./new-session-flow.js";
 import {
@@ -119,6 +120,7 @@ import {
   sessionAttentionAcknowledgementKey,
   sidebarAttentionReadKey,
   sidebarOwnerLayoutFor,
+  ordinaryActiveTask,
   viewerAttentionCursorWhenHistoryReady
 } from "./sidebar-layout.js";
 import type { RunAction } from "./components/types.js";
@@ -230,6 +232,7 @@ const JOKO_PRODUCT_FEEDBACK_URL = "https://github.com/JokoAgent/joko/issues/new"
 const JOKO_DOCUMENTATION_URL = "https://github.com/JokoAgent/joko";
 
 interface ActiveTimelineHistory {
+  readonly workerOwner?: string;
   readonly ownerKey?: string;
   readonly sourceVersion?: string;
   readonly sessionId: string;
@@ -1025,7 +1028,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       && state.route.serverId !== state.activeProfile?.serverId) return undefined;
     const sessionId = state.route.sessionId;
     if (sessionId !== undefined) return sessionForTaskRoute(state, sessionId);
-    return [...state.snapshot.sessions].filter((session) => !session.archived && !session.hidden).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)[0];
+    return state.snapshot.sessions.filter(ordinaryActiveTask).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)[0];
   }, [state]);
   const activeTaskPaneScope = activeSession !== undefined && state.activeProfile !== undefined
     ? JSON.stringify([state.route.kind, state.activeProfile.serverId, state.activeProfile.id, state.connectionGeneration,
@@ -1100,7 +1103,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     && !state.snapshot.sessions.some((session) => session.id === lastRuntimeSessionIdRef.current)) {
     lastRuntimeSessionIdRef.current = undefined;
   }
-  const nativeTaskStatusVisibleSessionIds = useMemo(() => {
+  const visibleTaskPaneSessionIds = useMemo(() => {
     if (state.route.kind !== "session" && state.route.kind !== "files") return [];
     if (state.route.kind === "session" && sessionSplitLayout.root !== undefined && activeSession?.archived !== true && !directedBackgroundTask) {
       return visibleSplitTasks !== undefined && visibleSplitTasks.scope === activeTaskPaneScope ? visibleSplitTasks.sessionIds : [];
@@ -1453,6 +1456,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       return { owner: current.owner, cursors };
     });
   });
+  const workerReceipts = useMemo<WorkerAttentionReceipts>(() => new Map(), [connectionOwner]);
+  const activeWorkerOwner = workerPaneOwner(connectionOwner, activeSession);
   const durableAttention = viewedTaskAttention.available && activeSession !== undefined && ordinaryViewedTask(activeSession)
     && (state.route.kind === "files" || state.route.kind === "session" && !state.route.partnerId && !state.route.backgroundExtensionId);
   const readingView = activeSession && activeChatExposed && sidebarReadOwner
@@ -1465,6 +1470,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   if (readingEntry.view !== readingView) setReadingEntry({ view: readingView, mark: manualMark });
   const heldUnread = manualMark !== undefined && readingEntry.view === readingView && readingEntry.mark !== manualMark;
   const attentionThroughCursor = activeSession !== undefined && !heldUnread
+    && !activeSession.collaborationWorker && !activeSession.pairedWorkerOrigin
     && (state.connectionState === "connected" || durableAttention && state.connectionState === "offline")
     && activeChatExposed
     && activeBackend?.capabilities.get("session.attention")?.supported === true
@@ -1626,10 +1632,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const state = controllerRef.current.state;
     const selected = sessionForTaskRoute(state, sessionId);
     const ownerKey = timelineHistoryOwnerKey(state.activeProfile, generation, sessionId, selected?.generation ?? 0n, historyRevision);
+    const workerOwner = workerPaneOwner(authenticatedConnectionKey(state), selected);
     const sourceVersion = JSON.stringify([selected?.updatedAt, selected?.activeRunId, selected?.state]);
     const cached = reset && ownerKey ? timelineHistoryCacheRef.current.get(ownerKey) : undefined;
     const requestId = ++timelineHistoryRequestIdRef.current;
-    if (allowCached && cached && cached.sourceVersion === sourceVersion && selected?.activeRunId === undefined
+    if (allowCached && cached && cached.workerOwner === workerOwner && cached.sourceVersion === sourceVersion && selected?.activeRunId === undefined
       && selected?.state !== "running" && selected?.state !== "waiting" && selected?.state !== "retrying") {
       setTimelineHistory({ ...cached, loading: false }); return;
     }
@@ -1675,6 +1682,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
           generation,
           historyRevision,
           ownerKey,
+          workerOwner,
           sourceVersion,
           items: reset ? mergeTimelineWindows(page.items, current.items) : mergeTimelineWindows(current.items, page.items),
           ...(nextBeforeCursor === undefined ? {} : { nextBeforeCursor }),
@@ -1704,7 +1712,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     // A reconnect can precede replay of the Session descriptor. Its old
     // source version is not evidence that the cached transcript is current.
     void requestTimelineHistoryPage(activeSession.id, state.snapshot.generation, activeTimelineHistoryRevision, undefined, true, stayedConnected);
-  }, [activeSession?.id, activeSession?.generation, activeTimelineHistoryRevision, requestTimelineHistoryPage, state.connectionState,
+  }, [activeSession?.id, activeSession?.generation, activeTimelineHistoryRevision, activeWorkerOwner, requestTimelineHistoryPage, state.connectionState,
     state.snapshot.generation, state.activeProfile?.id, state.activeProfile?.serverId, state.activeProfile?.origin]);
 
   const recentActiveTimeline = activeSession === undefined ? EMPTY_TIMELINE : state.snapshot.timelineBySession.get(activeSession.id) ?? EMPTY_TIMELINE;
@@ -1714,6 +1722,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     && timelineHistory.historyRevision === activeTimelineHistoryRevision
     ? timelineHistory
     : undefined;
+  useViewedWorkerAttention(controller, activeSession, activeHistory,
+    documentForeground && activeSession !== undefined && activeHistory?.workerOwner === activeWorkerOwner
+      && visibleTaskPaneSessionIds.includes(activeSession.id), workerReceipts);
   useEffect(() => {
     const pending = pendingDesktopDeepLinkDelivery;
     if (pending === undefined || desktopDeepLinkRendererOccurrenceRef.current !== pending.rendererOccurrence) return;
@@ -1945,7 +1956,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const { session, commandFocus } = renameRequest;
     if (!commandFocus) return session;
     if (!hasTaskCommandOwner || !shortcutAvailableInWindow("rename-task") || source.isMachineRouteHandoffPending?.()
-      || source.state.navigationRevision !== renameRequest.navigationRevision || !nativeTaskStatusVisibleSessionIds.includes(session.id)) return;
+      || source.state.navigationRevision !== renameRequest.navigationRevision || !visibleTaskPaneSessionIds.includes(session.id)) return;
     const live = focusedCommandTask(source.state, commandFocus);
     if (!live || live.targetId !== session.targetId || live.backendId !== session.backendId || live.name !== session.name) return;
     return session;
@@ -1956,7 +1967,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   }, [renameRequest, renameSession]);
   const taskShortcutOwners = ".browser-canvas, .remote-browser__viewport, [role=menu], [role=dialog], [role=listbox]";
   const taskCommand = (id: "open-task-new-window" | "copy-session-link" | "rename-task" | "focus-composer", focus: TaskCommandFocus | undefined) => {
-    if (!hasTaskCommandOwner || !focus || !nativeTaskStatusVisibleSessionIds.includes(focus.sessionId)
+    if (!hasTaskCommandOwner || !focus || !visibleTaskPaneSessionIds.includes(focus.sessionId)
       || !shortcutAvailableInWindow(id)) return;
     const task = focusedCommandTask(state, focus);
     if (!task) return;
@@ -3448,8 +3459,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const paneKey = splitOwnerId !== undefined && splitOwnerRef.current === splitOwnerId
       ? sessionSplitPanes(sessionSplitLayout.root).find((pane) => pane.sessionId === sessionId)?.key
       : undefined;
+    const session = state.snapshot.sessions.find(candidate => candidate.id === sessionId);
     return <SplitSessionPaneHost
-      key={sessionId}
+      key={workerPaneOwner(connectionOwner, session) ?? sessionId}
+      foregroundVisible={documentForeground && visibleTaskPaneSessionIds.includes(sessionId)}
+      workerReceipts={workerReceipts}
       controller={controller}
       sessionId={sessionId}
       allowSplitMessageDelete={paneKey !== undefined}
@@ -3515,7 +3529,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       {window.jokoDesktop?.capabilities.includes("native.taskStatus") === true && <NativeTaskStatusBridge
         controller={controller}
         ownsProjection={!auxiliaryApplicationWindow}
-        visibleSessionIds={nativeTaskStatusVisibleSessionIds}
+        visibleSessionIds={visibleTaskPaneSessionIds}
       />}
       <DesktopRemoteDesktopStatus t={t} />
       {desktopTaskHistory && <div className="desktop-task-visit-controls">
@@ -3533,7 +3547,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         onFocusCapture={extensionViewCommands.capture} />}
       {extensionViewCommands.modal}
       {(formalFilesMode || settingsRoute) && renderTaskPalette((_profile, snapshot) =>
-        snapshot.sessions.filter(session => !session.archived && !session.hidden && session.derivationOrigin?.sideChat !== true)
+        snapshot.sessions.filter(ordinaryActiveTask)
       )}
       {!auxiliaryApplicationWindow && <ShortcutHelpDialog key={connectionOwner} overrides={shortcutOverrides} t={t} onCustomize={() => {
         const source = window.location.hash;
@@ -4123,9 +4137,11 @@ function sessionForTaskRoute(state: ControllerState, sessionId: string): Session
   return scoped.session;
 }
 
-function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, onSplitMessageForkOpened, navigationOpen, t, runAction, onOpenNavigation, onRename, onManageTaskTags, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, onOpenTurnReview }: {
+function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, workerReceipts, allowSplitMessageDelete, onSplitMessageForkOpened, navigationOpen, t, runAction, onOpenNavigation, onRename, onManageTaskTags, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, onOpenTurnReview }: {
   readonly controller: AppController;
   readonly sessionId: string;
+  readonly foregroundVisible: boolean;
+  readonly workerReceipts: WorkerAttentionReceipts;
   readonly allowSplitMessageDelete: boolean;
   readonly onSplitMessageForkOpened?: (completion: MessageForkCompletion) => void;
   readonly navigationOpen: boolean;
@@ -4186,13 +4202,14 @@ function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, 
     if (session === undefined || connectionState !== "connected") return;
     void requestPage(undefined, true);
   }, [connectionState, historyRevision, requestPage, session?.id]);
-  if (session === undefined) return null;
   const recent = snapshot.timelineBySession.get(sessionId) ?? EMPTY_TIMELINE;
   const currentHistory = history?.sessionId === sessionId
     && history.generation === snapshot.generation
     && history.historyRevision === historyRevision
     ? history
     : undefined;
+  useViewedWorkerAttention(controller, session, currentHistory, foregroundVisible, workerReceipts);
+  if (session === undefined) return null;
   const timeline = currentHistory?.items === undefined ? recent : mergeTimelineWindows(recent, currentHistory.items);
   const target = snapshot.targets.find((candidate) => candidate.id === session.targetId);
   const backend = snapshot.backends.find((candidate) => candidate.id === session.backendId);

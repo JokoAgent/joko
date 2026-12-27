@@ -439,6 +439,9 @@ describe("sidebar task sorting", () => {
     expect(retrySessionAttentionAcknowledgement(new Error("transport reset"))).toBe(true);
     expect(retrySessionAttentionAcknowledgement({ code: "revision_conflict" })).toBe(false);
     expect(retrySessionAttentionAcknowledgement({ code: "generation_mismatch" })).toBe(false);
+    for (const code of [Code.PermissionDenied, Code.Unauthenticated, Code.NotFound, Code.FailedPrecondition, "permission_denied"]) {
+      expect(retrySessionAttentionAcknowledgement({ code })).toBe(false);
+    }
     expect(sessionAttentionAcknowledgementRetryDelayMs(1)).toBe(250);
     expect(sessionAttentionAcknowledgementRetryDelayMs(2)).toBe(500);
     expect(sessionAttentionAcknowledgementRetryDelayMs(99)).toBe(4_000);

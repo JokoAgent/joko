@@ -6,6 +6,7 @@ export interface CachedTimelineHistory {
   readonly historyRevision: bigint;
   readonly ownerKey?: string;
   readonly sourceVersion?: string;
+  readonly workerOwner?: string;
   readonly items: readonly TimelineItemView[];
   readonly nextBeforeCursor?: TimelineHistoryCursorView;
   readonly initialized: boolean;

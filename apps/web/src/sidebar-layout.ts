@@ -1,5 +1,5 @@
 import { Code } from "@connectrpc/connect";
-import { taskInboxSections, type TaskInboxSection } from "@joko/contracts";
+import { matchesTaskListStatus, taskInboxSections, type TaskInboxSection } from "@joko/contracts";
 import type { InteractionView, SessionView, TargetView, TimelineHistoryCursorView } from "./model.js";
 
 export type SidebarGroupBy = "project" | "flat";
@@ -160,6 +160,12 @@ export function retrySessionAttentionAcknowledgement(error: unknown): boolean {
     : "";
   return !new Set([
     String(Code.Aborted),
+    String(Code.PermissionDenied),
+    String(Code.Unauthenticated),
+    String(Code.NotFound),
+    String(Code.FailedPrecondition),
+    "permission_denied",
+    "unauthenticated",
     "revision_conflict",
     "generation_mismatch",
     "invalid_state_transition",
@@ -727,8 +733,14 @@ export function advanceSidebarViewedPriority(
   return state;
 }
 
+export function ordinaryActiveTask(session: SessionView): boolean {
+  return !session.hidden && !session.derivationOrigin?.sideChat && matchesTaskListStatus(session, "active", "list");
+}
+
 export function viewerAttentionCursor(session: SessionView): TimelineHistoryCursorView | undefined {
   const attention = session.attention;
+  if ((session.collaborationWorker || session.pairedWorkerOrigin)
+    && (attention?.kind !== "done" || attention.manualUnread)) return undefined;
   return attention?.unread === true && attention.kind !== "error"
     ? attention.attentionCursor
     : undefined;

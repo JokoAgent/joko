@@ -53,6 +53,135 @@ afterEach(async () => {
   else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
 
+describe("visible Worker attention", () => {
+  const local = { ...session("worker-local"), collaborationWorker: true };
+  const incoming = { ...session("worker-incoming"),
+    pairedWorkerOrigin: { deviceName: "Lead PC", leadTitle: "Owner", released: false } };
+  const fixture = (sessions: readonly SessionView[], connectionGeneration = 1): ControllerState => {
+    const base = connectedState({ route: { kind: "session", sessionId: local.id }, sessions });
+    const profile = { ...base.activeProfile!, serverId: "worker-attention" };
+    return { ...base, profiles: [profile], activeProfile: profile, connectionGeneration,
+      snapshot: { ...base.snapshot, generation: 5n,
+        backends: [{ id: "backend", name: "Pi", version: "1", health: "healthy",
+          capabilities: new Map([["session.attention", { name: "session.attention", supported: true, options: [] }]]) }] } };
+  };
+  beforeEach(() => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1600);
+    writeSessionSplitLayout("worker-attention", addSessionSplit({}, incoming.id, local.id, "right"));
+  });
+  afterEach(() => { writeSessionSplitLayout("worker-attention", {}); });
+
+  it("only reads completed Workers in foreground panes, including the paired secondary and excluding the hidden route", async () => {
+    const acknowledgeSessionAttention = vi.fn(async () => undefined);
+    const view = renderApp(fixture([local, incoming]), { acknowledgeSessionAttention });
+    await view.render();
+    const peer = view.container.querySelector<HTMLElement>('[data-session-split-pane="worker-incoming"]')!;
+    await act(async () => { peer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(345);
+    await act(async () => { window.dispatchEvent(new Event("resize")); window.dispatchEvent(new Event("blur")); });
+    const state = fixture([{ ...local, attention: attention("done", 12n) }, { ...incoming, attention: attention("done", 18n) }]);
+    await view.render(state);
+    expect(view.container.querySelector('[data-session-split-pane="worker-local"]')).toBeNull();
+    expect(view.container.querySelector('[data-session-split-pane="worker-incoming"]')).toBeTruthy();
+    expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith(incoming.id, attention("done", 18n).attentionCursor);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1600);
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(acknowledgeSessionAttention).toHaveBeenLastCalledWith(local.id, attention("done", 12n).attentionCursor);
+    await view.render(fixture([{ ...local, attention: attention("awaiting", 19n) }, { ...incoming, attention: attention("error", 20n) }]));
+    await view.render(fixture([{ ...local, attention: { ...attention("done", 21n), manualUnread: true } },
+      { ...incoming, attention: attention("awaiting", 22n) }]));
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the reconnected pane history and ignores both late replies from the previous connection", async () => {
+    const first = deferred<Awaited<ReturnType<AppController["loadSessionTimelinePage"]>>>();
+    const next = deferred<Awaited<ReturnType<AppController["loadSessionTimelinePage"]>>>();
+    let page = first;
+    const loadSessionTimelinePage = vi.fn(() => page.promise);
+    const acknowledgeSessionAttention = vi.fn(async () => undefined);
+    const tasks = [{ ...local, attention: attention("done", 12n) }, { ...incoming, attention: attention("done", 18n) }];
+    const view = renderApp(fixture(tasks), { acknowledgeSessionAttention, loadSessionTimelinePage });
+    await view.render();
+    expect(loadSessionTimelinePage).toHaveBeenCalledTimes(2);
+    page = next;
+    await view.render(fixture(tasks, 2));
+    await act(async () => { first.resolve({ items: [] }); });
+    expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+    expect(loadSessionTimelinePage).toHaveBeenCalledTimes(4);
+    await act(async () => { next.resolve({ items: [] }); });
+    expect(acknowledgeSessionAttention).toHaveBeenCalledWith(local.id, tasks[0]!.attention.attentionCursor);
+    expect(acknowledgeSessionAttention).toHaveBeenCalledWith(incoming.id, tasks[1]!.attention.attentionCursor);
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries transport failures only for the visible current cursor and never retries a conflict", async () => {
+    vi.useFakeTimers();
+    const acknowledgeSessionAttention = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("network"))
+      .mockRejectedValueOnce({ code: "revision_conflict" }).mockRejectedValueOnce(new Error("network"));
+    const view = renderApp(fixture([local, { ...incoming, attention: attention("done", 18n) }]), { acknowledgeSessionAttention });
+    await view.render();
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(2);
+    await view.render(fixture([local, { ...incoming, attention: attention("done", 20n) }]));
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(3);
+    await act(async () => { window.dispatchEvent(new Event("blur")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps background or shared views and absent capabilities from sending Worker receipts", async () => {
+    const acknowledgeSessionAttention = vi.fn(async () => undefined);
+    const tasks = [{ ...local, attention: attention("done", 26n) }, { ...incoming, attention: attention("done", 27n) }];
+    const state = fixture(tasks);
+    const view = renderApp({ ...state, snapshot: { ...state.snapshot, backends: [] } }, { acknowledgeSessionAttention });
+    await view.render();
+    await view.render({ ...state, taskSource: { kind: "joined", homeProfileId: "home", homeServerId: "server",
+      homeOrigin: "https://home.invalid", joinId: "join", remoteServerId: "worker-attention", shareId: "share",
+      memberId: "member", sessionId: local.id, generation: 1n, memberGeneration: 1n } });
+    await view.render({ ...state, connectionState: "offline" });
+    expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+    await view.render(fixture(tasks, 2));
+    expect(acknowledgeSessionAttention).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires the replacement runtime to supply its own transcript and keeps failures unread", async () => {
+    const old = deferred<Awaited<ReturnType<AppController["loadSessionTimelinePage"]>>>();
+    const next = deferred<Awaited<ReturnType<AppController["loadSessionTimelinePage"]>>>();
+    let peer = old;
+    const loadSessionTimelinePage = vi.fn<AppController["loadSessionTimelinePage"]>(
+      async id => id === incoming.id ? peer.promise : { items: [] });
+    const acknowledgeSessionAttention = vi.fn(async () => undefined);
+    const done = { ...incoming, attention: attention("done", 21n) };
+    const view = renderApp(fixture([local, done]), { acknowledgeSessionAttention, loadSessionTimelinePage });
+    await view.render();
+    peer = next;
+    await view.render(fixture([local, { ...done, generation: 4n }]));
+    await act(async () => { old.resolve({ items: [] }); });
+    expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+    await act(async () => { next.reject(new Error("not available")); });
+    expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+    expect(loadSessionTimelinePage.mock.calls.filter(([id]) => id === incoming.id)).toHaveLength(2);
+  });
+
+  it("selects only ordinary active tasks on an implicit task route and preserves explicit history", async () => {
+    writeSessionSplitLayout("worker-attention", {});
+    const released = { ...incoming, pinned: true, pairedWorkerOrigin: { ...incoming.pairedWorkerOrigin, released: true } };
+    const state = fixture([released, { ...local, pinned: true }, session("ordinary")]);
+    const view = renderApp({ ...state, route: { kind: "session" } });
+    await view.render();
+    expect(view.container.querySelector('[data-session-split-pane="ordinary"]')).toBeTruthy();
+    await view.render({ ...state, route: { kind: "session", sessionId: released.id } });
+    expect(view.container.querySelector('[data-session-split-pane="worker-incoming"]')).toBeTruthy();
+  });
+});
+
 describe("Desktop system handoff App boundary", () => {
   it("releases the palette before pinning the original split task once and rejects a different focused pane", async () => {
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
