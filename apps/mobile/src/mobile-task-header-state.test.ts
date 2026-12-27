@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { QueueControlSchema, QueueDispatchState, SessionSchema } from "@joko/contracts";
+import { QueueControlSchema, QueueDispatchState, SessionPairedWorkerOriginSchema, SessionSchema } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { mobileTaskHeaderLayout, mobileTaskHeaderTitleWidth } from "./mobile-task-header-layout";
 import { mobileTaskHeaderNotice } from "./mobile-task-header-notice";
@@ -21,7 +21,16 @@ it("prioritizes current queue, collaboration and archive notices and excludes an
     dispatchState: QueueDispatchState.PAUSED });
   const input = { status: "connected" as const, session, pendingCount: 0, role: "worker" as const, queueControls: [control], locale: "en" as const };
   expect(mobileTaskHeaderNotice(input)).toBe("3 queued");
-  control.queuedItemCount = 0n; expect(mobileTaskHeaderNotice(input)).toBe("Collaboration worker");
+  session.pairedWorkerOrigin = create(SessionPairedWorkerOriginSchema, { source: { deviceName: "Lead $& laptop" } });
+  expect(mobileTaskHeaderNotice(input)).toBe("3 queued");
+  control.queuedItemCount = 0n;
+  expect(mobileTaskHeaderNotice(input)).toBe("Worker for Lead $& laptop");
+  session.pairedWorkerOrigin.released = true;
+  expect(mobileTaskHeaderNotice(input)).toBe("Collaboration ended · Lead $& laptop");
+  expect(mobileTaskHeaderNotice({ ...input, status: "offline" })).toBe("This Joko node is offline");
+  expect(mobileTaskHeaderNotice({ ...input, status: "revoked" })).toBe("Revoked");
+  session.pairedWorkerOrigin = undefined;
+  expect(mobileTaskHeaderNotice(input)).toBe("Collaboration worker");
   expect(mobileTaskHeaderNotice({ ...input, role: "lead" })).toBe("Collaboration lead");
   session.archived = true; expect(mobileTaskHeaderNotice({ ...input, role: "ordinary" })).toBe("Archived");
   session.archived = false; expect(mobileTaskHeaderNotice({ ...input, role: "ordinary" })).toBe("Queue paused");

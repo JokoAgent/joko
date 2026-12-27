@@ -1489,16 +1489,52 @@ describe("actual Home navigation hosts", () => {
     expect(voiceOptions).toMatchObject({ handheld: false, enabled: false });
   });
 
-  it("shows a remote Worker's original computer and retained origin after collaboration ends", async () => {
+  it("keeps a remote Worker's original computer in the task and shows its released history only in all-status search", async () => {
     const owner = state.owner!;
-    const withOrigin = (released: boolean) => create(SnapshotSchema, { ...owner, sessions: owner.sessions.map(session =>
-      session.sessionId === "other" ? create(SessionSchema, { ...session, pairedWorkerOrigin: create(SessionPairedWorkerOriginSchema, {
-        source: { deviceName: "Lead laptop", leadTitle: "Design" }, released }) }) : session) });
-    await render({ state: { ...state, owner: withOrigin(false) } });
-    expect(button("Open task Beta").textContent).toContain("Worker for Lead laptop");
-    await render({ state: { ...state, owner: withOrigin(true) } });
+    const withOrigin = (released: boolean, archived = false) => create(SnapshotSchema, { ...owner, sessions: owner.sessions.map(session =>
+      session.sessionId === "other" ? create(SessionSchema, { ...session, archived, collaborationWorker: true,
+        pairedWorkerOrigin: create(SessionPairedWorkerOriginSchema, {
+          source: { deviceName: "Lead laptop", leadTitle: "Design" }, released }) }) : session) });
+    const running = withOrigin(false);
+    const ended = withOrigin(true);
+    const absent = () => expect(host.querySelector('button[aria-label="Open task Beta"]')).toBeNull();
+    await render({ state: { ...state, owner: running } });
+    absent();
+    const search = { statusFilter: "all" as const, search: "Beta" };
+    await render({ viewState: search });
+    absent();
+    await render({ state: { ...state, owner: ended }, viewState });
+    absent();
+    for (const statusFilter of ["active", "archived"] as const) {
+      await render({ viewState: { ...search, statusFilter } });
+      absent();
+    }
+    await render({ viewState: search });
     expect(button("Open task Beta").textContent).toContain("Collaboration ended · Lead laptop");
+    await render({ state: { ...state, owner: running } });
+    absent();
+    await render({ state: { ...state, owner: withOrigin(true, true) }, viewState: { ...search, statusFilter: "archived" } });
+    expect(button("Open task Beta").textContent).toContain("Collaboration ended · Lead laptop");
+    await press(mobileMessage("en", "home.optionsFor", { name: "Beta" }));
+    expect(button(message("common.restore")).disabled).toBe(true);
+    await press(message("common.restore"));
+    expect(setSessionArchived).not.toHaveBeenCalled();
+
+    const show = (detail: typeof owner) => renderTask({ state: { ...state, owner: detail, detail, selectedId: "other" } });
+    observedHeaderRole = "worker";
+    await show(running);
+    expect(headerProps.notice).toBe("Worker for Lead laptop");
+    observedHeaderRole = "ordinary";
+    headerSourceEpoch++;
+    await show(ended);
+    expect(headerProps.notice).toBe("Collaboration ended · Lead laptop");
+    expect(headerProps.detailsOnly).toBe(true);
+    expect(host.querySelector('[data-testid="task-composer"]')).toBeNull();
+    await show(owner);
+    expect(headerProps.notice ?? "").not.toContain("Lead laptop");
+    expect(headerProps.detailsOnly).toBe(false);
   });
+
   it("holds a manual unread mark arriving on an open phone until the original task is reopened", async () => {
     const read = unreadTaskProjection(), marked = unreadTaskProjection();
     for (const snapshot of [read.owner, read.detail]) snapshot.sessions.find(task => task.sessionId === "current")!.attention!.unread = false;

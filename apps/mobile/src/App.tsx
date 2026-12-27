@@ -18,7 +18,7 @@ import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
 import { mobileLiveScreenKey, useMobileExtensionLiveScreens } from "./mobile-extension-live-screens";
 import { MobileExtensionLiveScreen } from "./MobileExtensionLiveScreen";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
-import { mobileTaskHeaderNotice } from "./mobile-task-header-notice";
+import { mobileTaskHeaderNotice, mobileWorkerSourceLabel } from "./mobile-task-header-notice";
 import { taskActionFeedback } from "./mobile-action-feedback";
 import { archiveMobileSession } from "./mobile-session-archive";
 import { mobileSideChatCopy } from "./mobile-side-chat";
@@ -2211,9 +2211,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
       renderItem={({ item, section }) => {
         const attention = mobileSessionAttention(state.owner, item.session);
-        const origin = item.session.pairedWorkerOrigin, collab = mobileCollaborationCopy(locale);
-        const workerSource = origin && (origin.released ? collab.sourceEnded : collab.sourceFrom)
-          .replace("{device}", () => origin.source?.deviceName || collab.sourceUnknown);
+        const workerSource = mobileWorkerSourceLabel(item.session, locale);
         const snooze = taskSnoozeDeadline(mobileTaskSnooze(item.session));
         const hasPairedDraft = item.session.sessionId !== currentSessionId && !item.session.archived
           && pairedDraftSessionIds?.has(item.session.sessionId) === true;
