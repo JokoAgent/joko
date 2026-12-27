@@ -4,6 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { ExtensionLiveScreen, ExtensionService } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
+import { AppState } from "./mobile-app-state";
 
 export type MobileExtensionLiveScreenApi = Pick<Client<typeof ExtensionService>,
   "listExtensionLiveScreens" | "openExtensionLiveScreen" | "watchExtensionLiveScreen" | "sendExtensionLiveScreenInput" | "closeExtensionLiveScreen">;
@@ -57,10 +58,22 @@ export function useMobileExtensionLiveScreens(source: MobileTaskLiveScreenSource
   const key = source?.ownerKey;
   useEffect(() => {
     if (!key || !current.current) { setDiscovery(undefined); return; }
-    const owner = current.current, controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    const owner = current.current;
+    let active = (AppState.currentState ?? "active") === "active";
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let request: AbortController | undefined;
     let failures = 0;
+    const suspend = () => {
+      clearTimeout(timer);
+      request?.abort();
+      request = undefined;
+    };
     const refresh = async () => {
+      if (!active || stopped || request) return;
+      const controller = new AbortController();
+      request = controller;
+      let delay: number;
       try {
         owner.assertCurrent();
         const { screens } = await owner.api.listExtensionLiveScreens({ sessionId: owner.sessionId }, {
@@ -68,19 +81,39 @@ export function useMobileExtensionLiveScreens(source: MobileTaskLiveScreenSource
         });
         if (controller.signal.aborted) return;
         owner.assertCurrent();
-        setDiscovery({ ownerKey: key, screens: screens.filter(screen => screen.extensionRevision?.value !== undefined) });
+        const available = screens.filter(screen => screen.extensionRevision?.value !== undefined);
+        setDiscovery({ ownerKey: key, screens: available });
         failures = 0;
+        delay = available.length ? 15_000 : 30_000;
       } catch (error) {
         if (controller.signal.aborted) return;
         setDiscovery(undefined);
         const code = ConnectError.from(error).code;
-        if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) return;
+        if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+          stopped = true;
+          return;
+        }
+        delay = Math.min(120_000, 15_000 * 2 ** failures);
         failures++;
+      } finally {
+        if (request === controller) request = undefined;
       }
-      timer = setTimeout(() => { void refresh(); }, Math.min(60_000, 4_000 * 2 ** failures));
+      timer = setTimeout(() => { void refresh(); }, delay);
     };
+    const subscription = AppState.addEventListener("change", value => {
+      const next = value === "active";
+      if (active === next) return;
+      active = next;
+      if (!active) {
+        suspend();
+        setDiscovery(undefined);
+        return;
+      }
+      failures = 0;
+      void refresh();
+    });
     void refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => { stopped = true; subscription.remove(); suspend(); };
   }, [key]);
   return discovery?.ownerKey === key ? discovery?.screens ?? [] : [];
 }

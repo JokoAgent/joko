@@ -2,11 +2,12 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { ExtensionLiveScreenLeaseSchema, ExtensionLiveScreenSchema, WatchExtensionLiveScreenResponseSchema,
   type OpenExtensionLiveScreenRequestSchema, type SendExtensionLiveScreenInputRequestSchema } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileExtensionLiveScreen } from "./MobileExtensionLiveScreen";
-import type { MobileTaskLiveScreenSource } from "./mobile-extension-live-screens";
+import { useMobileExtensionLiveScreens, type MobileTaskLiveScreenSource } from "./mobile-extension-live-screens";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 
 type Notification = (status: string, leaseId?: string) => void;
@@ -59,6 +60,84 @@ beforeEach(() => {
   host = document.createElement("section"); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+function discovery() {
+  vi.useFakeTimers();
+  const phone = create(ExtensionLiveScreenSchema, { extensionId: "phone-view", extensionRevision: { value: 3n },
+    screenId: "phone", name: "Phone" });
+  const list = vi.fn(async (_request: unknown, _options: { signal: AbortSignal }) => ({ screens: [phone] }));
+  function Entries({ ownerKey }: { ownerKey: string }) {
+    const screens = useMobileExtensionLiveScreens({
+      ownerKey, sessionId: "task", generation: 7n, assertCurrent() {}, presentationScope: ownerKey,
+      canContinuePresentation: () => false,
+      api: { listExtensionLiveScreens: list } as unknown as MobileTaskLiveScreenSource["api"]
+    });
+    return <span>{screens.map(item => item.name).join(" ")}</span>;
+  }
+  const mount = (ownerKey = "original") => act(async () => root.render(<Entries ownerKey={ownerKey} />));
+  const elapsed = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const application = (value: string) => act(async () => {
+    state.app = value;
+    for (const listener of state.listeners) listener(value);
+  });
+  return { phone, list, mount, elapsed, application };
+}
+
+it("polls visible and idle task screens separately and backs off only consecutive transient failures", async () => {
+  const { list, mount, elapsed } = discovery();
+  list.mockResolvedValueOnce({ screens: [] });
+  await mount();
+  expect(host.textContent).toBe("");
+  await elapsed(29_999);
+  expect(list).toHaveBeenCalledTimes(1);
+  await elapsed(1);
+  expect(host.textContent).toBe("Phone");
+  for (const delay of [15_000, 15_000, 30_000, 60_000, 120_000]) {
+    const calls = list.mock.calls.length;
+    list.mockRejectedValueOnce(new ConnectError("transient", Code.Unavailable));
+    await elapsed(delay - 1);
+    expect(list).toHaveBeenCalledTimes(calls);
+    await elapsed(1);
+    expect(list).toHaveBeenCalledTimes(calls + 1);
+    expect(host.textContent).toBe("");
+  }
+  await elapsed(120_000);
+  expect(host.textContent).toBe("Phone");
+  list.mockRejectedValueOnce(new ConnectError("transient", Code.Unavailable));
+  await elapsed(15_000);
+  expect(host.textContent).toBe("");
+  await elapsed(15_000);
+  expect(host.textContent).toBe("Phone");
+});
+
+it("drops delayed phone discovery across background and stops after denial until the task authority changes", async () => {
+  const { phone, list, mount, elapsed, application } = discovery();
+  state.app = "background";
+  await mount();
+  await elapsed(30_000);
+  expect(list).not.toHaveBeenCalled();
+  let finish!: () => void;
+  list.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { screens: [phone] };
+  });
+  await application("active");
+  await application("active");
+  expect(list).toHaveBeenCalledTimes(1);
+  await application("inactive");
+  expect(list.mock.calls[0]![1].signal.aborted).toBe(true);
+  list.mockRejectedValueOnce(new ConnectError("denied", Code.PermissionDenied));
+  await application("active");
+  await act(async () => finish());
+  await elapsed(240_000);
+  await application("background");
+  await application("active");
+  expect(host.textContent).toBe("");
+  expect(list).toHaveBeenCalledTimes(2);
+  await mount("reconnected");
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(host.textContent).toBe("Phone");
+});
 
 async function fixture(legacy = false, remembered = false, orientation = false) {
   const screen = create(ExtensionLiveScreenSchema, { extensionId: "phone-view", extensionRevision: { value: 3n }, name: "Phone",
