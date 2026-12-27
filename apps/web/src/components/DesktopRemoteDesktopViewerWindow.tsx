@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { Clipboard, Monitor, SlidersHorizontal, ZoomIn, ZoomOut, LayoutGrid, AppWindow, Maximize, Minus, X } from "lucide-react";
-import { RemoteDesktopVideoQuality } from "@joko/contracts";
+import { parseTaskSettingsLink, RemoteDesktopVideoQuality } from "@joko/contracts";
 import { DesktopRemoteDesktopViewerController, type DesktopViewerSnapshot } from "../remote-desktop-viewer-controller.js";
 import { desktopViewerMessages } from "../remote-desktop-viewer-messages.js";
 import { Button, IconButton } from "./ui.js";
@@ -56,6 +56,8 @@ export function DesktopRemoteDesktopViewerWindow(): JSX.Element {
     if (next === "display") void controller.current?.loadModes();
   };
   const issue = state?.error;
+  const destination = parseTaskSettingsLink(state?.target?.settingsLink);
+  const cn = state?.locale === "zh-CN";
   return <main className={`remote-viewer-window${api?.platform === "darwin" ? " is-mac" : ""}`}>
     <header className="remote-viewer-toolbar">
       <Monitor size={18} aria-hidden="true" />
@@ -68,6 +70,14 @@ export function DesktopRemoteDesktopViewerWindow(): JSX.Element {
       </small></div>
       <Button disabled={controlDisabled} aria-pressed={state?.controlling ?? false}
         onClick={() => void controller.current?.control(!state?.controlling)}>{state?.controlling ? t.control : t.viewOnly}</Button>
+      {destination && <Button disabled={inputDisabled || state?.closing || state?.settingsNavigation === "opening"
+        || state?.caps?.settingsNodeId !== destination.deviceId} title={[destination.page, destination.query].filter(Boolean).join(" · ")}
+        onClick={() => { void controller.current?.openSettings(); }}>
+        {state?.settingsNavigation === "opening" ? (cn ? "正在打开设置" : "Opening settings")
+          : state?.settingsNavigation === "opened" ? (cn ? "已打开设置" : "Settings opened")
+            : state?.settingsNavigation === "unknown" ? (cn ? "设置页未确认" : "Settings unconfirmed")
+              : cn ? "打开设置" : "Open settings"}
+      </Button>}
       <div className="remote-viewer-toolgroup" role="group" aria-label={t.control}>
         <Tool label={t.allWindows} disabled={inputDisabled} onClick={() => controller.current?.keys(state?.caps?.platform === "darwin" ? ["ControlLeft", "ArrowUp"] : ["MetaLeft", "Tab"])}><LayoutGrid /></Tool>
         <Tool label={t.showDesktop} disabled={inputDisabled} onClick={() => controller.current?.keys(state?.caps?.platform === "darwin" ? ["MetaLeft", "F3"] : ["MetaLeft", "KeyD"])}><AppWindow /></Tool>

@@ -1,7 +1,7 @@
 import { create, toBinary, fromBinary } from "@bufbuild/protobuf";
 import { createClient, ConnectError, type Transport, type Client } from "@connectrpc/connect";
 import { RemoteDesktopService, RemoteDesktopFailureSchema, sameDesktopRemoteDesktopViewerOwner,
-  type DesktopRemoteDesktopViewerApi, type DesktopRemoteDesktopViewerOwner } from "@joko/contracts";
+  type DesktopRemoteDesktopViewerApi, type DesktopRemoteDesktopViewerOwner, type DesktopRemoteDesktopViewerTarget } from "@joko/contracts";
 import type { ControllerState, AppController } from "./controller.js";
 
 export function desktopRemoteDesktopViewerOwner(state: ControllerState): DesktopRemoteDesktopViewerOwner | undefined {
@@ -12,14 +12,15 @@ export function desktopRemoteDesktopViewerOwner(state: ControllerState): Desktop
 }
 
 export async function openDesktopRemoteDesktopViewer(controller: Pick<AppController, "state">,
-  expected: DesktopRemoteDesktopViewerOwner | undefined, target: { readonly deviceId: string; readonly name: string; readonly inputHandoffRequestId?: string }): Promise<void> {
+  expected: DesktopRemoteDesktopViewerOwner | undefined, target: DesktopRemoteDesktopViewerTarget,
+  stillSelected?: () => boolean): Promise<void> {
   const api = window.jokoDesktop?.remoteDesktopViewer;
   if (expected === undefined || api === undefined || !sameDesktopRemoteDesktopViewerOwner(expected, desktopRemoteDesktopViewerOwner(controller.state))) return;
   await api.bind(expected);
   if (!sameDesktopRemoteDesktopViewerOwner(expected, desktopRemoteDesktopViewerOwner(controller.state))) {
     await api.retire(expected); return;
   }
-  await api.open(expected, target);
+  if (!stillSelected || stillSelected()) await api.open(expected, target);
 }
 
 /** The window never receives an origin or bearer; its Main owner supplies the peer identity. */

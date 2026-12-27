@@ -2,8 +2,8 @@ import { join } from "node:path";
 import { BrowserWindow, ipcMain, clipboard, nativeImage, nativeTheme, screen, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { RemoteDesktopService, parseDesktopRemoteDesktopViewerOwner, sameDesktopRemoteDesktopViewerOwner,
-  type DesktopRemoteDesktopViewerOwner, type DesktopRemoteDesktopViewerState,
+import { RemoteDesktopService, parseDesktopRemoteDesktopViewerOwner, parseTaskSettingsLink, sameDesktopRemoteDesktopViewerOwner,
+  type DesktopRemoteDesktopViewerOwner, type DesktopRemoteDesktopViewerState, type DesktopRemoteDesktopViewerTarget,
   type RemoteDesktopClipboardContentResult, type GetRemoteDesktopLockStateResponse, type RequestRemoteDesktopCredentialsResponse } from "@joko/contracts";
 import { DesktopRemoteDesktopViewerConnection } from "./remote-desktop-viewer-connection.js";
 import { DesktopRemoteDesktopViewerPresentation } from "./remote-desktop-viewer-presentation.js";
@@ -23,7 +23,7 @@ export const REMOTE_DESKTOP_VIEWER_CHANNELS = Object.freeze({ bind: PREFIX + "bi
 interface ViewerBinding {
   readonly source: WebContents;
   readonly owner: DesktopRemoteDesktopViewerOwner;
-  readonly target: { readonly deviceId: string; readonly name: string; readonly inputHandoffRequestId?: string };
+  target: DesktopRemoteDesktopViewerTarget;
   connection: DesktopRemoteDesktopViewerConnection;
   closing: boolean;
   clipboardPending: boolean;
@@ -97,7 +97,7 @@ export class DesktopRemoteDesktopViewerWindows {
       const owner = parseDesktopRemoteDesktopViewerOwner(value);
       if (!sameDesktopRemoteDesktopViewerOwner(owner, this.#owners.get(event.sender))) throw new Error("Viewer connection retired.");
       if (typeof target !== "object" || target === null || Array.isArray(target) ||
-        !["deviceId,name", "deviceId,inputHandoffRequestId,name"].includes(Object.keys(target).sort().join(","))) throw new TypeError("Invalid viewer target.");
+        !["deviceId,name", "deviceId,inputHandoffRequestId,name", "deviceId,name,settingsLink"].includes(Object.keys(target).sort().join(","))) throw new TypeError("Invalid viewer target.");
       const record = target as Record<string, unknown>;
       if (typeof record["deviceId"] !== "string" || !record["deviceId"] || record["deviceId"].length > 256 ||
         record["deviceId"] === owner.deviceId || typeof record["name"] !== "string" ||
@@ -105,7 +105,12 @@ export class DesktopRemoteDesktopViewerWindows {
         || record["inputHandoffRequestId"] !== undefined && (typeof record["inputHandoffRequestId"] !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(record["inputHandoffRequestId"]))) {
         throw new TypeError("Invalid viewer target.");
       }
-      return this.open(event.sender, owner, { deviceId: record["deviceId"], name: record["name"], ...(typeof record["inputHandoffRequestId"] === "string" ? { inputHandoffRequestId: record["inputHandoffRequestId"] } : {}) });
+      if ("settingsLink" in record && parseTaskSettingsLink(record["settingsLink"])?.deviceId !== owner.serverId) {
+        throw new TypeError("Invalid viewer settings link.");
+      }
+      return this.open(event.sender, owner, { deviceId: record["deviceId"], name: record["name"],
+        ...(typeof record["inputHandoffRequestId"] === "string" ? { inputHandoffRequestId: record["inputHandoffRequestId"] } : {}),
+        ...(typeof record["settingsLink"] === "string" ? { settingsLink: record["settingsLink"] } : {}) });
     });
     ipcMain.handle(c.state, (event) => this.state(this.localSender(event)));
     ipcMain.handle(c.ready, (event, generation: unknown) => {
@@ -135,7 +140,8 @@ export class DesktopRemoteDesktopViewerWindows {
         fromBinary(RemoteDesktopService.method.stopRemoteDesktop.input, bytes).lockScreen)) {
         throw new Error("Lock on exit belongs to the dedicated close owner.");
       }
-      const input = name === "sendRemoteDesktopInput" || name === "setRemoteDesktopControl" || name === "setRemoteDesktopHostMute";
+      const input = name === "sendRemoteDesktopInput" || name === "setRemoteDesktopControl" || name === "setRemoteDesktopHostMute"
+        || name === "performRemoteDesktopSystemAction";
       const hostMute = name === "setRemoteDesktopHostMute" ? (() => {
         if (bytes.byteLength > 100_000) throw new TypeError("Invalid host mute request.");
         const value = fromBinary(RemoteDesktopService.method.setRemoteDesktopHostMute.input, bytes).request;
@@ -280,11 +286,13 @@ export class DesktopRemoteDesktopViewerWindows {
     });
   }
 
-  private connection(entry: Pick<ViewerBinding, "owner" | "source" | "target">): DesktopRemoteDesktopViewerConnection {
+  private connection(entry: Pick<ViewerBinding, "owner" | "source" | "target">,
+    settingsLink = () => entry.target.settingsLink): DesktopRemoteDesktopViewerConnection {
     return new DesktopRemoteDesktopViewerConnection(entry.owner, entry.target.deviceId, {
       current: () => this.options.quitting() || entry.source.isDestroyed() ? undefined : this.#owners.get(entry.source),
       readAuthKey: this.options.readAuthKey,
-      inputHandoffRequestId: entry.target.inputHandoffRequestId
+      inputHandoffRequestId: entry.target.inputHandoffRequestId,
+      settingsLink
     });
   }
 
@@ -301,6 +309,12 @@ export class DesktopRemoteDesktopViewerWindows {
     const existing = [...this.#viewers].find((item) => item.binding?.source === source && item.binding.target.deviceId === target.deviceId && item.binding.target.inputHandoffRequestId === target.inputHandoffRequestId);
     if (existing !== undefined) {
       const focusedExisting = !existing.window.isDestroyed();
+      if (existing.binding && existing.binding.target.settingsLink !== target.settingsLink) {
+        if (existing.binding.closing) throw new Error("Viewer is closing.");
+        existing.binding.inputRevision++;
+        existing.binding.target = target;
+        this.publish(existing);
+      }
       existing.presentation.open(); this.prewarm(); return { focusedExisting };
     }
     const spare = this.#spare && !this.#spare.window.isDestroyed() ? this.#spare : undefined;
@@ -344,7 +358,7 @@ export class DesktopRemoteDesktopViewerWindows {
 
   private bindShell(entry: ViewerWindow, source: WebContents, owner: DesktopRemoteDesktopViewerOwner,
     target: ViewerBinding["target"]): void {
-    const binding: ViewerBinding = { source, owner, target, connection: this.connection({ source, owner, target }),
+    const binding: ViewerBinding = { source, owner, target, connection: this.connection({ source, owner, target }, () => binding.target.settingsLink),
       closing: false, clipboardPending: false, inputRevision: 0,
       clipboard: this.options.syncClipboard?.() ?? nativeClipboard(), syncSuspensions: 0, syncExitFailed: false };
     entry.binding = binding; entry.generation++; entry.ready = false;

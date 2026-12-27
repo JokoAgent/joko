@@ -668,7 +668,7 @@ interface JokoDesktopApi {
     bind(owner: import("@joko/contracts").DesktopRemoteDesktopViewerOwner): Promise<void>;
     retire(owner: import("@joko/contracts").DesktopRemoteDesktopViewerOwner): Promise<void>;
     open(owner: import("@joko/contracts").DesktopRemoteDesktopViewerOwner,
-      target: { readonly deviceId: string; readonly name: string; readonly inputHandoffRequestId?: string }): Promise<{ readonly focusedExisting: boolean }>;
+      target: import("@joko/contracts").DesktopRemoteDesktopViewerTarget): Promise<{ readonly focusedExisting: boolean }>;
   };
   readonly layout: {
     setInspectorWidth?(cssPixels: number, scope?: "default" | "partner" | "group"): Promise<void>;

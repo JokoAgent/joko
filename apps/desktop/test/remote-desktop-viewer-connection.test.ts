@@ -1,7 +1,7 @@
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import { describe, expect, it, vi } from "vitest";
-import { RemoteDesktopService, DevicePeerRouteIdentitySchema, RemoteDesktopFailureSchema, RemoteDesktopFailureReason,
+import { RemoteDesktopService, DevicePeerRouteIdentitySchema, RemoteDesktopFailureSchema, RemoteDesktopFailureReason, RemoteDesktopSystemActionKind,
   type DesktopRemoteDesktopViewerOwner } from "@joko/contracts";
 import { DesktopRemoteDesktopViewerConnection } from "../src/remote-desktop-viewer-connection.js";
 import { EndpointTrustError } from "@joko/connection-transport/trust";
@@ -14,7 +14,7 @@ const LEASE = { leaseId: "lease", display: { displayId: "display", name: "Displa
   controlling: false, controlGeneration: 1n };
 type Handler = (input: Record<string, unknown>) => Promise<object> | object;
 
-function fixture(handlers: Record<string, Handler> = {}) {
+function fixture(handlers: Record<string, Handler> = {}, settingsLink?: () => string | undefined) {
   let current: DesktopRemoteDesktopViewerOwner | undefined = OWNER;
   const reads = vi.fn(async () => "A".repeat(43));
   const calls: { name: string; input: Record<string, unknown> }[] = [];
@@ -30,7 +30,7 @@ function fixture(handlers: Record<string, Handler> = {}) {
   };
   const factory = vi.fn(() => transport);
   const connection = new DesktopRemoteDesktopViewerConnection(OWNER, "host", {
-    current: () => current, readAuthKey: reads, transport: factory
+    current: () => current, readAuthKey: reads, transport: factory, settingsLink
   });
   const request = async (name: keyof typeof RemoteDesktopService.method, input: Record<string, unknown> = {}, guard?: () => void) => {
     const method = RemoteDesktopService.method[name];
@@ -40,6 +40,42 @@ function fixture(handlers: Record<string, Handler> = {}) {
 }
 
 describe("Desktop viewer connection authority", () => {
+  it("binds the explicit settings link to the original controlled lease and accepts only its exact page receipt", async () => {
+    const link = "joko://settings-link/general?device=node";
+    let active: string | undefined, reply = link;
+    const action = RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    const f = fixture({
+      getRemoteDesktopCapabilities: () => ({ peer: PEER, capabilities: { enabled: true, canControl: true, settingsNodeId: "node" } }),
+      startRemoteDesktop: () => ({ peer: PEER, lease: { ...LEASE, controlling: true } }),
+      performRemoteDesktopSystemAction: () => ({ peer: PEER, result: { action, settingsLink: reply } })
+    }, () => active);
+    const send = (generation = 1n, settingsLink = link) => f.request("performRemoteDesktopSystemAction", {
+      request: { leaseId: LEASE.leaseId, controlGeneration: generation, action, settingsLink }
+    });
+    const actions = () => f.calls.filter(item => item.name === "performRemoteDesktopSystemAction");
+    await f.request("getRemoteDesktopCapabilities");
+    await f.request("startRemoteDesktop", { displayId: "display", mode: 1 });
+    expect(await send()).toMatchObject({ ok: false });
+    active = link;
+    expect(await send(2n)).toMatchObject({ ok: false });
+    expect(await send(1n, link.replace("general", "about"))).toMatchObject({ ok: false });
+    expect(actions()).toHaveLength(0);
+    expect(await send()).toMatchObject({ ok: true });
+    expect(actions()[0]?.input).toMatchObject({ peer: PEER, request: { leaseId: "lease", controlGeneration: 1n, action, settingsLink: link } });
+    reply = link.replace("general", "about");
+    expect(await send()).toMatchObject({ ok: false, code: Code.Unknown });
+    active = undefined;
+    expect(await send()).toMatchObject({ ok: false });
+    expect(actions()).toHaveLength(2);
+  });
+  it("rejects opening a settings viewer on a different node before capture", async () => {
+    const f = fixture({
+      getRemoteDesktopCapabilities: () => ({ peer: PEER, capabilities: { enabled: true, canControl: true, settingsNodeId: "other" } })
+    }, () => "joko://settings-link/about?device=node");
+    expect(await f.request("getRemoteDesktopCapabilities")).toMatchObject({ ok: true });
+    expect(await f.request("startRemoteDesktop", { displayId: "display", mode: 1 })).toMatchObject({ ok: false });
+    expect(f.calls.some(item => item.name === "startRemoteDesktop")).toBe(false);
+  });
   it("retires the viewer after a failed security handshake without reading its credential or trying another connection", async () => {
     const f = fixture({ getServerInfo: () => { throw new EndpointTrustError(); } });
     expect(await f.request("getRemoteDesktopCapabilities")).toEqual({ ok: false, code: Code.FailedPrecondition, reason: RemoteDesktopFailureReason.AUTHORITY_CHANGED });

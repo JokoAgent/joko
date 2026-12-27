@@ -1,10 +1,12 @@
-import { parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { buildTaskSettingsLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultUrlTransform } from "react-markdown";
 import { Settings } from "lucide-react";
 import type { AppController } from "../controller.js";
+import { desktopRemoteDesktopViewerOwner, openDesktopRemoteDesktopViewer } from "../remote-desktop-viewer-bridge.js";
 import type { SessionView } from "../model.js";
 import type { Translator } from "./types.js";
+import { Button, Modal } from "./ui.js";
 import { buildSettingsSearchDocuments, searchSettings, settingsSearchHash } from "./settings-search.js";
 
 /** Only our own anchor renderer may consume this scheme. All other URL
@@ -30,6 +32,19 @@ export function taskSettingsHash(target: TaskSettingsLink, t: Translator): strin
 type ResolveSettings = (target: TaskSettingsLink, t: Translator) => (() => void) | undefined;
 const TaskSettingsContext = createContext<ResolveSettings | undefined>(undefined);
 
+function eligibleDesktops(state: AppController["state"]) {
+  const { activeProfile, snapshot } = state;
+  if (!activeProfile || activeProfile.managedLocal || !snapshot.devices?.some(device => device.id === activeProfile.deviceId && !device.revoked)) return [];
+  return snapshot.devices.flatMap(device => {
+    if (device.id === activeProfile.deviceId || device.kind !== "desktop" || device.revoked || !device.remoteControlEnabled
+      || device.presence !== "online") return [];
+    const matches = snapshot.deviceControlRelations?.filter(row => row.controllerDeviceId === activeProfile.deviceId && row.targetDeviceId === device.id);
+    const relation = matches?.length === 1 ? matches[0] : undefined;
+    return relation?.effective && relation.inboundAllowed && relation.outboundEnabled
+      ? [{ device, relation }] : [];
+  });
+}
+
 export function TaskSettingsLinkProvider({ controller, session, blocked, children }: {
   readonly controller: AppController;
   readonly session: Pick<SessionView, "id" | "generation">;
@@ -41,17 +56,27 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
   const eligible = ready && !blocked && connectionState === "connected" && taskSource?.kind !== "joined" && sessionAccess?.role !== "guest"
     && (route.kind === "session" && (!route.sessionId || route.sessionId === id) || route.kind === "files" && route.sessionId === id);
   const current = useRef<{ controller: AppController; id: string; generation: SessionView["generation"] } | undefined>(undefined);
+  const [picker, setPicker] = useState<{ target: TaskSettingsLink; t: Translator; isCurrent: () => boolean }>();
+  const [opening, setOpening] = useState<"opening" | "failed">();
+  const pending = useRef<object | undefined>(undefined);
+  const dismiss = () => { pending.current = undefined; setPicker(undefined); setOpening(undefined); };
+  useLayoutEffect(() => {
+    dismiss();
+    return () => { pending.current = undefined; };
+  }, [activeProfile?.id, connectionGeneration, eligible, generation, id, navigationRevision]);
   useLayoutEffect(() => {
     if (!eligible) return;
     current.current = { controller, id, generation };
     return () => { current.current = undefined; };
   }, [controller, eligible, generation, id]);
   const resolve = useMemo<ResolveSettings | undefined>(() => {
-    if (!activeProfile || !eligible || (typeof window !== "undefined" && window.jokoDesktop && !activeProfile.managedLocal)) return;
+    if (!activeProfile || !eligible) return;
+    const remote = typeof window !== "undefined" && !!window.jokoDesktop && !activeProfile.managedLocal;
+    if (remote && !window.jokoDesktop?.remoteDesktopViewer) return;
     return (target, t) => {
       if (target.deviceId !== activeProfile.serverId) return;
-      const hash = taskSettingsHash(target, t);
-      if (!hash) return;
+      const hash = remote ? undefined : taskSettingsHash(target, t);
+      if (!remote && !hash) return;
       const isCurrent = () => {
         if (current.current?.id !== id || current.current.generation !== generation) return false;
         const state = current.current.controller.state;
@@ -63,11 +88,41 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
           && state.snapshot.sessions.some(item => item.id === id && item.generation === generation);
       };
       return () => {
-        if (isCurrent()) current.current!.controller.navigate({ kind: "settings" }, { exactHash: hash, isCurrent });
+        if (!isCurrent()) return;
+        if (remote) setPicker({ target, t, isCurrent });
+        else current.current!.controller.navigate({ kind: "settings" }, { exactHash: hash, isCurrent });
       };
     };
   }, [activeProfile, connectionGeneration, eligible, generation, id, navigationRevision]);
-  return <TaskSettingsContext.Provider value={resolve}>{children}</TaskSettingsContext.Provider>;
+  const desktops = picker ? eligibleDesktops(controller.state) : [];
+  const choose = async ({ device, relation }: typeof desktops[number]) => {
+    if (!picker || pending.current || !picker.isCurrent()) return;
+    const owner = desktopRemoteDesktopViewerOwner(controller.state);
+    if (!owner) return setOpening("failed");
+    const ticket = {};
+    pending.current = ticket;
+    setOpening("opening");
+    const stillSelected = () => pending.current === ticket && picker.isCurrent() && eligibleDesktops(current.current!.controller.state)
+      .some(row => row.device.id === device.id && row.device.revision === device.revision
+        && row.relation.id === relation.id && row.relation.revision === relation.revision);
+    try {
+      await openDesktopRemoteDesktopViewer(controller, owner, {
+        deviceId: device.id, name: device.name, settingsLink: buildTaskSettingsLink(picker.target)
+      }, stillSelected);
+      if (stillSelected()) return dismiss();
+    } catch { /* No retry after an unconfirmed window request. */ }
+    if (pending.current === ticket) { pending.current = undefined; setOpening("failed"); }
+  };
+  return <TaskSettingsContext.Provider value={resolve}>{children}
+    {picker && <Modal open size="small" title={picker.t("settings.remoteDesktop.open")} showClose onClose={dismiss}
+      closeLabel={picker.t("common.close")} description={picker.t("settings.deviceControl.pairedDevices") + " · " + picker.target.page}>
+      <div className="settings-list">
+        {desktops.map(item => <Button key={item.device.id} disabled={opening === "opening"}
+          onClick={() => { void choose(item); }}>{item.device.name}</Button>)}
+        {(!desktops.length || opening === "failed") && <p role="status">{picker.t("timeline.referenceUnavailable")}</p>}
+      </div>
+    </Modal>}
+  </TaskSettingsContext.Provider>;
 }
 
 export function TaskSettingsButton({ target, t, children }: {

@@ -52,6 +52,43 @@ it("reuses unchanged blocks but applies later document definitions and current U
   expect(host.querySelector("a")?.getAttribute("href")).toBe("");
 });
 
+it("offers only authorized desktops for a remote settings link and rechecks the selected relation after binding", async () => {
+  const navigate = vi.fn<AppController["navigate"]>(), session = { id: "original", generation: 4n };
+  const bind = vi.fn(async () => undefined), open = vi.fn(async () => ({ focusedExisting: false }));
+  vi.stubGlobal("jokoDesktop", { remoteDesktopViewer: { bind, open, retire: vi.fn() } });
+  const activeProfile = { id: "p", serverId: "node-1", deviceId: "self", origin: "https://node.example", managedLocal: false };
+  const desktop = { id: "desktop", name: "Original desktop", kind: "desktop", presence: "online", remoteControlEnabled: true, revision: 1n };
+  const relation = { id: "r", controllerDeviceId: "self", targetDeviceId: desktop.id, effective: true, inboundAllowed: true, outboundEnabled: true, revision: 1n };
+  const state = {
+    ready: true, navigationRevision: 1, connectionState: "connected", connectionGeneration: 3, activeProfile,
+    route: { kind: "session", sessionId: session.id }, snapshot: { sessions: [session],
+      devices: [{ id: "self" }, desktop, { ...desktop, id: "another", name: "Unrelated desktop" }], deviceControlRelations: [relation] }
+  };
+  const controller = { state, navigate } as unknown as AppController;
+  const link = "joko://settings-link/taskStatus?device=node-1";
+  try {
+    await act(async () => root.render(<TaskSettingsLinkProvider controller={controller} session={session} blocked={false}>
+      <StreamingMarkdown streaming={false} text={"[Open settings](" + link + ")"} t={key => translate("en", key)} />
+    </TaskSettingsLinkProvider>));
+    const show = () => host.querySelector<HTMLButtonElement>(".timeline-reference-chip")!.click();
+    const choose = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(b => b.textContent === desktop.name)!.click();
+    await act(async () => show());
+    expect(document.body.textContent).not.toContain("Unrelated desktop");
+    expect(bind).not.toHaveBeenCalled();
+    await act(async () => choose());
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ profileId: "p", serverId: "node-1" }),
+      { deviceId: "desktop", name: desktop.name, settingsLink: link });
+    await act(async () => show());
+    bind.mockImplementationOnce(async () => {
+      state.snapshot.deviceControlRelations = [{ ...relation, revision: 2n }];
+      return undefined;
+    });
+    await act(async () => choose());
+    expect(open).toHaveBeenCalledOnce();
+    expect(navigate).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("opens settings from actual task Markdown only after an owner click on the original connection and exact public page", async () => {
   const navigate = vi.fn<AppController["navigate"]>();
   const session = { id: "original", generation: 4n };

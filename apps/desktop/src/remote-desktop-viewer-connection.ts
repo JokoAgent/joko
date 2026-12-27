@@ -5,6 +5,8 @@ import { desktopEndpointTrust } from './connection-transport.js';
 import { isRemoteDesktopViewerDisplayGeometry } from "@joko/device-peer";
 import {
   ConnectionService, RemoteDesktopService, RemoteDesktopFailureSchema, RemoteDesktopFailureReason, DevicePeerRouteIdentitySchema,
+  parseTaskSettingsLink, RemoteDesktopSystemActionKind, validRemoteDesktopSystemAction, validRemoteSettingsCapability,
+  type RemoteDesktopSystemActionRequest, type RemoteDesktopSystemActionResult,
   sameDesktopRemoteDesktopViewerOwner, type DesktopRemoteDesktopViewerOwner,
   type DesktopRemoteDesktopViewerReply, type DevicePeerRouteIdentity, type RemoteDesktopLease,
   type RemoteDesktopCapabilities
@@ -18,6 +20,7 @@ export class DesktopRemoteDesktopViewerConnection {
   #caps?: RemoteDesktopCapabilities;
   #sourceDisplayId?: string;
   #starting = false;
+  #systemPending = false;
   #modePending = false;
   #modeUncertain = false;
   #geometryRevision = 0;
@@ -28,6 +31,7 @@ export class DesktopRemoteDesktopViewerConnection {
       readonly readAuthKey: (profileId: string) => Promise<string | undefined>;
       readonly transport?: (origin: string, key?: string) => Transport;
       readonly inputHandoffRequestId?: string;
+      readonly settingsLink?: () => string | undefined;
     }) {}
 
   get lease(): RemoteDesktopLease | undefined { return this.#lease; }
@@ -66,11 +70,13 @@ export class DesktopRemoteDesktopViewerConnection {
     const abort = new AbortController();
     this.#pending.add(abort);
     const starting = name === "startRemoteDesktop";
+    const system = name === "performRemoteDesktopSystemAction";
     const changingMode = name === "setRemoteDesktopDisplayMode";
     const fitting = name === "setRemoteDesktopViewerDisplay";
     const restoring = name === "restoreRemoteDesktopViewerDisplay";
     const changingGeometry = changingMode || fitting || restoring;
     let acquiredStart = false;
+    let acquiredSystem = false;
     let acquiredMode = false;
     let modeLease: RemoteDesktopLease | undefined;
     let modeCaps: RemoteDesktopCapabilities | undefined;
@@ -83,6 +89,8 @@ export class DesktopRemoteDesktopViewerConnection {
       guard();
       if (starting && this.#starting) throw new ConnectError("Start already pending.", Code.ResourceExhausted);
       if (starting) { this.#starting = true; acquiredStart = true; }
+      if (system && this.#systemPending) throw new ConnectError("System action already pending.", Code.ResourceExhausted);
+      if (system) { this.#systemPending = true; acquiredSystem = true; }
       const transport = await this.#transport(abort.signal);
       if (this.#peer === undefined || name === "getRemoteDesktopCapabilities") {
         const catalog = await createClient(RemoteDesktopService, transport).listRemoteDesktopHosts({ page: { pageSize: 200 } }, { signal: abort.signal });
@@ -97,6 +105,22 @@ export class DesktopRemoteDesktopViewerConnection {
           || input.lockScreen) throw new ConnectError("This viewer is confined to its input window.", Code.PermissionDenied);
         if (starting) input.inputHandoffRequestId = this.deps.inputHandoffRequestId;
       } else if (input.inputHandoffRequestId !== undefined) throw new TypeError("Viewer cannot select an input window.");
+      const action = system ? (input as Message & { request?: RemoteDesktopSystemActionRequest }).request : undefined;
+      const checkSystem = (): void => {
+        if (!system) return;
+        const caps = this.#caps;
+        if (!action || !validRemoteDesktopSystemAction(action.action, action.settingsLink) || !caps?.canControl || !caps.enabled
+          || this.#modePending || this.#modeUncertain || this.#geometryRevision !== geometryRevision || !this.#lease?.controlling
+          || this.#lease.leaseId !== action.leaseId || this.#lease.controlGeneration !== action.controlGeneration
+          || action.controlGeneration < 1n || !geometryLease?.controlling || geometryLease.leaseId !== action.leaseId
+          || geometryLease.controlGeneration !== action.controlGeneration
+          || (action.action === RemoteDesktopSystemActionKind.OPEN_SETTINGS
+            ? !action.settingsLink || action.settingsLink !== this.deps.settingsLink?.()
+              || parseTaskSettingsLink(action.settingsLink)?.deviceId !== this.owner.serverId || caps.settingsNodeId !== this.owner.serverId
+            : action.action === RemoteDesktopSystemActionKind.SYSTEM_MENU ? !caps.systemMenu : !caps.workspaceNavigation)) {
+          throw new ConnectError("System action authority retired.", Code.FailedPrecondition);
+        }
+      };
       const mode = changingMode ? input as Message & { leaseId: string; controlGeneration: bigint; temporary: boolean } : undefined;
       const viewer = fitting || restoring ? input as Message & { leaseId: string; controlGeneration: bigint; width?: number; height?: number } : undefined;
       if (mode || viewer) {
@@ -147,7 +171,7 @@ export class DesktopRemoteDesktopViewerConnection {
       const privacy = name === "setRemoteDesktopPrivacyScreen" ? (input as Message & {
         request?: { leaseId: string; controlGeneration: bigint; enabled: boolean; lockOnExit: boolean }
       }).request : undefined;
-      requestLeaseId = input.leaseId ?? (input as Message & { transfer?: { leaseId: string } }).transfer?.leaseId ?? mute?.leaseId ?? privacy?.leaseId ?? sync?.leaseId;
+      requestLeaseId = input.leaseId ?? (input as Message & { transfer?: { leaseId: string } }).transfer?.leaseId ?? mute?.leaseId ?? privacy?.leaseId ?? sync?.leaseId ?? action?.leaseId;
       const checkMute = (): void => {
         if (name !== "setRemoteDesktopHostMute") return;
         if (mute === undefined || this.#caps?.hostMute !== true || !this.#lease?.controlling ||
@@ -177,7 +201,10 @@ export class DesktopRemoteDesktopViewerConnection {
         throw new ConnectError("Viewer lease retired.", Code.FailedPrecondition);
       }
       if (starting && this.#lease !== undefined) throw new ConnectError("Viewer already owns a lease.", Code.ResourceExhausted);
-      this.check(); guard(); checkMute(); checkPrivacy(); checkLock(); checkSync(); checkGeometry();
+      this.check(); guard(); checkMute(); checkPrivacy(); checkLock(); checkSync(); checkGeometry(); checkSystem();
+      if (starting && this.deps.settingsLink?.() !== undefined && this.#caps?.settingsNodeId !== this.owner.serverId) {
+        throw new ConnectError("The desktop does not own these settings.", Code.FailedPrecondition);
+      }
       const response = await transport.unary(method as DescMethodUnary, abort.signal, 30_000, undefined, input);
       const output = response.message as Message & { peer?: DevicePeerRouteIdentity; lease?: RemoteDesktopLease; capabilities?: RemoteDesktopCapabilities;
         state?: { controlling: boolean; controlGeneration: bigint }; result?: { lease?: RemoteDesktopLease } };
@@ -207,6 +234,13 @@ export class DesktopRemoteDesktopViewerConnection {
       checkLock();
       checkSync();
       checkGeometry();
+      checkSystem();
+      if (action) {
+        const receipt = (output as Message & { result?: RemoteDesktopSystemActionResult }).result;
+        if (receipt?.action !== action.action || receipt.settingsLink !== action.settingsLink) {
+          throw new ConnectError("System action receipt changed.", Code.Unknown);
+        }
+      }
       if (mode || viewer) {
         if (!modeLease || this.#lease?.leaseId !== modeLease.leaseId || this.#lease.controlGeneration !== modeLease.controlGeneration || !output.result) {
           throw new ConnectError("Display mode receipt is unavailable.", Code.Unknown);
@@ -244,8 +278,9 @@ export class DesktopRemoteDesktopViewerConnection {
         output.capabilities = { ...caps, systemAudio: false, clipboardText: false, clipboardContent: false, clipboardSync: false,
           clipboardInline: false, displayModes: false, resolutionRestore: false, viewerDisplay: false, viewerDisplayRestore: false,
           hostMute: false, lockOnExit: false, hostIdle: false, privacyOnExit: false, extendedKeys: false,
-          privacyScreen: false, nativeCredentials: false, workspaceNavigation: false, systemMenu: false };
+          privacyScreen: false, nativeCredentials: false, workspaceNavigation: false, systemMenu: false, settingsNodeId: undefined };
       }
+      if (output.capabilities && !validRemoteSettingsCapability(output.capabilities)) throw new ConnectError("Invalid settings host.", Code.FailedPrecondition);
       if (output.capabilities !== undefined) this.#caps = output.capabilities;
       if (output.state !== undefined && this.#lease !== undefined && this.#lease.leaseId === requestLeaseId && output.state.controlGeneration >= this.#lease.controlGeneration) {
         this.#lease = { ...this.#lease, controlling: output.state.controlling, controlGeneration: output.state.controlGeneration };
@@ -271,6 +306,7 @@ export class DesktopRemoteDesktopViewerConnection {
         reason: failure.findDetails(RemoteDesktopFailureSchema)[0]?.reason ?? RemoteDesktopFailureReason.UNSPECIFIED };
     } finally {
       if (acquiredStart) this.#starting = false;
+      if (acquiredSystem) this.#systemPending = false;
       if (acquiredMode) this.#modePending = false;
       this.#pending.delete(abort);
     }

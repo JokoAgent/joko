@@ -4,6 +4,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import {
   REMOTE_DESKTOP_ICE_LIMITS, remoteDesktopKeyCodes, RemoteDesktopStartMode, RemoteDesktopVideoQuality, RemoteDesktopMouseButton, RemoteDesktopInputEventSchema,
   RemoteDesktopFailureReason as Failure, RemoteDesktopFailureSchema,
+  parseTaskSettingsLink, RemoteDesktopSystemActionKind, validRemoteSettingsCapability,
   type RemoteDesktopCapabilities, type RemoteDesktopLease, type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings, type DesktopRemoteDesktopViewerApi, type DesktopRemoteDesktopViewerState,
   type DesktopRemoteDesktopViewerCredentialAction, type DesktopRemoteDesktopViewerCredentialState,
@@ -35,6 +36,7 @@ export interface DesktopViewerSnapshot {
   readonly modes: readonly RemoteDesktopDisplayMode[];
   readonly modeNotice?: "change-failed" | "restore-unavailable";
   readonly settingsBusy: boolean;
+  readonly settingsNavigation?: "opening" | "opened" | "unknown";
   readonly viewerDisplayFitted: boolean;
   readonly clipboardBusy: boolean;
   readonly audioPending: boolean;
@@ -71,6 +73,7 @@ export class DesktopRemoteDesktopViewerController {
     lockOnExit: false, lockOnExitPending: false, clipboardSyncDesired: false, clipboardSyncAvailable: false,
     clipboardSyncActive: false, clipboardSyncPending: false, clipboardSyncSaving: false, closing: false, credentialBusy: false };
   #scope?: DesktopRemoteDesktopViewerState;
+  #settingsNavigation = 0;
   #epoch = 0;
   #abort = new AbortController();
   #disposed = false;
@@ -137,6 +140,10 @@ export class DesktopRemoteDesktopViewerController {
     if (this.#disposed || scope.generation < (this.#scope?.generation ?? -1)) return;
     const previous = this.#scope;
     this.#scope = scope;
+    if (previous?.target?.settingsLink !== scope.target?.settingsLink || previous?.generation !== scope.generation) {
+      this.#settingsNavigation++;
+      this.publish({ settingsNavigation: undefined });
+    }
     if (this.#readyGeneration !== scope.generation) {
       this.#readyGeneration = scope.generation;
       void Promise.resolve().then(() => this.#disposed || this.#scope?.generation !== scope.generation
@@ -257,7 +264,9 @@ export class DesktopRemoteDesktopViewerController {
     try {
       const caps = knownCaps ?? (await rpc.getRemoteDesktopCapabilities({}, this.options())).capabilities;
       if (!this.current(epoch)) return;
-      if (caps?.protocolVersion !== 1 || !caps.enabled || !caps.displays.length) {
+      const link = this.#scope.target?.settingsLink;
+      if (caps?.protocolVersion !== 1 || !caps.enabled || !caps.displays.length || !validRemoteSettingsCapability(caps)
+        || link !== undefined && (!caps.settingsNodeId || parseTaskSettingsLink(link)?.deviceId !== caps.settingsNodeId)) {
         this.publish({ status: "error", error: caps?.enabled === false ? "disabled" : "unsupported" }); return;
       }
       this.publish({ caps });
@@ -317,6 +326,34 @@ export class DesktopRemoteDesktopViewerController {
     this.#runtimeControlGeneration = generation;
     this.#runtime.receive(generation > 0 ? { type: "control", enabled: true, controlGeneration: generation } : { type: "control", enabled: false });
   }
+  async openSettings(): Promise<void> {
+    const target = this.#scope?.target, settingsLink = target?.settingsLink;
+    const { lease } = this.#snapshot;
+    const epoch = this.#epoch;
+    if (!settingsLink || !lease || !this.#client || target?.inputHandoffRequestId || this.#snapshot.settingsNavigation === "opening") return;
+    const authorized = () => {
+      const now = this.#snapshot;
+      return this.current(epoch) && document.hasFocus() && now.status === "live" && now.ready
+        && !now.closing && !now.closeNotice && !now.controlPending && !now.settingsBusy && now.controlling
+        && !this.#modePending && !this.#geometryUnknown && now.lease?.controlling && now.lease.leaseId === lease.leaseId
+        && now.lease.controlGeneration === lease.controlGeneration && lease.controlGeneration > 0n && now.caps?.canControl
+        && !!now.caps.settingsNodeId && parseTaskSettingsLink(settingsLink)?.deviceId === now.caps.settingsNodeId
+        && this.#scope?.target?.settingsLink === settingsLink && this.#scope.target.deviceId === target.deviceId;
+    };
+    if (!authorized()) return;
+    const occurrence = ++this.#settingsNavigation;
+    this.publish({ settingsNavigation: "opening" });
+    const action = RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    let confirmed = false;
+    try {
+      const { result } = await this.#client.performRemoteDesktopSystemAction({ request: {
+        leaseId: lease.leaseId, controlGeneration: lease.controlGeneration, action, settingsLink
+      } }, this.options());
+      confirmed = result?.action === action && result.settingsLink === settingsLink;
+    } catch { /* An unknown page receipt must never reconnect or resubmit. */ }
+    if (occurrence === this.#settingsNavigation) this.publish({ settingsNavigation: confirmed && authorized() ? "opened" : "unknown" });
+  }
+
   private privacyAuthority(): string | undefined {
     const { lease, controlling, caps, closing, closeNotice } = this.#snapshot;
     return this.#scope?.active && !closing && !closeNotice && controlling && lease?.controlling && caps?.privacyScreen
@@ -861,7 +898,13 @@ export class DesktopRemoteDesktopViewerController {
     finally { if (this.current(epoch)) this.publish({ clipboardBusy: false }); }
   }
   releaseInput(): void { this.#runtime.receive({ type: "releaseInput" }); }
-  focusLost(): void { this.releaseInput(); this.syncHostMute(); }
+  focusLost(): void {
+    if (this.#snapshot.settingsNavigation === "opening") {
+      this.#settingsNavigation++;
+      this.publish({ settingsNavigation: "unknown" });
+    }
+    this.releaseInput(); this.syncHostMute();
+  }
   focusInput(): void { this.syncControl(); this.#runtime.receive({ type: "keyboard", enabled: true }); }
   dismissNotice(): void { if (["clipboard", "display", "preferences"].includes(this.#snapshot.error ?? "")) this.publish({ error: undefined }); }
   keys(codes: readonly string[]): void {

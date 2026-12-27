@@ -111,6 +111,23 @@ function electronClipboardPort(): DesktopViewerSyncClipboard {
 }
 
 describe("Desktop viewer native windows", () => {
+  it("assigns settings links only to the same owner and the full desktop, including a focused existing viewer", async () => {
+    const f = fixture();
+    const settingsLink = "joko://settings-link/providers?device=node";
+    f.invoke(C.bind, f.event, "document", OWNER);
+    await expect(f.invoke(C.open, f.event, "document", OWNER, { ...TARGET, settingsLink: settingsLink + "&action=x" })).rejects.toThrow();
+    await expect(f.invoke(C.open, f.event, "document", OWNER, { ...TARGET, settingsLink: settingsLink + "-other" })).rejects.toThrow();
+    await expect(f.invoke(C.open, f.event, "document", OWNER, { ...TARGET, settingsLink, inputHandoffRequestId: "h" })).rejects.toThrow();
+    expect(state.connections).toHaveLength(0);
+    await f.invoke(C.open, f.event, "document", OWNER, TARGET);
+    const viewer = f.viewerEvent(state.windows[0]);
+    expect(await f.invoke(C.open, f.event, "document", OWNER, { ...TARGET, settingsLink })).toMatchObject({ focusedExisting: true });
+    expect(f.invoke(C.state, viewer).target.settingsLink).toBe(settingsLink);
+    await f.invoke(C.open, f.event, "document", OWNER, TARGET);
+    expect(f.invoke(C.state, viewer).target.settingsLink).toBeUndefined();
+    expect(state.connections).toHaveLength(1);
+    expect(state.connections[0].request).not.toHaveBeenCalled();
+  });
   it("fences native menu bypass to the current trusted viewer focus and retires it with its owner", async () => {
     const f = fixture(); f.invoke(C.bind, f.event, "document", OWNER); await f.invoke(C.open, f.event, "document", OWNER, TARGET);
     const window = targetWindows()[0], event = f.viewerEvent(window), generation = f.invoke(C.state, event).generation;

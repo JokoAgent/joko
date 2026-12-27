@@ -12,10 +12,18 @@ export interface DesktopRemoteDesktopViewerOwner {
   readonly connectionGeneration: number;
 }
 
+export interface DesktopRemoteDesktopViewerTarget {
+  readonly deviceId: string;
+  readonly name: string;
+  readonly inputHandoffRequestId?: string;
+  /** Navigation requires a separate click on the original controlled desktop. */
+  readonly settingsLink?: string;
+}
+
 export interface DesktopRemoteDesktopViewerState {
   readonly generation: number;
   readonly active: boolean;
-  readonly target: { readonly deviceId: string; readonly name: string; readonly inputHandoffRequestId?: string } | null;
+  readonly target: DesktopRemoteDesktopViewerTarget | null;
   readonly locale: "en" | "zh-CN" | "en-XA";
   readonly audio: boolean;
   readonly hostMute: boolean;

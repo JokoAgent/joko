@@ -2,7 +2,7 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RemoteDesktopService, RemoteDesktopFailureReason, RemoteDesktopVideoQuality, type DesktopRemoteDesktopViewerApi,
+import { RemoteDesktopService, RemoteDesktopFailureReason, RemoteDesktopSystemActionKind, RemoteDesktopVideoQuality, type DesktopRemoteDesktopViewerApi,
   type DesktopRemoteDesktopViewerState } from "@joko/contracts";
 const runtime = vi.hoisted(() => ({ post: undefined as ((message: Record<string, unknown>) => void) | undefined,
   receive: vi.fn(), dispose: vi.fn() }));
@@ -21,7 +21,7 @@ afterEach(() => { for (const controller of controllers.splice(0)) controller.dis
 const SCOPE: DesktopRemoteDesktopViewerState = { generation: 1, active: false, target: { deviceId: "peer", name: "Remote desk" }, locale: "en", audio: true, hostMute: false, lockOnExit: false, clipboardSync: false, privacyScreen: false, clipboardSyncState: { available: true, active: false, pending: false } };
 
 function fixture(platform = "win32", temporary = false, portal = false, systemAudio = false,
-  initialState: Promise<DesktopRemoteDesktopViewerState> = Promise.resolve(SCOPE), autoControl = false) {
+  initialState: Promise<DesktopRemoteDesktopViewerState> = Promise.resolve(SCOPE), autoControl = false, settingsNodeId?: string) {
   let onState!: (state: DesktopRemoteDesktopViewerState) => void;
   const inputCalls: { name: string; input: Record<string, unknown> }[] = [];
   let pendingControl: Promise<object> | undefined;
@@ -41,12 +41,13 @@ function fixture(platform = "win32", temporary = false, portal = false, systemAu
         return { ok: false as const, code: Code.FailedPrecondition, reason: RemoteDesktopFailureReason.LEASE_EXPIRED };
       }
       const output = name === "getRemoteDesktopCapabilities" ? { capabilities: { protocolVersion: 1, enabled: true,
-        canControl: !portal, autoControl, platform: portal || systemAudio ? "linux" : platform, displays,
+        canControl: !portal, autoControl, platform: portal || systemAudio ? "linux" : platform, displays, settingsNodeId,
         jpegFallback: true, webrtcVideo: true, videoSettings: true, systemAudio, automaticReconnect: true, connectionTakeover: true, clipboardContent: true, hostMute: true, lockOnExit: true, clipboardSync: true, privacyScreen: true, displayModes: true, resolutionRestore: temporary,
         viewerDisplay: platform === "linux", viewerDisplayRestore: platform === "linux" } } :
         name === "startRemoteDesktop" ? { lease: { leaseId: "lease", display: displays.find(display => display.displayId === input["displayId"]), controlling: input["control"] === true, controlGeneration: 1n } } :
         name === "setRemoteDesktopControl" ? await (pendingControl ?? Promise.resolve({ state: { controlling: input["enabled"], controlGeneration: geometryGeneration } })) :
         name === "heartbeatRemoteDesktop" ? { state: { controlling: !portal, controlGeneration: geometryGeneration } } :
+        name === "performRemoteDesktopSystemAction" ? { result: input["request"] } :
         name === "getRemoteDesktopFrame" ? { result: { frame: { jpeg: new Uint8Array([255,216,255,217]) } } } :
         name === "listRemoteDesktopDisplayModes" ? { modes: [{ modeId: "mode", width: 1000, height: 700 }] } :
         name === "setRemoteDesktopDisplayMode" ? { result: temporary ? { lease: { leaseId: "lease", display: { displayId: "one", width: 1000, height: 700 }, controlling: input["control"] === true, controlGeneration: ++geometryGeneration } } : {} } :
@@ -72,6 +73,31 @@ function fixture(platform = "win32", temporary = false, portal = false, systemAu
 async function flush(): Promise<void> { for (let i = 0; i < 16; i++) await Promise.resolve(); }
 
 describe("Desktop viewer presentation adapter", () => {
+  it("requires a user click on the visible controlled desktop for the settings link and discards late focus receipts", async () => {
+    const f = fixture("win32", false, false, false, Promise.resolve(SCOPE), true, "node");
+    await flush();
+    const settingsLink = "joko://settings-link/providers?device=node";
+    const target = { ...SCOPE.target!, settingsLink };
+    const actions = () => f.inputCalls.filter(call => call.name === "performRemoteDesktopSystemAction");
+    f.scope({ ...SCOPE, active: true, target });
+    await f.controller.openSettings();
+    f.post({ type: "framePresented" }); await flush();
+    expect(actions()).toHaveLength(0);
+    await f.controller.openSettings();
+    expect(actions()).toHaveLength(1);
+    expect(actions()[0]?.input).toMatchObject({ request: { leaseId: "lease", controlGeneration: 1n,
+      action: RemoteDesktopSystemActionKind.OPEN_SETTINGS, settingsLink } });
+    expect(f.controller.snapshot.settingsNavigation).toBe("opened");
+    const pending = f.controller.openSettings();
+    void f.controller.openSettings();
+    f.controller.focusLost();
+    await pending; await flush();
+    expect(actions()).toHaveLength(2);
+    expect(f.controller.snapshot.settingsNavigation).toBe("unknown");
+    f.scope({ ...SCOPE, active: true, target: { ...target, settingsLink: settingsLink + "-other" } });
+    await f.controller.openSettings();
+    expect(actions()).toHaveLength(2);
+  });
   it("adopts host control in start and geometry receipts without a duplicate take-control", async () => {
     const f = fixture("linux", true, false, false, Promise.resolve(SCOPE), true); await flush();
     expect(f.inputCalls.find(call => call.name === "startRemoteDesktop")?.input["control"]).toBe(true);
