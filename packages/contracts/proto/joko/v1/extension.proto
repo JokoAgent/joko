@@ -838,6 +838,9 @@ message ExtensionCatalogEntry {
   // Static PNG thumbnail normalized by the package owner. Never an arbitrary URL.
   optional bytes icon_png = 27;
   ExtensionHostUiDescriptor host_ui = 28;
+  // Present only when this specific completed setup supports independent controls review.
+  // This is a prompt preference, never a permission grant.
+  optional bool host_ui_prompt_deferred = 29;
 }
 
 message ExtensionHostUiDescriptor {

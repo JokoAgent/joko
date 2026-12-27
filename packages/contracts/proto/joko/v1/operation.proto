@@ -266,6 +266,7 @@ message OperationMutation {
     SetSharedGlobalSkillsMutation set_shared_global_skills = 244;
     MarkSessionUnreadMutation mark_session_unread = 245;
     SetCodexCompactionPreferenceMutation set_codex_compaction_preference = 246;
+    ReviewExtensionHostUiMutation review_extension_host_ui = 247;
   }
 }
 
@@ -583,6 +584,18 @@ message CancelExtensionSetupMutation {
   string extension_id = 1;
   string attempt_id = 2;
   Revision expected_revision = 3;
+}
+
+// Applies only to the base host controls permission on the unchanged completed setup.
+// Sharing selected content, completions, attachments and companion access remain independent.
+message ReviewExtensionHostUiMutation {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  string attempt_id = 3;
+  oneof decision {
+    bool enabled = 4;
+    bool defer_prompt = 5; // Only true is valid. Does not grant access.
+  }
 }
 
 message RevokeExtensionSetupMutation {

@@ -14286,6 +14286,7 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
       ...(item.taskView.title === undefined ? {} : { title: item.taskView.title })
     }) }),
     ...(item.hostUi === undefined ? {} : { hostUi: mapExtensionHostUi(item.hostUi, item.permissions) }),
+    hostUiPromptDeferred: item.hostUiPromptDeferred,
     ...(item.mainView === undefined
       ? {}
       : {
@@ -26745,6 +26746,26 @@ async function dispatchMutation(
             payload.value.visible,
             expectedRevision
           ));
+          return { accepted: true, resultCase: "acknowledgement", entityId: current.id } satisfies OperationOutcome;
+        }
+      }));
+    }
+    case "reviewExtensionHostUi": {
+      const review = payload.value;
+      if (!review.expectedRevision) throw invalidArgument("expected_revision is required");
+      const expectedRevision = fromProtoRevision(review.expectedRevision, "review_extension_host_ui.expected_revision");
+      const attemptId = nonBlankRequest(review.attemptId, "attempt_id");
+      const decision = review.decision.case === "enabled" ? review.decision.value ? "enable" : "disable"
+        : review.decision.case === "deferPrompt" && review.decision.value ? "defer" : undefined;
+      if (!decision) throw invalidArgument("A plugin controls decision is required.");
+      return presented(await host.mutate({
+        operationId,
+        connection,
+        kind: payload.case,
+        body: mutation,
+        commit: () => {
+          const current = requireExtensionMutation(dependencies, review.extensionId, expectedRevision);
+          extensionCatalogAction(() => dependencies.extensionCatalog!.reviewHostUi(current.id, expectedRevision, attemptId, decision));
           return { accepted: true, resultCase: "acknowledgement", entityId: current.id } satisfies OperationOutcome;
         }
       }));

@@ -88,6 +88,7 @@ export interface ExtensionCatalogDescriptor {
   readonly author?: string;
   readonly description: string;
   readonly enabled: boolean;
+  readonly hostUiPromptDeferred?: boolean;
   /** Private installed entry identity, never executable bytes in public contracts. */
   readonly runtimeEntryPath?: string;
   readonly mainView?: ExtensionMainViewDescriptor & { readonly extensionEntry: string };
@@ -219,6 +220,7 @@ interface StoredSetupAttempt {
 
 interface StoredAuthorization {
   readonly attemptId?: string;
+  readonly hostUiPromptDeferred?: boolean;
   readonly authorityIdentity: string;
   readonly values: Readonly<Record<string, string | boolean>>;
   readonly credentialGenerations: Readonly<Record<string, string>>;
@@ -705,6 +707,30 @@ export class ExtensionCatalogManager {
     return this.#descriptor(definition);
   }
 
+  reviewHostUi(extensionId: string, expectedRevision: bigint, attemptId: string,
+    decision: "enable" | "disable" | "defer"): ExtensionCatalogDescriptor {
+    const definition = this.#requireDefinition(extensionId);
+    const record = this.#requireRecord(extensionId, expectedRevision);
+    const { authorization, attempt } = record;
+    const prompt = this.#descriptor(definition).hostUiPromptDeferred;
+    if (prompt === undefined || !attempt || !authorization || authorization.attemptId !== attemptId
+      || attempt.id !== attemptId || !["enable", "disable", "defer"].includes(decision))
+      throw new Error("The original plugin controls setup is unavailable.");
+    const enabled = authorization.values[EXTENSION_HOST_UI_PERMISSION] === true;
+    if (decision === "defer" ? prompt || enabled : enabled === (decision === "enable"))
+      throw new Error("The plugin controls decision has changed.");
+    const now = this.#now();
+    const update = (values: StoredSetupAttempt["values"]) => decision === "defer" ? values
+      : { ...values, [EXTENSION_HOST_UI_PERMISSION]: decision === "enable" };
+    // Never replay the setup flow. Keep every other decision and credential generation intact.
+    this.#replaceRecord({ ...record, revision: increment(record.revision), updatedAt: now,
+      authorization: { ...authorization, values: update(authorization.values), hostUiPromptDeferred: decision !== "enable" },
+      attempt: decision === "defer" ? attempt : { ...attempt, values: update(attempt.values),
+        revision: increment(attempt.revision), updatedAt: now }
+    });
+    return this.#descriptor(definition);
+  }
+
   failSetup(extensionId: string, attemptId: string, error: string): ExtensionCatalogDescriptor {
     const definition = this.#requireDefinition(extensionId);
     const current = this.#requireRecord(extensionId);
@@ -852,6 +878,11 @@ export class ExtensionCatalogManager {
       ...(definition.mainView === undefined ? {} : { mainView: { ...definition.mainView } }),
       ...(definition.taskView === undefined ? {} : { taskView: { ...definition.taskView } }),
       ...(definition.hostUi === undefined ? {} : { hostUi: structuredClone(definition.hostUi) }),
+      ...(definition.hostUi && definition.enabled && definition.installed && definition.binding.kind === "resource"
+        && setup.state === "ready" && record.attempt?.state === "ready"
+        && record.authorization?.attemptId === record.attempt.id && record.attempt.authorityIdentity === definition.authorityIdentity
+        && definition.setupRequirements.some(field => field.id === EXTENSION_HOST_UI_PERMISSION && field.kind === "confirmation" && !field.required)
+        ? { hostUiPromptDeferred: record.authorization.hostUiPromptDeferred === true } : {}),
       ...(definition.settings === undefined ? {} : { settings: { ...definition.settings } }),
       ...(definition.library === undefined ? {} : { library: { ...definition.library } }),
       ...(definition.routineEvents === undefined ? {} : { routineEvents: structuredClone(definition.routineEvents) }),
@@ -1671,6 +1702,7 @@ function validateAuthorization(value: unknown): StoredAuthorization {
   }
   return {
     ...(typeof value.attemptId === "string" ? { attemptId: value.attemptId } : {}),
+    ...(value.hostUiPromptDeferred === true ? { hostUiPromptDeferred: true } : {}),
     authorityIdentity: value.authorityIdentity,
     values: validateValues(value.values),
     credentialGenerations: validateCredentialGenerations(value.credentialGenerations),

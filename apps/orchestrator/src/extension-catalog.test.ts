@@ -20,7 +20,7 @@ import type { McpServerDescriptor } from "./mcp-router.js";
 import type { PiResourceDescriptor } from "./resource-manager.js";
 import { extensionNetworkCredentialReference } from "./extension-cards/network-manifest.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
-import { EXTENSION_NODE_PERMISSION_ID, parseExtensionRuntime } from "./extension-surface-manifest.js";
+import { EXTENSION_NODE_PERMISSION_ID, parseExtensionHostUi, parseExtensionRuntime } from "./extension-surface-manifest.js";
 import type { ExtensionMainViewSurface } from "./extension-main-view-manager.js";
 import { SessionHost } from "./session-host.js";
 
@@ -194,6 +194,79 @@ it("requires a separate current grant for a packaged worker even when HTTPS is a
     entry = catalog.reconcile([{ ...installation, enabled: false }], []).entries[0]!;
     expect(isGranted()).toBe(false);
   } finally { store.close(); }
+});
+
+it("defers, enables and withdraws only the original installed plugin controls without replacing other setup decisions", async () => {
+  const { root, store, credentials, catalog } = await fixture();
+  const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
+  const host = new SessionHost(store, artifacts, []);
+  try {
+    await artifacts.initialize();
+    await host.initialize();
+    const key = "plugin-controls-original", auth = { headers: { authorization: `Bearer ${key}` } };
+    store.createConnection({ id: "original", name: "Original", authKeyDigest: digestAuthKey(key) });
+    const runtime = parseExtensionRuntime({ html: "ui/runtime/index.html",
+      tools: [{ name: "read", description: "Read", inputSchema: { type: "object" } }],
+      network: { hosts: ["files.example.test"] }, node: { entry: "worker.mjs", methods: ["read"] } });
+    const hostUi = parseExtensionHostUi({ contributions: [
+      { id: "review", title: "Review", position: "composer.toolbar", tool: "read" },
+      { id: "file", title: "Read", position: "composer.attachment", accept: { extensions: [".notes"] }, tool: "read" },
+      { id: "suggest", title: "Suggestions", position: "composer.completion", trigger: "/", tool: "read" }
+    ] });
+    const installed = resource({ kind: "package", resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime, hostUi }] });
+    const entry = catalog.reconcile([installed], []).entries[0]!;
+    expect(entry.hostUiPromptDeferred).toBeUndefined();
+    let setup = catalog.beginSetup(entry.id, entry.revision);
+    const attemptId = setup.setup.attemptId!;
+    expect(() => catalog.reviewHostUi(entry.id, setup.revision, attemptId, "enable")).toThrow();
+    for (const fieldId of ["permission-confirmation", EXTENSION_NODE_PERMISSION_ID]) {
+      setup = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId, value: true, expectedRevision: setup.revision });
+    }
+    const original = catalog.completeSetup(entry.id, attemptId, setup.revision);
+    const application = { config: { publicOrigin: "https://orchestrator.example.test" }, store, adapters: [],
+      sessionHost: host, extensionCatalog: catalog, connections: new ConnectionManager(store),
+      piResources: { list: () => [installed], get: () => installed }
+    } as unknown as OrchestratorApplication;
+    const transport = createRouterTransport(router => registerConnectServices(router, application));
+    const operations = createClient(contract.OperationService, transport), extensions = createClient(contract.ExtensionService, transport);
+    const read = async () => (await extensions.getExtension({ extensionId: entry.id }, auth)).extension!;
+    const submit = (operationId: string, revision: bigint, decision: { case: "enabled"; value: boolean } | { case: "deferPrompt"; value: boolean },
+      headers = auth) => operations.submitOperation({ operationId, mutation: { payload: { case: "reviewExtensionHostUi",
+        value: { extensionId: entry.id, expectedRevision: { value: revision }, attemptId, decision } } } }, headers);
+    const grant = { case: "enabled" as const, value: true }, defer = { case: "deferPrompt" as const, value: true };
+    const accepted = { operation: { state: contract.OperationState.SUCCEEDED } };
+    expect(await read()).toMatchObject({ hostUiPromptDeferred: false });
+    expect((await read()).hostUi).toBeUndefined();
+    await expect(submit("anonymous", original.revision, grant, { headers: { authorization: "" } })).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(submit("bad-defer", original.revision, { case: "deferPrompt", value: false })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(submit("later", original.revision, defer)).resolves.toMatchObject(accepted);
+    await expect(submit("later", original.revision, defer)).resolves.toMatchObject(accepted);
+    const later = await read();
+    expect(later.hostUiPromptDeferred).toBe(true);
+    expect(later.hostUi).toBeUndefined();
+    const reopened = new ExtensionCatalogManager({ store, credentials });
+    reopened.initialize();
+    expect(reopened.reconcile([installed], []).entries[0]!.hostUiPromptDeferred).toBe(true);
+    expect(() => catalog.reviewHostUi(entry.id, later.revision!.value, "another", "enable")).toThrow();
+    expect(() => catalog.reviewHostUi(entry.id, original.revision, attemptId, "enable")).toThrow();
+    await expect(submit("enable", later.revision!.value, grant)).resolves.toMatchObject(accepted);
+    const enabled = await read();
+    expect(enabled.hostUi?.contributions.map(control => control.contributionId)).toEqual(["review"]);
+    expect(enabled.permissions.filter(item => item.granted).map(item => item.permissionId))
+      .toEqual(expect.arrayContaining([EXTENSION_NODE_PERMISSION_ID, contract.EXTENSION_HOST_UI_PERMISSION]));
+    const otherPermissions = (value: contract.ExtensionCatalogEntry) => value.permissions.filter(item => item.permissionId !== contract.EXTENSION_HOST_UI_PERMISSION);
+    expect(otherPermissions(enabled)).toEqual(otherPermissions(later));
+    await expect(submit("withdraw", enabled.revision!.value, { case: "enabled", value: false })).resolves.toMatchObject(accepted);
+    const withdrawn = await read();
+    expect(withdrawn.hostUi).toBeUndefined();
+    expect(withdrawn.hostUiPromptDeferred).toBe(true);
+    expect(otherPermissions(withdrawn)).toEqual(otherPermissions(later));
+    expect(withdrawn.setup?.attemptId).toBe(attemptId);
+    expect(withdrawn.setup?.fields).toEqual(later.setup?.fields);
+    const disabled = catalog.reconcile([{ ...installed, enabled: false }], []).entries[0]!;
+    expect(disabled.hostUiPromptDeferred).toBeUndefined();
+    expect(() => catalog.reviewHostUi(entry.id, disabled.revision, attemptId, "enable")).toThrow();
+  } finally { await host.dispose(); store.close(); }
 });
 
 it("stops setup revocation after the original device loses authority between credential retirements", async () => {
