@@ -11,6 +11,9 @@ import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
+import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
+import type { HostedAgentSources } from "./hosted-agent-sources.js";
+import type { DevicePeerOwner } from "./device-peer-owner.js";
 import { SCHEDULER_TOOL_PROVIDER_ID, SCHEDULER_TOOLS } from "./scheduler-tool-provider.js";
 import {
   SESSION_HELPER_NESTED_TOOL_NAMES,
@@ -1537,7 +1540,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(),
       inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" } };
     const authority = vi.fn();
-    const host = { ...hostState, captureOwnerInputConnection: vi.fn(() => ({ assertCurrent: authority })) };
+    const host = { ...hostState, captureOwnerInputConnection: vi.fn(() => ({ connection: { deviceId: "desktop" }, assertCurrent: authority })) };
     const choice = (model: string) => ({ select: { agent_kind: "backend-a", provider_id: "provider-a", model, provider_device_id: "local" as const },
       name: model, source: "Provider A" });
     const options = { choices: [{ name: "Review", source: "Model group", select: { model_group: "reviews" }, sources: 1 },
@@ -1590,6 +1593,76 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(peekUsage).not.toHaveBeenCalled();
     expect(usage).not.toHaveBeenCalled();
     expect(hostState.createServiceSession).not.toHaveBeenCalled();
+  });
+
+  it("pins a paired provider to the original input, project and peer revision without sharing local quotas", async () => {
+    const { store, hostState } = fixture(undefined, undefined, "pi");
+    const backend = { ...store.getBackend("backend-b").descriptor, id: "hosted-office" };
+    const model = { providerId: "provider", modelId: "selected", displayName: "Selected", thinkingLevels: ["high"],
+      api: "openai-responses", contextWindow: 8192, maxOutputTokens: 4096, supportsImages: true,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+    store.upsertBackend({ ...backend, adapterKind: "hosted", models: [model] });
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const owner = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" } };
+    const entry = { backendId: backend.id, available: true, source: { backendId: "worker", controllerDeviceId: "desktop", targetDeviceId: "office" },
+      name: "Office private@example.com", catalog: { nodeId: "office-node", nativeAdapterKind: "pi",
+        providers: [{ providerId: "provider", displayName: "Paired" }] } };
+    let revision = 1, live = true;
+    const hosted = {
+      groupCatalog: () => [entry, { ...entry, received: {}, source: { ...entry.source, targetDeviceId: "share" } },
+        { ...entry, source: { ...entry.source, controllerDeviceId: "another", targetDeviceId: "hidden" } }],
+      modelAvailable: () => true,
+      captureCardModelTarget: () => {
+        const held = revision;
+        return () => { if (held !== revision) throw new Error("Old grant."); };
+      }
+    } as unknown as HostedAgentSources;
+    const captureBinding = vi.fn(() => ({ identity: { relationId: "peer", relationRevision: revision } }));
+    const routing = { hosted, peers: { captureBinding } as unknown as DevicePeerOwner };
+    const host = { ...hostState, listSelectableTaskModels: () => [model],
+      captureOwnerInputConnection: () => ({ connection, assertCurrent: () => { if (!live) throw new Error("Input retired."); } }) };
+    const pairedModels = (id: string, device: string) => pairedHelperModels({ store, hostedAgentSources: hosted }, host, routing, id, device);
+    const peekUsage = vi.fn();
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, now: () => NOW,
+      localModels: () => ({ choices: [], captureDirect: () => vi.fn() }), pairedModels, pairedLocations: id => pairedHelperLocations(routing, id),
+      modelFacts: { peekUsage, defaultModel: () => undefined } });
+    const list = (args: Record<string, unknown>) => callNested(provider, "list_available_models", args, owner);
+    const select = { provider_id: "provider", agent_kind: backend.id, model: "selected", provider_device_id: "office" };
+    const directory = resultData(await list({ agent_device_id: "office" }));
+    expect(directory).toMatchObject({ device: "local", provider_device_id: "office", locations: [
+      { provider_device_id: "local" }, { provider_device_id: "office" }], choices: [{ select }], pi: [{ id: "selected" }] });
+    expect(JSON.stringify(directory)).not.toMatch(/private@|hidden|office-node|authKeyDigest|relationRevision/);
+    expect(resultData(await list({ provider_device_id: "office", query: "selected", agent: "pi" }))).toMatchObject({
+      locations: ["local", "office"], choices: [{ select }], activity: { incomplete: true }, pools: {} });
+    expect(peekUsage).not.toHaveBeenCalled();
+    expect(resultData(await provider.callTool("list_tools", { name: "send_to_session", provider_device_id: "office" }, undefined, owner)))
+      .toMatchObject({ tool: { create_options: { provider_device_id: "office", choices: [{ select }] } } });
+    expect(captureBinding).toHaveBeenCalledWith("desktop", "office", ["native_agents"]);
+    expect(pairedModels("another", "office")).toBeUndefined();
+    expect(pairedModels("desktop", "share")).toBeUndefined();
+    const send = (args: Record<string, unknown>) => callNested(provider, "send_to_session", { message: "Check routes", ...args }, owner);
+    for (const fields of [{ ...select, provider_device_id: "local" }, { ...select, provider_device_id: "share" },
+      { ...select, device: "office" }, { ...select, model: "other" }, { provider_device_id: "office" }]) expect((await send(fields)).isError).toBe(true);
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    expect(resultData(await send(select))).toMatchObject({ provider_device_id: "office", agent_kind: backend.id, model: "selected" });
+    const first = hostState.createServiceSession.mock.calls[0]![0];
+    expect(first).toMatchObject({ targetId: "target-b", permissionMode: "ask", runtimeBackendId: backend.id,
+      explicitModelSourceKey: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    expect(store.getTarget("target-b").descriptor.backendId).toBe("backend-a");
+    const guard = (first as { assertServiceScope?: () => void }).assertServiceScope!;
+    guard();
+    ++revision;
+    expect(guard).toThrow(/no longer available/);
+    const check = pairedModels("desktop", "office")!.captureDirect(backend.id, "provider", "selected");
+    const reservation = store.reserveBackendInstanceGeneration({ backendId: backend.id, adapterKind: "hosted" });
+    store.publishBackendInstanceDescriptor({ descriptor: { ...store.getBackend(backend.id).descriptor, instanceGeneration: reservation.generation },
+      expectedCurrentGeneration: backend.instanceGeneration });
+    expect(check).toThrow(/no longer available/);
+    live = false;
+    expect(errorData(await list({ provider_device_id: "office" }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect((await send(select)).isError).toBe(true);
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(1);
   });
 
   it("keeps local creation choices bounded, scoped and identical from category, exact name, intent and key", async () => {
@@ -2084,6 +2157,7 @@ function fixture(
   const createServiceSession = vi.fn(async (input: {
     operationId: string;
     targetId: string;
+    runtimeBackendId?: string;
     title: string;
     providerId?: string;
     modelId?: string;
@@ -2096,7 +2170,7 @@ function fixture(
     const execution = store.runOperation(
       { id: input.operationId, kind: "create_session_handoff", body: { targetId: input.targetId } },
       (transactionStore) => {
-        const backendId = transactionStore.getTarget(input.targetId).descriptor.backendId;
+        const backendId = input.runtimeBackendId ?? transactionStore.getTarget(input.targetId).descriptor.backendId;
         createSession(transactionStore, {
           id: sessionId,
           backendId,
@@ -2110,7 +2184,7 @@ function fixture(
           planMode: input.planMode,
           createdAt: NOW + 100 + serviceSequence,
           updatedAt: NOW + 100 + serviceSequence
-        });
+        }, input.runtimeBackendId !== undefined);
         return { sessionId };
       }
     );
@@ -2194,7 +2268,8 @@ function fixture(
 
 function createSession(
   store: OperationalStore,
-  input: Omit<SessionDescriptor, "backendId" | "binding" | "pinned" | "archived"> & { readonly backendId?: string }
+  input: Omit<SessionDescriptor, "backendId" | "binding" | "pinned" | "archived"> & { readonly backendId?: string },
+  localRuntimeBackendSelection = false
 ): void {
   store.createSession({
     ...input,
@@ -2202,7 +2277,7 @@ function createSession(
     binding: { opaqueRef: `${input.id}.jsonl`, generation: 7 },
     pinned: false,
     archived: false
-  });
+  }, { localRuntimeBackendSelection });
 }
 
 function enqueueService(

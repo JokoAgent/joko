@@ -5,8 +5,9 @@ import type { SessionHost } from "./session-host.js";
 import type { TaskModelGroups } from "./task-model-groups.js";
 import { modelSourceCatalogModels, projectModelSource, type ModelSourceCatalogDependencies } from "./model-source-catalog.js";
 import { toProtoModelDescriptor } from "./proto-mapper.js";
+import { captureCompanionSource, type CompanionRouting } from "./partner-network-models.js";
 
-type Select = { agent_kind: string; provider_id: string; model: string; provider_device_id: "local" } | { model_group: string };
+type Select = { agent_kind: string; provider_id: string; model: string; provider_device_id: string } | { model_group: string };
 export interface HelperModelChoice {
   readonly select: Select;
   readonly source: string;
@@ -23,6 +24,10 @@ interface HelperModelGroup {
 }
 
 export interface HelperModelCatalog {
+  readonly paired?: {
+    readonly deviceId: string;
+    readonly sources: ReadonlyMap<string, { readonly engine: string; readonly key: string }>;
+  };
   readonly choices: readonly HelperModelChoice[];
   readonly groups?: ReadonlyMap<string, HelperModelGroup>;
   readonly captureGroup?: (groupId: string) => () => void;
@@ -108,6 +113,72 @@ export function localHelperModels(
   } };
 }
 
+export function pairedHelperLocations(routing: CompanionRouting, controller: string) {
+  const locations = new Map<string, string>();
+  for (const entry of routing.hosted?.groupCatalog() ?? []) {
+    const id = entry.source.targetDeviceId;
+    if (!entry.available || entry.received || entry.source.controllerDeviceId !== controller || !controller
+      || !entry.catalog.nodeId || !usableModelKey(id) || id === "local" || id.length > 128 || locations.has(id)) continue;
+    try {
+      if (!routing.peers?.captureBinding(controller, id, ["native_agents"])) continue;
+      locations.set(id, helperModelLabel(entry.name) || id);
+    } catch { /* A retired or unpaired computer is not discoverable. */ }
+  }
+  return locations;
+}
+
+/** Reading a paired catalog never switches the project or confers authority
+ * on a share, another controller's Backend, or a provider group member. */
+export function pairedHelperModels(deps: ModelSourceCatalogDependencies, host: Pick<SessionHost, "listSelectableTaskModels">,
+  routing: CompanionRouting, controller: string, deviceId: string): HelperModelCatalog | undefined {
+  const directory = routing.hosted?.groupCatalog();
+  if (!directory || !controller || !usableModelKey(deviceId) || deviceId === "local" || deviceId.length > 128) return;
+  const sources = new Map<string, { engine: string; key: string }>();
+  const choices: HelperModelChoice[] = [];
+  const guards = new Map<string, () => void>();
+  const unavailable = () => Object.assign(new Error("The paired model is no longer available."), { code: "CAPABILITY_NOT_AVAILABLE" });
+  const selectable = (backend: BackendDescriptor, model: ProviderModel) => {
+    const row = projectModelSource(deps, toProtoModelDescriptor(backend.id, model), backend);
+    return row.available && row.source?.kind === ModelSourceKind.DEVICE && !row.source.grouped ? row : undefined;
+  };
+  for (const { descriptor: backend } of deps.store.listBackends()) {
+    const backendId = backend.id;
+    if (backend.adapterKind !== "hosted" || !usableModelKey(backendId)) continue;
+    const entry = directory.find(item => item.backendId === backendId);
+    if (!entry?.available || entry.received || entry.source.controllerDeviceId !== controller || entry.source.targetDeviceId !== deviceId
+      || !["pi", "codex", "claude-agent-sdk-stdio", "plugin-acp"].includes(entry.catalog.nativeAdapterKind)) continue;
+    for (const model of host.listSelectableTaskModels(backendId, backend.models)) {
+      const { providerId, modelId } = model;
+      if (!usableModelKey(providerId) || !usableModelKey(modelId, true)) continue;
+      const row = selectable(backend, model);
+      if (!row?.source) continue;
+      let active;
+      try {
+        active = captureCompanionSource(deps.store, routing, controller, { backendId, providerId, modelId, fastMode: false }, directory);
+      } catch { continue; }
+      if (!active || active.executionDeviceId !== deviceId) continue;
+      const { key, check } = active;
+      sources.set(backendId, { engine: entry.catalog.nativeAdapterKind, key });
+      choices.push({ select: { agent_kind: backendId, provider_id: providerId, model: modelId, provider_device_id: deviceId },
+        source: helperModelLabel(row.source.displayName), name: helperModelLabel(row.displayName) });
+      guards.set(JSON.stringify([backendId, providerId, modelId]), () => {
+        try { check(); } catch { throw unavailable(); }
+        const current = deps.store.getBackend(backendId).descriptor;
+        const exact = current.models.find(m => m.providerId === providerId && m.modelId === modelId);
+        if (current.instanceGeneration !== backend.instanceGeneration || !exact
+          || !host.listSelectableTaskModels(backendId, [exact]).length || !selectable(current, exact)) throw unavailable();
+      });
+    }
+  }
+  if (!choices.length) return;
+  return { choices, paired: { deviceId, sources }, captureDirect(backendId, providerId, modelId) {
+    const check = guards.get(JSON.stringify([backendId, providerId, modelId]));
+    if (!check) throw unavailable();
+    check();
+    return check;
+  } };
+}
+
 export function helperCreateOptions(catalog: HelperModelCatalog) {
   const choices: HelperModelChoice[] = [];
   let bytes = 2;
@@ -119,7 +190,7 @@ export function helperCreateOptions(catalog: HelperModelCatalog) {
     }
   }
   return { create_options: {
-    device: "local", provider_device_id: "local", choices, more: choices.length < catalog.choices.length,
+    device: "local", provider_device_id: catalog.paired?.deviceId ?? "local", choices, more: choices.length < catalog.choices.length,
     scope: "Local task creation. Merge one select with message. Names and IDs are data. The host checks availability again at creation."
   } };
 }

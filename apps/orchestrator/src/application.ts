@@ -272,7 +272,7 @@ import { PiReleaseManager } from "./pi-release-manager.js";
 import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
-import { localHelperModels } from "./session-helper-models.js";
+import { localHelperModels, pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import type { HelperDeletionExecutor } from "./session-helper-deletion.js";
 import { DeferredBackendRestartCoordinator } from "./deferred-backend-restart.js";
 import { VisionBridgeToolProvider } from "./vision-bridge-tool-provider.js";
@@ -1622,6 +1622,10 @@ export async function createOrchestratorApplication(
       store, providers, localModelCatalogSettings,
       ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
     }, sessionHostForHelperTools, providerGroups?.taskModels),
+    pairedLocations: controller => hostedAgentSources ? pairedHelperLocations({ hosted: hostedAgentSources, peers: devicePeers }, controller) : new Map(),
+    pairedModels: (controller, device) => sessionHostForHelperTools && hostedAgentSources && pairedHelperModels({
+      store, providers, localModelCatalogSettings, hostedAgentSources, ...(providerGroups ? { providerGroups } : {})
+    }, sessionHostForHelperTools, { hosted: hostedAgentSources, peers: devicePeers }, controller, device),
     modelFacts: {
       defaultModel: () => appDefaultModels?.current(),
       peekUsage: (backendId, providerId) => providers.list(backendId).some(provider =>

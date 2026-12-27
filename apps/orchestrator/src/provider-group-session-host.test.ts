@@ -377,7 +377,7 @@ it("retires the original group favorite on explicit deletion without carrying it
   expect(settings.snapshot().modelGroupIds).toEqual([]);
 });
 
-it.each(["messaging", "partner"] as const)("pins a reviewed %s source through native admission without automatic reassignment", async serviceKind => {
+it.each(["messaging", "partner", "session_handoff"] as const)("pins a reviewed %s source through native admission without automatic reassignment", async serviceKind => {
   const f = await fixture("enforceModelAccess");
   const source = vi.spyOn(f.second, "createSession");
   const fallback = vi.spyOn(f.first, "createSession");

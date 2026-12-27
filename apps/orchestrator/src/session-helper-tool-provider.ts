@@ -637,7 +637,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "list_available_models",
     "control",
-    "List available models and model groups. Use query or overview for sources, cached limits, defaults and recent measured use. Usage is not a preference. Copy one select to send_to_session. Groups can switch models. Times are milliseconds. Use next_offset to continue.",
+    "List available models and model groups. Choose a paired provider_device_id from locations to use its models on a local project. Use query or overview for sources, cached limits, defaults and recent measured use. Usage is not a preference. Copy one select to send_to_session. Groups can switch models. Times are milliseconds. Use next_offset to continue.",
     objectSchema({
       query: { type: "string", minLength: 1, maxLength: 128 },
       overview: { type: "boolean" },
@@ -978,6 +978,8 @@ export interface SessionHelperToolProviderOptions {
   readonly historyRewind?: () => HelperRewindServices | undefined;
   readonly taskDeletion?: () => HelperDeletionServices | undefined;
   readonly localModels?: () => HelperModelCatalog | undefined;
+  readonly pairedLocations?: (controller: string) => ReadonlyMap<string, string>;
+  readonly pairedModels?: (controller: string, deviceId: string) => HelperModelCatalog | undefined;
   readonly modelFacts?: HelperModelFacts;
   readonly refreshPinnedSummary?: (id: string) => void;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
@@ -1068,6 +1070,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #historyRewind: SessionHelperToolProviderOptions["historyRewind"];
   readonly #taskDeletion: SessionHelperToolProviderOptions["taskDeletion"];
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
+  readonly #pairedLocations: SessionHelperToolProviderOptions["pairedLocations"];
+  readonly #pairedModels: SessionHelperToolProviderOptions["pairedModels"];
   readonly #modelFacts: HelperModelFacts | undefined;
   readonly #refreshPinnedSummary: SessionHelperToolProviderOptions["refreshPinnedSummary"];
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
@@ -1098,6 +1102,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#historyRewind = options.historyRewind;
     this.#taskDeletion = options.taskDeletion;
     this.#localModels = options.localModels;
+    this.#pairedLocations = options.pairedLocations;
+    this.#pairedModels = options.pairedModels;
     this.#modelFacts = options.modelFacts;
     this.#refreshPinnedSummary = options.refreshPinnedSummary;
     this.#githubRead = options.githubRead ?? (() => undefined);
@@ -2183,8 +2189,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   #taskOptions(caller: SessionDescriptor, context: BridgeToolCallContext, location?: ModelLocation) {
-    if (!this.#canSelectModels(caller, context) || location && !location.local) return {};
+    if (!this.#canSelectModels(caller, context)) return {};
     context.assertCurrent!();
+    if (location && !location.local) {
+      if (location.device !== "local" || !this.#pairedModels) return {};
+      let owner;
+      try { owner = this.#taskControlOwner(caller, context, undefined, true); } catch { return {}; }
+      const catalog = this.#pairedModels(owner.connection.deviceId, location.provider);
+      owner.assertCurrent();
+      return catalog ? helperCreateOptions(catalog) : {};
+    }
     const catalog = this.#localModels?.();
     return catalog ? helperCreateOptions(catalog) : {};
   }
@@ -2226,14 +2240,17 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (host !== this.#host() || !this.#canSelectModels(this.#requireCaller(context), context)) throw deny();
     };
     check();
-    if (location && !location.local) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That model computer is unavailable.");
-    const catalog = this.#localModels?.();
+    const controller = owner.connection.deviceId;
+    const locations = this.#pairedLocations?.(controller);
+    const catalog = !location || location.local ? this.#localModels?.()
+      : location.device === "local" && locations?.has(location.provider) ? this.#pairedModels?.(controller, location.provider) : undefined;
     if (!catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "The model catalog is not ready.");
     check();
     const result = helperModelDirectory(catalog, {
       compact: !!query || !!overview || input["scenario"] !== undefined || input["days"] !== undefined || offset !== undefined,
       days, scenario, query: query ?? "", offset: offset ?? 0, ...(agent ? { agent } : {})
     }, { caller, store: this.#store, facts: this.#modelFacts, now: this.#now(),
+      ...(locations ? { pairedLocations: locations } : {}),
       ownerId: this.#taskHistory.serverId?.trim() || "orchestrator",
       isOwnerTask: task => host.isOwnerInboxToolTask?.(task) === true && !this.#taskHistory.partnerLink?.(task.descriptor.id)
         && !this.#isPartnerCanonicalTask(task.descriptor.id) });
@@ -4403,8 +4420,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const agentKind = optionalAgentKind(input["agent_kind"]);
     const host = this.#requireHost();
     const location = modelLocation(input);
-    if (location && !location.local) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a model route to that computer.");
     const providerId = optionalText(input["provider_id"], "provider_id", 256);
+    const paired = location && !location.local ? location : undefined;
+    if (paired && (paired.device !== "local" || !providerId || !this.#pairedModels)) {
+      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a model route to that computer.");
+    }
     const modelGroup = optionalText(input["model_group"], "model_group", 256);
     if (modelGroup && ["agent_kind", "provider_id", "model", "effort", "fast", "provider_device_id"].some(key => input[key] !== undefined)) {
       throw new SessionHelperError("INVALID_ARGS", "Choose either a model group or a direct model configuration.");
@@ -4476,16 +4496,25 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
     const assistant = context.inputQueueItem && this.#captureAssistantHandoff?.(caller.id, context.inputQueueItem.runId);
     let assertServiceScope = assistant?.assertCurrent;
+    let explicitModelSourceKey: string | undefined;
     if (providerId || modelGroup) {
       if (!this.#canSelectModels(caller, context) || target.remoteWorkspace) {
         throw new SessionHelperError("PERMISSION_DENIED", "Select a model only from an authorized local owner task.");
       }
       const ownerRevision = this.#store.getTarget(target.id).revision;
-      const catalog = this.#localModels?.();
+      const owner = paired && this.#taskControlOwner(caller, context, signal);
+      const catalog = paired && owner ? this.#pairedModels?.(owner.connection.deviceId, paired.provider) : this.#localModels?.();
       const choice = catalog?.choices.find(({ select }) => "model_group" in select
         ? modelGroup === select.model_group
-        : providerId === select.provider_id && modelId === select.model && selectedBackend === select.agent_kind);
+        : providerId === select.provider_id && modelId === select.model && selectedBackend === select.agent_kind
+          && select.provider_device_id === (paired?.provider ?? "local"));
       if (!choice || !catalog) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Refresh the available creation choices and select an enabled source.");
+      if (paired) {
+        explicitModelSourceKey = catalog.paired?.sources.get(selectedBackend)?.key;
+        if (!explicitModelSourceKey || catalog.paired?.deviceId !== paired.provider) {
+          throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Refresh the original computer's model catalog.");
+        }
+      }
       const { select } = choice;
       const assertSelection = "model_group" in select ? catalog.captureGroup?.(select.model_group)
         : catalog.captureDirect(select.agent_kind, select.provider_id, select.model);
@@ -4494,6 +4523,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         signal?.throwIfAborted();
         context.assertCurrent!();
         assistant?.assertCurrent();
+        owner?.assertCurrent();
         const latest = this.#requireCaller(context);
         if (host !== this.#host() || latest.permissionMode !== caller.permissionMode || latest.planMode !== caller.planMode
           || !this.#canSelectModels(latest, context) || this.#store.getTarget(target.id).revision !== ownerRevision) {
@@ -4511,6 +4541,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       title,
       ...(modelGroup ? { savedModelGroupId: modelGroup } : {}),
       ...(providerId ? { runtimeBackendId: selectedBackend } : {}),
+      ...(explicitModelSourceKey ? { explicitModelSourceKey } : {}),
       ...(providerId ? { providerId } : inherit && caller.providerId !== undefined ? { providerId: caller.providerId } : {}),
       ...(modelId === undefined ? {} : { modelId }),
       ...(effort === undefined ? {} : { effort }),
@@ -4523,6 +4554,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertServiceScope?.();
     const queued = host.enqueueServiceInput({
       onAdmitted: store => {
+        assertServiceScope?.();
         if (assistant) assistant.admitted(store, session.id);
         else if (!target.remoteWorkspace) recordSessionHandoff(store, caller.id, session.id, session.targetId, target.workspaceRoot);
       },
@@ -4537,6 +4569,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       target_session_id: session.id,
       agent_kind: session.backendId,
       wake_kind: "created",
+      ...(paired ? { provider_device_id: paired.provider } : {}),
       ...(modelGroup ? { model_group: modelGroup } : {}),
       target_title: session.title,
       target_last_user_send_at: null,

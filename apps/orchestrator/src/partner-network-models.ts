@@ -21,7 +21,7 @@ const unavailable = () => new ConnectError("The chosen group model source is no 
 
 /** An execution computer is owned by the original controller. Never infer it
  * from a display name, Provider id, a guest's identity or a replacement peer. */
-function captureSource(store: OperationalStore, routing: CompanionRouting | undefined, controllerDeviceId: string,
+export function captureCompanionSource(store: OperationalStore, routing: CompanionRouting | undefined, controllerDeviceId: string,
   route: PartnerModelRouteRecord, catalog?: ReturnType<HostedAgentSources["groupCatalog"]>) {
   const { backendId, providerId, modelId } = route;
   if (store.getBackend(backendId).descriptor.adapterKind !== "hosted") return;
@@ -40,7 +40,7 @@ function captureSource(store: OperationalStore, routing: CompanionRouting | unde
 
 export function captureCompanionModel(store: OperationalStore, routing: CompanionRouting | undefined,
   route: PartnerModelRouteRecord, source?: CompanionSource) {
-  const active = captureSource(store, routing, source?.controllerDeviceId ?? "", route);
+  const active = captureCompanionSource(store, routing, source?.controllerDeviceId ?? "", route);
   if (source?.key !== active?.key || source?.executionDeviceId !== active?.executionDeviceId) throw unavailable();
   return active?.check;
 }
@@ -54,7 +54,7 @@ export function companionCatalog(store: OperationalStore, routing: CompanionRout
   const directory = routing?.hosted?.groupCatalog();
   const models = offered.filter(({ route }) => {
     try {
-      const active = captureSource(store, routing, controllerDeviceId, route, directory);
+      const active = captureCompanionSource(store, routing, controllerDeviceId, route, directory);
       if (active) {
         const { key, executionDeviceId, backendId, name } = active;
         sources.set(backendId, { key, executionDeviceId, backendId, name });

@@ -26,6 +26,7 @@ interface Context {
   readonly isOwnerTask: (task: StoredSession) => boolean;
   readonly caller: SessionDescriptor;
   readonly facts: HelperModelFacts | undefined;
+  readonly pairedLocations?: ReadonlyMap<string, string>;
 }
 
 function publicRoute(route: RunModelRoute) {
@@ -107,7 +108,9 @@ function engine(kind: string | undefined) {
 export function helperModelDirectory(catalog: HelperModelCatalog, request: ModelRequest, context: Context) {
   const { store, facts } = context;
   const backends = new Map(store.listBackends().map(({ descriptor }) => [descriptor.id, descriptor]));
-  const family = (id: string) => engine(backends.get(id)?.adapterKind);
+  const providerDevice = catalog.paired?.deviceId ?? "local";
+  const locations = new Map([["local", "Local"], ...(context.pairedLocations ?? [])]);
+  const family = (id: string) => engine(catalog.paired?.sources.get(id)?.engine ?? backends.get(id)?.adapterKind);
   const sourceName = (route: RunModelRoute) => helperModelLabel(backends.get(route.backendId)?.providers
     ?.find(provider => provider.providerId === route.providerId)?.displayName ?? route.providerId);
   const needle = request.query.toLowerCase();
@@ -131,10 +134,11 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
   const members = new Map<string, object>(), sources = new Map<string, object>(), pools = new Map<string, object>();
   const usage = new Map<string, ProviderAccountUsageSnapshot | undefined>();
   const member = (route: RunModelRoute) => {
-    const source = ref("local", route.backendId, route.providerId), id = ref(source, route.modelId);
+    const source = ref(providerDevice, route.backendId, route.providerId), id = ref(source, route.modelId);
     if (members.has(id)) return id;
-    sources.set(source, { provider_id: route.providerId, provider_device_id: "local", name: sourceName(route), origin: "local" });
-    if (!usage.has(source)) usage.set(source, facts?.peekUsage(route.backendId, route.providerId));
+    sources.set(source, { provider_id: route.providerId, provider_device_id: providerDevice,
+      name: sourceName(route), origin: catalog.paired ? "device" : "local" });
+    if (!catalog.paired && !usage.has(source)) usage.set(source, facts?.peekUsage(route.backendId, route.providerId));
     const data = quota(usage.get(source), route, context.now);
     const pool = data?.model ? id : source;
     if (data) pools.set(pool, data);
@@ -173,13 +177,13 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
   }
   const withAgent = (agent: string) => [...direct.values()].filter(model => model.agent === agent);
   const next = request.offset + choices.length;
-  const page = { device: "local", provider_device_id: "local", choices, total: entries.length,
+  const page = { device: "local", provider_device_id: providerDevice, choices, total: entries.length,
     ...(next < entries.length ? { next_offset: next } : {}) };
-  if (!request.compact) return { ...page, agent_device_id: "local",
-    locations: [{ provider_device_id: "local", agent_device_id: "local", name: "Local" }],
+  if (!request.compact) return { ...page, agent_device_id: providerDevice,
+    locations: [...locations].map(([id, name]) => ({ provider_device_id: id, agent_device_id: id, name })),
     codex: withAgent("codex"), claude_code: withAgent("claude-code"), pi: withAgent("pi"), plugin_engines: [...plugins.values()],
     custom_routes: custom, merged_provider_routes: merged };
-  return { ...page, query: request.query, locations: ["local"], members: Object.fromEntries(members),
+  return { ...page, query: request.query, locations: [...locations.keys()], members: Object.fromEntries(members),
     sources: Object.fromEntries(sources), pools: Object.fromEntries(pools), defaults: defaults(context, catalog),
-    activity: activity(context, request) };
+    activity: catalog.paired ? { scope: "unavailable", incomplete: true } : activity(context, request) };
 }
