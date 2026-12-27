@@ -17,10 +17,11 @@ import { MobileFilesClipboard, type MobileFilesClipboardLease } from "./mobile-f
 import { workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
 
 const native = vi.hoisted(() => ({
+  staticHtml: vi.fn<typeof import("./mobile-static-html").startStaticHtml>(),
   scrollToIndex: vi.fn(), scrollToOffset: vi.fn(), inject: vi.fn(), openURL: vi.fn(async (_url: string) => undefined), canOpenURL: vi.fn(async () => true),
   platform: "android", currentState: "active", appListeners: new Set<(value: string) => void>(), pressureListeners: new Set<() => void>(),
   layout: undefined as ((event: { nativeEvent: { lines: { text: string; y: number }[] } }) => void) | undefined,
-  web: undefined as { source: { html: string; uri?: string }; originWhitelist: readonly string[]; onLoad?(): void; onLoadEnd?(): void;
+  web: undefined as { source: { html: string; uri?: string }; originWhitelist: readonly string[]; onLoad?(event?: { nativeEvent: { url: string } }): void; onLoadEnd?(): void; onHttpError?(): void;
     menuItems?: readonly { key: string; label: string }[];
     onMessage?(event: { nativeEvent: { data: string } }): void;
     onCustomMenuSelection?(event: { nativeEvent: { key: string; label: string; selectedText: string } }): void;
@@ -28,6 +29,7 @@ const native = vi.hoisted(() => ({
   list: undefined as { data: readonly string[]; onScrollToIndexFailed(info: { averageItemLength: number; index: number }): void } | undefined,
   address: undefined as { value: string; accessibilityLabel: string; onChangeText(value: string): void; onSubmitEditing(): void } | undefined
 }));
+vi.mock("./mobile-static-html", async (original) => ({ ...await original<typeof import("./mobile-static-html")>(), startStaticHtml: native.staticHtml }));
 vi.mock("./rich-markdown-runtime.richjs", () => ({ default: { mermaidScript: "", katexScript: "", katexCss: "" } }));
 vi.mock("./drawio-viewer-runtime.drawiojs", () => ({ default: { script: "", scriptSha256Hex: "" } }));
 vi.mock("./mobile-resource-pressure", () => ({ mobileResourcePressureSupported: () => true, subscribeMobileResourcePressure: (listener: () => void) => {
@@ -537,6 +539,67 @@ describe("native file reading", () => {
     expect(container.textContent).toContain("Line 5005 is outside this preview.");
     expect(container.textContent).not.toContain("Showing the first 5000 lines.");
     await act(async () => { root.unmount(); });
+  });
+
+  it.each([false, true])("disables scripts and unrelated navigations in the group HTML reader, paged=%s", async paged => {
+    const host = document.createElement("div"); const root = createRoot(host);
+    const bytes = new TextEncoder().encode('<p>attachment</p><script>window.injected=true</script>' + " ".repeat(paged ? 1_048_576 : 0));
+    const preview = { ...base, fileName: "untrusted.xhtml", byteSize: BigInt(bytes.length), ...await mobileTextDocument(bytes, new AbortController().signal) };
+    const uri = "http://127.0.0.1:44920/__joko/original", documentUrl = "http://127.0.0.1:44920/index.html";
+    if (paged) native.staticHtml.mockResolvedValueOnce({ uri, documentUrl });
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, groupAttachment: true, colors, locale: "en" })));
+      const reader = native.web!;
+      expect(reader).toMatchObject({ javaScriptEnabled: false, incognito: true, allowFileAccess: false, sharedCookiesEnabled: false });
+      expect(reader).not.toHaveProperty("onMessage");
+      if (paged) expect(reader.source).toEqual({ uri });
+      else expect(reader.source.html).toContain("script-src 'none'");
+      const allowed = paged ? documentUrl : "about:blank";
+      expect(reader.onShouldStartLoadWithRequest({ url: paged ? uri : allowed })).toBe(true);
+      expect(reader.onShouldStartLoadWithRequest({ url: allowed })).toBe(true);
+      for (const url of ["https://outside.invalid", "file:///private", "data:text/html,test", "tel:1234", uri + "/other", documentUrl + "?x=y"]) {
+        expect(reader.onShouldStartLoadWithRequest({ url })).toBe(false);
+      }
+      await act(async () => reader.onLoad!({ nativeEvent: { url: allowed } }));
+      expect(reader.onShouldStartLoadWithRequest({ url: allowed })).toBe(false);
+      await act(async () => reader.onHttpError!());
+      expect(host.querySelector('[aria-label="Source"]')!.getAttribute("aria-pressed")).toBe("true");
+      expect(native.list!.data[0]).toContain("attachment");
+      if (paged) expect(native.staticHtml.mock.lastCall![1].aborted).toBe(true);
+      expect(native.openURL).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("retires the large HTML snapshot before a late load can replace the selected source or a new owner", async () => {
+    const host = document.createElement("div"); const root = createRoot(host);
+    const bytes = new TextEncoder().encode("<p>large</p>" + " ".repeat(2_100_000));
+    const preview = { ...base, fileName: "large.html", byteSize: BigInt(bytes.length), ...await mobileTextDocument(bytes, new AbortController().signal) };
+    const { props, revoke } = diagram("large.html", "");
+    props.client.filesHtmlResourceOwnerKey.mockReturnValue("first");
+    let finish!: (value: { uri: string; documentUrl: string }) => void;
+    native.staticHtml.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const snapshot = { uri: "http://127.0.0.1:44920/__joko/a", documentUrl: "http://127.0.0.1:44920/index.html" };
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview })));
+      const signal = native.staticHtml.mock.lastCall![1];
+      expect(signal.aborted).toBe(false);
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click());
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish(snapshot));
+      expect(host.querySelector('[aria-label="Source"]')!.getAttribute("aria-pressed")).toBe("true");
+      native.staticHtml.mockResolvedValueOnce(snapshot);
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click());
+      const reader = native.web!;
+      expect(reader.source).toEqual({ uri: snapshot.uri });
+      props.client.filesHtmlResourceOwnerKey.mockReturnValue("another");
+      await act(async () => revoke());
+      expect(native.staticHtml.mock.lastCall![1].aborted).toBe(true);
+      expect(reader.onShouldStartLoadWithRequest({ url: snapshot.uri })).toBe(false);
+      expect(host.querySelector('[aria-label="Source"]')).toBeNull();
+      expect(host.querySelector('[role="alert"]')).not.toBeNull();
+      expect(host.textContent).not.toContain("large");
+      expect(props.client.prepareFilesHtmlResources).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
   });
 
   it("renders complete HTML with scripts and bounded SDK navigation, and switches the same loaded full source", async () => {

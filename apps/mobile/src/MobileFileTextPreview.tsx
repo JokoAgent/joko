@@ -18,6 +18,7 @@ import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
 import { mobileDiagramTransfer } from "./mobile-paged-diagram";
 import { useMobileTextPage, type MobilePageCopy } from "./use-mobile-text-page";
 import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
+import { MobileStaticHtmlPreview } from "./MobileStaticHtmlPreview";
 import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
 import { mobileRadius } from "./mobile-surface-style";
 
@@ -34,20 +35,25 @@ interface Props { readonly preview: TextPreview; readonly locale: MobileSupporte
 export function MobileFileTextPreview(props: Props) {
   const p = props.preview;
   const key = JSON.stringify([p.sourceLabel, p.fileName, p.revisionKey, p.focusLine, p.focusColumn, p.startByte.toString(), p.pages ? p.pages.count : p.text]);
-  return p.workspaceEntry && (isMobileWorkspaceMermaid(p) || isMobileWorkspaceDrawio(p))
-    ? <WorkspaceDiagramPage key={key} {...props} /> : <FileTextPage key={key} {...props} />;
+  const diagram = !!p.workspaceEntry && (isMobileWorkspaceMermaid(p) || isMobileWorkspaceDrawio(p));
+  const largeHtml = p.pages && p.truncated && !(props.groupAttachment && !p.workspaceEntry)
+    && (isHtmlFilePath(p.fileName ?? p.workspaceEntry?.relativePath ?? p.sourceLabel) || isHtmlMediaType(p.mediaType));
+  return diagram || largeHtml
+    ? <OwnedDocument key={key} {...props} diagram={diagram} /> : <FileTextPage key={key} {...props} />;
 }
 
-function WorkspaceDiagramPage(props: Props) {
+function OwnedDocument(props: Props & { readonly diagram: boolean }) {
   const { client, preview, locale, colors } = props;
-  // Source, copy and retry belong to the same workspace preview as the renderer.
-  const owner = useMemo(() => client?.filesMarkdownResourceOwnerKey(preview), [client, preview]);
+  // Keep the source, copy action and retries tied to the same authority as the renderer.
+  const readOwner = useCallback(() => props.diagram ? client?.filesMarkdownResourceOwnerKey(preview)
+    : client?.filesHtmlResourceOwnerKey(preview), [client, preview, props.diagram]);
+  const owner = useMemo(readOwner, [readOwner]);
   const subscribe = useCallback((notify: () => void) => client?.subscribe(notify) ?? (() => {}), [client]);
-  const current = useSyncExternalStore(subscribe, () => client?.filesMarkdownResourceOwnerKey(preview));
+  const current = useSyncExternalStore(subscribe, readOwner);
   if (!owner || current !== owner) {
     return <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "preview.unavailable")}</Text>;
   }
-  return <FileTextPage key={owner} {...props} workspaceDiagramOwner={owner} />;
+  return <FileTextPage key={owner} {...props} workspaceDiagramOwner={props.diagram ? owner : undefined} />;
 }
 
 function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyPage, groupAttachment, workspaceHtmlNavigation, workspaceDiagramOwner }:
@@ -58,9 +64,11 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const entry = preview.workspaceEntry;
   const name = preview.fileName ?? entry?.relativePath ?? preview.sourceLabel;
   const markdown = !mermaid && !drawio && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
-  const html = !mermaid && !drawio && !(preview.pages && preview.truncated) && (isHtmlFilePath(name) || isHtmlMediaType(preview.mediaType));
   const paged = preview.pages !== undefined && preview.pages.byteSize === preview.byteSize && preview.startByte === 0n;
   const complete = preview.pages ? paged : !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
+  const staticHtml = (groupAttachment === true && !entry) || (paged && preview.truncated);
+  const html = !mermaid && !drawio && (isHtmlFilePath(name) || isHtmlMediaType(preview.mediaType))
+    && (staticHtml ? complete : !preview.pages || !preview.truncated);
   const validWorkspaceDiagram = entry?.kind === FileKind.REGULAR && entry.revision?.opaqueRevision
     && entry.relativePath === preview.sourceLabel && entry.relativePath === preview.workspacePath
     && workspaceEntryRevisionKey(entry.revision) === preview.revisionKey && entry.revision.byteSize === preview.byteSize
@@ -185,7 +193,9 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
     {view === "rendered" && diagramOwner ? <FileDiagramReader key={diagramOwner} owner={diagramOwner}
       mermaid={mermaid} preview={preview} colors={diagramColors} client={client} locale={locale}
       themePreference={themePreference} showSource={() => setView("source")} />
-      : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
+      : view === "rendered" && html && staticHtml ? <MobileStaticHtmlPreview preview={preview} colors={colors} locale={locale}
+      client={client} showSource={() => setView("source")} />
+    : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader key={page?.index} preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={page && preview.truncated ? undefined : client}
       actions={actions}
       focusLine={focusIndex === undefined ? undefined : page ? focusIndex + 1 : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
