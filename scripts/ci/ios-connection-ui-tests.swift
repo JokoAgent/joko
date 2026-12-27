@@ -1647,29 +1647,53 @@ final class JokoConnectionUITests: XCTestCase {
         // screenshot. Measure them in the compact sheet's own pixel region.
         let pixels = CGRect(x: 0, y: CGFloat(image.height / 2), width: CGFloat(image.width),
                             height: CGFloat(image.height - image.height / 2))
-        guard let compact = image.cropping(to: pixels) else { return nil }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
-        request.usesLanguageCorrection = false
-        request.customWords = ["protected-reading", "PDF Document", "Save to Files", "Markup"]
-        request.minimumTextHeight = 0.008
-        stage = "recognition"
-        do { try VNImageRequestHandler(cgImage: compact).perform([request]) }
-        catch { return nil }
-        let scale = bounds.height / CGFloat(image.height)
-        let lines = (request.results ?? []).compactMap { observation -> (text: String, frame: CGRect)? in
-            guard let text = observation.topCandidates(1).first?.string else { return nil }
-            let box = observation.boundingBox
-            let frame = CGRect(x: bounds.minX + box.minX * bounds.width,
-                               y: bounds.minY + (pixels.minY + (1 - box.maxY) * pixels.height) * scale,
-                               width: box.width * bounds.width, height: box.height * pixels.height * scale)
-            return (text.trimmingCharacters(in: .whitespacesAndNewlines), frame)
+        typealias Line = (text: String, candidates: [String], frame: CGRect)
+        let xScale = bounds.width / CGFloat(image.width)
+        let yScale = bounds.height / CGFloat(image.height)
+        func recognize(_ region: CGRect, fast: Bool = false) -> [Line] {
+            let crop = region.integral.intersection(pixels)
+            guard !crop.isEmpty, let part = image.cropping(to: crop) else { return [] }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = fast ? .fast : .accurate
+            request.recognitionLanguages = ["en-US"]
+            request.usesLanguageCorrection = false
+            request.customWords = ["protected-reading", "PDF Document", "Save to Files", "Markup"]
+            request.minimumTextHeight = 0.008
+            do { try VNImageRequestHandler(cgImage: part).perform([request]) }
+            catch { return [] }
+            return (request.results ?? []).compactMap { observation -> Line? in
+                let texts = observation.topCandidates(5).map { $0.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+                guard let first = texts.first else { return nil }
+                let box = observation.boundingBox
+                let frame = CGRect(x: bounds.minX + (crop.minX + box.minX * crop.width) * xScale,
+                                   y: bounds.minY + (crop.minY + (1 - box.maxY) * crop.height) * yScale,
+                                   width: box.width * crop.width * xScale, height: box.height * crop.height * yScale)
+                return (first, texts, frame)
+            }
         }
-        stage = "file-heading"
-        let headers = lines.filter { ($0.text == "protected-reading" || $0.text == "protected-reading.pdf")
-            && $0.frame.minY > bounds.midY && $0.frame.maxY < bounds.minY + bounds.height * 0.8 }
-        guard headers.count == 1, let header = headers.first?.frame else { return nil }
+        let lines = recognize(pixels)
+        func exactHeadings(_ observations: [Line]) -> [CGRect] {
+            observations.compactMap { line -> CGRect? in
+                guard line.frame.minY > bounds.midY, line.frame.maxY < bounds.minY + bounds.height * 0.8,
+                      line.candidates.contains("protected-reading") || line.candidates.contains("protected-reading.pdf")
+                else { return nil }
+                return line.frame
+            }
+        }
+        var headers = exactHeadings(lines)
+        // The padlock can be grouped with the title. Isolate the line directly
+        // above the PDF type at its measured leading edge, never at a guessed
+        // screen position. The title must still be exact and unique in both captures.
+        let documents = lines.filter { $0.text.hasPrefix("PDF Document") }
+        if headers.isEmpty, documents.count == 1, let type = documents.first?.frame {
+            let left = (type.minX - bounds.minX - 4) / xScale
+            let region = CGRect(x: left, y: (type.minY - bounds.minY - 44) / yScale,
+                                width: pixels.maxX - left, height: 44 / yScale)
+            headers = exactHeadings(recognize(region))
+            if headers.isEmpty { headers = exactHeadings(recognize(region, fast: true)) }
+        }
+        stage = "file-heading (lines \(lines.count), types \(documents.count), exact \(headers.count))"
+        guard headers.count == 1, let header = headers.first else { return nil }
         stage = "file-type"
         guard let pdf = lines.first(where: { $0.text.hasPrefix("PDF Document") && $0.frame.midY > header.midY
                   && abs($0.frame.minX - header.minX) < 12 && $0.frame.midY - header.midY < 48 })
