@@ -8687,7 +8687,7 @@ function requireDesktopRemoteDesktopSettings(): DesktopRemoteDesktopSettingsStor
 const remoteDesktopConsentPrompt = new RemoteDesktopConsentPromptOwner();
 const localAgentReview = new LocalAgentReviewOwner();
 
-async function askDesktopRemoteDesktopConsent(request: { readonly purpose: string; readonly signal: AbortSignal },
+async function askDesktopRemoteDesktopConsent(request: { readonly controllerDeviceId: string; readonly purpose: string; readonly signal: AbortSignal },
   lookupController: () => Promise<string | undefined>, hostCurrent: () => boolean): Promise<RemoteDesktopConsentStatus> {
   const Status = RemoteDesktopConsentStatus;
   const window = mainWindow;
@@ -8698,8 +8698,6 @@ async function askDesktopRemoteDesktopConsent(request: { readonly purpose: strin
     && mainWindowDocuments.isCurrent(contents, document) && powerMonitor.getSystemIdleState(1) !== "locked"
     && desktopKeepAwakeController?.isPrivacyScreenActive() !== true && desktopRemoteDesktopHost?.state === undefined;
   if (!current()) return Status.UNAVAILABLE;
-  const name = await lookupController().catch(() => undefined);
-  if (!name || !current()) return Status.UNAVAILABLE;
   const lifetime = new AbortController();
   const abort = () => lifetime.abort();
   const navigate = (_event: unknown, _url: string, inPlace: boolean, mainFrame: boolean) => { if (mainFrame && !inPlace) abort(); };
@@ -8707,17 +8705,20 @@ async function askDesktopRemoteDesktopConsent(request: { readonly purpose: strin
   contents.once("render-process-gone", abort);
   contents.on("did-start-navigation", navigate);
   try {
-    if (window.isMinimized()) window.restore();
-    window.show();
-    const outcome = await remoteDesktopConsentPrompt.ask(document, name, request.purpose,
-      AbortSignal.any([request.signal, lifetime.signal]), prompt => {
+    return await remoteDesktopConsentPrompt.request({
+      document, peer: request.controllerDeviceId, purpose: request.purpose,
+      signal: AbortSignal.any([request.signal, lifetime.signal]),
+      current, focused: () => window.isFocused(), lookup: lookupController,
+      publish: prompt => {
         if (!mainWindowDocuments.isCurrent(contents, document)) throw new Error("The confirmation document retired.");
+        if (prompt) {
+          if (window.isMinimized()) window.restore();
+          window.show();
+        }
         contents.send("joko:remote-desktop-consent:changed", prompt);
-      });
-    if (outcome !== Status.ENABLED) return outcome;
-    if (!current() || !window.isFocused() || !await lookupController().catch(() => undefined) || !current()) return Status.UNAVAILABLE;
-    const settings = await setDesktopRemoteDesktopEnabled(true);
-    return settings.enabled && current() ? Status.ENABLED : Status.OUTCOME_UNKNOWN;
+      },
+      enable: async assertCurrent => (await setDesktopRemoteDesktopEnabled(true, assertCurrent)).enabled
+    });
   } finally {
     contents.removeListener("destroyed", abort);
     contents.removeListener("render-process-gone", abort);
@@ -8755,10 +8756,11 @@ async function desktopRemoteDesktopSnapshot(refreshWindowsSupport = false): Prom
 }
 
 async function setDesktopRemoteDesktopEnabled(
-  enabled: boolean
+  enabled: boolean, beforePublish?: () => void
 ): Promise<DesktopRemoteDesktopSnapshot> {
+  if (!beforePublish) remoteDesktopConsentPrompt.cancel();
   if (!enabled) desktopRemoteDesktopHost?.disconnect();
-  await requireDesktopRemoteDesktopSettings().setEnabled(enabled);
+  await requireDesktopRemoteDesktopSettings().setEnabled(enabled, beforePublish);
   refreshTrayContextMenu();
   const snapshot = await desktopRemoteDesktopSnapshot();
   void broadcastDesktopRemoteDesktopSnapshot();

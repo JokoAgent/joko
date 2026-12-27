@@ -36,6 +36,45 @@ afterEach(async () => {
 });
 
 describe("RemoteDesktopCoordinator", () => {
+  it("reserves the original desktop before capability reads and discards late consent after retirement", async () => {
+    const fake = new FakeDevicePeerOwner();
+    const { coordinator } = fakeCoordinator(fake);
+    const Status = contract.RemoteDesktopConsentStatus;
+    let ready!: () => void, decide!: () => void;
+    const prompted = new Promise<void>(resolve => { ready = resolve; });
+    const decision = new Promise<void>(resolve => { decide = resolve; });
+    fake.dispatchHandler = async (_authority, input) => {
+      if (input.action === "getRemoteDesktopCapabilities") return completed(result("remoteDesktopCapabilities",
+        create(contract.RemoteDesktopCapabilitiesSchema, { protocolVersion: 1, platform: "win32", consentAvailable: true,
+          permissions: { screenRecording: contract.RemoteDesktopPermissionStatus.GRANTED, accessibility: contract.RemoteDesktopPermissionStatus.GRANTED } })));
+      ready();
+      await decision;
+      return completed(result("remoteDesktopConsent", create(contract.RemoteDesktopConsentResultSchema, { status: Status.ENABLED })));
+    };
+    const pending = coordinator.requestConsent(connection, identity, "Check this window", signal);
+    await expect(coordinator.requestConsent(connection, identity, "Other", signal)).resolves.toBe(Status.BUSY);
+    await prompted;
+    await expect(coordinator.requestConsent(connection, identity, "Third", signal)).resolves.toBe(Status.BUSY);
+    expect(fake.actions()).toEqual(["getRemoteDesktopCapabilities", "requestRemoteDesktopConsent"]);
+    expect(fake.calls[0]?.authority).toBe(fake.calls[1]?.authority);
+    await coordinator.close();
+    decide();
+    await expect(pending).rejects.toThrow();
+  });
+
+  it("never dispatches consent after the original route retires during the read", async () => {
+    const fake = new FakeDevicePeerOwner();
+    const { coordinator } = fakeCoordinator(fake);
+    fake.dispatchHandler = async () => {
+      fake.replaceRoute({ ...identity, routeGeneration: identity.routeGeneration + 1 });
+      return completed(result("remoteDesktopCapabilities", create(contract.RemoteDesktopCapabilitiesSchema,
+        { protocolVersion: 1, platform: "win32", enabled: true, consentAvailable: true, permissions: {
+          screenRecording: contract.RemoteDesktopPermissionStatus.GRANTED, accessibility: contract.RemoteDesktopPermissionStatus.GRANTED } })));
+    };
+    await expect(coordinator.requestConsent(connection, identity, "Check this window", signal)).rejects.toThrow("route authority changed");
+    expect(fake.actions()).toEqual(["getRemoteDesktopCapabilities"]);
+  });
+
   it("routes an explicit consent request to the original desktop and returns its decision without starting a lease", async () => {
     const fake = new FakeDevicePeerOwner();
     const coordinator = fakeCoordinator(fake).coordinator;

@@ -218,7 +218,10 @@ export class RemoteDesktopCoordinator {
     identity: DevicePeerSelectionIdentity,
     signal: AbortSignal
   ): Promise<contract.RemoteDesktopCapabilities> {
-    const authority = this.#capture(connection, identity);
+    return this.#readCapabilities(this.#capture(connection, identity), signal);
+  }
+
+  async #readCapabilities(authority: DevicePeerAuthority, signal: AbortSignal): Promise<contract.RemoteDesktopCapabilities> {
     const value = await this.#dispatch<contract.RemoteDesktopCapabilities>(authority, remoteDesktopCommand(
       "getRemoteDesktopCapabilities",
       create(contract.DevicePeerGetRemoteDesktopCapabilitiesActionSchema),
@@ -247,25 +250,35 @@ export class RemoteDesktopCoordinator {
     signal: AbortSignal): Promise<contract.RemoteDesktopConsentStatus> {
     const Status = contract.RemoteDesktopConsentStatus;
     if (!purpose.trim() || purpose.length > 500) throw invalidArgument("A purpose for Remote Desktop is required.");
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(47_000)]);
-    const capabilities = await this.getCapabilities(connection, identity, deadline);
-    if (capabilities.enabled) return Status.ENABLED;
-    if (!capabilities.consentAvailable) return Status.UNAVAILABLE;
+    signal.throwIfAborted();
     const authority = this.#capture(connection, identity);
+    for (const pending of this.#consents.values()) {
+      if (pending.identity.targetDeviceId === authority.identity.targetDeviceId) return Status.BUSY;
+    }
     const abort = new AbortController();
+    const timeout = AbortSignal.timeout(47_000);
+    const deadline = AbortSignal.any([signal, timeout, abort.signal]);
     this.#consents.set(abort, authority);
     this.#exitAborts.add(abort);
     try {
+      // The capability read and the prompt belong to one original route. Never
+      // reacquire a replacement route or retry an unanswered side effect.
+      const capabilities = await this.#readCapabilities(authority, deadline);
+      deadline.throwIfAborted();
+      authority.assertCurrent(["remote_desktop"]);
+      if (capabilities.enabled) return Status.ENABLED;
+      if (!capabilities.consentAvailable) return Status.UNAVAILABLE;
       const result = await this.#dispatch<contract.RemoteDesktopConsentResult>(authority, remoteDesktopCommand(
-        "requestRemoteDesktopConsent", create(contract.RemoteDesktopConsentRequestSchema, { purpose }), "side_effect"),
-      AbortSignal.any([deadline, abort.signal]), "remoteDesktopConsent", "joko.v1.RemoteDesktopConsentResult");
+        "requestRemoteDesktopConsent", create(contract.RemoteDesktopConsentRequestSchema, { purpose: purpose.trim() }), "side_effect"),
+      deadline, "remoteDesktopConsent", "joko.v1.RemoteDesktopConsentResult");
+      deadline.throwIfAborted();
       if (![Status.ENABLED, Status.DECLINED, Status.BUSY, Status.EXPIRED, Status.UNAVAILABLE, Status.OUTCOME_UNKNOWN].includes(result.status)) {
         throw invalidTargetResponse();
       }
       authority.assertCurrent(["remote_desktop"]);
       return result.status;
     } catch (error) {
-      if (error instanceof RemoteDesktopOutcomeUnknownError) return Status.OUTCOME_UNKNOWN;
+      if (timeout.aborted || error instanceof RemoteDesktopOutcomeUnknownError) return Status.OUTCOME_UNKNOWN;
       throw error;
     } finally {
       this.#consents.delete(abort);
