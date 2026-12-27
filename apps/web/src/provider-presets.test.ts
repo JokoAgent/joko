@@ -552,6 +552,9 @@ it("keeps the new Kimi and Gemini defaults on their verified interfaces without 
     const g = providerPresetRuntime(google, backend)!;
     const flash = k.models.find(row => row.modelId === "k3.2-flash");
     const helium = g.models.find(row => row.modelId === "gemini-helium");
+    expect(g.models.slice(0, 5).map(row => row.modelId)).toEqual([
+      "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-helium", "gemini-4-hydrogen"
+    ]);
     expect(flash).toMatchObject({ inputModalities: ["text", "image"], contextWindowTokens: backend === codex ? 0 : 1_048_576,
       maximumOutputTokens: backend === codex ? 0 : 1_048_576 });
     expect(helium).toMatchObject({ inputModalities: ["text", "image"], maximumOutputTokens: backend === codex ? 0 : 65_536 });

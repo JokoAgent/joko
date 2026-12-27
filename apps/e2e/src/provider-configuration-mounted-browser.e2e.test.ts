@@ -779,6 +779,39 @@ describe("mounted Provider configuration", () => {
     expect(errors).toEqual([]);
   });
 
+  for (const [label, providerId, modelId, api, baseUrl, maximumOutputTokens] of [
+    ["Google Gemini API", "google-gemini-api", "gemini-helium", "google-generative-ai", "https://generativelanguage.googleapis.com/v1beta", 65_536n],
+    ["Kimi Code (coding plan)", "moonshot-kimi-code", "k3.2-flash", "anthropic-messages", "https://api.kimi.com/coding", 1_048_576n]
+  ] as const) mountedIt("saves the ordered Pi catalog and original native route for " + modelId, { timeout: 90_000 }, async () => {
+    const { add, inspector, providers, errors } = await openPresets("pi", providerId);
+    await add(label, "mounted-preset-key");
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === providerId)!;
+    const runtime = saved.runtimes.find(row => row.backendId === "pi")!;
+    expect(runtime.catalogPresetId).toBe(providerId);
+    if (providerId === "google-gemini-api") {
+      expect(runtime.models.slice(0, 5).map(row => row.modelId)).toEqual([
+        "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-helium", "gemini-4-hydrogen"
+      ]);
+      expect(runtime.models[4]?.defaultVisible).toBe(false);
+    } else {
+      expect(runtime.models[0]?.modelId).toBe(modelId);
+    }
+    expect(runtime.models.find(row => row.modelId === modelId)).toMatchObject({
+      contextWindowTokens: 1_048_576n, maximumOutputTokens, defaultEffort: "high", reasoning: true
+    });
+    const snapshot = await providers.createPiGenerationSnapshot({
+      snapshotsRoot: join(fixture!.rootDirectory, "ordered-catalog"), modelEnabled: (id, model) => id === providerId && model === modelId
+    });
+    const content = await readFile(join(snapshot.agentHome, "models.json"), "utf8");
+    expect(content).not.toContain("mounted-preset-key");
+    const native = JSON.parse(content).providers[providerId];
+    expect(native.models).toMatchObject([{ id: modelId, input: ["text", "image"], contextWindow: 1_048_576 }]);
+    expect(native.models[0].api ?? native.api).toBe(api);
+    expect(native.models[0].baseUrl ?? native.baseUrl).toBe(baseUrl);
+    expect(errors).toEqual([]);
+  });
+
   for (const id of ["codex", "pi"] as const) mountedIt("saves Tencent Cloud TokenHub on its selected Chat runtime " + id, { timeout: 90_000 }, async () => {
     const { add, inspector, providers, errors } = await openPresets(id, "TokenHub");
     await add("Tencent Cloud TokenHub", "mounted-tokenhub-key");
