@@ -13,6 +13,7 @@ import {
   type Response
 } from "playwright-core";
 import { isWithin } from "@joko/core/policy";
+import { startMacBrowserHandoff } from "./mac-browser-handoff.js";
 import { installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, type BrowserHtmlSnapshot } from "./html-preview.js";
 import { BrowserProxyRequestGate, type BrowserProxyRequestGateHandle } from "./proxy-request-gate.js";
 import { extractBrowserDocument, readBrowserDocumentText, readBrowserLoginFields } from "./dom-read.js";
@@ -587,6 +588,7 @@ export class BrowserProvider {
   #nextPageId = 1;
   readonly #pageStates = new WeakMap<Page, BrowserPageState["state"]>();
   readonly #requestedPageCloses = new WeakSet<Page>();
+  readonly #openingManagedPage = new WeakSet<BrowserContext>();
   readonly #externalPageCloses = new Set<Promise<void>>();
   readonly #humanPopupSources = new WeakMap<Page, {
     readonly documentId: string;
@@ -835,7 +837,7 @@ export class BrowserProvider {
         await this.startNow();
       }
       const context = this.requireContext();
-      const page = context.pages()[0] ?? await context.newPage();
+      const page = context.pages()[0] ?? await this.newManagedPage(context);
       await page.bringToFront();
     });
   }
@@ -1004,6 +1006,15 @@ export class BrowserProvider {
           };
       context.on("page", (page) => this.bindPage(page));
       for (const page of context.pages()) this.bindPage(page);
+      if (process.platform === "darwin" && this.#targetMode === "external" && executablePath) {
+        // A proxy has its own request gate. Never move its requests to a user's direct connection.
+        void startMacBrowserHandoff(context, {
+          executable: executablePath, profile: resolve(profileDirectory), signal: this.#generationAbort.signal,
+          allowExternalLinks: route.mode === "direct",
+          blocked: () => this.#context !== context || this.#openingManagedPage.has(context) || this.#routeBlocked
+            || this.#takeoverRequestPending || !!this.#takeovers.current() || !!this.#leases.current()
+        }).catch(() => undefined);
+      }
       // A stopped context must finish preparing its profile cache before a
       // caller can remove or switch the managed profile.
       const uploadPreparation = this.prepareUploadRoot(profileDirectory).then(() => undefined, () => undefined);
@@ -1160,7 +1171,7 @@ export class BrowserProvider {
           htmlSnapshot?.assertCurrent();
         };
         try {
-          if (htmlSnapshot === undefined) page = await context.newPage();
+          if (htmlSnapshot === undefined) page = await this.newManagedPage(context);
           else {
             const browser = context.browser();
             if (browser === null) throw new Error("The Browser runtime cannot isolate HTML previews.");
@@ -1844,7 +1855,7 @@ export class BrowserProvider {
   createPage(lease: BrowserLeaseFence, url?: string, label?: string): Promise<BrowserPageState> {
     const fence = copyAgentFence(lease);
     return this.withAgentControl(fence, async () => {
-      const page = await this.requireContext().newPage();
+      const page = await this.newManagedPage(this.requireContext());
       if (url !== undefined) await page.goto(validateWebUrl(url), { waitUntil: "domcontentloaded" });
       if (label !== undefined) this.#pageLabels.set(page, validateBoundedString(label, "Browser page label", 256));
       return this.pageState(page);
@@ -2624,6 +2635,12 @@ export class BrowserProvider {
     const aria = this.withSnapshotRefs(page, rawAria, maxChars, options);
     const screenshot = copyBoundedBytes(rawScreenshot, this.#maximumScreenshotBytes, "Browser snapshot screenshot", BrowserScreenshotSizeError);
     return { page: state, aria, screenshot };
+  }
+
+  private async newManagedPage(context: BrowserContext): Promise<Page> {
+    this.#openingManagedPage.add(context);
+    try { return await context.newPage(); }
+    finally { this.#openingManagedPage.delete(context); }
   }
 
   private bindPage(page: Page): void {

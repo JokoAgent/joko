@@ -12,6 +12,7 @@ import {
   BrowserTargetModeConflictError,
   type BrowserProviderOptions
 } from "./provider.js";
+import * as macHandoff from "./mac-browser-handoff.js";
 import * as uploadStaging from "./upload-staging.js";
 
 class TargetPage extends EventEmitter {
@@ -175,6 +176,35 @@ async function targetFixture(input: {
 }
 
 describe("BrowserProvider target modes", () => {
+  it("binds macOS handoff to the external generation and blocks explicitly opened or leased pages", async () => {
+    const value = await targetFixture({ targetMode: "external", initialPageCount: 0 });
+    const install = vi.spyOn(macHandoff, "startMacBrowserHandoff").mockResolvedValue(true);
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
+    try {
+      await value.provider.start();
+      const [context, options] = install.mock.calls[0]!;
+      expect(context).toBe(value.contexts[0]);
+      expect(options.profile).toBe(value.launches[0]!.profileDirectory);
+      expect(options.allowExternalLinks).toBe(true);
+      expect(options.blocked()).toBe(false);
+      const during: boolean[] = [];
+      value.contexts[0]!.on("page", () => during.push(options.blocked()));
+      await value.provider.showExternalWindow();
+      expect(during).toEqual([true]);
+      expect(options.blocked()).toBe(false);
+      const lease = value.provider.acquireAgentLease("tool");
+      expect(options.blocked()).toBe(true);
+      await value.provider.releaseAgentLease(lease);
+      expect(options.blocked()).toBe(false);
+      await value.provider.stop();
+      expect(options.signal.aborted).toBe(true);
+      expect(options.blocked()).toBe(true);
+      await value.provider.setTargetMode("sidebar");
+      await value.provider.start();
+      expect(install).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); install.mockRestore(); await value.cleanup(); }
+  });
+
   it("selects the headless shell per launch and returns to the managed desktop executable", async () => {
     const onLaunch = vi.fn();
     const value = await targetFixture({ targetMode: "external", headlessExecutablePath: "headless-only", onLaunch });
