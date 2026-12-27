@@ -35,6 +35,8 @@ message CollaborationExecutionCatalog {
   bool supports_worker_directory = 4;
   // Eligible active local Partners on this execution computer.
   repeated CollaborationPartner partners = 5;
+  // Only for the requested directory on the selected, trusted project.
+  optional string directory_fingerprint = 6;
 }
 
 // Original execution choices retained by both nodes. The controller device
@@ -80,6 +82,19 @@ message PairedWorkerAction {
 
 message OpenPairedWorkerInDirectory {
   OpenPairedWorker open = 1;
+  string working_directory = 2;
+  // Mutually exclusive with working_directory. Older controllers reject the
+  // empty legacy path instead of silently dropping a reviewed identity.
+  ReviewedPairedWorkerDirectory reviewed_directory = 3;
+}
+
+message ReviewedPairedWorkerDirectory {
+  string working_directory = 1;
+  string fingerprint = 2;
+}
+
+message PreviewPairedWorkerDirectory {
+  PairedWorkerProject project = 1;
   string working_directory = 2;
 }
 
@@ -212,6 +227,8 @@ message ListCollaborationExecutionTargetsRequest {
   DevicePeerRouteIdentity device = 3;
   // Explicit read-only preview before a Goal exists. Both Goal fields must be empty.
   CollaborationDraftLead draft_lead = 4;
+  // Optional read-only check on the selected computer. No directory listing.
+  PreviewPairedWorkerDirectory directory = 5;
 }
 message ListCollaborationExecutionTargetsResponse {
   repeated DevicePeerDescriptor devices = 1;

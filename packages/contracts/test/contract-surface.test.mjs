@@ -6,6 +6,35 @@ import { create, fromBinary, ScalarType, toBinary } from "@bufbuild/protobuf";
 
 import * as contract from "../dist/index.js";
 
+test("paired Worker opens preserve the explicit directory review without downgrading an older command", () => {
+  const project = { serverId: "execution", targetId: "project", targetRevision: { value: 3n }, backendId: "pi",
+    backendGeneration: 7n, providerId: "provider", modelId: "model" };
+  const directory = "/project/review", fingerprint = "sha256:" + "a".repeat(64);
+  const query = create(contract.ListCollaborationExecutionTargetsRequestSchema, { device: { targetDeviceId: "computer" },
+    directory: { project, workingDirectory: directory } });
+  const read = fromBinary(contract.ListCollaborationExecutionTargetsRequestSchema,
+    toBinary(contract.ListCollaborationExecutionTargetsRequestSchema, query));
+  assert.deepEqual(read.directory, query.directory);
+  const command = (path, identity) => {
+    const request = create(contract.ManagePairedWorkerRequestSchema, {
+      command: contract.pairedWorkerOpenCommand({ project, label: "Reviewer" }, path, identity)
+    });
+    return fromBinary(contract.ManagePairedWorkerRequestSchema, toBinary(contract.ManagePairedWorkerRequestSchema, request)).command;
+  };
+  assert.equal(command().case, "open");
+  const previous = command(directory);
+  assert.equal(previous.case, "openInDirectory");
+  assert.equal(previous.value.workingDirectory, directory);
+  assert.equal(previous.value.reviewedDirectory, undefined);
+  const reviewed = command(directory, fingerprint);
+  assert.equal(reviewed.case, "openInDirectory");
+  assert.equal(reviewed.value.workingDirectory, "");
+  assert.equal(reviewed.value.reviewedDirectory.workingDirectory, directory);
+  assert.equal(reviewed.value.reviewedDirectory.fingerprint, fingerprint);
+  assert.throws(() => command(undefined, fingerprint));
+  assert.throws(() => command(directory, "unconfirmed"));
+});
+
 test("sampling interruption status carries only a bounded exact received item identity", () => {
   const prefix = "codex_sampling_interrupted:";
   for (const id of ["native-item-A", "opaque:/item % identity", "x".repeat(512)]) {

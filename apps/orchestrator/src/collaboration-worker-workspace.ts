@@ -4,8 +4,10 @@ import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { SessionDescriptor, TargetDescriptor } from "@joko/core";
-import { AuthorizationError, StoreError, WORKER_WORKSPACE_BINDING_KEY, readWorkerWorkspaceBinding,
+import { AuthorizationError, StoreError, WORKER_WORKSPACE_BINDING_KEY, isTargetDeleted, operationBodyHash, readWorkerWorkspaceBinding,
   type WorkerWorkspaceBinding, type OperationalStore } from "@joko/store";
+import { assertCanonicalDirectory, sameDirectory } from "./managed-workspace-trash.js";
+import type { PairedWorkerProject } from "./paired-worker-execution.js";
 
 export { WORKER_WORKSPACE_BINDING_KEY, readWorkerWorkspaceBinding, type WorkerWorkspaceBinding } from "@joko/store";
 
@@ -24,6 +26,7 @@ export interface WorkerWorkspacePlan {
   readonly projectRoot: string;
   readonly directory: string;
   readonly realDirectory: string;
+  readonly reviewedDirectory?: Awaited<ReturnType<typeof assertCanonicalDirectory>>;
   readonly pinProjectDirectory?: true;
   readonly createWorktree: boolean;
   readonly worktreeRoot?: string;
@@ -37,6 +40,47 @@ export interface WorkerWorkspaceView {
   readonly workingDirectory: string;
   readonly worktreePath?: string;
   readonly sourceRef?: string;
+}
+
+/** Recheck the execution computer's own trusted project, never a Lead-side
+ * approximation. Nothing outside the original root is a directory lookup. */
+export async function reviewPairedWorkerDirectory(store: OperationalStore, project: PairedWorkerProject,
+  workingDirectory: string, assertCurrent: () => void) {
+  const unavailable = () => new AuthorizationError("The Worker directory is unavailable in this project.");
+  const check = () => {
+    assertCurrent();
+    const target = store.getTarget(project.targetId);
+    const backend = store.getBackend(project.backendId).descriptor;
+    if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)
+      || target.revision.toString() !== project.targetRevision || target.descriptor.backendId !== project.backendId
+      || backend.health === "unavailable" || backend.instanceGeneration !== project.backendGeneration) throw unavailable();
+    return target.descriptor;
+  };
+  const target = check();
+  if (!isAbsolute(workingDirectory) || workingDirectory.length > 4096 || /[\p{Cc}]/u.test(workingDirectory)
+    || workingDirectory.split(/[\\/]/u).includes("..")) throw unavailable();
+  const root = await realpath(target.workspaceRoot);
+  const base = workerPathWithin(root, workingDirectory) ? root
+    : workerPathWithin(target.workspaceRoot, workingDirectory) ? target.workspaceRoot : undefined;
+  if (!base) throw unavailable();
+  const components = relative(base, workingDirectory).split(sep).filter(Boolean);
+  let directory = root;
+  check();
+  let identity = await assertCanonicalDirectory(root, "Worker project");
+  for (const component of components) {
+    check();
+    directory = join(directory, component);
+    identity = await assertCanonicalDirectory(directory, "Worker directory");
+  }
+  check();
+  const plan = await planWorkerWorkspace({ store, target, request: { workingDirectory, createWorktree: false } });
+  if (!plan || plan.projectRoot !== root || relative(directory, plan.realDirectory) !== ""
+    || !sameDirectory(identity, await assertCanonicalDirectory(plan.realDirectory, "Worker directory"))) throw unavailable();
+  check();
+  const fingerprint = operationBodyHash({ version: 1, serverId: project.serverId, targetId: project.targetId,
+    targetRevision: project.targetRevision, backendId: project.backendId, backendGeneration: project.backendGeneration,
+    providerId: project.providerId, modelId: project.modelId, root, workingDirectory, canonical: plan.realDirectory, identity });
+  return { fingerprint, plan: { ...plan, reviewedDirectory: identity } };
 }
 
 /** A project choice never grants execution outside an already trusted root.
@@ -116,7 +160,8 @@ export function assertWorkerWorkspacePlan(store: OperationalStore, plan: WorkerW
 
 export async function prepareWorkerRuntimeWorkspace(store: OperationalStore, plan: WorkerWorkspacePlan, sessionId: string, worktree?: { readonly path: string; readonly workspaceId: string }): Promise<WorkerWorkspaceBinding> {
   assertWorkerWorkspacePlan(store, plan);
-  if (await realpath(plan.directory) !== plan.realDirectory || await realpath(store.getTarget(plan.targetId).descriptor.workspaceRoot) !== plan.projectRoot) {
+  if (await realpath(plan.directory) !== plan.realDirectory || await realpath(store.getTarget(plan.targetId).descriptor.workspaceRoot) !== plan.projectRoot
+    || plan.reviewedDirectory && !sameDirectory(plan.reviewedDirectory, await assertCanonicalDirectory(plan.realDirectory, "Worker directory"))) {
     throw new AuthorizationError("The worker project directory changed.");
   }
   let path = plan.realDirectory;

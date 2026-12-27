@@ -13,7 +13,7 @@ import { isTargetDeleted, operationBodyHash, type OperationalStore, type QueueIt
 import type { CollaborationPartners } from "./collaboration-partners.js";
 import type { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
-import { planWorkerWorkspace, readWorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
+import { planWorkerWorkspace, readWorkerWorkspaceBinding, reviewPairedWorkerDirectory, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { serviceQueueIdForOperation, serviceSessionIdForOperation, type SessionHost } from "./session-host.js";
 import { sessionReferenceMessage } from "./session-reference-text.js";
 
@@ -22,6 +22,7 @@ const text = z.string().trim().min(1).max(32_000);
 const revision = z.string().regex(/^[1-9]\d{0,18}$/u);
 export const pairedWorkerDirectory = z.string().min(1).max(4096).refine(value =>
   !/[\0\r\n]/u.test(value) && (posix.isAbsolute(value) || win32.isAbsolute(value)), "An absolute directory on the execution computer is required.");
+export const pairedWorkerDirectoryFingerprint = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
 export const pairedWorkerPartner = z.strictObject({
   id,
   profileVersion: z.number().int().positive().safe(),
@@ -31,8 +32,9 @@ export const pairedWorkerProject = z.strictObject({ serverId: id, targetId: id, 
   backendGeneration: z.number().int().nonnegative().safe(), providerId: id, modelId: id,
   effort: id.optional(), fastMode: z.union([z.literal(true), z.literal("ultrafast")]).optional(),
   workingDirectory: pairedWorkerDirectory.optional(),
+  directoryFingerprint: pairedWorkerDirectoryFingerprint.optional(),
   permissionMode: z.enum(["auto", "bypassPermissions"]).optional(),
-  partner: pairedWorkerPartner.optional() });
+  partner: pairedWorkerPartner.optional() }).refine(value => !value.directoryFingerprint || !!value.workingDirectory);
 const owner = { workerId: id, goalId: id, leadSessionId: id, executionServerId: id, operationId: id };
 const open = z.strictObject({ ...owner, kind: z.literal("open"), project: pairedWorkerProject,
   label: z.string().trim().min(1).max(64), role: z.string().trim().min(1).max(128), initialTask: z.string().trim().max(32_000) });
@@ -644,8 +646,15 @@ export class PairedWorkerExecution {
           if (store.findOperation(operationId) || store.findSession(expectedSession)) throw new Error("The original Worker directory is unconfirmed.");
           let plan: WorkerWorkspacePlan | undefined;
           try {
-            if (this.host.supportsLocalWorkerWorkspace?.()) plan = await planWorkerWorkspace({ store,
-              target: store.getTarget(input.project.targetId).descriptor, request: { workingDirectory: input.project.workingDirectory, createWorktree: false } });
+            if (this.host.supportsLocalWorkerWorkspace?.()) {
+              if (input.project.directoryFingerprint) {
+                const review = await reviewPairedWorkerDirectory(store, input.project, input.project.workingDirectory, current);
+                if (review.fingerprint === input.project.directoryFingerprint) plan = review.plan;
+              } else {
+                plan = await planWorkerWorkspace({ store, target: store.getTarget(input.project.targetId).descriptor,
+                  request: { workingDirectory: input.project.workingDirectory, createWorktree: false } });
+              }
+            }
           } catch { /* No native creation was dispatched. Record a definite refusal after rechecking the owner. */ }
           current();
           if (!plan) {

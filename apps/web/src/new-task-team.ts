@@ -84,6 +84,7 @@ export interface TeamRun {
   readonly goalId?: string;
   readonly members: readonly TeamProgress[];
   readonly accepted?: true;
+  readonly leadInput?: { readonly operationId: string; readonly mutationDigest: string };
 }
 export type TeamRecord = TeamTemplates | TeamRun;
 export interface TeamStorage {
@@ -150,6 +151,8 @@ export function validTeamRecord(value: unknown): value is TeamRecord {
   return value["kind"] === "run" && id(value["sessionId"]) && version(value["generation"]) && id(value["targetId"])
     && text(value["title"], 256) && text(value["objective"], 32_768) && id(value["goalOperationId"])
     && optional(value["goalId"], id) && optional(value["goalStarted"], v => v === true) && optional(value["accepted"], v => v === true)
+    && optional(value["leadInput"], v => record(v) && id(v["operationId"]) && typeof v["mutationDigest"] === "string"
+      && /^[a-f0-9]{64}$/u.test(v["mutationDigest"]))
     && Array.isArray(members) && members.length > 0 && members.length <= 256
     && members.every(row => record(row) && validMember(row["form"]) && id(row["createId"]) && id(row["assignmentId"])
       && optional(row["expectedGoalRevision"], version) && optional(row["workerId"], id) && optional(row["workerRevision"], version)
@@ -268,20 +271,30 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
     const device = available.devices.find(d => JSON.stringify(deviceIdentity(d.route)) === JSON.stringify(computer.device));
     if (!device) throw bad();
     signal.throwIfAborted();
-    const { catalog } = await controller.listCollaborationExecutionTargets(lead, device.route, signal);
+    const { catalog } = await controller.listCollaborationExecutionTargets(lead, device.route, signal, directory ? {
+      serverId: computer.serverId, targetId: member.targetId, targetRevision: BigInt(computer.projectRevision), backendId: computer.backendId,
+      backendGeneration: BigInt(computer.backendGeneration), providerId, modelId, workingDirectory: directory
+    } : undefined).catch(error => {
+      signal.throwIfAborted();
+      if (!directory) throw error;
+      throw new Error(controller.state.effectiveLocale === "zh-CN"
+        ? "执行设备未确认此目录。请检查设备连接、受信项目和目录，或留空。"
+        : "The computer could not confirm this directory. Check the connection, trusted project and directory, or leave it blank.");
+    });
     const project = catalog?.targets.find(t => t.targetId === member.targetId);
     const model = project?.models.find(m => m.providerId === providerId && m.modelId === modelId);
     const partner = computer.partner && catalog?.partners?.find(p => p.id === computer.partner!.id && String(p.profileVersion) === computer.partner!.version);
     if (!catalog?.supportsWorkerCommands || catalog.serverId !== computer.serverId || !project || !model
       || String(project.revision) !== computer.projectRevision || project.backendId !== computer.backendId
       || String(project.backendGeneration) !== computer.backendGeneration || computer.partner && !partner
-      || directory && !catalog.supportsWorkerDirectory || effort && !model.efforts?.includes(effort)
+      || directory && (!catalog.supportsWorkerDirectory || !/^sha256:[a-f0-9]{64}$/u.test(catalog.directoryFingerprint ?? ""))
+      || effort && !model.efforts?.includes(effort)
       || (fastMode === true && !model.supportsFast) || (fastMode === "ultrafast" && !model.supportsUltrafast)
       || permissionMode !== "ask" && !project.permissionModes?.includes(permissionMode)) throw bad();
-    review = { scope, directory: directory || project.displayName };
+    review = { scope, directory: directory || project.displayName, ...(directory && { fingerprint: catalog.directoryFingerprint }) };
     selected = { kind: "paired", action: { kind: "open", device: device.route, serverId: catalog.serverId, project,
       providerId, modelId, label, role, initialTask: "", fastMode, ...(partner && { partner }),
-      ...(effort && { effort }), permissionMode, ...(directory && { workingDirectory: directory }) } };
+      ...(effort && { effort }), permissionMode, ...(directory && { workingDirectory: directory, directoryFingerprint: catalog.directoryFingerprint }) } };
   } else {
     const project = teamLead(snapshot, member.targetId);
     const backend = snapshot.backends.find(b => b.id === project?.backendId);

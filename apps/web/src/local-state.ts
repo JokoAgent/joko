@@ -1890,8 +1890,28 @@ export class LocalState {
       await done;
       throw new Error("The original input preparation changed before admission.");
     }
-    if (saved.record.mutationDigest === undefined) store.put({ ...saved, record: next }, key);
+    let updatedTeam = false;
+    if (saved.record.mutationDigest === undefined) {
+      // Only a manually submitted composer draft can replace the missing Lead
+      // admission. Retain the request identity, never an assumption of success.
+      if (!record.offline && surface !== "partner-window" && saved.sourceRevision !== undefined) {
+        const ownerKey = extensionSettingsProfileKey(profile);
+        const teamKey = "task-team\u0000" + ownerKey + "\u0000lead:" + record.sessionId;
+        const [team, current] = await Promise.all([requestResult<unknown>(store.get(teamKey)),
+          requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id))]);
+        if (current && extensionSettingsProfileKey(current) === ownerKey && validTeamRecord(team) && team.kind === "run" && !team.accepted
+          && team.sessionId === record.sessionId && team.generation === record.generation.toString()
+          && saved.draft.text.normalize().replace(/\r\n?/gu, "\n").trim() === team.objective) {
+          const revision = team.revision + 1;
+          if (!Number.isSafeInteger(revision)) throw new Error("The team draft revision is exhausted.");
+          store.put({ ...team, revision, leadInput: { operationId: record.operationId, mutationDigest: digest } } satisfies TeamRecord, teamKey);
+          updatedTeam = true;
+        }
+      }
+      store.put({ ...saved, record: next }, key);
+    }
     await done;
+    if (updatedTeam) this.#teamChanges.dispatchEvent(new Event("change"));
     if (record.offline) this.offlineTaskInputChanges.dispatchEvent(new CustomEvent("change", { detail: record.sessionId }));
   }
 

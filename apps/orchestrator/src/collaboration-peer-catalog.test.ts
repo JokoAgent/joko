@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
@@ -7,10 +7,12 @@ import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
+import { prepareWorkerRuntimeWorkspace, reviewPairedWorkerDirectory } from "./collaboration-worker-workspace.js";
 import type { ConnectionManager } from "./connection-manager.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { createHostedAgentPeerPort } from "./hosted-agent-peer-port.js";
 import { HostedAgentRuntime } from "./hosted-agent-runtime.js";
+import { PairedWorkerExecution } from "./paired-worker-execution.js";
 
 it("reads the executing node's trusted project and permitted native models over the selected Device route", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-worker-catalog-"));
@@ -27,12 +29,18 @@ it("reads the executing node's trusted project and permitted native models over 
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
   executionStore.upsertBackend({ id: "native", adapterKind: "native", instanceGeneration: 3, displayName: "Native", version: "1",
     health: "healthy", installationState: "installed", authenticationState: "authenticated", capabilities: new Map(), models, tools: [], diagnostics: [] });
+  const project = join(root, "trusted"), folder = join(project, "review");
+  await mkdir(folder, { recursive: true });
   for (const trusted of [true, false]) executionStore.upsertTarget({ id: trusted ? "trusted" : "private", backendId: "native",
-    displayName: trusted ? "Project" : "Private", workspaceRoot: root, managed: true, trusted });
+    displayName: trusted ? "Project" : "Private", workspaceRoot: trusted ? project : root, managed: true, trusted });
   const openNative = vi.fn(() => { throw new Error("Observation must not open a native Session."); });
   const runtime = new HostedAgentRuntime({ store: executionStore, nodeId: "independent-service", root, artifactCapacityBytes: 1024,
     connections: {} as ConnectionManager, factories: [{ backendId: "native", providerIds: () => ["provider"], models: () => models, create: openNative }] });
-  const port = withCollaborationWorkerCatalog(createHostedAgentPeerPort(runtime, "original-lead-service"), "independent-service", runtime.settings);
+  let directoriesEnabled = false;
+  const owner = new PairedWorkerExecution("independent-service", runtime.settings, { supportsLocalWorkerWorkspace: () => directoriesEnabled,
+    createServiceSession: openNative, enqueueServiceInput: openNative, closeIfActive: openNative, assertSessionLifecycleIdle: openNative });
+  const port = withCollaborationWorkerCatalog(createHostedAgentPeerPort(runtime, "original-lead-service"), "independent-service", runtime.settings,
+    { owner, controllerServerId: "original-lead-service" });
   const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "recent.json"), nativeAgents: port });
   const peers = new DevicePeerOwner({ store: leadStore });
   const harness = createInProcessDevicePeerHarness({ targetDeviceId: agent.deviceId, capabilities: ["files", "process", "native_agents", "collaboration_workers"],
@@ -44,8 +52,8 @@ it("reads the executing node's trusted project and permitted native models over 
       return { outcome: "completed", value };
     }, retire: () => executor.retire() } });
   peers.registerRoute(agent, harness.transport);
-  const read = (device?: contract.DevicePeerRouteIdentity) => listCollaborationExecutionTargets(peers, controller,
-    create(contract.ListCollaborationExecutionTargetsRequestSchema, { goalId: "goal", callerLeadSessionId: "lead", device }),
+  const read = (device?: contract.DevicePeerRouteIdentity, directory?: contract.PreviewPairedWorkerDirectory) => listCollaborationExecutionTargets(peers, controller,
+    create(contract.ListCollaborationExecutionTargetsRequestSchema, { goalId: "goal", callerLeadSessionId: "lead", device, directory }),
     new AbortController().signal, () => {});
   try {
     const listed = await read();
@@ -69,7 +77,40 @@ it("reads the executing node's trusted project and permitted native models over 
     expect((await read(route)).catalog?.targets).toMatchObject([{ permissionModes: [contract.PermissionMode.ASK, contract.PermissionMode.AUTO],
       models: [{ modelId: "allowed", effortIds: ["low"], supportsFastMode: false, supportsUltrafastMode: true }] }]);
     expect(JSON.stringify(catalog, (_key, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(root);
+    const selection = { serverId: "independent-service", targetId: "trusted", targetRevision: catalog!.targets[0]!.revision,
+      backendId: "native", backendGeneration: 3n, providerId: "provider", modelId: "allowed" };
+    const preview = (workingDirectory: string, change = {}) => create(contract.PreviewPairedWorkerDirectorySchema,
+      { workingDirectory, project: { ...selection, ...change } });
+    await expect(read(undefined, preview(folder))).rejects.toThrow();
+    await expect(read(route, preview(folder))).rejects.toThrow();
+    directoriesEnabled = true;
+    const initial = await read(route, preview(folder));
+    const fingerprint = initial.catalog!.directoryFingerprint;
+    expect(fingerprint).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    const admission = await reviewPairedWorkerDirectory(executionStore, { ...selection, targetRevision: selection.targetRevision!.value.toString(),
+      backendGeneration: 3 }, folder, () => {});
+    expect(admission.fingerprint).toBe(fingerprint);
+    expect(JSON.stringify(initial, (_key, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(root);
+    expect((await read(route, preview(folder))).catalog?.directoryFingerprint).toBe(fingerprint);
+    expect((await read(route)).catalog?.directoryFingerprint).toBeUndefined();
+    await writeFile(join(project, "document"), "not a directory");
+    const outside = join(root, "another-project");
+    await mkdir(outside);
+    await symlink(outside, join(project, "link"), process.platform === "win32" ? "junction" : "dir");
+    for (const path of [outside, join(project, "missing"), join(project, "document"), join(project, "link"), "review"]) {
+      await expect(read(route, preview(path))).rejects.toThrow();
+    }
+    for (const change of [{ serverId: "other-service" }, { targetId: "private" }, { targetRevision: { value: 42n } },
+      { backendGeneration: 4n }, { providerId: "other" }, { modelId: "withheld" }]) {
+      await expect(read(route, preview(folder, change))).rejects.toThrow();
+    }
+    await rename(folder, join(project, "previous"));
+    await mkdir(folder);
+    expect((await read(route, preview(folder))).catalog?.directoryFingerprint).not.toBe(fingerprint);
+    await expect(prepareWorkerRuntimeWorkspace(executionStore, admission.plan, "unopened")).rejects.toThrow("directory changed");
+    expect(executionStore.listSessions({ targetId: "trusted" })).toHaveLength(0);
     leadStore.setDeviceControlRelation({ controllerDeviceId: controller.deviceId, targetDeviceId: agent.deviceId, inboundAllowed: false });
+    await expect(read(route, preview(folder))).rejects.toThrow();
     await expect(read(route)).rejects.toThrow();
     expect((await read()).devices).toEqual([]);
     expect(openNative).not.toHaveBeenCalled();

@@ -957,6 +957,7 @@ import type {
   CollaborationDraftLeadView,
   CollaborationWorkerProjectReviewView,
   CollaborationExecutionView,
+  PairedWorkerDirectoryReviewView,
   PairedWorkerActionView,
   PairedWorkerView,
   CollaborationInterruptStopOutcomeView,
@@ -12074,11 +12075,15 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       defaultPermissionMode: collaborationPermission(result.defaultPermissionMode) };
   }
 
-  async listCollaborationExecutionTargets(goal: CollaborationGoalView | CollaborationDraftLeadView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView> {
+  async listCollaborationExecutionTargets(goal: CollaborationGoalView | CollaborationDraftLeadView, device: DevicePeerRouteIdentityView | undefined,
+    signal: AbortSignal, directory?: PairedWorkerDirectoryReviewView): Promise<CollaborationExecutionView> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(CollaborationService, scope.transport).listCollaborationExecutionTargets({
       ...("id" in goal ? { goalId: goal.id, callerLeadSessionId: goal.leadSessionId }
         : { draftLead: { ...goal, expectedTargetRevision: { value: goal.expectedTargetRevision } } }),
+      ...(directory && { directory: { workingDirectory: directory.workingDirectory, project: { serverId: directory.serverId,
+        targetId: directory.targetId, targetRevision: { value: directory.targetRevision }, backendId: directory.backendId,
+        backendGeneration: directory.backendGeneration, providerId: directory.providerId, modelId: directory.modelId } } }),
       ...(device ? { device: devicePeerRouteMessage(device) } : {}) }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     const devices = response.devices.map(mapDevicePeer);
@@ -12093,6 +12098,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("The execution computer returned an invalid project catalog.");
     }
     return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, supportsWorkerDirectory: response.supportsWorkerDirectory,
+      ...(directory && { directoryFingerprint: response.catalog.directoryFingerprint }),
       ...(partners.length > 0 ? { partners: partners.map(mapCollaborationPartner) } : {}),
       targets: targets.map(item => {
       if (!item.revision || item.revision.value < 1n || !validCollaborationOwnedIdentity(item.targetId) || !validCollaborationOwnedIdentity(item.backendId)
@@ -12252,7 +12258,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         backendId: action.project.backendId, backendGeneration: action.project.backendGeneration, providerId: action.providerId, modelId: action.modelId,
         effort: action.effort, ...encodeModelSpeed(action.fastMode ?? false), permissionMode: action.permissionMode && pairedWorkerPermissionModes[action.permissionMode],
         ...(action.partner && { partner: collaborationPartnerSelection(action.partner) }) }
-    }, action.workingDirectory) : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
+    }, action.workingDirectory, action.directoryFingerprint) : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
       action: action.kind === "send" || action.kind === "interrupt" ? { case: action.kind, value: action.message ?? "" } :
         action.kind === "stop" ? { case: "stop" as const, value: true } :
         action.kind === "archive" ? { case: "archive" as const, value: true } :

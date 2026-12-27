@@ -1,5 +1,5 @@
 import type { AppController } from "./controller.js";
-import type { CollaborationGoalTreeView } from "./model.js";
+import type { CollaborationGoalTreeView, TimelineItemView } from "./model.js";
 import { checkedMember, invalidTeam, type NewTaskTeamDraft, type TeamMember, type TeamProgress, type TeamRun } from "./new-task-team.js";
 import { randomUuid } from "./web-crypto.js";
 
@@ -15,11 +15,23 @@ export function stageTeamRun(sessionId: string, generation: bigint, targetId: st
 
 /** A recovered run can observe the original accepted Lead message. It never
  * resends that message or treats an assistant, guest or peer input as consent. */
-export function hasTeamLeadInput(controller: AppController, run: TeamRun): boolean {
-  const messages = controller.state.snapshot?.timelineBySession.get(run.sessionId);
-  return !!messages?.some(item => item.kind === "user" && item.userInputAccepted && item.localUserInput
+export function hasTeamLeadInput(messages: readonly TimelineItemView[] | undefined, run: TeamRun, verified?: TeamRun): boolean {
+  return !!messages?.some(item => item.kind === "user" && item.userInputAccepted
     && !item.sharedTaskAuthor && !item.pairedTaskMessageSource && !item.failedInput && item.inputOperationId
+    && (run.leadInput ? verified === run && item.inputOperationId === run.leadInput.operationId : item.localUserInput)
     && item.sourceSessionGeneration?.toString() === run.generation && normalized(item.text ?? "") === run.objective);
+}
+
+export async function verifyTeamLeadInput(controller: AppController, run: TeamRun, signal: AbortSignal) {
+  const { state } = controller;
+  const lead = state.snapshot?.sessions.find(item => item.id === run.sessionId);
+  if (!run.leadInput || run.accepted || !controller.readTeamLeadInput || !state.activeProfile || state.connectionState !== "connected"
+    || state.sessionAccess || state.taskSource?.kind === "joined" || !lead || lead.archived || lead.targetId !== run.targetId
+    || lead.generation.toString() !== run.generation) return false;
+  signal.throwIfAborted();
+  const confirmed = await controller.readTeamLeadInput({ ...run.leadInput, sessionId: run.sessionId, generation: lead.generation }, signal);
+  signal.throwIfAborted();
+  return confirmed;
 }
 
 type ReadController = () => AppController;

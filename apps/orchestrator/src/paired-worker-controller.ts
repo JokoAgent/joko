@@ -18,7 +18,7 @@ import {
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
 import type { WorkerSourceLabels } from "./paired-worker-binding.js";
 import { listCollaborationExecutionTargets } from "./collaboration-peer-catalog.js";
-import { pairedSessionId, pairedWorkerActivityObservation, pairedWorkerCommand, pairedWorkerDirectory, pairedWorkerId, pairedWorkerInterruptPlan, pairedWorkerOpenProfileObservation, pairedWorkerProject, pairedWorkerReceipt, pairedWorkerReceiptObservation, pairedWorkerReportNotAdmitted, pairedWorkerReportReceiptId, pairedWorkerReportRejectionId, pairedWorkerSettlement,
+import { pairedSessionId, pairedWorkerActivityObservation, pairedWorkerCommand, pairedWorkerDirectory, pairedWorkerDirectoryFingerprint, pairedWorkerId, pairedWorkerInterruptPlan, pairedWorkerOpenProfileObservation, pairedWorkerProject, pairedWorkerReceipt, pairedWorkerReceiptObservation, pairedWorkerReportNotAdmitted, pairedWorkerReportReceiptId, pairedWorkerReportRejectionId, pairedWorkerSettlement,
   type PairedWorkerActivityQuery, type PairedWorkerBoundProfileQuery, type PairedWorkerCommand, type PairedWorkerInterruptPlan, type PairedWorkerInterruptQuery, type PairedWorkerOpenedProfile, type PairedWorkerProject, type PairedWorkerReceipt, type PairedWorkerSettlementQuery, type PairedWorkerStopOutcome } from "./paired-worker-execution.js";
 
 const roster = "paired-collaboration-workers-v1";
@@ -295,6 +295,8 @@ export class PairedWorkerController {
       : this.goals.captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId);
     const assertCurrent = () => { assertCaller(); assertLead(); };
     const directoryOpen = request.command.case === "openInDirectory" ? request.command.value : undefined;
+    const reviewed = directoryOpen?.reviewedDirectory;
+    const workingDirectory = reviewed?.workingDirectory ?? directoryOpen?.workingDirectory;
     const opening = request.command.case === "open" ? request.command.value : directoryOpen?.open;
     // Older panel clients omit the mode to request Ask. Only the Lead tool delegates
     // selection to the owner preference, and a replay keeps the admitted project.
@@ -302,7 +304,11 @@ export class PairedWorkerController {
     const preferred = preference === "auto" || preference === "bypassPermissions" ? preference : undefined;
     let defaultMode: contract.PairedWorkerPermission = "ask";
     if (!receipt && (directoryOpen || preferred)) {
-      if (directoryOpen) pairedWorkerDirectory.parse(directoryOpen.workingDirectory);
+      if (directoryOpen) pairedWorkerDirectory.parse(workingDirectory);
+      if (reviewed) {
+        if (directoryOpen?.workingDirectory) throw new StoreError("Choose only one Worker directory.");
+        pairedWorkerDirectoryFingerprint.parse(reviewed.fingerprint);
+      }
       const { device, project } = opening ?? {};
       if (!device || !project) throw new StoreError("Choose the execution computer and its project.");
       const available = await listCollaborationExecutionTargets(this.peers, actor, create(contract.ListCollaborationExecutionTargetsRequestSchema, {
@@ -326,7 +332,7 @@ export class PairedWorkerController {
       assertCurrent();
       const saved = originalReceipt();
       if (saved) return saved.workerId;
-      const worker = opening ? this.#open(actor, request, opening, defaultMode, directoryOpen?.workingDirectory)
+      const worker = opening ? this.#open(actor, request, opening, defaultMode, workingDirectory, reviewed?.fingerprint)
         : request.command.case === "update" ? this.#update(actor, request, request.command.value, intent) : undefined;
       if (!worker) throw new StoreError("Unknown Worker command.");
       this.store.setSetting("service", receipts, request.operationId, { workerId: worker.workerId, controllerDeviceId: actor.deviceId, bodyHash,
@@ -526,7 +532,7 @@ export class PairedWorkerController {
   }
 
   #open(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, open: contract.OpenPairedWorker,
-    defaultMode: contract.PairedWorkerPermission, workingDirectory?: string): OutgoingPairedWorker {
+    defaultMode: contract.PairedWorkerPermission, workingDirectory?: string, directoryFingerprint?: string): OutgoingPairedWorker {
     const goal = this.store.getCollaborationGoal(request.goalId), project = open.project;
     if (!project || !open.device) throw new StoreError("The selected execution project is missing.");
     const leadProject = this.store.getTarget(goal.targetId);
@@ -569,6 +575,7 @@ export class PairedWorkerController {
     }
     const selected = pairedWorkerProject.parse({ serverId: project.serverId, targetId: project.targetId, backendId: project.backendId,
       ...(workingDirectory !== undefined && { workingDirectory }),
+      ...(directoryFingerprint !== undefined && { directoryFingerprint }),
       ...(project.effort !== undefined ? { effort: project.effort } : {}), ...(speed && { fastMode: speed }), ...(mode !== "ask" && { permissionMode: mode }),
       ...(partner && { partner }),
       providerId: project.providerId, modelId: project.modelId, targetRevision: project.targetRevision?.value.toString(), backendGeneration: Number(project.backendGeneration) });

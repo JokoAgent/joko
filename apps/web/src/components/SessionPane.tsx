@@ -3165,6 +3165,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       <CollaborationGoalPanel
         controller={controller}
         session={session}
+        timeline={visibleTimeline}
         models={models}
         locale={controller.state.effectiveLocale}
         ownerKey={collaborationOwnerKey}

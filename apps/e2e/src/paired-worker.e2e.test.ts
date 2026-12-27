@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { operationBodyHash } from "@joko/store";
+import { operationBodyHash, readWorkerWorkspaceBinding } from "@joko/store";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { startServiceDevicePeerAgent } from "@joko/orchestrator";
 import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Locator } from "playwright-core";
 import { expect, it, vi } from "vitest";
+import { captureCollaboration } from "./collaboration-evidence.js";
 import type { PairedClient } from "./connect-clients.js";
 import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resolvePermissionMutation, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -138,6 +139,170 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
       await waitFor(async () => host.providerRequests.map(request => JSON.stringify(request.body)),
         bodies => bodies.some(body => body.includes(identitySource) && body.includes(assignment)), "the execution Partner and assignment in Pi", 30_000);
       expect(lead.providerRequests).toHaveLength(0);
+    } finally {
+      await browser?.close();
+      try { await agent?.close(); } finally { try { await execution?.close({ removeRoot: true }); } finally { await lead.close({ removeRoot: true }); } }
+    }
+  });
+
+it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR)(
+  "reviews a paired team directory and revises a rejected member before the original Lead assignment", { timeout: 210_000 }, async () => {
+    const lead = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
+      providerResponder: () => ({ kind: "text", text: "TEAM_LEAD_READY" }) });
+    let execution: RealPiSystemFixture | undefined, agent: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined, browser: Browser | undefined;
+    try {
+      const host = execution = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, corsOrigins: [lead.baseUrl],
+        providerResponder: () => ({ kind: "text", text: "TEAM_REVIEW_COMPLETE" }) });
+      const owner = await lead.pair("Team owner", contract.DeviceKind.DESKTOP);
+      const peer = await lead.pair("Team computer", contract.DeviceKind.SERVICE);
+      const operator = await host.pair("Execution owner", contract.DeviceKind.DESKTOP);
+      await allowPeer(owner, peer);
+      await allowWorkerModel(operator);
+      const workspace = await realpath(host.workspaceDirectory);
+      const previous = join(workspace, "initial-review"), corrected = join(workspace, "replacement-review");
+      await mkdir(previous);
+      await mkdir(corrected);
+      agent = await startDispatchPeer(lead, host, peer);
+      const api = owner.clients.collaboration, store = lead.application.store;
+      const draftLead = { targetId, expectedTargetRevision: { value: store.getTarget(targetId).revision }, backendId: "pi",
+        expectedBackendGeneration: BigInt(store.getBackend("pi").descriptor.instanceGeneration) };
+      await waitFor(() => api.listCollaborationExecutionTargets({ draftLead }), value => value.devices.some(row => row.route?.targetDeviceId === peer.deviceId),
+        "the team computer before any Lead task", 35_000);
+      const browserName = "Team reviewer Web", label = "Paired reviewer", assignment = "Review the selected project directory.";
+      const objective = "Prepare the review on my other computer.";
+      browser = await chromium.launch(readerLaunch(process.env.JOKO_BROWSER_EXECUTABLE!));
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+      const failures = new Set<string>();
+      page.on("response", response => {
+        const method = new URL(response.url()).pathname.split("/").at(-1);
+        if (response.status() >= 500 && method) failures.add(method + " " + response.status());
+      });
+      await page.goto(lead.baseUrl + "/#/tasks/new?target=" + targetId, { waitUntil: "domcontentloaded" });
+      await pairMountedNode(page, lead, browserName);
+      const controller = store.listDevices().find(row => row.name === browserName)!;
+      store.setDeviceControlRelation({ controllerDeviceId: controller.id, targetDeviceId: peer.deviceId, outboundEnabled: true, inboundAllowed: true });
+      const composer = page.locator(".new-task-composer");
+      await composer.locator(".model-picker-trigger").click();
+      await page.getByRole("button", { name: "All models", exact: true }).click();
+      await page.getByPlaceholder("Search models and Providers").fill(REAL_PI_MODEL_ID);
+      await page.getByRole("option").filter({ hasText: "Joko real Pi E2E model" }).click();
+      const selectProject = async (container: Locator) => {
+        const region = container.getByRole("region", { name: "Paired execution computers" });
+        await region.getByRole("button", { name: "Find execution computers" }).click();
+        await region.getByRole("combobox", { name: "Paired execution computers" }).selectOption(peer.deviceId);
+        const target = region.getByRole("combobox", { name: "Target", exact: true });
+        await target.or(region.getByRole("alert")).waitFor();
+        expect(await region.getByRole("alert").count()).toBe(0);
+        await target.selectOption(targetId);
+        await region.getByRole("combobox", { name: "Model", exact: true }).selectOption(JSON.stringify([REAL_PI_PROVIDER_ID, REAL_PI_MODEL_ID]));
+        return region.getByLabel("Worker directory", { exact: true });
+      };
+      const editor = page.locator(".new-task-team");
+      await editor.locator("summary").click();
+      await editor.getByRole("button", { name: "Add worker" }).click();
+      await editor.getByLabel("Label", { exact: true }).fill(label);
+      await editor.getByLabel("Role", { exact: true }).fill("Review");
+      await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignment);
+      const folder = await selectProject(editor);
+      for (const invalid of [join(workspace, "missing"), await realpath(host.rootDirectory)]) {
+        await folder.fill(invalid);
+        await editor.getByRole("button", { name: "Review member", exact: true }).click();
+        await editor.getByRole("alert").filter({ hasText: "could not confirm this directory" }).waitFor();
+        await editor.locator("summary").filter({ hasText: "0 / 1 reviewed" }).waitFor();
+        expect(store.listCollaborationGoals()).toHaveLength(0);
+        expect(host.application.store.listSessions({ targetId })).toHaveLength(0);
+      }
+      await folder.fill(previous);
+      await editor.getByRole("button", { name: "Review member", exact: true }).click();
+      await editor.getByRole("status").filter({ hasText: previous }).waitFor();
+      expect([...failures]).toEqual([]);
+      expect(store.listCollaborationGoals()).toHaveLength(0);
+      expect(host.application.store.listSessions({ targetId })).toHaveLength(0);
+      await editor.locator("summary").click();
+      // Replace the real directory at the same path after the last review and before admission.
+      // Let the original execution service make and persist its own decision.
+      let commands = 0;
+      await page.route("**/joko.v1.CollaborationService/ManagePairedWorker", async route => {
+        if (++commands === 1) {
+          await rename(previous, join(workspace, "withdrawn"));
+          await mkdir(previous);
+        }
+        await route.continue();
+      });
+      await composer.locator(".composer-rich-editor__content").fill(objective);
+      await composer.locator(".send-button").click();
+      const [goal] = await waitFor(async () => store.listCollaborationGoals(), goals => goals.length === 1, "the team Goal", 30_000);
+      const { id: goalId, leadSessionId: viewerSessionId } = goal!;
+      const read = () => api.getCollaborationGoal({ goalId, viewerSessionId });
+      const rejection = await waitFor(read, value => value.tree?.pairedWorkers.some(worker => worker.state === "released" && worker.openingRejected) === true,
+        "the actual execution computer rejecting the replacement directory", 50_000);
+      const rejected = rejection.tree!.pairedWorkers[0]!;
+      expect(rejected).toMatchObject({ deviceId: peer.deviceId, label, lastQueueItemId: "" });
+      expect(commands).toBe(1);
+      expect(store.listQueueItems({ sessionId: viewerSessionId })).toHaveLength(0);
+      expect(host.application.store.listSessions({ targetId })).toHaveLength(0);
+      expect(lead.providerRequests).toHaveLength(0);
+      expect(host.providerRequests).toHaveLength(0);
+      await page.getByRole("button", { name: "Open collaboration", exact: true }).click();
+      const recovery = page.locator(".new-task-team-recovery");
+      await recovery.getByText(label + " · Rejected by computer").waitFor();
+      await captureCollaboration(page, "paired-team-rejected", { rejected: true, leadInputs: 0, deliveries: 0 });
+      await recovery.getByRole("button", { name: "Edit pending member" }).click();
+      const pending = recovery.locator(".new-task-team");
+      await pending.waitFor();
+      expect(await pending.getByRole("textbox", { name: "Initial assignment (optional)" }).inputValue()).toBe(assignment);
+      const newFolder = await selectProject(pending);
+      await newFolder.fill(corrected);
+      await pending.getByRole("button", { name: "Review member", exact: true }).click();
+      await pending.getByRole("status").filter({ hasText: corrected }).waitFor();
+      await pending.getByRole("button", { name: "Save member changes" }).click();
+      await recovery.getByText(label + " · Pending").waitFor();
+      expect(commands).toBe(1);
+      const resume = recovery.getByRole("button", { name: "Check receipts and continue" });
+      await resume.click();
+      const created = recovery.getByText(label + " · Created");
+      try {
+        await created.or(recovery.getByRole("alert")).waitFor();
+        expect(await created.isVisible()).toBe(true);
+      } catch (error) {
+        await captureCollaboration(page, "paired-team-admission-failure", { commands, serverErrors: failures.size });
+        throw error;
+      }
+      const worker = (await read()).tree!.pairedWorkers.find(row => row.state === "ready")!;
+      expect(worker.workerId).not.toBe(rejected.workerId);
+      expect(worker).toMatchObject({ label, deviceId: peer.deviceId,
+        project: { serverId: host.application.serverId, targetId, ...model, modelId: REAL_PI_MODEL_ID } });
+      const sessionId = worker.sessionId;
+      // The separate owner device reading the Goal cannot see the Web controller's private path.
+      expect(worker.openedProfile).toBeUndefined();
+      expect(readWorkerWorkspaceBinding(host.application.store, sessionId)).toMatchObject({ path: corrected, selectedDirectory: corrected });
+      expect(host.application.store.listQueueItems({ sessionId })).toHaveLength(0);
+      expect(store.listQueueItems({ sessionId: viewerSessionId })).toHaveLength(0);
+      expect(commands).toBe(2);
+      expect(await resume.isDisabled()).toBe(true);
+      const original = page.locator(".composer-rich-editor__content[contenteditable=true]").filter({ hasText: objective });
+      await original.waitFor();
+      await page.locator(".send-button:visible").click();
+      await waitFor(async () => store.listQueueItems({ sessionId: viewerSessionId }), items => items.some(item => item.body.text === objective && item.state === "completed"),
+        "the original Lead input", 30_000);
+      await captureCollaboration(page, "paired-team-lead", { openings: 2, leadInputs: 1, deliveries: 0 });
+      expect([...failures]).toEqual([]);
+      expect(page.url()).toContain(encodeURIComponent(viewerSessionId));
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await reconnectSavedMountedNode(page, lead.baseUrl);
+      await page.getByRole("button", { name: "Open collaboration", exact: true }).click();
+      await recovery.getByText(label + " · Created").waitFor();
+      await resume.click();
+      await recovery.waitFor({ state: "hidden" });
+      await waitFor(async () => host.providerRequests, requests => requests.some(request => JSON.stringify(request.body).includes(assignment)),
+        "the corrected assignment on the original execution computer", 30_000);
+      expect(commands).toBe(3);
+      expect(store.listCollaborationGoals()).toHaveLength(1);
+      expect(store.listQueueItems({ sessionId: viewerSessionId }).filter(item => item.body.text === objective)).toHaveLength(1);
+      expect(host.application.store.listSessions({ targetId })).toHaveLength(1);
+      expect(host.application.store.listQueueItems({ sessionId }).map(item => item.body.text)).toEqual([assignment]);
+      expect([...failures]).toEqual([]);
+      await captureCollaboration(page, "paired-team-revised", { openings: 2, leadInputs: 1, deliveries: 1, accepted: true });
     } finally {
       await browser?.close();
       try { await agent?.close(); } finally { try { await execution?.close({ removeRoot: true }); } finally { await lead.close({ removeRoot: true }); } }

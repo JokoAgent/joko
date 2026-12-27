@@ -1,21 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppController } from "../controller.js";
-import type { SessionView } from "../model.js";
+import type { SessionView, TimelineItemView } from "../model.js";
+import { mergeTimelineWindows } from "./timeline-behavior.js";
 import { teamLead, type TeamMember, type TeamRun } from "../new-task-team.js";
-import { continueTaskTeam, editableTeamMember, hasTeamLeadInput, reviseTeamMember } from "../new-task-team-run.js";
+import { continueTaskTeam, editableTeamMember, hasTeamLeadInput, reviseTeamMember, verifyTeamLeadInput } from "../new-task-team-run.js";
 import { Button } from "./ui.js";
 import { NewTaskTeamEditor } from "./NewTaskTeamEditor.js";
 import type { Translator } from "./types.js";
 import "./new-task-team.css";
 
-export function TaskTeamRecovery({ controller, session, refresh, t }: {
+export function TaskTeamRecovery({ controller, session, timeline, refresh, t }: {
   controller: AppController;
   session: SessionView;
+  timeline?: readonly TimelineItemView[];
   t: Translator;
   refresh(): void;
 }) {
   const storage = controller.taskTeams;
   const [record, setRecord] = useState<TeamRun>();
+  const [verified, setVerified] = useState<{ run: TeamRun; scope: string }>();
   const [editing, edit] = useState<{ member: TeamMember; revision: number }>();
   const draft = useMemo(() => editing && { version: 1 as const, members: [editing.member] }, [editing]);
   const [issue, setIssue] = useState<string>(), [busy, setBusy] = useState(false), [discard, setDiscard] = useState(false);
@@ -38,8 +41,26 @@ export function TaskTeamRecovery({ controller, session, refresh, t }: {
     load();
     return () => { epoch++; pending.current?.abort(); stop(); };
   }, [scope, storage]);
+  // On reconnect the pane can have loaded the original input from history
+  // while the snapshot only contains subsequent live events.
+  const recent = controller.state.snapshot?.timelineBySession.get(session.id);
+  const messages = useMemo(() => record && !record.accepted && timeline?.length
+    ? mergeTimelineWindows(recent ?? [], timeline) : recent, [record, recent, timeline]);
+  const issued = record?.leadInput?.operationId;
+  const admitted = !!issued && !!messages?.some(item => item.userInputAccepted && item.inputOperationId === issued);
+  useEffect(() => {
+    setVerified(undefined);
+    if (!record?.leadInput || !admitted || record.accepted || !storage) return;
+    const request = new AbortController();
+    void verifyTeamLeadInput(current.current, record, request.signal).then(confirmed => {
+      if (confirmed && !request.signal.aborted) setVerified({ run: record, scope });
+    }).catch(error => {
+      if (!request.signal.aborted) setIssue(error instanceof Error ? error.message : String(error));
+    });
+    return () => request.abort();
+  }, [scope, storage, record, admitted]);
   if (!storage || !record || record.sessionId !== session.id) return null;
-  const accepted = record.accepted || hasTeamLeadInput(controller, record);
+  const accepted = record.accepted || hasTeamLeadInput(messages, record, verified?.scope === scope ? verified.run : undefined);
   const stale = record.targetId !== session.targetId || record.generation !== session.generation.toString() || session.archived
     || controller.state.connectionState !== "connected";
   const selected = editing && editing.revision === record.revision && !stale ? editing.member : undefined;

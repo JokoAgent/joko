@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { create } from "@bufbuild/protobuf";
+import { EntityKind, OperationSchema, OperationState } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppController } from "./controller.js";
 import { extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import { LocalState } from "./local-state.js";
-import { emptySnapshot, type AppSnapshot, type DevicePeerRouteIdentityView } from "./model.js";
+import { emptySnapshot, type AppSnapshot, type DevicePeerRouteIdentityView, type TimelineItemView } from "./model.js";
+import { mergeTimelineWindows } from "./components/timeline-behavior.js";
 import { checkedMember, inspectTeamMember, newTeamMember, restoreTeamTemplate, selectTeamComputer, snapshotTeamTemplate,
   validTaskTeam, validTeamRecord, type NewTaskTeamDraft, type TeamRun, type TeamTemplates } from "./new-task-team.js";
-import { continueTaskTeam, hasTeamLeadInput, reviseTeamMember, stageTeamRun } from "./new-task-team-run.js";
+import { continueTaskTeam, hasTeamLeadInput, reviseTeamMember, stageTeamRun, verifyTeamLeadInput } from "./new-task-team-run.js";
+import { taskInputOutcome } from "./task-input-admission.js";
 import { plainTextToComposerDocument } from "./composer-quote-document.js";
 
 const profile = { id: "home", deviceId: "desktop", serverId: "server", name: "Home", origin: "https://home.example" };
@@ -92,7 +96,7 @@ it("restores the draft, templates and original operation IDs privately, rejectin
   expect(await reopened.readNewSessionDraft(scope)).toBeUndefined();
 });
 
-it.each(["revoked", "repaired", "route", "server", "project", "instance", "permission", "effort", "speed", "directory", "partner", "lead-default"])(
+it.each(["revoked", "repaired", "route", "server", "project", "instance", "permission", "effort", "speed", "directory", "older-computer", "replaced-folder", "partner", "lead-default"])(
   "rechecks the original remote member without opening a Worker when the reviewed selection changes (%s)", async change => {
     const route = { targetDeviceId: "target-computer", relationId: "relation", targetDeviceRevision: 10n,
       relationRevision: 7n, routeGeneration: 11n };
@@ -109,11 +113,13 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
     const changed = (kind: string) => updated && change === kind;
     const snapshot = project();
     const managePairedWorker = vi.fn();
+    const fingerprint = "sha256:" + "a".repeat(64);
     const controller = { state: { activeProfile: profile, connectionState: "connected", snapshot },
       managePairedWorker,
       listCollaborationExecutionTargets: vi.fn(async (_lead: unknown, device: DevicePeerRouteIdentityView | undefined) => device ? {
         devices: [], catalog: { serverId: changed("server") ? "replacement" : "destination", supportsWorkerCommands: true,
           supportsWorkerDirectory: !changed("directory"), partners: [{ ...partner, profileVersion: changed("partner") ? 5n : 4n }],
+          directoryFingerprint: changed("older-computer") ? undefined : changed("replaced-folder") ? "sha256:" + "b".repeat(64) : fingerprint,
           targets: [{ ...target, revision: changed("project") ? 4n : target.revision,
             backendGeneration: changed("instance") ? 8n : target.backendGeneration,
             models: [{ ...model, efforts: changed("effort") ? [] : model.efforts, supportsFast: !changed("speed") }],
@@ -132,10 +138,15 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
       }
     }
     const review = (await inspectTeamMember(controller, "repo", selected, signal)).review;
+    expect(review.fingerprint).toBe(fingerprint);
+    expect(controller.listCollaborationExecutionTargets).toHaveBeenLastCalledWith(expect.objectContaining({ targetId: "repo" }), route, signal, {
+      serverId: "destination", targetId: "repo", targetRevision: 3n, backendId: "pi", backendGeneration: 5n,
+      providerId: "provider", modelId: "model", workingDirectory: "/project/src"
+    });
     const checked = { ...selected, review };
     await expect(checkedMember(controller, "repo", checked, signal)).resolves.toMatchObject({ kind: "paired", action: {
       kind: "open", device: route, serverId: "destination", project: target, initialTask: "", permissionMode: "auto",
-      fastMode: true, effort: "high", workingDirectory: "/project/src", partner } });
+      fastMode: true, effort: "high", workingDirectory: "/project/src", directoryFingerprint: fingerprint, partner } });
     updated = true;
     if (changed("lead-default")) Object.assign(snapshot.settings.collaboration, { defaultWorkerPermissionMode: "auto" });
     await expect(checkedMember(controller, "repo", checked, signal)).rejects.toThrow("Review each member");
@@ -165,12 +176,64 @@ it("follows a local Partner's exact current model without transferring its acces
   expect(preview).toHaveBeenCalledTimes(2);
 });
 
+it("reopens only the original manual Lead input receipt and checks the matched operation before allowing recovery", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const run = stageTeamRun("lead", 3n, "repo", team, "First");
+  await local.taskTeams(profile).save(run);
+  const digest = "a".repeat(64);
+  const stage = async (text: string, generation: bigint, manual: boolean) => {
+    const record = { operationId: crypto.randomUUID(), sessionId: run.sessionId, generation };
+    const draft = { text, deliveryMode: "prompt" as const, mentions: [], attachments: [] };
+    await local.stageTaskInput(profile, "application", record, draft, manual);
+    await local.markTaskInputIssued(profile, "application", record, digest);
+    await local.finishTaskInput(profile, "application", { ...record, mutationDigest: digest }, false);
+    return record.operationId;
+  };
+  await stage("First", 3n, false);
+  await stage("Other", 3n, true);
+  await stage("First", 4n, true);
+  expect(await local.taskTeams(profile).read("lead")).toEqual(run);
+  const operationId = await stage("First", 3n, true);
+  const reopened = await LocalState.open();
+  const saved = (await reopened.taskTeams(profile).read("lead")) as TeamRun;
+  expect(saved).toEqual({ ...run, revision: 2, leadInput: { operationId, mutationDigest: digest } });
+  expect(validTeamRecord({ ...saved, leadInput: { operationId, mutationDigest: "" } })).toBe(false);
+  const operation = create(OperationSchema, { operationId, connectionId: profile.id, state: OperationState.SUCCEEDED, mutation: {
+    preconditions: [{ entity: { kind: EntityKind.SESSION, id: run.sessionId }, expectedGeneration: 3n }],
+    payload: { case: "sendInput", value: { sessionId: run.sessionId } }
+  }, result: { payload: { case: "queueItem", value: { queueItemId: "queue", sessionId: run.sessionId, sourceId: operationId } } } });
+  const item: TimelineItemView = { id: "original", sequence: 1n, createdAt: 1, kind: "user",
+    userInputAccepted: true, inputOperationId: operationId, text: "First", sourceSessionGeneration: 3n };
+  const verify = async (mode: string, alternate: object = {}) => {
+    const timeline = new Map<string, TimelineItemView[]>();
+    if (mode === "stale history") timeline.set("lead", [{ ...item, userInputAccepted: undefined }]);
+    const controller = { state: { activeProfile: profile, connectionState: "connected",
+      snapshot: { timelineBySession: timeline, sessions: [{ id: run.sessionId, targetId: "repo", generation: mode === "new generation" ? 4n : 3n }] } },
+      readTeamLeadInput: async (record: Parameters<typeof taskInputOutcome>[2]) => taskInputOutcome({ ...operation,
+        connectionId: mode === "other device" ? "another" : profile.id, state: mode === "not admitted" ? OperationState.FAILED : operation.state },
+        profile, record, mode === "other digest" ? "b".repeat(64) : digest) === "accepted"
+    } as unknown as AppController;
+    const messages = mergeTimelineWindows(timeline.get("lead") ?? [], [{ ...item, ...alternate }]);
+    expect(hasTeamLeadInput(messages, saved)).toBe(false);
+    const verified = await verifyTeamLeadInput(controller, saved, new AbortController().signal);
+    return hasTeamLeadInput(messages, saved, verified ? saved : undefined);
+  };
+  expect(await verify("original")).toBe(true);
+  for (const mode of ["other device", "new generation", "not admitted", "other digest", "stale history"]) expect(await verify(mode)).toBe(false);
+  for (const change of [{ inputOperationId: "other" }, { sourceSessionGeneration: 2n }, { userInputAccepted: false },
+    { sharedTaskAuthor: {} }, { pairedTaskMessageSource: {} }, { failedInput: true }, { text: "Other" }]) {
+    expect(await verify("original", change)).toBe(false);
+  }
+});
+
 it("can resume only from an accepted local first message on the original Lead generation", () => {
   const run = stageTeamRun("lead", 3n, "repo", team, "First");
-  const item = { kind: "user", userInputAccepted: true, localUserInput: true, inputOperationId: "original", text: "First", sourceSessionGeneration: 3n };
-  const seen = (change: object) => hasTeamLeadInput({ state: {
-    snapshot: { timelineBySession: new Map([["lead", [{ ...item, ...change }]]]) }
-  } } as unknown as AppController, run);
+  const item: TimelineItemView = { id: "original", sequence: 1n, createdAt: 1, kind: "user", userInputAccepted: true,
+    localUserInput: true, inputOperationId: "original", text: "First", sourceSessionGeneration: 3n };
+  const seen = (change: object) => hasTeamLeadInput([{ ...item, ...change }], run);
   expect(seen({})).toBe(true);
   for (const change of [{ userInputAccepted: false }, { localUserInput: false }, { sharedTaskAuthor: {} }, { pairedTaskMessageSource: {} },
     { failedInput: true }, { inputOperationId: undefined }, { kind: "assistant" }, { text: "Other" }, { sourceSessionGeneration: 4n }]) {

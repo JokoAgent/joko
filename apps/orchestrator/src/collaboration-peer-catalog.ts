@@ -7,10 +7,12 @@ import { fromProtoRouteIdentity, toProtoPeer } from "./device-peer-connect-servi
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { toProtoCollaborationPartner } from "./collaboration-partners.js";
-import { pairedWorkerActivityQuery, pairedWorkerBoundProfileQuery, pairedWorkerCommand, pairedWorkerInterruptQuery, pairedWorkerOpenProfileQuery, pairedWorkerReceiptQuery, pairedWorkerSettlementQuery, type PairedWorkerExecution } from "./paired-worker-execution.js";
+import { reviewPairedWorkerDirectory } from "./collaboration-worker-workspace.js";
+import { pairedWorkerActivityQuery, pairedWorkerBoundProfileQuery, pairedWorkerCommand, pairedWorkerDirectory, pairedWorkerInterruptQuery, pairedWorkerOpenProfileQuery, pairedWorkerProject, pairedWorkerReceiptQuery, pairedWorkerSettlementQuery, type PairedWorkerExecution } from "./paired-worker-execution.js";
 
 const required = ["collaboration_workers", "native_agents", "files", "process"] as const;
 const catalogBytes = 2 * 1024 * 1024;
+const directoryBytes = 24 * 1024;
 
 /** Project metadata belongs to the executing service. Native Provider and model
  * visibility comes from its normal authenticated owner catalog. */
@@ -49,7 +51,8 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
         assertRoute(); return new TextEncoder().encode(JSON.stringify(receipt));
       }
       if (method !== contract.HostedAgentPeerMethod.WORKER_CATALOG) return base.invoke(method, request, signal, principal);
-      if (request.byteLength) throw new Error("The Worker catalog accepts no caller-supplied scope.");
+      if (request.byteLength > directoryBytes) throw new Error("The Worker directory query exceeds the request limit.");
+      const directory = request.byteLength ? fromBinary(contract.PreviewPairedWorkerDirectorySchema, request) : undefined;
       const current = AbortSignal.any([signal, lifetime.signal]); current.throwIfAborted();
       const desktop = execution?.desktop?.capture(principal.controllerDeviceId);
       desktop?.();
@@ -89,10 +92,35 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
           targets.push(entry);
         }
       }
+      const supportsWorkerDirectory = execution?.owner.host.supportsLocalWorkerWorkspace?.() === true;
+      let directoryFingerprint: string | undefined;
+      if (directory) {
+        const check = () => {
+          current.throwIfAborted(); desktop?.();
+          if (settings.snapshot().revision !== before.revision) throw new Error("Remote execution permission changed.");
+        };
+        check();
+        const project = directory.project;
+        const target = project && targets.find(item => item.targetId === project.targetId && item.revision?.value === project.targetRevision?.value
+          && item.backendId === project.backendId && item.backendGeneration === project.backendGeneration);
+        if (supportsWorkerDirectory && project?.serverId === nodeId && target
+          && target.models.some(model => model.providerId === project.providerId && model.modelId === project.modelId)) {
+          try {
+            const selection = pairedWorkerProject.parse({ serverId: nodeId, targetId: target.targetId, targetRevision: target.revision?.value.toString(),
+              backendId: target.backendId, backendGeneration: Number(target.backendGeneration), providerId: project.providerId, modelId: project.modelId });
+            directoryFingerprint = (await reviewPairedWorkerDirectory(settings.store, selection,
+              pairedWorkerDirectory.parse(directory.workingDirectory), check)).fingerprint;
+          } catch {
+            // Return the ordinary catalog without a confirmation. This gives
+            // every unavailable or unauthorized path the same public refusal.
+          }
+        }
+        check();
+      }
       const partners = (execution?.owner.partners?.listForExecution() ?? []).map(toProtoCollaborationPartner);
       const result = toBinary(contract.CollaborationExecutionCatalogSchema, create(contract.CollaborationExecutionCatalogSchema, {
         serverId: nodeId, targets, partners, supportsWorkerCommands: execution !== undefined,
-        supportsWorkerDirectory: execution?.owner.host.supportsLocalWorkerWorkspace?.() === true
+        supportsWorkerDirectory, directoryFingerprint
       }));
       if (result.byteLength > catalogBytes) throw new Error("The execution computer's Worker catalog exceeds the response limit.");
       return result;
@@ -104,6 +132,11 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
 export async function listCollaborationExecutionTargets(peers: DevicePeerOwner, actor: ConnectionRecord,
   request: contract.ListCollaborationExecutionTargetsRequest, signal: AbortSignal, assertLead: () => void) {
   assertLead(); signal.throwIfAborted();
+  const requestBytes = request.directory && toBinary(contract.PreviewPairedWorkerDirectorySchema, request.directory, { writeUnknownFields: false });
+  if (request.directory && (!request.device || !request.directory.project || !request.directory.workingDirectory
+    || !requestBytes?.length || requestBytes.length > directoryBytes)) {
+    throw new ConnectError("Choose the execution computer, project and Worker directory.", Code.InvalidArgument);
+  }
   if (!request.device) return create(contract.ListCollaborationExecutionTargetsResponseSchema, {
     devices: peers.listForCapabilities(actor, required).map(toProtoPeer)
   });
@@ -111,13 +144,17 @@ export async function listCollaborationExecutionTargets(peers: DevicePeerOwner, 
   const current = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const response = await peers.dispatch(authority, { capability: "collaboration_workers", effectKind: "read_only", action: "invokeHostedAgent", signal: current,
     payload: create(contract.DevicePeerCommandSchema, { capability: contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS,
-      effect: contract.DevicePeerEffectKind.READ_ONLY, action: { case: "invokeHostedAgent", value: { method: contract.HostedAgentPeerMethod.WORKER_CATALOG } } }) });
+      effect: contract.DevicePeerEffectKind.READ_ONLY, action: { case: "invokeHostedAgent", value: { method: contract.HostedAgentPeerMethod.WORKER_CATALOG, requestBytes } } }) });
   assertLead(); authority.assertCurrent(required); current.throwIfAborted();
   if (response.outcome !== "completed") throw new ConnectError("The selected execution computer could not confirm its Worker catalog.", Code.Unavailable);
   const payload = response.value as { case?: unknown; value?: unknown } | undefined;
   if (payload?.case !== "hostedAgent" || !isMessage(payload.value, contract.DevicePeerHostedAgentResultSchema)
     || payload.value.responseBytes.byteLength > catalogBytes) throw new ConnectError("Invalid Worker catalog response.", Code.DataLoss);
   const catalog = fromBinary(contract.CollaborationExecutionCatalogSchema, payload.value.responseBytes);
+  if (request.directory && (!catalog.supportsWorkerCommands || !catalog.supportsWorkerDirectory
+    || catalog.serverId !== request.directory.project?.serverId || !/^sha256:[a-f0-9]{64}$/u.test(catalog.directoryFingerprint ?? ""))) {
+    throw new ConnectError("The execution computer did not confirm the selected Worker directory.", Code.FailedPrecondition);
+  }
   const partnerIds = new Set(catalog.partners.map(partner => partner.id));
   if (!catalog.serverId || catalog.serverId.length > 256 || !catalog.targets.every(target => target.targetId && target.backendId
     && target.revision && target.revision.value > 0n && target.models.length && target.models.every(model => model.modelId && model.providerId))

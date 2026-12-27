@@ -390,9 +390,15 @@ export interface CollaborationWorkerProjectReviewView {
   readonly projectFingerprint: string;
 }
 
+export interface PairedWorkerDirectoryReviewView {
+  readonly serverId: string; readonly targetId: string; readonly targetRevision: bigint;
+  readonly backendId: string; readonly backendGeneration: bigint;
+  readonly providerId: string; readonly modelId: string; readonly workingDirectory: string;
+}
 export interface CollaborationExecutionView {
   readonly devices: readonly DevicePeerView[];
   readonly catalog?: { readonly serverId: string; readonly supportsWorkerCommands?: boolean; readonly supportsWorkerDirectory?: boolean;
+    readonly directoryFingerprint?: string;
     readonly partners?: readonly CollaborationPartnerView[];
     readonly targets: readonly {
     readonly targetId: string; readonly displayName: string; readonly revision: bigint; readonly backendId: string; readonly backendGeneration: bigint;
@@ -1112,6 +1118,7 @@ export interface PairedWorkerView {
 export type PairedWorkerActionView = {
   readonly kind: "open"; readonly device: DevicePeerRouteIdentityView; readonly serverId: string;
   readonly workingDirectory?: string;
+  readonly directoryFingerprint?: string;
   readonly partner?: CollaborationPartnerView;
   readonly project: NonNullable<CollaborationExecutionView["catalog"]>["targets"][number];
   readonly providerId: string; readonly modelId: string; readonly label: string; readonly role: string; readonly initialTask: string;
@@ -7813,7 +7820,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   listCollaborationGoals(sessionId: string, includeArchived?: boolean, signal?: AbortSignal): Promise<readonly CollaborationGoalView[]>;
   listCollaborationPartners?(sessionId: string, generation: bigint, signal: AbortSignal): Promise<readonly CollaborationPartnerView[]>;
   listDraftCollaborationPartners?(lead: CollaborationDraftLeadView, workerTargetId: string, signal: AbortSignal): Promise<readonly CollaborationPartnerView[]>;
-  listCollaborationExecutionTargets?(goal: CollaborationGoalView | CollaborationDraftLeadView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView>;
+  listCollaborationExecutionTargets?(goal: CollaborationGoalView | CollaborationDraftLeadView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal,
+    directory?: PairedWorkerDirectoryReviewView): Promise<CollaborationExecutionView>;
   previewCollaborationWorkerProject?(lead: CollaborationDraftLeadView, targetId: string, workspace: NonNullable<CollaborationWorkerDraftView["workspace"]>, signal: AbortSignal): Promise<CollaborationWorkerProjectReviewView>;
   readTeamOperation?(operationId: string, signal: AbortSignal): Promise<"missing" | "confirmed">;
   managePairedWorker?(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal, recover?: boolean): Promise<CollaborationGoalTreeView & { readonly openingRejected?: boolean; readonly interruptOutcome?: CollaborationInterruptStopOutcomeView }>;

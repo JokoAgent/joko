@@ -9,8 +9,12 @@ export function pairedWorkerRequestBody(request: ManagePairedWorkerRequest): str
   return base64Encode(toBinary(ManagePairedWorkerRequestSchema, request));
 }
 
-export function pairedWorkerOpenCommand(input: MessageInitShape<typeof OpenPairedWorkerSchema>, workingDirectory?: string): ManagePairedWorkerRequest["command"] {
+export function pairedWorkerOpenCommand(input: MessageInitShape<typeof OpenPairedWorkerSchema>, workingDirectory?: string, fingerprint?: string): ManagePairedWorkerRequest["command"] {
   const open = create(OpenPairedWorkerSchema, input);
+  if (fingerprint !== undefined) {
+    if (!workingDirectory || !/^sha256:[a-f0-9]{64}$/u.test(fingerprint)) throw new Error("Missing paired Worker directory review.");
+    return { case: "openInDirectory", value: create(OpenPairedWorkerInDirectorySchema, { open, reviewedDirectory: { workingDirectory, fingerprint } }) };
+  }
   return workingDirectory === undefined ? { case: "open", value: open }
     : { case: "openInDirectory", value: create(OpenPairedWorkerInDirectorySchema, { open, workingDirectory }) };
 }

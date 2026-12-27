@@ -519,6 +519,7 @@ export interface AppController extends OperationApi {
   saveNewSessionDraft(draft: NewSessionLocalDraft, paired?: PairedNewDraftOrigin): Promise<void>;
   clearNewSessionDraft(): Promise<void>;
   readonly taskTeams?: import("./new-task-team.js").TeamStorage;
+  readTeamLeadInput?(record: import("./task-input-admission.js").PendingTaskInput, signal: AbortSignal): Promise<boolean>;
   readonly queuedTaskCreations?: {
     canQueue(selection: NewSessionDraftSelection): boolean;
     canStart?(selection: NewSessionDraftSelection): boolean;
@@ -6404,10 +6405,16 @@ export function useAppController(): AppController {
       if (!current.previewCollaborationWorkerProject) return Promise.reject(new Error("Worker project preview is unavailable."));
       return current.previewCollaborationWorkerProject(...args);
     },
-    listCollaborationExecutionTargets: (goal, device, signal) => {
+    listCollaborationExecutionTargets: (goal, device, signal, directory) => {
       const current = gateway();
       if (!current.listCollaborationExecutionTargets) return Promise.reject(new Error("Worker execution computers are unavailable."));
-      return current.listCollaborationExecutionTargets(goal, device, signal);
+      return current.listCollaborationExecutionTargets(goal, device, signal, directory);
+    },
+    readTeamLeadInput: async (record, signal) => {
+      const current = gateway();
+      const outcome = await current.readTaskInput?.(record, signal);
+      signal.throwIfAborted();
+      return current === gateway() && outcome === "accepted";
     },
     readTeamOperation: (operationId, signal) => {
       const current = gateway();
