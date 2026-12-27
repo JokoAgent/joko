@@ -5621,6 +5621,7 @@ export interface MessagingRouteDraftView {
 }
 
 export interface MessagingChatOverridesView {
+  readonly modelSourceKey?: string;
   readonly targetId?: string;
   readonly providerId?: string;
   readonly modelId?: string;
@@ -5653,6 +5654,13 @@ export interface MessagingChatDraftView {
 }
 
 export interface MessagingSettingsView {
+  readonly chatModelSources?: readonly {
+    readonly key: string;
+    readonly name: string;
+    readonly backendId?: string;
+    readonly taskModelGroupId?: string;
+    readonly computers: readonly string[];
+  }[];
   readonly chats?: readonly MessagingChatView[];
   readonly connections: readonly MessagingConnectionView[];
   readonly routes: readonly MessagingRouteView[];

@@ -7739,6 +7739,10 @@ const en = {
   ,"messaging.chatSettings": "Chat settings"
   ,"messaging.chatScope": "Chat"
   ,"messaging.chatHelp": "Topics in a chat share these settings. Project, model and permission changes apply to new tasks."
+  ,"messaging.chatSource": "Computer or model group"
+  ,"messaging.chatProjectSource": "Use the project's backend"
+  ,"messaging.chatGroupSource": "Model group"
+  ,"messaging.chatSelectModel": "Select a model"
   ,"messaging.chatDirect": "Direct"
   ,"messaging.chatGroup": "Group"
   ,"messaging.chatChannel": "Channel"
@@ -13571,6 +13575,10 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.chatSettings": "会话设置",
     "messaging.chatScope": "会话",
     "messaging.chatHelp": "同一会话的话题共用设置。项目、模型和权限变更对新任务生效。",
+    "messaging.chatSource": "执行电脑或模型组",
+    "messaging.chatProjectSource": "使用项目的后端",
+    "messaging.chatGroupSource": "模型组",
+    "messaging.chatSelectModel": "选择模型",
     "messaging.chatDirect": "私聊",
     "messaging.chatGroup": "群聊",
     "messaging.chatChannel": "频道",

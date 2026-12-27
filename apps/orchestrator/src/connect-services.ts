@@ -1861,7 +1861,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
   );
   const messaging = createMessagingConnectService(
     application.messaging,
-    (context) => ({ connectionId: authenticate(context).id }),
+    context => {
+      const { id, deviceId } = authenticate(context);
+      return { connectionId: id, deviceId };
+    },
     {
       ...(application.partnerMessaging ? { partnerRuntime: application.partnerMessaging } : {}),
       ...(dependencies.credentials === undefined ? {} : { credentials: dependencies.credentials }),

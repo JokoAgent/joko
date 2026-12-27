@@ -993,6 +993,8 @@ export interface UpdateMessagingConnectionRuntimeInput {
 }
 
 export interface MessagingRouteRecord {
+  /** A controller-bound source must be resolved again at task admission. */
+  readonly modelSource?: { readonly controllerDeviceId: string; readonly key: string };
   readonly scopeKey: string;
   readonly connectionId?: string;
   readonly targetId: TargetId;
@@ -1025,6 +1027,7 @@ export type MessagingConversationStatus = "observed" | "active" | "retired";
 export type MessagingConversationKind = "direct" | "group" | "channel";
 
 export interface MessagingChatOverrides {
+  readonly modelSource?: MessagingRouteRecord["modelSource"];
   readonly targetId?: TargetId;
   readonly providerId?: string;
   readonly modelId?: string;
@@ -1150,6 +1153,7 @@ export interface EnsureMessagingConversationInput {
 }
 
 export interface BindMessagingConversationInput {
+  readonly resolvedRoute?: MessagingRouteRecord;
   readonly expectedRouteRevision?: bigint;
   readonly conversationId: string;
   readonly expectedRevision: bigint;

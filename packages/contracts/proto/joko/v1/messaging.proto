@@ -287,6 +287,17 @@ message GetMessagingSettingsResponse {
   repeated MessagingChannelCapability channels = 3;
   repeated PartnerMessagingBinding partner_bindings = 4;
   repeated MessagingChatSettings chats = 5;
+  repeated MessagingChatModelSource chat_model_sources = 6;
+}
+
+// Keys are issued for this controller and the reviewed execution grants.
+// A group may include multiple computers. A single computer requires a model.
+message MessagingChatModelSource {
+  string key = 1;
+  string name = 2;
+  optional string backend_id = 3;
+  optional string task_model_group_id = 4;
+  repeated string computers = 5;
 }
 
 enum MessagingChatKind {
@@ -309,6 +320,7 @@ message MessagingChatOverrides {
   optional bool plan_mode = 8;
   optional bool members = 9;
   optional uint32 member_limit = 10;
+  optional string model_source_key = 11;
 }
 
 message MessagingChatSettings {

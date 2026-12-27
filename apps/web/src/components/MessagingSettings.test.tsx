@@ -42,7 +42,10 @@ describe("Messaging settings", () => {
       channelGeneration: connection.generation, revision: 11n, membersPaused: true,
       overrides: { members: true, fastMode: false, memberLimit: 10 }
     };
-    const settings = { ...messagingSettings([connection]), routes: [messagingRoute()], chats: [original, {
+    const settings = { ...messagingSettings([connection]), routes: [messagingRoute()], chatModelSources: [
+      { key: "group", name: "Reviewers", taskModelGroupId: "review", computers: ["Office"] },
+      { key: "pc", name: "Office", backendId: "backend-one", computers: [] }
+    ], chats: [original, {
       ...original, kind: "direct" as const, conversationId: "dm-one", providerConversationId: "42",
       overrides: { fastMode: false }, membersPaused: false
     }] };
@@ -56,6 +59,11 @@ describe("Messaging settings", () => {
     expect(dialog.textContent).not.toContain("Member requests");
     await change(selectOption("first-topic"), "first-topic");
     await change(selectOption("target-one"), "target-one");
+    await change(selectOption("group"), "group");
+    expect(selectOption("group").selectedOptions[0]?.textContent).toContain("Reviewers · Office");
+    expect(dialog.textContent).not.toContain("Model One");
+    await change(selectOption("pc"), "pc");
+    expect(button(dialog, "Save").disabled).toBe(true);
     await change(selectOption(JSON.stringify(["provider-one", "model-one"])), JSON.stringify(["provider-one", "model-one"]));
     await change(selectOption("auto"), "auto");
     await change(selectOption("30"), "30");
@@ -74,7 +82,7 @@ describe("Messaging settings", () => {
     dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
     expect(put).toHaveBeenCalledWith(expect.objectContaining({ original, expectedRouteRevision: 1n, resumeMembers: true,
       confirmedPermissionMode: "auto", confirmedUnlimitedMembers: true,
-      overrides: expect.objectContaining({ targetId: "target-one", providerId: "provider-one", modelId: "model-one",
+      overrides: expect.objectContaining({ targetId: "target-one", modelSourceKey: "pc", providerId: "provider-one", modelId: "model-one",
         permissionMode: "auto", members: true, memberLimit: 0 }) }));
     expect(dialog.textContent).toContain("Chat save failed");
     expect(selectOption("0").value).toBe("0");

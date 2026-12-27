@@ -1,4 +1,11 @@
 import { Buffer } from "node:buffer";
+import { create } from "@bufbuild/protobuf";
+import type { HandlerContext } from "@connectrpc/connect";
+import * as contract from "@joko/contracts";
+import { createMessagingConnectService } from "./messaging-connect-service.js";
+import { TaskModelGroups, boundTaskModelGroupId } from "./task-model-groups.js";
+import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
@@ -984,6 +991,111 @@ describe("MessagingManager", () => {
     expect(attempts.map(({ part }) => part)).toEqual(["first", "first", "tail"]);
     expect(attempts[1]!.at - attempts[0]!.at).toBeGreaterThanOrEqual(retryAfterMs);
     expect(deliveries().map(({ attempts }) => attempts)).toEqual([2, 1]);
+  });
+
+  it.each(["computer", "group", "revoked", "member"] as const)("admits only the reviewed chat model source for %s", async kind => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    class HeldTransport extends FakeTelegramTransport {
+      override async poll(input: Parameters<FakeTelegramTransport["poll"]>[0]) {
+        await gate;
+        return super.poll(input);
+      }
+    }
+    const member = kind === "member";
+    const groupActivation = { "-100555": "mention" } as const, mention = "@joko_test_bot";
+    const transport = new HeldTransport(member ? normalizeTelegramUpdates([{ update_id: 9, message: {
+      message_id: 77, from: { id: 99, first_name: "Guest", is_bot: false }, chat: { id: -100555, type: "supergroup" },
+      date: Math.floor(Date.now() / 1000), text: mention + " review", entities: [{ type: "mention", offset: 0, length: mention.length }]
+    } }], { connectionId: "placeholder", ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }, groupActivation })
+      : directMessageBatch());
+    const local = new ControlledReplyAdapter();
+    let granted = true, revision = 2n;
+    class Office extends ControlledReplyAdapter {
+      override async describe() { return { ...await super.describe(), adapterKind: "hosted" as const }; }
+      override async createSession(...args: Parameters<FakeBackendAdapter["createSession"]>) {
+        const result = await super.createSession(...args);
+        if (kind === "revoked") granted = false;
+        return result;
+      }
+    }
+    const office = new Office({ ...PI_LIKE_PROFILE, id: "office", capabilities: [
+      ...PI_LIKE_PROFILE.capabilities.filter(capability => capability.key !== "permission.change"),
+      { key: "permission.change", supported: false }
+    ] });
+    const nativeCreation = vi.spyOn(office, "createSession");
+    const fixture = await createFixture(() => transport, () => [local, office]);
+    const { store, host } = fixture;
+    const model = store.getBackend(office.id).descriptor.models[0]!;
+    const check = () => { if (!granted) throw new Error("withdrawn"); };
+    const reference = { sourceKey: "office-models", backendId: office.id, providerId: model.providerId, modelId: model.modelId };
+    const ownerGeneration = () => "original-owner";
+    const directory = new ProviderGroupDirectory({ sources: () => [{ key: reference.sourceKey, kind: "device", backendId: office.id,
+      nativeBackendId: "pi", providerId: model.providerId, nodeId: "home", displayName: "Office", providerName: "Work",
+      agentKind: "pi", available: granted, remotelyEnabled: true, controllerDeviceId: "owner", models: [model], assertCurrent: check }],
+      running: () => 0, ownerGeneration, quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }) });
+    const groups = new TaskModelGroups({ store, ownerId: "home", directory, now: Date.now, modelEnabled: () => true, ownerGeneration });
+    groups.save(0n, [create(contract.TaskModelGroupSchema, { groupId: "review", name: "Reviewers",
+      strategy: contract.TaskModelGroupStrategy.ORDERED, effortId: "medium", candidates: [{ source: reference }] })]);
+    await fixture.restartManager(undefined, { groups, models: (id: string) => host.listSelectableTaskModels(id),
+      hosted: { groupCatalog: () => [{ backendId: office.id, name: "Office", available: granted,
+        source: { controllerDeviceId: "owner", targetDeviceId: "office-pc", backendId: "pi" },
+        catalog: create(contract.HostedAgentBackendCatalogSchema, { nodeId: "home" }) }],
+        captureCardModelTarget: () => { check(); return check; } },
+      peers: { captureBinding: () => ({ identity: { relationId: "original", relationRevision: revision } }) }
+    } as unknown as MessagingManagerOptions["modelSources"]);
+    const connection = await enableTelegramReply(fixture, "telegram-source", groupActivation);
+    const observed = store.ensureMessagingConversation({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
+      providerConversationId: member ? "-100555" : "42", conversationKind: member ? "group" : "direct", observedAt: Date.now() });
+    let deviceId = "owner";
+    const service = createMessagingConnectService(fixture.manager, () => ({ connectionId: "control", deviceId }));
+    const context = {} as HandlerContext;
+    const settings = () => service.getMessagingSettings(create(contract.GetMessagingSettingsRequestSchema), context);
+    const first = (await settings()).chatModelSources!;
+    expect(first.map(source => source.name)).toEqual(["Office", "Reviewers"]);
+    expect(first[1]!.computers).toEqual(["Office"]);
+    const group = kind !== "computer";
+    const key = first[group ? 1 : 0]!.key;
+    const request = create(contract.PutMessagingChatSettingsRequestSchema, {
+      connectionId: connection.id, conversationId: observed.id, expectedGeneration: BigInt(connection.generation),
+      expectedRouteRevision: { value: store.getMessagingRoute("global").revision },
+      confirmedPermissionMode: member ? contract.PermissionMode.BYPASS_PERMISSIONS : undefined,
+      overrides: { modelSourceKey: key, ...(member ? { members: true, permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS } : {}),
+        ...(group ? {} : { providerId: model.providerId, modelId: model.modelId, effort: "medium" }) }
+    });
+    try {
+      deviceId = "foreign";
+      await expect(service.putMessagingChatSettings(request, context)).rejects.toThrow(/computer/);
+      deviceId = "owner";
+      revision++;
+      await expect(service.putMessagingChatSettings(request, context)).rejects.toThrow(/computer/);
+      const current = (await settings()).chatModelSources![group ? 1 : 0]!.key;
+      expect(current).not.toBe(key);
+      request.overrides!.modelSourceKey = current;
+      const saved = await service.putMessagingChatSettings(request, context);
+      expect(saved.chat?.overrides?.modelSourceKey).toBe(current);
+      expect(store.getMessagingChatSettings(observed).overrides.modelSource).toEqual({ controllerDeviceId: "owner", key: current });
+    } finally { release(); }
+    const active = () => store.getMessagingConversation(observed.id);
+    if (kind === "revoked" || member) {
+      if (!member) await vi.waitFor(() => expect(granted).toBe(false));
+      await vi.waitFor(() => expect(store.listMessagingInboundRequests({ connectionId: connection.id })[0]?.status).toBe("cancelled"));
+      await vi.waitFor(() => expect(store.listMessagingDeliveries({ connectionId: connection.id })).toMatchObject([
+        { status: "sent", kind: "notice", payload: { text: expect.stringContaining("Task not started") } }
+      ]));
+      expect(store.listSessions({}).filter(session => session.descriptor.backendId === office.id)).toHaveLength(0);
+      expect(active().sessionId).toBeUndefined();
+      if (!member) expect((await settings()).chatModelSources).toEqual([]);
+      expect(nativeCreation).toHaveBeenCalledTimes(member ? 0 : 1);
+      expect(office.context).toBeUndefined();
+    } else {
+      await vi.waitFor(() => expect(office.context?.inputQueueItemId).toBeDefined());
+      const session = store.getSession(active().sessionId!).descriptor;
+      expect(session).toMatchObject({ targetId: "target-one", backendId: office.id, modelId: model.modelId, effort: "medium" });
+      expect(boundTaskModelGroupId(store, session.id, session)).toBe(group ? "review" : undefined);
+      await office.finish("Reviewed.");
+    }
+    expect(local.context).toBeUndefined();
   });
 
   it.each([[true, true], [false, true], [true, false]] as const)(
@@ -7203,9 +7315,9 @@ async function createFixture(
     rmSync(root, { recursive: true, force: true });
   });
   return { root, store, artifacts, credentials, adapter, host, get manager() { return manager!; },
-    async restartManager(configure?: (current: MessagingManager) => void) {
+    async restartManager(configure?: (current: MessagingManager) => void, modelSources?: MessagingManagerOptions["modelSources"]) {
       await manager?.close();
-      manager = new MessagingManager(options);
+      manager = new MessagingManager({ ...options, modelSources });
       configure?.(manager);
       await manager.initialize();
     }

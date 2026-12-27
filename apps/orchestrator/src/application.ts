@@ -3031,6 +3031,8 @@ export async function createOrchestratorApplication(
   });
   messaging = new MessagingManager({
     store,
+    modelSources: { hosted: hostedAgentSources, peers: devicePeers, groups: providerGroups?.taskModels,
+      models: backendId => sessionHost.listSelectableTaskModels(backendId) },
     credentials,
     contextVault: credentialVault,
     sessionHost,

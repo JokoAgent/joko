@@ -42,6 +42,7 @@ import {
 
 export interface MessagingRpcOwner {
   readonly connectionId: string;
+  readonly deviceId?: string;
 }
 
 export interface MessagingConnectServiceOptions {
@@ -82,12 +83,13 @@ export function createMessagingConnectService(
   if (weChatAuthorization !== undefined) options.registerCleanup?.(() => weChatAuthorization.close());
   return {
     getMessagingSettings: async (_request, context) => messagingRpc(async () => {
-      authenticate(context);
+      const controller = authenticate(context);
       const owner = requireManager(manager);
       return create(contract.GetMessagingSettingsResponseSchema, {
         connections: owner.listConnections().map(toProtoConnection),
         routes: owner.listRoutes().map(toProtoRoute),
         chats: owner.listChatSettings().map(toProtoChatSettings),
+        chatModelSources: owner.listChatModelSources(controller.deviceId),
         partnerBindings: options.partnerRuntime?.listBindings().map(toProtoPartnerBinding) ?? [],
         channels: CHANNELS.map((channel) => create(contract.MessagingChannelCapabilitySchema, {
           channel: toProtoChannel(channel),
@@ -576,7 +578,7 @@ export function createMessagingConnectService(
       return create(contract.RetryPartnerMessagingRestartResponseSchema, { restart: toProtoPartnerRestart(await runtime.retry(request.operationId, runtime.clientOwner(client.connectionId))) });
     }),
     putMessagingChatSettings: async (request, context) => messagingRpc(async () => {
-      authenticate(context);
+      const controller = authenticate(context);
       const o = request.overrides;
       if (!o) throw new ConnectError("Chat overrides are required.", Code.InvalidArgument);
       const chat = requireManager(manager).putChatSettings({
@@ -586,6 +588,9 @@ export function createMessagingConnectService(
         expectedRevision: request.expectedRevision && fromProtoRevision(request.expectedRevision, "expected_revision"),
         expectedRouteRevision: request.expectedRouteRevision && fromProtoRevision(request.expectedRouteRevision, "expected_route_revision"),
         overrides: {
+          ...(o.modelSourceKey === undefined ? {} : { modelSource: {
+            key: o.modelSourceKey, controllerDeviceId: controller.deviceId ?? ""
+          } }),
           targetId: o.targetId, providerId: o.providerId, modelId: o.modelId, effort: o.effort,
           fastMode: contract.decodeModelSpeed(o),
           permissionMode: o.permissionMode === undefined ? undefined : fromProtoPermissionMode(o.permissionMode),
@@ -1108,7 +1113,7 @@ function toProtoChatSettings(value: MessagingChatSettingsRecord): contract.Messa
     kind: value.conversationKind === "direct" ? contract.MessagingChatKind.DIRECT
       : value.conversationKind === "group" ? contract.MessagingChatKind.GROUP : contract.MessagingChatKind.CHANNEL,
     overrides: {
-      ...o, ...contract.encodeModelSpeed(o.fastMode),
+      ...o, modelSourceKey: o.modelSource?.key, ...contract.encodeModelSpeed(o.fastMode),
       permissionMode: o.permissionMode === undefined ? undefined : toProtoPermissionMode(o.permissionMode)
     },
     membersPaused: value.membersPaused,

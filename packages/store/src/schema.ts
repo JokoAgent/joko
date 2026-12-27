@@ -3309,7 +3309,20 @@ CREATE TABLE messaging_chat_settings (
     (members IS NULL AND member_limit IS NULL AND members_paused = 0 AND member_streak = 0))
 ) STRICT;
 `;
-export const BASELINE_SCHEMA = schemaBeforeChatSettings + messagingChatSettingsSchema;
+const schemaBeforeChatModelSources = schemaBeforeChatSettings + messagingChatSettingsSchema;
+const messagingChatModelSourcesSchema = `
+CREATE TABLE messaging_chat_model_sources (
+  connection_id TEXT NOT NULL,
+  conversation_kind TEXT NOT NULL,
+  provider_conversation_id TEXT NOT NULL,
+  controller_device_id TEXT NOT NULL CHECK (length(controller_device_id) BETWEEN 1 AND 256),
+  source_key TEXT NOT NULL CHECK (length(source_key) = 64 AND source_key NOT GLOB '*[^0-9a-f]*'),
+  PRIMARY KEY (connection_id, conversation_kind, provider_conversation_id),
+  FOREIGN KEY (connection_id, conversation_kind, provider_conversation_id)
+    REFERENCES messaging_chat_settings(connection_id, conversation_kind, provider_conversation_id) ON DELETE CASCADE
+) STRICT;
+`;
+export const BASELINE_SCHEMA = schemaBeforeChatModelSources + messagingChatModelSourcesSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3325,7 +3338,8 @@ export const additiveSchemaBaselines = Object.freeze({
   beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles),
   beforeWorktreeReservations: baselineId(schemaBeforeReservations),
   beforeTaskListOrigins: baselineId(schemaBeforeTaskListOrigins),
-  beforeChatSettings: baselineId(schemaBeforeChatSettings)
+  beforeChatSettings: baselineId(schemaBeforeChatSettings),
+  beforeChatModelSources: baselineId(schemaBeforeChatModelSources)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3453,7 +3467,8 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
     const previous = row?.["baseline_id"];
-    const hasTaskOrigins = previous === additiveSchemaBaselines.beforeChatSettings;
+    const hasChatSettings = previous === additiveSchemaBaselines.beforeChatModelSources;
+    const hasTaskOrigins = hasChatSettings || previous === additiveSchemaBaselines.beforeChatSettings;
     const hasReservations = hasTaskOrigins || previous === additiveSchemaBaselines.beforeTaskListOrigins;
     const hasProfiles = hasReservations || previous === additiveSchemaBaselines.beforeWorktreeReservations;
     const hasSessionLookup = hasProfiles || previous === additiveSchemaBaselines.beforeSparseProfiles;
@@ -3471,7 +3486,8 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
       try {
         database.exec(upgrade + (hasSessionLookup ? "" : sessionCreationLookupSchema)
           + (hasProfiles ? "" : worktreeSparseProfilesSchema) + (hasReservations ? "" : worktreeReservationSchema)
-          + (hasTaskOrigins ? "" : taskListOriginSchema) + messagingChatSettingsSchema);
+          + (hasTaskOrigins ? "" : taskListOriginSchema) + (hasChatSettings ? "" : messagingChatSettingsSchema)
+          + messagingChatModelSourcesSchema);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");

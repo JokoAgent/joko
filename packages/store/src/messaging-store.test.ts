@@ -74,6 +74,32 @@ describe("OperationalStore messaging", () => {
     expect(f.store.putMessagingChatSettings({ ...draft, expectedRevision: edited.revision, resumeMembers: true }).membersPaused).toBe(false);
   });
 
+  it("requires the reviewed controller and source when binding an explicit chat model and clears both on reset", () => {
+    const f = createActiveFixture({ kind: "group" });
+    const { store, connectionId, generation, conversationId } = f;
+    const conversation = store.getMessagingConversation(conversationId);
+    const topic = store.ensureMessagingConversation({ id: "another-topic", connectionId, expectedChannelGeneration: generation,
+      providerConversationId: conversation.providerConversationId, providerThreadId: "topic", conversationKind: "group", observedAt: 20 });
+    const modelSource = { controllerDeviceId: "controller", key: "a".repeat(64) };
+    const draft = { connectionId, conversationId, expectedGeneration: generation,
+      expectedRouteRevision: store.resolveMessagingRoute(connectionId).revision, overrides: { fastMode: false, modelSource } };
+    expect(() => store.putMessagingChatSettings({ ...draft, overrides: { ...draft.overrides,
+      modelSource: { ...modelSource, key: "bad" } } })).toThrow(/source/);
+    const saved = store.putMessagingChatSettings(draft);
+    const route = store.resolveMessagingRoute(connectionId, topic);
+    expect(route.modelSource).toEqual(modelSource);
+    expect(route.modelId).toBeUndefined();
+    const binding = { conversationId: topic.id, expectedRevision: topic.revision,
+      expectedChannelGeneration: generation, sessionId: conversation.sessionId!,
+      expectedSessionGeneration: conversation.sessionGeneration!, routeScopeKey: route.scopeKey };
+    expect(() => store.bindMessagingConversation(binding)).toThrow(/model selection/);
+    expect(() => store.bindMessagingConversation({ ...binding, resolvedRoute: { ...route, providerId: "p", modelId: "m",
+      modelSource: { ...modelSource, controllerDeviceId: "someone-else" } } })).toThrow(/model selection/);
+    expect(store.getMessagingConversation(topic.id).status).toBe("observed");
+    store.putMessagingChatSettings({ ...draft, expectedRevision: saved.revision, overrides: { fastMode: false } });
+    expect(store.getMessagingChatSettings(topic).overrides.modelSource).toBeUndefined();
+  });
+
   it("shares chat overrides across topics, fences stale edits and preserves the bound task", () => {
     const f = createActiveFixture({ kind: "group" });
     const { connectionId, generation, conversationId } = f;

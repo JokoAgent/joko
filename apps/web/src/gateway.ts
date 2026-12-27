@@ -10884,6 +10884,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       connections: response.connections.map(mapMessagingConnection),
       routes: response.routes.map(mapMessagingRoute),
       chats: response.chats.map(mapMessagingChat),
+      chatModelSources: response.chatModelSources.map(({ key, name, backendId, taskModelGroupId, computers }) =>
+        ({ key, name, backendId, taskModelGroupId, computers })),
       channels
     };
   }
@@ -11312,6 +11314,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const saved = mapMessagingChat(response.chat);
     if (saved.connectionId !== original.connectionId || saved.channelGeneration !== original.channelGeneration
       || saved.conversationId !== original.conversationId || saved.kind !== original.kind
+      || saved.overrides.modelSourceKey !== o.modelSourceKey
+      || !!o.modelSourceKey && (saved.overrides.providerId !== o.providerId || saved.overrides.modelId !== o.modelId)
       || saved.providerConversationId !== original.providerConversationId || saved.revision === undefined
       || saved.revision <= (original.revision ?? 0n)) throw new GatewayError("Messaging chat receipt does not match the edited conversation.");
     return saved;
@@ -27193,7 +27197,7 @@ function mapMessagingChat(value?: ProtoMessagingChatSettings): MessagingChatView
   return {
     connectionId: value.connectionId, conversationId: value.conversationId, channelGeneration: value.channelGeneration,
     providerConversationId: value.providerConversationId, kind, membersPaused: value.membersPaused, revision: value.revision?.value,
-    overrides: { targetId: o.targetId, providerId: o.providerId, modelId: o.modelId, effort: o.effort,
+    overrides: { targetId: o.targetId, providerId: o.providerId, modelId: o.modelId, effort: o.effort, modelSourceKey: o.modelSourceKey,
       fastMode: decodeModelSpeed(o), permissionMode: o.permissionMode === undefined ? undefined : uiPermission(o.permissionMode),
       planMode: o.planMode, members: o.members, memberLimit: o.memberLimit }
   };

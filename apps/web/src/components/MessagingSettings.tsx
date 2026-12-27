@@ -1723,10 +1723,14 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
     || !settings.connections.some(c => c.id === original.connectionId && c.generation === original.channelGeneration);
   const targets = snapshot.targets.filter(item => !item.archived);
   const target = targets.find(item => item.id === (draft.targetId ?? dialog.route?.targetId));
-  const models = snapshot.models.filter(item => item.backendId === target?.backendId && item.available && item.routingEnabled !== false);
+  const sources = target?.trusted && !target.remoteWorkspace ? settings.chatModelSources ?? [] : [];
+  const source = sources.find(item => item.key === draft.modelSourceKey);
+  const backendId = source?.backendId ?? target?.backendId;
+  const models = snapshot.models.filter(item => item.backendId === backendId && item.available && item.routingEnabled !== false);
   const model = models.find(item => item.providerId === draft.providerId && item.modelId === draft.modelId);
-  const edits = snapshot.backends.find(item => item.id === target?.backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits");
+  const edits = snapshot.backends.find(item => item.id === backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits");
   const unavailable = (!!draft.targetId && !target) || (!!draft.modelId && !model)
+    || (!!draft.modelSourceKey && !source) || (!!source?.backendId && !model)
     || (!!draft.effort && !model?.efforts.includes(draft.effort)) || draft.permissionMode === "acceptEdits" && !edits;
   const inherited = t("messaging.inherited");
   const groupMode = original.kind !== "direct"
@@ -1775,31 +1779,44 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
       </label>
       <label><span>{t("messaging.target")}</span>
         <SelectControl disabled={busy} value={draft.targetId ?? ""} onChange={event => update({
-          targetId: event.target.value || undefined, ...defaultModel
+          targetId: event.target.value || undefined, modelSourceKey: undefined, ...defaultModel
         })}>
           <option value="">{inherited}</option>
           {draft.targetId && !target && <option disabled value={draft.targetId}>{t("common.unavailable")}</option>}
           {targets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </SelectControl>
       </label>
-      <label><span>{t("messaging.model")}</span>
+      {(sources.length > 0 || draft.modelSourceKey) && <label><span>{t("messaging.chatSource")}</span>
+        <SelectControl disabled={busy} value={draft.modelSourceKey ?? ""} onChange={event => update({
+          ...defaultModel, modelSourceKey: event.target.value || undefined
+        })}>
+          <option value="">{t("messaging.chatProjectSource")}</option>
+          {draft.modelSourceKey && !source && <option disabled value={draft.modelSourceKey}>{t("common.unavailable")}</option>}
+          {sources.map(item => <option key={item.key} value={item.key}>
+            {item.taskModelGroupId ? `${t("messaging.chatGroupSource")} · ` : ""}{item.name}
+            {item.computers.length ? ` · ${item.computers.join(", ")}` : ""}
+          </option>)}
+        </SelectControl>
+      </label>}
+      {!source?.taskModelGroupId && <label><span>{t("messaging.model")}</span>
         <SelectControl disabled={busy} value={modelSelectionKey(draft.providerId, draft.modelId)} onChange={event => {
           const selected = models.find(item => modelSelectionKey(item.providerId, item.modelId) === event.target.value);
           update({ ...defaultModel, providerId: selected?.providerId, modelId: selected?.modelId });
         }}>
-          <option value="">{target && target.backendId !== dialog.route?.backendId ? t("messaging.backendDefaultModel") : inherited}</option>
+          <option value="">{source?.backendId ? t("messaging.chatSelectModel")
+            : target && target.backendId !== dialog.route?.backendId ? t("messaging.backendDefaultModel") : inherited}</option>
           {draft.modelId && !model && <option disabled value={modelSelectionKey(draft.providerId, draft.modelId)}>{draft.modelId} · {t("common.unavailable")}</option>}
           {models.map(item => <option key={modelSelectionKey(item.providerId, item.modelId)}
             value={modelSelectionKey(item.providerId, item.modelId)}>{item.providerName} · {item.name}</option>)}
         </SelectControl>
-      </label>
-      <label><span>{t("messaging.effort")}</span>
+      </label>}
+      {!source?.taskModelGroupId && <label><span>{t("messaging.effort")}</span>
         <SelectControl value={draft.effort ?? ""} disabled={busy || !model?.efforts.length}
           onChange={event => update({ effort: event.target.value || undefined })}>
           <option value="">{t("common.none")}</option>
           {model?.efforts.map(value => <option key={value} value={value}>{value}</option>)}
         </SelectControl>
-      </label>
+      </label>}
       <label><span>{t("messaging.permission")}</span>
         <SelectControl value={draft.permissionMode ?? ""} disabled={busy}
           onChange={event => update({ permissionMode: (event.target.value || undefined) as PermissionMode | undefined })}>

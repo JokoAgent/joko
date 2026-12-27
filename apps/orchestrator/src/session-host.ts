@@ -148,7 +148,7 @@ import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderGroupSessionPort, ProviderGroupRecoveryLease, ProviderGroupRecoveryHandoff } from "./provider-group-service.js";
 import type { ProviderGroupAssignment } from "./provider-group-router.js";
 import { PROVIDER_GROUP_SUPERSEDED_ERROR, ProviderGroupUnavailableError, decideProviderGroupFailure, providerGroupFailureSignals } from "./provider-group-failure-policy.js";
-import { boundTaskModelGroupId, type TaskModelGroupAssignment } from "./task-model-groups.js";
+import { boundTaskModelGroupId, clearTaskModelGroupBinding, type TaskModelGroupAssignment } from "./task-model-groups.js";
 import { subscriptionFastAllowed, subscriptionSpeedCatalog } from "./provider-fast-policy.js";
 import type { InputHandoffTaskScope } from "./input-handoff/coordinator.js";
 import { operationBodyHash } from "@joko/store";
@@ -2933,7 +2933,10 @@ export class SessionHost {
     const target = channel === "wechat" ? this.sourceRuntimeTarget(selectedTarget.descriptor)
       : { ...this.targetForSession(source), backendId: route.backendId };
     const channelName = channel === "discord" ? "Discord" : "WeChat";
-    if (route.backendId !== selectedTarget.descriptor.backendId
+    const explicit = channel === "discord" && route.modelSource !== undefined;
+    if ((explicit ? !target.trusted || target.remoteWorkspace !== undefined || !selectedTarget.descriptor.trusted
+      || selectedTarget.descriptor.remoteWorkspace !== undefined || !route.providerId || !route.modelId
+      : route.backendId !== selectedTarget.descriptor.backendId)
       || channel === "discord" && (route.backendId !== original.backendId && (!target.trusted || target.remoteWorkspace !== undefined || selectedTarget.descriptor.remoteWorkspace !== undefined)
         || route.targetId !== target.id && (target.remoteWorkspace !== undefined || selectedTarget.descriptor.remoteWorkspace !== undefined))) {
       throw sessionResetError("SESSION_RESET_UNSUPPORTED", `The selected ${channelName} route cannot use the original workspace.`,
@@ -3011,6 +3014,8 @@ export class SessionHost {
         if (currentConversation.revision !== input.conversation.revision || currentConversation.status !== "active"
           || currentConversation.sessionId !== sessionId || currentConversation.channelGeneration !== connection.generation
           || currentRoute.scopeKey !== route.scopeKey || currentRoute.revision !== route.revision
+          || currentRoute.modelSource?.key !== route.modelSource?.key
+          || currentRoute.modelSource?.controllerDeviceId !== route.modelSource?.controllerDeviceId
           || current.revision !== source.revision || !sameNativeBinding(current.descriptor.binding, original.binding)
           || this.assertTargetAcceptsSessionCreation(store, original.targetId).revision !== originalTarget.revision
           || this.assertTargetAcceptsSessionCreation(store, route.targetId).revision !== selectedTarget.revision) {
@@ -3080,6 +3085,7 @@ export class SessionHost {
               operationId: input.operationId, conversation: input.conversation, route, source, binding: replacement,
               providerId: selected.providerId, modelId: selected.modelId, effort: selected.effort, runtimeControlGeneration
             });
+            if (channel === "discord") clearTaskModelGroupBinding(store, sessionId);
             input.onAdmitted(store);
             return { sessionId };
           });

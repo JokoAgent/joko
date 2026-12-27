@@ -105,7 +105,8 @@ describe("OperationalStore", () => {
     ["with task lookup", additiveSchemaBaselines.beforeSparseProfiles, true, true, true, true],
     ["with sparse profiles", additiveSchemaBaselines.beforeWorktreeReservations, true, true, true, true],
     ["with worktree reservations", additiveSchemaBaselines.beforeTaskListOrigins, true, true, true, true],
-    ["with task origins", additiveSchemaBaselines.beforeChatSettings, true, true, true, true]
+    ["with task origins", additiveSchemaBaselines.beforeChatSettings, true, true, true, true],
+    ["with chat settings", additiveSchemaBaselines.beforeChatModelSources, true, true, true, true]
   ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer, hasMessagingReceipts) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
@@ -114,8 +115,10 @@ describe("OperationalStore", () => {
     const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
     f.store.close();
     const old = new DatabaseSync(file);
-    old.exec("DROP TABLE messaging_chat_settings");
-    const hasTaskOrigins = baseline === additiveSchemaBaselines.beforeChatSettings;
+    old.exec("DROP TABLE messaging_chat_model_sources");
+    const hasChatSettings = baseline === additiveSchemaBaselines.beforeChatModelSources;
+    if (!hasChatSettings) old.exec("DROP TABLE messaging_chat_settings");
+    const hasTaskOrigins = hasChatSettings || baseline === additiveSchemaBaselines.beforeChatSettings;
     if (!hasTaskOrigins) old.exec("DROP INDEX operations_task_list_creation_idx");
     const hasReservations = hasTaskOrigins || baseline === additiveSchemaBaselines.beforeTaskListOrigins;
     if (!hasReservations) old.exec("DROP TABLE session_worktree_reservations");

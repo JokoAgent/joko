@@ -98,6 +98,10 @@ function readTaskModelGroupBinding(store: OperationalStore, sessionId: string, t
   return saved !== undefined && (throughRevision === undefined || saved.revision <= throughRevision) ? saved.value : undefined;
 }
 
+export function clearTaskModelGroupBinding(store: OperationalStore, sessionId: string): void {
+  if (readTaskModelGroupBinding(store, sessionId)) store.deleteSetting("session", sessionId, BINDING_KEY);
+}
+
 export function boundTaskModelGroupId(
   store: OperationalStore,
   sessionId: string,

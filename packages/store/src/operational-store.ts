@@ -6875,9 +6875,10 @@ export class OperationalStore {
     if (settings.revision === undefined) return base;
     const patch = settings.overrides;
     const target = patch.targetId ? this.getTarget(patch.targetId).descriptor : undefined;
-    const changeModel = patch.modelId !== undefined || (target && target.backendId !== base.backendId);
+    const changeModel = patch.modelSource || patch.modelId !== undefined || (target && target.backendId !== base.backendId);
     return {
       ...base,
+      ...(patch.modelSource ? { modelSource: patch.modelSource } : {}),
       targetId: target?.id ?? base.targetId,
       backendId: target?.backendId ?? base.backendId,
       ...(changeModel ? {
@@ -6893,7 +6894,8 @@ export class OperationalStore {
     this.assertOpen();
     const { id, connectionId, channelGeneration, conversationKind, providerConversationId } = conversation;
     const row = this.database.prepare(`
-      SELECT * FROM messaging_chat_settings
+      SELECT * FROM messaging_chat_settings LEFT JOIN messaging_chat_model_sources
+      USING (connection_id, conversation_kind, provider_conversation_id)
       WHERE connection_id = ? AND conversation_kind = ? AND provider_conversation_id = ?
     `).get(connectionId, conversationKind, providerConversationId) as Row | undefined;
     const identity = { conversationId: id, connectionId, channelGeneration, conversationKind, providerConversationId };
@@ -6901,6 +6903,9 @@ export class OperationalStore {
     return {
       ...identity,
       overrides: {
+        ...(row["source_key"] === null ? {} : { modelSource: {
+          key: stringValue(row["source_key"]), controllerDeviceId: stringValue(row["controller_device_id"])
+        } }),
         ...optionalString("targetId", row["target_id"]),
         ...optionalString("providerId", row["provider_id"]),
         ...optionalString("modelId", row["model_id"]),
@@ -6939,6 +6944,12 @@ export class OperationalStore {
       }
       const o = input.overrides;
       if (o.targetId !== undefined) this.getTarget(o.targetId);
+      if (o.modelSource) {
+        const targetId = o.targetId ?? base?.targetId;
+        const target = targetId && this.getTarget(targetId).descriptor;
+        if (!target || !target.trusted || target.remoteWorkspace || !/^[0-9a-f]{64}$/u.test(o.modelSource.key)
+          || !o.modelSource.controllerDeviceId.trim()) throw new StoreError("Invalid chat model source or workspace.");
+      }
       if (o.modelId === undefined && (o.effort !== undefined || o.fastMode !== false)) {
         throw new StoreError("Chat effort and speed require an explicit model.");
       }
@@ -6965,6 +6976,12 @@ export class OperationalStore {
         o.permissionMode ?? null, o.planMode === undefined ? null : Number(o.planMode),
         o.members === undefined ? null : Number(o.members), o.memberLimit ?? null,
         !reset && current.membersPaused ? 1 : 0, reset ? 0 : current.memberStreak, asSqlInteger(this.requireActiveRevision()));
+      const identity = [connection.id, conversation.conversationKind, conversation.providerConversationId];
+      this.database.prepare(`DELETE FROM messaging_chat_model_sources
+        WHERE connection_id = ? AND conversation_kind = ? AND provider_conversation_id = ?`).run(...identity);
+      if (o.modelSource) this.database.prepare(`INSERT INTO messaging_chat_model_sources
+        (connection_id, conversation_kind, provider_conversation_id, controller_device_id, source_key)
+        VALUES (?, ?, ?, ?, ?)`).run(...identity, o.modelSource.controllerDeviceId, o.modelSource.key);
       return this.getMessagingChatSettings(conversation);
     });
   }
@@ -7183,7 +7200,7 @@ export class OperationalStore {
       ) {
         throw new StoreError("Messaging Session expected permission mode is invalid.");
       }
-      assertMessagingSessionMatchesRoute(session, route, expectedPermissionMode);
+      assertMessagingSessionMatchesRoute(session, admittedChatRoute(route, input.resolvedRoute), expectedPermissionMode);
       const at = Math.max(current.createdAt, messagingTimestamp(
         input.updatedAt ?? this.now(),
         "conversation bind time"
@@ -7246,6 +7263,7 @@ export class OperationalStore {
 
   /** Binds a fresh task to the existing address and retains prior task history. */
   rebindMessagingConversationSession(input: {
+    readonly resolvedRoute?: MessagingRouteRecord;
     readonly expectedRouteRevision?: bigint;
     readonly conversationId: string;
     readonly expectedRevision: bigint;
@@ -7294,7 +7312,7 @@ export class OperationalStore {
         throw new StoreError("Messaging replacement task is stale or inactive.");
       }
       const permissionMode = input.expectedPermissionMode ?? route.permissionMode;
-      assertMessagingSessionMatchesRoute(session, route, permissionMode);
+      assertMessagingSessionMatchesRoute(session, admittedChatRoute(route, input.resolvedRoute), permissionMode);
       const at = Math.max(current.createdAt, messagingTimestamp(
         input.updatedAt ?? this.now(), "conversation new task time"
       ));
@@ -14816,7 +14834,7 @@ export class OperationalStore {
       const operation = this.getOperation(input.operationId);
       const conversation = this.getMessagingConversation(input.conversation.id);
       const connection = this.getMessagingConnection(conversation.connectionId);
-      const route = this.resolveMessagingRoute(connection.id, conversation);
+      const route = admittedChatRoute(this.resolveMessagingRoute(connection.id, conversation), input.route);
       const sessionId = input.source.descriptor.id;
       const session = this.getSession(sessionId);
       const operationKind = channel === "discord" ? "restart_discord_conversation" : "restart_wechat_conversation";
@@ -28740,6 +28758,20 @@ function messagingRevisionConflict(
     current.revision,
     store.getMessagingConnection(current.id).revision
   );
+}
+
+function admittedChatRoute(route: MessagingRouteRecord, resolved?: MessagingRouteRecord): MessagingRouteRecord {
+  if (!route.modelSource && !resolved?.modelSource) return route;
+  if (!route.modelSource || !resolved?.modelSource || route.revision !== resolved.revision
+    || route.scopeKey !== resolved.scopeKey || route.targetId !== resolved.targetId
+    || route.modelSource.controllerDeviceId !== resolved.modelSource.controllerDeviceId
+    || route.modelSource.key !== resolved.modelSource.key || !resolved.backendId || !resolved.providerId || !resolved.modelId
+    || route.modelId !== undefined && (route.providerId !== resolved.providerId || route.modelId !== resolved.modelId
+      || route.fastMode !== resolved.fastMode || route.effort !== resolved.effort)) {
+    throw new StoreError("Messaging model selection changed before task admission.");
+  }
+  return { ...route, backendId: resolved.backendId, providerId: resolved.providerId, modelId: resolved.modelId,
+    effort: resolved.effort, fastMode: resolved.fastMode };
 }
 
 function assertMessagingSessionMatchesRoute(

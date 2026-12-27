@@ -33,16 +33,21 @@ describe("Messaging gateway", () => {
   it("uses the current generation, chat and inherited route for a change and rejects a different receipt", async () => {
     const fixture = await mount();
     fixture.includeChat = true;
-    const original = (await fixture.gateway.getMessagingSettings()).chats![0]!;
+    const settings = await fixture.gateway.getMessagingSettings();
+    const original = settings.chats![0]!;
+    expect(settings.chatModelSources).toEqual([{ name: "Editors", key: "a".repeat(64), taskModelGroupId: "team", computers: ["Office"] }]);
     expect(original).toMatchObject({ kind: "group", revision: 12n, channelGeneration: 3n,
       membersPaused: true, overrides: { fastMode: "ultrafast", memberLimit: 10 } });
     const draft = { original, expectedRouteRevision: 15n, resumeMembers: true, confirmedUnlimitedMembers: true,
-      overrides: { fastMode: false, members: true, memberLimit: 0, permissionMode: "ask" as const, planMode: false } };
+      overrides: { modelSourceKey: settings.chatModelSources![0]!.key, fastMode: false, members: true, memberLimit: 0, permissionMode: "ask" as const, planMode: false } };
     const saved = await fixture.gateway.putMessagingChatSettings(draft);
     expect(saved).toMatchObject({ ...original, revision: 16n, membersPaused: false, overrides: draft.overrides });
     expect(fixture.requests.at(-1)?.input).toMatchObject({ connectionId: "telegram-one", conversationId: "root-one",
       expectedGeneration: 3n, expectedRevision: { value: 12n }, expectedRouteRevision: { value: 15n }, resumeMembers: true, confirmedUnlimitedMembers: true,
-      overrides: { permissionMode: PermissionMode.ASK, planMode: false, members: true, memberLimit: 0 } });
+      overrides: { modelSourceKey: "a".repeat(64), permissionMode: PermissionMode.ASK, planMode: false, members: true, memberLimit: 0 } });
+    fixture.wrongSource = true;
+    await expect(fixture.gateway.putMessagingChatSettings(draft)).rejects.toThrow(/receipt/);
+    fixture.wrongSource = false;
     fixture.wrongChat = true;
     await expect(fixture.gateway.putMessagingChatSettings(draft)).rejects.toThrow(/receipt/);
     fixture.gateway.disconnect();
@@ -62,6 +67,7 @@ describe("Messaging gateway", () => {
 
     await expect(fixture.gateway.getMessagingSettings(signal)).resolves.toEqual({
       chats: [],
+      chatModelSources: [],
       connections: [
         expect.objectContaining({
           id: "telegram-one",
@@ -587,6 +593,7 @@ async function mount() {
   const requests: Array<{ readonly method: string; readonly input: any; readonly signal?: AbortSignal }> = [];
   const fixture = {
     includeChat: false,
+    wrongSource: false,
     wrongChat: false,
     gateway: undefined as unknown as ReturnType<typeof createOrchestratorGateway>,
     requests,
@@ -624,6 +631,7 @@ async function mount() {
             ],
             routes: [route()],
             chats: fixture.includeChat ? [chat] : [],
+            chatModelSources: fixture.includeChat ? [{ name: "Editors", key: "a".repeat(64), taskModelGroupId: "team", computers: ["Office"] }] : [],
             channels: fixture.duplicateCapabilities ? [...channels, channels[0]] : channels
           };
           break;
@@ -666,7 +674,7 @@ async function mount() {
           break;
         }
         case "putMessagingRoute": value = { route: route({ connectionId: "telegram-one", scopeKey: "connection:telegram-one" }) }; break;
-        case "putMessagingChatSettings": value = { chat: { ...chat, overrides: input.overrides,
+        case "putMessagingChatSettings": value = { chat: { ...chat, overrides: fixture.wrongSource ? {} : input.overrides,
           revision: { value: 16n }, membersPaused: false, providerConversationId: fixture.wrongChat ? "-300" : "-100" } }; break;
         case "createMessagingConnection": value = {
           connection: input.channel === MessagingChannel.DISCORD ? discordConnection()
