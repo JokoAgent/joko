@@ -6319,6 +6319,7 @@ export function useAppController(): AppController {
     listCollaborationGoals: (sessionId, includeArchived, signal) =>
       gateway().listCollaborationGoals(sessionId, includeArchived, signal),
     listCollaborationPartners: (id, generation, signal) => gateway().listCollaborationPartners?.(id, generation, signal) ?? Promise.resolve([]),
+    listDraftCollaborationPartners: (lead, targetId, signal) => gateway().listDraftCollaborationPartners?.(lead, targetId, signal) ?? Promise.resolve([]),
     getCollaborationGoal: (goalId, viewerSessionId, signal) =>
       gateway().getCollaborationGoal(goalId, viewerSessionId, signal),
     createCollaborationGoal: (...args) => gateway().createCollaborationGoal(...args),

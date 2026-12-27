@@ -11933,6 +11933,17 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return result.partners.map(mapCollaborationPartner);
   }
 
+  async listDraftCollaborationPartners(lead: CollaborationDraftLeadView, draftWorkerTargetId: string, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const result = await createClient(CollaborationService, scope.transport).listCollaborationPartners({
+      draftLead: { ...lead, expectedTargetRevision: { value: lead.expectedTargetRevision } }, draftWorkerTargetId
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const available = result.partners.map(mapCollaborationPartner);
+    if (new Set(available.map(item => item.id)).size !== available.length) throw new GatewayError("The Worker identities are ambiguous.");
+    return available;
+  }
+
   async listWorkerDispatches(sessionId: string, generation: bigint, runIds: readonly string[], signal: AbortSignal) {
     const scope = this.captureActionScope(signal);
     const rpc = createClient(CollaborationService, scope.transport);

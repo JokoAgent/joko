@@ -303,6 +303,10 @@ message CollaborationPartner {
 message ListCollaborationPartnersRequest {
   string lead_session_id = 1;
   uint64 expected_session_generation = 2;
+  // Before the Lead exists, check the exact local project pair. Neither an
+  // existing task identity nor its access is implied by these draft fields.
+  CollaborationDraftLead draft_lead = 3;
+  string draft_worker_target_id = 4;
 }
 message ListCollaborationPartnersResponse {
   repeated CollaborationPartner partners = 1;

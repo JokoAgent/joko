@@ -60,7 +60,16 @@ describe("mounted Collaboration Goal product chain", () => {
       webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), workspaceTrusted: true, enableInternalServer: true,
       providerResponder: () => ({ kind: "text", text: "TEAM_ASSIGNMENT_SETTLED" })
     });
-    const { clients: { collaboration } } = await node.pair("Team setup manager");
+    const { clients: { collaboration, partner } } = await node.pair("Team setup manager");
+    const directory = required((await partner.getPartnerDirectory({})).directory, "team Partner directory");
+    const identitySource = "You are the selected Violet test reviewer.";
+    const profile = required((await partner.createPartner({
+      requestId: "team-setup-identity", expectedDirectoryRevision: directory.revision,
+      draft: create(PartnerDraftSchema, { displayName: "Violet", description: "Test reviewer", identitySource,
+        avatar: { value: { case: "presetId", value: "orbit" } }, templateId: "general", usesDirectoryDefaults: false,
+        capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }],
+          permissionMode: PermissionMode.AUTO } })
+    })).partner, "new task Worker profile");
     const store = node.application.store, targetId = "workspace-real-pi";
     const objective = "Check both project reviews before reporting back.";
     const labels = ["Source reviewer", "Test reviewer"];
@@ -85,6 +94,10 @@ describe("mounted Collaboration Goal product chain", () => {
       await editor.getByLabel("Label", { exact: true }).fill(labels[index]!);
       await editor.getByLabel("Role", { exact: true }).fill("Review");
       await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[index]!);
+      if (index === 1) {
+        await editor.getByRole("radio", { name: profile.displayName, exact: true }).check();
+        await editor.locator("select > option:checked").filter({ hasText: "Use Partner model" }).waitFor({ state: "attached" });
+      }
       await review(index + 1);
     };
     await editor.locator("summary").click();
@@ -140,9 +153,13 @@ describe("mounted Collaboration Goal product chain", () => {
     for (const [index, label] of labels.entries()) {
       const worker = required(complete.tree?.workers.find(item => item.label === label), "reviewed team member");
       expect(worker).toMatchObject({ role: "Review", route: { targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID } });
+      if (index === 1) expect(worker.partner).toMatchObject({ id: profile.partnerId, displayName: profile.displayName, profileVersion: profile.profileVersion });
+      else expect(worker.partner).toBeUndefined();
       const sessionId = required(worker.sessionId, "team member Session");
       expect(store.listQueueItems({ sessionId }).map(item => item.body.text)).toEqual([assignments[index]]);
     }
+    expect(node.providerRequests.some(request => JSON.stringify(request.body).includes(identitySource)
+      && JSON.stringify(request.body).includes(assignments[1]!))).toBe(true);
     await captureCollaboration(page, "new-team-recovered", { members: labels.length, deliveries: deliveries.length });
   });
 

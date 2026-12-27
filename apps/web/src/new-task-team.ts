@@ -42,6 +42,7 @@ export interface TeamMember {
   readonly directory: string;
   readonly createWorktree: boolean;
   readonly sourceRef: string;
+  readonly partner?: { readonly id: string; readonly version: string; readonly name: string };
   readonly computer?: TeamComputer;
   readonly review?: TeamReview;
 }
@@ -115,6 +116,8 @@ function validMember(item: unknown): item is TeamMember {
     && optional(item["followDefault"], value => typeof value === "boolean")
     && text(item["directory"], 32_768) && typeof item["createWorktree"] === "boolean" && text(item["sourceRef"], 1024)
     && optional(item["computer"], validComputer)
+    && optional(item["partner"], value => !item["computer"] && record(value) && id(value["id"]) && version(value["version"])
+      && value["version"] !== "0" && id(value["name"]))
     && (review === undefined || record(review) && id(review["scope"]) && text(review["directory"], 32_768)
       && optional(review["commit"], id) && optional(review["fingerprint"], id) && optional(review["modelGroupRevision"], version));
 }
@@ -181,7 +184,7 @@ function deviceIdentity(device: DevicePeerRouteIdentityView): TeamComputer["devi
 
 export function selectTeamComputer(member: TeamMember, destination: WorkerDestination): TeamMember {
   const { project, device, partner } = destination;
-  return { ...member, review: undefined, targetId: project.targetId, providerId: destination.providerId,
+  return { ...member, review: undefined, partner: undefined, targetId: project.targetId, providerId: destination.providerId,
     modelId: destination.modelId, taskModelGroupId: undefined, effort: destination.effort ?? "", fastMode: destination.fastMode ?? false,
     permissionMode: destination.permissionMode ?? "ask", followDefault: false, planMode: false, directory: destination.workingDirectory ?? "",
     createWorktree: false, sourceRef: "", computer: { device: deviceIdentity(device), serverId: destination.serverId,
@@ -196,7 +199,8 @@ export function teamScope(profile: ConnectionProfile, snapshot: AppSnapshot, lea
     snapshot.settings.collaboration.defaultWorkerPermissionMode, String(snapshot.settings.collaboration.revision),
     member.targetId, member.providerId, member.modelId, member.taskModelGroupId, member.effort, member.fastMode, member.permissionMode,
     member.planMode, member.followDefault, member.directory, member.createWorktree, member.sourceRef, member.computer,
-    project && [String(project.expectedTargetRevision), project.backendId, String(project.expectedBackendGeneration)]];
+    project && [String(project.expectedTargetRevision), project.backendId, String(project.expectedBackendGeneration)],
+    ...(member.partner ? [member.partner.id, member.partner.version] : [])];
   return sha256HexSync(new TextEncoder().encode(JSON.stringify(values)));
 }
 
@@ -245,11 +249,16 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
     const backend = snapshot.backends.find(b => b.id === project?.backendId);
     const modes: readonly PermissionMode[] = teamPermissionModes(snapshot, member.targetId);
     const model = teamModels(snapshot, member.targetId).find(m => m.providerId === providerId && m.modelId === modelId);
+    const identity = member.partner;
+    const roster = identity && await controller.listDraftCollaborationPartners?.(lead, member.targetId, signal);
+    const partner = roster?.find(item => item.id === identity?.id && String(item.profileVersion) === identity.version);
+    const followsPartner = !!partner && !member.taskModelGroupId && !providerId && !modelId;
+    if (identity && !partner || followsPartner && (effort || fastMode)) throw bad();
     if (!project || !backend || !controller.previewCollaborationWorkerProject || !modes.includes(permissionMode)
       || planMode && !planModeSupported(backend) || (member.taskModelGroupId
         ? !snapshot.settings.workerModelGroupsAvailable || !!modelId || !!providerId
-        : !model || effort && !model.efforts.includes(effort) || fastMode === true && !model.supportsFast
-          || fastMode === "ultrafast" && !model.supportsUltrafast)) throw bad();
+        : !followsPartner && (!model || effort && !model.efforts.includes(effort) || fastMode === true && !model.supportsFast
+          || fastMode === "ultrafast" && !model.supportsUltrafast))) throw bad();
     const workspace = { createWorktree: member.createWorktree, ...(directory && { workingDirectory: directory }),
       ...(member.createWorktree && member.sourceRef.trim() && { sourceRef: member.sourceRef.trim() }) };
     let modelGroupRevision: string | undefined;
@@ -267,9 +276,11 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
       || result.backendGeneration !== project.expectedBackendGeneration || result.targetRevision !== project.expectedTargetRevision) throw bad();
     if (member.followDefault && result.defaultPermissionMode !== permissionMode) throw bad();
     review = { scope, directory: result.workingDirectory, fingerprint: result.projectFingerprint, commit: result.sourceCommit, modelGroupRevision };
-    selected = { kind: "local", draft: { label, role, assignment: "", targetId: member.targetId, workspace,
+    selected = { kind: "local", draft: { label, role, assignment: "", targetId: member.targetId,
+      workspace: { ...workspace, workingDirectory: directory || result.workingDirectory },
       expectedProjectFingerprint: result.projectFingerprint, permissionMode, planMode, fastMode, ...(effort && { effort }),
-      ...(member.taskModelGroupId ? { taskModelGroupId: member.taskModelGroupId } : { providerId, modelId }) } };
+      ...(partner && { partner }),
+      ...(member.taskModelGroupId ? { taskModelGroupId: member.taskModelGroupId } : followsPartner ? {} : { providerId, modelId }) } };
   }
   signal.throwIfAborted();
   return { review, selected };

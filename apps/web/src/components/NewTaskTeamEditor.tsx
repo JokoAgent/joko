@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Plus, Users } from "lucide-react";
 import type { AppController } from "../controller.js";
-import type { CollaborationDraftLeadView, PermissionMode } from "../model.js";
+import type { CollaborationDraftLeadView, CollaborationPartnerView, PermissionMode } from "../model.js";
 import {
   inspectTeamMember, newTeamMember, selectTeamComputer, teamLead, teamModels, teamPermissionModes, teamScope,
   type NewTaskTeamDraft, type TeamMember, type TeamTemplates
@@ -9,11 +9,14 @@ import {
 import { randomUuid } from "../web-crypto.js";
 import { CollaborationExecutionTargets } from "./CollaborationExecutionTargets.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
+import { PartnerAvatarProvider } from "./PartnerAvatar.js";
+import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
 import { planModeSupported } from "./backend-control-capabilities.js";
 import type { Translator } from "./types.js";
 import { Button, CheckboxControl } from "./ui.js";
 import { usePartnerPermissionConfirmation } from "./use-partner-permission-confirmation.js";
+import "./collaboration-goal-panel.css";
 import "./new-task-team.css";
 
 interface EditorProps {
@@ -39,11 +42,24 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
   const [confirmation, setConfirmation] = useState<"apply" | "replace" | "remove">();
   const members = team?.members ?? [];
   const member = members.find(item => item.id === active) ?? members[0];
+  const [roster, setRoster] = useState<{ key: string; partners: readonly CollaborationPartnerView[] }>();
   const pending = useRef<AbortController | undefined>(undefined);
   const entries = templates?.entries ?? [];
   const template = entries.find(entry => entry.name === chosen);
   const scope = JSON.stringify([connectionGeneration, lead?.targetId, String(lead?.expectedTargetRevision), lead?.backendId,
     String(lead?.expectedBackendGeneration), String(snapshot?.settings.collaboration?.revision)]);
+  const localTarget = member && !member.computer && teamLead(snapshot, member.targetId);
+  const rosterKey = localTarget && JSON.stringify([scope, localTarget.targetId, String(localTarget.expectedTargetRevision),
+    localTarget.backendId, String(localTarget.expectedBackendGeneration)]);
+  const partners = rosterKey && roster?.key === rosterKey ? roster.partners : [];
+  useEffect(() => {
+    if (!lead || !rosterKey || !localTarget || !controller.listDraftCollaborationPartners) return;
+    const request = new AbortController();
+    void controller.listDraftCollaborationPartners(lead, localTarget.targetId, request.signal).then(result => {
+      if (!request.signal.aborted) setRoster({ key: rosterKey, partners: result });
+    }).catch(() => { if (!request.signal.aborted) setRoster(undefined); });
+    return () => request.abort();
+  }, [rosterKey]);
   const approval = usePartnerPermissionConfirmation(JSON.stringify([scope, member?.id, member && snapshot && lead && activeProfile
     && teamScope(activeProfile, snapshot, lead, member)]), !disabled && !reviewing && !!lead && !!member
     && controller.state.connectionState === "connected", t);
@@ -71,13 +87,16 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
   const reset = (target: string) => {
     const model = teamModels(snapshot, target)[0];
     const next = newTeamMember(snapshot, target, model?.providerId ?? "", model?.modelId ?? "");
-    patch({ ...next, computer: undefined, taskModelGroupId: undefined, id: member!.id, label: member!.label,
+    patch({ ...next, computer: undefined, partner: undefined, taskModelGroupId: undefined, id: member!.id, label: member!.label,
       role: member!.role, assignment: member!.assignment });
   };
   const modes: readonly PermissionMode[] = member ? teamPermissionModes(snapshot, member.targetId) : [];
   const models = member ? teamModels(snapshot, member.targetId) : [];
   const backend = snapshot.backends.find(b => b.id === snapshot.targets.find(target => target.id === member?.targetId)?.backendId);
   const model = models.find(m => m.providerId === member?.providerId && m.modelId === member?.modelId);
+  const selectedPartner = member?.partner;
+  const identity = selectedPartner && (partners.find(item => item.id === selectedPartner.id && String(item.profileVersion) === selectedPartner.version)
+    ?? { id: selectedPartner.id, profileVersion: BigInt(selectedPartner.version), displayName: selectedPartner.name });
   const preferred = snapshot.settings.collaboration.defaultWorkerPermissionMode;
   const effective = preferred && modes.includes(preferred) ? preferred : "ask";
   const locked = disabled || reviewing;
@@ -150,7 +169,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
           defaultPermissionMode={preferred} choose={destination => {
             if (destination) patch(selectTeamComputer(member, destination));
             else if (destination === undefined) reset(lead.targetId);
-            else patch({ computer: undefined, targetId: "", providerId: "", modelId: "" });
+            else patch({ computer: undefined, partner: undefined, targetId: "", providerId: "", modelId: "" });
           }} />}
         {member.computer ? <p className="wide">{member.computer.device.targetDeviceId} · {member.computer.projectName} · {member.modelId} · {t(permissionLabels[member.permissionMode])}
           {lead && <Button tone="ghost" onClick={() => reset(lead.targetId)}>{t("collaboration.useLocalComputer")}</Button>}</p> : member.targetId ? <>
@@ -158,12 +177,26 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
             {!teamLead(snapshot, member.targetId) && <option value={member.targetId} disabled>{t("newTask.unavailable")}</option>}
             {snapshot.targets.filter(target => teamLead(snapshot, target.id)).map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
           </select></label>
-          <label>{t("controls.model")}<select disabled={!!member.taskModelGroupId} value={model ? fieldKey(model.providerId, model.modelId) : ""}
+          <PartnerAvatarProvider controller={controller} ownerKey={rosterKey || undefined}>
+            <WorkerIdentityPicker partners={partners} selected={identity} t={t} onChange={choice => {
+              const model = models.find(item => item.providerId === providerId && item.modelId === modelId);
+              patch({ partner: choice && { id: choice.id, version: String(choice.profileVersion), name: choice.displayName },
+                providerId: choice ? "" : model?.providerId ?? "", modelId: choice ? "" : model?.modelId ?? "",
+                taskModelGroupId: undefined, effort: "", fastMode: false });
+            }} />
+          </PartnerAvatarProvider>
+          <label>{t("controls.model")}<select disabled={!!member.taskModelGroupId} value={model ? fieldKey(model.providerId, model.modelId) : member.modelId ? "missing" : ""}
             onChange={event => {
+              if (!event.target.value && identity) {
+                patch({ providerId: "", modelId: "", effort: "", fastMode: false });
+                return;
+              }
               const next = models.find(item => fieldKey(item.providerId, item.modelId) === event.target.value);
               if (next) patch({ providerId: next.providerId, modelId: next.modelId, effort: "", fastMode: false });
             }}>
-            {!model && <option value="" disabled>{t("collaboration.chooseWorkerModel")}</option>}
+            {!model && member.modelId && <option value="missing" disabled>{t("newTask.unavailable")}</option>}
+            {identity ? <option value="">{zh ? "使用伙伴的模型" : "Use Partner model"}</option>
+              : !model && !member.modelId && <option value="" disabled>{t("collaboration.chooseWorkerModel")}</option>}
             {models.map(item => <option key={fieldKey(item.providerId, item.modelId)} value={fieldKey(item.providerId, item.modelId)}>{item.providerName} · {item.name}</option>)}
           </select></label>
           {snapshot.settings.workerModelGroupsAvailable && <SavedModelGroupSelect controller={controller} t={t} value={member.taskModelGroupId}

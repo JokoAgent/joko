@@ -27,12 +27,19 @@ describe("Collaboration gateway", () => {
       if (method === "previewCollaborationWorkerProject") return { targetId, targetRevision: revision(3n), backendId: "backend-one",
         backendGeneration: 2n, workingDirectory: "/project", projectFingerprint: fingerprint, defaultPermissionMode: PermissionMode.ASK };
       if (method === "listCollaborationExecutionTargets") return { devices: [] };
+      if (method === "listCollaborationPartners") return { partners: [{ id: "partner", profileVersion: 4n, displayName: "Indigo" }] };
       return collaborationResponse(method);
     }, requests));
     await gateway.connect();
     try {
       const signal = new AbortController().signal;
       const lead = { targetId, backendId: "backend-one", expectedTargetRevision: 3n, expectedBackendGeneration: 2n };
+      await expect(gateway.listDraftCollaborationPartners!(lead, "worker-target", signal)).resolves.toMatchObject([
+        { id: "partner", profileVersion: 4n, displayName: "Indigo" }
+      ]);
+      expect(requests.find(r => r.method === "listCollaborationPartners")!.input).toMatchObject({
+        draftLead: { targetId, expectedTargetRevision: { value: 3n }, expectedBackendGeneration: 2n }, draftWorkerTargetId: "worker-target"
+      });
       await gateway.listCollaborationExecutionTargets!(lead, undefined, signal);
       expect(requests.find(r => r.method === "listCollaborationExecutionTargets")!.input).toMatchObject({
         draftLead: { targetId, expectedTargetRevision: { value: 3n }, expectedBackendGeneration: 2n }

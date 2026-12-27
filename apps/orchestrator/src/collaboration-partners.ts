@@ -66,6 +66,11 @@ export class CollaborationPartners {
     return this.listForExecution();
   }
 
+  listForDraft(leadTargetId: string, workerTargetId: string): readonly AvailablePartner[] {
+    if (![leadTargetId, workerTargetId].every(id => this.localProject(id) && !this.isPartnerHomeTarget(id))) return [];
+    return this.listForExecution();
+  }
+
   isPartnerHomeTarget(targetId: string): boolean {
     return this.profiles.findPartnerByHomeTarget(targetId) !== undefined;
   }

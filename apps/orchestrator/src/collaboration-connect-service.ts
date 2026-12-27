@@ -129,9 +129,17 @@ export function createCollaborationConnectService<Actor>(
     },
     listCollaborationPartners: (request, context) => {
       authenticate(context);
-      return collaborationRpc(() => create(contract.ListCollaborationPartnersResponseSchema, {
-        partners: (owner().partners?.list(request.leadSessionId, safeNumber(request.expectedSessionGeneration, "expected_session_generation")) ?? []).map(toProtoCollaborationPartner)
-      }));
+      return collaborationRpc(() => {
+        const { draftLead, draftWorkerTargetId, leadSessionId, expectedSessionGeneration } = request;
+        if (draftLead ? !draftWorkerTargetId || draftLead.sessionId !== undefined || leadSessionId || expectedSessionGeneration : draftWorkerTargetId) {
+          throw new ConnectError("Choose the original Lead or a new team draft.", Code.InvalidArgument);
+        }
+        const manager = owner();
+        if (draftLead) manager.captureDraftLeadForExecutionDevice(draftLead);
+        const available = draftLead ? manager.partners?.listForDraft(draftLead.targetId, draftWorkerTargetId)
+          : manager.partners?.list(leadSessionId, safeNumber(expectedSessionGeneration, "expected_session_generation"));
+        return create(contract.ListCollaborationPartnersResponseSchema, { partners: (available ?? []).map(toProtoCollaborationPartner) });
+      });
     },
     listCollaborationGoals: (request, context) => {
       authenticate(context);

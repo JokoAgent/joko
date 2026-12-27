@@ -510,6 +510,10 @@ describe("CollaborationGoalManager", () => {
     const lead = { targetId, backendId, expectedTargetRevision: toProtoRevision(target.revision),
       expectedBackendGeneration: BigInt(store.getBackend(backendId).descriptor.instanceGeneration) };
     const preview = (workspace = { createWorktree: false }) => client.previewCollaborationWorkerProject({ lead, targetId, workspace });
+    const roster = { draftLead: lead, draftWorkerTargetId: targetId };
+    expect((await client.listCollaborationPartners(roster)).partners).toEqual([]);
+    await expect(client.listCollaborationPartners({ ...roster, leadSessionId })).rejects.toBeDefined();
+    await expect(client.listCollaborationPartners({ ...roster, draftWorkerTargetId: "" })).rejects.toBeDefined();
     const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgSign=false", ...args], { cwd: workspaceRoot, stdio: "pipe" });
     git("init");
     const commit = () => git("-c", "user.name=Worker", "-c", "user.email=worker@example.invalid", "commit", "--allow-empty", "-m", "source");
@@ -537,6 +541,7 @@ describe("CollaborationGoalManager", () => {
     expect((await open("exact-worker", base.projectFingerprint)).worker?.workerId).toBe(created.worker?.workerId);
     store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
     await expect(preview()).rejects.toBeDefined();
+    await expect(client.listCollaborationPartners(roster)).rejects.toBeDefined();
     await expect(open("stale-project", base.projectFingerprint)).rejects.toBeDefined();
     for (const id of ["stale-permission", "stale-branch", "stale-project"]) expect(store.findOperation(id)).toBeUndefined();
   });

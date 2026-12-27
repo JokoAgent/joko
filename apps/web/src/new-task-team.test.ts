@@ -100,6 +100,29 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
     expect(managePairedWorker).not.toHaveBeenCalled();
   });
 
+it("follows a local Partner's exact current model without transferring its access or accepting a replacement profile", async () => {
+  const identity = { id: "original", displayName: "Indigo", profileVersion: 4n };
+  const form = { ...member, providerId: "", modelId: "", partner: { id: identity.id, name: identity.displayName, version: "4" } };
+  const roster = vi.fn(async () => [identity]);
+  const preview = vi.fn(async () => ({ targetId: "repo", targetRevision: 4n, backendId: "pi", backendGeneration: 3n,
+    defaultPermissionMode: "ask", workingDirectory: "/project", projectFingerprint: "sha256:" + "4".repeat(64) }));
+  const api = { state: { activeProfile: profile, connectionState: "connected", snapshot: project() },
+    listDraftCollaborationPartners: roster, previewCollaborationWorkerProject: preview } as unknown as AppController;
+  const signal = new AbortController().signal;
+  const { review } = await inspectTeamMember(api, "repo", form, signal);
+  const checked = { ...form, review };
+  const selected = await checkedMember(api, "repo", checked, signal);
+  expect(selected).toMatchObject({ kind: "local", draft: { partner: identity, permissionMode: "ask", assignment: "",
+    workspace: { createWorktree: false, workingDirectory: "/project" } } });
+  if (selected.kind !== "local") throw new Error("Missing local route");
+  expect(selected.draft).not.toHaveProperty("providerId");
+  expect(selected.draft).not.toHaveProperty("modelId");
+  roster.mockResolvedValueOnce([{ ...identity, profileVersion: 5n }]).mockResolvedValueOnce([]);
+  await expect(checkedMember(api, "repo", checked, signal)).rejects.toThrow("Review each member");
+  await expect(checkedMember(api, "repo", checked, signal)).rejects.toThrow("Review each member");
+  expect(preview).toHaveBeenCalledTimes(2);
+});
+
 it("can resume only from an accepted local first message on the original Lead generation", () => {
   const run = stageTeamRun("lead", 3n, "repo", team, "First");
   const item = { kind: "user", userInputAccepted: true, localUserInput: true, inputOperationId: "original", text: "First", sourceSessionGeneration: 3n };

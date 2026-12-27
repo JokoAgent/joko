@@ -7713,6 +7713,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   listWorkerDispatches?(sessionId: string, generation: bigint, runIds: readonly string[], signal: AbortSignal): Promise<readonly import("@joko/contracts").WorkerDispatchReceipt[]>;
   listCollaborationGoals(sessionId: string, includeArchived?: boolean, signal?: AbortSignal): Promise<readonly CollaborationGoalView[]>;
   listCollaborationPartners?(sessionId: string, generation: bigint, signal: AbortSignal): Promise<readonly CollaborationPartnerView[]>;
+  listDraftCollaborationPartners?(lead: CollaborationDraftLeadView, workerTargetId: string, signal: AbortSignal): Promise<readonly CollaborationPartnerView[]>;
   listCollaborationExecutionTargets?(goal: CollaborationGoalView | CollaborationDraftLeadView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView>;
   previewCollaborationWorkerProject?(lead: CollaborationDraftLeadView, targetId: string, workspace: NonNullable<CollaborationWorkerDraftView["workspace"]>, signal: AbortSignal): Promise<CollaborationWorkerProjectReviewView>;
   readTeamOperation?(operationId: string, signal: AbortSignal): Promise<"missing" | "confirmed">;
