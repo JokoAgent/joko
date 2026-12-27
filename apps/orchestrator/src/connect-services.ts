@@ -502,6 +502,7 @@ import type { HistoryRewindScope, RewindPreviewRecord, SnapshotFile, WorkspaceCh
 import {
   WorkspaceEntryMutationError,
   WorkspaceFilePreviewError,
+  WorkspaceScanError,
   WorkspaceGitReviewError,
   WorkspaceSearchError,
   WorkspaceTextFileWriteError
@@ -4305,7 +4306,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
           page: result.page,
           revision: create(contract.RevisionSchema, { value: 0n, etag: revision })
         };
-      } catch (error) { owner.assertCurrent(); throw error; }
+      } catch (error) {
+        owner.assertCurrent();
+        if (error instanceof WorkspaceScanError && error.kind === "stale") throw new ConnectError(error.message, Code.Aborted);
+        throw error;
+      }
       finally { owner.dispose(); }
     },
     listWorkspaceFiles: async (request, context) => {

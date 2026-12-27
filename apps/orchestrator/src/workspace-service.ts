@@ -252,7 +252,7 @@ export type WorkspaceSearchStreamEvent =
 export class WorkspaceScanError extends Error {
   constructor(
     message: string,
-    readonly kind: "scan_failed" | "limit"
+    readonly kind: "scan_failed" | "limit" | "stale"
   ) {
     super(message);
     this.name = "WorkspaceScanError";
@@ -885,7 +885,7 @@ export class WorkspaceService {
       };
       await visit(root, []);
       if (request !== undefined && this.requireWorkspace(workspaceId) !== workspace) {
-        throw new WorkspaceScanError("The workspace changed while listing files.", "scan_failed");
+        throw new WorkspaceScanError("The workspace changed while listing files.", "stale");
       }
       return output;
     } catch (error) {

@@ -164,6 +164,26 @@ describe("Connect formal Workspace Files contracts", () => {
     await expect(unsupportedStream[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: Code.FailedPrecondition });
   });
 
+  it("aborts an in-flight listing when its original workspace registration changes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-workspace-list-registration-"));
+    const workspace = new WorkspaceService();
+    try {
+      const registration = await workspace.register({ id: "workspace-files", root, displayName: "Original", trusted: true });
+      await writeFile(join(registration.root, "review.md"), "Review");
+      const services = createConnectServices(application({ workspaces: workspace }));
+      const request = create(contract.ListWorkspaceEntriesRequestSchema, { workspaceId: registration.id,
+        listingPolicy: contract.WorkspaceEntryListingPolicy.DOCUMENT_TREE });
+      const pending = services.workspace.listWorkspaceEntries(request, context());
+      workspace.changeLocalDisplayName(registration.id, registration.root, "Updated");
+      await expect(pending).rejects.toMatchObject({ code: Code.Aborted });
+      const current = await services.workspace.listWorkspaceEntries(request, context());
+      expect(current.entries?.map(entry => entry.relativePath)).toEqual(["review.md"]);
+    } finally {
+      await workspace.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("binds listing pages to a content-derived full-result revision", async () => {
     let records = [workspaceEntry(".env", "revision-a"), workspaceEntry("ignored/result.txt", "revision-b")];
     const list = vi.fn(async () => records);
