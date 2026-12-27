@@ -34,11 +34,25 @@ import {
   buildMobileAutomationScheduleInput,
   createMobileAutomationDraft,
   mobileAutomationExtraDirectoryOptions,
+  mobileAutomationPortableFields,
   mobileAutomationTemplates,
   projectMobileAutomationDeletionResult
 } from "./mobile-automation-authoring";
 
 describe("mobile Automation authoring", () => {
+  it("never carries execution authorities to another Automation computer", () => {
+    const fields = mobileAutomationPortableFields({
+      ...createMobileAutomationDraft(authoringOwner()), inputText: "new", name: "Local", sessionMode: "bound", sessionId: "old",
+      executionMode: "script", scriptCommand: "node build.mjs", scriptReadGithub: true, scriptReadJira: true,
+      scriptReadUsage: true, scriptDispatchSessions: true, scriptPairedProviderRead: true, taskModelGroupId: "group",
+      permissionMode: "bypassPermissions", useWorktree: true, extraDirectoryIds: ["private"]
+    });
+    expect(fields).toMatchObject({ name: "Local", inputText: "new", scriptCommand: "node build.mjs" });
+    expect(Object.keys(fields).sort()).toEqual(["name", "enabled", "inputText", "recurrence", "expression", "timeZone",
+      "executionMode", "scriptCommand", "scriptTimeoutSeconds", "silentWhenIdle", "notifyDesktop", "expireAtExpression",
+      "overlapPolicy", "misfirePolicy"].sort());
+  });
+
   it("preserves a script's bound task and rejects unavailable bindings and persistent scripts", () => {
     const owner = authoringOwner(), draft = { ...createMobileAutomationDraft(owner), name: "Bound script", executionMode: "script" as const,
       sessionMode: "bound" as const, sessionId: "session", scriptCommand: "node task.mjs", model: undefined, planMode: false };

@@ -306,6 +306,7 @@ function mobileState(automationPatch: Partial<MobileAutomationsState> = {}, stat
 
 function mobileClient(): MobileAutomationsClient {
   return {
+    switchAutomationComputer: vi.fn(async () => undefined),
     openingAutomationSchedules: vi.fn(() => []),
     openAutomations: vi.fn(async () => undefined),
     closeAutomations: vi.fn(() => undefined),
@@ -803,6 +804,76 @@ describe("MobileAutomationsScreen", () => {
     expect(button(container, "IANA time zone · " + local)).toBeTruthy();
     await act(async () => button(container, "Create Automation").click());
     expect(client.saveAutomation).toHaveBeenCalledWith(expect.objectContaining({ targetId: "other", timeZone: local }), undefined);
+  });
+
+  it("moves only a new local Automation draft to the explicitly selected paired computer and never auto-saves it", async () => {
+    const client = mobileClient();
+    const profile = (name: string) => ({
+      profileId: name, serverId: name, deviceId: "phone", connectionId: name, origin: "https://" + name + ".test",
+      displayName: "Computer", automatic: false, credentialState: "available" as const, pendingOperations: []
+    });
+    const paired = (name: string, connectionId = "work") => {
+      const owner = authoringOwner();
+      owner.targets[0]!.targetId = name;
+      owner.workspaces[0]!.targetId = name;
+      return mobileState({}, { activeProfileId: name, owner, saved: [profile("home"), { ...profile("work"), connectionId }] });
+    };
+    const { container, rerender } = mount(paired("home"), client);
+    const work = "Computer · https://work.test";
+    act(() => button(container, "New").click());
+    act(() => { changeInput(input(container, "Automation name"), "Local review"); changeInput(input(container, "Scheduled input"), "Review docs"); });
+    vi.mocked(client.switchAutomationComputer).mockRejectedValueOnce(new Error("Computer unavailable"));
+    await act(async () => button(container, work).click());
+    expect(input(container, "Automation name").value).toBe("Local review");
+    expect(container.textContent).toContain("Computer unavailable");
+    vi.mocked(client.switchAutomationComputer).mockImplementationOnce(async (_from, _to, _signal, adopt) => { adopt(); });
+    await act(async () => button(container, work).click());
+    rerender(paired("work"));
+    expect(button(container, work).getAttribute("aria-selected")).toBe("true");
+    expect(input(container, "Scheduled input").value).toBe("Review docs");
+    expect(client.saveAutomation).not.toHaveBeenCalled();
+    act(() => button(container, "Close editor").click());
+    expect(native.alert).toHaveBeenCalledOnce();
+    act(() => native.alert.mock.calls[0]![2][0].onPress());
+    await act(async () => button(container, "Create Automation").click());
+    expect(client.saveAutomation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: "Local review", inputText: "Review docs", targetId: "work", sessionMode: "fresh", permissionMode: "ask"
+    }), undefined);
+    act(() => button(container, "New").click());
+    expect(input(container, "Scheduled input").value).toBe("");
+    rerender(paired("home"));
+    act(() => button(container, "New").click());
+    act(() => changeInput(input(container, "Scheduled input"), "Private"));
+    vi.mocked(client.switchAutomationComputer).mockImplementationOnce(async (_from, _to, _signal, adopt) => { adopt(); });
+    await act(async () => button(container, work).click());
+    rerender(paired("work", "replacement"));
+    expect(container.querySelector('[aria-label="Automation name"]')).toBeNull();
+  });
+
+  it("treats a computer-only Automation change as dirty and cancels an outstanding choice on Back", async () => {
+    const client = mobileClient(), owner = authoringOwner();
+    const profiles = ["home", "work"].map(name => ({
+      profileId: name, serverId: name, deviceId: "phone", connectionId: name, origin: "https://" + name + ".test",
+      displayName: name, automatic: false, credentialState: "available" as const, pendingOperations: []
+    }));
+    const paired = (activeProfileId: string) => mobileState({}, { owner, activeProfileId, saved: profiles });
+    const { container, rerender } = mount(paired("home"), client);
+    act(() => button(container, "New").click());
+    let finish!: () => void;
+    vi.mocked(client.switchAutomationComputer).mockImplementationOnce((_from, _to, signal, adopt) =>
+      new Promise(resolve => { finish = () => { if (!signal.aborted) adopt(); resolve(); }; }));
+    act(() => { button(container, "work").click(); button(container, "work").click(); });
+    expect(client.switchAutomationComputer).toHaveBeenCalledOnce();
+    expect(button(container, "Create Automation").disabled).toBe(true);
+    act(() => { [...native.back][0]!(); });
+    expect(vi.mocked(client.switchAutomationComputer).mock.calls[0]![2].aborted).toBe(true);
+    await act(async () => finish());
+    vi.mocked(client.switchAutomationComputer).mockImplementationOnce(async (_from, _to, _signal, adopt) => { adopt(); });
+    await act(async () => button(container, "work").click());
+    rerender(paired("work"));
+    act(() => button(container, "Close editor").click());
+    expect(native.alert).toHaveBeenCalledOnce();
+    expect(client.saveAutomation).not.toHaveBeenCalled();
   });
 
   it("consumes Android Back while saving and keeps the editor after an uncertain result", async () => {

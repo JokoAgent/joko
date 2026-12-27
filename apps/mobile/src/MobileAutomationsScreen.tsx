@@ -30,7 +30,9 @@ import {
 import {
   applyMobileAutomationTemplate,
   createMobileAutomationDraft,
+  mobileAutomationComputerKey,
   mobileAutomationDraftKey,
+  mobileAutomationPortableFields,
   mobileAutomationSystemTimeZone,
   mobileAutomationExtraDirectoryOptions,
   mobileAutomationModelOptions,
@@ -91,7 +93,7 @@ export type MobileAutomationsClient = Pick<MobileClient,
   | "refreshAutomations" | "loadMoreAutomationHistory" | "runAutomation" | "setAutomationEnabled"
   | "restartAutomationRun" | "markAutomationRunRead" | "markAutomationRunsRead"
   | "markAllAutomationRunsRead" | "deleteAutomationRun" | "openAutomationRunTask"
-  | "loadAutomationWorktree" | "saveAutomation" | "prepareAutomationDeletion" | "deleteAutomation"
+  | "switchAutomationComputer" | "loadAutomationWorktree" | "saveAutomation" | "prepareAutomationDeletion" | "deleteAutomation"
   | "promoteAutomation" | "cloneProjectAutomation" | "removeProjectAutomation"
   | "reviewProjectAutomations" | "reconcileProjectAutomations">;
 
@@ -115,6 +117,19 @@ function useCurrentAutomationView(client: MobileAutomationsClient, identity: str
   return () => view.active;
 }
 
+interface AutomationTransfer {
+  readonly client: MobileAutomationsClient;
+  readonly original: string;
+  readonly destination: string;
+  readonly fields: ReturnType<typeof mobileAutomationPortableFields>;
+  readonly parameter: string;
+}
+
+interface AutomationTransferProps {
+  readonly transfer?: AutomationTransfer;
+  readonly stage: (value: AutomationTransfer) => void;
+}
+
 export function MobileAutomationsScreen(props: MobileAutomationsScreenProps) {
   const { state, client } = props;
   const profile = state.saved.find(item => item.profileId === state.activeProfileId);
@@ -122,11 +137,16 @@ export function MobileAutomationsScreen(props: MobileAutomationsScreenProps) {
   // must never inherit the old editor, preview or an outstanding confirmation.
   const owner = JSON.stringify([state.activeProfileId, profile?.connectionId, profile?.deviceId,
     profile?.serverId ?? state.node?.serverId ?? state.owner?.server?.serverId, state.status === "revoked"]);
+  // Only the verified connection commit may populate the next editor. Never retain a draft for a future visit.
+  const next = useRef<AutomationTransfer | undefined>(undefined);
+  const transfer = profile && state.status === "connected" && next.current?.client === client
+    && next.current.destination === mobileAutomationComputerKey(profile) ? next.current : undefined;
+  useLayoutEffect(() => { next.current = undefined; }, [client, owner]);
   useEffect(() => () => client.closeAutomations(), [client]);
-  return <PairedAutomations key={owner} {...props} />;
+  return <PairedAutomations key={owner} {...props} transfer={transfer} stage={value => { next.current = value; }} />;
 }
 
-function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask }: MobileAutomationsScreenProps) {
+function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask, transfer, stage }: MobileAutomationsScreenProps & AutomationTransferProps) {
   const current = useCurrentAutomationView(client, "automations");
   const { width } = useWindowDimensions();
   const [narrowDetail, setNarrowDetail] = useState(false);
@@ -134,7 +154,8 @@ function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask }
   const [editor, setEditor] = useState<{
     readonly schedule?: MobileAutomationSchedule;
     readonly draft: MobileAutomationDraft;
-  }>();
+    readonly transfer?: AutomationTransfer;
+  } | undefined>(() => transfer ? { draft: createMobileAutomationDraft(state.owner), transfer } : undefined);
   const [deleting, setDeleting] = useState<MobileAutomationSchedule>();
   const [reviewTarget, setReviewTarget] = useState<string>();
   const projects = useMemo(() => mobileAutomationTargetOptions(state.owner).filter(target => target.projectAutomationEligible &&
@@ -279,7 +300,7 @@ function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask }
 
   if (editor !== undefined) return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]}>
     <AutomationEditor colors={colors} state={state} client={client} initialDraft={editor.draft} locale={locale}
-      schedule={editor.schedule} onClose={() => setEditor(undefined)} />
+      schedule={editor.schedule} onClose={() => setEditor(undefined)} transfer={editor.transfer} stage={stage} />
   </View>;
   if (deleting !== undefined) return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]}>
     <AutomationDeletePanel colors={colors} state={state} client={client} schedule={deleting} locale={locale}
@@ -538,7 +559,7 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
 const automationZones = ["Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Tokyo", "Asia/Seoul",
   "Asia/Singapore", "UTC", "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles"];
 
-function AutomationEditor({ colors, state, client, schedule, initialDraft, locale, onClose }: {
+function AutomationEditor({ colors, state, client, schedule, initialDraft, locale, onClose, transfer, stage }: AutomationTransferProps & {
   readonly colors: MobileAutomationsColors;
   readonly state: MobileState;
   readonly client: MobileAutomationsClient;
@@ -549,10 +570,18 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
 }) {
   const keyboard = useMobileKeyboardState();
   const { bottom } = useSafeAreaInsets();
-  const [draft, setDraft] = useState(initialDraft);
+  const [draft, setDraft] = useState<MobileAutomationDraft>(() => transfer ? {
+    ...initialDraft, ...transfer.fields, ...(transfer.fields.executionMode === "script" ? { model: undefined, planMode: false } : {})
+  } : initialDraft);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [templateParameter, setTemplateParameter] = useState("");
+  const [templateParameter, setTemplateParameter] = useState(transfer?.parameter ?? "");
+  const switchFlight = useRef<AbortController | undefined>(undefined);
+  const [switching, setSwitching] = useState(false);
+  useLayoutEffect(() => () => { switchFlight.current?.abort(); }, []);
+  const computers = state.saved.filter(profile => !["missing", "unreadable", "identity-conflict"].includes(profile.credentialState));
+  const computer = computers.find(profile => profile.profileId === state.activeProfileId);
+  const computerKey = computer && mobileAutomationComputerKey(computer);
   const [worktree, setWorktree] = useState<MobileAutomationWorktreeProof>();
   const [worktreeLoading, setWorktreeLoading] = useState(false);
   const worktreeLoadSequence = useRef(0);
@@ -563,8 +592,9 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     "schedule-project-remove", "schedule-project-reconcile"
   ].includes(pending.kind) && (schedule !== undefined && pending.scheduleId === schedule.scheduleId
     || pending.targetId !== undefined && pending.targetId === draft.targetId));
-  const editable = online && !state.busy && !saving && !authoringPending;
-  const dirty = templateParameter !== "" || mobileAutomationDraftKey(draft) !== mobileAutomationDraftKey(initialDraft);
+  const editable = online && !state.busy && !saving && !switching && !authoringPending;
+  const dirty = (!!transfer && transfer.original !== computerKey) || templateParameter !== ""
+    || mobileAutomationDraftKey(draft) !== mobileAutomationDraftKey(initialDraft);
   const [choosingZone, setChoosingZone] = useState(false);
   const activeZone = draft.timeZone.trim() || mobileAutomationSystemTimeZone();
   const zones = useMemo(() => automationZones.includes(activeZone) || !isValidMobileScheduleTimeZone(activeZone)
@@ -605,6 +635,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   const confirming = useRef<symbol | undefined>(undefined);
   const close = useCallback(() => {
     if (savingRef.current || confirming.current) return;
+    if (switchFlight.current) { switchFlight.current.abort(); return; }
     if (!dirty) { onClose(); return; }
     const request = Symbol();
     confirming.current = request;
@@ -638,6 +669,24 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
         && Math.abs(gesture.dx) < gesture.dy / 2) closeRef.current();
     }
   }), [height]);
+  const switchComputer = async (destination: string): Promise<void> => {
+    if (!editable || schedule || !computerKey || destination === computerKey || switchFlight.current || savingRef.current || confirming.current) return;
+    const controller = new AbortController();
+    switchFlight.current = controller;
+    setSwitching(true);
+    setError("");
+    try {
+      await client.switchAutomationComputer(computerKey, destination, controller.signal, () => {
+        controller.signal.throwIfAborted();
+        stage({ client, destination, original: transfer?.original ?? computerKey,
+          fields: mobileAutomationPortableFields(draft), parameter: templateParameter });
+      });
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(errorText(cause));
+    } finally {
+      if (switchFlight.current === controller) { switchFlight.current = undefined; setSwitching(false); }
+    }
+  };
   const chooseTarget = (targetId: string): void => {
     const target = targets.find((candidate) => candidate.targetId === targetId);
     if (!target || target === selectedTarget) return;
@@ -764,7 +813,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     catch (cause) { setError(errorText(cause)); }
   };
   const save = async (): Promise<void> => {
-    if (!canSave || savingRef.current) return;
+    if (!canSave || savingRef.current || switchFlight.current) return;
     savingRef.current = true;
     confirming.current = undefined;
     setError("");
@@ -811,6 +860,18 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     </EditorSection>
 
     <EditorSection title={mobileMessage(locale, "automation.editor.identity")} colors={colors}>
+      {!schedule && computer && computers.length > 1 && <>
+        <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.editor.computer")}</Text>
+        <View style={styles.optionRow}>{computers.map(candidate => {
+          const key = mobileAutomationComputerKey(candidate);
+          const title = candidate.displayName.trim() || candidate.origin;
+          const sameName = computers.filter(item => (item.displayName.trim() || item.origin) === title);
+          const suffix = sameName.filter(item => item.origin === candidate.origin).length > 1 ? candidate.serverId : candidate.origin;
+          return <Choice key={key} label={sameName.length > 1 ? title + " · " + suffix : title} selected={key === computerKey}
+            colors={colors} disabled={!editable} onPress={() => void switchComputer(key)} />;
+        })}</View>
+        {switching && <Notice colors={colors} text={mobileMessage(locale, "connection.checking")} />}
+      </>}
       <EditorInput label={mobileMessage(locale, "automation.editor.name")} value={draft.name} colors={colors} editable={editable}
         onChange={(value) => set("name", value)} />
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.editor.project")}</Text>

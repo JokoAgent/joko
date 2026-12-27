@@ -522,6 +522,7 @@ import {
 } from "./mobile-automation";
 import {
   buildMobileAutomationScheduleInput,
+  mobileAutomationComputerKey,
   mobileAutomationDispositionProto,
   mobileAutomationScheduleRevisionKey,
   mobileAutomationTargetOptions,
@@ -6321,15 +6322,44 @@ export class MobileClient {
     return false;
   }
 
+  /** Activate a new draft's explicitly chosen pairing. No schedule data crosses the connection boundary. */
+  async switchAutomationComputer(from: string, to: string, signal: AbortSignal, adopt: () => void): Promise<void> {
+    const authority = this.#automationOwnerKey();
+    const available = () => {
+      const current = this.#credential;
+      return !!authority && !this.#disposed && !this.#joinedTask && !this.#mutationOwner && !!current
+        && mobileAutomationComputerKey(current) === from && this.#automationOwnerKey() === authority
+        && this.#state.automations.open && this.#state.automations.status === "ready";
+    };
+    const candidates = this.partnerRosterSources().filter(source => !source.current && mobileAutomationComputerKey(source.profile) === to);
+    signal.throwIfAborted();
+    if (!available() || candidates.length !== 1) throw new Error("The selected Automation computer is unavailable.");
+    const destination = candidates[0]!.profile;
+    await this.composerDrafts?.flush();
+    await this.newTaskDrafts?.flush();
+    signal.throwIfAborted();
+    if (!available() || !this.#profiles.some(profile => mobileAutomationComputerKey(profile) === to)) throw new CredentialIdentityError();
+    let handedOff = false;
+    await this.#connectSavedWithAttempt(destination.profileId, { caller: signal, beforeAdopt: (credential, snapshot) => {
+      signal.throwIfAborted();
+      if (!available() || mobileAutomationComputerKey(credential) !== to || snapshot.scope?.kind.case !== "owner"
+        || !snapshot.settings || snapshot.generation < 1n) throw new Error("The selected Automation computer changed.");
+      adopt();
+      handedOff = true;
+    } });
+    if (!handedOff) throw new Error("The Automation connection attempt was interrupted.");
+  }
+
   async connectSaved(profileId: string, automatic?: boolean, entryId?: string, entryRecovery = false): Promise<void> {
     await this.#connectSavedWithAttempt(profileId, { automatic, entryId, entryRecovery });
   }
 
-  async #connectSavedWithAttempt(profileId: string, { automatic, entryId, entryRecovery = false, caller }: {
+  async #connectSavedWithAttempt(profileId: string, { automatic, entryId, entryRecovery = false, caller, beforeAdopt }: {
     readonly automatic?: boolean;
     readonly entryId?: string;
     readonly entryRecovery?: boolean;
     readonly caller?: AbortSignal;
+    readonly beforeAdopt?: (credential: PairedCredential, snapshot: Snapshot) => void;
   }): Promise<void> {
     caller?.throwIfAborted();
     this.#entryAttempt?.abort();
@@ -6340,7 +6370,7 @@ export class MobileClient {
     try {
       await this.#changeEntries(async () => {
         if (attempt.signal.aborted || !this.#current(epoch)) return;
-        await this.#connectSaved(profileId, automatic, entryId, entryRecovery, attempt, caller);
+        await this.#connectSaved(profileId, automatic, entryId, entryRecovery, attempt, caller, beforeAdopt);
       });
     } finally {
       caller?.removeEventListener("abort", cancel);
@@ -6348,7 +6378,7 @@ export class MobileClient {
     }
   }
   async #connectSaved(profileId: string, automatic: boolean | undefined, entryId: string | undefined, entryRecovery: boolean,
-    entryAttempt: AbortController, caller?: AbortSignal): Promise<void> {
+    entryAttempt: AbortController, caller?: AbortSignal, beforeAdopt?: (credential: PairedCredential, snapshot: Snapshot) => void): Promise<void> {
     if (entryAttempt.signal.aborted || !this.#foreground || this.#disposed) return;
     let profile = this.#profiles.find((candidate) => candidate.profileId === profileId);
     if (!profile) throw new Error("This saved Joko connection is no longer available on this device.");
@@ -6546,6 +6576,7 @@ export class MobileClient {
           if (!current() || caller?.aborted) return;
           if (cachedChoice() === choice) break;
         }
+        beforeAdopt?.(credential, projection.owner.snapshot);
         entryAttempt.signal.removeEventListener('abort', cancelEntryAttempt);
         await this.#adoptConnection(generation, controller, credential, node, projection.owner, projection.selected, projection.detail, preferenceError);
       } catch (error) {

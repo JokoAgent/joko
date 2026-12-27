@@ -1,3 +1,4 @@
+import type { MobileConnectionProfile } from "./connection-storage";
 import { create } from "@bufbuild/protobuf";
 import { encodeModelSpeed, type WorktreeSparseCatalog } from "@joko/contracts";
 import {
@@ -320,6 +321,19 @@ function savedBoundTaskDefault(schedule: MobileAutomationSchedule | undefined): 
   return schedule?.source === "dialogue" && schedule.recurrence === "once" && schedule.sessionMode === "bound"
     && schedule.sessionId !== undefined && schedule.executionMode === "agent" && schedule.model === undefined
     && !schedule.useWorktree && schedule.preRunHook === undefined && schedule.extraDirectoryIds.length === 0;
+}
+
+export function mobileAutomationComputerKey(profile: Omit<MobileConnectionProfile, "displayName">): string {
+  return JSON.stringify([profile.profileId, profile.serverId, profile.deviceId, profile.connectionId,
+    profile.endpointPublicKey ?? profile.origin]);
+}
+
+// Moving the text is explicit. Execution rights and all resource references belong to the destination.
+export function mobileAutomationPortableFields(draft: MobileAutomationDraft) {
+  const { name, enabled, recurrence, expression, timeZone, inputText, executionMode, scriptCommand,
+    scriptTimeoutSeconds, silentWhenIdle, notifyDesktop, expireAtExpression, overlapPolicy, misfirePolicy } = draft;
+  return { name, enabled, recurrence, expression, timeZone, inputText, executionMode, scriptCommand,
+    scriptTimeoutSeconds, silentWhenIdle, notifyDesktop, expireAtExpression, overlapPolicy, misfirePolicy };
 }
 
 export function mobileAutomationSystemTimeZone(): string {

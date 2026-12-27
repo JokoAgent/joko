@@ -117,6 +117,7 @@ const rows = [
   ["automation.editor.templateParameter", "Template parameter", "模板参数", "範本參數", "テンプレートのパラメーター", "템플릿 매개변수"],
   ["automation.editor.templatePlaceholder", "Topic or competitors, when required", "按需输入主题或竞品", "需要時輸入主題或競品", "必要に応じてテーマまたは競合を入力", "필요하면 주제 또는 경쟁사를 입력"],
   ["automation.editor.templateParameterRequired", "Enter the template parameter: {label}", "请输入模板参数：{label}", "請輸入範本參數：{label}", "テンプレートのパラメーターを入力してください：{label}", "템플릿 매개변수를 입력하세요: {label}"],
+  ["automation.editor.computer", "Switch the active computer and keep the draft. Check the new project and permissions before saving.", "切换当前电脑并保留草稿。保存前请核对新电脑的项目和权限。", "切換目前電腦並保留草稿。儲存前請核對新電腦的專案和權限。", "接続先を切り替えて下書きを保持します。保存前にプロジェクトと権限を確認してください。", "초안을 유지하고 연결할 컴퓨터를 전환합니다. 저장 전에 새 프로젝트와 권한을 확인하세요."],
   ["automation.editor.identity", "Identity and project", "身份与项目", "身分與專案", "識別情報とプロジェクト", "식별 정보 및 프로젝트"],
   ["automation.editor.name", "Automation name", "自动化名称", "自動化名稱", "自動化名", "자동화 이름"],
   ["automation.editor.project", "Project", "项目", "專案", "プロジェクト", "프로젝트"],

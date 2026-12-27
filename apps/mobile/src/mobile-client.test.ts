@@ -135,7 +135,7 @@ import {
   type MobileComposerDraft
 } from "./mobile-composer-document";
 import { mobileQueueTextSplice } from "./task-actions";
-import { createMobileAutomationDraft } from "./mobile-automation-authoring";
+import { createMobileAutomationDraft, mobileAutomationComputerKey } from "./mobile-automation-authoring";
 import { parseMobileNativeIntent } from "./mobile-native-intent";
 import type { MobileExtension, MobileExtensionMainViewSurface } from "./mobile-extensions";
 import { mobilePartnerProfileDraft } from "./mobile-partner-profile";
@@ -7283,6 +7283,56 @@ describe("native mobile Automation ownership and recovery", () => {
     expect(app.state.selectedId).toBe("session");
     await expect(app.openAutomationRunTask(automationSchedule.scheduleId, "trigger-interrupted"))
       .rejects.toThrow(/no task/);
+  });
+
+  it("switches the Automation computer only after target owner proof and saves once on the selected connection", async () => {
+    const other = { ...otherCredential, origin: "http://192.168.1.73:4318", serverId: "schedule-node" };
+    const { network } = authoringAutomationNetwork([]);
+    const stored = memoryStorage([credential, other], credential.profileId);
+    const phone = create(DeviceSchema, { ...otherDevice, platform: "android", presence: DevicePresenceState.ONLINE });
+    const remoteOwner = create(SnapshotSchema, { ...automationAuthoringOwnerSnapshot,
+      server: { ...automationAuthoringOwnerSnapshot.server!, serverId: other.serverId }, connections: [otherConnection], devices: [phone] });
+    vi.mocked(network.inspect).mockImplementation(async origin => origin === other.origin ? { ...node, serverId: other.serverId } : node);
+    vi.mocked(network.readOwner).mockImplementation(async value => value.profileId === other.profileId
+      ? { connection: otherConnection, device: phone, snapshot: remoteOwner } : { connection, device, snapshot: automationAuthoringOwnerSnapshot });
+    const app = client(network, stored.storage);
+    await app.start();
+    await app.openAutomations();
+    const from = mobileAutomationComputerKey(credential), to = mobileAutomationComputerKey(other);
+    const adopt = vi.fn(), signal = new AbortController().signal;
+    await expect(app.switchAutomationComputer(from, mobileAutomationComputerKey({ ...other, deviceId: "replaced" }), signal, adopt))
+      .rejects.toThrow("unavailable");
+    vi.mocked(network.readOwner).mockRejectedValueOnce(new Error("Office is offline"));
+    await expect(app.switchAutomationComputer(from, to, signal, adopt)).rejects.toThrow();
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(adopt).not.toHaveBeenCalled();
+    let release!: () => void;
+    const pending = new AbortController();
+    vi.mocked(network.readOwner).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ connection: otherConnection, device: phone, snapshot: remoteOwner });
+    }));
+    const attempt = app.switchAutomationComputer(from, to, pending.signal, adopt);
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    pending.abort(); release();
+    await expect(attempt).rejects.toThrow();
+    expect(adopt).not.toHaveBeenCalled();
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(app.state.busy).toBe(false);
+    await app.switchAutomationComputer(from, to, signal, adopt);
+    expect(adopt).toHaveBeenCalledOnce();
+    expect(app.state.activeProfileId).toBe(other.profileId);
+    expect(app.state.automaticProfileId).toBe(credential.profileId);
+    expect(network.submit).not.toHaveBeenCalled();
+    const submit = vi.mocked(network.submit).getMockImplementation()!;
+    vi.mocked(network.submit).mockImplementation(async (...args) => {
+      expect(args[0].connectionId).toBe(other.connectionId);
+      expect(stored.pending()).toContainEqual(expect.objectContaining({ connectionId: other.connectionId, kind: "schedule-create" }));
+      return create(OperationSchema, { ...await submit(...args), connectionId: other.connectionId });
+    });
+    const created = await app.saveAutomation({ ...createMobileAutomationDraft(app.state.owner), name: "Weekly", inputText: "Read original" });
+    expect(created?.displayName).toBe("Weekly");
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(stored.pending()).toEqual([]);
   });
 
   it("creates and updates a complete Automation behind Target and Schedule revision fences", async () => {
