@@ -1674,8 +1674,13 @@ final class JokoConnectionUITests: XCTestCase {
         resolveActivities()
         wait(files, "exists == false", timeout: 15)
         wait(shareButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
-        tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
-        tapModelControl(app.buttons["Back to Task"].firstMatch, "Back to the original task after sharing")
+        // A dismissing system activity can reveal enabled controls before
+        // the preview accepts touches. Require a stable native hit target on
+        // each screen, as for the unprotected PDF, with one tap per control.
+        let backToFiles = app.buttons["Back to Files"].firstMatch
+        tapPresentedButton(backToFiles)
+        wait(backToFiles, "exists == false", timeout: 15)
+        tapPresentedButton(app.buttons["Back to Task"].firstMatch)
         // The task header used before opening Files may have unmounted.
         // Require its exact title and a live timeline in the returned task.
         _ = activeTaskTimeline(title)
