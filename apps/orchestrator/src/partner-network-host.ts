@@ -218,7 +218,7 @@ export class PartnerNetworkHost {
     return messages.map(message => {
       const value = networkMessage(message, readerId), replies = available.filter(reply => !reply.deleted && reply.threadRootId === message.id);
       if (!message.threadRootId && replies.length) { const latest = replies.at(-1)!; value.threadPreview = create(contract.PartnerNetworkThreadPreviewSchema,
-        { rootId: message.id, replyCount: BigInt(replies.length), latestReplyId: latest.id, authorName: latest.authorName, text: contract.groupOwnWords(latest.text).slice(0, 160) || latest.task?.title || "" }); }
+        { rootId: message.id, replyCount: BigInt(replies.length), latestReplyId: latest.id, authorId: latest.authorId, authorName: latest.authorName, text: contract.groupOwnWords(latest.text).slice(0, 160) || latest.task?.title || "" }); }
       if (message.kind === "thread-share" && message.threadShareId) {
         const source = byId.get(message.threadShareId), root = source?.threadRootId ? byId.get(source.threadRootId) : undefined;
         if (source && !source.deleted && root && !root.deleted) value.sharedReply = networkMessage(source, readerId);

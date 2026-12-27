@@ -1,5 +1,5 @@
 import { randomUuid } from "../web-crypto.js";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { create, equals } from "@bufbuild/protobuf";
 import * as wire from "@joko/contracts";
@@ -38,6 +38,7 @@ import "./partner-groups.css";
 
 type Copy = ReturnType<typeof wire.partnerNetworkMessages>;
 export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return `network:${room.joinId || "host"}:${room.id}`; }
+function mentionKey(option: wire.NetworkMentionOption) { return option.kind === "member" ? "actor:" + option.actorId : option.kind; }
 function networkPinId(room: wire.PartnerNetworkRoom): string { return JSON.stringify([room.hostServerId, room.id, room.joinId]); }
 function MemberPhoto({ api, room, id }: { api: PartnerNetworkApi; room: wire.PartnerNetworkRoom; id: string }) {
   const actor = room.members.find(member => member.id === id && member.state === "joined");
@@ -428,9 +429,14 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const editor = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState<number>();
-  const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret, mentionMembers);
-  const searchMentions = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId) ?? [],
-    actor => wire.partnerNetworkActorName(actor, room!)), [room]);
+  const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret, [
+    ...mentionMembers, ...(room?.allowMentionAllPartners ? [{ name: m.allPartners }] : [])
+  ]);
+  const searchMentions = useMemo(() => room ? wire.createNetworkMentionSearch(pinyinSearch, {
+    room, thread, messages, quoteId: quote, executions: snapshot?.executions
+  }, { everyone: m.everyone, allPartners: m.allPartners }) : undefined,
+  [room, thread, messages, quote, snapshot?.executions, m.everyone, m.allPartners]);
+  const mentionOptions = useMemo(() => searchMentions?.(mentionQuery?.query ?? "") ?? [], [searchMentions, mentionQuery?.query]);
   if (room?.assistantId) mentionMembers.unshift({ actorId: room.assistantId, name: "Joko", displayName: "Joko", nickname: "" });
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: tracked.current };
   const updateText = (value: string) => {
@@ -451,6 +457,36 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     if (!allowed || busy || !label) return;
     const range = mentionQuery && caret !== undefined ? { start: mentionQuery.start, end: caret } : undefined;
     applyMention(wire.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: tracked.current }));
+  };
+  const mentionList = useId();
+  const [highlight, setHighlight] = useState<string>();
+  const [dismissedAt, setDismissedAt] = useState<number>();
+  const menuOpen = !!mentionQuery && mentionOptions.length > 0 && mentionQuery.start !== dismissedAt;
+  const currentMention = mentionOptions.find(option => mentionKey(option) === highlight);
+  const exact = mentionQuery?.query ? mentionOptions.filter(option =>
+    option.label.normalize("NFKC").toLowerCase() === mentionQuery.query.normalize("NFKC").trim().toLowerCase()) : [];
+  const activeMention = currentMention ?? (exact.length === 1 ? exact[0] : mentionOptions[0]);
+  const activeIndex = activeMention ? mentionOptions.indexOf(activeMention) : -1;
+  useLayoutEffect(() => {
+    setHighlight(undefined);
+    setDismissedAt(previous => previous === mentionQuery?.start ? previous : undefined);
+  }, [mentionQuery?.start, mentionQuery?.query, thread]);
+  useLayoutEffect(() => {
+    if (menuOpen) document.getElementById(mentionList + "-" + activeIndex)?.scrollIntoView?.({ block: "nearest" });
+  }, [menuOpen, mentionList, activeIndex, mentionQuery?.query]);
+  const chooseMention = (option: wire.NetworkMentionOption) =>
+    option.kind === "member" ? pickMention(option.actorId) : pickMention(undefined, option.label);
+  const handleMentionKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!menuOpen || !activeMention || busy || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation(); setDismissedAt(mentionQuery.start);
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const next = activeIndex + (event.key === "ArrowDown" ? 1 : -1);
+      setHighlight(mentionKey(mentionOptions[(next + mentionOptions.length) % mentionOptions.length]!));
+    } else if ((event.key === "Enter" || event.key === "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault(); chooseMention(activeMention);
+    }
   };
   const quoteMessage = (message: wire.PartnerNetworkMessage) => {
     if (!allowed || busy || topic.blocked || topic.post || thread && !room?.supportsTopicReplyRules || message.deleted) return;
@@ -941,12 +977,26 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         const next = editImageAttachment(pickedRef.current, item, strokes); if (next === pickedRef.current) return; materializedUploads.current.delete(item.id); pickedRef.current = next; setPicked(next);
       }} />
       {attachments.filter(attachment => !picked.some(item => item.id === attachment.id)).map(attachment => <span key={attachment.id}>{attachment.name} <Button type="button" onClick={() => setAttachments(previous => previous.filter(item => item.id !== attachment.id))}>×</Button></span>)}
-      <textarea ref={editor} aria-label={m.message} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
-      <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>
-        {room?.assistantId && "joko".startsWith(mentionQuery?.query.toLowerCase() ?? "") &&
-          <Button type="button" onClick={() => pickMention(room.assistantId)}>@Joko</Button>}
-        {searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}{wire.canMentionEveryoneInNetwork(room) && <Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>}
-        {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
+      <textarea ref={editor} aria-label={m.message} onKeyDown={handleMentionKey} aria-autocomplete="list"
+        aria-controls={menuOpen ? mentionList : undefined} aria-activedescendant={menuOpen ? mentionList + "-" + activeIndex : undefined} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
+      <details open={menuOpen || undefined} onToggle={event => {
+        if (!event.currentTarget.open && menuOpen) setDismissedAt(mentionQuery.start);
+      }}><summary>{m.mentions}</summary>
+        <div className="partner-network-mentions" id={mentionList} role={menuOpen ? "listbox" : undefined} aria-label={m.mentions}>
+          {mentionOptions.map((option, index) => {
+            const tag = option.kind === "member" ? option.hint : option.kind;
+            const label = (option.kind === "member" ? "@" : "") + option.label;
+            const hint = tag && m.mentionHints[tag];
+            return <Button key={mentionKey(option)} type="button" id={mentionList + "-" + index} aria-label={label} aria-description={hint}
+              role={menuOpen ? "option" : undefined} aria-selected={menuOpen ? index === activeIndex : undefined}
+              onMouseDown={event => event.preventDefault()} onMouseEnter={() => setHighlight(mentionKey(option))}
+              onClick={() => chooseMention(option)}>
+              {menuOpen && room && api && option.kind === "member" && <MemberPhoto api={api} room={room} id={option.actorId} />}
+              <span>{label}</span>{menuOpen && hint && <small>{hint}</small>}
+            </Button>;
+          })}
+        </div>
+      </details>
       {!thread && !topic.post && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || topic.blocked || sendDelay > 0 || !journalReady || busy || outgoing.length > 8000 || !outgoing.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{topic.post ? m.newTopic : m.send}</Button></div>
     </form>}

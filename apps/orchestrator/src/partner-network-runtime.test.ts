@@ -1932,7 +1932,7 @@ describe("Built-in conversation authority and execution", () => {
     await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "share-reply", roomId: f.room.id, joinId: f.joined.joinId, action: "share-thread", value: reply.id }), authority());
     expect(f.host.storage.executions(f.room.id)).toHaveLength(before);
     const read = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
-    expect(read.messages.find(message => message.id === root.id)?.threadPreview).toMatchObject({ latestReplyId: reply.id, replyCount: 1n, text: "The original reply" });
+    expect(read.messages.find(message => message.id === root.id)?.threadPreview).toMatchObject({ latestReplyId: reply.id, authorId: reply.authorId, replyCount: 1n, text: "The original reply" });
     const share = read.messages.find(message => message.kind === "thread-share")!;
     expect(share.sharedReply?.text).toBe("The original reply");
     expect(f.host.storage.message(f.room.id, share.id).text).toBe("");

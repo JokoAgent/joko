@@ -5,6 +5,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { AppState } from "./mobile-app-state";
 import { firstUnreadReply, MobileNetworkViewport, readThreadEntry, roomPositionOwner, type MobileRoomPosition } from "./mobile-network-reading";
+import { mobileNetworkMentionLayout } from "./mobile-network-mentions";
 import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
 import { randomUUID } from "expo-crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -186,6 +187,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const mentionSelection = useRef<{ start: number; end: number } | undefined>(undefined);
   const editor = useRef<MobileComposerRichInputHandle>(null);
   const [composerHeight, setComposerHeight] = useState(44);
+  const [conversationHeight, setConversationHeight] = useState(0);
+  const [aboveMentions, setAboveMentions] = useState(12);
+  const [actionHeight, setActionHeight] = useState(44);
   const [caret, setCaret] = useState<number>();
   const [selection, setSelection] = useState<MobileComposerSelection>({ start: 0, end: 0 });
   const [memberQuery, setMemberQuery] = useState("");
@@ -253,7 +257,16 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: contract.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   if (room?.assistantId) mentionMembers.unshift({ actorId: room.assistantId, name: "Joko", displayName: "Joko", nickname: "" });
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: trackedMentions.current };
-  const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, mentionMembers);
+  const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, [
+    ...mentionMembers, ...(room?.allowMentionAllPartners ? [{ name: m.allPartners }] : [])
+  ]);
+  const searchMentions = useMemo(() => room ? contract.createNetworkMentionSearch(pinyinSearch, {
+    room, thread, messages, quoteId, executions: snapshot?.executions
+  }, { everyone: m.everyone, allPartners: m.allPartners }) : undefined,
+  [room, thread, messages, quoteId, snapshot?.executions, m.everyone, m.allPartners]);
+  const mentionOptions = useMemo(() => searchMentions?.(mentionQuery?.query ?? "") ?? [], [searchMentions, mentionQuery?.query]);
+  const pickerLayout = mobileNetworkMentionLayout(conversationHeight, aboveMentions, actionHeight, composerHeight,
+    keyboard.visible, mentionQuery ? mentionOptions.length : 0);
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined") ?? [],
     actor => contract.partnerNetworkActorName(actor, room!)), [room]);
   const visibleMembers = members && room ? contract.orderPartnerNetworkMembers(searchMembers(memberQuery), room.selfId) : [];
@@ -938,6 +951,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {button(failureLabel.locate, () => { if (singleFailure) jumpFailure(singleFailure); else setFailureList(true); })}
           {button(failureLabel.dismiss, () => void markFailures(alerts))}
         </View>}
+        <View style={styles.screen} onLayout={event => setConversationHeight(event.nativeEvent.layout.height)}>
         <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={timeline} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}
         CellRendererComponent={Cell}
         onLayout={({ nativeEvent }) => {
@@ -1078,15 +1092,30 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               }, busy || picking, mobileMessage(locale, "attachments.remove", { name: file.source.fileName }))}
             </View>)}
           </ScrollView>}
-          <ScrollView horizontal keyboardShouldPersistTaps="handled">
-          {picker && button(m.upload, () => setChooseSource(true), busy || picking || !canSend || files.length >= MOBILE_MAXIMUM_ATTACHMENTS)}
-          {room?.assistantId && "joko".startsWith(mentionQuery?.query.toLowerCase() ?? "") &&
-            button("@Joko", () => pickMention(room.assistantId), busy || !canSend)}
-          {contract.canMentionEveryoneInNetwork(room) && button(`@${m.everyone}`, () => pickMention(), !canSend)}
-          {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
-          {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><MobileComposerRichInput key={draftKey} ref={editor} ownerKey={draftKey ?? ""} draft={document}
+          {(!mentionQuery || mentionOptions.length > 0) && <ScrollView
+            key={JSON.stringify([draftKey, mentionQuery?.query, pickerLayout.horizontal])}
+            horizontal={pickerLayout.horizontal} keyboardShouldPersistTaps="handled"
+            onLayout={event => setAboveMentions(event.nativeEvent.layout.y)}
+            style={{ height: pickerLayout.height, flexGrow: 0, flexShrink: 0 }}>
+            {!mentionQuery && picker && button(m.upload, () => setChooseSource(true), busy || picking || !canSend || files.length >= MOBILE_MAXIMUM_ATTACHMENTS)}
+            {mentionOptions.map(option => {
+              const active = option.kind === "member" && mentions.includes(option.actorId);
+              const tag = option.kind === "member" ? option.hint : option.kind;
+              const hint = tag && m.mentionHints[tag];
+              return <Pressable key={option.kind === "member" ? "actor:" + option.actorId : option.kind}
+                accessibilityRole="button" accessibilityLabel={"@" + option.label} accessibilityHint={hint}
+                accessibilityState={{ selected: active }} disabled={!canSend || busy}
+                onPress={() => option.kind === "member" ? pickMention(option.actorId) : pickMention(undefined, option.label)}
+                style={[styles.button, { flexDirection: "row", alignItems: "center", gap: 8, justifyContent: "flex-start", borderColor: active ? colors.accent : colors.border }]}>
+                {mentionQuery && option.kind === "member" && room && memberPhoto(room, option.actorId, 24)}
+                <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.ink }}>@{option.label}</Text>
+                {mentionQuery && hint && <Text numberOfLines={1} style={{ color: colors.muted }}>{hint}</Text>}
+              </Pressable>;
+            })}
+          </ScrollView>}
+          <MobileComposerRichInput key={draftKey} ref={editor} ownerKey={draftKey ?? ""} draft={document}
             selection={selection} editable={canSend && !picking} locale={locale} accessibilityLabel={m.message} placeholder={m.message}
-            height={composerHeight} maxHeight={180} onHeightChange={setComposerHeight} onError={setError}
+            height={Math.min(composerHeight, pickerLayout.inputMax)} maxHeight={pickerLayout.inputMax} onHeightChange={setComposerHeight} onError={setError}
             theme={{ background: colors.surface, border: colors.border, chip: colors.brandBackground, focus: colors.accent,
               placeholder: colors.muted, text: colors.ink, textSecondary: colors.muted }}
             onEdit={(result, source) => {
@@ -1122,7 +1151,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 setError(mobileMessage(locale, "composer.rich.imagePasteFailed")); return;
               }
               void pick({ images: request.images });
-            }} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || outgoing.length > 8000 || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !outgoing.trim() && !files.length)}</View></View></>}
+            }} /><View style={styles.actions} onLayout={event => setActionHeight(event.nativeEvent.layout.height)}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || outgoing.length > 8000 || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !outgoing.trim() && !files.length)}</View></View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>

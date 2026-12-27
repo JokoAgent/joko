@@ -9,6 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import { MobileComposerDraftStore } from "./composer-draft-store";
+import { mobileNetworkMentionLayout } from "./mobile-network-mentions";
 import { networkShareDestinations, networkShareId, verifyNetworkShare } from "./mobile-network-share";
 import { mobilePartnerGroupDraftSessionId } from "./mobile-incoming-share-order";
 import { plainTextMobileComposerDraft } from "./mobile-composer-document";
@@ -1127,6 +1128,34 @@ it.each([0, 5])("preserves the remaining external room recipient when deleting t
   await fill("@all "); await click("Send");
   expect(f.send.mock.calls[0]![0]).toMatchObject({ mentions: start === 0 ? ["person"] : [], mentionAll: start === 5, mentionAllPartners: false });
 });
+it("fits five mention rows, preserves the input and switches to one strip only for a crowded keyboard", () => {
+  expect(mobileNetworkMentionLayout(730, 12, 44, 44, true, 10)).toEqual({ horizontal: false, height: 220, inputMax: 180 });
+  expect(mobileNetworkMentionLayout(278, 12, 44, 160, true, 4)).toMatchObject({ horizontal: false, inputMax: 73 });
+  expect(mobileNetworkMentionLayout(278, 80, 44, 160, true, 4)).toEqual({ horizontal: true, height: 44, inputMax: 44 });
+  expect(mobileNetworkMentionLayout(278, 80, 44, 160, true, 1)).toMatchObject({ horizontal: false, height: 44 });
+  expect(mobileNetworkMentionLayout(278, 12, 44, 44, false, 0)).toEqual({ horizontal: true, height: 44, inputMax: 180 });
+});
+
+it("ranks current phone mention targets before the assistant, filters broadcasts and picks the exact recipient", async () => {
+  const f = fixture();
+  f.room.allowMentionAllPartners = true;
+  f.room.assistantId = "assistant";
+  f.room.members.push(create(contract.PartnerNetworkActorSchema, { id: "guest", kind: "human", name: "Allan", state: "joined" }));
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "m", sequence: 1n, authorId: "guest", authorName: "Allan", text: "Ready?" }));
+  const { container } = await mount(f);
+  await click("Shared room");
+  const names = () => Array.from(container.querySelectorAll("button"), node => node.getAttribute("aria-label") ?? node.textContent).filter(text => text?.startsWith("@"));
+  await fill("@");
+  expect(names()).toEqual(["@Allan", "@Joko", "@Nova (Owner)", "@All companions", "@Everyone"]);
+  await fill("@All c");
+  expect(names()).toEqual(["@All companions"]);
+  await fill("@All");
+  expect(names()).toEqual(["@Allan", "@All companions"]);
+  await click("@Allan");
+  await click("Send");
+  expect(f.send.mock.calls[0]?.[0]).toMatchObject({ text: "@Allan ", mentions: ["guest"], mentionAll: false, mentionAllPartners: false });
+});
+
 it("keeps a denied phone broadcast as a draft while preserving companion mentions", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   f.room.members[0]!.role = "member"; f.room.allowMemberMentionAll = false; f.room.allowMentionAllPartners = true;

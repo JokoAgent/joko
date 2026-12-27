@@ -12,6 +12,11 @@
 .partner-network-composer textarea { width: 100%; min-height: 80px; max-height: 220px; resize: vertical; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 12px; font: inherit; }
 .partner-network-composer > div { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .partner-network-composer input[type=file] { width: 1px; height: 1px; position: absolute; opacity: 0; }
+.partner-network-mentions { display: grid; max-height: min(220px, 30vh); overflow: auto; gap: 4px; padding: 4px; }
+.partner-network-mentions .button { justify-content: flex-start; min-width: 0; white-space: normal; text-align: left; }
+.partner-network-mentions .button[aria-selected="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.partner-network-mentions span { overflow-wrap: anywhere; }
+.partner-network-mentions small { margin-left: auto; color: var(--text-soft); }
 .partner-network-composer details > label { display: flex; gap: 12px; align-items: center; padding: 6px; }
 .partner-network-member { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .partner-network-member .partner-group-form,

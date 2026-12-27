@@ -840,6 +840,61 @@ describe("Shared conversation UI receipts", () => {
     const outbox = Object.keys(localStorage).find(key => key.startsWith("joko.conversation-outbox.v1:"))!;
     expect(JSON.parse(localStorage.getItem(outbox)!).entries).toEqual([]);
   });
+  it("navigates and dismisses live mention options without swallowing composition or modified Enter", async () => {
+    const f = setup();
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, {
+      snapshot: { room: { ...room, allowMentionAllPartners: true }, messages: [] }
+    }));
+    const { element } = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const editor = element.querySelector("textarea")!;
+    const press = async (key: string, extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
+      await act(async () => { editor.dispatchEvent(event); await settle(); });
+      return event.defaultPrevented;
+    };
+    const active = () => element.querySelector('[aria-selected="true"][role="option"]');
+    await fill(editor, "@");
+    expect(active()?.getAttribute("aria-description")).toBe("My companion");
+    expect(active()?.id).toBe(editor.getAttribute("aria-activedescendant"));
+    expect(await press("Enter", { isComposing: true })).toBe(false);
+    expect(await press("Enter", { shiftKey: true })).toBe(false);
+    expect(await press("ArrowUp")).toBe(true);
+    expect(active()?.getAttribute("aria-label")).toBe("Everyone");
+    expect(await press("ArrowDown")).toBe(true);
+    expect(active()?.getAttribute("aria-label")).toBe("@Nova (Owner)");
+    expect(await press("Escape")).toBe(true);
+    await fill(editor, "@No");
+    expect(active()).toBeNull();
+    expect(await press("Tab")).toBe(false);
+    await fill(editor, "");
+    await fill(editor, "@All c");
+    expect(active()?.getAttribute("aria-label")).toBe("All companions");
+    expect(await press("Tab")).toBe(true);
+    expect(editor.value).toBe("@All companions ");
+    await fill(editor, "@nov");
+    expect(await press("Enter")).toBe(true);
+    expect(editor.value).toBe("@Nova (Owner) ");
+    expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+  });
+  it("orders the live mention menu by conversation and sends the selected matching member without a broadcast", async () => {
+    const f = setup();
+    const guest = create(wire.PartnerNetworkActorSchema, { id: "guest", kind: "human", name: "Allan", state: "joined" });
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, {
+      snapshot: { room: { ...room, allowMentionAllPartners: true, assistantId: "assistant", members: [...room.members, guest] },
+        messages: [{ id: "m", sequence: 1n, authorId: "guest", authorName: "Allan", text: "Ready?" }] }
+    }));
+    const { element } = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const editor = element.querySelector("textarea")!;
+    const menu = () => [...editor.closest("form")!.querySelectorAll("details[open] button")].map(node => node.getAttribute("aria-label"));
+    await fill(editor, "@");
+    expect(menu()).toEqual(["@Allan", "@Joko", "@Nova (Owner)", "All companions", "Everyone"]);
+    await fill(editor, "@all");
+    expect(menu()).toEqual(["@Allan", "All companions"]);
+    await act(async () => { button("@Allan", element).click(); await settle(); });
+    expect(editor.value).toBe("@Allan ");
+    await act(async () => { button("Send", element).click(); await settle(); });
+    expect(f.api.sendPartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ mentions: ["guest"], mentionAll: false, mentionAllPartners: false });
+  });
   it("keeps a picked recipient when resubmitting an unchanged message whose text also names an audience", async () => {
     const f = setup();
     const member = create(wire.PartnerNetworkActorSchema, { id: "person", name: "all", kind: "human", state: "joined" });

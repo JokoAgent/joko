@@ -53,6 +53,8 @@ message PartnerNetworkThreadPreview {
   string latest_reply_id = 3;
   string author_name = 4;
   string text = 5;
+  // Room-local identity of the projected reply. Older hosts supply only a label.
+  optional string author_id = 6;
 }
 // Reader state belongs to the room authority and is shared by the reader's devices.
 message PartnerNetworkThread {
