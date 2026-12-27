@@ -5,7 +5,7 @@ import { projectPartnerSessionTaskReceipt, type PartnerSessionTaskReceiptView } 
 import { assistantStreamAttempt, codexSamplingInterruptedMessageId, isAssistantStreamBlock } from "@joko/contracts";
 import { codexRetryProgressKind, type RetryChangedEvent } from "@joko/contracts";
 import { mobileInputSummary, mobileVisibleSelectionQuoteText } from "./mobile-composer-document";
-import { sessionHistoryDisplayInput, taskParticipantDisplayName } from "@joko/contracts";
+import { readTaskMessageSource, sessionHistoryDisplayInput, taskParticipantDisplayName } from "@joko/contracts";
 import { normalizeMobileReplyQuote, type MobilePartnerReplyQuote, normalizeMobileTodoQuote, type MobilePartnerTodoQuote } from './mobile-composer-document';
 import { mobileTimelineContent, mobileTimelineContentSourceKey, mobileTimelineToolMediaEvents } from "./mobile-timeline-content";
 import { projectMobileToolCall, mobileToolCallScopeKey, mobileToolCallCompleted, type MobileToolCallView } from "./mobile-tool-call";
@@ -697,8 +697,7 @@ function taskMessageOrigin(event: Event): TaskMessageOrigin | undefined {
   const payload = event.payload?.kind;
   if (payload?.case !== "messageStarted" || payload.value.role !== MessageRole.USER || !payload.value.userInputAccepted) return undefined;
   const origin = payload.value.taskMessageOrigin;
-  if (!origin || !PARTNER_ID.test(origin.senderSessionId) || origin.senderPartnerId !== undefined && !PARTNER_ID.test(origin.senderPartnerId)
-    || (origin.senderPartnerId === undefined) !== (origin.senderPartnerName === undefined)
+  if (!origin || !readTaskMessageSource(origin)
     || [origin.senderSessionTitle, origin.senderPartnerName].some(text => text !== undefined && (text.length > 256 || FORBIDDEN_INLINE.test(text)))) return undefined;
   return origin;
 }

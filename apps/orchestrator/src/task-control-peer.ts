@@ -5,7 +5,7 @@ import {
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
   type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
   type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime,
-  type TaskControlPeerDelete, type TaskControlPeerDeletePreview
+  type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
@@ -15,7 +15,7 @@ import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./t
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" } | RuntimeCommand>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -31,6 +31,11 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
+  message?: {
+    assertCurrent(): void;
+    prepare(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<string>;
+    deliver(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<TaskControlPeerMessageReceipt>;
+  };
   deletion?: {
     assertCurrent(): void;
     preview(id: string, input: TaskControlPeerDelete, signal?: AbortSignal): Promise<TaskControlPeerDeletePreview>;
@@ -108,12 +113,22 @@ function validRewind(input: TaskControlPeerRewind): boolean {
       || input.action.case === "confirm" && uuid.test(input.action.value));
 }
 
+function validMessage(input: TaskControlPeerMessage) {
+  const { action } = input;
+  return !input.$unknown?.length && /^[a-f0-9]{64}$/u.test(input.ownerScope) && /^[a-f0-9]{64}$/u.test(input.messageDigest)
+    && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(input.senderSessionId) && localTask(input.senderSessionId)
+    && (action.case === "prepare" && action.value || action.case === "deliver" && !action.value.$unknown?.length
+      && uuid.test(action.value.token) && action.value.message.length <= requestLimit
+      && !!action.value.message.trim() && !action.value.message.includes("\0"));
+}
+
 function validRequest(request: TaskControlPeerRequest): request is TaskControlPeerRequest & { change: PeerTaskCommand } {
   const { sessionId, change } = request;
   return !request.$unknown?.length && uuid.test(request.requestId) && localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
       || change.case === "fork" && validFork(change.value)
       || change.case === "rewind" && validRewind(change.value)
+      || change.case === "sendMessage" && validMessage(change.value)
       || change.case === "deleteTask" && !change.value.$unknown?.length && /^[a-f0-9]{64}$/u.test(change.value.ownerScope)
         && (change.value.action.case === "preview" && change.value.action.value
           || change.value.action.case === "confirm" && uuid.test(change.value.action.value))
@@ -136,6 +151,13 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
       ? result.case === "deletePreview" && !result.value.$unknown?.length && uuid.test(result.value.token)
         && result.value.title.length <= 8192 && !result.value.title.includes("\0")
       : result.case === "deletedSessionId" && result.value === request.sessionId;
+  }
+  if (request.change.case === "sendMessage") {
+    if (request.change.value.action.case === "prepare") return result.case === "messageToken" && uuid.test(result.value);
+    return result.case === "queuedMessage" && !result.value.$unknown?.length && result.value.sessionId === request.sessionId
+      && identifier(result.value.queueItemId, 512) && identifier(result.value.backendId, 256)
+      && result.value.title.length <= 8192 && !result.value.title.includes("\0")
+      && (result.value.lastUserSendAtMs === undefined || result.value.lastUserSendAtMs <= 8_640_000_000_000_000n);
   }
   if (request.change.case === "rewind") {
     const action = request.change.value;
@@ -177,6 +199,7 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       const request = create(TaskControlPeerRequestSchema, { requestId: randomUUID(), sessionId: id, change });
       if (!validRequest(request)) throw new TaskControlError("INVALID_ARGS");
       const requestBytes = toBinary(TaskControlPeerRequestSchema, request);
+      if (requestBytes.byteLength > requestLimit) throw new TaskControlError("INVALID_ARGS");
       const timeout = AbortSignal.timeout(30_000);
       const active = signal ? AbortSignal.any([signal, timeout]) : timeout;
       try { authority.assertCurrent(required); active.throwIfAborted(); }
@@ -226,6 +249,21 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
         const result = await send(id, { case: "fork", value }, signal);
         if (result.case !== "forked") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
+      },
+      message: {
+        assertCurrent,
+        async prepare(id, value, signal) {
+          if (value.action.case !== "prepare") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "sendMessage", value }, signal);
+          if (result.case !== "messageToken") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
+        },
+        async deliver(id, value, signal) {
+          if (value.action.case !== "deliver") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "sendMessage", value }, signal);
+          if (result.case !== "queuedMessage") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
+        }
       },
       deletion: {
         assertCurrent,

@@ -5,6 +5,7 @@ import {
   useWindowDimensions, View, type FlatListProps, type NativeScrollEvent
 } from "react-native";
 import { AppState } from "./mobile-app-state";
+import { pairedTaskMessageLabel, readTaskMessageSource } from "@joko/contracts";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
@@ -8706,6 +8707,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const importBoundary = item.externalHistoryImportBoundary && sessionImportBoundaryCopy(locale, item.externalHistoryImportBoundary);
         const receiptChild = taskReceipt?.taskSessionId;
         const taskSource = item.taskMessageOrigin;
+        const pairedSource = taskSource?.senderDeviceId ? readTaskMessageSource(taskSource) : undefined;
         const sourceName = taskSource?.senderPartnerName?.trim() || taskSource?.senderSessionTitle?.trim();
         const sourceLabel = taskSource && (sourceName ? mobileMessage(locale, taskSource.senderPartnerName?.trim()
           ? "task.messageSourcePartner" : "task.messageSourceNamed", { name: sourceName }) : mobileMessage(locale, "task.messageSource"));
@@ -8766,7 +8768,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           testID="message.automationOrigin">{item.automationOrigin.scheduleName
             ? mobileMessage(locale, "task.automationSourceNamed", { name: item.automationOrigin.scheduleName })
             : mobileMessage(locale, "task.automationSource")}</Text>}
-        {taskSource && !item.collaboration && <Pressable accessibilityRole="button" accessibilityLabel={sourceLabel || ""}
+        {pairedSource && !item.collaboration && <Text style={[styles.caption, { color: colors.muted }]}>
+          {pairedTaskMessageLabel(pairedSource, locale === "zh-CN")}
+        </Text>}
+        {taskSource && !taskSource.senderDeviceId && !item.collaboration && <Pressable accessibilityRole="button" accessibilityLabel={sourceLabel || ""}
           disabled={state.status !== "connected" || state.busy || attachmentBusy || voice.busy || navigationBusy
             || taskSource.senderSessionId === state.selectedId}
           onPress={() => { requestTaskHomeNavigation({ kind: "session", sessionId: taskSource.senderSessionId }, drawerMountedRef.current); }}

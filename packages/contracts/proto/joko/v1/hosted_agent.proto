@@ -76,6 +76,7 @@ message TaskControlPeerRequest {
     bool read_runtime = 11;
     TaskControlPeerRuntimePatch set_runtime = 12;
     TaskControlPeerDelete delete_task = 13;
+    TaskControlPeerMessage send_message = 14;
   }
 }
 
@@ -90,6 +91,8 @@ message TaskControlPeerReceipt {
     TaskControlPeerRuntime runtime = 7;
     TaskControlPeerDeletePreview delete_preview = 8;
     string deleted_session_id = 9;
+    string message_token = 10;
+    TaskControlPeerMessageReceipt queued_message = 11;
   }
 }
 
@@ -161,6 +164,35 @@ message TaskControlPeerDeletePreview {
   string title = 2;
   uint32 dependent_side_chats = 3;
   bool release_worktree = 4;
+}
+
+// Probe an existing task before releasing the text. A token binds this
+// route, controller, sender, target and content to one queue admission.
+// The receiver derives the sending device from its authenticated port.
+message TaskControlPeerMessage {
+  string owner_scope = 1;
+  string sender_session_id = 2;
+  string message_digest = 3;
+  bool group_reply_unavailable = 4;
+  oneof action {
+    bool prepare = 5;
+    TaskControlPeerMessageBody deliver = 6;
+  }
+}
+
+message TaskControlPeerMessageBody {
+  string token = 1;
+  string message = 2;
+}
+
+message TaskControlPeerMessageReceipt {
+  string session_id = 1;
+  string queue_item_id = 2;
+  string backend_id = 3;
+  string title = 4;
+  optional uint64 last_user_send_at_ms = 5;
+  bool queued = 6;
+  bool was_active = 7;
 }
 
 message TaskControlPeerChange {

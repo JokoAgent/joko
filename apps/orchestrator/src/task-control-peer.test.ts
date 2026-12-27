@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
-  TaskControlPeerDeleteSchema,
+  TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
@@ -68,6 +68,23 @@ it("rejects malformed, crossed or revoked deletion requests and unrelated deleti
   f.revoke();
   await expect(remote.confirm("task", confirm)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the task control envelope bounded and verifies the target before returning a message queue receipt", async () => {
+  const f = route(), remote = f.open().message!;
+  const base = { ownerScope: "a".repeat(64), senderSessionId: "source", messageDigest: "b".repeat(64) };
+  const prepare = create(TaskControlPeerMessageSchema, { ...base, action: { case: "prepare", value: true } });
+  const token = randomUUID();
+  const send = (message: string) => remote.deliver("target", create(TaskControlPeerMessageSchema,
+    { ...base, action: { case: "deliver", value: { token, message } } }));
+  await expect(remote.deliver("target", prepare)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("文".repeat(16_384))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).not.toHaveBeenCalled();
+  f.response.mockImplementation(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: { case: "queuedMessage", value: { sessionId: "other", queueItemId: "queued", backendId: "pi" } }
+  })));
+  await expect(send("Deliver once")).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
 });
 
 it("requires a live remote control route, independent of history, generic agent and local desktop rights", () => {

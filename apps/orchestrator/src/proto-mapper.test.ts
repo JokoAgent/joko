@@ -214,6 +214,21 @@ describe("proto mapper", () => {
       expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
     }
   });
+  it("preserves paired task and group reply restrictions without accepting a forged local identity", () => {
+    const taskMessageOrigin = { senderSessionId: "source", senderDeviceId: "paired", replyUnavailable: true as const, groupReplyUnavailable: true as const };
+    const event: PersistedEvent = { id: "handoff", sequence: 1n, globalCursor: 9n, revision: 1n, emittedAt: 1_000,
+      backendId: "backend", targetId: "target", sessionId: "recipient", generation: 1, traceId: "handoff", runId: "run",
+      payload: { type: "message_complete", role: "user", blocks: [], acceptedInput: { text: "Literal user body", images: [], files: [], mentions: [], disposition: "prompt" }, taskMessageOrigin } };
+    const proto = fromBinary(EventSchema, toBinary(EventSchema, toProtoEvent(event)));
+    expect(fromProtoEvent(proto).payload).toMatchObject({ taskMessageOrigin, acceptedInput: { text: "Literal user body" } });
+    if (proto.payload?.kind.case !== "messageStarted") throw new Error("Missing sender.");
+    const source = proto.payload.kind.value.taskMessageOrigin!;
+    for (const extra of [{ senderDeviceId: "local" }, { senderDeviceId: "peer::other" }, { senderSessionId: "other::task" },
+      { senderPartnerId: "partner", senderPartnerName: "Local partner" }, { senderSessionTitle: "Local task" }, { replyUnavailable: false }]) {
+      proto.payload.kind.value.taskMessageOrigin = { ...source, ...extra };
+      expect(() => fromProtoEvent(proto)).toThrow(ProtoMappingError);
+    }
+  });
   it("round-trips canonical worker reports and rejects native echoes claiming report provenance", () => {
     const collaborationReportOrigin = { goalId: "goal", workerId: "worker", leadSessionId: "lead", workerSessionId: "worker-task", workerLabel: "Developer", body: "Done\nEvidence" };
     const event: PersistedEvent = { id: "report", sequence: 3n, globalCursor: 91n, revision: 3n, emittedAt: 1_000,

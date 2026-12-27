@@ -3,7 +3,7 @@ import type { ComponentProps, CSSProperties, JSX, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { partnerSessionTaskMessages, partnerSessionTaskReceiptLabel, type PartnerSessionTaskReceiptView } from "@joko/contracts";
-import { richAnswerText, splitRichAnswer, taskParticipantDisplayName } from "@joko/contracts";
+import { pairedTaskMessageLabel, richAnswerText, splitRichAnswer, taskParticipantDisplayName } from "@joko/contracts";
 import { RichAnswer } from "./RichAnswer.js";
 import { MemoryReadsFooter, useMemoryReads } from "./MemoryReadsFooter.js";
 import { WorkerDispatchFooter, useWorkerDispatches } from "./WorkerDispatchFooter.js";
@@ -1974,7 +1974,8 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
       || originalQuote.attachments?.[0]?.fileName || originalQuote.attachments?.[0]?.title || ''
     : quoted.excerpt : '';
   const participant = role === "user" && item.sharedTaskAuthor
-    ? taskParticipantDisplayName(item.sharedTaskAuthor, sessionId) ?? t("timeline.sharedParticipant") : undefined;
+    ? taskParticipantDisplayName(item.sharedTaskAuthor, sessionId) ?? t("timeline.sharedParticipant")
+    : role === "user" && item.pairedTaskMessageSource ? pairedTaskMessageLabel(item.pairedTaskMessageSource, locale === "zh-CN") : undefined;
   const roleLabel = role === "user" ? participant ?? t("timeline.you") : partner?.displayName ?? t("timeline.agent");
   const selectionActive = shareSelection !== undefined;
   const quoteBody = !searchOnly && !item.streaming && !item.samplingInterrupted && item.sourceEventId !== undefined

@@ -255,3 +255,4 @@ export * from "./extension-host-ui.js";
 export * from "./extension-live-screen.js";
 export * from "./gen/joko/v1/phone_diagnostics_pb.js";
 export * from "./mobile-diagnostic-journal.js";
+export * from "./task-message-source.js";

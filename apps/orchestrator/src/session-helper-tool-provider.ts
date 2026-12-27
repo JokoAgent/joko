@@ -51,6 +51,7 @@ import { SessionHelperError } from "./session-helper-error.js";
 import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
+import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
@@ -814,12 +815,12 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "send_to_session",
     "handoff",
-    "Send to an exact local task or create a visible task. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
+    "Send to an exact task or create a visible local task. For an existing task on an authorized computer use deviceId::sessionId and message only. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
       ...MODEL_LOCATION,
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 256 },
-      target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Local task ID, optionally prefixed with local::." },
+      target_session_id: { ...ID_SCHEMA, maxLength: 514, description: "Task ID, local::sessionId or deviceId::sessionId." },
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH },
       title: { type: "string", minLength: 1, maxLength: 120 },
       use_worktree: { type: "boolean" },
@@ -862,7 +863,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
     nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session"],
-    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime"],
+    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },
@@ -2854,12 +2855,18 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         catch { return reject(PeerFailure.RESULT_UNKNOWN); }
         return { case: "runtime", value: appliedRuntime(id, result) };
       }
+      if (change.case === "sendMessage") {
+        if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
+        return await receivePeerMessage(this.#store, host, id, change.value, origin, () => {
+          check(); this.#assertLocalControlTarget(host, id); this.#requireMutableTarget(id);
+        });
+      }
       if (change.case === "deleteTask") {
         if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
         const services = this.#taskDeletion?.();
         if (!services) return reject(PeerFailure.HOST_NOT_READY);
         return await receivePeerDeletion(this.#store, services.execute, id, change.value, origin,
-          check, () => this.#assertDeletionTarget(host, id));
+          check, () => this.#assertLocalControlTarget(host, id));
       }
       if (change.case === "fork") {
         if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
@@ -2994,7 +3001,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return { host, connection: owner.connection, assertCurrent };
   }
 
-  #assertDeletionTarget(host: HelperHost, id: string) {
+  #assertLocalControlTarget(host: HelperHost, id: string) {
     const target = this.#store.getSession(id);
     if (!host.isOwnerInboxToolTask?.(target) || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)
       || target.descriptor.worktree?.remote
@@ -3012,7 +3019,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const services = this.#taskDeletion?.();
     if (!services) throw new SessionHelperError("HOST_NOT_READY", "Task deletion is unavailable.");
     return deleteHelperTask(this.#store, services, this.#taskControl, device, id, caller.id, connection,
-      assertCurrent, () => this.#assertDeletionTarget(host, id), (request, check) => services.approve({
+      assertCurrent, () => this.#assertLocalControlTarget(host, id), (request, check) => services.approve({
         ...request, assertCurrent: check, queueId: context.inputQueueItem!.id,
         connectionId: connection.id, generation: caller.binding.generation
       }, signal), signal);
@@ -4275,8 +4282,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     // A qualified history result is never a local handoff authority, even
     // when the entire address happens to be an existing local task ID.
     if (targetAddress && targetAddress.device !== "local") {
-      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE",
+      assertKeys(input, ["target_session_id", "message"]);
+      if (!this.#taskControl) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE",
         "This task cannot send a reply to another computer. No message was sent. Leave the result in the current task.");
+      const { connection, assertCurrent } = this.#taskControlOwner(caller, context, signal);
+      return sendPeerMessage(this.#store, this.#taskControl, targetAddress.device, targetSessionId!, caller.id, message, connection, () => {
+        assertCurrent();
+        if (!this.#canSendTaskMessage(caller, undefined)) {
+          throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before sending to another computer.");
+        }
+      }, signal);
     }
     if (!this.#canSendTaskMessage(caller, targetSessionId)) {
       throw new SessionHelperError("NEEDS_OWNER_REQUEST", "This automatic follow-up cannot send a message to that task without an Owner request.");

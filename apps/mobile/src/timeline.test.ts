@@ -277,6 +277,16 @@ describe("mobile Timeline metadata events", () => {
     start.payload.kind.value.automationOrigin!.scheduleId = "";
     expect(timelineRows([start])[0]?.automationOrigin).toBeUndefined();
   });
+  it("keeps a paired group sender separate from a same-named local task and refuses forged partner metadata", () => {
+    const taskMessageOrigin = { senderSessionId: "source", senderDeviceId: "paired", replyUnavailable: true, groupReplyUnavailable: true };
+    const event = create(EventSchema, { eventId: "handoff", identity: { sessionId: "recipient" }, cursor: { generation: 1n, sequence: 5n },
+      payload: { kind: { case: "messageStarted", value: { messageId: "input", role: MessageRole.USER, userInputAccepted: true, taskMessageOrigin,
+        userInput: { parts: [{ content: { case: "text", value: "Message" } }] } } } } });
+    expect(timelineRows([event])).toMatchObject([{ text: "Message", taskMessageOrigin }]);
+    if (event.payload?.kind.case !== "messageStarted") throw new Error("Missing sender.");
+    event.payload.kind.value.taskMessageOrigin!.senderSessionTitle = "Local task";
+    expect(timelineRows([event])[0]?.taskMessageOrigin).toBeUndefined();
+  });
   it("retains typed task senders without changing literal user text or inferring provenance from JSON", () => {
     const taskMessageOrigin = { senderSessionId: "source", senderSessionTitle: "Source title", senderPartnerId: "partner", senderPartnerName: "Partner name" };
     const event = create(EventSchema, { eventId: "handoff", identity: { sessionId: "recipient" }, cursor: { generation: 1n, sequence: 5n },

@@ -1,5 +1,7 @@
 import { Buffer } from "node:buffer";
+import { readTaskMessageSource } from "@joko/contracts";
 import { imageAnnotationNote } from "./image-annotation-note.js";
+import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { ProjectCheckoutTurn, supportsProjectCheckout, type ProjectReadTools } from "./session-project-checkout.js";
@@ -5374,10 +5376,11 @@ export class SessionHost {
     }
     if (input.taskMessageOrigin !== undefined) {
       const origin = readTaskMessageOrigin(input.taskMessageOrigin)!;
-      if (input.source !== "system" || origin.senderSessionId !== input.originSessionId
+      if (input.source !== "system" || (origin.senderDeviceId ? input.originSessionId !== undefined : origin.senderSessionId !== input.originSessionId)
         || input.collaborationReportOrigin !== undefined || input.partnerPrivateOrigin !== undefined) {
         throw new StoreError("Task message provenance requires its original system handoff.");
       }
+      if (origin.senderDeviceId) consumePeerMessage(input.taskMessageOrigin, input.sessionId, input.operationId, input.prompt.text);
     }
     if (input.collaborationReportOrigin !== undefined) {
       const report = readCollaborationReportOrigin(input.collaborationReportOrigin)!;
@@ -20194,6 +20197,16 @@ export class SessionHost {
         throw inputCapabilityError("PROTECTED_INPUT_UNSUPPORTED", "This Backend cannot protect a Telegram input in native history.");
       }
       let dispatchBody = this.resolveSessionReferencesForDispatch(sessionId, originalPrompt);
+      const source = this.taskServiceInputOrigin(sessionId, item.operationId);
+      if (source?.senderDeviceId) {
+        const zh = persistedLocale(this.#store) === "zh-CN";
+        const note = source.groupReplyUnavailable
+          ? zh ? "消息来自另一台电脑上的群内部任务。无法直接回复原群，请将结果留在当前任务中。"
+            : "This message came from a group task on another computer. You cannot reply directly to that group. Leave the result in this task."
+          : zh ? "消息来自另一台电脑上的任务。该消息未授予回复权限，请将结果留在当前任务中，供对方读取。"
+            : "This message came from a task on another computer. It does not grant reply access. Leave the result in this task for the sender to read.";
+        dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
+      }
       if (item.body.todoQuote) {
         if (!this.#resolvePartnerTodoQuote) throw inputCapabilityError('INPUT_PARTNER_TODO_UNAVAILABLE', 'Partner Todo quotes are unavailable.');
         const prefix = `${this.#resolvePartnerTodoQuote(sessionId, item.body.todoQuote)}\n\n`;
@@ -24242,7 +24255,8 @@ export class SessionHost {
     if (operation?.kind !== "service_send_input" || !isRecord(operation.body)
       || operation.body["source"] !== "system" || operation.body["sessionId"] !== sessionId) return undefined;
     const origin = readTaskMessageOrigin(operation.body["taskMessageOrigin"]);
-    if (origin && origin.senderSessionId !== operation.body["originSessionId"]) throw new StoreError("The task message source changed.");
+    if (origin && (origin.senderDeviceId ? operation.body["originSessionId"] !== undefined || !/^peer-message-[a-f0-9]{64}$/u.test(operationId)
+      : origin.senderSessionId !== operation.body["originSessionId"])) throw new StoreError("The task message source changed.");
     return origin;
   }
 
@@ -24925,16 +24939,9 @@ function readCollaborationReportOrigin(value: unknown): CollaborationReportOrigi
 
 function readTaskMessageOrigin(value: unknown): TaskMessageOrigin | undefined {
   if (value === undefined) return undefined;
-  const fields = ["senderSessionId", "senderSessionTitle", "senderPartnerId", "senderPartnerName"];
-  if (!isRecord(value) || Object.keys(value).some(key => !fields.includes(key))
-    || typeof value["senderSessionId"] !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value["senderSessionId"])
-    || value["senderPartnerId"] !== undefined && (typeof value["senderPartnerId"] !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value["senderPartnerId"]))
-    || (value["senderPartnerId"] === undefined) !== (value["senderPartnerName"] === undefined)
-    || ["senderSessionTitle", "senderPartnerName"].some(key => value[key] !== undefined && (typeof value[key] !== "string"
-      || value[key].length > 256 || /[\u0000-\u001f\u007f]/u.test(value[key])))) throw new StoreError("Task message provenance is invalid.");
-  return { senderSessionId: value["senderSessionId"] as string,
-    ...(value["senderSessionTitle"] === undefined ? {} : { senderSessionTitle: value["senderSessionTitle"] as string }),
-    ...(value["senderPartnerId"] === undefined ? {} : { senderPartnerId: value["senderPartnerId"] as string, senderPartnerName: value["senderPartnerName"] as string }) };
+  const source = readTaskMessageSource(value);
+  if (!source) throw new StoreError("Task message provenance is invalid.");
+  return source;
 }
 
 function promptInputMessageBlocks(input: PromptInput): readonly MessageBlock[] {

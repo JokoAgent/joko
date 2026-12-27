@@ -161,7 +161,8 @@ export function requiresNativeRootCall(tool: {
     try { args = JSON.parse(args) as unknown; } catch { return false; }
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  const sessionId = (args as Record<string, unknown>)["session_id"];
+  const field = action.trim() === "send_to_session" ? "target_session_id" : "session_id";
+  const sessionId = (args as Record<string, unknown>)[field];
   if (typeof sessionId !== "string") return false;
   const split = sessionId.indexOf("::");
   return split > 0 && sessionId.slice(0, split).trim() !== "local";

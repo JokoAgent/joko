@@ -1041,6 +1041,19 @@ describe("incremental event projection", () => {
     }]);
   });
 
+  it("shows cross-computer reply limits only for accepted paired inputs and preserves the exact user body", () => {
+    const taskMessageOrigin = { senderSessionId: "source", senderDeviceId: "paired", replyUnavailable: true, groupReplyUnavailable: true };
+    const project = (userInputAccepted: boolean, source = taskMessageOrigin) => {
+      const event = create(EventSchema, { eventId: "handoff", identity: { sessionId: "task" }, cursor: { generation: 1n, sequence: 1n },
+        payload: { kind: { case: "messageStarted", value: { messageId: "request", role: MessageRole.USER,
+          taskMessageOrigin: source, userInputAccepted, userInput: { parts: [{ content: { case: "text", value: "Literal message" } }] } } } } });
+      return mapSnapshot(create(SnapshotSchema, { generation: 1n, timeline: [event] })).timelineBySession.get("task")![0]!;
+    };
+    expect(project(true)).toMatchObject({ text: "Literal message", pairedTaskMessageSource: taskMessageOrigin, historyRewindExcluded: true });
+    expect(project(false).pairedTaskMessageSource).toBeUndefined();
+    expect(project(true, { ...taskMessageOrigin, senderDeviceId: "local" }).pairedTaskMessageSource).toBeUndefined();
+  });
+
   it("projects only complete imported Codex replies without changing canonical input or upgrading delivery", () => {
     const wrap = (text: string) => "<send_user_message_question_reply>\n" + text + "\n</send_user_message_question_reply>";
     const reply = wrap(JSON.stringify([{ question: "First\npart", answer: "Yes" }, { question: "Second", answer: "" }]));

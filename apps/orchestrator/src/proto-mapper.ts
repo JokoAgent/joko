@@ -3,7 +3,7 @@ import { modelTokenPricesAt } from "@joko/core";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { protoModelPrice, toProtoModelReferenceTariff } from "./model-pricing-projection.js";
 import { posix } from "node:path";
-import { codexSamplingInterruptedMessageId, encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
+import { codexSamplingInterruptedMessageId, encodeModelSpeed, decodeModelSpeed, readTaskMessageSource } from "@joko/contracts";
 import {
   ActorKind,
   ArtifactKind,
@@ -4934,17 +4934,10 @@ function safeNumber(value: bigint, fieldPath: string): number {
   return Number(value);
 }
 
-function fromProtoTaskMessageOrigin(value: { readonly senderSessionId: string; readonly senderSessionTitle?: string; readonly senderPartnerId?: string;
-  readonly senderPartnerName?: string }): NonNullable<Extract<EventPayload, { type: "message_complete" }>["taskMessageOrigin"]> {
-  const { senderSessionId, senderSessionTitle, senderPartnerId, senderPartnerName } = value;
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(senderSessionId)
-    || senderPartnerId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(senderPartnerId)
-    || (senderPartnerId === undefined) !== (senderPartnerName === undefined)
-    || [senderSessionTitle, senderPartnerName].some(text => text !== undefined && (text.length > 256 || /[\u0000-\u001f\u007f]/u.test(text)))) {
-    throw new ProtoMappingError("invalid_argument", "event.payload.task_message_origin", "The sender snapshot is invalid.");
-  }
-  return { senderSessionId, ...(senderSessionTitle === undefined ? {} : { senderSessionTitle }),
-    ...(senderPartnerId === undefined ? {} : { senderPartnerId, senderPartnerName }) };
+function fromProtoTaskMessageOrigin(value: unknown): NonNullable<Extract<EventPayload, { type: "message_complete" }>["taskMessageOrigin"]> {
+  const source = readTaskMessageSource(value);
+  if (!source) throw new ProtoMappingError("invalid_argument", "event.payload.task_message_origin", "The sender snapshot is invalid.");
+  return source;
 }
 
 function fromProtoCollaborationReportOrigin(value: { readonly goalId: string; readonly workerId: string; readonly leadSessionId: string;

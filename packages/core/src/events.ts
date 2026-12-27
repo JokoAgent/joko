@@ -160,6 +160,10 @@ export interface TaskMessageOrigin {
   readonly senderSessionTitle?: string;
   readonly senderPartnerId?: string;
   readonly senderPartnerName?: string;
+  /** Authenticated sending device. Never navigate this source as a local task. */
+  readonly senderDeviceId?: string;
+  readonly replyUnavailable?: true;
+  readonly groupReplyUnavailable?: true;
 }
 
 export interface RuntimeHandoffMetrics {

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerRewindSchema, type TaskControlPeerRewind } from "@joko/contracts";
+import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
+  type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1198,6 +1199,77 @@ describe("SessionHelperToolBridgeProvider", () => {
     } });
     expect(queued.body.text).toBe("Visible message");
   });
+  it("probes before disclosing a paired message, binds its exact body and group source and never borrows a local sender", async () => {
+    const here = fixture(), there = fixture(undefined, undefined, "pi");
+    const connection = here.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+      route: new AbortController().signal };
+    const host = { ...here.hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    here.store.runOperation({ id: "group-source", kind: "create_group_assistant_session", body: { serviceKind: "group_assistant" } },
+      () => ({ sessionId: "session-b" }));
+    const receive = (id: string, value: TaskControlPeerMessage, source: PeerTaskOrigin = origin) =>
+      there.provider.executeRemoteTaskChange(id, { case: "sendMessage", value }, vi.fn(), source);
+    const prepare = vi.fn(async (id: string, value: TaskControlPeerMessage) => {
+      const result = await receive(id, value);
+      if (result.case !== "messageToken") throw new TaskControlError("PRECONDITION_FAILED");
+      return result.value;
+    });
+    const deliver = vi.fn(async (id: string, value: TaskControlPeerMessage) => {
+      const result = await receive(id, value);
+      if (result.case !== "queuedMessage") throw new TaskControlError("PRECONDITION_FAILED");
+      return result.value;
+    });
+    const check = vi.fn();
+    const taskControl = vi.fn(() => ({ apply: vi.fn(), message: { assertCurrent: check, prepare, deliver } }));
+    const provider = new SessionHelperToolBridgeProvider({ store: here.store, host: () => host as unknown as SessionHost, taskControl });
+    const args = { target_session_id: "away::session-a", message: "Only disclose this after approval" };
+    const send = (extra = {}, owner: BridgeToolCallContext = input) => callNested(provider, "send_to_session", { ...args, ...extra }, owner);
+    expect(errorData(await send({}, { ...input, assertNativeRoot: undefined }))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(errorData(await send({ group_reply_unavailable: true }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await send({ title: "Not a creation" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(prepare).not.toHaveBeenCalled();
+    prepare.mockImplementationOnce(async () => { throw new TaskControlError("REMOTE_RESULT_UNKNOWN"); });
+    expect(errorData(await send())).toMatchObject({ errorCode: "REMOTE_UNSUPPORTED" });
+    prepare.mockImplementationOnce(async () => {
+      check.mockImplementationOnce(() => { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); });
+      return "revoked";
+    });
+    expect(errorData(await send())).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(deliver).not.toHaveBeenCalled();
+    const rejected = { case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED };
+    deliver.mockImplementationOnce(async (id, value) => {
+      if (value.action.case !== "deliver") throw new Error("Missing message.");
+      const changed = create(TaskControlPeerMessageSchema, { ...value,
+        action: { case: "deliver", value: { ...value.action.value, message: "Edited" } } });
+      expect(await receive(id, changed)).toEqual(rejected);
+      expect(await receive(id, value)).toEqual(rejected);
+      throw new TaskControlError("PRECONDITION_FAILED");
+    });
+    expect(errorData(await send())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(there.hostState.enqueueServiceInput).not.toHaveBeenCalled();
+    const result = resultData(await send());
+    expect(result).toMatchObject({ target_session_id: "away::session-a", reply_access_note: expect.stringContaining("get_chat_history") });
+    expect(JSON.stringify(prepare.mock.calls)).not.toContain(args.message);
+    const [id, request] = deliver.mock.calls.at(-1)!;
+    expect(await receive(id, request)).toEqual(rejected);
+    expect(there.hostState.enqueueServiceInput).toHaveBeenCalledTimes(1);
+    const [entry] = there.hostState.enqueueServiceInput.mock.calls[0]!;
+    expect(entry).not.toHaveProperty("originSessionId");
+    expect(entry).toMatchObject({ sessionId: id, source: "system", prompt: { text: args.message },
+      taskMessageOrigin: { senderSessionId: "session-b", senderDeviceId: "desktop", groupReplyUnavailable: true, replyUnavailable: true } });
+    const backend = there.store.getBackend("backend-a").descriptor;
+    there.store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("input.text", { key: "input.text", supported: true }) });
+    const sessions = new SessionHost(there.store, new ArtifactStore({ rootDirectory: join(there.roots.base, "artifacts"),
+      repository: new OperationalArtifactRepository(there.store), ingestRoots: [] }), []);
+    try {
+      expect(() => sessions.enqueueServiceInput({ ...entry, taskMessageOrigin: { ...entry.taskMessageOrigin! } })).toThrow(/grant changed/u);
+      expect(() => sessions.enqueueServiceInput({ ...entry, originSessionId: "session-b" })).toThrow(/original system handoff/u);
+    } finally { await sessions.dispose(); }
+    expect(here.hostState.enqueueServiceInput).not.toHaveBeenCalled();
+  });
+
   it("keeps unavailable remote task replies here without resolving a qualified address in the local store", async () => {
     const { store, provider, hostState } = fixture();
     const other = "peer::session-b";

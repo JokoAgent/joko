@@ -1,0 +1,40 @@
+/** A message sender identifies a source. It conveys no navigation or
+ * execution authority. Paired sources are never local partner links. */
+export interface TaskMessageSource {
+  readonly senderSessionId: string;
+  readonly senderSessionTitle?: string;
+  readonly senderPartnerId?: string;
+  readonly senderPartnerName?: string;
+  readonly senderDeviceId?: string;
+  readonly replyUnavailable?: true;
+  readonly groupReplyUnavailable?: true;
+}
+
+const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value);
+const label = (value: unknown): value is string => typeof value === "string" && value.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(value);
+
+export function readTaskMessageSource(input: unknown): TaskMessageSource | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const { senderSessionId, senderSessionTitle, senderPartnerId, senderPartnerName, senderDeviceId, replyUnavailable,
+    groupReplyUnavailable, $typeName, $unknown, ...extra } = input as Record<string, unknown>;
+  if (!id(senderSessionId) || Object.keys(extra).length || $typeName !== undefined && $typeName !== "joko.v1.TaskMessageOrigin"
+    || $unknown !== undefined && (!Array.isArray($unknown) || $unknown.length)) return;
+  if (senderDeviceId !== undefined || replyUnavailable !== undefined || groupReplyUnavailable !== undefined) {
+    if (!id(senderDeviceId) || senderDeviceId === "local" || senderDeviceId.includes("::") || senderSessionId.includes("::")
+      || senderPartnerId !== undefined || senderPartnerName !== undefined || senderSessionTitle !== undefined
+      || replyUnavailable !== true || groupReplyUnavailable !== undefined && groupReplyUnavailable !== true) return;
+    return { senderSessionId, senderDeviceId, replyUnavailable: true,
+      ...(groupReplyUnavailable === true && { groupReplyUnavailable: true as const }) };
+  }
+  if (senderSessionTitle !== undefined && !label(senderSessionTitle)
+    || senderPartnerId !== undefined && !id(senderPartnerId) || senderPartnerName !== undefined && !label(senderPartnerName)
+    || (senderPartnerId === undefined) !== (senderPartnerName === undefined)) return;
+  return { senderSessionId, ...(senderSessionTitle !== undefined && { senderSessionTitle }),
+    ...(senderPartnerId !== undefined && senderPartnerName !== undefined && { senderPartnerId, senderPartnerName }) };
+}
+
+export function pairedTaskMessageLabel(source: TaskMessageSource, zh: boolean): string | undefined {
+  if (!source.senderDeviceId) return;
+  if (source.groupReplyUnavailable) return zh ? "来自另一台电脑的群任务，无法回复原群" : "Group task on another computer · Replies to the group unavailable";
+  return zh ? "来自另一台电脑的任务，未授权回传" : "Task on another computer · Reply access unavailable";
+}

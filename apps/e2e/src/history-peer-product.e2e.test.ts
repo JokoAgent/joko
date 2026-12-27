@@ -543,6 +543,77 @@ it.each(["local", "paired"])("requires the original device every time before a r
   } finally { await Promise.all([fixture.close(), remote?.close()]); }
 });
 
+it("sends a bounded ordinary Pi handoff to another computer with its original source and no return grant", { timeout: 150_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  const targets: string[] = [];
+  const prompts: string[] = [];
+  const message = "Inspect the draft on that computer.";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      const id = targets[replies.length];
+      return id ? tool("send_to_session", { target_session_id: id, message }) : { kind: "text", text: "Read the result on its original computer." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {
+      prompts.push(JSON.stringify(request.body["messages"]));
+      return { kind: "text", text: "I left the result in this task." };
+    } });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      const caller = await createTask(owner, "Sender"), untouched = await createTask(owner, sameTitle);
+      const first = await createTask(writer, sameTitle), late = await createTask(writer, "Private late result");
+      const q = (id: string) => peer.deviceId + "::" + id;
+      targets.push(q("missing"), q(first), q(late), q(first));
+      const controller = local.application.store, store = target.application.store;
+      const peers = local.application.devicePeers!;
+      const dispatch = peers.dispatch.bind(peers);
+      const issued: string[] = [];
+      vi.spyOn(peers, "dispatch").mockImplementation(async (authority, input) => {
+        const reply = await dispatch(authority, input);
+        if (input.capability === "task_control") {
+          issued.push(input.requestId!);
+          if (store.listQueueItems({ sessionId: late }).length) await setPeerAccess(owner, create(OperationMutationSchema, {
+            payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } }
+          }));
+        }
+        return reply;
+      });
+      await runHistoryPrompt(owner, caller, "Send the requests to my other computer and check the queue receipts.");
+      expect(replies).toMatchObject([
+        { ok: false, errorCode: "NOT_FOUND" },
+        { ok: true, data: { target_session_id: q(first), target_device_id: peer.deviceId, target_title: sameTitle,
+          reply_access: "remote_control_off", reply_access_note: expect.stringContaining("get_chat_history"),
+          queued_message_id: store.listQueueItems({ sessionId: first })[0]?.id } },
+        { ok: false, errorCode: "DELIVERY_UNKNOWN" },
+        { ok: false, errorCode: "REMOTE_DISABLED" }
+      ]);
+      expect(issued).toHaveLength(5);
+      expect(new Set(issued).size).toBe(5);
+      expect(JSON.stringify(replies)).not.toContain("Private late result");
+      expect(controller.listRuns({ sessionId: untouched })).toEqual([]);
+      for (const id of [first, late]) {
+        await waitFor(async () => store.listRuns({ sessionId: id }), rows => rows[0]?.descriptor.state === "completed", "the remote Pi turn", 35_000);
+        expect(store.listRuns({ sessionId: id })).toHaveLength(1);
+        const [item] = store.listQueueItems({ sessionId: id });
+        expect(item!.body.text).toBe(message);
+        expect(target.application.sessionHost.isOwnerRunInput(item!)).toBe(false);
+        const op = store.getOperation(item!.operationId);
+        expect(op.connectionId).toBeUndefined();
+        expect(op.body).not.toHaveProperty("originSessionId");
+        const taskMessageOrigin = { senderSessionId: caller, senderDeviceId: owner.deviceId, replyUnavailable: true };
+        expect(op.body).toMatchObject({ taskMessageOrigin });
+        const user = store.listEvents({ sessionId: id, messageCompleteOnly: true })
+          .find(row => row.payload.type === "message_complete" && row.payload.role === "user");
+        expect(user?.payload).toMatchObject({ taskMessageOrigin, acceptedInput: { text: message }, blocks: [{ kind: "text", text: message }] });
+      }
+      expect(prompts).toHaveLength(2);
+      for (const prompt of prompts) expect(prompt).toContain("Leave the result in this task");
+    });
+  } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
 it("confirms every local and paired Pi task deletion on the original device and never retries a lost reply", { timeout: 150_000 }, async () => {
   const replies: HistoryResult[] = [];
   const targets: string[] = [];

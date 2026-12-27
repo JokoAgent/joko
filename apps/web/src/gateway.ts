@@ -1,5 +1,5 @@
 import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
-import { allowsModelRoute, sessionHistoryDisplayInput } from "@joko/contracts";
+import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
@@ -15743,6 +15743,7 @@ function projectTimelineEvent(
       const userInput = kind.value.role === 1 ? sessionHistoryDisplayInput(kind.value) : undefined;
       const userText = kind.value.role === 1 ? messageInputText(userInput) : undefined;
       const userInputAccepted = kind.value.role === 1 && kind.value.userInputAccepted === true;
+      const taskSource = userInputAccepted ? readTaskMessageSource(kind.value.taskMessageOrigin) : undefined;
       const inputMentions = messageInputMentions(userInput);
       const messageReferences = userInput?.messageReferences ?? [];
       if (!userInputAccepted && (inputMentions.length > 0 || userInput?.mentionRanges.length || userInput?.pastedTextRanges.length || messageReferences.length || userInput?.quotesEncoded || userInput?.replyQuote || userInput?.todoQuote)) {
@@ -15802,6 +15803,7 @@ function projectTimelineEvent(
         text: kind.value.role === 1 ? userText : existing?.text ?? "",
         ...(kind.value.role === 1 ? { attachments: inputAttachments(userInput) } : {}),
         ...(userInputAccepted ? { userInputAccepted: true } : {}),
+        ...(taskSource?.senderDeviceId && { pairedTaskMessageSource: taskSource }),
         ...(kind.value.sharedTaskAuthor === undefined ? {} : { sharedTaskAuthor: kind.value.sharedTaskAuthor }),
         ...(inputOperationId ? { inputOperationId } : {}),
         ...(kind.value.role === 1 && isLocalUserInput?.(event) === true ? { localUserInput: true } : {}),
