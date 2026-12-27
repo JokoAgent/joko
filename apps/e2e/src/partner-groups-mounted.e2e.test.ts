@@ -1,4 +1,6 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
+import { createClient } from "@connectrpc/connect";
+import { createConnectTransport } from "@connectrpc/connect-node";
 import * as wire from "@joko/contracts";
 import { networkHash } from "@joko/store";
 import { chromium, type Browser, type Locator, type Page } from "playwright-core";
@@ -32,7 +34,14 @@ async function verifyGroupPhoto(page: Page, settings: Locator, readGroup: () => 
     context.fillRect(0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/png").split(",")[1]!;
   });
-  await settings.getByLabel(changeAvatar, { exact: true }).setInputFiles({
+  // The backend can publish a rename before its settings form finishes saving.
+  // Use the enabled button so the picker belongs to the current, editable group.
+  const [picker] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    settings.getByRole("button", { name: changeAvatar, exact: true }).click()
+  ]);
+  expect(await picker.element().getAttribute("aria-label")).toBe(changeAvatar);
+  await picker.setFiles({
     name: "group-photo.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64")
   });
   const changed = await waitFor(readGroup, group => !!group?.avatarSha256, "the original group's stored avatar");
@@ -90,6 +99,15 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.emulateMedia({ colorScheme: "light" });
   page.on("pageerror", error => errors.push(error.message));
   await pairPage(page, fixture);
+  // The group assistant runs on the requesting user's app default, separately
+  // from both the named companions and the auxiliary planning model.
+  const defaults = createClient(wire.AppDefaultModelService, createConnectTransport({
+    baseUrl: fixture.baseUrl, httpVersion: "1.1",
+    interceptors: [next => request => { request.header.set("authorization", `Bearer ${manager.authKey}`); return next(request); }]
+  }));
+  await waitFor(() => defaults.getAppDefaultModel({}), state => state.hasLiveOwner, "the connected browser's model picker");
+  const requested = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID };
+  expect((await defaults.requestAppDefaultModel({ requested })).current).toMatchObject(requested);
   const creationIds: string[] = [];
   await page.route("**/joko.v1.PartnerNetworkService/CreatePartnerNetwork", async route => {
     creationIds.push(fromBinary(wire.CreatePartnerNetworkRequestSchema, route.request().postDataBuffer()!).operationId);
@@ -184,6 +202,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   const answered = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId });
   expect(answered.localTasks).toHaveLength(1);
   const localTask = answered.localTasks[0]!;
+  expect(fixture.application.store.getSession(localTask.sessionId).descriptor).toMatchObject(requested);
   expect(localTask).toMatchObject({ current: true, archived: false, threadRootId: "" });
   expect(answered.snapshot!.messages.at(-1)).toMatchObject({ authorId: receipt.rooms[0]!.assistantId, text: "GROUP_ASSISTANT_FINISHED" });
   expect(JSON.stringify(answered.snapshot, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(localTask.sessionId);
