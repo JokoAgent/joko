@@ -26,8 +26,10 @@ const key = (path: string) => process.platform === "win32" ? resolve(path).toLow
 function capture(store: OperationalStore, path: string) {
   const rows = store.listTargets().filter(row => visibleProject(row, true)
     && isAbsolute(row.descriptor.workspaceRoot) && key(row.descriptor.workspaceRoot) === key(path));
-  const root = rows.find(row => row.descriptor.id === projectIdentity(row) && row.descriptor.workspaceRoot === path);
-  if (!root || rows.some(row => projectIdentity(row) !== root.descriptor.id)) throw changed();
+  // createTarget allocates separate target and workspace IDs. The configured
+  // shared workspace instead has one primary target plus Backend variants.
+  const root = rows.length === 1 ? rows[0] : rows.find(row => row.descriptor.id === projectIdentity(row));
+  if (!root || root.descriptor.workspaceRoot !== path || rows.some(row => projectIdentity(row) !== projectIdentity(root))) throw changed();
   const stamp = JSON.stringify(rows.map(row => [row.descriptor.id, row.revision.toString()]).sort());
   return { root, stamp };
 }
@@ -91,7 +93,7 @@ export class HelperProjectRename {
         });
         if (!execution.value.approved) throw denied();
         if (committed !== undefined) {
-          publish(target.id, path, displayName);
+          publish(projectIdentity(before.root), path, displayName);
           if (target.id === context.targetId) context.acceptProjectRename?.(committed, displayName);
         }
         return { ...execution.value, operation_id: id, replayed: execution.replayed };

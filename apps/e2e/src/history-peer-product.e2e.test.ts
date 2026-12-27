@@ -812,7 +812,8 @@ it("sends a bounded ordinary Pi handoff to another computer with its original so
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
-it("renames a project discovered by Pi only after each original owner decision without moving the active task", { timeout: 120_000 }, async () => {
+it.each(["configured", "registered"])("renames a project discovered by Pi only after each original owner decision without moving the active task (%s)",
+  { timeout: 120_000 }, async mode => {
   const replies: { ok: boolean; data?: { projects?: { working_dir: string; alias: string | null }[] } }[] = [];
   const name = "Review workspace";
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
@@ -829,9 +830,22 @@ it("renames a project discovered by Pi only after each original owner decision w
     } });
   try {
     const owner = authorizeDesktop(fixture, "Original owner"), other = authorizeDesktop(fixture, "Different owner");
-    const caller = await createTask(owner, "Review the project display name");
     const { store, workspaces } = fixture.application;
-    const targetId = "workspace-real-pi", target = store.getTarget(targetId).descriptor;
+    let targetId = "workspace-real-pi", workspaceId = targetId;
+    if (mode === "registered") {
+      const directory = join(await realpath(fixture.rootDirectory), "added-project");
+      await mkdir(directory);
+      const added = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+        payload: { case: "createTarget", value: { backendId: "pi", displayName: "Added project",
+          workspace: { kind: WorkspaceKind.USER_PROJECT, serverPath: directory } } } }));
+      if (added.result?.payload.case !== "target") throw new Error("Missing registered workspace.");
+      ({ workspaceId, targetId } = added.result.payload.value);
+      expect(workspaceId).not.toBe(targetId);
+      expect((await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+        payload: { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } } }))).state).toBe(OperationState.SUCCEEDED);
+    }
+    const caller = await createTask(owner, "Review the project display name", targetId);
+    const target = store.getTarget(targetId).descriptor;
     const original = store.getSession(caller).descriptor;
     const marker = join(target.workspaceRoot, "keep.txt");
     await writeFile(marker, "Original file");
@@ -857,16 +871,16 @@ it("renames a project discovered by Pi only after each original owner decision w
     }
     await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "project rename results", 35_000);
     expect(replies).toMatchObject([
-      { ok: true, data: { projects: [{ working_dir: target.workspaceRoot }] } },
+      { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot } } } },
       { ok: false, errorCode: "PERMISSION_DENIED" },
       { ok: true, data: { alias: name, working_dir: target.workspaceRoot, replayed: false } },
-      { ok: true, data: { projects: [{ alias: name }] } },
+      { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot, alias: name } } } },
       { ok: true, data: { alias: null, working_dir: target.workspaceRoot, replayed: false } },
-      { ok: true, data: { projects: [{ alias: null }] } }
+      { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot, alias: null } } } }
     ]);
     const displayName = basename(target.workspaceRoot);
     expect(store.getTarget(targetId).descriptor).toEqual({ ...target, displayName });
-    expect(workspaces.listRegistrations().find(row => row.id === targetId)).toMatchObject({ displayName, root: target.workspaceRoot });
+    expect(workspaces.listRegistrations().find(row => row.id === workspaceId)).toMatchObject({ displayName, root: target.workspaceRoot });
     expect(store.getSession(caller).descriptor).toMatchObject({ targetId, binding: original.binding });
     expect(await readFile(marker, "utf8")).toBe("Original file");
   } finally { await fixture.close(); }
@@ -1355,9 +1369,9 @@ async function authorizePeer(controller: PairedClient, peer: PairedClient): Prom
   await setPeerAccess(peer, create(OperationMutationSchema, { payload: { case: "setDeviceControllerAllowed", value: { controllerDeviceId: controller.deviceId, allowed: true } } }));
 }
 
-async function createTask(owner: PairedClient, displayName: string): Promise<string> {
+async function createTask(owner: PairedClient, displayName: string, targetId = "workspace-real-pi"): Promise<string> {
   const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
-    backendId: "pi", targetId: "workspace-real-pi", displayName, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+    backendId: "pi", targetId, displayName, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
     permissionMode: PermissionMode.BYPASS_PERMISSIONS
   }));
   expect(receipt.state).toBe(OperationState.SUCCEEDED);

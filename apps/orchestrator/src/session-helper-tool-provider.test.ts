@@ -1710,7 +1710,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
     const original = store.getTarget("target-a").descriptor;
-    const metadata = { state: "archived", pinned: true, archivedAt: NOW - 1 };
+    const metadata = { workspaceId: "added-workspace", state: "archived", pinned: true, archivedAt: NOW - 1 };
     store.upsertTarget(original, metadata);
     const task = store.getSession("session-a");
     const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
@@ -1739,7 +1739,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       summary: expect.stringContaining(roots.a) }), expect.any(AbortSignal));
     expect(resultData(await call())).toMatchObject({ alias: "Blue project", replayed: true });
     expect(approve).toHaveBeenCalledOnce();
-    expect(publish).toHaveBeenCalledExactlyOnceWith(original.id, roots.a, "Blue project");
+    expect(publish).toHaveBeenCalledExactlyOnceWith(metadata.workspaceId, roots.a, "Blue project");
     expect(store.getTarget(original.id)).toMatchObject({ descriptor: { ...original, displayName: "Blue project" }, metadata });
     expect(store.getSession("session-a")).toEqual(task);
     expect(existsSync(roots.a)).toBe(true);
@@ -1765,6 +1765,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(errorData(await call({}, next("5")))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
     expect(publish).toHaveBeenCalledTimes(2);
     expect(store.getTarget(original.id).metadata).toEqual(metadata);
+    expect(store.getTarget("unrelated").descriptor).toEqual({ ...original, id: "unrelated" });
   });
 
   it("pages only registered ordinary projects, including empty and missing folders, for the current owner", async () => {
