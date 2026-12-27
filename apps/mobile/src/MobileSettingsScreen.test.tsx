@@ -47,7 +47,7 @@ import { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictiona
 import type { MobileVoicePreferencesStoreState } from "./mobile-voice-preferences-store";
 import type { MobileUpdateControllerState } from "./mobile-update-controller";
 import type { MobilePushControllerState } from "./mobile-push-controller";
-import { MobileWallpaperStore } from "./mobile-wallpaper";
+import { lazyWallpaperFiles, MobileWallpaperStore } from "./mobile-wallpaper";
 import { MobileMemoryReadsFooter, useMobileMemoryReads } from "./MobileMemoryReadsFooter";
 import { MobileMemorySearch } from "./MobileContextSheet";
 import type { TimelineRow } from "./timeline";
@@ -681,6 +681,42 @@ describe("MobileSettingsScreen", () => {
     await act(async () => { late.resolve([create(SavedMemoryEntrySchema, { title: "Private note", kind: "user" })]); });
     expect(view.container.textContent).not.toContain("Private note");
     expect(view.container.querySelector('[aria-label="Search memories"]')).toBeNull();
+  });
+
+  it.each(["ready", "retry"])("loads wallpaper support during selection without touching files until the picker confirms (%s)", async mode => {
+    const asset = { uri: "file:///picker/chosen.jpg", type: "image", width: 120, height: 240 };
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const files = {
+      prepareCustomWallpaper: vi.fn(async () => ({ id: "chosen", video: null, width: 120, height: 240,
+        imageUri: "file:///poster.jpg", videoUri: null })),
+      discardCustomWallpaper: vi.fn(async () => {}), restoreCustomWallpaper: vi.fn(async () => null),
+      cleanUnusedCustomWallpapers: vi.fn(async () => {})
+    };
+    const loading = deferred<typeof files>();
+    const load = vi.fn(async () => files);
+    if (mode === "ready") load.mockReturnValueOnce(loading.promise);
+    else load.mockRejectedValueOnce(new Error("Module temporarily unavailable"));
+    const wallpaper = new MobileWallpaperStore(storage, true, lazyWallpaperFiles(load));
+    const picked = deferred<{ canceled: false; assets: typeof asset[] }>();
+    native.pickWallpaper.mockReset().mockReturnValueOnce(picked.promise);
+    const { container } = mount({ wallpaper });
+    expect(load).not.toHaveBeenCalled();
+    await act(async () => button(container, "Choose photo or video").click());
+    expect(load).toHaveBeenCalledOnce();
+    expect(native.pickWallpaper).toHaveBeenCalledOnce();
+    expect(files.cleanUnusedCustomWallpapers).not.toHaveBeenCalled();
+    expect(files.prepareCustomWallpaper).not.toHaveBeenCalled();
+    expect(storage.setItem).not.toHaveBeenCalled();
+    await act(async () => picked.resolve({ canceled: false, assets: [asset] }));
+    if (mode === "ready") {
+      expect(files.prepareCustomWallpaper).not.toHaveBeenCalled();
+      expect(button(container, "Choose photo or video").disabled).toBe(true);
+      await act(async () => loading.resolve(files));
+    }
+    expect(load).toHaveBeenCalledTimes(mode === "ready" ? 1 : 2);
+    expect(files.prepareCustomWallpaper).toHaveBeenCalledExactlyOnceWith(asset);
+    expect(storage.setItem).toHaveBeenCalledOnce();
+    expect(button(container, "Remove").disabled).toBe(false);
   });
 
   it("imports only the chosen system picker result and changes or removes its wallpaper through settings", async () => {

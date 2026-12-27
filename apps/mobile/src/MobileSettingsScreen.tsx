@@ -507,6 +507,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       <Text style={[styles.section, { color: colors.muted }]}>{t("settings.wallpaper")}</Text>
       <View style={styles.actionRow}>
         <Button label={t("settings.wallpaperPick")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(async () => {
+          props.wallpaper!.preloadForPicker();
           const picker = await import("expo-image-picker");
           if (!ownsWallpaper()) return;
           const result = await picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });

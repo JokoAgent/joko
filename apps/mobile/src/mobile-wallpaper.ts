@@ -88,6 +88,18 @@ export function wallpaperSurfaces(surface: string, background: string, brand: st
 type FileManager = Pick<typeof import("./mobile-wallpaper-files"),
   "restoreCustomWallpaper" | "prepareCustomWallpaper" | "discardCustomWallpaper" | "cleanUnusedCustomWallpapers">;
 
+type WallpaperFiles = (() => Promise<FileManager>) & { preload?: () => void };
+
+/** Loading native support is independent of accessing a picked asset or a saved wallpaper. */
+export function lazyWallpaperFiles(load: () => Promise<FileManager> = () => import("./mobile-wallpaper-files")): WallpaperFiles {
+  let module: Promise<FileManager> | undefined;
+  const resolve = () => module ??= Promise.resolve().then(load).catch(error => {
+    module = undefined;
+    throw error;
+  });
+  return Object.assign(resolve, { preload() { void resolve().catch(() => undefined); } });
+}
+
 export class MobileWallpaperStore {
   #current: WallpaperChoice = off;
   #listeners = new Set<() => void>();
@@ -96,7 +108,11 @@ export class MobileWallpaperStore {
   #pendingWrites = 0;
 
   constructor(private readonly storage: MobilePlainStorageDriver, readonly supported: boolean,
-    private readonly files: () => Promise<FileManager> = () => import("./mobile-wallpaper-files")) {}
+    private readonly files: WallpaperFiles = lazyWallpaperFiles()) {}
+
+  preloadForPicker(): void {
+    if (this.supported) this.files.preload?.();
+  }
 
   get snapshot(): WallpaperChoice { return this.#current; }
   get saving(): boolean { return this.#pendingWrites > 0; }
