@@ -3,27 +3,29 @@ import { containsRecognizedCredential } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import { z } from "zod";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
-import type { ModelRouteRef } from "./personalization-inference.js";
+import { auxiliaryTextRouteKey, type AuxiliaryTextReference as ModelRouteRef } from "@joko/contracts";
 import { SessionHelperError } from "./session-helper-error.js";
-import { usableModelKey } from "./session-helper-models.js";
+import { helperModelLabel, usableModelKey } from "./session-helper-models.js";
 
 export const auxiliaryPatch = z.strictObject({ models: z.array(z.string().regex(/^aux-[a-f0-9]{64}$/u)).max(3) });
 const limit = 32;
 const changed = () => new SessionHelperError("PRECONDITION_FAILED", "The selected auxiliary route or settings changed. Read the section again.");
 const invalid = () => new SessionHelperError("INVALID_ARGS", "Choose up to three distinct available option IDs from the current auxiliary settings.");
 
-function id({ backendId, providerId, modelId }: ModelRouteRef) {
-  return "aux-" + createHash("sha256").update(JSON.stringify([backendId, providerId, modelId])).digest("hex");
+function id(model: ModelRouteRef) {
+  return "aux-" + createHash("sha256").update(auxiliaryTextRouteKey(model)).digest("hex");
 }
 
-function safe({ backendId, providerId, modelId }: ModelRouteRef) {
+function safe({ backendId, providerId, modelId, taskModelGroupId }: ModelRouteRef) {
+  if (taskModelGroupId) return usableModelKey(taskModelGroupId) && !containsRecognizedCredential(taskModelGroupId);
   return usableModelKey(backendId) && usableModelKey(providerId) && usableModelKey(modelId, true)
     && ![backendId, providerId, modelId].some(value => containsRecognizedCredential(value));
 }
 
 function visible(model: ModelRouteRef) {
   return { id: id(model), ...(safe(model)
-    ? { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId }
+    ? model.taskModelGroupId ? { taskModelGroupId: model.taskModelGroupId }
+      : { backendId: model.backendId, providerId: model.providerId, modelId: model.modelId, ...(model.nativeAccount && { nativeAccount: true }) }
     : { hidden: true }) };
 }
 
@@ -36,13 +38,15 @@ export function readAuxiliaryPreferences(routing?: AuxiliaryTextRouting) {
 }
 
 export function auxiliaryOptions(routing: AuxiliaryTextRouting, cursor?: string) {
-  const { options, reviewRevision } = routing.review();
+  const { options, reviewRevision, expansions } = routing.review();
   const [revision, index] = cursor?.split(".") ?? [];
   if (cursor && revision !== reviewRevision) throw changed();
   const offset = Number(index ?? 0);
-  const rows = options.filter(row => safe(row.route));
+  const rows = options.filter(row => safe(row.route) && (!row.route.taskModelGroupId || expansions.get(row.route.taskModelGroupId)?.every(safe) !== false));
   if (offset > rows.length || offset % limit) throw invalid();
-  return { options: rows.slice(offset, offset + limit).map(row => ({ ...visible(row.route), available: row.available })),
+  return { options: rows.slice(offset, offset + limit).map(row => ({ ...visible(row.route), available: row.available,
+    ...(row.sourceName && !containsRecognizedCredential(row.sourceName) && !/[\r\n\u0000-\u001f]/u.test(row.sourceName)
+      && { groupName: helperModelLabel(row.sourceName) }) })),
     ...(offset + limit < rows.length && { nextCursor: reviewRevision + "." + (offset + limit) }) };
 }
 
@@ -53,6 +57,7 @@ export function planAuxiliaryChange(routing: AuxiliaryTextRouting | undefined, p
   const models = selection.map(key => {
     const row = state.options.find(item => id(item.route) === key);
     if (!row?.available || !safe(row.route)) throw invalid();
+    if (row.route.taskModelGroupId && !state.expansions.get(row.route.taskModelGroupId)?.every(safe)) throw invalid();
     return row.route;
   });
   const assertCurrent = () => {
@@ -60,7 +65,8 @@ export function planAuxiliaryChange(routing: AuxiliaryTextRouting | undefined, p
   };
   return {
     current: state.models.map(visible),
-    proposed: models.map(visible),
+    proposed: models.map(model => model.taskModelGroupId
+      ? { ...visible(model), testModel: visible(state.expansions.get(model.taskModelGroupId)![0]!) } : visible(model)),
     async test(check: () => void, signal?: AbortSignal) {
       check();
       assertCurrent();

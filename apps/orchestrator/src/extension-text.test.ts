@@ -22,7 +22,7 @@ async function fixture(selected?: ExtensionTaskPreferences["model"]) {
   const service = new ExtensionText({ store, catalog: { get: () => ({ installed: true, enabled: true, owner: { kind: "resource", resourceId: "resource" }, permissions: [], runtime: { text: { oneshot: true } } } as unknown as ExtensionCatalogDescriptor) },
     tasks: { preferences: () => ({ revision, config: { permissionMode: "ask", ...(selected ? { model: selected } : {}) } }) } as unknown as Pick<ExtensionTasks, "preferences">,
     routes: { list: () => [route, fallback].map(value => ({ ...value, credentialRoute: true, supportsImages: false })), resolve: credential },
-    auxiliary: { snapshot: () => ({ models: [route, fallback], automaticModels: [], available: true, options: [], unavailableReason: "", revision: 1n, runtimeRevision: "one" }) }, infer });
+    auxiliary: { capture: () => ({ models: [route, fallback], revision: 1n, runtimeRevision: "one" }), isCurrent: () => true }, infer });
   const owner = { extensionId: "plugin", resourceId: "resource", installation: "one", signal: new AbortController().signal, assertCurrent: () => { if (!current) throw new Error("Revoked"); } };
   cleanups.push(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   return { service, infer, owner, route, revoke: () => { current = false; }, changePreferences: () => { revision++; } };
@@ -56,6 +56,21 @@ it("rejects invalid request limits and keeps an omitted OpenAI output limit omit
   await expect(requestPluginTextInference(input)).resolves.toBe("Answer");
   await expect(requestPluginTextInference({ ...input, maxTokens: 100_000 })).resolves.toBe("Answer");
   expect(bodies[0]).not.toHaveProperty("max_tokens"); expect(bodies[1]?.max_tokens).toBe(100_000);
+});
+it("keeps the approved auxiliary native account separate from matching managed keys and retires a changed group", async () => {
+  const f = await fixture();
+  let current = true;
+  const inferNativeText = vi.fn(async () => "native result");
+  const adapter = { id: "runtime", nativeTextInferenceCapabilities: { pluginOneshot: true }, inferNativeText,
+    captureNativeSubscriptionAuthority: async () => ({ assertCurrent: () => {} }) } as unknown as BackendAdapter;
+  const service = new ExtensionText({ ...f.service.options, adapters: () => [adapter], auxiliary: {
+    capture: () => ({ models: [{ ...f.route, nativeAccount: true }, f.route], revision: 2n, runtimeRevision: "second" }),
+    isCurrent: () => current
+  } });
+  await expect(service.oneshot(f.owner, { prompt: "Test" })).resolves.toEqual({ ok: true, text: "native result" });
+  inferNativeText.mockImplementationOnce(async () => { current = false; return "old"; });
+  await expect(service.oneshot(f.owner, { prompt: "Again" })).resolves.toEqual({ ok: false, errorCode: "SOURCE_CHANGED" });
+  expect(f.infer).not.toHaveBeenCalled();
 });
 it("uses the selected native one-shot surface with its exact model and limit without billing fallback", async () => {
   const f = await fixture({ backendId: "runtime", providerId: "primary", modelId: "answer", fastMode: false });

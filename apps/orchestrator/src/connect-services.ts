@@ -17211,7 +17211,9 @@ function setupSettingsOverrides(
     memory: readGroup(() => descriptors && dependencies.makerMemory && setupMemoryOverrides(dependencies.makerMemory.settings(), descriptors)),
     auxiliaryModels: readGroup(() => {
       const configured = dependencies.auxiliaryText?.configuredModels();
-      if (configured && !configured.models) { partial = true; return undefined; }
+      if (configured && (!configured.models || configured.models.some(route => route.taskModelGroupId || route.nativeAccount))) {
+        partial = true; return undefined;
+      }
       return configured?.models && { values: [...configured.models] };
     }),
     subagentModels: readGroup(() => {
@@ -17563,10 +17565,11 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       customizedFields: [...visionBridge.customizedFields]
     }),
     auxiliaryText: create(contract.AuxiliaryTextSettingsSchema, {
-      models: auxiliaryText.models.map((route) => create(contract.ModelRouteRefSchema, route)),
-      automaticModels: auxiliaryText.automaticModels.map((route) => create(contract.ModelRouteRefSchema, route)),
+      models: auxiliaryText.models.map(route => contract.toAuxiliaryTextRef(route, auxiliaryText.runtimeRevision)),
+      automaticModels: auxiliaryText.automaticModels.map(route => contract.toAuxiliaryTextRef(route, auxiliaryText.runtimeRevision)),
       options: auxiliaryText.options.map((option) => create(contract.AuxiliaryTextRouteOptionSchema, {
-        route: create(contract.ModelRouteRefSchema, option.route),
+        route: contract.toAuxiliaryTextRef(option.route, auxiliaryText.runtimeRevision),
+        sourceName: option.sourceName,
         available: option.available,
         unavailableReason: option.unavailableReason
       })),
@@ -24785,10 +24788,11 @@ async function dispatchMutation(
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case,
           "Auxiliary text routing is not configured on this Orchestrator node.");
       }
-      const models = payload.value.models.map(({ backendId, providerId, modelId }) => ({ backendId, providerId, modelId }));
       const execution = await host.mutate({
         operationId, connection, kind: payload.case, body: mutation,
         commit: () => {
+          const revision = payload.value.models.some(model => model.auxiliarySource) ? routing.snapshot().runtimeRevision : "";
+          const models = payload.value.models.map(model => contract.fromAuxiliaryTextRef(model, revision));
           routing.replace(models, expectedRevision);
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         }

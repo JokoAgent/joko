@@ -53,9 +53,9 @@ export function applySetupAuxiliaryModels(routing: AuxiliaryTextRouting, selecti
   const current = routing.configuredModels();
   if (!current.models) throw new ConnectError("The destination auxiliary model settings could not be read.", Code.FailedPrecondition);
   if (current.models.length) return { appliedFields: 0, retainedFields: 1 };
-  const available = routing.snapshot().options.filter(option => option.available);
+  const available = routing.snapshot().options.filter(option => option.available && !option.route.nativeAccount && !option.route.taskModelGroupId);
   for (const model of selection.values) {
-    if (!available.some(({ route }) => route.backendId === model.backendId && route.providerId === model.providerId && route.modelId === model.modelId)) {
+    if (model.auxiliarySource || !available.some(({ route }) => route.backendId === model.backendId && route.providerId === model.providerId && route.modelId === model.modelId)) {
       throw new ConnectError("The auxiliary model route is unavailable on this node.", Code.FailedPrecondition);
     }
   }

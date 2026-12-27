@@ -1,5 +1,6 @@
 import type { ExtensionHostUiPosition, WorktreeProfileChoice as WorktreeSparseProfileSelection, WorktreeSparseCatalog } from "@joko/contracts";
 import type { JSONContent } from "@tiptap/core";
+import type { AuxiliaryTextReference } from "@joko/contracts";
 import type { PartnerAvatarView, PartnerAvatarInputView } from "./partner-avatar.js";
 import type { SessionWorkingStatus, VoiceDictionaryPeerApi, VoiceInputSaucSettingsView, VoiceInputRecognitionContextView, PartnerWorkbenchRoutine, BackgroundTaskOutput } from "@joko/contracts";
 import type { PartnerLearningFeedbackView, PersonalDevelopmentDoctorRun, PersonalDevelopmentTask, ProviderModelWithdrawalReview } from "@joko/contracts";
@@ -5378,10 +5379,11 @@ export interface ModelRouteRefView {
 }
 
 export interface AuxiliaryTextSettingsView {
-  readonly models: readonly ModelRouteRefView[];
-  readonly automaticModels: readonly ModelRouteRefView[];
+  readonly models: readonly AuxiliaryTextReference[];
+  readonly automaticModels: readonly AuxiliaryTextReference[];
   readonly options: readonly {
-    readonly route: ModelRouteRefView;
+    readonly route: AuxiliaryTextReference;
+    readonly sourceName?: string;
     readonly available: boolean;
     readonly unavailableReason: string;
   }[];
@@ -7924,7 +7926,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     readonly resetTargetModels?: boolean;
   }): Promise<void>;
   updatePromptRecommendationSettings(enabled: boolean): Promise<void>;
-  updateAuxiliaryTextSettings(models: readonly ModelRouteRefView[], expectedRevision: bigint): Promise<void>;
+  updateAuxiliaryTextSettings(models: readonly AuxiliaryTextReference[], expectedRevision: bigint): Promise<void>;
   updateSubagentModelSettings(backendId: string, model: SubagentModelSettingsView["model"], expectedRevision: bigint): Promise<void>;
   updateSubagentSmartRouting(backendId: string, enabled: boolean, expectedRevision: bigint): Promise<void>;
   updateModelFavorites(change: ModelFavoriteMutationView, expectedRevision: bigint): Promise<void>;

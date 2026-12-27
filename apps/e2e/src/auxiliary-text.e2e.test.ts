@@ -66,6 +66,8 @@ it("persists an independent auxiliary chain across clients and uses its fallback
       ...PI_LIKE_PROFILE.models[0]!, providerId: "auxiliary-local", modelId, displayName: modelId, api: "openai-completions"
     }))]
   };
+  const models = ["primary", "fallback"].map((modelId) => ({ backendId: profile.id, providerId: "auxiliary-local", modelId }));
+  let groupRevision = 1n;
   fixture = await OrchestratorE2eFixture.start({
     profiles: [profile],
     createAdapter: (adapterProfile) => new AuxiliaryTextAdapter(adapterProfile),
@@ -82,7 +84,10 @@ it("persists an independent auxiliary chain across clients and uses its fallback
         displayName: "Auxiliary local", kind: "custom_endpoint", credentialBindings: {}, enabled: true,
         supportsLogin: false, supportsLogout: false, supportsRefresh: false
       });
-      const auxiliaryText = new AuxiliaryTextRouting({ store, providers, routes: createModelRouteCatalog(store, providers) });
+      const auxiliaryText = new AuxiliaryTextRouting({ store, providers, routes: createModelRouteCatalog(store, providers),
+        groups: { localTextGroups: accepts => ({ revision: groupRevision, groups: [
+          { groupId: "daily", name: "Quick titles", effectiveGroupId: "daily", models: models.filter(accepts) }
+        ] }) } });
       return { providers, auxiliaryText, sessionNavigation: new SessionNavigationCoordinator({ store, auxiliary: auxiliaryText, credentials }) };
     }
   });
@@ -91,7 +96,6 @@ it("persists an independent auxiliary chain across clients and uses its fallback
   const read = async () => (await first.clients.settings.getSettings({})).settings!.auxiliaryText!;
   const initial = await read();
   expect(initial.revision!.value).toBe(0n);
-  const models = ["primary", "fallback"].map((modelId) => ({ backendId: profile.id, providerId: "auxiliary-local", modelId }));
   const mutation = (values: readonly Omit<ModelRouteRef, "$typeName">[], revision: bigint) => create(OperationMutationSchema, {
     payload: { case: "updateAuxiliaryTextSettings", value: { models: [...values], expectedRevision: { value: revision } } }
   });
@@ -126,4 +130,27 @@ it("persists an independent auxiliary chain across clients and uses its fallback
   expect(reset.revision!.value).toBeGreaterThan(revision);
   await expect(submit(first.clients.operation, first.connectionId, mutation(models, revision))).rejects.toMatchObject({ code: Code.Aborted });
   expect(fixture.application.store.findSetting("service", "orchestrator", "settings.auxiliary_text")?.value).toEqual({ models: [] });
+
+  const selection = (settings: typeof reset) => settings.options.find(option => option.route?.auxiliarySource?.source.case === "taskModelGroupId")!.route!;
+  const old = selection(reset);
+  expect(old).toMatchObject({ backendId: "", providerId: "", modelId: "", auxiliarySource: {
+    source: { case: "taskModelGroupId", value: "daily" }, runtimeRevision: reset.runtimeRevision } });
+  groupRevision++;
+  await expect(submit(first.clients.operation, first.connectionId, mutation([old], reset.revision!.value))).rejects.toMatchObject({ code: Code.InvalidArgument });
+  const fresh = await read(), group = selection(fresh);
+  expect(fresh.revision).toEqual(reset.revision);
+  expect(fresh.runtimeRevision).not.toBe(reset.runtimeRevision);
+  await expect(submit(first.clients.operation, first.connectionId, mutation([{ ...group, ...models[0]! }], fresh.revision!.value)))
+    .rejects.toMatchObject({ code: Code.InvalidArgument });
+  const id = randomUUID(), choose = mutation([group, models[0]!], fresh.revision!.value);
+  await submit(second.clients.operation, second.connectionId, choose, id);
+  const chosen = await read();
+  expect(chosen.models[0]).toMatchObject({ backendId: "", auxiliarySource: { runtimeRevision: chosen.runtimeRevision } });
+  await submit(second.clients.operation, second.connectionId, choose, id);
+  expect((await read()).revision).toEqual(chosen.revision);
+  calls.length = 0;
+  expect(await first.clients.session.suggestSessionTitle({ sessionId })).toMatchObject({ title: "Fix file preview", status: SessionTitleSuggestionStatus.OK });
+  expect(calls).toEqual(["primary", "fallback"]);
+  const savedGroup = fixture.application.store.findSetting("service", "orchestrator", "settings.auxiliary_text")!.value;
+  expect(savedGroup).toEqual({ models: [{ backendId: "", providerId: "", modelId: "", taskModelGroupId: "daily" }, models[0]] });
 });

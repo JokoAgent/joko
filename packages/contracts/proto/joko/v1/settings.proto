@@ -788,6 +788,24 @@ message ModelRouteRef {
   string backend_id = 1;
   string provider_id = 2;
   string model_id = 3;
+  // Only for auxiliary text. All three direct IDs above must then be empty.
+  // Older clients cannot silently turn a group or account into a direct API key route.
+  AuxiliaryTextSource auxiliary_source = 4;
+}
+
+message AuxiliaryTextNativeAccount {
+  string backend_id = 1;
+  string provider_id = 2;
+  string model_id = 3;
+}
+
+message AuxiliaryTextSource {
+  oneof source {
+    string task_model_group_id = 1;
+    AuxiliaryTextNativeAccount native_account = 2;
+  }
+  // Echo the current AuxiliaryTextSettings runtime revision on a choice.
+  string runtime_revision = 3;
 }
 
 message ModelRouteRefList {
@@ -798,6 +816,7 @@ message AuxiliaryTextRouteOption {
   ModelRouteRef route = 1;
   bool available = 2;
   string unavailable_reason = 3;
+  optional string source_name = 4;
 }
 
 message AuxiliaryTextSettings {

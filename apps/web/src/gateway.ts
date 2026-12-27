@@ -2,6 +2,7 @@ import { callExtensionComposer } from "./composer-extensions.js";
 import { extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
+import { fromAuxiliaryTextRef, toAuxiliaryTextRef } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
@@ -13956,7 +13957,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({
       case: "updateAuxiliaryTextSettings",
       value: {
-        models: models.map((route) => ({ ...route })),
+        models: models.map(route => toAuxiliaryTextRef(route)),
         expectedRevision: { value: expectedRevision }
       }
     }, true);
@@ -23902,12 +23903,13 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       revision: settings.modelFavorites.revision.value
     },
     auxiliaryText: {
-      models: settings.auxiliaryText.models.map(({ backendId, providerId, modelId }) => ({ backendId, providerId, modelId })),
-      automaticModels: settings.auxiliaryText.automaticModels.map(({ backendId, providerId, modelId }) => ({ backendId, providerId, modelId })),
+      models: settings.auxiliaryText.models.map(route => fromAuxiliaryTextRef(route, settings.auxiliaryText!.runtimeRevision)),
+      automaticModels: settings.auxiliaryText.automaticModels.map(route => fromAuxiliaryTextRef(route, settings.auxiliaryText!.runtimeRevision)),
       options: settings.auxiliaryText.options.map((option) => {
         if (option.route === undefined) throw new Error("Orchestrator returned an incomplete auxiliary text route.");
-        const { backendId, providerId, modelId } = option.route;
-        return { route: { backendId, providerId, modelId }, available: option.available, unavailableReason: option.unavailableReason };
+        const route = fromAuxiliaryTextRef(option.route, settings.auxiliaryText!.runtimeRevision);
+        return { route, ...(option.sourceName && { sourceName: option.sourceName }),
+          available: option.available, unavailableReason: option.unavailableReason };
       }),
       available: settings.auxiliaryText.available,
       unavailableReason: settings.auxiliaryText.unavailableReason,

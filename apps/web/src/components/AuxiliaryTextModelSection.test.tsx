@@ -3,6 +3,7 @@ import { act, StrictMode } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { auxiliaryTextRouteKey } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
@@ -23,6 +24,28 @@ afterEach(async () => {
 });
 
 describe("Auxiliary text model chain", () => {
+  it("separates groups and subscription choices from identical direct models and refuses stale account drafts", async () => {
+    const account = { ...a, nativeAccount: true, sourceRuntimeRevision: "runtime-one" } as const;
+    const group = { backendId: "", providerId: "", modelId: "", taskModelGroupId: "daily", sourceRuntimeRevision: "runtime-one" };
+    const data = settings([a], 1n);
+    const choices = { ...data, options: [...data.options,
+      { route: account, available: true, unavailableReason: "" },
+      { route: group, sourceName: "Quick titles", available: true, unavailableReason: "" }] };
+    const fixture = owner(choices), mounted = await mount(fixture);
+    const rows = [...select(mounted.host, "First fallback").options];
+    expect(rows.find(option => option.value === key(a))?.disabled).toBe(true);
+    expect(rows.find(option => option.value === auxiliaryTextRouteKey(account))?.textContent).toContain("ChatGPT");
+    expect(rows.find(option => option.value === auxiliaryTextRouteKey(group))?.textContent).toContain("Quick titles");
+    await choose(mounted.host, "First fallback", auxiliaryTextRouteKey(group));
+    expect(fixture.save).toHaveBeenLastCalledWith([a, group], 1n);
+    await mounted.publish({ ...choices, models: [a, group], revision: 2n });
+    fixture.save.mockRejectedValueOnce(new Error("source changed"));
+    await choose(mounted.host, "Preferred model", auxiliaryTextRouteKey(account));
+    expect(fixture.save).toHaveBeenLastCalledWith([account, group], 2n);
+    await mounted.publish({ ...settings([a], 2n), runtimeRevision: "runtime-two" });
+    expect(mounted.host.textContent).toContain("selected group or account changed");
+    expect(mounted.host.textContent).not.toContain("Save draft with latest settings");
+  });
   it("starts Custom as a draft, submits one complete ordered chain, rejects duplicates, compresses removals, and resets with an empty chain", async () => {
     const fixture = owner(settings([], 0n));
     const mounted = await mount(fixture);

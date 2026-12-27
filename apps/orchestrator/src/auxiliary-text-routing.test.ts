@@ -1,9 +1,14 @@
 import { OperationalStore, RevisionConflictError } from "@joko/store";
 import { create } from "@bufbuild/protobuf";
-import { BackendModelAccessUpdateSchema } from "@joko/contracts";
+import { BackendModelAccessUpdateSchema, ModelRouteRefListSchema, TaskModelGroupSchema, TaskModelGroupStrategy, toAuxiliaryTextRef } from "@joko/contracts";
+import type { NativeTextInferenceInput } from "@joko/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AUXILIARY_TEXT_SETTING_KEY, AuxiliaryTextRouting, type AuxiliaryTextRunOptions } from "./auxiliary-text-routing.js";
+import { AUXILIARY_TEXT_SETTING_KEY, AuxiliaryTextRouting, type AuxiliaryTextRoutingOptions, type AuxiliaryTextRunOptions } from "./auxiliary-text-routing.js";
+import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
+import { TaskModelGroups } from "./task-model-groups.js";
+import { applySetupAuxiliaryModels } from "./setup-model-settings.js";
 import { writeBackendModelAccess } from "./backend-model-access.js";
 import { createModelRouteCatalog, requestManagedTextInference, type ModelRouteRef, type ManagedTextInferenceInput } from "./personalization-inference.js";
 import { ConnectionManager } from "./connection-manager.js";
@@ -18,6 +23,92 @@ afterEach(() => {
 });
 
 describe("AuxiliaryTextRouting", () => {
+  it("expands only the scheduled local members in dry-run quota order, probes once and deduplicates all fallbacks", async () => {
+    let hour = 11;
+    const fetch = vi.fn(async () => undefined);
+    const f = await reviewedSettings(store => {
+      const ownerGeneration = () => "owner";
+      const base = { backendId: "backend-a", nativeBackendId: "backend-a", providerId: "provider-a", providerName: "Provider",
+        models: store.getBackend("backend-a").descriptor.models, displayName: "This computer", available: true, remotelyEnabled: true,
+        assertCurrent: () => {}, nodeId: "local", agentKind: "pi", kind: "local" as const, key: "local" };
+      const directory = new ProviderGroupDirectory({ ownerGeneration, running: () => 0,
+        quotas: new ProviderGroupQuotaReader({ readLocal: fetch, readRemote: fetch }),
+        sources: () => [base, { ...base, key: "remote", kind: "device", nodeId: "peer" },
+          { ...base, key: "extension", agentKind: "plugin-acp" }] });
+      const groups = new TaskModelGroups({ store, ownerId: "owner", directory, ownerGeneration, modelEnabled: () => true,
+        now: () => new Date(2026, 2, 1, hour).getTime() });
+      const slot = (key: string, sourceKey = "local") => ({ source: { sourceKey, ...ref(key) } });
+      groups.save(0n, [
+        create(TaskModelGroupSchema, { groupId: "titles", name: "Quick titles", strategy: TaskModelGroupStrategy.ORDERED,
+          candidates: [slot("d")], schedules: [{ startHour: 10, endHour: 12, useGroupId: "day" }] }),
+        create(TaskModelGroupSchema, { groupId: "day", name: "Day", strategy: TaskModelGroupStrategy.HEADROOM,
+          candidates: [slot("c", "remote"), slot("c", "extension"), { ...slot("c"), disabled: true }, slot("a"), slot("b")] })
+      ]);
+      return { groups, cachedQuota: route => ({ limited: false, headroom: route.modelId === "model-b" ? 95 : 10 }) };
+    });
+    const { call, routing, request: select, store, infer, approve } = f;
+    const { section } = select();
+    const result = await call("get_app_settings", { section }) as { options: { id: string; taskModelGroupId?: string }[] };
+    expect(result.options).toContainEqual(expect.objectContaining({ taskModelGroupId: "titles", groupName: "Quick titles", available: true }));
+    expect(routing.snapshot().automaticModels).toEqual([ref("a"), ref("b"), ref("c")]);
+    const update = select("titles", "a", "d");
+    await call("update_app_settings", update, 1);
+    expect(approve.mock.calls[0]?.[0].summary).toMatch(/titles.*testModel.*model-b/u);
+    expect(infer.mock.calls.map(([input]) => input.route.modelId)).toEqual(["model-b", "model-a", "model-d"]);
+    expect(routing.configuredModels().models?.[0]).toEqual({ backendId: "", providerId: "", modelId: "", taskModelGroupId: "titles" });
+    const plan = routing.capture();
+    expect(plan.models).toEqual([ref("b"), ref("a"), ref("d")]);
+    infer.mockClear().mockResolvedValueOnce("bad");
+    await expect(routing.run(plan, request())).resolves.toMatchObject({ status: "ok" });
+    expect(infer.mock.calls.map(([input]) => input.route.modelId)).toEqual(["model-b", "model-a"]);
+    infer.mockClear().mockResolvedValueOnce("bad\nprobe");
+    await expect(call("update_app_settings", select("titles"), 2)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(infer).toHaveBeenCalledOnce();
+    hour = 13;
+    expect(routing.isCurrent(plan)).toBe(false);
+    expect(routing.capture().models).toEqual([ref("d"), ref("a")]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(store.findSetting("service", "owner", "task-model-group-rotation")).toBeUndefined();
+    expect(store.findSetting("service", "owner", "task-model-group-weights")).toBeUndefined();
+  });
+
+  it("uses only the explicitly reviewed native account, fences its generation and excludes it from setup migration", async () => {
+    let generation: string | undefined = "private-account-generation";
+    const inferNativeText = vi.fn(async (input: NativeTextInferenceInput) => {
+      input.assertCurrent();
+      input.assertModelAllowed("provider-a", "model-a");
+      return "valid native response";
+    });
+    const native = {
+      localOpenAiSubscriptionGeneration: (_provider: string, model: string) => model === "model-a" ? generation : undefined,
+      captureNativeSubscriptionAuthority: async () => ({ accountKey: "private-account-key", assertCurrent: () => {} }),
+      inferNativeText
+    };
+    const f = await reviewedSettings(() => ({ native: () => native }));
+    const { routing, call, infer, approve } = f;
+    const state = routing.snapshot(), selected = { ...ref("a"), nativeAccount: true } as const;
+    expect(state.automaticModels).toEqual([ref("a"), ref("b"), ref("c")]);
+    expect(JSON.stringify(state, bigintJson)).not.toContain("private-account");
+    expect(() => applySetupAuxiliaryModels(routing, create(ModelRouteRefListSchema, {
+      values: [toAuxiliaryTextRef(selected, state.runtimeRevision)] }))).toThrow(/unavailable/u);
+    const update = f.request("native-a");
+    expect(update.patch.models[0]).not.toBe(f.ids.a);
+    approve.mockImplementationOnce(async () => { generation = "changed"; return true; });
+    await expect(call("update_app_settings", update, 1)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(inferNativeText).not.toHaveBeenCalled();
+    await call("update_app_settings", f.request("native-a"), 2);
+    expect(inferNativeText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId: "provider-a", modelId: "model-a", maxTokens: 32 }));
+    expect(routing.configuredModels().models).toEqual([selected]);
+    expect(approve.mock.calls.at(-1)?.[0].summary).toContain("nativeAccount");
+    const plan = routing.capture();
+    await expect(routing.run(plan, request())).resolves.toEqual({ status: "ok", text: "valid native response" });
+    inferNativeText.mockImplementationOnce(async () => { generation = undefined; return "valid stale"; });
+    await expect(routing.run(plan, request())).resolves.toEqual({ status: "stale" });
+    await expect(routing.run(routing.capture(), request())).resolves.toEqual({ status: "unavailable" });
+    expect(infer).not.toHaveBeenCalled();
+    expect(routing.snapshot().options).toContainEqual(expect.objectContaining({ route: selected, available: false }));
+  });
+
   it("tests each approved choice once in order with fixed text, stores no provider response, and resets without an inference", async () => {
     const f = await reviewedSettings();
     const { call, routing, infer, approve, request } = f;
@@ -285,8 +376,10 @@ describe("AuxiliaryTextRouting", () => {
   });
 });
 
-async function reviewedSettings() {
-  const fixture = setup(), { store, routing } = fixture;
+type Sources = (store: OperationalStore) => Pick<AuxiliaryTextRoutingOptions, "groups" | "native" | "cachedQuota">;
+
+async function reviewedSettings(sources?: Sources) {
+  const fixture = setup(sources), { store, routing } = fixture;
   const connections = new ConnectionManager(store);
   const challenge = connections.issuePairing("owner", { id: "owner", defaultName: "Owner", kind: "web" });
   const { connection } = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "owner" });
@@ -298,14 +391,16 @@ async function reviewedSettings() {
     requestIdentity: index.toString(16).padStart(64, "0"), effectIdentity: index.toString(16).padStart(64, "a")
   }, { connection, canUpdate: true, assertCurrent: () => {} });
   const section = "auxiliary-models";
-  const { options } = await call("get_app_settings", { section }) as { options: { id: string; modelId: string }[] };
-  const ids = Object.fromEntries(options.map(row => [row.modelId.slice(6), row.id]));
+  const { options } = await call("get_app_settings", { section }) as { options: {
+    id: string; modelId: string; taskModelGroupId?: string; nativeAccount?: boolean
+  }[] };
+  const ids = Object.fromEntries(options.map(row => [row.taskModelGroupId ?? ((row.nativeAccount ? "native-" : "") + row.modelId.slice(6)), row.id]));
   const request = (...models: string[]) => ({ section, expectedRevision: routing.review().reviewRevision,
     patch: { models: models.map(key => ids[key]) } });
   return { ...fixture, fixture, approve, connection, request, call, ids };
 }
 
-function setup() {
+function setup(sources?: Sources) {
   const store = new OperationalStore(":memory:");
   const fixture = { generation: 1, credentialGeneration: 1 };
   store.upsertBackend({
@@ -329,7 +424,7 @@ function setup() {
     })
   };
   const infer = vi.fn(async (_input: ManagedTextInferenceInput) => "valid result");
-  const routing = new AuxiliaryTextRouting({ store, routes: createModelRouteCatalog(store, providers), providers, infer });
+  const routing = new AuxiliaryTextRouting({ store, routes: createModelRouteCatalog(store, providers), providers, infer, ...sources?.(store) });
   resources.push({ store, routing });
   return Object.assign(fixture, { store, routing, infer });
 }

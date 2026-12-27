@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { RotateCcw, Search } from "lucide-react";
 
 import type { AppController } from "../controller.js";
-import type { AppSnapshot, AuxiliaryTextSettingsView, ModelRouteRefView } from "../model.js";
+import type { AppSnapshot, AuxiliaryTextSettingsView } from "../model.js";
+import { auxiliaryTextRouteKey as routeKey, type AuxiliaryTextReference as ModelRouteRefView } from "@joko/contracts";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton } from "./ui.js";
@@ -89,8 +90,10 @@ function AuxiliaryTextModelControls({ controller, snapshot, t, ownerDocument }: 
   const serviceAvailable = settings.runtimeRevision !== "";
   const custom = draft?.custom ?? settings.models.length > 0;
   const models = draft?.models ?? settings.models;
-  const conflict = draft !== undefined && settings.revision > draft.baseRevision && !sameRoutes(settings.models, draft.models);
-  const awaiting = draft?.awaiting === true && settings.revision <= draft.baseRevision;
+  const sourceChanged = draft?.models.some(model => model.sourceRuntimeRevision && model.sourceRuntimeRevision !== settings.runtimeRevision)
+    && !sameRoutes(settings.models, models);
+  const conflict = sourceChanged || draft !== undefined && settings.revision > draft.baseRevision && !sameRoutes(settings.models, draft.models);
+  const awaiting = !sourceChanged && draft?.awaiting === true && settings.revision <= draft.baseRevision;
   const blocked = pending || !loaded || !serviceAvailable || awaiting;
   useLayoutEffect(() => {
     const intent = resetFocusRef.current;
@@ -106,6 +109,11 @@ function AuxiliaryTextModelControls({ controller, snapshot, t, ownerDocument }: 
     if (!options.some((option) => routeKey(option.route) === routeKey(route))) options.push({ route, available: false, unavailableReason: t("settings.auxiliaryText.routeUnavailable") });
   }
   const routeName = (route: ModelRouteRefView): string => {
+    if (route.taskModelGroupId) {
+      const name = options.find(option => option.route.taskModelGroupId === route.taskModelGroupId)?.sourceName;
+      return t("settings.auxiliaryText.group") + " · " + (name ? name + " (" + route.taskModelGroupId + ")" : route.taskModelGroupId);
+    }
+    if (route.nativeAccount) return "Codex · ChatGPT · " + route.modelId + " · " + route.backendId;
     const model = snapshot.models.find((candidate) => routeKey(candidate) === routeKey(route));
     const name = model?.name;
     return `${name === undefined || name === route.modelId ? route.modelId : `${name} (${route.modelId})`} · ${route.providerId} · ${route.backendId}`;
@@ -198,7 +206,7 @@ function AuxiliaryTextModelControls({ controller, snapshot, t, ownerDocument }: 
         })}
         {!settings.available && <p role="status">{settings.unavailableReason || t("settings.auxiliaryText.noModels")}</p>}
         {draft !== undefined && !pending && !awaiting && !conflict && <div className="setting-row"><span>{t("settings.auxiliaryText.unsaved")}</span><Button disabled={blocked || (custom && models.length === 0)} onClick={() => { void persist(models, custom); }}>{t(error === "save" ? "common.retry" : "common.save")}</Button></div>}
-        {conflict && <div role="alert"><p>{t("settings.auxiliaryText.conflict")}</p><div className="personalization-card__title-actions"><Button disabled={pending} onClick={() => { setDraft(undefined); setError(undefined); }}>{t("settings.auxiliaryText.reload")}</Button><Button disabled={blocked || (custom && models.length === 0)} onClick={() => { void persist(models, custom); }}>{t("settings.auxiliaryText.retryLatest")}</Button></div></div>}
+        {conflict && <div role="alert"><p>{t(sourceChanged ? "settings.auxiliaryText.sourceChanged" : "settings.auxiliaryText.conflict")}</p><div className="personalization-card__title-actions"><Button disabled={pending} onClick={() => { setDraft(undefined); setError(undefined); }}>{t("settings.auxiliaryText.reload")}</Button>{!sourceChanged && <Button disabled={blocked || (custom && models.length === 0)} onClick={() => { void persist(models, custom); }}>{t("settings.auxiliaryText.retryLatest")}</Button>}</div></div>}
         {awaiting && <div role="status"><p>{t("settings.auxiliaryText.confirming")}</p><Button disabled={pending} onClick={() => { void refresh(); }}>{t("common.refresh")}</Button></div>}
       </>}
       {pending && <p role="status">{t("common.working")}</p>}
@@ -207,5 +215,4 @@ function AuxiliaryTextModelControls({ controller, snapshot, t, ownerDocument }: 
   </>;
 }
 
-function routeKey(route: ModelRouteRefView): string { return JSON.stringify([route.backendId, route.providerId, route.modelId]); }
 function sameRoutes(left: readonly ModelRouteRefView[], right: readonly ModelRouteRefView[]): boolean { return left.length === right.length && left.every((route, index) => routeKey(route) === routeKey(right[index]!)); }

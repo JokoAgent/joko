@@ -118,6 +118,7 @@ import { InputHandoffTools, INPUT_HANDOFF_TOOL_PROVIDER_ID } from "./input-hando
 import { createProviderSharingRuntime, type ProviderSharingRuntime } from "./provider-sharing-runtime.js";
 import { ExtensionDeviceSync } from "./extension-device-sync.js";
 import { ProviderGroupRuntime } from "./provider-group-runtime.js";
+import { providerGroupQuota } from "./provider-group-quota.js";
 import { createProviderGroupHostedEndpoint } from "./provider-group-hosted.js";
 import { createHostedNativeTextInference } from "./hosted-native-text-inference.js";
 import { DesktopVoiceConversationManager } from "./voice-conversation/manager.js";
@@ -3804,7 +3805,22 @@ export async function createOrchestratorApplication(
   });
   const messageSearch = new MessageSearchEmbeddingCoordinator({ store, providers });
   messageSearchForHelperTools = messageSearch;
-  const auxiliaryText = auxiliaryTextForMemory = new AuxiliaryTextRouting({ store, routes: modelRoutes, providers });
+  const auxiliaryText = auxiliaryTextForMemory = new AuxiliaryTextRouting({
+    store, routes: modelRoutes, providers, groups: providerGroups.taskModels,
+    native: ({ backendId, providerId, modelId }) => {
+      const adapter = backendInstances.adapter(backendId);
+      if (!(adapter instanceof CodexBackendAdapter) || providers.hasManagedProvider(backendId, providerId)
+        || backendInstances.get(backendId).state !== "available" || !configuredModelRouteEnabled(backendId, providerId, modelId)) return undefined;
+      return adapter;
+    },
+    cachedQuota: ({ backendId, providerId, modelId, nativeAccount }, now) => {
+      const adapter = nativeAccount && backendInstances.adapter(backendId);
+      const snapshot = adapter instanceof CodexBackendAdapter ? adapter.peekAccountUsage(providerId)
+        : providers.list(backendId).some(provider => provider.provider.id === providerId
+          && provider.capabilities?.has("provider.account_usage")) ? providerAccountUsage.peek(providerId) : undefined;
+      return providerGroupQuota(snapshot, providerId, modelId, now);
+    }
+  });
   hostedAgentAutoReview = createHostedAgentAutoReviewer({ store, auxiliary: auxiliaryText, readPolicy: readHostedAgentPolicy,
     redact: value => credentials.redactText(value) });
   extensionText = new ExtensionText({ store, tasks: extensionTasks, catalog: extensionCatalog, routes: modelRoutes, auxiliary: auxiliaryText,

@@ -245,6 +245,54 @@ export class TaskModelGroups {
     return this.fallbackReader(source => source.kind === "local");
   }
 
+  /** One-shot utility inference reads only the current local schedule. Do not
+   * refresh accounts, claim a task or advance any group's rotation. */
+  localTextGroups(
+    accepts: (route: contract.AuxiliaryTextReference) => boolean,
+    cachedQuota?: (route: contract.AuxiliaryTextReference, now: number) => ProviderGroupQuota
+  ) {
+    const config = this.config;
+    if (!config.groups.length) return { revision: config.revision, groups: [] };
+    const now = this.options.now();
+    const rotation = this.options.store.findSetting<Record<string, string>>("service", this.options.ownerId, ROTATION_KEY)?.value;
+    const weights = this.weights();
+    const sources = this.options.directory.sources().filter(source => {
+      if (!source.available || source.kind !== "local" || source.remoteGroup || source.received || source.agentKind === ACP_ENGINE_KIND) return false;
+      try { source.assertCurrent(); return true; } catch { return false; }
+    });
+    const route = ({ source, model }: Pick<TaskProviderMember, "source" | "model">): contract.AuxiliaryTextReference => ({
+      backendId: source.backendId, providerId: source.providerId, modelId: model.modelId,
+      ...(source.accessKind === "subscription" || source.openAiAccount?.(model.modelId)?.kind === "subscription" ? { nativeAccount: true } : {})
+    });
+    const routes = this.providerRoutes(sources, (source, model) => accepts(route({ source, model })));
+    const groups = config.groups.map(original => {
+      const group = scheduledGroup(original, config.groups, new Date(now).getHours());
+      const models: contract.AuxiliaryTextReference[] = [];
+      const slots = candidateMembers(group, sources, routes).map((members, index) => {
+        const candidate = group.candidates[index]!;
+        const choices = members.flatMap((member): Choice[] => {
+          const { source, model, reference } = member;
+          const ref = route(member);
+          if (!this.modelEnabled(source, model) || !accepts(ref)) return [];
+          models.push(ref);
+          const status: ProviderGroupMemberStatus = {
+            member: providerGroupDefaultMember(source), reachable: true, available: true, model, running: 0,
+            quota: cachedQuota?.(ref, now) ?? { limited: false }, assertCurrent: source.assertCurrent
+          };
+          return [{ source, reference, model, status, slot: candidate.source, weight: candidate.weight ?? 1,
+            cost: group.strategy === contract.TaskModelGroupStrategy.LOWEST_COST ? this.cost(source, model, status, now) : Infinity }];
+        });
+        return pickChoice({ ...group, strategy: contract.TaskModelGroupStrategy.EXPIRING_QUOTA }, choices, now, undefined, false);
+      });
+      const first = pickChoice(group, slots, now, rotation?.[group.groupId], false, weights?.[group.groupId]);
+      const preferred = first && contract.auxiliaryTextRouteKey(route(first));
+      const index = preferred ? models.findIndex(model => contract.auxiliaryTextRouteKey(model) === preferred) : -1;
+      if (index > 0) models.unshift(...models.splice(index, 1));
+      return { groupId: original.groupId, name: original.name, effectiveGroupId: group.groupId, models };
+    });
+    return { revision: config.revision, groups };
+  }
+
   /** Group displays with a separately granted remote computer must supply
    * their own source filter. Never broaden the Home-only fallback default. */
   fallbackReader(accepts: NonNullable<ResolveOptions["accepts"]>): (groupId: string) => SessionRuntimeProfile[] | undefined {

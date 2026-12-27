@@ -6,6 +6,7 @@ import {
   ListManagedModelRuntimesResponseSchema,
   ManagedProcessPriority,
   OperationState,
+  toAuxiliaryTextRef,
   SnapshotSchema,
   SubmitOperationResponseSchema
 } from "@joko/contracts";
@@ -14,6 +15,30 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway, mapSnapshot } from "./gateway.js";
 
 describe("runtime governance gateway", () => {
+  it("preserves approved auxiliary group and account revisions across settings and submissions", async () => {
+    const group = { backendId: "", providerId: "", modelId: "", taskModelGroupId: "team", sourceRuntimeRevision: "epoch:1" };
+    const account = { backendId: "codex", providerId: "openai", modelId: "mini", nativeAccount: true, sourceRuntimeRevision: "epoch:1" } as const;
+    const encoded = [toAuxiliaryTextRef(group), toAuxiliaryTextRef(account)];
+    const incoming = create(SnapshotSchema, { settings: {
+      auxiliaryText: { revision: { value: 3n }, runtimeRevision: "epoch:1", models: encoded,
+        options: [{ route: encoded[0]!, sourceName: "Local routes", available: true }] },
+      agentResource: { processPriority: ManagedProcessPriority.LOW }, collaboration: {},
+      gitSafety: { mode: GitSafetyMode.ALL_PROJECTS }, modelFavorites: { revision: { value: 0n } }
+    } });
+    const settings = mapSnapshot(incoming).settings.auxiliaryText;
+    expect(settings.models).toEqual([group, account]);
+    expect(settings.options[0]).toMatchObject({ route: group, sourceName: "Local routes" });
+    const payloads: unknown[] = [];
+    const gateway = createOrchestratorGateway(
+      { id: "connection-1", deviceId: "device-test", name: "Desktop", origin: "https://orchestrator.example", serverId: "server-test" },
+      "secret", {}, () => operationTransport(payloads));
+    await gateway.connect();
+    await gateway.updateAuxiliaryTextSettings(settings.models, settings.revision);
+    expect(payloads).toMatchObject([{ case: "updateAuxiliaryTextSettings", value: { models: encoded, expectedRevision: { value: 3n } } }]);
+    incoming.settings!.auxiliaryText!.runtimeRevision = "epoch:2";
+    expect(() => mapSnapshot(incoming)).toThrow(/stale auxiliary/u);
+    gateway.disconnect();
+  });
   it("projects resource, collaboration, and savepoint settings without losing versions or status", () => {
     const snapshot = mapSnapshot(create(SnapshotSchema, {
       settings: {

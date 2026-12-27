@@ -259,3 +259,4 @@ export * from "./gen/joko/v1/phone_diagnostics_pb.js";
 export * from "./mobile-diagnostic-journal.js";
 export * from "./task-message-source.js";
 export * from "./task-settings-link.js";
+export * from "./auxiliary-text-source.js";
