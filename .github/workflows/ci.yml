@@ -269,7 +269,8 @@ jobs:
           path: ${{ runner.temp }}/external-claude-continuation.log
           if-no-files-found: error
           retention-days: 3
-      - name: Prepare the pinned Codex executable on macOS and Windows
+      - &regression_desktop_codex
+        name: Prepare the pinned Codex executable on macOS and Windows
         id: desktop_codex_prerequisites
         if: ${{ steps.regression_inputs.outcome == 'success' && runner.os != 'Linux' }}
         timeout-minutes: 12
@@ -472,6 +473,22 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx src/components/Sidebar.organizer.test.tsx -t 'timed follow-up|groups two original members|only moves matching visible Partner|keeps a second node|sidebar inbox dot|online Partner snooze|snooze action|rechecks the open task menu|shows a paired draft badge only on unopened active tasks'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'wakes a Partner conversation online'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/partner-lifecycle.e2e.test.ts -t 'snoozes the original Partner'
+
+  portable-workers:
+    if: ${{ inputs.scope == 'orchestrator-regressions' }}
+    name: Worker permissions, collaboration recovery and task retention
+    runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - *regression_checkout
+      - *regression_pnpm
+      - *regression_node
+      - *regression_go
+      - *regression_temp
+      - *regression_linkspan
+      - *regression_build
+      - *regression_native_prerequisites
+      - *regression_desktop_codex
       - name: Verify scoped Worker reads and reports to the owning Lead
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
