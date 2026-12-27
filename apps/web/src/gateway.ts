@@ -18133,6 +18133,7 @@ function mapSession(
       leadTitle: session.pairedWorkerOrigin.source?.leadTitle ?? "", released: session.pairedWorkerOrigin.released } }),
     ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
     ...(session.ordinaryInputRecovery === undefined ? {} : { ordinaryInputRecovery: session.ordinaryInputRecovery }),
+    ...(session.pairedCodexReconnect === undefined ? {} : { pairedCodexReconnect: session.pairedCodexReconnect }),
     ...(session.ordinaryViewedAttention === undefined ? {} : { ordinaryViewedAttention: session.ordinaryViewedAttention }),
     ...(session.manualUnreadSupported ? { manualUnreadSupported: true } : {}),
     ...(session.taskSummary === "" ? {} : { summary: session.taskSummary }),

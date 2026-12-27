@@ -40,7 +40,7 @@ import { activeIncomingWorkers, incomingPairedWorker, PairedWorkerExecution } fr
 import { activePairedWorkerCount, pairedWorkers, PairedWorkerController } from "./paired-worker-controller.js";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 
-async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonly<Record<string, number>>) {
+async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonly<Record<string, number>>, codexCatalogNode?: string) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-source-native-")), calls: { node: string; body: string }[] = [], nativeTrust: { node: string; trust: string; guestHome?: string }[] = [], mcpCalls: string[] = [];
   let failA = false;
   const model = createServer(async (request, response) => {
@@ -93,12 +93,20 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
     await resources.approve(approved.id, approved.discoveredRevision, "owner-" + id); await resources.install(approved.id); await resources.setEnabled(approved.id, true);
     const sourceResources = new HostedAgentSourceResourceCatalog({ store, resources, nativeBackends: new Map([["pi", local.id]]) });
     const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [directory] }); await artifacts.initialize();
-    const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true }); await host.initialize();
+    const host: SessionHost = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true,
+      pairedCodexRoute: profile => sources.pairedCodexRoute(profile) }); await host.initialize();
+    peers.onRouteAvailable(deviceId => host.resumePairedCodexQueue(deviceId));
     const connection = store.createConnection({ id: "controller-" + id, deviceId: "device-" + id, name: "Owner " + id, authKeyDigest: "digest-" + id,
       device: { defaultName: "Computer " + id, kind: "service", platform: process.platform } });
     let groups!: ProviderGroupRuntime;
     const native = new HostedAgentRuntime({ store, nodeId: id, connections: new ConnectionManager(store), root: join(directory, "native"), artifactCapacityBytes: 1024 * 1024,
-      decorateCatalog: catalog => groups?.decorateCatalog(catalog) ?? catalog, resolveSharedProvider: (backend, provider) => groups?.sharedProvider(backend, provider),
+      decorateCatalog: catalog => {
+        const response = groups?.decorateCatalog(catalog) ?? catalog;
+        // The paired catalog selects the reconnect policy. The same isolated
+        // Pi fixture executes the exact resulting prompt over loopback HTTP.
+        if (codexCatalogNode === id) for (const backend of response.backends) backend.nativeAdapterKind = "codex";
+        return response;
+      }, resolveSharedProvider: (backend, provider) => groups?.sharedProvider(backend, provider),
       factories: [{ backendId: local.id, providerIds: () => ["provider"], models: () => registry.get(local.id).descriptor.models.filter(model => model.providerId === "provider"),
         capabilities: () => registry.get(local.id).descriptor.capabilities, describe: () => registry.get(local.id).descriptor, isolatedGuests: () => true, create: creation => {
           nativeTrust.push({ node: id, trust: creation.trust, ...(creation.execution.trust === "guest" ? { guestHome: creation.execution.guestHome } : {}) }); return makePi(creation.home, creation.sourceMcp?.pi());
@@ -126,10 +134,10 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
     const value: Node = { id, root: directory, store, registry, host, sources, peers, native, groups, artifacts, router, connection,
       close: async () => { await host.dispose(); await sources.close(); await native.close(); await groups.close(); await peers.shutdown(); await router.dispose(); store.close(); } }; nodes.push(value); return value;
   }
-  async function pair(controller: Node, target: Node, worker?: { owner: PairedWorkerExecution; device?: ConnectionRecord; loseResponse?: () => boolean }) {
-    const device = worker?.device ?? controller.store.createConnection({ id: "peer-" + target.id, deviceId: "device-" + target.id, name: "Computer " + target.id, authKeyDigest: "peer-digest-" + target.id,
+  async function pair(controller: Node, target: Node, worker?: { owner: PairedWorkerExecution; device?: ConnectionRecord; loseResponse?: () => boolean }, returning?: ConnectionRecord) {
+    const device = returning ?? worker?.device ?? controller.store.createConnection({ id: "peer-" + target.id, deviceId: "device-" + target.id, name: "Computer " + target.id, authKeyDigest: "peer-digest-" + target.id,
       device: { defaultName: "Computer " + target.id, kind: "service", platform: process.platform } });
-    if (!worker?.device) controller.store.setDeviceRemoteControlEnabled(device.deviceId, true);
+    if (!worker?.device && !returning) controller.store.setDeviceRemoteControlEnabled(device.deviceId, true);
     const base = withProviderGroupPeerPort(createHostedAgentPeerPort(target.native, "service-" + controller.id), target.groups.connectOptions(() => { throw new Error("Peer principal is inserted by its owner."); }));
     const port = worker ? withCollaborationWorkerCatalog(base, target.id, target.native.settings, { owner: worker.owner, controllerServerId: controller.id }) : base;
     const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(controller.root, "recent-" + target.id + ".json"), nativeAgents: port });
@@ -140,11 +148,70 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
       if (command.action.case === "invokeHostedAgent" && (command.action.value.method === contract.HostedAgentPeerMethod.WORKER_COMMAND
         || command.action.value.method === contract.HostedAgentPeerMethod.WORKER_SETTLEMENT) && worker?.loseResponse?.()) return { outcome: "outcome_unknown", errorCode: "ACK_LOST" };
       return { outcome: "completed", value: payload };
-    }, retire: () => executor.retire() } }); const lease = controller.peers.registerRoute(device, harness.transport); await controller.sources.refresh(controller.connection);
+    }, retire: () => executor.retire() } }); const lease = controller.peers.registerRoute(device, harness.transport);
+    if (!returning) await controller.sources.refresh(controller.connection);
     return { device, lease };
   }
   return { root, calls, nativeTrust, mcpCalls, node, pair, fail: (value: boolean) => { failA = value; }, close: async () => { for (const node of nodes.reverse()) await node.close(); model.closeAllConnections(); await new Promise<void>(resolve => model.close(() => resolve())); await rm(root, { recursive: true, force: true, maxRetries: 3 }); } };
 }
+it("holds an offline assigned Codex prompt before claim and sends once only after the same paired grant returns", { timeout: 60_000 }, async () => {
+  const f = await fixture(undefined, undefined, "A");
+  try {
+    const a = await f.node("A"), c = await f.node("C");
+    const first = await f.pair(c, a);
+    const backendId = c.sources.groupCatalog().find(entry => entry.catalog.nodeId === "A")!.backendId;
+    await c.host.registerTarget({ id: "original", backendId, displayName: "Original", workspaceRoot: join(c.root, "workspace"), managed: false, trusted: true });
+    const createTask = async (id: string) => {
+      const sessionId = (await c.host.createSession({ operationId: id, connection: c.connection, targetId: "original",
+        title: id, providerId: "provider", modelId: "model", permissionMode: "bypassPermissions", planMode: false, fastMode: false })).value.sessionId;
+      await c.host.detach(sessionId);
+      return sessionId;
+    };
+    const sessionId = await createTask("reconnect"), withdrawn = await createTask("withdrawn"), revoked = await createTask("revoked");
+    const allowed = () => c.host.canQueueForPairedCodex(c.store.getSession(sessionId));
+    expect(allowed()).toBeUndefined();
+    const send = (id: string) => c.host.enqueueInput({ operationId: id + "-prompt", sessionId: id, connection: c.connection,
+      prompt: { text: "APPLICATION_INSTRUCTION_CHECK " + id, disposition: "prompt", images: [], files: [], mentions: [] } }).value;
+    expect(c.peers.retireRoute(first.lease, "connection_closed")).toBe(true);
+    await c.sources.refresh(c.connection);
+    expect(allowed()).toBe(true);
+    const offline = vi.spyOn(c.peers, "offlineForMs");
+    try {
+      offline.mockReturnValue(119_999); expect(allowed()).toBe(true);
+      offline.mockReturnValue(120_000); expect(allowed()).toBeUndefined();
+    } finally { offline.mockRestore(); }
+    expect(c.sources.modelAvailable(backendId, "provider", "model")).toBe(false);
+    const original = send(sessionId), cancelled = send(withdrawn);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(c.store.getQueueItem(original.queueItemId)).toMatchObject({ state: "accepted", attemptId: original.attemptId,
+      body: { pairedCodexReconnect: expect.any(String) } });
+    expect(c.store.getRun(original.runId).descriptor.state).toBe("queued");
+    expect(f.calls).toHaveLength(0);
+    c.store.cancelQueueItem({ queueItemId: cancelled.queueItemId, traceId: "withdraw" });
+    const second = await f.pair(c, a, undefined, first.device);
+    await vi.waitFor(() => {
+      const item = c.store.getQueueItem(original.queueItemId);
+      expect(item.state, JSON.stringify(item.error)).toBe("completed");
+    }, { timeout: 15_000 });
+    expect(c.store.listRuns({ sessionId })).toHaveLength(1);
+    expect(c.store.getQueueItem(cancelled.queueItemId).state).toBe("cancelled");
+    expect(f.calls).toEqual([{ node: "A", body: expect.stringContaining(sessionId) }]);
+    expect(f.calls[0]!.body).not.toContain(c.store.getQueueItem(original.queueItemId).body.pairedCodexReconnect);
+    await c.host.detach(sessionId);
+    expect(c.peers.retireRoute(second.lease, "connection_closed")).toBe(true);
+    const lost = send(revoked);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(c.store.getQueueItem(lost.queueItemId).state).toBe("accepted");
+    c.store.setDeviceRemoteControlEnabled(first.device.deviceId, false);
+    expect(c.host.canQueueForPairedCodex(c.store.getSession(revoked))).toBeUndefined();
+    c.store.setDeviceRemoteControlEnabled(first.device.deviceId, true);
+    await f.pair(c, a, undefined, first.device);
+    await vi.waitFor(() => expect(c.store.getQueueItem(lost.queueItemId)).toMatchObject({ state: "failed",
+      error: { code: "PAIRED_CODEX_UNAVAILABLE", stateMayHaveChanged: false } }));
+    expect(f.calls).toHaveLength(1);
+  } finally { await f.close(); }
+});
+
 it("keeps the original Goal, project and Worker queue on C while A runs the approved model and reads its original Lead", { timeout: 90_000 }, async () => {
   const f = await fixture(); let manager: CollaborationGoalManager | undefined;
   try {

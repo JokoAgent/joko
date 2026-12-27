@@ -464,6 +464,9 @@ message Session {
   google.protobuf.Timestamp inbox_auto_run_hold_until = 50;
   // List filters only. Not a grant, workspace link, or participant identity.
   SessionListOrigin list_origin = 51;
+  // A direct owner prompt may stay queued for the original paired Codex.
+  // Never authorizes steering, model selection or dispatch without a live grant.
+  optional bool paired_codex_reconnect = 52;
 }
 
 // Owner-only creation facts. Older services may omit them. No parent task,

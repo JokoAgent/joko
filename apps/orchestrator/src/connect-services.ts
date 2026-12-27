@@ -2228,6 +2228,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
         resolveManualUnreadSupported: session => dependencies.sessionHost.supportsManualUnread?.(session),
         resolveOrdinaryInputRecovery: session => dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
+        resolvePairedCodexReconnect: session => dependencies.sessionHost.canQueueForPairedCodex?.(session),
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
           dependencies.sessionHost.getSessionRuntimeControl(sessionId).effective
@@ -9660,6 +9661,7 @@ function eventContext(
         ordinaryViewedAttention: sharedTask ? undefined : dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
         manualUnreadSupported: sharedTask ? undefined : dependencies.sessionHost.supportsManualUnread?.(session),
         ordinaryInputRecovery: sharedTask ? undefined : dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
+        pairedCodexReconnect: sharedTask ? undefined : dependencies.sessionHost.canQueueForPairedCodex?.(session),
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
         runtimeAttached: sessionActiveRun !== undefined,
@@ -9849,6 +9851,7 @@ export function mapSession(
     ordinaryViewedAttention: dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
     manualUnreadSupported: dependencies.sessionHost.supportsManualUnread?.(session),
     ordinaryInputRecovery: dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
+    pairedCodexReconnect: dependencies.sessionHost.canQueueForPairedCodex?.(session),
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
     runtimeAttached: sessionActiveRun !== undefined,

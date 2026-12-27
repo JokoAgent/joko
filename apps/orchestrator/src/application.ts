@@ -2553,6 +2553,7 @@ export async function createOrchestratorApplication(
     providerRoutingEnabled: (backendId, providerId) => providerRoutingEnabled(store, backendId, providerId)
       && configuredProviderRouteEnabled(backendId, providerId),
     modelRoutingEnabled: configuredModelRouteEnabled,
+    pairedCodexRoute: profile => hostedAgentSources?.pairedCodexRoute(profile),
     modelAccessRestricted: (backendId) => backendModelAccessRestricted(store, backendId)
       || (
         store.getBackend(backendId).descriptor.capabilities.get("provider.managed_catalog")?.supported === true
@@ -3155,6 +3156,7 @@ export async function createOrchestratorApplication(
     };
   }, collaborationPartners);
   const stopPairedWorkerRecovery = devicePeers.onRouteAvailable(deviceId => {
+    sessionHost.resumePairedCodexQueue(deviceId);
     void pairedWorkerExecution.resumeModelComputerQueues(async backendId => await hostedAgentSources?.refreshWorkerSource(backendId, deviceId) ?? false);
   });
   const collaborationTools: CollaborationToolBridgeProvider = new CollaborationToolBridgeProvider({ store, manager: collaborationGoals,

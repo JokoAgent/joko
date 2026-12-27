@@ -12,7 +12,8 @@ import { claudeNativeDerivationOperationId } from "@joko/adapter-claude-code";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { NotFoundError, SessionRuntimeHandoffStore, TaskShareStore, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
-import { DevicePeerAuthorityError, type DevicePeerOwner } from "./device-peer-owner.js";
+import type { PairedCodexRoute } from "./paired-codex-queue.js";
+import { DevicePeerAuthorityError, originalDeviceControlRelation, type DevicePeerOwner } from "./device-peer-owner.js";
 import type { SessionHost } from "./session-host.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { ScheduleCatalogReads, type ScheduledEngineRoute } from "./schedule-engine-catalog.js";
@@ -471,13 +472,44 @@ export class HostedAgentSources {
       .finally(() => { if (this.#refreshing.get(connection.deviceId) === refreshing) this.#refreshing.delete(connection.deviceId); });
     this.#refreshing.set(connection.deviceId, refreshing); return refreshing;
   }
+  /** A cached catalog identifies the original route, never a live execution grant. */
+  pairedCodexRoute({ backendId, providerId, modelId }: SubscriptionRoute): PairedCodexRoute | undefined {
+    const entry = this.#entries.get(backendId);
+    if (this.#discoveryClosed || !entry || entry.record.received || entry.catalog.nativeAdapterKind !== "codex"
+      || !entry.record.remoteControlEnabled || this.#options.modelEnabled?.(backendId, providerId, modelId) === false) return;
+    const provider = entry.catalog.providers.find(row => row.providerId === providerId);
+    if (!provider?.connected || !provider.remoteInvocationEnabled || provider.group
+      || !provider.models.some(model => model.key?.modelId === modelId)) return;
+    const { controllerDeviceId, targetDeviceId } = entry.record.source;
+    try {
+      const { target, relation } = originalDeviceControlRelation(this.#options.store, controllerDeviceId, targetDeviceId);
+      const identity = JSON.stringify([backendId, providerId, modelId, entry.catalog.nodeId, target.revision.toString(), relation.revision.toString()]);
+      const route = { identity, targetDeviceId };
+      try {
+        const owner = this.#options.peers.captureBinding(controllerDeviceId, targetDeviceId, ["native_agents"]);
+        return { ...route, generation: owner.identity.routeGeneration,
+          refresh: async () => {
+            const updated = await this.#refreshPairedSource(backendId, targetDeviceId, 10_000);
+            owner.assertCurrent(["native_agents"]);
+            return updated && this.modelAvailable(backendId, providerId, modelId) === true;
+          } };
+      } catch (error) {
+        if (error instanceof DevicePeerAuthorityError && error.code === "route_unavailable"
+          && (this.#options.peers.offlineForMs(targetDeviceId) ?? 0) < 120_000) return route;
+      }
+    } catch { /* Missing or withdrawn authority is not a temporary disconnection. */ }
+    return undefined;
+  }
   /** Revalidate a known Worker source using its saved controller's live Device grant. */
   async refreshWorkerSource(backendId: string, deviceId: string): Promise<boolean> {
+    return this.#refreshPairedSource(backendId, deviceId, 15_000);
+  }
+  async #refreshPairedSource(backendId: string, deviceId: string, timeoutMs: number): Promise<boolean> {
     const entry = this.#entries.get(backendId);
     if (this.#discoveryClosed || !entry || entry.record.received || entry.record.source.targetDeviceId !== deviceId) return false;
     const previousCatalog = entry.catalog;
     const refresh = (async () => {
-      const { catalogs, remoteControlEnabled, assertCurrent } = await this.#pairedCatalog(entry.record.source);
+      const { catalogs, remoteControlEnabled, assertCurrent } = await this.#pairedCatalog(entry.record.source, timeoutMs);
       if (this.#discoveryClosed) return false;
       const catalog = catalogs.find(value => value.backendId === entry.record.source.backendId);
       if (!catalog) { this.#peerSubscriptions.delete(entry.id); entry.available = false; await this.#options.registry.refresh(entry.id); return false; }
@@ -509,9 +541,9 @@ export class HostedAgentSources {
     })().catch(error => { this.#transportShutdown = undefined; throw error; });
   }
   async stopDiscovery(): Promise<void> { this.#discoveryClosed = true; await Promise.allSettled([...this.#refreshing.values(), ...this.#workerRefreshes]); }
-  async #pairedCatalog(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">) {
+  async #pairedCatalog(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">, timeoutMs = 15_000) {
     const pool = this.#pool(source);
-    const snapshot = await pool.client.catalog(AbortSignal.timeout(15_000)); pool.assertCurrent();
+    const snapshot = await pool.client.catalog(AbortSignal.timeout(timeoutMs)); pool.assertCurrent();
     if (snapshot.backends.length > 64) throw new Error("The native source catalog is too large.");
     const catalogs = snapshot.backends.map(catalog => parseCatalog(toJson(contract.HostedAgentBackendCatalogSchema, catalog), catalog.backendId));
     if (new Set(catalogs.map(catalog => catalog.backendId)).size !== catalogs.length) throw new Error("The native source catalog has duplicate identities.");

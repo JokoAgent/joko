@@ -7587,6 +7587,7 @@ const en = {
   ,"modelPicker.keyboardHint": "↑↓ navigate · Enter choose · Esc close"
   ,"modelPicker.sourceDisconnected": "Source disconnected"
   ,"modelPicker.modelMissing": "The selected model is no longer in this source's catalog."
+  ,"modelPicker.pairedCodexReconnect": "You can queue a message while the original computer reconnects. If it stays offline, check the failed message before retrying."
   ,"modelPicker.shareDirectoryUnknown": "Could not confirm access to this shared model. Check Account sharing and try again."
   ,"modelPicker.sharePaused": "Access to this shared model is paused."
   ,"modelPicker.shareRemoved": "Access to this shared model has ended."
@@ -12847,6 +12848,7 @@ const zhBase: Record<MessageKey, string> = {
   "modelPicker.groupUsage": "已使用 {percent}%",
   "modelPicker.groupPrivateUsage": "分享账户的配额不对外显示",
   "modelPicker.modelMissing": "所选模型已不在此来源的目录中。",
+  "modelPicker.pairedCodexReconnect": "可以排队发送消息，等待原电脑重新连接。如果一直离线，请查看失败的消息后再重试。",
   "modelPicker.shareDirectoryUnknown": "暂时无法确认此共享模型的访问权限。请检查账号共享后重试。",
   "modelPicker.sharePaused": "此共享模型的访问已暂停。",
   "modelPicker.shareRemoved": "此共享模型的访问已结束。",

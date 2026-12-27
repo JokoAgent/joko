@@ -14,6 +14,7 @@ import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
 import { BROWSER_BRIDGE_PROVIDER_ID } from "./browser-tool-bridge.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
+import { PairedCodexQueue, type PairedCodexRoute } from "./paired-codex-queue.js";
 import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
 import { readEngineAccountHandoff, stageEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -1415,6 +1416,8 @@ export class SessionHost {
   readonly #backendEnabled: (backendId: string) => boolean;
   readonly #providerRoutingEnabled: (backendId: string, providerId: string) => boolean;
   readonly #modelRoutingEnabled: (backendId: string, providerId: string, modelId: string) => boolean;
+  readonly #pairedCodexRoute: ((profile: SessionRuntimeProfile) => PairedCodexRoute | undefined) | undefined;
+  readonly #pairedCodexQueue = new PairedCodexQueue(id => { if (!this.#disposed) void this.drain(id); });
   readonly #modelAccessRestricted: (backendId: string) => boolean;
   readonly #sessionRuntimeFallbackContext: (backendId: string) => {
     readonly availableProviderIds: ReadonlySet<string>;
@@ -1609,6 +1612,7 @@ export class SessionHost {
       readonly providerRoutingEnabled?: (backendId: string, providerId: string) => boolean;
       /** Owner model access read at every new-route admission boundary. */
       readonly modelRoutingEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
+      readonly pairedCodexRoute?: (profile: SessionRuntimeProfile) => PairedCodexRoute | undefined;
       /** Whether an unspecified native default must be replaced or rejected. */
       readonly modelAccessRestricted?: (backendId: string) => boolean;
       /** Current connected Provider rail and the owner's explicit new-task default. */
@@ -1700,6 +1704,7 @@ export class SessionHost {
     this.#backendEnabled = options.backendEnabled ?? (() => true);
     this.#providerRoutingEnabled = options.providerRoutingEnabled ?? (() => true);
     this.#modelRoutingEnabled = options.modelRoutingEnabled ?? (() => true);
+    this.#pairedCodexRoute = options.pairedCodexRoute;
     this.#modelAccessRestricted = options.modelAccessRestricted ?? (() => false);
     this.#sessionRuntimeFallbackContext = options.sessionRuntimeFallbackContext
       ?? (() => ({ availableProviderIds: new Set<string>() }));
@@ -5137,7 +5142,7 @@ export class SessionHost {
     if (lifecycle !== undefined && lifecycle !== input.operationId && store.findOperation(lifecycle)?.kind === "sendInput") {
       throw new StoreError("Wait for the current message edit to finish before sending another input.");
     }
-    const acceptedPrompt = this.validatePromptAdmission(input.sessionId, input.prompt);
+    let acceptedPrompt = this.validatePromptAdmission(input.sessionId, input.prompt);
     if (store.getSession(input.sessionId).descriptor.worktree?.state === "preserved"
       && this.#worktrees?.isHibernated(input.sessionId, store.getSession(input.sessionId).descriptor.worktree)) {
       throw new StoreError("Wake the original task workspace before accepting input.");
@@ -5161,6 +5166,14 @@ export class SessionHost {
     const runId = stableId("run", input.operationId);
     const attemptId = stableId("attempt", input.operationId);
     const queueItemId = stableId("queue", input.operationId);
+    const admission = store.getOperation(input.operationId);
+    if ((input.source ?? "user") === "user" && !input.parentRunId && !input.providerGroupRebalance && !hasTurnRouteOverrides(input.overrides)
+      && acceptedPrompt.disposition !== "steer" && !acceptedPrompt.nativeSteerTarget && !acceptedPrompt.messagingOrigin
+      && !acceptedPrompt.inputHandoffContinuation && !acceptedPrompt.automaticContinuation && !acceptedPrompt.objectiveContinuation
+      && !acceptedPrompt.backgroundCommandContinuation && admission.connectionId && ["sendInput", "send_input"].includes(admission.kind)) {
+      const route = this.#offlinePairedCodex(store.getSession(input.sessionId));
+      if (route) acceptedPrompt = { ...acceptedPrompt, pairedCodexReconnect: operationBodyHash({ queueItemId, route: route.identity }) };
+    }
     const retrySource = input.parentRunId === undefined ? undefined : store.findQueueItemByRunId(input.sessionId, input.parentRunId);
     const consumedQueueRetryId = retrySource && this.canRetryFailedQueueInput(retrySource) ? retrySource.id : undefined;
     if (input.providerGroupRebalance) {
@@ -5181,7 +5194,6 @@ export class SessionHost {
       ...(input.overrides === undefined ? {} : { executionOverrides: input.overrides }),
       createdAt: now
     });
-    const admission = store.getOperation(input.operationId);
     if ((input.source ?? "user") === "user" && input.parentRunId === undefined && admission.connectionId !== undefined
       && (admission.kind === "sendInput" || admission.kind === "send_input") && acceptedPrompt.messagingOrigin === undefined
       && acceptedPrompt.automaticContinuation === undefined && acceptedPrompt.objectiveContinuation === undefined
@@ -8558,7 +8570,7 @@ export class SessionHost {
           const route = this.#store.getSession(sessionId).descriptor, adapter = this.#adapters.get(route.backendId);
           if (engineMove || !pending!.fresh || pending!.nativeProvider || pending!.source !== "fallback" || pending!.profile.backendId !== route.backendId
             || pending!.profile.providerId !== route.providerId || pending!.profile.modelId !== route.modelId || !(adapter instanceof HostedAgentSourceAdapter)
-            || !adapter.readEngineAccount || !this.#engineAccountQueueCurrent(sessionId, pairedAccount)
+            || !adapter.readEngineAccount || !this.#idleQueueHead(sessionId, pairedAccount)
             || new TaskShareStore(this.#store).getAuthorForOperation(this.#store.getQueueItem(pairedAccount).operationId)) {
             throw new StoreError("The paired engine account handoff lost its original route or queued input.");
           }
@@ -8566,7 +8578,7 @@ export class SessionHost {
         if (!engineMove) return;
         if (!accountPool || !pending!.fresh || pending!.source !== "fallback" || pending!.nativeProvider || pending!.profile.backendId !== engineMove.backendId
           || pending!.profile.providerId !== engineMove.route || this.getSessionRuntimeControl(sessionId).generation !== engineMove.generation
-          || !this.#engineAccountQueueCurrent(sessionId, engineMove.queueItemId)) {
+          || !this.#idleQueueHead(sessionId, engineMove.queueItemId)) {
           throw new StoreError("The engine account handoff lost its accepted input or original Backend.");
         }
         accountPool.assertHandoff(sessionId, engineMove);
@@ -10350,6 +10362,7 @@ export class SessionHost {
       automaticContinuation: _untrustedContinuation,
       objectiveContinuation: _untrustedObjectiveContinuation,
       nativeSteerTarget: _untrustedNativeSteerTarget,
+      pairedCodexReconnect: _untrustedReconnect,
       inputHandoffContinuation: _untrustedInputHandoffContinuation,
       backgroundCommandContinuation: _untrustedBackgroundCommandContinuation,
       quotesEncoded: _untrustedQuotesEncoded,
@@ -10388,7 +10401,8 @@ export class SessionHost {
         ? {}
         : { objectiveContinuation: current.body.objectiveContinuation }),
       ...(current.body.inputHandoffContinuation === undefined ? {} : { inputHandoffContinuation: current.body.inputHandoffContinuation })
-    }, { preserveSessionReferenceSnapshots: true, preserveArtifactReferenceSnapshots: true });
+    }, { preserveSessionReferenceSnapshots: true, preserveArtifactReferenceSnapshots: true,
+      ...(current.body.pairedCodexReconnect ? { pairedCodexReconnect: current.body.pairedCodexReconnect } : {}) });
   }
 
   private canonicalQueueAttachmentEdit(
@@ -10555,6 +10569,7 @@ export class SessionHost {
     options: {
       readonly preserveSessionReferenceSnapshots?: boolean;
       readonly preserveArtifactReferenceSnapshots?: boolean;
+      readonly pairedCodexReconnect?: string;
     } = {}
   ): PromptInput {
     this.resolveMessageReferenceAppendix(sessionId, prompt);
@@ -10617,6 +10632,7 @@ export class SessionHost {
     const {
       sessionReferenceSnapshots: suppliedSnapshots,
       artifactReferenceSnapshots: suppliedArtifactSnapshots,
+      pairedCodexReconnect: _untrustedReconnect,
       voiceDictation,
       ...publicPrompt
     } = prompt;
@@ -10690,6 +10706,7 @@ export class SessionHost {
           });
     return {
       ...publicPrompt,
+      ...(options.pairedCodexReconnect ? { pairedCodexReconnect: options.pairedCodexReconnect } : {}),
       ...(voiceDictation === true && publicPrompt.text.trim() !== "" ? { voiceDictation: true as const } : {}),
       mentions,
       ...(snapshots.length === 0 ? {} : { sessionReferenceSnapshots: snapshots }),
@@ -10847,6 +10864,7 @@ export class SessionHost {
       sessionReferenceSnapshots: _sessionReferenceSnapshots,
       messageReferences: _messageReferences,
       artifactReferenceSnapshots: _artifactReferenceSnapshots,
+      pairedCodexReconnect: _pairedCodexReconnect,
       objectiveContinuation: _objectiveContinuation,
       inputHandoffContinuation: _inputHandoffContinuation,
       messagingOrigin: _messagingOrigin,
@@ -14592,6 +14610,30 @@ export class SessionHost {
       && this.#store.getBackend(stored.descriptor.backendId).descriptor.capabilities.get("session.attention")?.supported === true;
   }
 
+  #assignedCodex(stored: StoredSession): PairedCodexRoute | undefined {
+    const { id, backendId, providerId, modelId } = stored.descriptor;
+    if (!this.#pairedCodexRoute || !providerId || !modelId || !(this.#adapters.get(backendId) instanceof HostedAgentSourceAdapter)) return;
+    const control = this.getSessionRuntimeControl(id), profile = control.effective;
+    if (!profile || control.pending || this.#runtimeHandoffs.read(id)?.pending || profile.backendId !== backendId
+      || profile.providerId !== providerId || profile.modelId !== modelId) return;
+    const route = this.#pairedCodexRoute(profile);
+    if (!route || !this.canRecoverOrdinaryInput(stored) || !this.#taskModelGroupSwitchAllowed(stored)
+      || this.#store.findPendingSessionLifecycleCleanup(id) || this.#store.listRuns({ sessionId: id, states: ["dispatch_unknown"], limit: 1 }).length
+      || this.#providerGroups?.store.binding(id) || this.#providerGroups?.taskModels.binding(id)
+      || this.#providerGroups?.store.snapshot(profile).config || !this.providerAuthenticationAvailable(backendId, providerId, false, id)) return;
+    return { ...route, identity: JSON.stringify([route.identity, stored.descriptor.targetId, control.generation]) };
+  }
+
+  #offlinePairedCodex(stored: StoredSession): PairedCodexRoute | undefined {
+    if (!this.#pairedCodexRoute || this.#disposed || this.isSessionActive(stored.descriptor.id)) return;
+    const route = this.#assignedCodex(stored);
+    return route?.generation === undefined ? route : undefined;
+  }
+  canQueueForPairedCodex(stored: StoredSession): true | undefined {
+    return this.#offlinePairedCodex(stored) ? true : undefined;
+  }
+  resumePairedCodexQueue(deviceId: string): void { this.#pairedCodexQueue.available(deviceId); }
+
   canRecoverOrdinaryInput(stored: StoredSession): boolean {
     const { id } = stored.descriptor;
     return this.isOrdinarySession(stored) && readProvisionalSession(this.#store, id) === undefined
@@ -15678,6 +15720,7 @@ export class SessionHost {
     this.#stopObservingVolatileStateRetirement();
     for (const timer of this.#queueLockWakeups.values()) clearTimeout(timer);
     this.#queueLockWakeups.clear();
+    this.#pairedCodexQueue.close();
     this.#prewarmer.dispose();
     for (const wait of this.#providerGroupWaits.values()) clearTimeout(wait.timer);
     this.#providerGroupWaits.clear();
@@ -18856,7 +18899,7 @@ export class SessionHost {
       || this.#runtimeHandoffs.read(id)?.pending || this.#providerGroupRecoveries.has(id)
       || this.#hasHeldProviderGroupRecovery(id) || this.hasLocalAgentVisibleRuntime(id)
       || store.hasActiveSessionBackgroundTasks(id) || this.#backgroundTasks.get(id)?.size || this.#nativeCompactions.has(id)
-      || store.listToolLeases({ sessionId: id, activeOnly: true }).length || !this.#engineAccountQueueCurrent(id, next.id)) return;
+      || store.listToolLeases({ sessionId: id, activeOnly: true }).length || !this.#idleQueueHead(id, next.id)) return;
     const target = store.getTarget(targetId);
     // A normal Pi prompt is also available in an untrusted local workspace.
     // Preserve the exact target and its restricted launch policy throughout.
@@ -18906,7 +18949,7 @@ export class SessionHost {
       || isExtensionTaskControlled(store, id) || new TaskShareStore(store).list().some(row => row.sessionId === id && row.status === "active")
       || contextRecoveryEvidence(store, id, run.id).hasExternalDispatchOwner || handoff?.injection
       || store.findLatestRunForSessionGeneration(id, binding.generation)?.descriptor.id !== (next?.runId ?? run.id)
-      || (next ? !owns(next) || !this.#engineAccountQueueCurrent(id, next.id) || active.length !== 1
+      || (next ? !owns(next) || !this.#idleQueueHead(id, next.id) || active.length !== 1
         || store.findRunByParentId(run.id)?.descriptor.id !== next.runId
         || handoff?.pending && handoff.pending.mediaContinuationQueueItemId !== next.id
         : active.length || store.findRunByParentId(run.id) || this.getSessionRuntimeControl(id).pending
@@ -19309,7 +19352,44 @@ export class SessionHost {
       ?? (control.paused ? undefined : this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 1 })[0]);
   }
 
-  #engineAccountQueueCurrent(sessionId: string, queueItemId: string): boolean {
+  #originalCodexRoute(item: QueueItemRecord): PairedCodexRoute | undefined {
+    if (this.#disposed || !this.isOwnerRunInput(item) || item.disposition === "steer" || item.body.nativeSteerTarget
+      || hasTurnRouteOverrides(item.executionOverrides) || this.#store.getRun(item.runId).descriptor.source !== "user") return;
+    const route = this.#assignedCodex(this.#store.getSession(item.sessionId));
+    if (!route || operationBodyHash({ queueItemId: item.id, route: route.identity }) !== item.body.pairedCodexReconnect) return;
+    try {
+      const connection = this.#store.getConnection(this.#store.getOperation(item.operationId).connectionId!);
+      this.#store.authorizeConnection(connection.id, connection.authKeyDigest);
+    } catch { return; }
+    return route;
+  }
+
+  async #preparePairedCodex(item: QueueItemRecord): Promise<"waiting" | "failed" | (() => boolean)> {
+    const route = this.#originalCodexRoute(item);
+    if (!route) return "failed";
+    if (route.generation !== undefined) {
+      try {
+        if (!await route.refresh()) return "failed";
+        return () => this.#originalCodexRoute(item)?.generation === route.generation;
+      } catch {
+        // A second transport loss can still use the remaining attempts. A live
+        // peer's refusal, a superseded grant or a malformed catalog cannot.
+        const current = this.#originalCodexRoute(item);
+        if (!current || current.generation !== undefined) return "failed";
+      }
+    }
+    return !this.isSessionActive(item.sessionId) && Date.now() - item.createdAt < 120_000
+      && this.#pairedCodexQueue.wait(item.sessionId, item.id, route.targetDeviceId) ? "waiting" : "failed";
+  }
+
+  #failPairedCodex(item: QueueItemRecord): void {
+    this.#pairedCodexQueue.retain(item.sessionId);
+    this.#failExpiredApplicationInput(item, { code: "PAIRED_CODEX_UNAVAILABLE",
+      message: "The original Codex model on the paired computer could not reconnect.", phase: "dispatch",
+      retryable: true, stateMayHaveChanged: false, recovery: "Check the original computer and model before retrying." });
+  }
+
+  #idleQueueHead(sessionId: string, queueItemId: string): boolean {
     const control = this.#store.getQueueControl(sessionId), head = this.nextQueueItemForDispatch(sessionId);
     return !this.#disposed && !control.paused && !control.interactionLocked && head?.id === queueItemId && !head.editLocked
       && !this.#store.listRuns({ sessionId, states: ["running", "waiting", "retrying", "dispatch_unknown"], limit: 1 }).length
@@ -19324,7 +19404,7 @@ export class SessionHost {
       return this.#performSessionRuntimeHandoff(sessionId);
     }
     if ((!pool && !readPairedAccount) || record?.pending || record?.injection?.queueItemId || item.body.nativeSteerTarget || hasTurnRouteOverrides(item.executionOverrides)
-      || this.#store.findPendingContextRebuild(sessionId) || !this.#engineAccountQueueCurrent(sessionId, item.id)) return true;
+      || this.#store.findPendingContextRebuild(sessionId) || !this.#idleQueueHead(sessionId, item.id)) return true;
     const control = this.getSessionRuntimeControl(sessionId), profile = control.effective;
     if (!profile || control.pending || profile.backendId !== adapter.id || stored.descriptor.remoteWorkspace
       || this.isReviewReadOnlySession(sessionId) || !this.#sideChatSourceAllowed(sessionId)
@@ -19334,7 +19414,7 @@ export class SessionHost {
       || this.#store.listCollaborationGoals({ leadSessionId: sessionId }).length)) return true;
     const assertCurrent = () => {
       const current = this.#store.getSession(sessionId).descriptor;
-      if (!this.#engineAccountQueueCurrent(sessionId, item.id) || this.#backendDispatchBlocked(adapter.id)
+      if (!this.#idleQueueHead(sessionId, item.id) || this.#backendDispatchBlocked(adapter.id)
         || current.binding.opaqueRef !== stored.descriptor.binding.opaqueRef || current.binding.nativeSessionId !== stored.descriptor.binding.nativeSessionId
         || current.binding.generation !== stored.descriptor.binding.generation || current.backendId !== stored.descriptor.backendId
         || current.providerId !== stored.descriptor.providerId || current.modelId !== stored.descriptor.modelId || current.targetId !== stored.descriptor.targetId
@@ -19361,7 +19441,7 @@ export class SessionHost {
         fresh: true, engineAccount: move, onStaged: () => { assertCurrent(); pool.assertHandoff(sessionId, move); } }, stored, control);
       return this.#performSessionRuntimeHandoff(sessionId, assertCurrent);
     } catch (error) {
-      if (!this.#engineAccountQueueCurrent(sessionId, item.id)) return false;
+      if (!this.#idleQueueHead(sessionId, item.id)) return false;
       this.recordFailure("plugin_engine_account_handoff", error);
       if (!this.#runtimeHandoffs.read(sessionId)?.pending) {
         this.#failExpiredApplicationInput(item, { code: "ACP_ACCOUNT_UNAVAILABLE", message: error instanceof EngineAccountUnavailable
@@ -19437,6 +19517,7 @@ export class SessionHost {
           || this.#backendDispatchBlocked(this.#store.getSession(sessionId).descriptor.backendId)
         ) return;
         let pending = this.nextQueueItemForDispatch(sessionId);
+        this.#pairedCodexQueue.retain(sessionId, pending?.id);
         if (pending === undefined) return;
         if (!this.isQueuedProjectScheduleTrusted(pending)) {
           this.#failExpiredApplicationInput(pending, projectScheduleTrustFailure);
@@ -19473,9 +19554,20 @@ export class SessionHost {
           }
           if (this.nextQueueItemForDispatch(sessionId)?.id !== pending.id) continue;
         }
+        let reconnect: (() => boolean) | undefined;
+        const originalHead = pending.id;
+        if (pending.body.pairedCodexReconnect) {
+          if (!this.#idleQueueHead(sessionId, pending.id)) { this.scheduleQueueLockWakeup(sessionId); return; }
+          const check = await this.#preparePairedCodex(pending);
+          if (check === "waiting") return;
+          if (!this.#idleQueueHead(sessionId, pending.id) || this.#store.getQueueItem(pending.id).revision !== pending.revision) continue;
+          if (check === "failed" || !check()) { this.#failPairedCodex(pending); continue; }
+          this.#pairedCodexQueue.retain(sessionId);
+          reconnect = check;
+        }
         const explicitModelGroup = this.#taskModelGroupApplies(pending);
         const assertGroupRetry = this.#queuedTaskModelGroupRetryGuard(pending);
-        if (!assertGroupRetry && pending.body.nativeSteerTarget === undefined && (explicitModelGroup || this.#providerGroupApplies(pending))) {
+        if (!reconnect && !assertGroupRetry && pending.body.nativeSteerTarget === undefined && (explicitModelGroup || this.#providerGroupApplies(pending))) {
           if (listAllRuns(this.#store, { sessionId, activeOnly: true }).some(run => run.descriptor.id !== pending!.runId && run.descriptor.state !== "queued")) return;
           const candidate = pending;
           const queueIsCurrent = () => {
@@ -19563,6 +19655,8 @@ export class SessionHost {
         const compactionDecision = await this.compactionDispatchDecision(sessionId);
         if (this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return;
         if (compactionDecision.kind === "blocked") return;
+        if (pending.id !== originalHead && (reconnect || pending.body.pairedCodexReconnect)) continue;
+        if (reconnect && !reconnect()) { this.#failPairedCodex(pending); continue; }
         // A complete per-turn override owns this queued turn independently of
         // a deferred default-route mutation. An unavailable pending Provider
         // must not strand an authenticated sibling override behind it.
@@ -19613,6 +19707,8 @@ export class SessionHost {
           pending.disposition === "prompt" || hasTurnOverrides(pending.executionOverrides)
         )) return;
         if (!bypassesCompaction && this.compactionBlocksDispatch(sessionId)) return;
+        if (pending.id !== originalHead && (reconnect || pending.body.pairedCodexReconnect)) continue;
+        if (reconnect && !reconnect()) { this.#failPairedCodex(pending); continue; }
         const claimSession = this.#store.getSession(sessionId);
         if (pending.body.backgroundCommandContinuation && !this.#hostedCommands.valid(pending.operationId, sessionId)) {
           this.#store.cancelQueueItem({ queueItemId: pending.id, traceId: pending.operationId });
@@ -19696,7 +19792,10 @@ export class SessionHost {
           this.scheduleQueueLockWakeup(sessionId);
           return;
         }
-        if (!await this.dispatchClaimed(claimedItem, claimBackend, bypassesCompaction, assertGroupRetry)) return;
+        const assertOriginal = reconnect ? () => {
+          if (!reconnect()) throw new StoreError("The original paired Codex route changed before dispatch.");
+        } : assertGroupRetry;
+        if (!await this.dispatchClaimed(claimedItem, claimBackend, bypassesCompaction, assertOriginal)) return;
       }
     } finally {
       this.#draining.delete(sessionId);
@@ -22233,7 +22332,8 @@ export class SessionHost {
   }): void {
     this.#store.transaction(store => {
       if (store.getQueueItem(item.id).state !== "accepted") return;
-      const traceId = error.code === "APPLICATION_INPUT_EXPIRED" ? `mcp-app-expired:${item.id}` : `protected-input-expired:${item.id}`;
+      const traceId = error.code === "APPLICATION_INPUT_EXPIRED" ? `mcp-app-expired:${item.id}`
+        : error.code === "PAIRED_CODEX_UNAVAILABLE" ? `paired-codex-unavailable:${item.id}` : `protected-input-expired:${item.id}`;
       store.updateQueueState({ queueItemId: item.id, state: "failed", error, traceId });
       store.updateRunState({ runId: item.runId, state: "failed", error, activeAttemptId: item.attemptId, traceId });
       if (item.attemptId !== undefined) store.finishAttempt(item.attemptId, error);

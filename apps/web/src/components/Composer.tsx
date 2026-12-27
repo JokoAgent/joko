@@ -353,11 +353,18 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => requestController.abort();
   }, [t, workspace?.id, workspace?.revision, workspaceMentionReload, workspaceMentionsAvailable]);
 
-  const modelRouteUnavailable = !modelSourceAccess(backend, session.model, session.model, controller.state.snapshot.providers).available;
+  const modelAccess = modelSourceAccess(backend, session.model, session.model, controller.state.snapshot.providers);
+  const selectedSource = session.model?.source;
+  const pairedCodexReconnect = session.pairedCodexReconnect === true && !guest && !readOnly && !partnerPresentation
+    && controller.state.connectionState === "connected" && !session.archived && !session.remoteWorkspace && !workspace?.remoteWorkspace
+    && session.backendId === backend?.id && session.model?.backendId === session.backendId
+    && selectedSource?.kind === "device" && selectedSource.nativeAdapterKind === "codex" && !selectedSource.grouped
+    && modelAccess.reason === "sourceDisconnected" && modelAccess.authentication === undefined;
+  const modelRouteUnavailable = !modelAccess.available && !pairedCodexReconnect;
   const queueDispositions = useMemo(() => advertisedQueueDeliveryModes(backend), [backend]);
   const supportedModes = useMemo(
-    () => modelRouteUnavailable ? [] : deliveryModesFor(session, queueDispositions),
-    [modelRouteUnavailable, queueDispositions, session]
+    () => modelRouteUnavailable ? [] : deliveryModesFor(session, queueDispositions).filter(mode => !pairedCodexReconnect || mode !== "steer"),
+    [modelRouteUnavailable, pairedCodexReconnect, queueDispositions, session]
   );
   const followUpDefault = controller.state.preferences.composerFollowUpBehavior ?? "queue";
   const deliveryMode = preferredComposerDeliveryMode(supportedModes, followUpDefault, draftDeliveryMode) ?? "prompt";
@@ -2166,7 +2173,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const sourceRoute = sendRouteKey;
     const sourceEpoch = sendEpochRef.current;
     const sourceDeliveryMode = modeOverride ?? deliveryMode;
-    if (offline && sourceDeliveryMode === "steer") return;
+    if ((offline || pairedCodexReconnect) && sourceDeliveryMode === "steer") return;
     const expectedSteerRunId = sourceDeliveryMode === "steer" ? sourceController.captureNativeSteerRunId?.(session.id) : undefined;
     const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
     const sourceMentions = composerMentionsFromRanges(mentionsRef.current, inlineMentionRangesRef.current);
@@ -2175,7 +2182,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       || !composerDirectoryReferencesAllowed(draftDocument, mentionPolicy.directories, workspace?.id)) return;
     const sourceSessionId = session.id;
     const owner = operationGuardRef.current.capture(sourceSessionId);
-    if (!beforeCheckout && !offline && quotaChoice === undefined && sourceDeliveryMode === "prompt" && !session.activeRunId && sourceController.readTaskProviderGroupRebalance) {
+    if (!beforeCheckout && !offline && !pairedCodexReconnect && quotaChoice === undefined && sourceDeliveryMode === "prompt" && !session.activeRunId && sourceController.readTaskProviderGroupRebalance) {
       if (!sourceGuard.beginSubmission(sourceSessionId, "send")) return;
       setSubmissionKind("send");
       const request = new AbortController(), sourceDocument = composerStackRef.current?.ownerDocument;
@@ -3239,7 +3246,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         </div>}
         {voice.draftError !== undefined && <p className="composer__error" role="alert">{voice.draftError}</p>}
         {voiceUpdate?.state === "done" && voice.speakerNotice && <small role="status">{voice.speakerNotice}</small>}
-        {!readOnly && <ModelSourceNotice key={JSON.stringify([voiceDictionaryOwnerKey, sendRouteKey])} controller={controller} backend={backend} selection={session.model} model={session.model} t={t} />}
+        {!readOnly && <ModelSourceNotice key={JSON.stringify([voiceDictionaryOwnerKey, sendRouteKey])} controller={controller} backend={backend} selection={session.model} model={session.model} pairedCodexReconnect={pairedCodexReconnect} t={t} />}
         {voiceUpdate !== undefined && voiceUpdate.state !== "idle" && voiceUpdate.state !== "done" && voiceUpdate.state !== "cancelled" && (
           <VoiceInputOverlay
             state={voice.phase ?? voiceUpdate.state}

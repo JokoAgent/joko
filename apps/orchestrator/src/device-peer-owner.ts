@@ -89,6 +89,11 @@ export class DevicePeerOwner {
   readonly #store: OperationalStore;
   readonly #routes: DevicePeerRouteRegistry;
   readonly #available = new Set<(deviceId: string) => void>();
+  readonly #offlineSince = new Map<string, number>();
+  offlineForMs(deviceId: string): number | undefined {
+    const since = this.#offlineSince.get(deviceId);
+    return since === undefined ? undefined : performance.now() - since;
+  }
   readonly #localDesktopChanged = new Set<() => void>();
   readonly #localDesktopHostConnection: ((connection: ConnectionRecord) => boolean) | undefined;
   readonly #onDeviceRevoked: ((deviceId: string, listener: () => void) => () => void) | undefined;
@@ -122,7 +127,10 @@ export class DevicePeerOwner {
       if (proof !== undefined) this.#localDesktopRoutes.set(device.id, proof);
       if (hadLocalDesktop || proof) for (const listener of this.#localDesktopChanged) listener();
     }
-    if (!options.deferredActivation) for (const listener of this.#available) listener(device.id);
+    if (!options.deferredActivation) {
+      this.#offlineSince.delete(device.id);
+      for (const listener of this.#available) listener(device.id);
+    }
     return lease;
   }
 
@@ -203,6 +211,7 @@ export class DevicePeerOwner {
 
   activateRoute(identity: Pick<DevicePeerRouteLease, "targetDeviceId" | "routeGeneration">): DevicePeerRouteLease {
     const lease = this.#routes.activateRoute(identity);
+    this.#offlineSince.delete(identity.targetDeviceId);
     const proof = this.#pendingLocalDesktopRoutes.get(identity.targetDeviceId);
     this.#pendingLocalDesktopRoutes.delete(identity.targetDeviceId);
     const hadLocalDesktop = this.#localDesktopRoutes.delete(identity.targetDeviceId);
@@ -217,6 +226,7 @@ export class DevicePeerOwner {
     reason: "replaced" | "connection_closed" | "authority_changed" | "shutdown"
   ): boolean {
     const retired = this.#routes.retireRoute(identity, reason);
+    if (retired && !this.#routes.getRoute(identity.targetDeviceId)) this.#offlineSince.set(identity.targetDeviceId, performance.now());
     if (retired && this.#localDesktopRoutes.get(identity.targetDeviceId)?.generation === identity.routeGeneration) {
       this.#localDesktopRoutes.delete(identity.targetDeviceId);
       for (const listener of this.#localDesktopChanged) listener();

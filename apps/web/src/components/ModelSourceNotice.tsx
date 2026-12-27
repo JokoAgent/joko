@@ -20,11 +20,12 @@ function originalReceivedShare(owner: ShareOwner, rows: readonly ProviderSharing
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function ModelSourceNotice({ controller, backend, selection, model, t }: {
+export function ModelSourceNotice({ controller, backend, selection, model, pairedCodexReconnect, t }: {
   readonly controller: AppController;
   readonly backend: BackendView | undefined;
   readonly selection: ModelSourceSelection | undefined;
   readonly model: ModelView | undefined;
+  readonly pairedCodexReconnect?: boolean;
   readonly t: Translator;
 }): JSX.Element | null {
   const [loginOpen, setLoginOpen] = useState(false);
@@ -108,7 +109,7 @@ export function ModelSourceNotice({ controller, backend, selection, model, t }: 
         {shareReason ? <span>{t(shareReason)}</span> : access.reason !== undefined && access.reason !== "authentication"
           && <span>{t(`modelPicker.${access.reason}`)}</span>}
         {authenticationState !== undefined && <span>{t(`providerAuth.${authenticationState}`)}</span>}
-        <span>{t("modelPicker.sourceRecoveryDraft")}</span>
+        <span>{t(pairedCodexReconnect ? "modelPicker.pairedCodexReconnect" : "modelPicker.sourceRecoveryDraft")}</span>
         {checkError && <span role="alert">{t("modelPicker.sourceCheckFailed")}</span>}
       </span>
       <div className="composer__source-actions">

@@ -249,6 +249,29 @@ describe("Composer model authorization", () => {
     expect(view.send().disabled).toBe(false);
   });
 
+  it("queues only an assigned offline Codex prompt with current owner permission", async () => {
+    const rebalance = vi.fn(), view = await mount(undefined, rebalance);
+    const source = { kind: "device" as const, nativeAdapterKind: "codex", displayName: "Original", nodeId: "node",
+      nodeName: "Computer", groupMemberCount: 0, grouped: false };
+    const assigned = { ...session, model: { ...model, source, available: false }, pairedCodexReconnect: true };
+    const unavailable = { ...backend, health: "unavailable" as const };
+    for (const blocked of [{ ...assigned, pairedCodexReconnect: false }, { ...assigned, archived: true },
+      ...[{ ...source, grouped: true }, { ...source, kind: "share" as const }, { ...source, nativeAdapterKind: "pi" }]
+        .map(other => ({ ...assigned, model: { ...assigned.model, source: other } }))]) {
+      await view.render([provider], blocked, unavailable);
+      expect(view.send().disabled).toBe(true);
+    }
+    await view.render([{ ...provider, authenticationState: "expired" }], assigned, unavailable);
+    expect(view.send().disabled).toBe(true);
+    await view.render([provider], assigned, unavailable);
+    expect(view.send().disabled).toBe(false);
+    expect(view.host.querySelector(".composer__source-notice")?.textContent).toContain("modelPicker.pairedCodexReconnect");
+    await act(async () => { view.send().click(); await Promise.all(view.actions); });
+    expect(rebalance).not.toHaveBeenCalled();
+    expect(view.api.send).toHaveBeenCalledOnce();
+    expect(vi.mocked(view.api.send).mock.calls[0]!.slice(0, 2)).toEqual([session.id, expect.objectContaining({ text: "Keep this draft" })]);
+  });
+
   it("recovers a revoked shared model from the current task composer and keeps the original draft", async () => {
     const view = await mount();
     const grant = { joinId: "original-share", backendId: model.backendId, providerId: model.providerId,

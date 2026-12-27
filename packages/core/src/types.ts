@@ -423,6 +423,9 @@ export interface PromptInput {
   readonly disposition: InputDisposition;
   /** Exact service-owned target of an ordinary same-turn input. Public input cannot set this. */
   readonly nativeSteerTarget?: NativeSteerTarget;
+  /** Host-only original route for a queued prompt admitted during a paired
+   * Codex disconnection. Never accepted from clients or sent to the Adapter. */
+  readonly pairedCodexReconnect?: string;
   /** True only when the product encoded inline quote atoms into text. */
   readonly quotesEncoded?: boolean;
   /** Durable UTF-16 spans for compact sent-paste rendering. */

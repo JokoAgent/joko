@@ -16,6 +16,7 @@ import { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { registerConnectServices } from "./connect-services.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
+import { PairedCodexQueue } from "./paired-codex-queue.js";
 import { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { HostedAgentPeerWorkspace } from "./hosted-agent-peer-workspace.js";
 import { HostedAgentPoller } from "./hosted-agent-poller.js";
@@ -532,6 +533,33 @@ it("reads a completed retained workflow through the actual paired Source without
     release(); await host.dispose(); await sources.close(); await peers.shutdown(); store.close();
     if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });
   }
+});
+
+it("bounds paired Codex queue probes, wakes only the original device and retires superseded timers", () => {
+  vi.useFakeTimers();
+  const wake = vi.fn(), queue = new PairedCodexQueue(wake);
+  const jitter = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    let count = 0;
+    for (const delay of [3_000, 6_000, 12_000, 20_000, 20_000]) {
+      expect(queue.wait("task", "original", "node")).toBe(true);
+      queue.available("other");
+      expect(queue.wait("task", "original", "node")).toBe(true);
+      vi.advanceTimersByTime(delay - 1);
+      expect(wake).toHaveBeenCalledTimes(count);
+      vi.advanceTimersByTime(1);
+      expect(wake).toHaveBeenCalledTimes(++count);
+    }
+    expect(queue.wait("task", "original", "node")).toBe(false);
+    expect(queue.wait("task", "new", "node")).toBe(true);
+    queue.available("node"); queue.available("node");
+    expect(wake).toHaveBeenCalledTimes(6);
+    expect(wake).toHaveBeenLastCalledWith("task");
+    queue.wait("task", "new", "node"); queue.retain("task", "replacement");
+    queue.wait("another", "closed", "node"); queue.close();
+    vi.runAllTimers();
+    expect(wake).toHaveBeenCalledTimes(6);
+  } finally { jitter.mockRestore(); queue.close(); vi.useRealTimers(); }
 });
 
 it("publishes actual paired native sources, retains paused and offline choices, and restores the same identity from the Source database", async () => {
