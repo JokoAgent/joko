@@ -297,8 +297,8 @@ export function requireInstalledLibraryExtension(catalog: {
 }
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
-  "desktopForms" | "hostUi" | "liveScreens"> & { readonly cardFixtureUri?: string } = {}): Promise<void> {
-  const { desktopForms, hostUi, liveScreens, cardFixtureUri } = options;
+  "desktopForms" | "hostUi" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly taskSdk?: { providerId: string; modelId: string } } = {}): Promise<void> {
+  const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
   await Promise.all([
@@ -326,6 +326,8 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
             ...(desktopForms && { form: true }),
             ...(liveScreens && { runtime: { html: "runtime/index.html", tools: [], liveScreens: true } }),
+            ...(taskSdk && { runtime: { html: "runtime/index.html", tasks: {},
+              tools: [{ name: "run_plugin_tasks", description: "Start the requested task in the plugin workspace.", inputSchema: { type: "object" }, readOnly: false }] } }),
             ...(cardFixtureUri && { runtime: { html: "runtime/index.html", card: {},
               tools: [{ name: "publish_card", description: "Publish a workspace card", inputSchema: { type: "object" }, readOnly: true }] } }),
             ...(hostUi && { runtime: { html: "runtime/index.html", tasks: {},
@@ -446,6 +448,53 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args, composer
     await Promise.all([
       writeFile(join(runtime, "index.html"), '<script defer src="screens.js"></script>'),
       writeFile(join(runtime, "screens.js"), LIVE_SCREEN_SCRIPT)
+    ]);
+  }
+  if (taskSdk) {
+    const runtime = join(packageDirectory, "runtime");
+    await mkdir(runtime, { recursive: true });
+    await Promise.all([
+      writeFile(join(runtime, "index.html"), '<script defer src="task.js"></script>'),
+      writeFile(join(runtime, "task.js"), `
+const route = ${JSON.stringify({ backendId: "pi", ...taskSdk, fastMode: false })};
+joko.tools.register("run_plugin_tasks", async ({ callId, invocationId, sessionId }) => {
+  let step = "capabilities";
+  try {
+    const cap = await joko.tasks.capabilities({ callId });
+    if (!cap.invocationContext || !cap.autoTitle || !cap.runProgress || !cap.followUps || cap.messageAttachments.contextMaxCount !== 10)
+      throw new Error("Missing capabilities");
+    let foreign;
+    try { await joko.tasks.get({ callId, taskId: sessionId }); } catch (error) { foreign = error.code; }
+    if (foreign !== "TASK_NOT_FOUND") throw new Error("Foreign task was visible");
+    step = "create";
+    const task = await joko.tasks.create({ callId, requestKey: "create-" + callId, autoTitle: true, route });
+    step = "send";
+    const input = { callId, invocationId, taskId: task.taskId, requestKey: "review", expectedRevision: task.revision,
+      text: "Review SDK evidence", context: "Original SDK task context", followUps: true,
+      attachments: [{ name: "user.txt", base64: btoa("SDK primary file") }],
+      contextAttachments: [{ name: "context.txt", base64: btoa("SDK reference file") }] };
+    const sent = await joko.tasks.send(input);
+    if (!invocationId || sent.invocationId !== invocationId || (await joko.tasks.send(input)).runId !== sent.runId)
+      throw new Error("Invocation or input receipt changed");
+    const end = Date.now() + 18000;
+    step = "progress";
+    while (Date.now() < end) {
+      const state = await joko.tasks.getRun({ callId, runId: sent.runId });
+      if (state.status === "completed") {
+        const page = await joko.tasks.readMessages({ callId, taskId: task.taskId, progressForRun: sent.runId });
+        if (page.progressForRun !== sent.runId || !page.items.some(item => item.role === "assistant" && item.content.includes("SDK task finished")))
+          throw new Error("Missing assistant progress");
+        return { ok: true, result: { status: "SDK_RECEIPT_OK", taskId: task.taskId, runId: sent.runId } };
+      }
+      if (["aborted", "failed"].includes(state.status)) throw new Error("Input failed");
+      await new Promise(resolve => setTimeout(resolve, 75));
+    }
+    throw new Error("Input timed out");
+  } catch (error) {
+    return { ok: false, result: { status: "SDK_FAILURE_" + step, code: error.code || error.message } };
+  }
+});
+`)
     ]);
   }
   if (cardFixtureUri) {

@@ -596,6 +596,99 @@ describe("mounted Extension Library main-view bridge", () => {
     } finally { controlStop.abort(); }
   }, 60_000);
 
+  mountedIt("mounts approved host views with the installed task SDK and a real Pi queue, retiring stale tool permission", async () => {
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
+    let start = 1;
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: ({ request }) => {
+        const body = JSON.stringify(request.body);
+        const tools = (request.body as { tools?: readonly { function?: { name?: string } }[] }).tools ?? [];
+        const name = tools.find(tool => tool.function?.name?.endsWith("run_plugin_tasks"))?.function?.name;
+        if (body.includes("Original SDK task context")) return { kind: "text", text: "SDK task finished" };
+        if (start && name && body.includes("Run the installed SDK")) {
+          const callId = "sdk-dispatch-" + start;
+          start = 0;
+          return { kind: "tool", name, arguments: {}, callId };
+        }
+        return { kind: "text", text: "SDK call settled" };
+      }
+    });
+    try {
+      const owner = await pi.pair("Plugin SDK owner"), catalogDirectory = join(pi.rootDirectory, "sdk-catalog");
+      const route = { providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID };
+      await writeLibraryPackageCatalog(catalogDirectory, { taskSdk: route });
+      const installed = await installLibraryExtension({ catalogDirectory }, owner);
+      expect(installed.permissions).toContainEqual(expect.objectContaining({ permissionId: "runtime-managed-tasks", granted: true }));
+      const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        ...route, backendId: "pi", targetId: "workspace-real-pi", displayName: "SDK source"
+      }));
+      const completed = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
+        operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED, "plugin tool source");
+      if (completed?.state !== OperationState.SUCCEEDED) throw new Error(completed?.error?.message ?? "No Pi task.");
+      const sessionId = sessionIdFrom(completed), store = pi.application.store;
+      const managed = () => store.listSessions().filter(item => item.descriptor.id !== sessionId);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+      await pairLibraryBrowser(page, pi, "#/tasks/" + sessionId);
+      await page.locator(".session-header").getByRole("button", { name: "SDK source" }).waitFor();
+      const requestDispatch = async () => {
+        const generation = BigInt(store.getSession(sessionId).descriptor.binding.generation);
+        const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+          sendInputMutation(sessionId, generation, "Run the installed SDK")));
+        const approval = await waitFor(async () => (await owner.clients.interaction.listInteractions({ sessionId })).interactions
+          .find(item => item.runId === runId && item.state === InteractionState.PENDING && item.request.case === "permission"),
+        item => item !== undefined, "original SDK tool approval", 20_000);
+        if (approval?.request.case !== "permission") throw new Error("Missing SDK approval.");
+        expect(approval.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
+        return { runId, interactionId: approval.interactionId };
+      };
+      const settled = (runId: string) => waitFor(() => owner.clients.run.getRun({ runId }),
+        result => result.run !== undefined && [RunState.SUCCEEDED, RunState.FAILED, RunState.ABORTED, RunState.CANCELLED].includes(result.run.state),
+        "original Pi SDK turn", 32_000);
+      const allow = page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" });
+      const first = await requestDispatch();
+      expect(managed()).toHaveLength(0);
+      await allow.click({ timeout: 15_000 });
+      const approved = await waitFor(() => owner.clients.interaction.getInteraction({ interactionId: first.interactionId }),
+        item => item.interaction?.state === InteractionState.RESOLVED, "original SDK tool receipt");
+      expect(approved.interaction?.resolution?.decision).toMatchObject({ case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE } });
+      expect((await settled(first.runId)).run?.state).toBe(RunState.SUCCEEDED);
+      const providerInputs = pi.providerRequests.map(request => JSON.stringify(request.body));
+      const error = providerInputs.find(value => value.includes("SDK_FAILURE_"));
+      if (error) throw new Error(error.slice(error.indexOf("SDK_FAILURE_"), error.indexOf("SDK_FAILURE_") + 145));
+      expect(providerInputs.some(value => value.includes("SDK_RECEIPT_OK"))).toBe(true);
+      expect(providerInputs.some(value => value.includes("Review SDK evidence") && value.includes("Original SDK task context"))).toBe(true);
+      expect(managed()).toHaveLength(1);
+      const task = managed()[0]!.descriptor;
+      expect(task).toMatchObject({ backendId: "pi", ...route, permissionMode: "ask" });
+      const queue = store.listQueueItems({ sessionId: task.id });
+      expect(queue).toHaveLength(1);
+      expect(queue[0]!.state).toBe("completed");
+      expect(queue[0]!.body.files.map(file => file.blob.fileName)).toEqual(["user.txt", "context.txt"]);
+      for (const file of queue[0]!.body.files) expect(store.getArtifact(file.blob.id)).toMatchObject({ sessionId: task.id, runId: queue[0]!.runId });
+      start = 2;
+      const withdrawn = await requestDispatch();
+      await allow.waitFor();
+      const { extensionId } = installed;
+      const extension = (await owner.clients.extension.getExtension({ extensionId })).extension!;
+      const disabled = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+        payload: { case: "setExtensionEnabled", value: { extensionId, expectedRevision: extension.revision, enabled: false } }
+      }));
+      expect(disabled.state).toBe(OperationState.SUCCEEDED);
+      const prior = await owner.clients.interaction.getInteraction({ interactionId: withdrawn.interactionId });
+      if (prior.interaction?.state === InteractionState.PENDING) await allow.click({ timeout: 10_000 });
+      await settled(withdrawn.runId);
+      expect((await owner.clients.extension.getExtension({ extensionId })).extension?.enabled).toBe(false);
+      expect(managed().map(value => value.descriptor.id)).toEqual([task.id]);
+      expect(store.listQueueItems({ sessionId: task.id })).toHaveLength(1);
+    } finally {
+      await browser?.close();
+      browser = undefined;
+      await pi.close();
+    }
+  }, 120_000);
+
   mountedIt("dispatches the installed card shortcut once and remembers settled card measurements in Chromium", async () => {
     let publish = true;
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
