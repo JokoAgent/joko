@@ -113,6 +113,9 @@ it("identifies the originating Lead and keeps the original Worker out of nested 
   expect(note()?.textContent).toContain("Design computer");
   expect(note()?.title).toContain("Review the model");
   expect(goal()).toBeNull();
+  await render(controller, { ...session, pairedWorkerOrigin: { deviceName: "Desk $&", leadTitle: "Lead $1", released: false } }, handoff, handled);
+  expect(note()?.textContent).toContain("Worker for Desk $&");
+  expect(note()?.title).toContain("Lead $1");
   await render(controller, { ...session, pairedWorkerOrigin: { ...origin, released: true } }, handoff, handled);
   expect(note()?.textContent).toContain("Collaboration ended");
   expect(harness.composer?.["readOnly"]).toBe(true);

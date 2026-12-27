@@ -1,4 +1,5 @@
 import {
+  matchesTaskListStatus,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery
 } from "@joko/contracts";
@@ -96,7 +97,7 @@ export function projectConversationSearchResults(
   const targetById = new Map(targets.map((target) => [target.id, target]));
   const normalizedFilters = normalizeConversationSearchFilters(filters, nowMs);
   const matchingSessions = sessions.filter((session) =>
-    sessionMatchesSearchScope(session, scope) && sessionMatchesConversationSearchFilters(session, normalizedFilters));
+    sessionMatchesSearchScope(session, scope) && sessionMatchesConversationSearchFilters(session, normalizedFilters, scope));
   const sessionById = new Map(matchingSessions.map((session) => [session.id, session]));
   const hitsBySession = new Map<string, SessionMessageSearchMatchView[]>();
   const seenHits = new Set<string>();
@@ -304,11 +305,13 @@ export function matchesSearchTaskSource(
 
 function sessionMatchesConversationSearchFilters(
   session: SessionView,
-  filters: NormalizedConversationSearchFilters
+  filters: NormalizedConversationSearchFilters,
+  scope: SessionMessageSearchScopeView
 ): boolean {
   if (!matchesSearchTaskSource(session, filters.taskSource)) return false;
-  if (filters.status === "active" && session.archived) return false;
-  if (filters.status === "archived" && !session.archived) return false;
+  // In-task search already has one exact session. Only discovery filters out active Workers.
+  const identity = scope.kind === "session" ? { archived: session.archived } : session;
+  if (!matchesTaskListStatus(identity, filters.status, "search")) return false;
   if (filters.backendId !== undefined && session.backendId !== filters.backendId) return false;
   if (filters.activityCutoff !== undefined && session.updatedAt < filters.activityCutoff) return false;
   if (filters.projectIds !== undefined && (session.projectId === undefined || !filters.projectIds.has(session.projectId))) return false;

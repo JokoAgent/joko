@@ -11,6 +11,6 @@ export function PairedWorkerOriginMark({ origin, compact, t }: {
   const label = t(origin.released ? "collaboration.workerFromEnded" : "collaboration.workerFrom", { device });
   const detail = t("collaboration.workerSourceDetail", { lead: origin.leadTitle || device });
   return compact
-    ? <span role="img" aria-label={label} title={origin.released ? label : detail}><UsersRound size={14} aria-hidden="true" /></span>
+    ? <span role="img" aria-label={label} title={origin.released ? (origin.leadTitle ? [label, detail].join("\n") : label) : detail}><UsersRound size={14} aria-hidden="true" /></span>
     : <Pill role="note" title={detail}><UsersRound aria-hidden="true" />{label}</Pill>;
 }

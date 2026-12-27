@@ -326,18 +326,74 @@ describe("Sidebar organizer display controls", () => {
     expect(onSwitch).not.toHaveBeenCalled();
   });
 
-  it("shows the original Worker computer and keeps its literal name after collaboration ends", async () => {
-    const snapshot = (released: boolean) => ({ ...emptySnapshot(), revision: 1n,
-      targets: [{ id: "target", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Project", trusted: true, pinned: false, archived: false }],
-      sessions: [{ ...session(), pairedWorkerOrigin: { deviceName: "Desk $&", leadTitle: "Lead $1", released } }] });
+  it("keeps the original Worker computer only on authorized history search results and retires it with the source", async () => {
+    vi.useFakeTimers();
+    const snapshot = (released: boolean) => scheduleSnapshot([{ ...session(), collaborationWorker: true,
+      pairedWorkerOrigin: { deviceName: "Desk $&", leadTitle: "Lead $1", released } }]);
     const sidebar = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
       snapshot: snapshot(false), t: (key, values) => translate("en", key, values)
     });
-    const mark = () => sidebar.container.querySelector<HTMLElement>(".session-row [role=img][aria-label]");
-    expect(mark()?.getAttribute("aria-label")).toBe("Worker for Desk $&");
-    expect(mark()?.title).toContain("Lead $1");
+    const row = () => sidebar.container.querySelector(".sidebar-main-view [data-session-id='session']");
+    const result = () => sidebar.container.querySelector(".conversation-search-result");
+    const mark = () => result()?.querySelector<HTMLElement>("[role=img][aria-label]");
+    expect(row()).toBeNull();
+    await act(async () => setNativeValue(required(sidebar.container.querySelector<HTMLInputElement>("#conversation-search-input")), "Release task"));
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
+    const status = required([...sidebar.container.querySelectorAll<HTMLSelectElement>(".conversation-search-filter select")]
+      .find(select => [...select.options].some(option => option.value === "archived")) ?? null);
+    const setStatus = async (value: string) => {
+      await act(async () => {
+        status.value = value;
+        status.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
+    };
+    await setStatus("all");
+    expect(result()).toBeNull();
     await sidebar.rerenderSnapshot(snapshot(true));
+    expect(result()?.textContent).toContain("Release task");
     expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · Desk $&");
+    expect(mark()?.title).toContain("Lead $1");
+    expect(row()).toBeNull();
+    await setStatus("active");
+    expect(result()).toBeNull();
+    await setStatus("archived");
+    expect(result()).toBeNull();
+    await setStatus("all");
+    expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · Desk $&");
+    await sidebar.rerenderSnapshot(snapshot(false));
+    expect(result()).toBeNull();
+  });
+
+  it("exposes a paired Worker origin in remote search from the matching live computer only", async () => {
+    vi.useFakeTimers();
+    const local = activeProfileMachineControl("local");
+    const remote = { id: "remote", serverId: "server-remote", deviceId: "device-remote", origin: "https://remote.example", name: "Studio" };
+    const source = (released: boolean) => scheduleSnapshot([{ ...session(), name: "History on Studio", collaborationWorker: true,
+      pairedWorkerOrigin: { deviceName: "Lead laptop", leadTitle: "Lead task", released } }]);
+    const snapshot = source(true);
+    const machineControl = { ...local, profiles: [...local.profiles, remote], caches: [machineCacheFromSnapshot(remote, snapshot)],
+      presenceByProfile: { local: "current", remote: "online" } as const, liveProjectSources: [{ profile: remote, snapshot, epoch: 1 }] };
+    const sidebar = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      machineControl, t: (key, values) => translate("en", key, values)
+    });
+    await act(async () => setNativeValue(required(sidebar.container.querySelector<HTMLInputElement>("#conversation-search-input")), "History on Studio"));
+    const status = required([...sidebar.container.querySelectorAll<HTMLSelectElement>(".conversation-search-filter select")]
+      .find(select => [...select.options].some(option => option.value === "archived")) ?? null);
+    await act(async () => {
+      status.value = "all";
+      status.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
+    const mark = () => sidebar.container.querySelector<HTMLElement>(".conversation-search-result--remote [role=img][aria-label]");
+    expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · Lead laptop");
+    expect(mark()?.title).toContain("Lead task");
+    await sidebar.rerenderMachineControl({ ...machineControl, liveProjectSources: [], presenceByProfile: { local: "current", remote: "offline" } });
+    expect(mark()?.getAttribute("aria-label")).toBe("Collaboration ended · another computer");
+    expect(sidebar.container.innerHTML).not.toContain("Lead laptop");
+    expect(sidebar.container.innerHTML).not.toContain("Lead task");
+    await sidebar.rerenderMachineControl({ ...machineControl, liveProjectSources: [{ profile: remote, snapshot: source(false), epoch: 2 }] });
+    expect(sidebar.container.querySelector(".conversation-search-result--remote")).toBeNull();
   });
 
   it("shows selected identities from each row's own project, runtime and machine during active work", async () => {

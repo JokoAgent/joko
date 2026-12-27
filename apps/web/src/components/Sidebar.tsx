@@ -4170,6 +4170,9 @@ function RemoteMachineSearchResults({
         <span className="conversation-search-result__title-line">
           <span className="conversation-search-result__title"><HighlightedText value={result.session.name} ranges={titleRanges} /></span>
           <TaskTagDots tags={result.session.taskTags} t={t} />
+          {result.session.pairedWorkerOrigin && <PairedWorkerOriginMark compact t={t} origin={
+            liveSession?.pairedWorkerOrigin?.released ? liveSession.pairedWorkerOrigin : { released: true, deviceName: "", leadTitle: "" }
+          } />}
           {sidebarTaskPinned(result.session) && <Pin className="conversation-search-result__pin" aria-label={t("session.pin")} />}
         </span>
         <span className="conversation-search-result__meta">
@@ -4587,6 +4590,7 @@ function LocalSearchResultCard({
           <span className="conversation-search-result__title-line">
             <span className="conversation-search-result__title"><HighlightedText value={displayTitle} ranges={titleRanges} /></span>
             <TaskTagDots tags={session.taskTags} t={t} />
+            <PairedWorkerOriginMark compact t={t} origin={session.pairedWorkerOrigin} />
             {sidebarTaskPinned(session) && <Pin className="conversation-search-result__pin" aria-label={t("session.pin")} />}
           </span>
           <span className="conversation-search-result__meta">{result.target !== undefined && <><HighlightedText value={result.target.name} ranges={targetRanges} /> · </>}{formatRelativeTime(session.updatedAt, locale)}</span>

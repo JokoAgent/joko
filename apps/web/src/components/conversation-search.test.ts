@@ -16,6 +16,23 @@ const sessions: readonly SessionView[] = [
 ];
 
 describe("conversation search projection", () => {
+  it("filters both local titles and body hits by the current Worker history and keeps exact in-task searches", () => {
+    const row = { ...sessions[0]!, collaborationWorker: true, name: "Quartz" };
+    const project = (released: boolean, status: "all" | "active" | "archived", archived = false, exact = false) =>
+      projectConversationSearchResults([{ ...row, archived, pairedWorkerOrigin: { deviceName: "Computer", leadTitle: "Lead", released } }],
+        targets, [hit(row.id, "event", "Quartz", 1, 10)], "Quartz",
+        exact ? { kind: "session", sessionId: row.id } : { kind: "owner" }, "relevance", 24, { status });
+    expect(project(false, "all")).toEqual([]);
+    expect(project(false, "all", false, true)[0]?.hits[0]?.eventId).toBe("event");
+    expect(project(true, "active")).toEqual([]);
+    expect(project(true, "archived")).toEqual([]);
+    for (const result of [project(true, "all"), project(true, "archived", true)]) {
+      expect(result).toHaveLength(1);
+      expect(result[0]?.titleMatch).not.toBeNull();
+      expect(result[0]?.hits.map(value => value.eventId)).toEqual(["event"]);
+    }
+  });
+
   it("groups durable hits under their task, de-duplicates events, and keeps three ranked positions", () => {
     const results = projectConversationSearchResults(sessions, targets, [
       hit("two", "event-low", "queue later", 1, 10),
