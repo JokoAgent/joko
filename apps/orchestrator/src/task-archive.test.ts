@@ -15,6 +15,10 @@ import { SessionHost } from "./session-host.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { SessionHelperSettings } from "./session-helper-settings.js";
 import { commitPiSettings, readPiCompaction } from "./pi-runtime-settings.js";
+import { commitNodeToggle, readNodeToggle } from "./node-toggle-settings.js";
+import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
+import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-bridge.js";
+import { configuredSilentEncryptedRetry } from "./silent-encrypted-retry.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { TaskArchiveManager } from "./task-archive.js";
@@ -70,7 +74,7 @@ async function fixture() {
   const change = (days: number, revision = 0n, enabled = true) => run(`update-${revision}`,
     { action: { case: "update", value: { enabled, days } } }, revision);
   const archived = (id: string) => store.getSession(id).descriptor.archived;
-  return { store, host, time, archive, activity, api, controller, options, add, start, tick, now, who, undo, change, archived };
+  return { store, host, adapter, time, archive, activity, api, controller, options, add, start, tick, now, who, undo, change, archived };
 }
 
 async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSettings>[0]["pi"]) {
@@ -81,7 +85,9 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const capture = vi.spyOn(f.host, "captureOwnerInputConnection").mockReturnValue({ connection: f.who.connection, assertCurrent });
   const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
   const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
-  const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority, locale: () => "en", pi });
+  const search = { current: undefined as MessageSearchEmbeddingCoordinator | undefined };
+  const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
+    locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current });
   const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings, taskHistory: { serverId: "node:abc-3" } });
   const owner = (i: number) => ({
     sessionId: "origin", targetId: "target", generation: 1, localProductScope: true as const,
@@ -90,8 +96,96 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search };
 }
+
+it("reviews language tools on the original node without mutating existing agents or accepting target overrides", async () => {
+  const f = await settingsFixture();
+  const active = vi.spyOn(f.host, "applyToActiveSessions"), section = "lsp";
+  const enabled = () => languageToolsEnabled(f.store.findSetting("service", "orchestrator", LANGUAGE_TOOL_SETTING_KEY)?.value);
+  const request = { section, expectedRevision: "0", patch: { enabled: true } };
+  expect(enabled()).toBe(false);
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true, data: { defaults: { enabled: false } } });
+  expect(await f.call("update_app_settings", { ...request, patch: { enabled: true, targetId: "other" } })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  f.approve.mockResolvedValueOnce(false);
+  expect(await f.call("update_app_settings", request, f.owner(1))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  expect(enabled()).toBe(false);
+  expect(await f.call("update_app_settings", request, f.owner(2))).toMatchObject({ ok: true, data: { overrides: request.patch } });
+  expect(enabled()).toBe(true);
+  const expectedRevision = readNodeToggle(f.store, section).revision;
+  expect(await f.call("reset_app_settings", { section, expectedRevision }, f.owner(3))).toMatchObject({
+    ok: true, data: { overrides: {}, value: { enabled: false } }
+  });
+  expect(enabled()).toBe(false);
+  expect(await f.call("update_app_settings", request, f.owner(4))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(f.approve).toHaveBeenCalledTimes(3);
+  expect(active).not.toHaveBeenCalled();
+});
+
+it("reviews semantic indexing only on the same eligible embedding route and applies the saved value once", async () => {
+  const f = await settingsFixture(), section = "chatEmbedding";
+  const update = () => ({ section, expectedRevision: readNodeToggle(f.store, section).revision, patch: { enabled: false } });
+  let generationId = "";
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const search = f.search.current = new MessageSearchEmbeddingCoordinator({ store: f.store, fetch, providers: {
+    resolveOpenAiEmbeddingRoute: modelId => generationId ? { backendId: "backend", providerId: "provider", generationId, modelId,
+      endpoint: "https://private.example", authorization: "private token", headers: {} } : undefined
+  } });
+  const apply = vi.spyOn(search, "setEnabled");
+  expect(await f.call("list_app_settings", { query: section })).toMatchObject({ data: { sections: [] } });
+  expect(await f.call("update_app_settings", update(), f.owner(1))).toMatchObject({ errorCode: "HOST_NOT_READY" });
+  expect(f.approve).not.toHaveBeenCalled();
+  generationId = "initial";
+  const read = await f.call("get_app_settings", { section });
+  expect(read).toMatchObject({ ok: true, data: { value: { enabled: true }, overrides: {}, effect: expect.stringContaining("task messages") } });
+  expect(JSON.stringify(read)).not.toContain("private");
+  f.approve.mockImplementationOnce(async () => { generationId = "replacement"; return true; });
+  expect(await f.call("update_app_settings", update(), f.owner(2))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  f.approve.mockImplementationOnce(async () => {
+    commitNodeToggle(f.store, section, false); commitNodeToggle(f.store, section, undefined); return true;
+  });
+  expect(await f.call("update_app_settings", update(), f.owner(3))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(apply).not.toHaveBeenCalled();
+  const request = update();
+  for (const replayed of [false, true]) expect(await f.call("update_app_settings", request, f.owner(4))).toMatchObject({
+    ok: true, data: { replayed, overrides: request.patch }
+  });
+  expect(apply).toHaveBeenCalledExactlyOnceWith(false);
+  expect(search.configuredEnabled()).toBe(false);
+  expect(await f.call("reset_app_settings", { section, expectedRevision: update().expectedRevision }, f.owner(5))).toMatchObject({
+    ok: true, data: { value: { enabled: true }, liveProjection: "applied" }
+  });
+  expect(f.approve.mock.calls.at(-1)?.[0].summary).toContain("new task messages and search queries");
+  expect(search.configuredEnabled()).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("binds silent encrypted retry approval to the advertised Backends and reports a partial runtime update", async () => {
+  const f = await settingsFixture(), section = "silentEncryptedRetry";
+  const update = { section, expectedRevision: "0", patch: { enabled: false } };
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ errorCode: "HOST_NOT_READY" });
+  const key = "context.silent_encrypted_retry", { descriptor } = f.store.getBackend(f.adapter.id);
+  const capabilities = new Map(descriptor.capabilities).set(key, { key, supported: true });
+  f.store.upsertBackend({ ...descriptor, capabilities });
+  const configure = vi.fn(async (_enabled: boolean) => {});
+  Object.assign(f.adapter, { configureSilentEncryptedRetry: configure });
+  const active = vi.spyOn(f.host, "applyToActiveSessions");
+  f.approve.mockImplementationOnce(async () => { f.store.upsertBackend(descriptor); return true; });
+  expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(configure).not.toHaveBeenCalled();
+  expect(configuredSilentEncryptedRetry(f.store)).toBe(true);
+  f.store.upsertBackend({ ...descriptor, capabilities });
+  expect(await f.call("update_app_settings", update, f.owner(2))).toMatchObject({ ok: true, data: { liveProjection: "applied" } });
+  expect(configure).toHaveBeenCalledExactlyOnceWith(false);
+  expect(active).toHaveBeenCalledOnce();
+  expect(configuredSilentEncryptedRetry(f.store)).toBe(false);
+  configure.mockRejectedValueOnce(new Error("private diagnostic"));
+  const expectedRevision = readNodeToggle(f.store, section).revision;
+  const result = await f.call("reset_app_settings", { section, expectedRevision }, f.owner(3));
+  expect(result).toMatchObject({ ok: true, data: { liveProjection: "partial", value: { enabled: true } } });
+  expect(JSON.stringify(result)).not.toContain("private diagnostic");
+  expect(configuredSilentEncryptedRetry(f.store)).toBe(true);
+});
 
 it("offers only settings pages on the original node and never places a credential or model-supplied device in a link", async () => {
   const f = await settingsFixture();

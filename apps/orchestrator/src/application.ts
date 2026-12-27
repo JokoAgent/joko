@@ -1540,6 +1540,7 @@ export async function createOrchestratorApplication(
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
+      host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       pi: () => {
         const adapter = backendInstances.adapter(piBackendId), host = sessionHostForHelperTools;
         if (!(adapter instanceof PiBackendAdapter) || !host) return;

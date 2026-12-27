@@ -106,11 +106,17 @@ export class MessageSearchEmbeddingCoordinator {
   }
 
   available(): boolean {
+    return this.settingsRouteGeneration() !== undefined;
+  }
+
+  /** Keep endpoints and credentials out of settings reviews. The generation
+   * binds the selected backend, provider, model and credential revisions. */
+  settingsRouteGeneration(): string | undefined {
     const status = this.#store.messageEmbeddingStatus();
     return this.#providers.resolveOpenAiEmbeddingRoute(
       MESSAGE_SEARCH_EMBEDDING_MODEL_ID,
       routeSelection(status)
-    ) !== undefined;
+    )?.generationId;
   }
 
   /** Reconcile immediately after Provider or credential capability changes. */

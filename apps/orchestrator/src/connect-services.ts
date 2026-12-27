@@ -511,6 +511,7 @@ import { inspectManagedWorkspaceTrash, managedWorkspaceContainsPath, moveManaged
 import type { DiscoveredNodeRecord } from "./lan-discovery.js";
 import type { MessageSearchEmbeddingCoordinator, MessageSearchSemanticMode } from "./message-search-embedding.js";
 import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-bridge.js";
+import { commitNodeToggle } from "./node-toggle-settings.js";
 import {
   backendMemoryRole,
   MAKER_MEMORY_SETTING_KEY,
@@ -24598,11 +24599,7 @@ async function dispatchMutation(
               Code.FailedPrecondition
             );
           }
-          if (patch.resetSemanticIndexEnabled) store.deleteSetting("service", "orchestrator", "settings.message_search");
-          else store.setSetting("service", "orchestrator", "settings.message_search", create(
-            contract.MessageSearchSettingsPatchSchema,
-            { semanticIndexEnabled: enabled, resetSemanticIndexEnabled: false }
-          ));
+          commitNodeToggle(store, "chatEmbedding", patch.resetSemanticIndexEnabled ? undefined : enabled);
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         }
       });
@@ -24895,8 +24892,7 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         commit: (store) => {
-          if (reset) store.deleteSetting("service", "orchestrator", SILENT_ENCRYPTED_RETRY_SETTING_KEY);
-          else store.setSetting("service", "orchestrator", SILENT_ENCRYPTED_RETRY_SETTING_KEY, { enabled });
+          commitNodeToggle(store, "silentEncryptedRetry", reset ? undefined : enabled);
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         }
       });

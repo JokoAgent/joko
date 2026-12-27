@@ -7,7 +7,7 @@ import { containsRecognizedCredential } from "@joko/core";
 import { DEFAULT_GIT_SAFETY_SETTINGS } from "@joko/git-safety";
 import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_WORKER_IDLE_RELEASE_MINUTES, MAX_WORKERS,
   type ManagedProcessPriority } from "@joko/runtime-governance";
-import type { ConnectionRecord, OperationalStore } from "@joko/store";
+import type { ConnectionRecord } from "@joko/store";
 import { DEFAULT_CLAUDE_COMPACTION_PCT, DEFAULT_COLLABORATION_LIMITS, DEFAULT_GOAL_SETTINGS,
   type RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveManager } from "./task-archive.js";
@@ -15,8 +15,14 @@ import type { SessionHost } from "./session-host.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { commitPiSettings, readPiCompaction, reconcilePiSettings, type PiSettingsProjection } from "./pi-runtime-settings.js";
+import { captureNodeToggle, commitNodeToggle, isNodeToggle, NODE_TOGGLE_DEFAULTS, readNodeToggle,
+  type NodeToggleServices } from "./node-toggle-settings.js";
 
+const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  lsp: toggle,
+  chatEmbedding: toggle,
+  silentEncryptedRetry: toggle,
   "task-management": z.strictObject({ enabled: z.boolean(), days: z.int().min(1).max(365) }).partial(),
   "git-safety": z.strictObject({ mode: z.enum(["off", "existing-git", "all-projects"]) }).partial(),
   collaboration: z.strictObject({ workerSoftLimit: z.int().min(1).max(MAX_WORKERS), workerHardLimit: z.int().min(1).max(MAX_WORKERS),
@@ -30,6 +36,15 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  lsp: { title: "Language tools", zh: "语言工具",
+    effect: "New agents may use language tools in supported trusted local projects. Existing tool grants stay unchanged.",
+    zhEffect: "新启动的智能体可在支持且受信任的本机项目使用语言工具。已授予的工具权限保持不变。", defaults: NODE_TOGGLE_DEFAULTS.lsp },
+  chatEmbedding: { title: "Semantic chat search", zh: "聊天语义搜索",
+    effect: "Indexing can send new task messages and search queries to the configured embedding provider. Turning it off lets queued work finish.",
+    zhEffect: "开启索引后，可能将新任务消息和搜索词发送给配置的向量模型供应商。关闭后，已入队的索引任务会继续完成。", defaults: NODE_TOGGLE_DEFAULTS.chatEmbedding },
+  silentEncryptedRetry: { title: "Silent retry for incompatible reasoning history", zh: "加密推理历史不兼容时静默重试",
+    effect: "Compatible Backends may retry a rejected turn without the incompatible reasoning history. Applies to new and active sessions.",
+    zhEffect: "请求被拒时，支持此设置的后端可移除不兼容的推理历史后重试。对新建和运行中的会话生效。", defaults: NODE_TOGGLE_DEFAULTS.silentEncryptedRetry },
   "task-management": { title: "Automatic task archive", zh: "自动归档", effect: "Idle tasks can be archived on the next scan.",
     zhEffect: "下次扫描时可能归档闲置任务。", defaults: DEFAULT_TASK_ARCHIVE_SETTINGS },
   "git-safety": { title: "Git safety snapshots", zh: "Git 安全快照", effect: "Applies from the next turn. All projects may initialize new Git repositories.",
@@ -54,6 +69,9 @@ const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
 const read = z.strictObject({ section });
 const reset = z.strictObject({ section, expectedRevision: revision });
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("lsp"), expectedRevision: revision, patch: toggle }),
+  z.strictObject({ section: z.literal("chatEmbedding"), expectedRevision: revision, patch: toggle }),
+  z.strictObject({ section: z.literal("silentEncryptedRetry"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("task-management"), expectedRevision: revision, patch: patches["task-management"] }),
   z.strictObject({ section: z.literal("git-safety"), expectedRevision: revision, patch: patches["git-safety"] }),
   z.strictObject({ section: z.literal("collaboration"), expectedRevision: revision, patch: patches.collaboration }),
@@ -79,8 +97,7 @@ export const HELPER_SETTINGS_TOOLS = [
 ];
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
-interface Services {
-  store: OperationalStore;
+interface Services extends NodeToggleServices {
   governance: RuntimeGovernanceSettingsRepository;
   archive: () => TaskArchiveManager | undefined;
   pi?: () => (PiSettingsProjection & { backendId: string; isCurrent: () => boolean }) | undefined;
@@ -118,6 +135,7 @@ export class SessionHelperSettings {
   constructor(private readonly services: Services) {}
 
   available(id: string): boolean {
+    if (isNodeToggle(id)) return !!captureNodeToggle(this.services, id);
     if (id === "task-management") return !!this.services.archive();
     if (id === "piCompaction") return !!this.services.pi?.();
     return Object.hasOwn(entries, id);
@@ -142,6 +160,10 @@ export class SessionHelperSettings {
 
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (isNodeToggle(id)) {
+      if (!this.available(id)) throw new SessionHelperError("HOST_NOT_READY", "The requested setting is unavailable.");
+      return readNodeToggle(this.services.store, id);
+    }
     if (id === "piCompaction") {
       const target = this.#pi();
       return readPiCompaction(this.services.store, target.backendId, target.defaultThreshold);
@@ -179,6 +201,11 @@ export class SessionHelperSettings {
     const { governance } = this.services;
     const expected = BigInt(change.expectedRevision);
     switch (change.section) {
+      case "lsp":
+      case "chatEmbedding":
+      case "silentEncryptedRetry":
+        commitNodeToggle(this.services.store, change.section, change.patch?.enabled);
+        break;
       case "task-management": {
         const archive = this.services.archive();
         const previous = archive?.state().settings;
@@ -247,12 +274,14 @@ export class SessionHelperSettings {
       const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };
       let approved = false;
+      const target = isNodeToggle(change.section) ? captureNodeToggle(this.services, change.section) : undefined;
       const pi = change.section === "piCompaction" ? this.#pi() : undefined;
       const piPatch = pi && change.section === "piCompaction" ? create(PiSettingsPatchSchema, {
         backendId: pi.backendId, autoCompactionThresholdPercent: change.patch?.piAutoCompactPct,
         resetAutoCompactionThresholdPercent: !change.patch
       }) : undefined;
       if (!store.findOperation(id)) {
+        if (isNodeToggle(change.section) && !target) throw new SessionHelperError("HOST_NOT_READY", "The requested setting is unavailable.");
         const before = this.#snapshot(change.section);
         if (before.revision !== change.expectedRevision) throw changed();
         const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
@@ -275,7 +304,7 @@ export class SessionHelperSettings {
       const execution = store.runAuthorizedOperation(connection.id, connection.authKeyDigest, { id, kind: name, body }, () => {
         assertCurrent();
         if (!approved) return { approved: false as const };
-        if (pi && !pi.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
+        if (pi && !pi.isCurrent() || target && !target.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
         this.#commit(change, piPatch);
         return { approved: true as const, ...this.#snapshot(change.section) };
       });
@@ -283,6 +312,12 @@ export class SessionHelperSettings {
       if (!saved.approved) throw denied();
       let liveProjection: "applied" | "partial" | undefined;
       if (!execution.replayed) {
+        if (target?.apply) {
+          liveProjection = await target.apply(() => {
+            assertCurrent();
+            if (!target.isCurrent() || this.#snapshot(change.section).revision !== saved.revision) throw changed();
+          }) ? "applied" : "partial";
+        }
         if (change.section === "task-management") this.services.archive()?.publishPolicyChange();
         if (pi && piPatch) {
           liveProjection = await reconcilePiSettings(store, pi, piPatch, () => {
