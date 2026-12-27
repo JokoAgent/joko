@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
   FlatList,
   Image,
@@ -47,6 +48,7 @@ export interface MobileExtensionsScreenProps {
   readonly transport?: MobileExtensionTransport;
   readonly computers?: MobileExtensionComputers;
   readonly onBack: () => void;
+  readonly onConnectComputer?: () => void;
   readonly onOpenNewTask: () => void;
   readonly onOpenTask: () => void;
 }
@@ -154,6 +156,18 @@ function Capability({ label, available, colors, locale }: {
     <Text style={[styles.body, styles.grow, { color: colors.ink }]}>{label}</Text>
     <Text style={[styles.caption, { color: available ? colors.accent : colors.muted }]}>{availability(available, locale)}</Text>
   </View>;
+}
+
+function ConnectComputer({ colors, locale, onConnectComputer, disabled }: Pick<MobileExtensionsScreenProps,
+  "colors" | "locale" | "onConnectComputer"> & { readonly disabled?: boolean }) {
+  const opening = useRef(false);
+  if (!onConnectComputer) return null;
+  return <Action colors={colors} label={mobileMessage(locale, "connections.switch")} testID="extensions.connect"
+    disabled={disabled} onPress={() => {
+      if (disabled || opening.current || AppState.currentState !== "active") return;
+      opening.current = true;
+      onConnectComputer();
+    }} />;
 }
 
 export function MobileExtensionsScreen(props: MobileExtensionsScreenProps) {
@@ -282,6 +296,8 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     {openFailed && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, readingSurface, { color: colors.negative }]}>
       {mobileMessage(locale, "extension.detailError")}
     </Text>}
+    {(!supported.length || unavailable.length > 0 || openFailed) && <ConnectComputer
+      locale={locale} colors={colors} disabled={opening} onConnectComputer={props.onConnectComputer} />}
     {opening && <ActivityIndicator color={colors.accent} accessibilityLabel={mobileMessage(locale, "extension.detailLoading")} />}
     <FlatList data={rows} keyExtractor={({ computer, extension }) => JSON.stringify([computer.key, extension.extensionId])}
       contentContainerStyle={rows.length ? styles.rows : styles.emptyList}
@@ -313,6 +329,7 @@ function MobileExtensionsOnComputer({
   initial,
   initialBrowse = false,
   computerName,
+  onConnectComputer,
   onBack,
   onOpenNewTask,
   onOpenTask
@@ -668,12 +685,16 @@ function MobileExtensionsOnComputer({
         testID="extensions.refresh" />
     </View>
     {visibleDirectory.status === "offline"
-      ? <Centered colors={colors} text={mobileMessage(locale, "extension.offline")} />
+      ? <View style={styles.centered}>
+          <Centered colors={colors} text={mobileMessage(locale, "extension.offline")} />
+          <ConnectComputer colors={colors} locale={locale} onConnectComputer={onConnectComputer} />
+        </View>
       : visibleDirectory.status === "loading"
         ? <Centered colors={colors} loading text={mobileMessage(locale, "extension.loading")} />
         : visibleDirectory.status === "error"
           ? <View style={styles.centered}>
             <Centered colors={colors} error text={mobileMessage(locale, "extension.error")} />
+            <ConnectComputer colors={colors} locale={locale} onConnectComputer={onConnectComputer} />
             <Action label={mobileMessage(locale, "common.retry")} colors={colors}
               onPress={() => setAttempt((value) => value + 1)} />
           </View>

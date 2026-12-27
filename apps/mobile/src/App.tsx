@@ -701,8 +701,10 @@ export function App() {
     nativeIntentHistoryRef.current = undefined;
     history?.abort();
   }, []);
-  const setPage = useCallback((next: Page) => {
+  const [connectionReturn, setConnectionReturn] = useState<"home" | "extensions">("home");
+  const setPage = useCallback((next: Page, returnTo: "home" | "extensions" = "home") => {
     if (next !== "task") retireNativeIntentHistory();
+    setConnectionReturn(next === "connection" ? returnTo : "home");
     setPageState(next);
   }, [retireNativeIntentHistory]);
   const [taskInvitation, setTaskInvitation] = useState<string>();
@@ -1239,8 +1241,8 @@ export function App() {
               onClose={() => { setDeviceReview(undefined); setPage(state.activeProfileId ? 'home' : 'connection'); }} /></SafeAreaView> :
             mobileConnectionStageRequired(state.activeProfileId, page) ? <ConnectionScreen {...common} dark={dark}
               invitationLink={deviceInvitation}
-              onBack={connectionRequired ? undefined : () => { setDeviceInvitation(undefined); client.cancel(); setPage("home"); }}
-              onConnected={() => { setDeviceInvitation(undefined); setPage("home"); }} /> :
+              onBack={connectionRequired ? undefined : () => { setDeviceInvitation(undefined); client.cancel(); setPage(connectionReturn); }}
+              onConnected={() => { setDeviceInvitation(undefined); setPage(connectionReturn); }} /> :
             <SafeAreaView style={styles.fill} edges={["top", "left", "right", "bottom"]}>
               {page === "new" ? <NewTaskScreen {...common} showIncomingShareEmpty={incomingShareRequestRevision > 0}
                 voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
@@ -1336,6 +1338,10 @@ export function App() {
                   onBack={() => setPage("home")} onOpenTask={() => setPage("task")} /> :
                 page === "extensions" ? <MobileExtensionsScreen colors={colors}
                   locale={locale.effectiveLocale} transport={client.extensionCatalogTransport()} computers={client.extensionComputers()}
+                  onConnectComputer={foreground && !updates.forced && !updates.prompt ? () => {
+                    client.setConnectionMode("saved");
+                    setPage("connection", "extensions");
+                  } : undefined}
                   onBack={() => setPage("home")}
                   onOpenNewTask={() => setPage("new")}
                   onOpenTask={() => {

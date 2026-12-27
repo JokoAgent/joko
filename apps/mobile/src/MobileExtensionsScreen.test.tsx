@@ -187,6 +187,7 @@ function transport(ownerKey = "owner-a", value = catalog()): MobileExtensionTran
 let container: HTMLDivElement;
 let root: Root;
 const onBack = vi.fn();
+const onConnectComputer = vi.fn();
 const onOpenNewTask = vi.fn();
 const onOpenTask = vi.fn();
 
@@ -198,7 +199,7 @@ async function render(active?: MobileExtensionTransport, computers?: MobileExten
   }
   await act(async () => {
     root.render(createElement(MobileExtensionsScreen, {
-      colors: palette, locale: "en", transport: active, computers, onBack, onOpenNewTask, onOpenTask
+      colors: palette, locale: "en", transport: active, computers, onBack, onConnectComputer, onOpenNewTask, onOpenTask
     }));
   });
 }
@@ -236,6 +237,7 @@ afterEach(() => {
   native.alert.mockReset();
   native.state = "active"; native.listeners.clear(); vi.useRealTimers();
   onBack.mockReset();
+  onConnectComputer.mockReset();
   onOpenNewTask.mockReset();
   onOpenTask.mockReset();
 });
@@ -277,6 +279,10 @@ describe("MobileExtensionsScreen", () => {
         return { isCurrent: () => true, catalog: catalog([mail]) };
       }), open: vi.fn() };
     await render(undefined, computers, { ...colors, canvas: "transparent" });
+    await press("Switch or add Joko node");
+    await press("Switch or add Joko node");
+    expect(onConnectComputer).toHaveBeenCalledOnce();
+    expect(computers.open).not.toHaveBeenCalled();
     for (const text of ["Extensions", "Unavailable: Office"]) {
       const node = Array.from(container.querySelectorAll("span")).find(element => element.textContent === text);
       expect(node?.closest('[data-native-background="#fff"]'), text).toBeTruthy();
@@ -856,6 +862,14 @@ describe("MobileExtensionsScreen", () => {
   it("shows a bounded offline state", async () => {
     await render(undefined);
     expect(container.textContent).toContain("Reconnect to browse Extensions");
+    native.state = "background";
+    await press("Switch or add Joko node");
+    expect(onConnectComputer).not.toHaveBeenCalled();
+    native.state = "active";
+    await press("Switch or add Joko node");
+    await press("Switch or add Joko node");
+    expect(onConnectComputer).toHaveBeenCalledOnce();
+    expect(onOpenNewTask).not.toHaveBeenCalled();
   });
 });
 
