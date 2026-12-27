@@ -92,7 +92,7 @@ import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCo
 import { useExtensionViewCommands } from "./components/ExtensionViewCommands.js";
 import { VimNavigation } from "./components/VimNavigation.js";
 import { vimOwnsShortcut } from "./vim-navigation.js";
-import { captureTaskCommandFocus, focusedCommandTask, paletteProjects, paletteTasks, type PaletteProjectNavigation, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
+import { captureTaskCommandFocus, focusedCommandTask, paletteDevices, paletteProjects, paletteTasks, type PaletteProjectNavigation, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
 import { dispatchAppInputComposerAction, dispatchAppInputOwnedCommand } from "./app-input-owners.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { useSessionHistoryInput } from "./use-session-history-input.js";
@@ -2767,6 +2767,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }
     }}
     tasks={{
+      devices: () => paletteDevices(state),
       list: () => paletteTasks(state, scope),
       contains: key => paletteTasks(controllerRef.current.state, scope).some(task => task.key === key),
       open: (task, stillVisible) => {
@@ -3546,9 +3547,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         actions={windowCommands} overrides={shortcutOverrides} t={t} extensionCommands={extensionViewCommands.available}
         onFocusCapture={extensionViewCommands.capture} />}
       {extensionViewCommands.modal}
-      {(formalFilesMode || settingsRoute) && renderTaskPalette((_profile, snapshot) =>
-        snapshot.sessions.filter(ordinaryActiveTask)
-      )}
+      {(formalFilesMode || settingsRoute) && renderTaskPalette((_profile, snapshot) => snapshot.sessions)}
       {!auxiliaryApplicationWindow && <ShortcutHelpDialog key={connectionOwner} overrides={shortcutOverrides} t={t} onCustomize={() => {
         const source = window.location.hash;
         runAction("shortcut-help:settings", async () => {

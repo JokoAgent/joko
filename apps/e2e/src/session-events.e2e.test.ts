@@ -1196,6 +1196,9 @@ describe("session host, durable events, and reconnect semantics", () => {
       createSessionMutation({ backendId, targetId, displayName: title })));
     const original = await task(targetId);
     const namesake = await task(fixture.targetId());
+    const archived = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId, targetId, displayName: "Milestones history" })));
+    await submit(owner.clients.operation, owner.connectionId, archiveMutation(archived, true));
     browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
     await page.goto(fixture.baseUrl);
@@ -1221,6 +1224,17 @@ describe("session host, durable events, and reconnect semantics", () => {
     const selectedTab = page.locator('.settings-nav [aria-selected="true"]');
     await selectedTab.focus();
     await page.keyboard.press(`${mod}+Shift+KeyK`);
+    await search.fill("milestones");
+    await palette.locator('[data-task-status="active"][aria-pressed="true"]').waitFor();
+    expect(await palette.locator("[data-task-option]").count()).toBe(2);
+    await search.press(`${mod}+ArrowRight`);
+    await palette.locator('[data-task-status="archived"][aria-pressed="true"]').waitFor();
+    await palette.locator("[data-task-option]").getByText("Milestones history", { exact: true }).waitFor();
+    expect(await palette.locator("[data-task-option]").count()).toBe(1);
+    expect(await palette.locator("[data-command-id], [data-project-option]").count()).toBe(0);
+    await palette.locator('[data-task-status="all"]').click();
+    expect(await palette.locator("[data-task-option]").count()).toBe(3);
+    await palette.locator('[data-task-status="active"]').click();
     await search.fill("@Release planning");
     const project = palette.locator('[data-project-option][aria-selected="true"]');
     await project.getByText(displayName, { exact: true }).waitFor().catch(async cause => {

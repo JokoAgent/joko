@@ -1,7 +1,8 @@
 import type { ControllerState } from "../controller.js";
+import { matchesTaskListStatus } from "@joko/contracts";
 import { currentAppInputTaskRoot } from "../app-input-owners.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
-import { selectedReachableRemoteProfileIds } from "../machine-federation.js";
+import { selectedMachineProfileIds, selectedReachableRemoteProfileIds } from "../machine-federation.js";
 import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
 import { reviewRunForReviewerSession } from "./reviewer-session.js";
 
@@ -11,7 +12,15 @@ export interface PaletteProjectNavigation {
   reveal(targetId: string, stillVisible: () => boolean): void;
 }
 
+export interface PaletteDevice {
+  readonly key: string;
+  readonly name: string;
+  readonly offline: boolean;
+}
+
 export interface PaletteTask {
+  readonly archived?: boolean;
+  readonly deviceKey?: string;
   readonly key: string;
   readonly projectKey?: string;
   readonly workspacePath?: string;
@@ -34,6 +43,21 @@ function savedOwner(state: ControllerState, profile: ConnectionProfile): boolean
   const saved = state.profiles.filter(candidate => candidate.id === profile.id);
   return saved.length === 1 && savedConnectionProfileKey(saved[0]!) === savedConnectionProfileKey(profile)
     && (saved[0]!.managedLocal === true) === (profile.managedLocal === true);
+}
+
+/** Mirror saved ownership. An offline choice can narrow results but cannot supply live tasks. */
+export function paletteDevices(state: ControllerState): readonly PaletteDevice[] {
+  const primary = state.activeProfile;
+  if (!state.ready || !primary || !authenticatedConnectionKey(state) || !savedOwner(state, primary)
+    || state.machinePresenceByProfile[primary.id] !== "current" || state.sessionAccess || state.taskSource?.kind === "joined"
+    || state.route.kind === "sharedTask") return [];
+  const selected = new Set(selectedMachineProfileIds(state.preferences.machineSelection, state.profiles));
+  return state.profiles.flatMap(profile => {
+    const presence = state.machinePresenceByProfile[profile.id];
+    if (!selected.has(profile.id) || !savedOwner(state, profile) || presence === "accessDenied" || presence === "identityMismatch") return [];
+    return [{ key: savedConnectionProfileKey(profile), name: profile.name,
+      offline: profile.id !== primary.id && presence !== "online" }];
+  });
 }
 
 export interface TaskCommandFocus {
@@ -83,12 +107,16 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
     for (const session of scope(profile, snapshot)) {
       const current = liveSessions.get(session.id);
       if (!current || current.hidden || current.derivationOrigin?.sideChat || current.generation <= 0n
+        || !matchesTaskListStatus(current, "all", "list")
         || current.generation !== session.generation || current.targetId !== session.targetId || current.backendId !== session.backendId) continue;
       const project = projects.get(current.projectId ?? current.targetId);
+      const archived = current.archived || state.preferences.sidebarDisplayPreferences.listMode === "inbox"
+        && current.inboxCompletion?.showCompleted === true && !!current.inboxCompletion.handledAt;
       tasks.push({
         // This token stays in memory. Document IDs must not contain connection material or task identifiers.
         key: JSON.stringify([owner, sourceKey, epoch ?? null, snapshot.generation.toString(), session.id,
-          session.generation.toString(), session.targetId, session.backendId, current.projectId ?? null]),
+          session.generation.toString(), session.targetId, session.backendId, current.projectId ?? null, archived]),
+        archived, deviceKey: sourceKey,
         ...(project ? { projectKey: projectKey(owner, sourceKey, epoch, snapshot.generation, project.id),
           workspacePath: paths.get(project.id) ?? project.workspaceName ?? "" } : {}),
         profileId: profile.id, serverId: profile.serverId, remote: epoch !== undefined,
@@ -110,6 +138,7 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
 }
 
 export interface PaletteProject {
+  readonly deviceKey?: string;
   readonly key: string;
   readonly profileId: string;
   readonly serverId: string;
@@ -141,7 +170,7 @@ export function paletteProjects(state: ControllerState, scope?: PaletteTaskScope
     const visible = scope && new Map(scope(profile, snapshot).map(task => [task.id, task.generation]));
     const latestByProject = new Map<string, SessionView>();
     for (const session of snapshot.sessions) {
-      if (session.archived || session.hidden || session.derivationOrigin?.sideChat || session.generation <= 0n
+      if (!matchesTaskListStatus(session, "active", "list") || session.hidden || session.derivationOrigin?.sideChat || session.generation <= 0n
         || visible && visible.get(session.id) !== session.generation) continue;
       const id = session.projectId ?? session.targetId;
       const previous = latestByProject.get(id);
@@ -152,7 +181,7 @@ export function paletteProjects(state: ControllerState, scope?: PaletteTaskScope
       const latest = latestByProject.get(target.id);
       const workspacePath = workspacesByTarget.get(target.id) ?? target.workspaceName ?? "";
       projects.push({
-        key: projectKey(owner, sourceKey, epoch, snapshot.generation, target.id),
+        key: projectKey(owner, sourceKey, epoch, snapshot.generation, target.id), deviceKey: sourceKey,
         profileId: profile.id,
         serverId: profile.serverId,
         remote: epoch !== undefined,

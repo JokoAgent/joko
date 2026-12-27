@@ -3925,7 +3925,20 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .shortcut-help h3 { margin: 12px 0 4px; color: var(--text-soft); font-size: var(--text-11); font-weight: 700; letter-spacing: .1em; }
 .shortcut-help__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 36px; border-bottom: 1px solid var(--line); padding: 6px 0; font-size: var(--text-12); overflow-wrap: anywhere; }
 .shortcut-help__row .shortcut-combo-group { flex-wrap: wrap; }
-.command-palette__option { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; padding: 8px; border: 0; border-left: 2px solid transparent; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; font: inherit; scroll-margin-top: 56px; }
+.command-palette__filters { display: flex; width: 100%; gap: 8px; align-items: center; flex-wrap: wrap; }
+.command-palette__filters [role="group"] { display: flex; margin-inline-start: auto; }
+.command-palette__filters button { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 30px; padding: 4px 8px; font: inherit; font-size: var(--text-12); color: var(--text); background: var(--surface); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: var(--radius-sm); }
+.command-palette__filters button:hover, .command-palette__filters button[data-highlighted] { background: var(--surface-hover); }
+.command-palette__filters button[aria-pressed="true"], .command-palette__filters button[aria-selected="true"] { border-color: var(--accent-edge); background: var(--surface-hover); border-bottom-color: var(--accent); }
+.command-palette__filters small { font-size: var(--text-11); font-variant-numeric: tabular-nums; color: var(--text-soft); }
+.command-palette__filters [role="group"] button:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.command-palette__filters [role="group"] button:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+.command-palette__device { position: relative; flex: 1 1 128px; max-width: 240px; min-width: 0; }
+.command-palette__device button { width: 100%; }
+.command-palette__device span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.command-palette__device [role="listbox"] { position: absolute; z-index: 1; top: 100%; left: 0; width: max(100%, 180px); max-width: 72vw; max-height: 38vh; overflow: auto; background: var(--surface-raised); padding: 4px; border: 1px solid var(--line); border-radius: var(--radius); }
+.command-palette__device [role="option"] { border-color: transparent; }
+.command-palette__option { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; padding: 8px; border: 0; border-left: 2px solid transparent; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; font: inherit; scroll-margin-top: 118px; }
 .command-palette__option > span:first-child { flex: 1 1 180px; display: grid; min-width: 0; overflow-wrap: anywhere; gap: 2px; font-size: var(--text-12); }
 .command-palette__option small { color: var(--text-soft); font-size: var(--text-11); }
 .command-palette__option:not(:disabled):hover, .command-palette__option[aria-selected="true"] { background: var(--surface-hover); border-left-color: var(--accent); }

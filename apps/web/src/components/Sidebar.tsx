@@ -860,8 +860,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       || !local && (lockedSearchTargetId !== undefined || sidebarLayout.projectFilter !== "all")) return [];
     const now = Date.now();
     const cutoff = sidebarLastActivityCutoff(messageSearchLastActivity, now);
-    const candidates = sessionsForSidebarStatus(local ? localSearchSessions : source.sessions,
-      messageSearchStatus === "all" ? sidebarLayout.status : messageSearchStatus, "search");
+    // The palette owns its status tabs. Keep its other filters and the ordinary task-list boundary.
+    const candidates = sessionsForSidebarStatus(local ? localSearchSessions : source.sessions, "all", "list");
     return filterSidebarSessions(candidates, sidebarLayout, now, hiddenProjectIds).filter(session => {
       if (!matchesSearchTaskSource(session, taskSource, local ? undefined : remoteMachineProfileKey(profile))
         || messageSearchBackendId !== "all" && session.backendId !== messageSearchBackendId

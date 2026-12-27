@@ -9,7 +9,7 @@ import { translate } from "../i18n.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile } from "../model.js";
 import { GlobalCommandPalette, type WindowCommands } from "./GlobalCommandPalette.js";
-import { paletteProjects } from "./command-palette-tasks.js";
+import { paletteDevices, paletteProjects, paletteTasks } from "./command-palette-tasks.js";
 
 const roots: Root[] = [];
 beforeAll(async () => {
@@ -246,6 +246,84 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
     trigger.remove();
   });
 
+  it("counts matches before truncation, filters projects and tasks by exact device and never reuses a removed choice", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const trigger = document.body.appendChild(document.createElement("button"));
+    const open = vi.fn(() => true);
+    const primary = { ctrlKey: !mac, metaKey: mac };
+    const dialog = () => document.querySelector<HTMLElement>(".command-palette")!;
+    const input = () => dialog().querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const status = (value: string) => dialog().querySelector<HTMLButtonElement>('[data-task-status="' + value + '"]')!;
+    const press = async (key: string, extra: KeyboardEventInit = {}) => {
+      await act(async () => { input().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })); });
+    };
+    const menu = () => dialog().querySelectorAll<HTMLButtonElement>('.command-palette__device [role="option"]');
+    const render = (second = "private-remote") => act(async () => {
+      const devices = ["private-local", second, "private-offline"].map((key, index) => ({
+        key, name: "Machine", offline: index === 2
+      }));
+      const projects = devices.slice(0, 2).map(({ key }, i) => ({ key: key + "-project", profileId: "p" + i, serverId: "s" + i,
+        remote: i === 1, targetId: "engine", label: "Engine", description: i ? "Second" : "First", updatedAt: 100,
+        workspacePath: "/engine", deviceKey: key }));
+      const tasks = projects.flatMap(({ key, ...project }, i) => Array.from({ length: i ? 2 : 15 }, (_, j) => ({
+        ...project, projectKey: key, key: key + j, sessionId: String(j), label: "Milestone " + j, generation: 1n,
+        tags: "", archived: j === 0
+      })));
+      root.render(<GlobalCommandPalette actions={makeStubCommands()} overrides={{}} t={(key, values) => translate("en", key, values)}
+        tasks={{ devices: () => devices, list: () => tasks, contains: key => tasks.some(task => task.key === key), open }}
+        projects={{ inbox: false, list: () => projects, contains: key => projects.some(project => project.key === key), open }} />);
+    });
+    await render();
+    trigger.focus();
+    await act(async () => { expect(pressPaletteShortcut(trigger)).toBe(true); });
+    await setInputValue(input(), "Milestone");
+    expect(dialog().querySelectorAll("[data-task-option]")).toHaveLength(12);
+    expect(["active", "archived", "all"].map(value => status(value).querySelector("small")?.textContent)).toEqual(["15", "2", "17"]);
+    await press("ArrowRight", { ...primary, isComposing: true });
+    expect(status("active").getAttribute("aria-pressed")).toBe("true");
+    await press("ArrowRight", primary);
+    expect(dialog().querySelectorAll("[data-task-option]")).toHaveLength(2);
+    expect(dialog().querySelector("[data-command-id], [data-project-option]")).toBeNull();
+    await press("ArrowRight", primary);
+    await press("ArrowRight", primary);
+    expect([...menu()].map(item => item.querySelector("small")?.textContent)).toEqual(["17", "15", "2", "0"]);
+    expect(menu()[3]?.textContent).toContain(translate("en", "scheduler.deviceOffline"));
+    expect(dialog().outerHTML).not.toContain("private-");
+    await press("Escape");
+    expect(menu()).toHaveLength(0);
+    await press("ArrowRight", primary);
+    await press("ArrowDown");
+    await press("ArrowDown");
+    await press("Enter");
+    expect(dialog().querySelectorAll("[data-task-option]")).toHaveLength(2);
+    expect(dialog().textContent).not.toContain("First");
+    await setInputValue(input(), "@Engine");
+    expect(dialog().querySelector("[data-task-status]")).toBeNull();
+    expect(dialog().querySelectorAll("[data-project-option]")).toHaveLength(1);
+    expect(dialog().querySelector("[data-project-option]")?.textContent).toContain("Second");
+    await press("ArrowLeft", primary);
+    expect([...menu()].map(item => item.querySelector("small")?.textContent)).toEqual(["2", "1", "1", "0"]);
+    await render("private-replacement");
+    await press("Enter");
+    expect(open).not.toHaveBeenCalled();
+    await press("Escape");
+    expect(dialog().querySelector("[data-project-option]")).toBeNull();
+    await setInputValue(input(), "Milestone");
+    expect(dialog().querySelector("[data-task-option]")).toBeNull();
+    await press("Enter");
+    expect(open).not.toHaveBeenCalled();
+    await setInputValue(input(), ">");
+    expect(dialog().querySelector(".command-palette__filters")).toBeNull();
+    await press("Escape");
+    trigger.focus();
+    await act(async () => { expect(pressPaletteShortcut(trigger)).toBe(true); });
+    expect(status("active").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { status("archived").click(); });
+    await press("Enter");
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ deviceKey: "private-local", archived: true }), expect.any(Function));
+  });
+
   it("mounts the mixed palette with tasks and @ projects on Settings and Files routes", async () => {
     const profile: ConnectionProfile = {
       id: "profile-local", serverId: "server-local", deviceId: "device-local",
@@ -314,6 +392,28 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
     // Verify paletteProjects excludes archived projects.
     const settingsCase = makeController({ kind: "settings" });
     expect(paletteProjects(settingsCase.controller.state).map(p => p.label)).toEqual(["Joko Core"]);
+
+    const current = settingsCase.controller.state;
+    const remote = { ...profile, id: "remote", serverId: "remote-server", name: "Remote" };
+    const paired = { ...current, profiles: [profile, remote] };
+    expect(paletteDevices(paired).map(item => [item.name, item.offline])).toEqual([["Local", false], ["Remote", true]]);
+    for (const presence of ["identityMismatch", "accessDenied"] as const) {
+      expect(paletteDevices({ ...paired, machinePresenceByProfile: { ...paired.machinePresenceByProfile, remote: presence } })
+        .map(item => item.name)).toEqual(["Local"]);
+    }
+    const task = snapshot.sessions[0]!;
+    const completed = { ...task, id: "handled", inboxCompletion: { handledAt: 123, showCompleted: true, keepOpen: false, retentionKey: "a" } };
+    const sessions = [task, { ...task, id: "archived", archived: true }, completed,
+      { ...completed, id: "reopened", inboxCompletion: { ...completed.inboxCompletion, keepOpen: true, showCompleted: false } },
+      { ...task, id: "worker", collaborationWorker: true, archived: true },
+      { ...task, id: "released", pairedWorkerOrigin: { released: true, leadTitle: "Lead", deviceName: "D" } }];
+    const projectTasks = (inbox: boolean) => paletteTasks({ ...current, snapshot: { ...snapshot, sessions },
+      preferences: { ...current.preferences, sidebarDisplayPreferences: { ...current.preferences.sidebarDisplayPreferences,
+        listMode: inbox ? "inbox" : "tasks" } } }, (_, source) => source.sessions);
+    expect(projectTasks(false).find(item => item.sessionId === "handled")?.archived).toBe(false);
+    expect(Object.fromEntries(projectTasks(true).map(item => [item.sessionId, item.archived]))).toEqual({
+      "sess-1": false, archived: true, handled: true, reopened: false
+    });
 
     // 1. Settings route mounts the mixed palette and jumps via `@` project selection.
     const c1 = document.body.appendChild(document.createElement("div"));
