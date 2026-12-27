@@ -46,9 +46,12 @@ interface Lease {
   readonly receipt: ExtensionLiveScreenLease;
   readonly provider: ExtensionLiveScreenProvider;
   readonly connectionId: string;
+  readonly assertAuthorized: () => void;
+  readonly revoked: AbortSignal;
   readonly assertCurrent: () => void;
   readonly signal: AbortController;
   readonly unregister: () => void;
+  contacts: Set<number>;
   sequence: bigint;
   geometry: string;
   geometryRevision: number;
@@ -209,13 +212,14 @@ export class ExtensionLiveScreens {
     this.#opening.add(opening);
     const sessionId = request.sessionId;
     const selector = { sessionId, screenId: request.screenId };
-    const lifetime = new AbortController();
-    const current = () => { fence(); provider.assertCurrent(); lifetime.signal.throwIfAborted(); };
+    const lifetime = new AbortController(), revoked = new AbortController();
+    const assertAuthorized = () => { revoked.signal.throwIfAborted(); fence(); provider.assertCurrent(); };
+    const current = () => { assertAuthorized(); lifetime.signal.throwIfAborted(); };
     const leaseId = "extension_screen_" + randomUUID().replaceAll("-", "");
     let unregister: (() => void) | undefined;
     let opened = false;
     try {
-      const retire = () => { lifetime.abort(); void this.#retire(leaseId); };
+      const retire = () => { revoked.abort(); lifetime.abort(); void this.#retire(leaseId); };
       provider.signal.addEventListener("abort", retire, { once: true });
       const revoke = caller.onRevoked(retire);
       unregister = () => { revoke(); provider.signal.removeEventListener("abort", retire); };
@@ -237,6 +241,7 @@ export class ExtensionLiveScreens {
       });
       current();
       const lease: Lease = {
+        assertAuthorized, revoked: revoked.signal, contacts: new Set(),
         receipt, provider, screenKey: key, connectionId: caller.connectionId, assertCurrent: current, signal: lifetime, sequence: 0n,
         geometry: "", geometryRevision: 0, input: undefined, watch: false, nextScopeCheck: Date.now() + SCOPE_REFRESH_MS, checking: undefined,
         expiresAt: Date.now() + LEASE_IDLE_MS, unregister
@@ -306,6 +311,16 @@ export class ExtensionLiveScreens {
     checkGeometry();
     if (sequence !== lease.sequence + 1n || lease.input) throw new ConnectError("The live-screen input sequence changed.", Code.FailedPrecondition);
     const input = parseInput(events, lease.receipt);
+    const contacts = new Set(lease.contacts), attempted = new Set<number>();
+    for (const { event } of events) {
+      if (event.case === "release") contacts.clear();
+      if (event.case !== "touch") continue;
+      for (const touch of event.value.touches) {
+        if (touch.phase === "up" || touch.phase === "cancel") contacts.delete(touch.pointerId);
+        else { contacts.add(touch.pointerId); attempted.add(touch.pointerId); }
+      }
+      if (contacts.size > lease.receipt.maxTouches) throw new ConnectError("Too many held screen contacts.", Code.InvalidArgument);
+    }
     signal.throwIfAborted();
     lease.sequence = sequence;
     const scope = AbortSignal.any([signal, lease.signal.signal, lease.provider.signal, AbortSignal.timeout(5_000)]);
@@ -313,7 +328,10 @@ export class ExtensionLiveScreens {
       await this.#checkScreenScope(lease, true);
       scope.throwIfAborted();
       checkGeometry();
+      // Keep potentially held contacts until the plugin has acknowledged the batch.
+      for (const pointer of attempted) lease.contacts.add(pointer);
       await lease.provider.invoke("input", { ...this.#selector(lease), events: input }, scope);
+      lease.contacts = contacts;
       scope.throwIfAborted();
       lease.assertCurrent();
     })();
@@ -404,19 +422,35 @@ export class ExtensionLiveScreens {
     lease.timer.unref();
   }
 
+  async #releaseContacts(lease: Lease): Promise<void> {
+    if (!lease.contacts.size || !lease.receipt.control) return;
+    const selector = this.#selector(lease), { provider } = lease;
+    const scope = AbortSignal.any([provider.signal, lease.revoked, this.#shutdown.signal, AbortSignal.timeout(750)]);
+    try {
+      scope.throwIfAborted();
+      lease.assertAuthorized();
+      const result = await waitForScreenRead(provider.invoke("list", { sessionId: selector.sessionId }, scope), scope);
+      scope.throwIfAborted();
+      lease.assertAuthorized();
+      if (!screensForTask(result, selector.sessionId, provider).some(screen => screen.screenId === selector.screenId)) return;
+      await provider.invoke("input", { ...selector, events: [{ kind: "release" }] }, scope);
+    } catch { /* Close the original lease even if its device or grant disappeared. */ }
+  }
+
   async #retire(leaseId: string): Promise<void> {
     const lease = this.#leases.get(leaseId);
     if (!lease) return this.#closing.get(leaseId)?.done;
     this.#leases.delete(leaseId);
     lease.signal.abort();
     clearTimeout(lease.timer);
-    lease.unregister();
     const selector = this.#selector(lease);
     this.#busy.add(lease.screenKey);
     const done = (async () => {
       await lease.input?.catch(() => undefined);
+      await this.#releaseContacts(lease);
       await this.#closeProvider(lease.provider, selector, leaseId);
     })().finally(() => {
+      lease.unregister();
       this.#busy.delete(lease.screenKey);
       this.#closing.delete(leaseId);
     });

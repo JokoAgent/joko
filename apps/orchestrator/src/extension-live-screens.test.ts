@@ -19,7 +19,7 @@ function plugin(extensionId: string) {
   const instance = new AbortController();
   const invoke = vi.fn<ExtensionLiveScreenProvider["invoke"]>(async (method, input) => {
     if (method === "list") return screens(String(input.sessionId));
-    if (method === "open") return { width: 120, height: 80, keyboard: true };
+    if (method === "open") return { width: 120, height: 80, keyboard: true, maxTouches: 2 };
     if (method === "frame") return { mediaType: "image/png",
       base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
     return null;
@@ -37,15 +37,73 @@ function fixture() {
     findSessionRuntimePolicy: () => undefined,
     findCollaborationWorkerBySession: () => undefined
   } as unknown as OperationalStore;
-  const caller: LiveScreenCaller = { connectionId: "owner", assertCurrent: () => {}, onRevoked: () => () => {} };
+  const revocation = new AbortController();
+  const caller: LiveScreenCaller = { connectionId: "owner", assertCurrent: () => revocation.signal.throwIfAborted(), onRevoked(listener) {
+    revocation.signal.addEventListener("abort", listener);
+    return () => revocation.signal.removeEventListener("abort", listener);
+  } };
   const original = plugin("original"), providers = [original];
   const service = new ExtensionLiveScreens(store, () => providers);
   const idle = new AbortController().signal;
   const list = (sessionId = "task", signal = idle) => service.list(sessionId, caller, signal);
   const open = () => service.open({ sessionId: "task", expectedSessionGeneration: 1n, extensionId: original.extensionId,
     revision: 1n, screenId: "phone", control: true }, caller, idle);
-  return { service, original, providers, list, open, binding, caller, idle };
+  return { service, original, providers, list, open, binding, caller, idle, revocation };
 }
+
+describe("plugin screen input teardown", () => {
+  const touch = (pointerId: number, phase: string) => create(ExtensionLiveScreenInputSchema, {
+    event: { case: "touch", value: { touches: [{ pointerId, phase, x: 0.5, y: 0.5 }] } }
+  });
+
+  it("releases remaining fingers once on the same lease before close and refuses excess held contacts", async () => {
+    const { service, original, open, caller, idle } = fixture();
+    const { leaseId } = await open();
+    const watcher = service.watch(leaseId, caller, idle);
+    await watcher.next();
+    try {
+      await service.input(leaseId, 1n, [touch(1, "down"), touch(2, "down")], caller, idle);
+      await expect(service.input(leaseId, 2n, [touch(3, "down")], caller, idle)).rejects.toThrow();
+      await service.input(leaseId, 2n, [touch(1, "up")], caller, idle);
+      await service.close(leaseId, caller);
+    } finally { await watcher.return(undefined); }
+    const calls = original.invoke.mock.calls;
+    expect(calls.slice(-3).map(([method]) => method)).toEqual(["list", "input", "close"]);
+    expect(calls.at(-2)![1]).toEqual({ sessionId: "task", screenId: "phone", leaseId, events: [{ kind: "release" }] });
+    expect(calls.filter(([method]) => method === "input")).toHaveLength(3);
+    expect(calls.filter(([method]) => method === "close")).toHaveLength(1);
+  });
+
+  it.each(["up", "cancel", "release", "transferred", "generation", "revoked"])("avoids fresh input after %s", async reason => {
+    const { service, original, open, caller, idle, binding, revocation } = fixture();
+    const { leaseId } = await open();
+    const watcher = service.watch(leaseId, caller, idle);
+    await watcher.next();
+    await service.input(leaseId, 1n, [touch(1, "down")], caller, idle);
+    if (reason === "up" || reason === "cancel") await service.input(leaseId, 2n, [touch(1, reason)], caller, idle);
+    if (reason === "release") await service.input(leaseId, 2n, [
+      create(ExtensionLiveScreenInputSchema, { event: { case: "release", value: true } })
+    ], caller, idle);
+    original.invoke.mockClear();
+    if (reason === "transferred") original.invoke.mockResolvedValueOnce(screens("other-task"));
+    if (reason === "generation") binding.generation++;
+    if (reason === "revoked") revocation.abort();
+    await watcher.return(undefined);
+    expect(original.invoke.mock.calls.map(([method]) => method)).toEqual(reason === "transferred" ? ["list", "close"] : ["close"]);
+  });
+
+  it("cleans up a possibly delivered down without replaying a failed touch batch", async () => {
+    const { service, original, open, caller, idle } = fixture();
+    const { leaseId } = await open();
+    const watcher = service.watch(leaseId, caller, idle);
+    await watcher.next();
+    original.invoke.mockClear().mockResolvedValueOnce(screens("task")).mockRejectedValueOnce(timeout());
+    await expect(service.input(leaseId, 1n, [touch(1, "down"), touch(1, "up")], caller, idle)).rejects.toThrow();
+    await watcher.return(undefined);
+    expect(original.invoke.mock.calls.map(([method]) => method)).toEqual(["list", "input", "list", "input", "close"]);
+    expect(original.invoke.mock.calls[3]![1].events).toEqual([{ kind: "release" }]);
+  });
+});
 
 describe("plugin screen discovery", () => {
   afterEach(() => { vi.restoreAllMocks(); });
