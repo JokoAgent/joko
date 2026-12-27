@@ -1063,6 +1063,30 @@ it("creates real hidden team workers only in the approved immutable plan and rev
   expect(() => f.tasks.assertTeamWorkerCurrent(task.taskId)).toThrow();
 });
 
+it("keeps a no-limit plugin plan within the host ceiling and never infers automatic review scope", async () => {
+  const review = vi.fn(async () => ({ verdict: "allow" as const }));
+  const f = await fixture({ review });
+  f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, targetId: "workspace", permissionMode: "auto" }, () => {});
+  const { taskId } = await f.request({ kind: "create", requestKey: "bounded-team", title: "Team with no review scope" }) as { taskId: string };
+  const entry = { label: "review", workingDir: f.root, route: f.route };
+  const configure = (plan: unknown) => f.request({ kind: "setTeamPlan", taskId, plan });
+  for (const plan of [{ items: [entry] }, { concurrency: 0, items: [entry] }, { concurrency: null, task: "", items: [entry] },
+    { concurrency: null, items: [{ ...entry, task: "" }] }]) await expect(configure(plan)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const plan = { concurrency: null, items: [entry] };
+  await expect(configure(plan)).resolves.toMatchObject({ ok: true });
+  await expect(configure(plan)).resolves.toMatchObject({ ok: true });
+  await expect(configure({ ...plan, task: "Later scope" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  const { goal } = await f.request({ kind: "startTeam", taskId }) as ReturnType<CollaborationGoalManager["getTree"]>;
+  expect(goal).toMatchObject({ maximumWorkers: 128, objective: "Team with no review scope" });
+  const read = { toolName: "Read", input: { file_path: join(f.root, "README.md") }, signal: new AbortController().signal };
+  await expect(f.tasks.nativeToolAuthorization(taskId)!.review(read)).resolves.toMatchObject({ verdict: "block" });
+  const targetId = f.store.listTargets().find(value => value.descriptor.id.startsWith("extension-team-target-"))!.descriptor.id;
+  const { worker } = await f.teams.createWorker({ operationId: "unscoped-worker", goalId: goal.id, callerLeadSessionId: taskId,
+    expectedGoalRevision: goal.revision, label: entry.label, role: "Reviewer", assignment: "Read project files.",
+    route: { ...f.route, targetId, permissionMode: "auto", planMode: false } });
+  await expect(f.tasks.nativeToolAuthorization(worker.sessionId!)!.review(read)).resolves.toMatchObject({ verdict: "block" });
+  expect(review).not.toHaveBeenCalled();
+});
 it("creates no targets for an unauthorized or rejected team plan", async () => {
   const f = await fixture();
   const worker = { label: "Reviewer", workingDir: f.root, route: f.route, task: "Review the project." };

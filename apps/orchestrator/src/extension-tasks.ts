@@ -84,10 +84,10 @@ interface CancellationReceipt {
 const PLANS = "extension-task-plans", TEAM_PERMISSIONS = "extension-task-team-permissions";
 interface TeamPermissionReceipt { readonly version: 1; readonly goalId: string; readonly workerPermissionMode: ExtensionTaskWorkerPermissionMode }
 interface DirectoryApproval { readonly targetId: string; readonly revision: string; readonly root: string }
-interface TeamPlan { readonly concurrency: number; readonly task: string; readonly scope: string; readonly preferences: string;
+interface TeamPlan { readonly concurrency: number; readonly task?: string; readonly scope: string; readonly preferences: string;
   readonly coordinatorRoute: ExtensionTaskRoute;
   readonly directories: readonly DirectoryApproval[];
-  readonly items: readonly { readonly label: string; readonly targetId: string; readonly targetRevision: string; readonly route: ExtensionTaskRoute; readonly task: string }[] }
+  readonly items: readonly { readonly label: string; readonly targetId: string; readonly targetRevision: string; readonly route: ExtensionTaskRoute; readonly task?: string }[] }
 const OPERATIONS = ["capabilities", "models", "open", "archive", "createPage", "updatePage", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"] as const;
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value, (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest("hex");
@@ -319,10 +319,12 @@ export class ExtensionTasks {
       }
       if (task.descriptor.permissionMode !== "auto") return { revision, policy };
       if (!plan) return failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing.");
-      if (task.descriptor.planMode || lead.descriptor.planMode || !plan.task.trim() || worker && !item
-        || !worker && hash(route) !== hash(plan.coordinatorRoute)) failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing or changed.");
+      // An omitted task keeps the team usable, but is never scope for automatic native approval.
+      const delegatedTask = worker ? item?.task : plan.task;
+      if (task.descriptor.planMode || lead.descriptor.planMode || !delegatedTask?.trim()
+        || !worker && hash(route) !== hash(plan.coordinatorRoute)) return failure("PERMISSION_DENIED", "The host-registered delegated task scope is missing or changed.");
       if (!worker && (teamScope(lead) !== plan.scope || directoryPreference(preferences) !== plan.preferences || plan.directories.some(directory => this.#target(directory.targetId).revision.toString() !== directory.revision))) failure("PERMISSION_DENIED", "The delegated task directory approval changed.");
-      return { revision, ownerInputPending, policy, scope: { extensionId: receipt.extensionId, role: worker ? "worker" : "coordinator", task: item?.task ?? plan.task,
+      return { revision, ownerInputPending, policy, scope: { extensionId: receipt.extensionId, role: worker ? "worker" : "coordinator", task: delegatedTask,
         route, workingDirectory: root, userInstructions: instructions, authorizationRevision: revision, approvedRoots } };
     };
     return { required: true, capture: () => capture().revision, assertCurrent: (expected?: string) => {
@@ -1033,7 +1035,7 @@ export class ExtensionTasks {
         if (kind === "setTeamPlan") {
           const value = record(request.plan); exact(value, ["concurrency", "task", "items"]);
           if (Buffer.byteLength(JSON.stringify(value)) > 1_048_576 || !Array.isArray(value.items) || value.items.length < 1 || value.items.length > 1000
-            || !Number.isSafeInteger(value.concurrency) || Number(value.concurrency) < 1 || Number(value.concurrency) > 128) failure("INVALID_REQUEST", "Task team plan exceeds its supported budget.");
+            || value.concurrency !== null && (!Number.isSafeInteger(value.concurrency) || Number(value.concurrency) < 1)) failure("INVALID_REQUEST", "Task team plan exceeds its supported budget.");
           const prior = this.options.store.findSetting<{ readonly fingerprint: string; readonly plan: TeamPlan }>("service", PLANS, task.descriptor.id)?.value;
           const fingerprint = hash(value);
           if (prior) { if (prior.fingerprint !== fingerprint) failure("IDEMPOTENCY_CONFLICT", "The registered team plan is immutable."); return { ok: true }; }
@@ -1069,7 +1071,7 @@ export class ExtensionTasks {
               && !(extra && relative(extra, requested) === ""))) {
               failure("PERMISSION_DENIED", "The worker directory was not approved for this plugin task.");
             }
-            return { requested, route: this.#route(item.route), label: text(item.label, 64), task: text(item.task, 8000) };
+            return { requested, route: this.#route(item.route), label: text(item.label, 64), ...(item.task !== undefined ? { task: text(item.task, 8000) } : {}) };
           });
           if (new Set(candidates.map(item => item.label)).size !== candidates.length) failure("INVALID_REQUEST", "Worker labels must be unique.");
           const staged: Array<{ readonly candidate: typeof candidates[number]; readonly target: TargetDescriptor;
@@ -1102,10 +1104,12 @@ export class ExtensionTasks {
               const adopted = existing ? this.#target(target.id, target.backendId) : store.upsertTarget(target);
               if (adopted.descriptor.workspaceRoot !== target.workspaceRoot) failure("PERMISSION_DENIED", "The worker target directory changed.");
               registered.set(target.id, adopted);
-              return { label: candidate.label, targetId: target.id, targetRevision: adopted.revision.toString(), route, task: candidate.task };
+              return { label: candidate.label, targetId: target.id, targetRevision: adopted.revision.toString(), route, ...(candidate.task !== undefined ? { task: candidate.task } : {}) };
             });
             const coordinatorRoute = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode });
-            const plan: TeamPlan = { concurrency: Number(value.concurrency), task: text(value.task, 8000), items, scope, preferences: preferenceStamp, directories, coordinatorRoute };
+            // A plugin can opt out of its own concurrency limit, never the host's maximum.
+            const plan: TeamPlan = { concurrency: Math.min(Number(value.concurrency ?? 128), 128),
+              ...(value.task !== undefined ? { task: text(value.task, 8000) } : {}), items, scope, preferences: preferenceStamp, directories, coordinatorRoute };
             store.setSetting("service", PLANS, task.descriptor.id, { version: 1, fingerprint, plan }); return { ok: true };
           });
         }
