@@ -3,7 +3,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
-  ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema,
+  ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerProjectQuerySchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
@@ -88,6 +88,28 @@ it("keeps the task control envelope bounded and verifies the target before retur
   })));
   await expect(send("Deliver once")).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("keeps project discovery scoped to one computer, page and visibility selection", async () => {
+  const f = route(), remote = f.open();
+  const list = (limit = 2) => remote.projects!(create(TaskControlPeerProjectQuerySchema, { limit }));
+  await expect(list(501)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).not.toHaveBeenCalled();
+  const page = (paths: string[], hidden = false) => f.response.mockImplementation(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original, result: { case: "projects",
+      value: { projectsRoot: "/projects", projects: paths.map(path => ({ path, directoryName: "folder", hidden })), total: 3 } } })));
+  page(["/folder"], true);
+  await expect(list()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  page(["/folder", "/folder"]);
+  await expect(list()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  page(["relative"]);
+  await expect(list()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  page(["/folder", "/other"]);
+  await expect(list(1)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  await expect(list()).resolves.toMatchObject({ total: 3, projects: [{ path: "/folder" }, { path: "/other" }] });
+  f.revoke();
+  await expect(list()).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(5);
 });
 
 it("fences model pages and new task delivery against another source or an invalid selection without resending", async () => {

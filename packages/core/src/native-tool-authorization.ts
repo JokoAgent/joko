@@ -162,7 +162,7 @@ export function requiresNativeRootCall(tool: {
     try { args = JSON.parse(args) as unknown; } catch { return false; }
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  if (action.trim() === "send_to_session" || action.trim() === "list_available_models") {
+  if (action.trim() === "send_to_session" || action.trim() === "list_available_models" || action.trim() === "list_projects") {
     for (const key of ["device", "execution_device_id", "provider_device_id", "agent_device_id"]) {
       const location = (args as Record<string, unknown>)[key];
       if (typeof location === "string" && location.trim() && location.trim() !== "local") return true;

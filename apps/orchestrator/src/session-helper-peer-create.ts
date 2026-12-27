@@ -1,12 +1,13 @@
 import { isAbsolute } from "node:path";
 import { toBinary } from "@bufbuild/protobuf";
 import { TaskControlPeerNewTaskSchema, type TaskControlPeerNewTask } from "@joko/contracts";
-import { isTargetDeleted, type OperationalStore } from "@joko/store";
+import type { OperationalStore } from "@joko/store";
 import { historyScopeDigest } from "./history-operation-authority.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import type { HelperModelCatalog } from "./session-helper-models.js";
 import type { HelperModelFacts } from "./session-helper-model-directory.js";
 import { provisionPeerDialogue, type PeerDialogues } from "./session-helper-peer-dialogue.js";
+import { projectIdentity, visibleProject } from "./session-helper-projects.js";
 import { serviceSessionIdForOperation, type CreateServiceSessionInput, type SessionHost } from "./session-host.js";
 import { validNewTask } from "./task-control-models.js";
 
@@ -26,18 +27,14 @@ export function peerCreationIdentity(ownerScope: string, task: TaskControlPeerNe
     fingerprint: historyScopeDigest([operationId, Buffer.from(toBinary(TaskControlPeerNewTaskSchema, task)).toString("base64")]) };
 }
 
-function project(store: OperationalStore, root: string, backendId?: string) {
+export function project(store: OperationalStore, root: string, backendId?: string) {
   if (!isAbsolute(root)) throw new SessionHelperError("INVALID_ARGS", "Choose an absolute project path on the task computer.");
   // Exact registered paths only. Never resolve a relative path against the
   // service process or enter a managed, remote, archived or ambiguous project.
-  const matches = store.listTargets().filter(row => row.descriptor.workspaceRoot === root && !row.descriptor.remoteWorkspace
-    && !row.descriptor.managed && !isTargetDeleted(row)
-    && !(row.metadata && typeof row.metadata === "object" && ("state" in row.metadata && row.metadata.state === "archived"
-      || "kind" in row.metadata && typeof row.metadata.kind === "string" && row.metadata.kind.startsWith("partner_"))));
+  const matches = store.listTargets().filter(row => row.descriptor.workspaceRoot === root && visibleProject(row));
   // The configured project can have one target per Backend. Only coalesce
   // records that share a registered workspace identity, never just a path.
-  const workspaces = new Set(matches.map(row => row.metadata && typeof row.metadata === "object" && "workspaceId" in row.metadata
-    && typeof row.metadata.workspaceId === "string" && row.metadata.workspaceId ? row.metadata.workspaceId : row.descriptor.id));
+  const workspaces = new Set(matches.map(projectIdentity));
   const exact = matches.filter(row => row.descriptor.backendId === backendId);
   const candidates = matches.length === 1 ? matches : exact.length ? exact : matches.filter(row => workspaces.has(row.descriptor.id));
   const target = candidates[0];

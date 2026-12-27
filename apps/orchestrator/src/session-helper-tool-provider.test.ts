@@ -49,12 +49,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(67);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(67);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(68);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(68);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(33);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(34);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -67,7 +67,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 33 },
+        { name: "control", tool_count: 34 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -113,6 +113,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "cancel_session_queued_message",
       "steer_session",
       "stop_session_turn",
+      "list_projects",
       "list_available_models",
       "get_session_runtime",
       "set_session_runtime"
@@ -1670,6 +1671,67 @@ describe("SessionHelperToolBridgeProvider", () => {
     const created = resultData(await callNested(provider, "send_to_session", { message: "Verify the result", effort: "persistent" })) as Record<string, unknown>;
     expect(created).toMatchObject({ wake_kind: "created", effort: "persistent" });
     expect(store.getSession(String(created["target_session_id"])).descriptor.effort).toBe("persistent");
+  });
+
+  it("selects only the requested registered project and allocates an independent dialogue for explicit null", async ({ onTestFinished }) => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" } };
+    const workspaces = new WorkspaceService();
+    onTestFinished(() => workspaces.close());
+    const host = { ...hostState, validateTarget: vi.fn() };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost,
+      localModels: () => ({ choices: [], captureDirect: () => vi.fn() }),
+      peerDialogues: { root: join(realpathSync(roots.base), "managed-workspaces"), workspaces: () => workspaces } });
+    const send = (args: Record<string, unknown>) => callNested(provider, "send_to_session", { message: "Review", ...args }, owner);
+    for (const args of [{ project_path: null, working_dir: roots.a }, { project_path: roots.a, working_dir: roots.b },
+      { project_path: null, use_worktree: true }, { project_path: "relative" }]) {
+      expect(errorData(await send(args))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    const hidden = { ...store.getTarget("target-b").descriptor, id: "hidden", workspaceRoot: join(roots.base, "hidden") };
+    store.upsertTarget(hidden, { state: "archived" });
+    expect(errorData(await send({ project_path: hidden.workspaceRoot }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await send({ project_path: roots.u }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    const created = resultData(await send({ project_path: roots.b })) as { target_session_id: string };
+    expect(store.getSession(created.target_session_id).descriptor.targetId).toBe("target-b");
+    const fresh = resultData(await send({ project_path: null })) as { target_session_id: string };
+    const target = store.getTarget(store.getSession(fresh.target_session_id).descriptor.targetId).descriptor;
+    expect(target.managed).toBe(true);
+    expect([roots.a, roots.b]).not.toContain(target.workspaceRoot);
+    expect(workspaces.listRegistrations()).toMatchObject([{ root: target.workspaceRoot, trusted: true }]);
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("pages only registered ordinary projects, including empty and missing folders, for the current owner", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "original", runId: "current", attemptId: "attempt" } };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost,
+      localModels: () => ({ choices: [], captureDirect: () => vi.fn() }) });
+    const list = (args: Record<string, unknown> = {}) => callNested(provider, "list_projects", args, owner);
+    const target = store.getTarget("target-b").descriptor;
+    store.upsertTarget({ ...target, id: "target-alias", backendId: "backend-b" }, { workspaceId: target.id });
+    store.upsertTarget({ ...target, id: "hidden", displayName: "Hidden", workspaceRoot: join(roots.base, "missing") }, { state: "archived" });
+    for (const [index, kind] of ["partner_home", "personal_development", "extension_task", "partner_group_ro"].entries()) {
+      store.upsertTarget({ ...target, id: "private-" + index, workspaceRoot: join(roots.base, "private-" + index) }, { kind });
+    }
+    store.upsertTarget({ ...target, id: "managed", managed: true, workspaceRoot: join(roots.base, "dialogue") });
+    store.upsertTarget({ ...target, id: "extension-team-target-worker", workspaceRoot: join(roots.base, "worker") });
+    const expected = expect.objectContaining({ working_dir: roots.b, project_path: roots.b, exists: true, hidden: false, trusted: true });
+    const all = resultData(await list()) as { projects: { working_dir: string }[] };
+    expect(all).toMatchObject({ device: "local", total: 5, next_offset: null,
+      projects_root: { path: roots.base, source: "inferred", exists: true },
+      projects: expect.arrayContaining([expected, expect.objectContaining({ alias: "Hidden", hidden: true, exists: false }),
+        expect.objectContaining({ working_dir: roots.u, trusted: false })]) });
+    expect(resultData(await list({ limit: 1, offset: 1 }))).toMatchObject({ total: 5, next_offset: 2, projects: [all.projects[1]] });
+    expect(resultData(await list({ include_hidden: false }))).toMatchObject({ total: 4, next_offset: null });
+    expect(resultData(await list({ offset: 5 }))).toMatchObject({ projects: [], next_offset: null });
+    for (const args of [{ limit: 501 }, { offset: -1 }, { path: roots.base }, { include_hidden: "yes" }]) {
+      expect(errorData(await list(args))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(true);
+    expect((await list()).isError).toBe(true);
   });
 
   it("lists available models from the current input with paged groups, safe quotas, defaults and only visible metered replies", async () => {

@@ -309,6 +309,14 @@ test("paired task selection is typed, keeps earlier delivery tags and never forw
   assert.equal(field(request, "send_message").number, 14);
   assert.equal(field(request, "list_models").number, 15);
   assert.equal(field(request, "create_task").number, 16);
+  assert.equal(field(request, "list_projects").number, 17);
+  assert.equal(field(receipt, "projects").number, 15);
+  assert.deepEqual(fieldNames(contract.TaskControlPeerProjectSchema), new Set([
+    "path", "directory_name", "alias", "hidden", "exists", "last_used_at_ms", "trusted"
+  ]));
+  const projects = create(receipt, { result: { case: "projects", value: { total: 1, rootInferred: true, projectsRoot: "/projects",
+    projects: [{ path: "/projects/empty", directoryName: "empty", hidden: true, exists: true, lastUsedAtMs: 42n }] } } });
+  assert.deepEqual(fromBinary(receipt, toBinary(receipt, projects)), projects);
   assert.equal(field(receipt, "message_reply_token").number, 12);
   assert.equal(field(receipt, "models").number, 13);
   assert.equal(field(receipt, "created").number, 14);

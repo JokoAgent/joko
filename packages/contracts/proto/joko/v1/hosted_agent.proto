@@ -79,6 +79,7 @@ message TaskControlPeerRequest {
     TaskControlPeerMessage send_message = 14;
     TaskControlPeerModelQuery list_models = 15;
     TaskControlPeerCreate create_task = 16;
+    TaskControlPeerProjectQuery list_projects = 17;
   }
 }
 
@@ -100,11 +101,12 @@ message TaskControlPeerReceipt {
     string message_reply_token = 12;
     TaskControlPeerModelPage models = 13;
     TaskControlPeerCreated created = 14;
+    TaskControlPeerProjectPage projects = 15;
   }
 }
 
 // Task control addresses only this computer. The empty session_id is
-// reserved for model discovery. No credentials or raw model metadata.
+// reserved for model and project discovery. No credentials or raw model metadata.
 message TaskControlPeerModelQuery {
   string query = 1;
   string agent = 2;
@@ -140,6 +142,32 @@ message TaskControlPeerModelPage {
 
 // The task owner resolves the project and source against its own trusted
 // registry. The original delivery token binds the complete selection.
+message TaskControlPeerProjectQuery {
+  bool include_hidden = 1;
+  uint32 offset = 2;
+  uint32 limit = 3;
+}
+
+// Paths are for the responding computer only. No target IDs, private
+// workspace roots, file content, provider bindings or task history.
+message TaskControlPeerProject {
+  string path = 1;
+  string directory_name = 2;
+  optional string alias = 3;
+  bool hidden = 4;
+  bool exists = 5;
+  int64 last_used_at_ms = 6;
+  bool trusted = 7;
+}
+
+message TaskControlPeerProjectPage {
+  repeated TaskControlPeerProject projects = 1;
+  uint32 total = 2;
+  string projects_root = 3;
+  bool root_exists = 4;
+  bool root_inferred = 5;
+}
+
 message TaskControlPeerNewTask {
   string nonce = 1;
   // Empty selects a fresh dialogue owned by the task computer.

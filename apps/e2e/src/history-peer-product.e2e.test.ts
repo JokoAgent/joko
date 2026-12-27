@@ -634,6 +634,7 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
 it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {
   type Choice = { select: Record<string, string> };
   const replies: { ok: boolean; data?: { choices?: Choice[]; tool?: { create_options?: { choices?: Choice[] } };
+    projects?: { project_path: string; hidden: boolean; trusted: boolean }[];
     target_session_id?: string; queued_message_id?: string } }[] = [];
   let device = "", working_dir = "", sourceRoot = "";
   const message = "Check your project status and leave the result here.";
@@ -644,10 +645,14 @@ it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and cr
       if (!replies.length) return { kind: "tool", name: "mcp__joko_session_helper__list_tools",
         arguments: { name: "send_to_session", device }, callId: `options-${randomUUID()}` };
       if (replies.length === 1) return tool("list_available_models", { device, query: REAL_PI_MODEL_ID, agent: "pi" });
+      if (mode === "project" && replies.length === 2) return tool("list_projects", { device, include_hidden: false });
       const selected = replies[1]?.data?.choices?.find(row => row.select["provider_id"] === REAL_PI_PROVIDER_ID
         && row.select["model"] === REAL_PI_MODEL_ID)?.select;
-      if (selected && replies.length < (mode === "worktree" ? 5 : 4)) return tool("send_to_session", { ...selected,
-        ...(replies.length === 2 ? { working_dir: sourceRoot } : mode === "dialogue" ? {} : { working_dir }),
+      const step = replies.length - Number(mode === "project");
+      const project = replies[2]?.data?.projects?.find(row => row.trusted && !row.hidden);
+      if (selected && step < (mode === "worktree" ? 5 : 4)) return tool("send_to_session", { ...selected,
+        ...(step === 2 ? { working_dir: sourceRoot } : mode === "dialogue" ? {} : mode === "project"
+          ? { project_path: project?.project_path } : { working_dir }),
         ...(mode === "worktree" && replies.length >= 3 && { use_worktree: true, base_ref: replies.length === 3 ? "origin/absent" : "origin/release" }),
         title: "Remote review", message });
       return { kind: "text", text: "Check the remote receipt." };
@@ -683,9 +688,15 @@ it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and cr
       } } } });
       expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { choices: expect.arrayContaining([expect.objectContaining({ select })]) } });
       expect(JSON.stringify(replies.slice(0, 2))).not.toContain(working_dir);
-      expect(replies[2]).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+      if (mode === "project") {
+        expect(replies[2], JSON.stringify(replies[2])).toMatchObject({ ok: true, data: { device, projects: [
+          { working_dir, project_path: working_dir, hidden: false, trusted: true, exists: true }
+        ], total: 1, next_offset: null } });
+        expect(JSON.stringify(replies[2])).not.toContain(sourceRoot);
+      }
+      expect(replies[mode === "project" ? 3 : 2]).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
       if (mode === "worktree") expect(replies[3], JSON.stringify(replies[3])).toMatchObject({ ok: false, errorCode: "WORKTREE_UNAVAILABLE" });
-      const receipt = replies[mode === "worktree" ? 4 : 3];
+      const receipt = replies[mode === "dialogue" ? 3 : 4];
       expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, data: { target_device_id: device, agent_kind: "pi", wake_kind: "created",
         reply_access: "remote_control_off", model: REAL_PI_MODEL_ID, provider_id: REAL_PI_PROVIDER_ID } });
       const qualified = receipt!.data!.target_session_id!;
