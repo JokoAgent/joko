@@ -1,5 +1,6 @@
-import type { DescMessage, MessageInitShape, MessageShape } from "@bufbuild/protobuf";
-import { ProviderSharingService } from "./gen/joko/v1/provider_sharing_pb.js";
+import { create, type DescMessage, type MessageInitShape, type MessageShape } from "@bufbuild/protobuf";
+import { ProviderSharingService, ProviderSharingOwnerTokenLimitSchema,
+  type GetProviderShareOwnerTokenLimitResponse, type SetProviderShareOwnerTokenLimitResponse } from "./gen/joko/v1/provider_sharing_pb.js";
 import { taskShareEndpointPublicKey, taskShareOrigin } from "./task-sharing.js";
 
 export const PROVIDER_SHARING_LINK_PATH = "/provider-share/join";
@@ -32,6 +33,9 @@ export function parseProviderSharingLink(input: string): { readonly origin: stri
 type RpcMethod<M extends { readonly input: DescMessage; readonly output: DescMessage }> =
   (request: MessageInitShape<M["input"]>, options: { readonly signal: AbortSignal }) => Promise<MessageShape<M["output"]>>;
 export type ProviderSharingRpc = { readonly [K in keyof typeof ProviderSharingService.method]: RpcMethod<(typeof ProviderSharingService.method)[K]> };
+function ownerStatus({ $typeName: _, ...status }: GetProviderShareOwnerTokenLimitResponse | SetProviderShareOwnerTokenLimitResponse) {
+  return create(ProviderSharingOwnerTokenLimitSchema, status);
+}
 export function createProviderSharingApi(rpc: ProviderSharingRpc, assertCurrent: (signal: AbortSignal) => void, lifetime: AbortSignal) {
   const call = async <T>(signal: AbortSignal, task: (active: AbortSignal) => Promise<T>): Promise<T> => {
     const active = AbortSignal.any([signal, lifetime]);
@@ -46,9 +50,9 @@ export function createProviderSharingApi(rpc: ProviderSharingRpc, assertCurrent:
     member: (input: Parameters<typeof rpc.setProviderShareMember>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMember(input, { signal: active })),
     memberNote: (input: Parameters<typeof rpc.setProviderShareMemberNote>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMemberNote(input, { signal: active })),
     ownerTokenLimit: (input: Parameters<typeof rpc.getProviderShareOwnerTokenLimit>[0], signal: AbortSignal) =>
-      call(signal, active => rpc.getProviderShareOwnerTokenLimit(input, { signal: active })),
+      call(signal, active => rpc.getProviderShareOwnerTokenLimit(input, { signal: active }).then(ownerStatus)),
     setOwnerTokenLimit: (input: Parameters<typeof rpc.setProviderShareOwnerTokenLimit>[0], signal: AbortSignal) =>
-      call(signal, active => rpc.setProviderShareOwnerTokenLimit(input, { signal: active })),
+      call(signal, active => rpc.setProviderShareOwnerTokenLimit(input, { signal: active }).then(ownerStatus)),
     memberTokenLimit: (input: Parameters<typeof rpc.setProviderShareMemberTokenLimit>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMemberTokenLimit(input, { signal: active })),
     modelAccess: (input: Parameters<typeof rpc.setProviderShareModelAccess>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareModelAccess(input, { signal: active })),
     visibility: (input: Parameters<typeof rpc.setProviderShareVisibility>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareVisibility(input, { signal: active })),

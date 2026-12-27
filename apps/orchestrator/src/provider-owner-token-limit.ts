@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { UsageSnapshot } from "@joko/core";
@@ -50,7 +49,7 @@ export class ProviderOwnerTokenLimits {
   }
   status(account: contract.ProviderSharingOwnerAccount, at: number) {
     const { revision, limit } = this.#policy(account);
-    return create(contract.ProviderSharingOwnerTokenLimitSchema, { account, revision, ...this.#usage(account, limit, at) });
+    return { account, revision, ...this.#usage(account, limit, at) };
   }
   assertAllowed(account: Account, at = Date.now()): void {
     const { limit } = this.#policy(account);

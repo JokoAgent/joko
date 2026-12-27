@@ -1,7 +1,23 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { expect, it } from "vitest";
-import { ProviderSharingInsightsSchema, type ProviderSharingInsights } from "./gen/joko/v1/provider_sharing_pb.js";
+import { ProviderSharingInsightsSchema, ProviderSharingOwnerTokenLimitSchema, ProviderSharingService, type ProviderSharingInsights } from "./gen/joko/v1/provider_sharing_pb.js";
 import { projectProviderSharingInsights } from "./provider-sharing-insights.js";
+
+it("keeps all v1 owner token limit fields binary compatible across separate read and write responses", () => {
+  const { getProviderShareOwnerTokenLimit: read, setProviderShareOwnerTokenLimit: write } = ProviderSharingService.method;
+  expect(read.output.typeName).not.toBe(write.output.typeName);
+  for (const limit of [undefined, 1_000_000_000_000n]) {
+    const status = create(ProviderSharingOwnerTokenLimitSchema, { account: { backendId: "native", providerId: "source",
+      backendInstanceGeneration: 7n }, revision: 9n, state: "recorded", windowStart: "2026-03-01", windowEnd: "2026-03-31",
+      nextWindowAtMs: 1774998000000n, usedTokens: 0n, limitTokens: limit, blocked: true });
+    const data = toBinary(ProviderSharingOwnerTokenLimitSchema, status);
+    for (const output of [read.output, write.output]) {
+      const current = fromBinary(output, data);
+      expect(current).toEqual({ ...status, $typeName: output.typeName });
+      expect(fromBinary(ProviderSharingOwnerTokenLimitSchema, toBinary(output, current))).toEqual(status);
+    }
+  }
+});
 
 function original() {
   return create(ProviderSharingInsightsSchema, {
