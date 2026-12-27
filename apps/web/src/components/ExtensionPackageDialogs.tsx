@@ -34,6 +34,7 @@ export function ExtensionPackageDialog({
   resources,
   intent,
   attachment,
+  onAttachmentSubmitted,
   t,
   runAction,
   onClose,
@@ -44,6 +45,7 @@ export function ExtensionPackageDialog({
   readonly resources: readonly ResourceView[];
   readonly intent?: ExtensionPackageIntent;
   readonly attachment?: AttachedExtensionPackagePreviewView;
+  readonly onAttachmentSubmitted?: () => void;
   readonly t: Translator;
   readonly runAction: RunAction;
   readonly onClose: () => void;
@@ -122,7 +124,9 @@ export function ExtensionPackageDialog({
       try {
         if ("reviewedAttachment" in preview) {
           if (!controller.adoptExtensionAttachment || preview !== attachment) throw new Error(t("extensions.package.failed"));
-          await controller.adoptExtensionAttachment(preview, replacementConfirmed);
+          const submitted = controller.adoptExtensionAttachment(preview, replacementConfirmed);
+          onAttachmentSubmitted?.();
+          await submitted;
         } else await controller.adoptExtensionPackage(preview, replacementConfirmed);
       } catch (cause) {
         if (generation === mutationGeneration.current) {

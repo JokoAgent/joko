@@ -1,5 +1,5 @@
 import { AppWindow, ChevronRight, Clipboard, Ellipsis, ExternalLink, FolderOpen, PackageCheck } from "lucide-react";
-import { createContext, useLayoutEffect, useRef, useState, type JSX } from "react";
+import { createContext, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
 import type { MessageKey } from "../i18n.js";
 import type { AppController } from "../controller.js";
@@ -19,22 +19,70 @@ import { ExtensionPackageDialog } from "./ExtensionPackageDialogs.js";
 import type { RunAction, Translator } from "./types.js";
 import "./native-file-actions.css";
 
+interface TaskPackageReview {
+  readonly owner: string;
+  readonly controller: AppController;
+  readonly backend: BackendView;
+  readonly sessionId: string;
+  readonly generation: bigint;
+  readonly runAction: RunAction;
+}
+
+function packageTaskKey(review: TaskPackageReview): string {
+  return JSON.stringify([review.owner, review.sessionId, review.backend.id, review.backend.instanceGeneration]);
+}
+
 export interface NativeArtifactFileActions {
   readonly copyFile?: OperationApi["copyArtifactFile"];
   readonly openFile?: OperationApi["openArtifactFile"];
   readonly openFileWithApplication?: OperationApi["openArtifactFileWithApplication"];
   readonly revealSource?: OperationApi["revealArtifactSource"];
-  readonly packageReview?: {
-    readonly owner: string;
-    readonly controller: AppController;
-    readonly backend: BackendView;
-    readonly sessionId: string;
-    readonly generation: bigint;
-    readonly runAction: RunAction;
+  readonly packageReview?: TaskPackageReview & {
+    show(preview: AttachedExtensionPackagePreviewView, trigger: HTMLDivElement): void;
   };
 }
 
 export const NativeFileActionsContext = createContext<NativeArtifactFileActions | undefined>(undefined);
+
+/** A Resource operation can refresh the timeline and unmount its file row.
+ * The review and receipt belong to the same authenticated task, never to the next task. */
+export function NativeTaskFileActionsProvider({ value, t, children }: {
+  readonly value: (Omit<NativeArtifactFileActions, "packageReview"> & { readonly packageReview?: TaskPackageReview }) | undefined;
+  readonly t: Translator;
+  readonly children: ReactNode;
+}): JSX.Element {
+  const { packageReview: source, ...actions } = value ?? {};
+  const [review, setReview] = useState<{
+    key: string; preview: AttachedExtensionPackagePreviewView; trigger: HTMLDivElement; submitted: boolean;
+  }>();
+  // An installed resource refreshes Pi's task generation. A submitted review
+  // has no second action. Only its pending or terminal receipt can survive.
+  const current = source && review?.key === packageTaskKey(source)
+    && (review.submitted || review.preview.reviewedAttachment.sessionGeneration === source.generation) ? review : undefined;
+  useLayoutEffect(() => {
+    if (!current) {
+      if (review) setReview(undefined);
+      return;
+    }
+    const owner = current.trigger.ownerDocument.defaultView;
+    const retire = () => setReview(undefined);
+    owner?.addEventListener("pagehide", retire);
+    return () => owner?.removeEventListener("pagehide", retire);
+  }, [current, review]);
+  return <NativeFileActionsContext.Provider value={!value ? undefined : !source ? actions : {
+    ...actions, packageReview: { ...source, show: (preview, trigger) =>
+      setReview({ key: packageTaskKey(source), preview, trigger, submitted: false }) }
+  }}>
+    {children}
+    {source && current && <ExtensionPackageDialog attachment={current.preview} controller={source.controller}
+      backends={[source.backend]} resources={[]} t={t} runAction={source.runAction}
+      onAttachmentSubmitted={() => setReview(value => value === current ? { ...value, submitted: true } : value)}
+      onChanged={async () => undefined} onClose={() => {
+        setReview(undefined);
+        if (current.trigger.isConnected) current.trigger.querySelector<HTMLElement>(":scope > details > summary")?.focus();
+      }} />}
+  </NativeFileActionsContext.Provider>;
+}
 
 export function NativeArtifactFileActionsMenu({ actions, artifact, ownerKey, onOpened, t }: {
   readonly actions: NativeArtifactFileActions | undefined;
@@ -125,7 +173,6 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
   const [pending, setPending] = useState<"copy" | "open" | "reveal">();
   const [openWithState, setOpenWithState] = useState<OpenWithState>();
   const [packageState, setPackageState] = useState<"loading" | AttachedExtensionPackagePreviewView>();
-  const [review, setReview] = useState<AttachedExtensionPackagePreviewView>();
   const copyFile = actions?.copyFile;
   const openFile = actions?.openFile;
   const openFileWithApplication = actions?.openFileWithApplication;
@@ -135,8 +182,7 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
   const packageReview = openAvailable && actions?.packageReview && (!sourceSessionId || sourceSessionId === actions.packageReview.sessionId)
     && artifactId === blobId && byteSize > 0 && Number.isSafeInteger(byteSize) && /^[^/\\]+\.tgz$/iu.test(name)
     ? actions.packageReview : undefined;
-  const packageKey = packageReview && JSON.stringify([packageReview.owner, packageReview.sessionId, String(packageReview.generation),
-    packageReview.backend.id, packageReview.backend.instanceGeneration]);
+  const packageKey = packageReview && JSON.stringify([packageTaskKey(packageReview), String(packageReview.generation)]);
   const openWithAvailable = openAvailable && openFileWithApplication !== undefined && nativeFileOpenWithAvailable();
   const revealAvailable = revealSource !== undefined && sourceRevealAvailable && sourceSessionId !== undefined &&
     sourceSessionId.length > 0 && artifactId.length > 0 && nativeArtifactSourceRevealAvailable();
@@ -176,7 +222,6 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
     setFeedback(undefined);
     setOpenWithState(undefined);
     setPackageState(undefined);
-    setReview(undefined);
     const retire = (): void => {
       current.abort.abort();
       current.request?.abort();
@@ -187,7 +232,6 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
         setPending(undefined);
         setFeedback(undefined);
         setPackageState(undefined);
-        setReview(undefined);
       }
     };
     const restore = (): void => {
@@ -399,7 +443,7 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
             const current = owner.current;
             if (!current || current.abort.signal.aborted || !current.node.isConnected || current.document.defaultView?.document !== current.document) return;
             current.node.querySelector(":scope > details")?.removeAttribute("open");
-            setReview(packageState);
+            packageReview?.show(packageState, current.node);
           }}><PackageCheck aria-hidden="true" />{t("extensions.package.previewTitle", { name: packageState.packageName })}</button>
           : openWithAvailable ? <details className="native-file-actions__open-with" onToggle={(event) => {
           if (event.currentTarget.open) loadOpenWithApplications();
@@ -438,12 +482,6 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
         {revealAvailable && <button role="menuitem" type="button" disabled={pending !== undefined} onClick={() => start("reveal")}><FolderOpen aria-hidden="true" />{t(pending === "reveal" ? "media.revealingSource" : "media.revealSource")}</button>}
       </div>
     </details>
-    {review && packageReview && <ExtensionPackageDialog attachment={review} controller={packageReview.controller}
-      backends={[packageReview.backend]} resources={[]} t={t} runAction={packageReview.runAction}
-      onChanged={async () => undefined} onClose={() => {
-        setReview(undefined);
-        node?.querySelector<HTMLElement>(":scope > details > summary")?.focus();
-      }} />}
     {pendingText !== undefined && <span role="status">{pendingText}</span>}
     {feedback !== undefined && <span role={feedback === "copied" || feedback === "opened" || feedback === "revealed" ? "status" : "alert"}>{text}</span>}
   </div>;

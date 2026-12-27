@@ -123,7 +123,7 @@ export async function writeSkillMarketSource(
   return sourceRoot;
 }
 
-function makeTgz(entries: readonly { readonly path: string; readonly content: Buffer }[]): Buffer {
+export function makeTgz(entries: readonly { readonly path: string; readonly content: Buffer }[]): Buffer {
   const blocks: Buffer[] = [];
   for (const entry of entries) {
     const header = Buffer.alloc(512);

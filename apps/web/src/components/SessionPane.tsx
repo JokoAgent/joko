@@ -76,7 +76,7 @@ import { reconcileShareSelection, shareableTimelineMessages, toggleShareMessageS
 import { MAXIMUM_RENDERED_SHARE_MESSAGES } from "./share-rendered-message-image.js";
 import { ShareSelectionBar } from "./ShareSelectionBar.js";
 import { Timeline, type InlinePlanVisibility } from "./Timeline.js";
-import { NativeFileActionsContext } from "./NativeFileCopyMenu.js";
+import { NativeTaskFileActionsProvider } from "./NativeFileCopyMenu.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import { resourceKindsForBackend } from "../resource-capabilities.js";
 import { useAppShortcut } from "../use-app-shortcut.js";
@@ -3216,7 +3216,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       {exportDownload.failed && <p className="danger-text" role="alert">{t("portable.exportFailed")}</p>}
       <TaskSettingsLinkProvider controller={controller} session={session}
         blocked={guest || reviewReadOnly || !!currentShareSelection || !!session.pairedWorkerOrigin || !!session.remoteWorkspace}>
-      <NativeFileActionsContext.Provider value={controller.state.ready && controller.state.connectionState === "connected" ? {
+      <NativeTaskFileActionsProvider t={t} value={controller.state.ready && controller.state.connectionState === "connected" ? {
         copyFile: controller.copyArtifactFile,
         openFile: controller.openArtifactFile,
         openFileWithApplication: controller.openArtifactFileWithApplication,
@@ -3373,7 +3373,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           }
         }}
       />
-      </PersonalDevelopmentReportActions.Provider></McpAppTimelineProvider></ExtensionCardTimelineProvider></ExtensionMailReaderProvider></NativeFileActionsContext.Provider>
+      </PersonalDevelopmentReportActions.Provider></McpAppTimelineProvider></ExtensionCardTimelineProvider></ExtensionMailReaderProvider></NativeTaskFileActionsProvider>
       </TaskSettingsLinkProvider>
       <div ref={bottomOverlayRef} className="session-bottom-overlay">
       {!reviewReadOnly && <SessionScheduleNotice

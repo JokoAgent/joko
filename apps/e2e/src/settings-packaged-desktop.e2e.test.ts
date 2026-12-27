@@ -27,6 +27,7 @@ import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess
 import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-native.js";
 import { verifyPackagedCredentialNotification } from "./packaged-credential-notification.js";
 import { verifyPackagedProviderSharing } from "./packaged-provider-sharing.js";
+import { verifyPackagedAttachment } from "./packaged-attachment.js";
 
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
@@ -354,6 +355,16 @@ packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeo
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(renderedAt);
   expect(new URL(page.url()).hash).toBe(`#/tasks/${encodeURIComponent(original)}`);
   expect(fixture.application.store.listRuns({})).toHaveLength(0);
+});
+
+packagedIt("reviews only verified task attachments and confirms each package source in the packaged window", {
+  timeout: 150_000
+}, async () => {
+  await verifyPackagedAttachment(async host => {
+    const { application } = await launchSettingsDesktop(), page = await application.firstWindow();
+    await pairSettingsDesktop(page, host);
+    return page;
+  });
 });
 
 nativeSystemPackagedIt("opens an original paired room image in the default system application from the packaged preview", { timeout: 150_000 }, async () => {

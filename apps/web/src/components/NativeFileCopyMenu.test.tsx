@@ -6,7 +6,7 @@ import { create } from "@bufbuild/protobuf";
 import { ReviewedExtensionPackageAttachmentSchema } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AttachedExtensionPackagePreviewView, BackendView, OperationApi } from "../model.js";
-import { NativeFileActionsContext, NativeFileActionsMenu } from "./NativeFileCopyMenu.js";
+import { NativeFileActionsContext, NativeFileActionsMenu, NativeTaskFileActionsProvider } from "./NativeFileCopyMenu.js";
 import { TimelineArtifactMedia } from "./TimelineArtifactMedia.js";
 import type { Translator } from "./types.js";
 
@@ -40,15 +40,21 @@ it("reviews a verified Extension attachment only after the owner opens its menu 
   const late = deferredValue<AttachedExtensionPackagePreviewView>();
   const inspect = vi.fn<NonNullable<OperationApi["getExtensionAttachmentPreview"]>>()
     .mockImplementationOnce(() => late.promise).mockRejectedValueOnce(new Error("Not an Extension.")).mockResolvedValue(preview);
-  const install = vi.fn<NonNullable<OperationApi["adoptExtensionAttachment"]>>().mockResolvedValue(undefined);
+  const receipt = deferredValue<void>();
+  const install = vi.fn<NonNullable<OperationApi["adoptExtensionAttachment"]>>().mockImplementation(() => receipt.promise);
   const controller = { getExtensionAttachmentPreview: inspect, adoptExtensionAttachment: install, state: {
     activeProfile: { id: "phone", serverId: "node", deviceId: "device", origin: "https://node.example" },
     connectionState: "connected", connectionGeneration: 1, snapshot: { generation: 1n }
   } } as unknown as AppController;
   const openFile = vi.fn<OperationApi["openArtifactFile"]>().mockResolvedValue({ status: "opened" });
-  const render = async (owner: string) => act(async () => root!.render(<NativeFileActionsMenu key={owner} ownerKey={owner}
-    actions={{ openFile, packageReview: { controller, backend, owner, sessionId: "task", generation: 7n, runAction: (_, action) => { void action(); } } }}
-    artifactId="original" blobId="original" byteSize={912} name="tool.tgz" sourceSessionId="task" sourceRevealAvailable={false} t={t} />));
+  const render = async (owner: string, visible = true, sessionId = "task", generation = 7n, engine: BackendView | null = backend) => act(async () => root!.render(
+    <NativeTaskFileActionsProvider t={t} value={engine === null ? undefined : { openFile, packageReview: {
+      controller, backend: engine, owner, sessionId, generation, runAction: (_, action) => { void action(); }
+    } }}>
+      {visible && <NativeFileActionsContext.Consumer>{actions => <NativeFileActionsMenu key={owner} ownerKey={owner}
+        actions={actions} artifactId="original" blobId="original" byteSize={912} name="tool.tgz"
+        sourceSessionId="task" sourceRevealAvailable={false} t={t} />}</NativeFileActionsContext.Consumer>}
+    </NativeTaskFileActionsProvider>));
   const menu = () => node.querySelector<HTMLDetailsElement>("details")!;
   const item = () => node.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
   const toggle = async (open: boolean) => act(async () => {
@@ -78,9 +84,33 @@ it("reviews a verified Extension attachment only after the owner opens its menu 
   await act(async () => confirm.click());
   expect(install).toHaveBeenCalledExactlyOnceWith(preview, true);
   expect(openFile).not.toHaveBeenCalled();
+  await render("new", false, "task", 8n);
+  expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+  expect(confirm.disabled).toBe(true);
+  await act(async () => receipt.resolve());
+  await render("new", true, "task", 8n);
+  expect(document.querySelector('[role="dialog"]')).toBe(dialog);
   expect(dialog.textContent).toContain("extensions.package.success");
+  expect(confirm.isConnected).toBe(false);
   await render("another");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  for (const retire of [
+    () => render("another", true, "different"),
+    () => render("another", true, "task", 8n),
+    () => render("another", true, "task", 7n, { ...backend, instanceGeneration: 4 }),
+    () => render("another", true, "task", 7n, { ...backend, id: "different" }),
+    () => render("another", true, "task", 7n, null),
+    () => act(async () => { window.dispatchEvent(new Event("pagehide")); })
+  ]) {
+    await render("another");
+    await toggle(true);
+    await act(async () => item().click());
+    const pending = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    await act(async () => pending.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
+    await retire();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(install).toHaveBeenCalledTimes(1);
+  }
 });
 
 it("keeps pending synchronous, presents errors for explicit retry, and fences source ABA, pagehide and connection replacement", async () => {
