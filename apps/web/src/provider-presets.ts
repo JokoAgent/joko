@@ -1,5 +1,5 @@
 import { capabilityNames, preferredPublicProviderInterface, publicPresetLimits, publicProviderCatalogId, publicProviderInterfaces, publicProviderModel, type PublicProviderInterface, type PublicProviderModelDefaults } from "@joko/contracts";
-import type { BackendView, ProviderCompatibilityView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
+import type { BackendView, ProviderCompatibilityView, ProviderLoginMethodView, ProviderModelConfigurationView, ProviderRuntimeConfigurationView } from "./model.js";
 import { compatibilityForWireProtocol, emptyProviderModel, emptyProviderRuntime, providerEndpointOrigin, supportsProviderField } from "./provider-runtime-draft.js";
 import presets from "./provider-presets.json" with { type: "json" };
 import catalog from "./provider-preset-catalog.json" with { type: "json" };
@@ -46,6 +46,20 @@ export interface ProviderPreset {
   readonly authMethod?: string;
   readonly runtimes: Partial<Record<PresetBackend, PresetRuntime>>;
   readonly models: readonly PresetModel[];
+}
+
+// A preset is editable. Only the exact native account route can offer sign-in,
+// never a draft endpoint, display name or matching model family.
+export function providerPresetLogin(preset: ProviderPreset): {
+  readonly providerId: string;
+  readonly method: ProviderLoginMethodView;
+} | undefined {
+  switch (preset.id) {
+    case "openrouter": return { providerId: "openrouter", method: "oauthBrowser" };
+    case "github-copilot": return { providerId: "github-copilot", method: "subscription" };
+    case "moonshot-kimi-code": return { providerId: "kimi-coding", method: "subscription" };
+    default: return undefined;
+  }
 }
 
 type CatalogModel = readonly [id: string, name: string, context: number, output: number,

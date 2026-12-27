@@ -82,7 +82,7 @@ import { TaskModelGroupSettings } from "./TaskModelGroupSettings.js";
 import { ProviderMark } from "./ProviderMark.js";
 import { ProviderEditor } from "./ProviderEditor.js";
 import { LocalProviderImportModal } from "./LocalProviderImportModal.js";
-import { providerPresetMatches, providerPresetName, providerPresets, supportsProviderPreset, type ProviderPreset } from "../provider-presets.js";
+import { providerPresetLogin, providerPresetMatches, providerPresetName, providerPresets, supportsProviderPreset, type ProviderPreset } from "../provider-presets.js";
 import { ProviderFlowBackButton, ProviderFlowFooter, ProviderWizardProgress } from "./ProviderFlow.js";
 import { AppShortcutsSettings } from "./AppShortcutsSettings.js";
 import { GamepadSettings } from "./GamepadSettings.js";
@@ -4921,7 +4921,13 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
         setLoginFromAddWizard(false);
         setAddWizardOpen(true);
       } : undefined}
-      onUseApiKey={loginApiKeyAlternative === undefined ? undefined : () => {
+      onUseApiKey={loginTarget?.loginPreset !== undefined ? () => {
+        setPendingProviderSelection(undefined);
+        setSelectedItem("");
+        setLoginTarget(undefined);
+        setLoginFromAddWizard(false);
+        setEditor(loginTarget.loginPreset);
+      } : loginApiKeyAlternative === undefined ? undefined : () => {
         setLoginFromAddWizard(true);
         setLoginTarget(loginApiKeyAlternative);
       }}
@@ -4935,6 +4941,7 @@ interface ProviderSettingsEntry {
   readonly provider: ProviderConfigurationView;
   readonly runtime?: ProviderRuntimeView;
   readonly backendName?: string;
+  readonly loginPreset?: { readonly definition: ProviderPreset; readonly name: string };
 }
 
 function ProviderModelWithdrawalDialog({ review, backend, controller, t, onClose }: {
@@ -5762,6 +5769,18 @@ function CredentialVaultPanel({ controller, snapshot, runAction, onAdd, t }: { r
   return <><div className="provider-detail__scroll provider-vault"><div className="provider-vault-header"><span><strong>{t("settings.credentials")}</strong><small>{t("settings.credentialsBody")}</small></span><Button tone="primary" onClick={onAdd}>{t("settings.addCredential")}</Button></div><CredentialList credentials={snapshot.settings.credentials} controller={controller} onDelete={setRemovalTarget} t={t} emptyLabel={t("settings.noCredentials")} /><section className="credential-assurance"><div className="credential-assurance__icon"><KeyRound aria-hidden="true" /></div><div><strong>{t("settings.secretAssurance")}</strong><p>{t("settings.secretAssuranceBody")}</p><ul><li><Check aria-hidden="true" />{t("settings.credentialProjection")}</li><li><Check aria-hidden="true" />{t("settings.ticketSafety")}</li><li><Check aria-hidden="true" />{t("settings.secretUnreadable")}</li></ul></div></section></div><Modal danger open={removalTarget !== undefined} title={t("settings.deleteCredentialTitle", { name: removalTarget?.name ?? "" })} description={t("settings.deleteCredentialBody")} size="small" onClose={() => setRemovalTarget(undefined)} headerLeading={<ModalBackButton label={t("common.back")} onClick={() => setRemovalTarget(undefined)} />}><div className="modal__actions"><Button tone="danger" onClick={() => { const target = removalTarget; if (target === undefined) return; setRemovalTarget(undefined); runAction(`delete-credential:${target.id}`, () => controller.deleteCredential(target.id)); }}>{t("common.delete")}</Button></div></Modal></>;
 }
 
+function presetLoginEntry(providers: readonly ProviderSettingsEntry[], definition: ProviderPreset, name: string): ProviderSettingsEntry | undefined {
+  const login = providerPresetLogin(definition);
+  if (!login) return undefined;
+  const matches = providers.filter(({ provider, runtime }) => runtime?.ownerManaged === true
+    && runtime.backendId === "pi" && runtime.id === login.providerId && provider.id === runtime.id
+    && runtime.kind === (login.method === "subscription" ? "subscription" : "oauth")
+    && runtime.supportsLogin && runtime.authenticationState === "signedOut" && runtime.loginMethods.includes(login.method));
+  const entry = matches[0];
+  if (matches.length !== 1 || !entry?.runtime) return undefined;
+  return { ...entry, runtime: { ...entry.runtime, loginMethods: [login.method] }, loginPreset: { definition, name } };
+}
+
 function ProviderAddWizard({ open, providers, presets, locale, runtimes, runtimePending = false, runtimeError = false, onClose, onChoose, onChoosePreset, onChooseRuntime, onCustom, t }: {
   readonly open: boolean;
   readonly providers: readonly ProviderSettingsEntry[];
@@ -5797,9 +5816,10 @@ function ProviderAddWizard({ open, providers, presets, locale, runtimes, runtime
       {group.providers.map((entry) => <button type="button" key={entry.id} disabled={runtimePending} onClick={() => onChoose(entry)}><span className="provider-catalog-icon" aria-hidden="true"><ProviderMark providerId={entry.provider.id} name={entry.provider.name} /></span><span><strong>{entry.provider.name}</strong><small>{[entry.backendName, providerConnectionLabel(entry.provider, t)].filter(Boolean).join(" · ")}</small></span><ChevronRight aria-hidden="true" /></button>)}
       {group.presets?.map(preset => {
         const name = providerPresetName(preset, locale);
-        return <button type="button" key={`preset:${preset.id}`} disabled={runtimePending} onClick={() => onChoosePreset(preset, name)}>
+        const login = presetLoginEntry(providers, preset, name);
+        return <button type="button" key={`preset:${preset.id}`} disabled={runtimePending} onClick={() => login ? onChoose(login) : onChoosePreset(preset, name)}>
           <span className="provider-catalog-icon" aria-hidden="true"><ProviderMark providerId={preset.id} name={name} /></span>
-          <span><strong>{name}</strong><small>{t(preset.authMethod === "none" ? "settings.customProvider.noAuthentication" : "settings.apiKey")}</small></span>
+          <span><strong>{name}</strong><small>{login && `${t("providerLogin.signIn")} · `}{t(preset.authMethod === "none" ? "settings.customProvider.noAuthentication" : "settings.apiKey")}</small></span>
           <ChevronRight aria-hidden="true" />
         </button>;
       })}

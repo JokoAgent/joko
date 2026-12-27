@@ -99,6 +99,77 @@ describe("ProviderSettings model visibility", () => {
     await save(false);
   });
 
+  it.each([
+    ["OpenRouter", "openrouter", "oauthBrowser"],
+    ["GitHub Copilot", "github-copilot", "subscription"],
+    ["Kimi Code (coding plan)", "kimi-coding", "subscription"]
+  ] as const)("offers the advertised Pi sign-in from the %s preset and keeps API keys separate", async (name, id, method) => {
+    const base = emptySnapshot();
+    const template = provider(id, "Native account", {
+      kind: method === "subscription" ? "subscription" : "oauth", enabled: false,
+      runtimes: [runtimeConfiguration({ backendId: "pi", keyless: false })]
+    });
+    const snapshot: ReturnType<typeof emptySnapshot> = {
+      ...base, backends: [{ ...managedBackend(), id: "pi", providerRuntimeSupport: {
+        protocols: ["anthropic", "openaiResponses", "openaiCompletions"], fields: ["authHeader", "modelsEndpoint"]
+      } }],
+      providers: [providerRuntime(template, { backendId: "pi", authenticationState: "signedOut", supportsLogin: true,
+        loginMethods: method === "oauthBrowser" ? ["apiKey", "deviceCode", method] : [method] })],
+      settings: { ...base.settings, providers: [template] }
+    };
+    const beginProviderLogin = vi.fn<AppController["beginProviderLogin"]>(async () => { throw new Error("offline"); });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings controller={{ ...controllerFor(snapshot), beginProviderLogin }}
+      snapshot={snapshot} runAction={() => undefined} t={(key, values) => translate("en", key, values)} />));
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-master__footer button")).click());
+    await setControlValue(required(document.body.querySelector<HTMLInputElement>('.provider-add-wizard input')), name);
+    const preset = required([...document.body.querySelectorAll<HTMLButtonElement>(".provider-add-wizard__catalog button")]
+      .find(button => button.querySelector("strong")?.textContent === name));
+    expect(preset.textContent).toContain("Sign in");
+    await act(async () => preset.click());
+    expect(beginProviderLogin).not.toHaveBeenCalled();
+    const action = (label: string) => required([...document.body.querySelectorAll<HTMLButtonElement>(".provider-login button")]
+      .find(button => button.textContent === label));
+    await act(async () => action("Start sign-in").click());
+    expect(beginProviderLogin).toHaveBeenCalledWith("pi", id, method);
+    await act(async () => action("Use official API key").click());
+    expect(document.body.querySelector(".provider-login")).toBeNull();
+    expect(document.body.querySelector(".provider-editor")).not.toBeNull();
+    expect(beginProviderLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the preset on API keys when a namesake backend or another method advertises login", async () => {
+    const base = emptySnapshot();
+    const template = provider("openrouter", "Native account", {
+      kind: "oauth", enabled: false, runtimes: [runtimeConfiguration({ backendId: "pi", keyless: false })]
+    });
+    const snapshot: ReturnType<typeof emptySnapshot> = {
+      ...base, backends: [{ ...managedBackend(), id: "pi", providerRuntimeSupport: { protocols: ["openaiCompletions"], fields: [] } }],
+      providers: [
+        providerRuntime(template, { backendId: "pi", authenticationState: "signedOut", supportsLogin: true, loginMethods: ["apiKey"] }),
+        providerRuntime(template, { backendId: "other", authenticationState: "signedOut", supportsLogin: true })
+      ],
+      settings: { ...base.settings, providers: [template] }
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings controller={controllerFor(snapshot)}
+      snapshot={snapshot} runAction={() => undefined} t={(key, values) => translate("en", key, values)} />));
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-master__footer button")).click());
+    const preset = required([...document.body.querySelectorAll<HTMLButtonElement>(".provider-add-wizard__catalog button")]
+      .find(button => button.querySelector("strong")?.textContent === "OpenRouter"));
+    expect(preset.textContent).not.toContain("Sign in");
+    await act(async () => preset.click());
+    expect(document.body.querySelector(".provider-login")).toBeNull();
+    expect(required(document.body.querySelector<HTMLInputElement>('.provider-editor [role="tabpanel"] input[type="url"]')).value)
+      .toBe("https://openrouter.ai/api/v1");
+  });
+
   it("opens presets from a clean search and saves a model discovered at the edited self-hosted endpoint", async () => {
     const base = emptySnapshot();
     const backends: BackendView[] = [
