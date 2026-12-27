@@ -1,4 +1,5 @@
 import { DevicePeerCapabilityKind } from "@joko/contracts";
+import { NATIVE_PROVIDER_SHUTDOWN } from "@joko/device-peer";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DesktopManagedOrchestratorConnection } from "./channels.js";
@@ -20,6 +21,38 @@ const SECOND: DesktopManagedOrchestratorConnection = Object.freeze({
 });
 
 describe("Desktop Device peer agent lifecycle", () => {
+  it("signals native shutdown on quit admission and can resume the same connection if quit is cancelled", async () => {
+    const attempts: AbortSignal[] = [];
+    const executors: Array<ReturnType<typeof fakeExecutor>> = [];
+    const lifecycle = new DesktopDevicePeerAgentLifecycle({
+      createExecutor() {
+        const executor = fakeExecutor();
+        executors.push(executor);
+        return executor;
+      },
+      readAuthKey: async () => "A".repeat(43),
+      readDefaultDeviceName: () => "Desktop",
+      readRouteAuthorization: async () => "R".repeat(43),
+      isAuthorityCurrent: () => true,
+      async runRoute({ signal }) { attempts.push(signal); await aborted(signal); },
+      wait: immediateWait
+    });
+    try {
+      lifecycle.setConnection(FIRST);
+      await eventually(() => attempts.length === 1);
+      lifecycle.shutdown();
+      expect(attempts[0]?.reason).toBe(NATIVE_PROVIDER_SHUTDOWN);
+      lifecycle.setConnection(FIRST);
+      await eventually(() => attempts.length === 2);
+      expect(executors[0]?.retire).toHaveBeenCalledOnce();
+      expect(attempts[1]?.aborted).toBe(false);
+      await lifecycle.stop();
+      expect(attempts[1]?.aborted).toBe(true);
+      expect(attempts[1]?.reason).not.toBe(NATIVE_PROVIDER_SHUTDOWN);
+      expect(executors[1]?.retire).toHaveBeenCalledOnce();
+    } finally { await lifecycle.dispose(); }
+  });
+
   it("retires the original managed route when its fixed endpoint key changes", async () => {
     const attempts: Array<{ connection: DesktopManagedOrchestratorConnection; signal: AbortSignal }> = [];
     const lifecycle = new DesktopDevicePeerAgentLifecycle({ createExecutor: () => fakeExecutor(), readAuthKey: async () => "A".repeat(43),

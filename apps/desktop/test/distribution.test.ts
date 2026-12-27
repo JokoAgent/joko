@@ -305,7 +305,7 @@ describe("Desktop distribution", () => {
     const admission = desktopMain.slice(start, commit);
     const teardown = desktopMain.slice(commit, ready);
 
-    expect(admission).toContain("desktopDevicePeerAgentLifecycle?.setConnection(undefined)");
+    expect(admission).toContain("desktopDevicePeerAgentLifecycle?.shutdown()");
     for (const effect of ["desktopRemoteDesktopViewers.dispose()", "desktopDevicePeerAgentLifecycle?.dispose()",
       "globalVoiceShortcutRecovery.dispose()", "desktopNotifications.dispose()", "disposeDesktopUpdateLifecycle()"]) {
       expect(admission).not.toContain(effect);
