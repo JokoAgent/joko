@@ -24715,6 +24715,40 @@ function validateBackendDescriptorAuthority(descriptor: BackendDescriptor): void
   }
 }
 
+// The general Store serializer represents explicit undefined values as null.
+// Reference prices use absence for unknown rates and unbounded intervals. Keep
+// this conversion local to those optional fields, including older stored rows.
+function omitUnsetPriceFields<T extends object>(value: T, fields: readonly (keyof T)[]): T {
+  if (!value || typeof value !== "object") return value;
+  let result = value;
+  for (const field of fields) {
+    if (value[field] != null || !Object.hasOwn(value, field)) continue;
+    if (result === value) result = { ...value };
+    delete result[field];
+  }
+  return result;
+}
+
+const optionalRates = ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"] as const;
+function storedBackendModel(model: BackendDescriptor["models"][number]): BackendDescriptor["models"][number] {
+  const cost = omitUnsetPriceFields(model.cost, optionalRates);
+  let pricing = model.pricing;
+  if (pricing) {
+    pricing = omitUnsetPriceFields(pricing, ["tariffs", "updatedAt"]);
+    const original = pricing.tariffs;
+    if (original?.length) {
+      const tariffs = original.map(tariff => {
+        const bounds = omitUnsetPriceFields(tariff, ["minInputTokens", "maxInputTokens", "effectiveUntil"]);
+        const rates = omitUnsetPriceFields(tariff.cost, optionalRates);
+        return rates === tariff.cost ? bounds : { ...bounds, cost: rates };
+      });
+      if (tariffs.some((tariff, index) => tariff !== original[index])) pricing = { ...pricing, tariffs };
+    }
+  }
+  if (pricing === model.pricing) return cost === model.cost ? model : { ...model, cost };
+  return { ...model, cost, pricing };
+}
+
 function writeBackendDescriptorRow(
   database: DatabaseSync,
   descriptor: BackendDescriptor,
@@ -24758,7 +24792,7 @@ function writeBackendDescriptorRow(
     serializeJson(capabilities),
     serializeJson(descriptor.providers ?? []),
     descriptor.providerRuntimeSupport === undefined ? null : serializeJson(descriptor.providerRuntimeSupport),
-    serializeJson(descriptor.models),
+    serializeJson(descriptor.models.map(storedBackendModel)),
     serializeJson(descriptor.tools),
     serializeJson(descriptor.diagnostics),
     now,
@@ -24808,7 +24842,7 @@ function backendFromRow(row: Row): StoredBackend {
       ...(row["provider_runtime_support_json"] === null ? {} : {
         providerRuntimeSupport: parseJson<NonNullable<BackendDescriptor["providerRuntimeSupport"]>>(stringValue(row["provider_runtime_support_json"]))
       }),
-      models: parseJson<BackendDescriptor["models"]>(stringValue(row["models_json"])),
+      models: parseJson<BackendDescriptor["models"]>(stringValue(row["models_json"])).map(storedBackendModel),
       tools: parseJson<BackendDescriptor["tools"]>(stringValue(row["tools_json"])),
       diagnostics: parseJson<BackendDescriptor["diagnostics"]>(stringValue(row["diagnostics_json"]))
     },
