@@ -455,6 +455,35 @@ describe("Partner task output network", () => {
 });
 
 describe("Mobile Remote Desktop system action network", () => {
+  it("binds a settings link to the current control and requires the exact settings page and same peer receipt", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server", deviceId: "phone",
+      connectionId: "connection", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const peer = create(DevicePeerRouteIdentitySchema, { targetDeviceId: "desktop", relationId: "relation",
+      targetDeviceRevision: { value: 1n }, relationRevision: { value: 0n }, routeGeneration: 2n });
+    const settingsLink = "joko://settings-link/providers?device=server";
+    const action = RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    const open = (link = settingsLink) => mobileNetwork.openRemoteDesktopSettings!(credential, peer, "lease", 5n, link);
+    let wrongPage = false, wrongPeer = false;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(new URL(String(input)).pathname).toBe("/joko.v1.RemoteDesktopService/PerformRemoteDesktopSystemAction");
+      const request = fromBinary(PerformRemoteDesktopSystemActionRequestSchema, new Uint8Array(init?.body as Uint8Array));
+      expect(request).toMatchObject({ peer, request: { leaseId: "lease", controlGeneration: 5n, action, settingsLink } });
+      return new Response(toBinary(PerformRemoteDesktopSystemActionResponseSchema, create(PerformRemoteDesktopSystemActionResponseSchema, {
+        peer: wrongPeer ? { ...peer, routeGeneration: 3n } : peer,
+        result: { action, settingsLink: wrongPage ? settingsLink.replace("providers", "general") : settingsLink }
+      })), { headers: { "content-type": "application/proto" } });
+    });
+    try {
+      await expect(open(settingsLink + "&action=reset")).rejects.toThrow("valid settings link");
+      expect(fetcher).not.toHaveBeenCalled();
+      await expect(open()).resolves.toBe(settingsLink);
+      wrongPage = true;
+      await expect(open()).rejects.toThrow("not confirmed");
+      wrongPage = false; wrongPeer = true;
+      await expect(open()).rejects.toThrow("route");
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally { fetcher.mockRestore(); }
+  });
   it("maps exactly three actions through generated RPC and validates control, route and matching receipts", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server", deviceId: "phone",
       connectionId: "connection", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };

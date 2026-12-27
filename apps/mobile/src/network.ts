@@ -29,7 +29,7 @@ import { PhoneDiagnosticsService, type PhoneDiagnosticRequest, type ResolvePhone
   type ResolvePhoneDiagnosticRequestResponse } from "@joko/contracts";
 import { DevicePeerService, DevicePeerWakeStatus, DeviceTerminalService, PiReleaseService, PiReleaseStateSchema, RemoteHostService, type CheckPiReleasesResponse, type PiReleaseState, type DevicePeerWakeTarget, type RemoteHost,
   type WakeDevicePeerResponse } from "@joko/contracts";
-import { RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
+import { parseTaskSettingsLink, RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { CollaborationService } from "@joko/contracts";
 import { ObjectiveService } from "@joko/contracts";
 import { McpAppService, McpAppNativeService } from "@joko/contracts";
@@ -342,6 +342,8 @@ export interface MobileNetwork {
     controlGeneration: bigint, signal?: AbortSignal, control?: boolean): Promise<import("@joko/contracts").RemoteDesktopViewerDisplayResult>;
   performRemoteDesktopSystemAction?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
     controlGeneration: bigint, action: RemoteDesktopSystemAction, signal?: AbortSignal): Promise<RemoteDesktopSystemAction>;
+  openRemoteDesktopSettings?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
+    controlGeneration: bigint, settingsLink: string, signal?: AbortSignal): Promise<string>;
   transferRemoteDesktopClipboardText?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
     transfer: RemoteDesktopClipboardTextRequest, signal?: AbortSignal): Promise<RemoteDesktopClipboardTextResult>;
   transferRemoteDesktopClipboardContent?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
@@ -2263,8 +2265,23 @@ export const mobileNetwork: MobileNetwork = {
     const response = await createClient(RemoteDesktopService, credentialTransport(credential))
       .performRemoteDesktopSystemAction({ peer, request: { leaseId, controlGeneration, action: kind } }, options(signal));
     assertRemoteDesktopPeer(peer, response.peer);
-    if (!response.result || response.result.action !== kind) throw new Error("The Joko node returned an invalid Remote Desktop system action result.");
+    if (!response.result || response.result.action !== kind || response.result.settingsLink !== undefined) {
+      throw new Error("The Joko node returned an invalid Remote Desktop system action result.");
+    }
     return action;
+  },
+  async openRemoteDesktopSettings(credential, peer, leaseId, controlGeneration, settingsLink, signal) {
+    if (!leaseId || controlGeneration < 1n || !parseTaskSettingsLink(settingsLink)) {
+      throw new Error("A current Remote Desktop control and a valid settings link are required.");
+    }
+    const action = RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    const response = await createClient(RemoteDesktopService, credentialTransport(credential))
+      .performRemoteDesktopSystemAction({ peer, request: { leaseId, controlGeneration, action, settingsLink } }, options(signal));
+    assertRemoteDesktopPeer(peer, response.peer);
+    if (response.result?.action !== action || response.result.settingsLink !== settingsLink) {
+      throw new Error("The requested settings page was not confirmed.");
+    }
+    return settingsLink;
   },
   async transferRemoteDesktopClipboardText(credential, peer, transferValue, signal) {
     const response = await createClient(RemoteDesktopService, credentialTransport(credential))

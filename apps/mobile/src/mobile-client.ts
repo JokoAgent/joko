@@ -4736,6 +4736,10 @@ export class MobileClient {
         if (!this.network.performRemoteDesktopSystemAction) throw new Error("Remote Desktop system actions are unavailable.");
         return this.network.performRemoteDesktopSystemAction(credential, route(host), leaseId, controlGeneration, action, signal);
       }),
+      openSettings: (host, leaseId, controlGeneration, settingsLink, signal) => checked(() => {
+        if (!this.network.openRemoteDesktopSettings) throw new Error("Remote Desktop settings navigation is unavailable.");
+        return this.network.openRemoteDesktopSettings(credential, route(host), leaseId, controlGeneration, settingsLink, signal);
+      }),
       clipboardText: (host, transferValue, signal) => checked(() =>
         this.network.transferRemoteDesktopClipboardText!(credential, route(host), transferValue, signal)),
       clipboardContent: (host, transferValue, signal) => checked(() =>

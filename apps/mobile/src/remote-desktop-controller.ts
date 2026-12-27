@@ -95,7 +95,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { MobileRemoteDesktopCredentials, mobileCredentialDefaults,
   type MobileRemoteDesktopCredentialSnapshot, type MobileRemoteDesktopCredentialAction } from "./mobile-remote-desktop-credentials";
 import type { MobileRemoteDesktopCredentialsNative } from "./mobile-remote-desktop-credentials-native";
-import type { RemoteDesktopSystemAction } from "@joko/contracts";
+import { parseTaskSettingsLink, validRemoteSettingsCapability, type RemoteDesktopSystemAction } from "@joko/contracts";
 
 // Memory-only native read evidence. It never contains clipboard payloads or permissions.
 const localClipboardReadCache: LocalClipboardReadCache = {};
@@ -239,6 +239,8 @@ export interface MobileRemoteDesktopTransport {
     signal?: AbortSignal): Promise<RemoteDesktopControlState>;
   systemAction(host: DevicePeerDescriptor, leaseId: string, controlGeneration: bigint, action: RemoteDesktopSystemAction,
     signal?: AbortSignal): Promise<RemoteDesktopSystemAction>;
+  openSettings?(host: DevicePeerDescriptor, leaseId: string, controlGeneration: bigint, link: string,
+    signal?: AbortSignal): Promise<string>;
   setHostMute(host: DevicePeerDescriptor, leaseId: string, controlGeneration: bigint, enabled: boolean,
     signal?: AbortSignal): Promise<RemoteDesktopHostMuteResult>;
   setPrivacyScreen(host: DevicePeerDescriptor, leaseId: string, controlGeneration: bigint, enabled: boolean,
@@ -341,7 +343,7 @@ interface PermissionScope {
 }
 
 interface MobileSystemActionContext {
-  readonly action: RemoteDesktopSystemAction;
+  readonly action: RemoteDesktopSystemAction | { readonly settingsLink: string };
   readonly host: DevicePeerDescriptor;
   readonly leaseId: string;
   readonly generation: number;
@@ -585,7 +587,8 @@ export class MobileRemoteDesktopController {
     private readonly privacyPreferences?: MobileRemoteDesktopPrivacyPreferences,
     private readonly credentialEnvironment?: { readonly native: MobileRemoteDesktopCredentialsNative;
       readonly locale: () => string; readonly theme: () => "light" | "dark" },
-    private readonly displayModePreferences?: MobileRemoteDesktopDisplayModePreferences
+    private readonly displayModePreferences?: MobileRemoteDesktopDisplayModePreferences,
+    private readonly settingsLink?: string
   ) {
     const channelTransport: Pick<MobileRemoteDesktopTransport, "control" | "presentation" | "setHostMute" | "setPrivacyScreen" | "systemAction" | "listDisplayModes" | "setClipboardSync" | "clipboardVersion"> = {
       control: (host, lease, enabled, signal) => this.#smallRequest(host, { op: "control", lease, enabled }, signal,
@@ -724,7 +727,9 @@ export class MobileRemoteDesktopController {
       }
       const visibleHosts = this.preferredDeviceId === undefined ? hosts : preferredMatches;
       this.#set({ ...this.#snapshot, hosts: Object.freeze([...visibleHosts]), status: "select-host", notice: undefined });
-      if (visibleHosts.length === 1) await this.selectHost(visibleHosts[0]!);
+      // A task can contain arbitrary Markdown. Require the user to choose the
+      // desktop even when only one peer is available for a settings link.
+      if (visibleHosts.length === 1 && this.settingsLink === undefined) await this.selectHost(visibleHosts[0]!);
     } catch (error) {
       if (this.#ready(generation)) this.#handleFailure(error, "catalog");
     }
@@ -766,7 +771,7 @@ export class MobileRemoteDesktopController {
     try {
       const capabilities = await this.transport.capabilities(host, this.#request.signal);
       if (!this.#ready(generation) || peerKey(this.#snapshot.host) !== peerKey(host)) return;
-      if (!validCapabilities(capabilities) || !capabilities.enabled) {
+      if (!validCapabilities(capabilities) || !capabilities.enabled || !this.#settingsHost(capabilities)) {
         this.#set({ ...this.#snapshot, capabilities, status: "unsupported",
           notice: "unavailable" });
         return;
@@ -1071,10 +1076,23 @@ export class MobileRemoteDesktopController {
   }
 
   async performSystemAction(action: RemoteDesktopSystemAction): Promise<void> {
+    if (typeof action === "string") await this.#runSystemAction(action);
+  }
+
+  #settingsHost(capabilities: RemoteDesktopCapabilities): boolean {
+    return this.settingsLink === undefined || !!this.transport.openSettings && !!capabilities.settingsNodeId
+      && parseTaskSettingsLink(this.settingsLink)?.deviceId === capabilities.settingsNodeId;
+  }
+
+  async openSettings(): Promise<boolean> {
+    return !!this.settingsLink && this.#runSystemAction({ settingsLink: this.settingsLink });
+  }
+
+  async #runSystemAction(action: MobileSystemActionContext["action"]): Promise<boolean> {
     const host = this.#snapshot.host, lease = this.#lease;
     if (!host || !lease || this.#systemActionOperation || !this.#systemActionAvailable(action)
       || !this.#snapshot.controlling || !this.#snapshot.wantedControl || this.#snapshot.status !== "live" || !this.#interactive || !this.#routeFocused
-      || this.#displayModeOperation || !validControlGeneration(this.#controlGeneration) || !this.#ready(this.#generation)) return;
+      || this.#displayModeOperation || !validControlGeneration(this.#controlGeneration) || !this.#ready(this.#generation)) return false;
     const request = new AbortController(), ownerSignal = this.#request.signal;
     const retire = (): void => request.abort();
     ownerSignal.addEventListener("abort", retire, { once: true });
@@ -1085,13 +1103,18 @@ export class MobileRemoteDesktopController {
     this.#systemActionRetry = undefined;
     this.#set({ ...this.#snapshot, systemActionPending: true, systemActionFailure: undefined });
     try {
-      const result = await this.transport.systemAction(host, lease.leaseId, context.controlGeneration, action, request.signal);
-      if (!this.#systemActionCurrent(context) || this.#systemActionOperation !== context) return;
+      const result = typeof action === "string"
+        ? await this.transport.systemAction(host, lease.leaseId, context.controlGeneration, action, request.signal)
+        : await this.transport.openSettings?.(host, lease.leaseId, context.controlGeneration, action.settingsLink, request.signal);
+      if (!this.#systemActionCurrent(context) || this.#systemActionOperation !== context) return false;
+      if (typeof action !== "string") return result === action.settingsLink;
       if (result !== action) throw new Error("REMOTE_DESKTOP_SYSTEM_ACTION_UNAVAILABLE");
+      return true;
     } catch {
-      if (!this.#systemActionCurrent(context) || this.#systemActionOperation !== context) return;
+      if (typeof action !== "string" || !this.#systemActionCurrent(context) || this.#systemActionOperation !== context) return false;
       this.#systemActionRetry = context;
       this.#set({ ...this.#snapshot, systemActionFailure: action });
+      return false;
     } finally {
       ownerSignal.removeEventListener("abort", retire);
       if (this.#systemActionOperation === context) {
@@ -1103,10 +1126,12 @@ export class MobileRemoteDesktopController {
 
   async retrySystemAction(): Promise<void> {
     const context = this.#systemActionRetry;
-    if (context && this.#systemActionCurrent(context)) await this.performSystemAction(context.action);
+    if (context && typeof context.action === "string" && this.#systemActionCurrent(context)) await this.performSystemAction(context.action);
   }
 
-  #systemActionAvailable(action: RemoteDesktopSystemAction): boolean {
+  #systemActionAvailable(action: MobileSystemActionContext["action"]): boolean {
+    if (typeof action !== "string") return !!this.settingsLink && action.settingsLink === this.settingsLink
+      && !!this.#snapshot.capabilities && this.#settingsHost(this.#snapshot.capabilities) && !this.#snapshot.viewOnly;
     return action === "systemMenu" ? this.#snapshot.capabilities?.systemMenu === true
       : (action === "workspaceLeft" || action === "workspaceRight") && this.#snapshot.capabilities?.workspaceNavigation === true;
   }
@@ -2653,7 +2678,7 @@ export class MobileRemoteDesktopController {
       if (!this.#ready(generation) || peerKey(this.#snapshot.host) !== peerKey(host)
         || this.#snapshot.selectedDisplayId !== requestedDisplayId) return;
       if (!validCapabilities(capabilities)) throw new Error("Invalid Remote Desktop capabilities.");
-      if (!capabilities.enabled) {
+      if (!capabilities.enabled || !this.#settingsHost(capabilities)) {
         this.#set({ ...this.#snapshot, capabilities, status: "unsupported", notice: "unavailable" });
         return;
       }
@@ -2682,7 +2707,7 @@ export class MobileRemoteDesktopController {
         if (authenticated) {
           const capabilities = await this.transport.capabilities(host, this.#request.signal);
           if (!this.#ready(generation)) return;
-          if (!validCapabilities(capabilities) || capabilities.platform !== "linux" || !capabilities.enabled
+          if (!validCapabilities(capabilities) || capabilities.platform !== "linux" || !capabilities.enabled || !this.#settingsHost(capabilities)
             || !screenPermissionReady(capabilities.permissions)
             || !capabilities.displays.some(display => display.displayId === displayId)) {
             throw new Error("Remote Desktop capabilities unavailable after native unlock.");
@@ -4286,7 +4311,7 @@ function validDisplayModes(modes: readonly RemoteDesktopDisplayMode[]): boolean 
 }
 
 function validCapabilities(value: RemoteDesktopCapabilities): boolean {
-  return value.protocolVersion === 1 && value.displays.length > 0 && value.displays.length <= 32
+  return validRemoteSettingsCapability(value) && value.protocolVersion === 1 && value.displays.length > 0 && value.displays.length <= 32
     && (value.platform === "darwin" || value.platform === "win32" || value.platform === "linux")
     && typeof value.displayModes === "boolean" && typeof value.cursorOverlay === "boolean"
     && typeof value.resolutionRestore === "boolean"

@@ -5,6 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { EventSchema, MessageRole } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
+import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileMarkdownResourceClient } from "./use-mobile-markdown-resources";
 
@@ -95,6 +96,26 @@ vi.mock("react-native", () => {
 });
 
 describe("native message Markdown", () => {
+  it("opens only the owner task settings link and never sends it to external URLs or path resolvers", async () => {
+    const container = document.createElement("div"), root = createRoot(container);
+    const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };
+    const open = vi.fn(), retry = vi.fn(), link = "joko://settings-link/providers?device=node-1&query=Pi";
+    const message = <MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" onRetryPath={retry}
+      text={"[valid](" + link + ") [wrong](" + link.replace("node-1", "node-2") + ") [malformed](" + link + "&action=reset)"} />;
+    openUrl.mockClear();
+    try {
+      await act(async () => root.render(message));
+      expect(container.querySelectorAll('[role="link"]')).toHaveLength(0);
+      await act(async () => root.render(<MobileTaskSettingsLink.Provider value={{ serverId: "node-1", open }}>{message}</MobileTaskSettingsLink.Provider>));
+      const links = container.querySelectorAll<HTMLElement>('[role="link"]');
+      expect(links).toHaveLength(1);
+      expect(links[0]?.textContent).toBe("valid");
+      await act(async () => links[0]!.click());
+      expect(open).toHaveBeenCalledWith(link);
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(retry).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
   it("opens a matching group attachment inline and leaves a missing one as plain text", async () => {
     const container = document.createElement("div"), root = createRoot(container);
     const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };

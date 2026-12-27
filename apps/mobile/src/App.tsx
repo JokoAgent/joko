@@ -426,6 +426,8 @@ import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationRevi
 import { DevicePeerWakeStatus, QueueDeliveryMode } from "@joko/contracts";
 import { useMobileDeviceWake } from "./mobile-device-wake";
 import { MobileRemoteDesktopScreen, type MobileRemoteDesktopLifecycleHandler } from "./MobileRemoteDesktopScreen";
+import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
+import { parseTaskSettingsLink } from "@joko/contracts";
 import { mobileRemoteDesktopCopy, mobileRemoteDesktopSessionDeviceId } from "./remote-desktop-presentation";
 import { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictionary-readonly-controller";
 import { mobileReadOnlyDictionarySources } from "./mobile-voice-dictionary-readonly";
@@ -533,6 +535,7 @@ interface MobileRemoteDesktopEntry {
   readonly ownerKey: string;
   readonly returnPage: "device" | "task";
   readonly preferredDeviceId?: string;
+  readonly settingsLink?: string;
   readonly retained?: boolean;
 }
 
@@ -1180,6 +1183,18 @@ export function App() {
     setHomeReadingPosition(restoreReading && match === undefined ? client.taskReadingPosition() : undefined);
   };
   const cardSourceKey = page === "task" ? client.taskHeaderSourceKey() : undefined;
+  const taskSettings = page === "task" && foreground && !updates.forced && !updates.prompt && !remoteDesktopEntry
+    && cardSourceKey && state.node?.serverId && state.status === "connected" && state.taskSource?.kind !== "joined"
+    && state.selectedId && state.owner?.sessions.some(row => row.sessionId === state.selectedId) && remoteDesktopTransport
+    ? { serverId: state.node.serverId, open: (settingsLink: string) => {
+      const current = client.state;
+      if (!appMountedRef.current || AppState.currentState !== "active" || current.status !== "connected"
+        || current.activeProfileId !== state.activeProfileId || current.selectedId !== state.selectedId || current.taskSource?.kind === "joined"
+        || current.node?.serverId !== state.node?.serverId || parseTaskSettingsLink(settingsLink)?.deviceId !== current.node?.serverId
+        || client.taskHeaderSourceKey() !== cardSourceKey || client.remoteDesktopTransport()?.ownerKey !== remoteDesktopTransport.ownerKey) return;
+      setRemoteDesktopEntry({ ownerKey: remoteDesktopTransport.ownerKey, returnPage: "task", settingsLink });
+      setPage("remote-desktop");
+    } } : undefined;
   return (
     <SafeAreaProvider>
       <MobileLinkspanHost />
@@ -1301,7 +1316,7 @@ export function App() {
                   }
                   setPage("partner-directory");
                 }} /> :
-                page === "task" ? <TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
+                page === "task" ? <MobileTaskSettingsLink.Provider value={taskSettings}><TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
                   allowScreenPresentation={!updates.prompt && !updates.forced}
                   readingPosition={homeReadingPosition} onReadingPositionHandled={handleReadingPosition}
                   onTaskSharing={() => {
@@ -1336,7 +1351,7 @@ export function App() {
                   onRemoteDesktop={(targetDeviceId) => openRemoteDesktop("task", targetDeviceId)}
                   onMessageFocusConsumed={(focus) => setNativeIntentMessageFocus((current) => current === focus ? undefined : current)}
                   messageFocus={nativeIntentMessageFocus?.homeSourceKey === undefined || nativeIntentMessageFocus.homeSourceKey === homeSourceKey
-                    ? nativeIntentMessageFocus : undefined} /> :
+                    ? nativeIntentMessageFocus : undefined} /></MobileTaskSettingsLink.Provider> :
                 page === "remote-desktop" && remoteDesktopEntry ? <View style={styles.fill} /> :
                 page === "files" ? <FilesScreen {...common} initialSource={filesInitialSource} onBack={returnFromFiles}
                   onAdded={() => {
@@ -1483,6 +1498,7 @@ export function App() {
           <MobileRemoteDesktopScreen
             transport={remoteDesktopTransport?.ownerKey === remoteDesktopEntry.ownerKey ? remoteDesktopTransport : undefined}
             preferredDeviceId={remoteDesktopEntry.preferredDeviceId} routeFocused={page === "remote-desktop"}
+            settingsLink={remoteDesktopEntry.settingsLink}
             interactive={foreground && page === "remote-desktop"} foreground={remoteDesktopForeground}
             online={state.status === "connected"} colors={colors} locale={locale.effectiveLocale}
             registerLifecycle={registerRemoteDesktopLifecycle}

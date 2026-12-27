@@ -4,7 +4,7 @@ import { WebView } from "react-native-webview";
 import Svg, { Path } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { RemoteDesktopPermissionStatus } from "@joko/contracts";
+import { parseTaskSettingsLink, RemoteDesktopPermissionStatus } from "@joko/contracts";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import {
   MobileRemoteDesktopController,
@@ -70,9 +70,10 @@ export interface MobileRemoteDesktopColors {
   readonly negative: string;
 }
 
-export function MobileRemoteDesktopScreen({ transport, preferredDeviceId, routeFocused, interactive, foreground, online, colors, locale, onClose, onRestore, onEnded, registerLifecycle }: {
+export function MobileRemoteDesktopScreen({ transport, preferredDeviceId, settingsLink, routeFocused, interactive, foreground, online, colors, locale, onClose, onRestore, onEnded, registerLifecycle }: {
   readonly transport?: MobileRemoteDesktopTransport;
   readonly preferredDeviceId?: string;
+  readonly settingsLink?: string;
   readonly routeFocused: boolean;
   readonly interactive: boolean;
   readonly foreground: boolean;
@@ -88,14 +89,15 @@ export function MobileRemoteDesktopScreen({ transport, preferredDeviceId, routeF
   if (!transport) return <Unavailable colors={colors} title={copy.title} message={copy.revoked}
     back={copy.back} onClose={() => onClose(false)} />;
   return <RemoteDesktopSession key={`${transport.ownerKey}/${preferredDeviceId ?? "picker"}`}
-    transport={transport} preferredDeviceId={preferredDeviceId} interactive={interactive}
+    transport={transport} preferredDeviceId={preferredDeviceId} settingsLink={settingsLink} interactive={interactive}
     foreground={foreground} online={online} routeFocused={routeFocused}
     colors={colors} locale={locale} onClose={onClose} onRestore={onRestore} onEnded={onEnded} registerLifecycle={registerLifecycle} />;
 }
 
-function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, interactive, foreground, online, colors, locale, onClose, onRestore, onEnded, registerLifecycle }: {
+function RemoteDesktopSession({ transport, preferredDeviceId, settingsLink, routeFocused, interactive, foreground, online, colors, locale, onClose, onRestore, onEnded, registerLifecycle }: {
   readonly transport: MobileRemoteDesktopTransport;
   readonly preferredDeviceId?: string;
+  readonly settingsLink?: string;
   readonly routeFocused: boolean;
   readonly interactive: boolean;
   readonly foreground: boolean;
@@ -156,10 +158,15 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
     }
   }), []);
   const controller = useMemo(() => new MobileRemoteDesktopController(
-    transport, preferredDeviceId, mobileRemoteClipboardSystem, nativePresentation, hostMutePreferences, lockPreferences, clipboardSyncPreferences, privacyPreferences, credentialEnvironment, displayModePreferences
+    transport, preferredDeviceId, mobileRemoteClipboardSystem, nativePresentation, hostMutePreferences, lockPreferences, clipboardSyncPreferences, privacyPreferences, credentialEnvironment, displayModePreferences,
+    settingsLink
   ),
-    [transport.ownerKey, preferredDeviceId, nativePresentation, hostMutePreferences, lockPreferences, clipboardSyncPreferences, privacyPreferences, credentialEnvironment]);
+    [transport.ownerKey, preferredDeviceId, nativePresentation, hostMutePreferences, lockPreferences, clipboardSyncPreferences, privacyPreferences, credentialEnvironment, settingsLink]);
   const snapshot = useSyncExternalStore(controller.subscribe, () => controller.snapshot);
+  const destination = parseTaskSettingsLink(settingsLink);
+  const [settingsReceipt, setSettingsReceipt] = useState<{ controller: MobileRemoteDesktopController; confirmed: boolean }>();
+  const confirmed = settingsReceipt?.controller === controller ? settingsReceipt.confirmed : undefined;
+  const settingsTitle = destination && (locale === "zh-CN" ? "在电脑上打开设置 · " : "Open settings on desktop · ") + destination.page;
   const copy = mobileRemoteDesktopCopy(locale, snapshot.capabilities?.privacyOnExit);
   const permissionGuideVisible = snapshot.status === "permission" || panelPage === "permissions";
   useEffect(() => {
@@ -405,6 +412,16 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
         {snapshot.controlling && !snapshot.viewOnly ? copy.control : copy.view}
       </Text>}
     </View>
+    {destination && settingsTitle && confirmed !== true && snapshot.status === "live" && !snapshot.keyboardOpen &&
+      <View style={[styles.overlayActions, { backgroundColor: colors.background }]}>
+        <Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.caption, styles.flex, { color: colors.muted }]}>
+          {confirmed === false ? (locale === "zh-CN" ? "未收到确认，请检查电脑。" : "No confirmation. Check the desktop.")
+            : snapshot.viewOnly || !snapshot.controlling ? (locale === "zh-CN" ? "需要当前电脑的控制权。" : "Desktop control is required.")
+              : destination.query ?? snapshot.host?.displayName}
+        </Text>
+        <Button label={settingsTitle} colors={colors} disabled={toolbarInputDisabled || snapshot.systemActionPending}
+          onPress={() => { void controller.openSettings().then(result => setSettingsReceipt({ controller, confirmed: result })); }} />
+      </View>}
     <View ref={layoutContainer} testID="remoteDesktop.layout" style={styles.body} onLayout={measureContainer}>
     <View testID="remoteDesktop.media" style={[styles.viewer, { backgroundColor: colors.background },
       adaptive && mediaRect && { position: "absolute", flex: 0, left: mediaRect.x, top: mediaRect.y, width: mediaRect.width, height: mediaRect.height }]}
@@ -442,7 +459,7 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
             </View>
           </> : snapshot.status === "loading" ? <><ActivityIndicator color={colors.accent} />
           <Text style={[styles.message, { color: colors.muted }]}>{snapshot.displaySwitchBusy ? copy.displaySwitching : copy.connecting}</Text></> :
-          snapshot.status === "select-host" ? <SelectionList title={copy.chooseDesktop}
+          snapshot.status === "select-host" ? <SelectionList title={settingsTitle ? copy.chooseDesktop + " · " + settingsTitle : copy.chooseDesktop}
             items={snapshot.hosts.map((host) => ({ id: host.route?.targetDeviceId ?? host.displayName,
               label: host.displayName, detail: host.platform }))} colors={colors}
             onSelect={(id) => { const host = snapshot.hosts.find((candidate) => candidate.route?.targetDeviceId === id); if (host) void controller.selectHost(host); }} /> :
@@ -455,7 +472,8 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
             <View style={styles.overlayActions}>
               {snapshot.status === "busy" && snapshot.takeoverAvailable && <Button label={copy.takeover} colors={colors}
                 onPress={() => void controller.takeover()} />}
-              {snapshot.status !== "revoked" && <Button label={copy.retry} colors={colors}
+              {destination && snapshot.status === "unsupported" && snapshot.host ? <Button label={copy.chooseDesktop} colors={colors}
+                onPress={() => void controller.open()} /> : snapshot.status !== "revoked" && <Button label={copy.retry} colors={colors}
                 onPress={() => void controller.retry()} />}
             </View>
           </>}

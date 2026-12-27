@@ -3779,6 +3779,23 @@ describe("Mobile Remote Desktop presentation transition authority", () => {
     });
     return { network, ordinary, presentation, host };
   }
+  it("binds task settings navigation to the captured foreground owner and rejects a late settings receipt", async () => {
+    const value = setup(), instance = iosClient(value.network, memoryStorage(credential).storage);
+    const link = "joko://settings-link/general?device=node";
+    let receipt!: (value: string) => void;
+    const open = vi.fn<NonNullable<MobileNetwork["openRemoteDesktopSettings"]>>(() => new Promise(resolve => { receipt = resolve; }));
+    value.network.openRemoteDesktopSettings = open;
+    await instance.start();
+    const transport = instance.remoteDesktopTransport()!;
+    const signal = new AbortController().signal;
+    const pending = transport.openSettings!(value.host, "lease", 2n, link, signal);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ profileId: credential.profileId }), value.host.route, "lease", 2n, link, signal);
+    instance.setForeground(false);
+    receipt(link);
+    await expect(pending).rejects.toThrow();
+    await expect(transport.openSettings!(value.host, "lease", 2n, link, signal)).rejects.toThrow();
+    expect(open).toHaveBeenCalledOnce();
+  });
   it("permits only the captured iOS lease presentation while ordinary background requests stay fenced", async () => {
     const value = setup(), instance = iosClient(value.network, memoryStorage(credential).storage);
     await instance.start();

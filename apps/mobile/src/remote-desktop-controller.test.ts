@@ -862,6 +862,62 @@ describe("Mobile native media and background presentation", () => {
 });
 
 describe("Mobile remote desktop system actions", () => {
+  const link = "joko://settings-link/providers?device=node-1&query=Pi";
+  function settingsFixture(controlling = true) {
+    const value = fixture(false, controlling);
+    value.capabilities.settingsNodeId = "node-1";
+    const openSettings = vi.fn<NonNullable<MobileRemoteDesktopTransport["openSettings"]>>(async (_host, _lease, _generation, link) => link);
+    const controller = new MobileRemoteDesktopController({ ...value.transport, openSettings },
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, link);
+    return { ...value, openSettings, controller };
+  }
+
+  it("keeps a task settings link inert until the user picks a matching desktop and explicitly opens the page", async () => {
+    vi.useFakeTimers();
+    const { controller, capabilities, host, start, openSettings, systemAction, lease } = settingsFixture();
+    await controller.open();
+    expect(controller.snapshot.status).toBe("select-host");
+    expect(start).not.toHaveBeenCalled();
+    capabilities.settingsNodeId = "node-2";
+    await controller.selectHost(host); await flushAsync();
+    expect(controller.snapshot.status).toBe("unsupported");
+    expect(start).not.toHaveBeenCalled();
+    capabilities.settingsNodeId = "node-1";
+    await controller.open(); await controller.selectHost(host); await flushAsync();
+    expect(start).toHaveBeenCalledOnce();
+    expect(openSettings).not.toHaveBeenCalled();
+    expect(await controller.openSettings()).toBe(true);
+    expect(openSettings).toHaveBeenCalledWith(host, lease.leaseId, 1n, link, expect.any(AbortSignal));
+    expect(systemAction).not.toHaveBeenCalled();
+    await controller.close();
+  });
+
+  it("rejects view-only, wrong-page and retired settings receipts without an automatic or system action retry", async () => {
+    vi.useFakeTimers();
+    const view = settingsFixture(false);
+    await view.controller.open(); await view.controller.selectHost(view.host); await flushAsync();
+    expect(await view.controller.openSettings()).toBe(false);
+    expect(view.openSettings).not.toHaveBeenCalled();
+    await view.controller.close();
+    const { controller, host, openSettings } = settingsFixture();
+    await controller.open(); await controller.selectHost(host); await flushAsync();
+    openSettings.mockResolvedValueOnce(link.replace("providers", "about"));
+    expect(await controller.openSettings()).toBe(false);
+    await controller.retrySystemAction();
+    expect(openSettings).toHaveBeenCalledOnce();
+    let finish!: (value: string) => void;
+    openSettings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = controller.openSettings(); await flushAsync();
+    expect(await controller.openSettings()).toBe(false);
+    controller.authorityChanged();
+    expect(openSettings.mock.calls.at(-1)?.[4]?.aborted).toBe(true);
+    finish(link);
+    expect(await pending).toBe(false);
+    await controller.retrySystemAction(); await vi.advanceTimersByTimeAsync(10_000);
+    expect(openSettings).toHaveBeenCalledTimes(2);
+    await controller.close();
+  });
+
   function systemFixture() {
     const value = fixture(false, true);
     value.host.platform = "linux";

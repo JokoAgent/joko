@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMobileMailLink } from "./MobileExtensionMailReader";
+import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -13,7 +14,7 @@ import { mobileImageGalleryDimensionsMatch } from "./mobile-image-gallery";
 import { decodeMobileBase64 } from "./mobile-image-annotation";
 import { mobileImageOutput, type MobileImageOutputSource } from "./mobile-image-output";
 import { inspectMobileImageOutputBytes } from "./mobile-image-output-format";
-import { splitRichAnswer } from "@joko/contracts";
+import { parseTaskSettingsLink, splitRichAnswer } from "@joko/contracts";
 import { MobileRichAnswer } from "./MobileRichAnswer";
 import { MobileRichAnswerMedia } from "./MobileRichAnswerMedia";
 import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
@@ -98,6 +99,7 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
     readonly retryPath?: (key: string) => void;
   }) {
   const previewMail = useMobileMailLink();
+  const taskSettings = useContext(MobileTaskSettingsLink);
   const previous = useRef<MobileMarkdownParseResult | null>(null);
   const parsed = useMemo(() => parseMobileMarkdownIncremental(text, previous.current), [text]);
   useEffect(() => { previous.current = parsed; }, [parsed]);
@@ -190,7 +192,10 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
     const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/(?:task|session|project)\/)/iu.test(inline.url);
     const pathCandidate = inline.type === "link" && !inline.bare && (openPath || retryPath) ? classifyChatPathLinkTarget(inline.url) : undefined;
     const attachment = inline.type === "link" && inline.url.startsWith("#joko-attachment-");
-    const actionablePath = attachment ? resolveGroupAttachment?.(inline.url) : inline.type !== "image"
+    const settings = inline.type === "link" && inline.url.startsWith("joko://settings-link/");
+    const actionablePath = settings
+      ? taskSettings && parseTaskSettingsLink(inline.url)?.deviceId === taskSettings.serverId ? () => taskSettings.open(inline.url) : undefined
+      : attachment ? resolveGroupAttachment?.(inline.url) : inline.type !== "image"
       ? openPath ?? (key && pathCandidate && retryPath ? () => retryPath(key) : undefined)
       : undefined;
     const codeReference = inline.type === "code" || inline.type === "link" && !inline.bare && pathCandidate
