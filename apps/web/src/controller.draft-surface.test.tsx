@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { emptySnapshot, type ComposerDraft, type ConnectionProfile, type SessionView } from "./model.js";
 
 vi.mock("./gateway.js", async original => ({ ...await original<typeof import("./gateway.js")>(),
@@ -25,7 +26,7 @@ async function mount(sessions: readonly SessionView[] = []) {
   const deleteSession = vi.fn<OrchestratorGateway["deleteSession"]>(), deleteSchedule = vi.fn<OrchestratorGateway["deleteSchedule"]>();
   const archiveSession = vi.fn<OrchestratorGateway["archiveSession"]>();
   vi.spyOn(LocalState, "open").mockResolvedValue({ readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision, discardDeletedSessionDrafts,
-    listProfiles: async () => [], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
+    taskTeams: emptyTaskTeams, listProfiles: async () => [], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
     readAuthKey: async () => "credential", saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
     mutatePreferences: async (run: (value: typeof DEFAULT_UI_PREFERENCES) => unknown) => run(DEFAULT_UI_PREFERENCES)

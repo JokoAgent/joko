@@ -10,6 +10,7 @@ import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, discoverOrchestratorNodesAt, GatewayError, probeOrchestratorOrigin,
   type GatewayCallbacks, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import { connectionEntryOwnerKey, readConnectionEntryDirectory, resolvePreparedConnection, verifyConnectionEntry,
   type SavedConnectionEntries } from "@joko/connection-transport/entries";
@@ -37,7 +38,7 @@ it("retains a cold offline inbox only for a saved unreachable owner and clears i
     state: "idle" as const, inboxSnoozeAllowed: true, updatedAt: 100, fastMode: false, permissionMode: "ask" as const, planMode: false };
   let caches = [machineCacheFromSnapshot(profile, { ...emptySnapshot(), revision: 1n, generation: 1n, sessions: [task] })];
   const readAuthKey = vi.fn(async () => "credential"), remove = vi.fn(async () => { caches = []; });
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [profile], listMachineCaches: async () => caches,
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [profile], listMachineCaches: async () => caches,
     readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey, deleteMachineCache: remove,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport } as unknown as LocalState);
   const probe = vi.mocked(probeOrchestratorOrigin);
@@ -87,7 +88,7 @@ it("keeps the prepared backup when a preferred entrance probe finishes after ret
   const verify = vi.mocked(verifyConnectionEntry).mockResolvedValue(undefined)
     .mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
     .mockImplementationOnce(() => new Promise<void>(resolve => { finishProbe = resolve; }));
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [profile], listMachineCaches: async () => [],
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [profile], listMachineCaches: async () => [],
     readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey: async () => "credential", saveProfile: async () => undefined,
     saveMachineCache: async () => undefined, readConnectionEntries: async () => saved,
     writeConnectionEntries: async (_profile: ConnectionProfile, next: SavedConnectionEntries) => { saved = next; },
@@ -152,7 +153,7 @@ it.each([
   const profiles = [source, automatic];
   const preferences = { ...DEFAULT_UI_PREFERENCES, automaticConnectionTarget: { kind: "profile" as const, profileId: automatic.id } };
   const readAuthKey = vi.fn(async (_profile: ConnectionProfile) => "credential");
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => profiles, listMachineCaches: async () => [],
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => profiles, listMachineCaches: async () => [],
     readPreferences: async () => preferences, readAuthKey, saveProfile: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport, saveMachineCache: async () => undefined
   } as unknown as LocalState);
@@ -208,7 +209,7 @@ it.each(["original node", "replacement node"] as const)("retries the saved node 
   const profile: ConnectionProfile = { id: "saved", serverId: "saved-node", deviceId: "device", name: "Saved", origin: "http://127.0.0.1:4391" };
   const readAuthKey = vi.fn(async () => "credential");
   // The explicit connection supplies the profile. Keep the initial directory empty so no background owner probes it.
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [], listMachineCaches: async () => [],
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [], listMachineCaches: async () => [],
     readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey, saveProfile: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport, saveMachineCache: async () => undefined
   } as unknown as LocalState);
@@ -279,7 +280,7 @@ it("keeps connection failures through fresh projections, restores on acceptance,
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => ({ serverId: profiles.find(profile => profile.origin === origin)!.serverId,
     displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: false }));
   const deleteAuthKey = vi.fn(async () => undefined);
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => profiles, listMachineCaches: async () => [], deleteAuthKey,
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => profiles, listMachineCaches: async () => [], deleteAuthKey,
     readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] }),
     readAuthKey: async () => "credential", saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport

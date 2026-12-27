@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { extensionBackgroundTaskForRoute, useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, GatewayError, probeOrchestratorOrigin, type GatewayCallbacks, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type MachineCacheView, type ModelPriceOverrideView, type ModelView } from "./model.js";
 import { registerCatalogNavigationLeave } from "./catalog-navigation-leave.js";
 import { ModelPriceOverrideDialog } from "./components/ModelPriceOverrideDialog.js";
@@ -349,7 +350,7 @@ async function mount(connectFirst = true, showPrice = false, showEditor = false,
   const deleteAuthKey = vi.fn(async (id: string) => { deletedKeys.add(id); });
   const probe = vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => identity([a, b, c].find(value => value.origin === origin)!));
   const auth = vi.fn(async (owner: ConnectionProfile) => deletedKeys.has(owner.id) ? undefined : "private-test-bearer");
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [a, b, c], listMachineCaches: async () => [],
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [a, b, c], listMachineCaches: async () => [],
     readPreferences: async () => preferences, readAuthKey: auth, saveProfile: async () => undefined, deleteProfile,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
     saveMachineCache, deleteMachineCache, deleteAuthKey,

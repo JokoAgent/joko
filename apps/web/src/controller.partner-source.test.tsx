@@ -8,6 +8,7 @@ import { rememberEndpointTransport, trustedEndpointPublicKey, trustedEndpointTra
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type PartnerProfileView } from "./model.js";
 import { partnerSourceKey } from "./partner-sources.js";
 
@@ -143,7 +144,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     if (origin === remote.origin) observe?.probe();
     return { serverId: origin === first.origin ? first.serverId : remote.serverId, displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: true };
   });
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, remote], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [first, remote], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
     readAuthKey: async (profile: ConnectionProfile) => { observe?.read(profile); return "private"; }, saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: observe?.load ?? LocalState.prototype.loadEndpointTransport,
     mutatePreferences: async (update: (value: typeof DEFAULT_UI_PREFERENCES) => typeof DEFAULT_UI_PREFERENCES) => update(DEFAULT_UI_PREFERENCES)

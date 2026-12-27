@@ -7,6 +7,7 @@ import { capabilityNames, PluginEngineAccountPoolSchema } from "@joko/contracts"
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { emptySnapshot, type ConnectionProfile, type ProviderRuntimeView, type SessionView, type UsageHistoryView } from "./model.js";
 import { desktopMenuBarRouteCurrent, desktopMenuBarSources, type DesktopMenuBarRoute } from "./desktop-menu-bar.js";
 
@@ -26,7 +27,7 @@ async function mount(connectedTaskGeneration = session.generation) {
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { capabilities: ["native.taskStatus", "native.menuBar"], window: {} } });
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => ({ serverId: origin === first.origin ? first.serverId : second.serverId,
     displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: false }));
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, second], listMachineCaches: async () => [],
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [first, second], listMachineCaches: async () => [],
     readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey: async () => "fixture-auth", saveProfile: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
     saveMachineCache: async () => undefined, deleteMachineCache: async () => undefined } as unknown as LocalState);

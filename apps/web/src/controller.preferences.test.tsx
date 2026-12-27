@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES, LocalState, type UiPreferences, type UiPreferencesMutation } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { publishAppearancePreferencesChange } from "./appearance-preference-sync.js";
 import { publishAppShortcutPreferencesChange } from "./app-shortcut-preference-sync.js";
 import { publishSessionNotificationPreferenceChange } from "./session-notification-preference-sync.js";
@@ -40,7 +41,7 @@ it("keeps font setters stable while rolling back before a queued mutation sample
     return Promise.resolve(stored);
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: async () => stored,
     mutatePreferences
@@ -94,7 +95,7 @@ it("keeps the system preference separate from the concrete effective locale", as
   vi.spyOn(window.navigator, "languages", "get").mockReturnValue(["ja-JP", "zh-Hant-TW", "en-US"]);
   let stored: UiPreferences = DEFAULT_UI_PREFERENCES;
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: async () => stored,
     mutatePreferences: async (mutation: UiPreferencesMutation) => {
@@ -171,7 +172,7 @@ it("admits only one stale cross-controller shortcut binding and resyncs the reje
   const createLocal = (): LocalState => {
     let initialRead = true;
     return {
-      listProfiles: async () => [],
+      taskTeams: emptyTaskTeams, listProfiles: async () => [],
       listMachineCaches: async () => [],
       readPreferences: vi.fn(async () => {
         if (initialRead) {
@@ -287,7 +288,7 @@ it("hot-converges every successful shortcut override operation without remountin
   let failFirstWindow = false;
   let secondWindowGate: Deferred<void> | undefined;
   const createLocal = (windowId: "first" | "second"): LocalState => ({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: vi.fn(async () => stored),
     mutatePreferences: vi.fn(async (mutation: UiPreferencesMutation) => {
@@ -419,7 +420,7 @@ it("jointly closes bootstrap hints and drops stale or retired shortcut reads", a
     return controlled === undefined ? Promise.resolve(DEFAULT_UI_PREFERENCES) : controlled.read();
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences
   } as unknown as LocalState);
@@ -523,7 +524,7 @@ it("closes session-notification bootstrap hints and drops failed, stale, or reti
     return controlled === undefined ? Promise.resolve(DEFAULT_UI_PREFERENCES) : controlled.read();
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences
   } as unknown as LocalState);
@@ -622,7 +623,7 @@ it("hot-converges session notifications after queued local preference mutations"
   let stored: UiPreferences = DEFAULT_UI_PREFERENCES;
   let secondWindowGate: Deferred<void> | undefined;
   const createLocal = (windowId: "first" | "second"): LocalState => ({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: vi.fn(async () => stored),
     mutatePreferences: vi.fn(async (mutation: UiPreferencesMutation) => {
@@ -744,7 +745,7 @@ it.each([
     return controlled === undefined ? Promise.resolve(DEFAULT_UI_PREFERENCES) : controlled.read();
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences
   } as unknown as LocalState);
@@ -886,7 +887,7 @@ it.each([
   let stored: UiPreferences = DEFAULT_UI_PREFERENCES;
   let secondWindowGate: Deferred<void> | undefined;
   const createLocal = (windowId: "first" | "second"): LocalState => ({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: vi.fn(async () => stored),
     mutatePreferences: vi.fn(async (mutation: UiPreferencesMutation) => {
@@ -958,7 +959,7 @@ it("waits for confirmed bootstrap preferences before applying native window zoom
     window: { setZoomFactor }
   } as unknown as JokoDesktopApi);
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences
   } as unknown as LocalState);
@@ -996,7 +997,7 @@ it("adopts durable appearance and bases zoom intent on the latest cross-controll
   let firstWindowGate: ReturnType<typeof deferred<void>> | undefined;
   let secondWindowGate: ReturnType<typeof deferred<void>> | undefined;
   const createLocal = (windowId: "first" | "second"): LocalState => ({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: vi.fn(async () => stored),
     mutatePreferences: vi.fn(async (mutation: UiPreferencesMutation) => {
@@ -1246,7 +1247,7 @@ it("reapplies the final confirmed zoom when receiver hints collapse to the commi
     return refresh.result.promise;
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences
   } as unknown as LocalState);
@@ -1302,7 +1303,7 @@ it("closes the bootstrap hint window and discards stale or retired appearance re
     return Promise.resolve(stored);
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences,
     mutatePreferences: async (mutation: UiPreferencesMutation) => {
@@ -1402,7 +1403,7 @@ it("publishes a client layout-reset occurrence only after durable Web reset succ
     return stored;
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [],
     listMachineCaches: async () => [],
     readPreferences: async () => stored,
     mutatePreferences

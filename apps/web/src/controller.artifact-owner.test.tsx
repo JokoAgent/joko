@@ -6,6 +6,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, discoverOrchestratorNodesAt, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState, type UiPreferences, type UiPreferencesMutation } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { emptySnapshot, type AppSnapshot, type BrowserSettingsView, type SessionView, type TimelineItemView, type ConnectionProfile } from "./model.js";
 import { registerWorkspaceHtmlPreviewSurface } from "./workspace-html-auto-reload.js";
 import { persistentWebSecretEncryptionAvailable } from "./web-crypto.js";
@@ -36,7 +37,7 @@ it("retires anonymous discovery when an explicit connection begins and rejects i
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.mocked(persistentWebSecretEncryptionAvailable).mockResolvedValue(false);
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [], listMachineCaches: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [], listMachineCaches: async () => [],
     readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] }),
     readAuthKey: async () => "test-key", saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport
@@ -105,7 +106,7 @@ it("keeps resource and auxiliary operations bound to the controller snapshot's g
   vi.spyOn(LocalState, "open").mockResolvedValue({
     readDraft, saveDraft, readDraftSnapshot, saveDraftIfRevision, ...newDraftCalls,
     stageTaskInput, markTaskInputIssued, finishTaskInput,
-    listProfiles: async () => [], listMachineCaches: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [], listMachineCaches: async () => [],
     readPreferences: async () => storedPreferences,
     readAuthKey: async () => "test-key", saveProfile: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
@@ -697,7 +698,7 @@ it("retains a message deep-link target while connecting its saved machine", asyn
   ]);
   const preferences: UiPreferences = { ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] };
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [first, second],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [first, second],
     listMachineCaches: async () => [],
     readPreferences: async () => preferences,
     readAuthKey: async () => "test-key",
@@ -782,7 +783,7 @@ it.each([undefined, { messageId: "searched-message", messageEventId: "searched-e
     [second.id, { ...emptySnapshot(), revision: 2n, sessions: [session("stale-task", 2)] }]
   ]);
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [first, second],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [first, second],
     listMachineCaches: async () => [],
     readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] }),
     readAuthKey: async () => "test-key",
@@ -860,7 +861,7 @@ it.each(["remote task", "machine menu"] as const)("keeps the old qualified route
   const requests: string[] = [];
   const saveProfile = vi.fn(async (owner: ConnectionProfile) => { if (owner.id === second.id) await saveGate; });
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => [first, second], listMachineCaches: async () => [],
+    taskTeams: emptyTaskTeams, listProfiles: async () => [first, second], listMachineCaches: async () => [],
     readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] }),
     readAuthKey: async () => "test-key", loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
     saveProfile, saveMachineCache: async () => undefined, deleteMachineCache: async () => undefined

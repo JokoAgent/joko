@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type GatewayCallbacks, type OrchestratorGateway } from "./gateway.js";
 import { LocalState, DEFAULT_UI_PREFERENCES } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { emptySnapshot, type ConnectionProfile, type SessionView } from "./model.js";
 import { nativeTaskStatusProfileKey } from "./native-task-status-projection.js";
 
@@ -23,7 +24,7 @@ it("keeps live activity independent from task scope, offline caches and optimist
   const preferences = { ...DEFAULT_UI_PREFERENCES, machineSelection: [first.id] };
   let savedSecond = second;
   const deleteProfile = vi.fn(async () => undefined);
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, savedSecond], listMachineCaches: async () => [], readPreferences: async () => preferences,
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [first, savedSecond], listMachineCaches: async () => [], readPreferences: async () => preferences,
     readAuthKey: async () => "fixture-auth", saveMachineCache: async () => undefined, deleteProfile,
     withConnectionEntryLock: async <T,>(_profileId: string, action: () => Promise<T>): Promise<T> => action(),
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,

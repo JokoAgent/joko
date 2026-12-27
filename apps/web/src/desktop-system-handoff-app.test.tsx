@@ -12,6 +12,7 @@ import { OfflineInboxJournal, offlineInboxOwner } from "@joko/contracts";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS } from "./components/Sidebar.js";
 import { useAppController, type AppController, type ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { addSessionSplit, writeSessionSplitLayout } from "./session-split-layout.js";
 import { workspaceDocumentController } from "./workspace-document-controller.js";
 import { registerWorkspaceDocumentLeaveGate } from "./workspace-document-lifecycle.js";
@@ -2300,7 +2301,7 @@ describe("Desktop system handoff App boundary", () => {
 
   it("rechecks the real controller navigation owner after its asynchronous leave gate", async () => {
     vi.spyOn(LocalState, "open").mockResolvedValue({
-      listProfiles: async () => [],
+      taskTeams: emptyTaskTeams, listProfiles: async () => [],
       listMachineCaches: async () => [],
       readPreferences: async () => DEFAULT_UI_PREFERENCES
     } as unknown as LocalState);
@@ -2361,7 +2362,7 @@ describe("Desktop system handoff App boundary", () => {
 
   it("restores the exact prior hash when a same-route handoff is retired before hashchange", async () => {
     vi.spyOn(LocalState, "open").mockResolvedValue({
-      listProfiles: async () => [],
+      taskTeams: emptyTaskTeams, listProfiles: async () => [],
       listMachineCaches: async () => [],
       readPreferences: async () => DEFAULT_UI_PREFERENCES
     } as unknown as LocalState);

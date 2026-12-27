@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type GatewayCallbacks, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
+import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { remoteMachineProfileKey } from "./machine-federation.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type SessionMessageSearchMatchView, type SessionMessageSearchResultView } from "./model.js";
 
@@ -39,7 +40,7 @@ it("keeps failures distinct from empty pages and drops outcomes from retired rem
     displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: false
   }));
   vi.spyOn(LocalState, "open").mockResolvedValue({
-    listProfiles: async () => profiles,
+    taskTeams: emptyTaskTeams, listProfiles: async () => profiles,
     listMachineCaches: async () => [],
     readPreferences: async () => DEFAULT_UI_PREFERENCES,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
