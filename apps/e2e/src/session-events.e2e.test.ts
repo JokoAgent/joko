@@ -1225,14 +1225,25 @@ describe("session host, durable events, and reconnect semantics", () => {
     await selectedTab.focus();
     await page.keyboard.press(`${mod}+Shift+KeyK`);
     await search.fill("milestones");
-    await palette.locator('[data-task-status="active"][aria-pressed="true"]').waitFor();
+    // The pressed tab alone does not prove that the current authenticated source contributes its rows.
+    // Wait for this query's counters AND the corresponding rows in the same render.
+    const resultState = () => palette.evaluate(element => ({
+      query: element.querySelector<HTMLInputElement>('[role="combobox"]')?.value,
+      counts: Array.from(element.querySelectorAll("[data-task-status] small"), node => node.textContent),
+      selected: element.querySelector('[data-task-status][aria-pressed="true"]')?.getAttribute("data-task-status"),
+      titles: Array.from(element.querySelectorAll("[data-task-option] strong"), node => node.textContent).sort()
+    }));
+    const filter = { query: "milestones", counts: ["2", "1", "3"] };
+    await expect.poll(resultState).toEqual({ ...filter, selected: "active", titles: [title, title] });
     expect(await palette.locator("[data-task-option]").count()).toBe(2);
     await search.press(`${mod}+ArrowRight`);
     await palette.locator('[data-task-status="archived"][aria-pressed="true"]').waitFor();
     await palette.locator("[data-task-option]").getByText("Milestones history", { exact: true }).waitFor();
+    expect(await resultState()).toEqual({ ...filter, selected: "archived", titles: ["Milestones history"] });
     expect(await palette.locator("[data-task-option]").count()).toBe(1);
     expect(await palette.locator("[data-command-id], [data-project-option]").count()).toBe(0);
     await palette.locator('[data-task-status="all"]').click();
+    await expect.poll(resultState).toEqual({ ...filter, selected: "all", titles: ["Milestones history", title, title] });
     expect(await palette.locator("[data-task-option]").count()).toBe(3);
     await palette.locator('[data-task-status="active"]').click();
     await search.fill("@Release planning");

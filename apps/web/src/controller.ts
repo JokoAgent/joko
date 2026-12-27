@@ -2557,11 +2557,18 @@ export function useAppController(): AppController {
       transient.disconnect();
     }
     assertCurrent();
+    // A background directory read may finish after this profile became the primary
+    // gateway. Its earlier snapshot cannot replace the primary's cache or presence.
+    const connected = activeProfileRef.current;
+    if (connected?.id === profile.id && connectionStateRef.current === "connected") {
+      assertSavedConnectionOwner(profile, connected);
+      return snapshotRef.current;
+    }
     if (captured === undefined) throw new Error("The machine returned no authoritative task snapshot.");
     const cache = machineCacheFromSnapshot(profile, captured);
     await local.saveMachineCache(cache);
     assertCurrent();
-    setState((value) => current() ? ({
+    setState((value) => current() && !(value.activeProfile?.id === profile.id && value.connectionState === "connected") ? ({
       ...value,
       machineCaches: upsertMachineCache(value.machineCaches, cache),
       machinePresenceByProfile: { ...value.machinePresenceByProfile, [profile.id]: "online" }
@@ -2588,7 +2595,7 @@ export function useAppController(): AppController {
             ...Object.fromEntries(profiles.map((profile) => [
               profile.id,
               machineCacheRevoked(profile) ? "accessDenied"
-                : profile.id === active?.id && connectionStateRef.current === "connected" ? "current" : "checking"
+                : profile.id === current.activeProfile?.id && current.connectionState === "connected" ? "current" : "checking"
             ] as const))
           }
         }));
@@ -2596,7 +2603,10 @@ export function useAppController(): AppController {
       const local = requireLocal(localRef.current);
       const results = await Promise.all([...owners.values()].map(async ({ profile, authority }): Promise<readonly [string, MachinePresenceView] | undefined> => {
         if (machineCacheRevoked(profile)) return [profile.id, "accessDenied"];
-        if (profile.id === active?.id && connectionStateRef.current === "connected") return [profile.id, "current"];
+        if (profile.id === active?.id) {
+          if (connectionStateRef.current === "connected") return [profile.id, "current"];
+          if (connectionStateRef.current === "connecting") return undefined;
+        }
         const liveBinding = remoteMachineGatewaysRef.current.get(profile.id);
         if (!manual && liveBinding?.connected && liveBinding.profileKey === remoteMachineProfileKey(profile)) {
           return [profile.id, "online"];
@@ -2655,7 +2665,12 @@ export function useAppController(): AppController {
           ...Object.fromEntries(results.flatMap((entry): ReadonlyArray<readonly [string, MachinePresenceView]> => {
             if (entry === undefined) return [];
             const owner = owners.get(entry[0]);
-            return owner !== undefined && currentMachineCacheOwner(owner.profile, owner.authority) ? [entry] : [];
+            if (!owner || !currentMachineCacheOwner(owner.profile, owner.authority)) return [];
+            // Only the active authenticated gateway can publish "current". A refresh
+            // cannot demote it or restore a former owner after a switch.
+            const primary = current.activeProfile?.id === entry[0] && current.connectionState === "connected";
+            if (entry[1] === "current" && !primary || primary && (entry[1] === "online" || entry[1] === "offline")) return [];
+            return [entry];
           }))
         }
       }));

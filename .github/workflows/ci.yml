@@ -419,6 +419,7 @@ jobs:
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/GlobalCommandPalette.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.catalog-node.test.tsx -t 'active machine current|already authorized machine refresh'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/session-events.e2e.test.ts -t 'edits a draft and activates the original task using the persisted Vim preference'
       - name: Verify sidebar retry and reuse of a live paired task connection in Chromium
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}

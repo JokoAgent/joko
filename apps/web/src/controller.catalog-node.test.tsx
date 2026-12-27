@@ -172,6 +172,26 @@ it("preserves the current catalog when the other node is offline and rejects an 
   expect(view.app()!.state.activeProfile?.id).toBe(a.id);
 });
 
+it("keeps the active machine current when an older directory probe finishes after adoption", async () => {
+  const view = await mount();
+  await act(async () => view.app()!.refreshMachines());
+  const started = deferred(), finish = deferred();
+  view.holdRefresh(b.id, async () => { started.resolve(); await finish.promise; });
+  let refresh!: Promise<void>;
+  await act(async () => { refresh = view.app()!.refreshMachines(); await started.promise; });
+  await act(async () => { await view.app()!.connect(b); });
+  expect(view.app()!.state.activeProfile?.id).toBe(b.id);
+  expect(view.app()!.state.machinePresenceByProfile[b.id]).toBe("current");
+  const original = view.caches.get(b.id);
+  const writes = () => view.saveMachineCache.mock.calls.filter(([cache]) => cache.profileId === b.id).length;
+  const before = writes();
+  await act(async () => { finish.resolve(); await refresh; });
+  expect(view.app()!.state.machinePresenceByProfile[b.id]).toBe("current");
+  expect(view.app()!.state.machinePresenceByProfile[a.id]).not.toBe("current");
+  expect(view.caches.get(b.id)).toBe(original);
+  expect(writes()).toBe(before);
+});
+
 it("keeps an already authorized machine refresh retired after the live connection rejects its credential", async () => {
   const view = await mount();
   await act(async () => view.app()!.refreshMachines());
