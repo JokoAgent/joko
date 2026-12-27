@@ -265,6 +265,16 @@ describe("RemoteHostRegistry owner-private catalog", () => {
       let host = registry.create({ targetId, id, hostname: "computer.local", user: "fixture", source: "manual",
         displayName: "Studio", authenticationMode: "node_key", nodeKey });
       host = store.pinRemoteHostTrust({ ownerId: "owner-a", targetId, id, expectedRevision: host.revision, ...pin });
+      if (targetId === "target-a") {
+        const ordinary = { connect: vi.fn(async () => { throw new Error("ordinary connection"); }) };
+        const legacy = { ...host, hostname: "198.19.0.5" };
+        const route = pairedSshConnector(store, { connectPaired }, connector, legacy, ordinary);
+        await expect(route.connect({ hostname: legacy.hostname, user: host.user, port: host.port, nodeKey,
+          signal: new AbortController().signal, verifyHostKey: vi.fn(), onAuthenticating: vi.fn() }))
+          .rejects.toThrow("Refresh paired SSH access.");
+        expect(ordinary.connect).not.toHaveBeenCalled();
+        expect(connectPaired).not.toHaveBeenCalled();
+      }
       const binding = { projectId: targetId, expectedHostRevision: host.revision, hostname: host.hostname, user: host.user, port: host.port,
         hostKey: pin, fingerprint: pub.fingerprint, targetName: "Studio" };
       await expect(prepare({ operation: { case: "activate", value: { ...binding, user: "other" } } })).rejects.toThrow("verified SSH endpoint");
@@ -284,6 +294,10 @@ describe("RemoteHostRegistry owner-private catalog", () => {
         const relocate = { ...binding, expectedHostRevision: idle.revision, expectedProjectRevision: store.getTarget(targetId).revision,
           hostname: "new.local", port: 2222 };
         const move = (patch: Partial<typeof relocate> = {}) => prepare({ operation: { case: "relocate", value: { ...relocate, ...patch } } });
+        await expect(move({ hostname: "198.18.1.1" })).rejects.toThrow("paired SSH address");
+        await expect(prepare({ operation: { case: "activate", value: { ...binding, hostname: "2001:2::7" } } }))
+          .rejects.toThrow("paired SSH address");
+        expect(registry.get(targetId, id)).toEqual(idle);
         await expect(move({ expectedProjectRevision: 0n })).rejects.toThrow("original project");
         await expect(move({ hostKey: { ...pin, fingerprint: sshHostKeyFingerprint(Buffer.from("other")) } })).rejects.toThrow("original paired");
         const alias = registry.create({ targetId: "target-b", id: "in-use", hostname: "new.local", port: 2222,

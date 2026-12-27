@@ -3,6 +3,7 @@ import { createConnection, isIP } from "node:net";
 import { hostname, networkInterfaces, userInfo } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { readRegularFileSnapshot } from "@joko/device-peer/private-files";
+import { deviceSshAddresses } from "@joko/contracts";
 import { sshPublicKeyIdentity } from "@joko/remote-ssh";
 
 export interface SshEndpoint {
@@ -21,16 +22,11 @@ interface LocalNetwork {
 }
 
 function addressList(network: LocalNetwork): string[] {
-  const v4: string[] = [], v6: string[] = [];
-  for (const { address, internal } of network.addresses) {
-    if (internal || address.includes("%")) continue;
-    if (isIP(address) === 4 && !/^(?:127\.|169\.254\.|0\.)/u.test(address)) v4.push(address);
-    if (isIP(address) === 6 && !/^::(?:1|ffff:.*)?$/iu.test(address)
-      && !/^(?:fe[89ab]|ff)/iu.test(address)) v6.push(address);
-  }
+  const candidates = network.addresses.filter(({ address, internal }) =>
+    !internal && !address.includes("%") && isIP(address) !== 0).map(({ address }) => address);
   const short = network.computer.split(".")[0] ?? "";
-  if (network.platform === "darwin" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(short)) v4.push(short + ".local");
-  return [...new Set([...v4, ...v6])].slice(0, 8);
+  if (network.platform === "darwin" && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(short)) candidates.push(short + ".local");
+  return deviceSshAddresses(candidates).slice(0, 8);
 }
 
 async function read(path: string): Promise<string> {

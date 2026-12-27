@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { ChangeDeviceSshAccessRequestSchema, DeviceSshAccessSchema, type DeviceSshAccess } from "@joko/contracts";
+import { deviceSshAddresses, ChangeDeviceSshAccessRequestSchema, DeviceSshAccessSchema, type DeviceSshAccess } from "@joko/contracts";
 import type { Translator } from "./types.js";
 import { Button, SwitchControl } from "./ui.js";
 import "./ssh-key-settings.css";
@@ -54,6 +54,7 @@ export function DeviceSshSettings({ remoteControlEnabled, t }: {
   };
   const enabled = remoteControlEnabled && settings?.remoteControlEnabled;
   const endpoint = settings?.endpoint;
+  const addresses = deviceSshAddresses(endpoint?.addresses ?? []);
   return <>
     {error && <div className="setting-row">
       <span role="alert">{t("settings.deviceSsh.error")}</span>
@@ -97,7 +98,7 @@ export function DeviceSshSettings({ remoteControlEnabled, t }: {
             <strong>{t("settings.deviceSsh.paired")}</strong><span>{t("settings.deviceSsh.pairedBody")}</span>
             {!endpoint?.reachable && <span role="status">{t("settings.deviceSsh.stopped")}</span>}
             {endpoint && <span>{t("settings.deviceSsh.endpoint", { user: endpoint.user, port: String(endpoint.port) })}</span>}
-            {endpoint?.addresses.length ? <span>{endpoint.addresses.join(" · ")}</span> : null}
+            {addresses.length ? <span>{addresses.join(" · ")}</span> : null}
             {endpoint?.hostKeys.length ? endpoint.hostKeys.map(pin =>
               <span className="ssh-key-fingerprint" key={pin.fingerprint}>{pin.algorithm} · {pin.fingerprint}</span>
             ) : <span>{t("settings.deviceSsh.noPins")}</span>}

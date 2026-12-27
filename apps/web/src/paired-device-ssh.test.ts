@@ -94,6 +94,16 @@ function fixture() {
 }
 
 describe("paired computer SSH enrollment", () => {
+  it.each(["198.18.1.1", "198.19.255.255", "2001:2::1", "2001:0002:0000:1:2:3:4:5",
+    "::ffff:198.19.3.4", "0:0:0:0:0:FFFF:C612:3456"])("rejects a stale paired SSH candidate %s before preparing a key", async address => {
+    const f = fixture();
+    f.review.grant.endpoint!.addresses.unshift(address);
+    await expect(connectPairedSsh(f.review, { ...f.selection, address })).rejects.toMatchObject({ reason: "unavailable" });
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.selection.prepare).not.toHaveBeenCalled();
+    expect(f.events).toEqual([]);
+  });
+
   it("pins the reviewed host first, enrolls only the public key and reuses the saved identity on retry", async () => {
     const f = fixture();
     const host = await connectPairedSsh(f.review, f.selection);
@@ -109,6 +119,7 @@ describe("paired computer SSH enrollment", () => {
 
   it("sends a one-use route to the private Desktop only after enrollment without storing it in the project", async () => {
     const f = fixture();
+    f.review.grant.endpoint!.addresses = ["198.18.1.1"];
     const ticket = "T".repeat(43);
     const tunnel = vi.fn(async () => ticket);
     const review = { ...f.review, session: { ...f.review.session, tunnel, source: {

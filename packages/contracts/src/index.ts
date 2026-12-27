@@ -64,6 +64,7 @@ export * from "./gen/joko/v1/device_authorization_pb.js";
 export * from "./gen/joko/v1/contact_pb.js";
 export * from "./gen/joko/v1/device_peer_pb.js";
 export * from "./gen/joko/v1/device_ssh_pb.js";
+export * from "./device-ssh-address.js";
 export * from "./gen/joko/v1/device_terminal_pb.js";
 export * from "./gen/joko/v1/hosted_agent_pb.js";
 export * from "./gen/joko/v1/local_agent_pb.js";

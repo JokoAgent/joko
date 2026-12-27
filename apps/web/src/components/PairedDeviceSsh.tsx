@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type JSX } from "react";
-import type { DeviceSshGrant } from "@joko/contracts";
+import { deviceSshAddresses, type DeviceSshGrant } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import { PairedSshError, pairedHostId, pairedTunnelHost, connectPairedSsh, withdrawPairedSsh,
   type PairedSshApi, type PairedSshReview } from "../paired-device-ssh.js";
@@ -55,7 +55,7 @@ export function PairedDeviceSsh({ api, controller, target, hosts, signal, t }: {
         if (!current()) return;
         const previous = hosts.find(host => host.id === pairedHostId(session.source, snapshot.targetDeviceId));
         const fallback = pairedTunnelHost(session, snapshot);
-        const addresses = snapshot.endpoint?.addresses ?? [];
+        const addresses = deviceSshAddresses(snapshot.endpoint?.addresses ?? []);
         const keys = snapshot.endpoint?.hostKeys ?? [];
         const trusted = keys.find(key => key.algorithm === previous?.trust?.algorithm && key.fingerprint === previous.trust.sha256Fingerprint);
         setReview({ session, grant: snapshot, hosts: controller, signal: request, target, reviewedHost: previous ?? null });
@@ -120,7 +120,7 @@ export function PairedDeviceSsh({ api, controller, target, hosts, signal, t }: {
         <label className="field">
           <span>{t("settings.deviceSsh.endpoint", { user: endpoint.user, port: String(endpoint.port) })}</span>
           <SelectControl value={address} disabled={busy} onChange={event => setAddress(event.currentTarget.value)}>
-            {endpoint.addresses.map(host => <option key={host} value={host}>{host}</option>)}
+            {deviceSshAddresses(endpoint.addresses).map(host => <option key={host} value={host}>{host}</option>)}
             {tunnel && <option value={tunnel}>{t("settings.pairedSsh.tunnel")}</option>}
           </SelectControl>
         </label>

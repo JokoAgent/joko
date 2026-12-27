@@ -83,22 +83,27 @@ it("reviews a paired computer without enrolling and confirms only an explicit wi
   expect(document.body.textContent).not.toContain(fingerprint);
 });
 
-it("restores the original paired address and pin despite a reordered announcement", async () => {
+it.each(["studio.local", "198.19.1.2"])("restores only a usable paired address and pin despite a reordered announcement for %s", async previous => {
   const fixture = await mountSettings({ strict: true });
   const source = { id: "paired", name: "Named device", deviceId: "controller", origin: "https://example.test", serverId: "peer" };
   const fingerprint = "SHA256:" + "H".repeat(43);
   const grant = create(DeviceSshGrantSchema, { controllerDeviceId: source.deviceId, targetDeviceId: "studio", targetName: "Studio",
-    authority: "approval", endpoint: { reachable: true, addresses: ["new.local", "studio.local"], port: 2222, user: "fixture",
+    authority: "approval", endpoint: { reachable: true, addresses: ["198.19.1.2", "2001:2::a", "new.local", "studio.local"], port: 2222, user: "fixture",
       hostKeys: [{ algorithm: "ssh-rsa", fingerprint: "SHA256:" + "B".repeat(43) }, { algorithm: "ssh-ed25519", fingerprint }] } });
   const request = vi.fn(async () => grant);
   await fixture.render({ ...fixture.controller, pairedSsh: { sources: [source], localDeviceId: "local", open: () => ({
     source, request, assertCurrent: vi.fn()
   }) } });
-  await fixture.publish([{ ...host(), id: pairedHostId(source, "studio"), hostname: "studio.local", port: 2222,
+  await fixture.publish([{ ...host(), id: pairedHostId(source, "studio"), hostname: previous, port: 2222,
     trust: { algorithm: "ssh-ed25519", sha256Fingerprint: fingerprint, pinnedAt: 1 } }]);
   await act(async () => button("Review access").click());
   const selected = Array.from(document.querySelectorAll("select"), item => item.value);
-  expect(selected).toEqual(expect.arrayContaining(["studio.local", fingerprint]));
+  const usable = previous === "studio.local";
+  expect(selected).toEqual(expect.arrayContaining([usable ? "studio.local" : "new.local", fingerprint]));
+  const options = Array.from(document.querySelectorAll("option"), item => item.value);
+  expect(options).not.toContain("198.19.1.2");
+  expect(options).not.toContain("2001:2::a");
+  if (!usable) expect(document.body.textContent).toContain("saved address (198.19.1.2");
   expect(document.body.textContent).not.toContain("saved address (studio.local");
   expect(request).toHaveBeenCalledOnce();
 });

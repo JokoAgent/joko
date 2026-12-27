@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { endpointOrigin, normalizeEndpointPublicKey } from "@joko/connection-transport/node";
 import type { SshDial } from "./device-ssh-dials.js";
-import type { PrepareDeviceSshIdentityRequest } from "@joko/contracts";
+import { deviceSshAddressAllowed, type PrepareDeviceSshIdentityRequest } from "@joko/contracts";
 import { RemoteSshError, SshKeyError, type SshKeyManager, type AgentAuthConnectorPort,
   type ResolvedAgentAuthConnectorPort } from "@joko/remote-ssh";
 import type { OperationalStore, RemoteHostRecord } from "@joko/store";
@@ -58,6 +58,7 @@ function rememberName(store: OperationalStore, binding: Binding, key: string, ho
 
 export function refreshPairedSshName(store: OperationalStore, host: RemoteHostRecord): RemoteHostRecord {
   if (!host.nodeKey?.id.startsWith("joko-device-") || !["failed", "disconnected"].includes(host.status.state)) return host;
+  if (!deviceSshAddressAllowed(host.hostname)) return host;
   const key = digest([host.targetId, host.id]);
   const label = store.findSetting<Label>("service", LABELS, key)?.value;
   if (!label || label.createdAt !== host.createdAt || label.published !== host.displayName || label.published === label.desired) return host;
@@ -78,6 +79,9 @@ export function pairedSshConnector(
   if (!host.nodeKey?.id.startsWith("joko-device-")) return ordinary;
   const key = digest([host.targetId, host.id]);
   return { connect: async request => {
+    if (!deviceSshAddressAllowed(host.hostname) || !deviceSshAddressAllowed(request.hostname)) {
+      throw new RemoteSshError("NODE_KEY_CHANGED", "Refresh paired SSH access.", false);
+    }
     const saved = store.findSetting<Binding>("service", HOSTS, key);
     if (!saved || saved.value.keyId !== request.nodeKey?.id) return ordinary.connect(request);
     const binding = saved.value;
@@ -164,6 +168,7 @@ export async function prepareDeviceSshIdentity(
       return withdraw(store, hosts, owner, fingerprint, check);
     }
     const selected = input.operation.value;
+    if (!deviceSshAddressAllowed(selected.hostname)) throw new ConnectError("Refresh the paired SSH address.", Code.Aborted);
     const hostId = "device-" + digest(parts.slice(1)).slice(0, 24);
     const host = hosts.get(selected.projectId, hostId);
     if (input.operation.case === "relocate") {

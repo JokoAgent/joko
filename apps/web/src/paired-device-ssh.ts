@@ -1,5 +1,5 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { PrepareDeviceSshIdentityRequestSchema, PrepareDeviceSshIdentityResponseSchema,
+import { deviceSshAddressAllowed, PrepareDeviceSshIdentityRequestSchema, PrepareDeviceSshIdentityResponseSchema,
   type DeviceSshGrant, type DeviceSshHostKey } from "@joko/contracts";
 import type { ConnectionProfile, OperationApi, RemoteHostView, TargetView } from "./model.js";
 import { randomUuid, sha256HexSync } from "./web-crypto.js";
@@ -57,7 +57,7 @@ function checkGrant(session: PairedSshSession, original: DeviceSshGrant, receipt
 function checkEndpoint(session: PairedSshSession, grant: DeviceSshGrant, address: string, pin: DeviceSshHostKey) {
   const endpoint = grant.endpoint;
   if (!endpoint?.reachable || (!endpoint.addresses.includes(address) && address !== pairedTunnelHost(session, grant)) || endpoint.port < 1 || endpoint.port > 65535
-    || !/^\w[\w.-]{0,63}$/u.test(endpoint.user) || !/^[a-zA-Z0-9:][a-zA-Z0-9:.-]{0,252}$/u.test(address)
+    || !/^\w[\w.-]{0,63}$/u.test(endpoint.user) || !deviceSshAddressAllowed(address)
     || !fingerprint.test(pin.fingerprint) || !/^(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa)$/u.test(pin.algorithm)
     || !endpoint.hostKeys.some(key => key.algorithm === pin.algorithm && key.fingerprint === pin.fingerprint)) {
     throw new PairedSshError("unavailable");

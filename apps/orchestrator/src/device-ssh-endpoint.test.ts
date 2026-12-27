@@ -35,6 +35,19 @@ describe("local Desktop SSH endpoint", () => {
     expect(JSON.stringify(endpoint)).not.toContain(publicKey);
   });
 
+  it("filters benchmark and non-unicast SSH addresses before ranking and limiting the local announcement", async () => {
+    const dir = await makeTestDirectory(join(tmpdir(), "joko-sshd-"));
+    const addresses = [
+      "198.18.0.0", "198.19.255.255", "2001:2::", "2001:0002:0000:abcd:0:1:0:f",
+      "::ffff:198.18.2.3", "0:0:0:0:0:ffff:c613:34", "0:0:0:0:0:0:0:1", "ff01::2", "224.1.1.1", "255.255.255.255",
+      "100.64.0.1", "192.168.1.2", "100.127.255.254", "10.0.0.1", "198.17.255.255", "198.20.0.0", "198.20.0.0",
+      "2001:2:1::1", "fd11::2"
+    ].map(address => ({ address, internal: false }));
+    const result = await readSshEndpoint(dir, { ...network, addresses }, async () => true);
+    expect(result?.addresses).toEqual(["198.17.255.255", "198.20.0.0", "192.168.1.2", "10.0.0.1",
+      "100.64.0.1", "100.127.255.254", "studio.local", "2001:2:1::1"]);
+  });
+
   it("ignores per-user ports, unsafe includes and oversized public files", async () => {
     const parent = await makeTestDirectory(join(tmpdir(), "joko-sshd-"));
     const dir = join(parent, "etc");
