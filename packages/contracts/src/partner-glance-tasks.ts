@@ -5,7 +5,7 @@ import type { PartnerTaskGroup } from "./gen/joko/v1/partner_pb.js";
 import { RoutineDefinitionSchema } from "./gen/joko/v1/partner_routine_pb.js";
 import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
 import { partnerAutonomyMessages, type PartnerAutonomyApi } from "./partner-autonomy.js";
-import { classifyTaskInbox, taskInboxSections, taskSnoozeDeadline } from "./task-inbox.js";
+import { classifyTaskInbox, taskInboxSections, taskInboxWakeAt, taskSnoozeDeadline } from "./task-inbox.js";
 
 export const partnerGlanceSections = [...taskInboxSections, "recent"] as const;
 export type PartnerGlanceSection = typeof partnerGlanceSections[number];
@@ -30,6 +30,7 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
   const active: { row: PartnerGlanceRow; rank: number; activityAt: number }[] = [];
   const byId = new Map<string, T | undefined>(), matched = new Map<PartnerGlanceRow, T>();
   for (const task of sessions) byId.set(id(task), byId.has(id(task)) ? undefined : task);
+  let nextWake = Infinity;
   for (const row of rows) {
     const task = byId.get(row.sessionId), local = task === undefined ? undefined : facts(task);
     if (!row.sessionId || !row.targetId || row.generation < 1n || !local || task === undefined
@@ -39,6 +40,7 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
       continue;
     }
     matched.set(row, task);
+    nextWake = Math.min(nextWake, taskInboxWakeAt(local, now));
     const awaiting = local.awaiting || row.phase === PartnerGlancePhase.WAITING_PERMISSION
       || row.phase === PartnerGlancePhase.WAITING_ANSWER || row.phase === PartnerGlancePhase.ERRORED;
     const running = row.online && (local.running || row.phase === PartnerGlancePhase.RUNNING || row.phase === PartnerGlancePhase.USAGE_LIMIT);
@@ -53,7 +55,7 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
   grouped.snoozed.sort((a, b) => a.deadline - b.deadline);
   // A room may combine multiple owners' pages. Rank before truncating the sidebar preview.
   const sidebar = active.sort((a, b) => a.rank - b.rank || b.activityAt - a.activityAt).map(item => item.row);
-  return { grouped, matched, sidebar };
+  return { grouped, matched, sidebar, nextWake: Number.isFinite(nextWake) ? nextWake : undefined };
 }
 
 // A stale continuation must invalidate the entire observation. Mixing pages

@@ -1,3 +1,4 @@
+import { inboxAutoRunHoldUntil } from "../task-inbox-auto-run.js";
 import { createHash, randomUUID } from "node:crypto";
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { classifyTaskInbox, EntityKind, OperationMutationSchema, QueueDeliveryMode, QueueEdge, type OperationMutation } from "@joko/contracts";
@@ -71,7 +72,7 @@ export function createRealtimeTaskControls(options: {
         const awaiting = run?.descriptor.state === "waiting" || task.attention?.unread === true && task.attention.kind === "error"
           || store.listInteractions({ sessionId: task.id, status: "open", limit: 1 }).length > 0;
         const running = run?.descriptor.state === "running" || run?.descriptor.state === "retrying";
-        const section = classifyTaskInbox({ ...task, awaiting, running,
+        const section = classifyTaskInbox({ ...task, inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), awaiting, running,
           unread: task.attention?.unread === true || store.unreadScheduleRunsForSession(task.id, now).length > 0,
           subscribed: followed.has(task.id) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId),
           teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate"

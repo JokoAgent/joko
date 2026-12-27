@@ -1,3 +1,4 @@
+import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
 import { taskInboxRetention } from "./task-inbox-completion.js";
 import { classifyTaskInbox, taskSnoozeDeadline } from "@joko/contracts";
 import { isInternalContinuation, redactSecrets } from "@joko/core";
@@ -210,7 +211,7 @@ export function listHistoryTasks(
     const attention = waiting || errored || unread;
     const following = followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId);
     const inboxCompletion = taskInboxRetention(store, task);
-    const section = classifyTaskInbox({ ...task, inboxCompletion, awaiting: waiting || errored, running, unread, subscribed: following,
+    const section = classifyTaskInbox({ ...task, inboxAutoRunHoldUntil: inboxAutoRunHoldUntil(store, task, now), inboxCompletion, awaiting: waiting || errored, running, unread, subscribed: following,
       teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate" }, now) ?? null;
     if (section) counts[section]++;
     if (attention) counts.needsAttention++;

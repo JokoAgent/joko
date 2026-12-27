@@ -18170,6 +18170,7 @@ function mapSession(
     ...(sessionModels === undefined ? {} : { modelOptions: sessionModels.map(model => mapModel(model,
       providers.get(providerKey(session.backendId, model.key?.providerId ?? "")))) }),
     ...(session.inboxSnoozeAllowed === undefined ? {} : { inboxSnoozeAllowed: session.inboxSnoozeAllowed }),
+    ...(session.inboxAutoRunHoldUntil && { inboxAutoRunHoldUntil: timestampMs(session.inboxAutoRunHoldUntil) }),
     ...(session.inboxCompletion ? { inboxCompletion: inboxCompletionView(session) }
       : session.worktree && !session.archived ? { completionBlocked: true as const } : {}),
     ...(session.partnerSnoozeAllowed ? { partnerSnoozeAllowed: true } : {}),

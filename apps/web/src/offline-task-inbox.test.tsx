@@ -8,7 +8,7 @@ import type { AppController, ControllerState } from "./controller.js";
 import { emptySnapshot, type ConnectionProfile, type SessionView } from "./model.js";
 import { TaskInboxPage } from "./components/TaskInboxPage.js";
 import { machineCacheFromSnapshot, normalizeMachineCache } from "./machine-federation.js";
-import { cachedInboxSources, liveInboxSources } from "./task-inbox-sources.js";
+import { cachedInboxSources, inboxSectionForSource, liveInboxSources } from "./task-inbox-sources.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 
 it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action through another profile and replays its exact operation only on the originating device (%s)", async choice => {
@@ -181,4 +181,20 @@ it("excludes active and archived collaboration Workers from live and paired inbo
     container.remove();
     vi.unstubAllGlobals();
   }
+});
+
+it("binds a cached timed follow-up to the original device and retires only its temporary grouping", () => {
+  const profile: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "server", name: "Original", origin: "https://peer.example" };
+  const task: SessionView = { id: "task", name: "Bound", backendId: "backend", targetId: "target", generation: 1n,
+    state: "idle", updatedAt: 1_000, pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false,
+    inboxSnoozeAllowed: true, inboxAutoRunHoldUntil: 61_000 };
+  const cache = machineCacheFromSnapshot(profile, { ...emptySnapshot(), revision: 3n, generation: 1n, sessions: [task] });
+  const restored = normalizeMachineCache(JSON.parse(JSON.stringify(cache)))!;
+  expect(cachedInboxSources({ ...profile, deviceId: "replacement" }, [restored])).toBeUndefined();
+  const [original] = cachedInboxSources(profile, [restored])!;
+  expect(inboxSectionForSource(original!, 60_999)).toBe("working");
+  expect(inboxSectionForSource({ ...original!, awaiting: true }, 60_999)).toBe("inbox");
+  expect(inboxSectionForSource(original!, 61_000)).toBe("inbox");
+  expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0],
+    inbox: { ...cache.sessions[0]!.inbox, inboxAutoRunHoldUntil: "invalid" } }] })).toBeUndefined();
 });

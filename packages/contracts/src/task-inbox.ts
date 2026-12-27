@@ -73,11 +73,21 @@ export function taskSnoozeDeadline(snooze?: { readonly until?: number }): number
   return snooze === undefined ? 0 : snooze.until ?? Number.POSITIVE_INFINITY;
 }
 
+export function taskInboxWakeAt(task: {
+  readonly snooze?: { readonly until?: number };
+  readonly inboxAutoRunHoldUntil?: number;
+}, now: number): number {
+  const snooze = task.snooze?.until ?? 0;
+  const followUp = task.inboxAutoRunHoldUntil ?? 0;
+  return Math.min(snooze > now ? snooze : Infinity, followUp > now ? followUp : Infinity);
+}
+
 export function classifyTaskInbox(task: {
   readonly archived: boolean;
   readonly pinned?: boolean;
   readonly inboxCompletion?: { readonly handledAt?: unknown; readonly showCompleted: boolean };
   readonly snooze?: { readonly until?: number };
+  readonly inboxAutoRunHoldUntil?: number;
   readonly awaiting: boolean;
   readonly running: boolean;
   readonly unread: boolean;
@@ -89,8 +99,10 @@ export function classifyTaskInbox(task: {
   if (task.awaiting) return "inbox";
   if (task.running) return "working";
   if (task.teammate) return undefined;
-  if (task.unread) return "inbox";
+  const held = (task.inboxAutoRunHoldUntil ?? 0) > now;
+  if (task.unread) return held ? "working" : "inbox";
   if (task.inboxCompletion?.showCompleted && task.inboxCompletion.handledAt) return "archived";
+  if (held) return "working";
   // A legacy node did not report separate handled state for followed and pinned tasks.
   if (task.inboxCompletion && !task.inboxCompletion.handledAt) return "inbox";
   if (task.subscribed) return "working";

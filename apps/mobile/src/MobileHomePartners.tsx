@@ -174,7 +174,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     if (!taskKey || !taskPage || taskPage.owner !== taskOwner || taskPage.key !== taskKey) return;
     return mobilePartnerTasks(taskPage.rows, ownerSnapshot, Date.now());
   }, [taskKey, ownerSnapshot, taskOwner, taskPage, wake]);
-  const nextWake = observed?.grouped.snoozed[0]?.deadline;
+  const nextWake = observed?.nextWake;
   useEffect(() => {
     if (nextWake === undefined || !Number.isFinite(nextWake)) return;
     const timer = setTimeout(() => setWake(value => value + 1), Math.max(1, Math.min(nextWake - Date.now(), 2_147_483_647)));

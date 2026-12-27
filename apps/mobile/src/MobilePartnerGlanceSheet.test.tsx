@@ -321,6 +321,22 @@ describe("native Partner glance", () => {
     expect(document.body.textContent).toContain("could not refresh");
   });
 
+  it("returns a timed follow-up to the original Partner inbox without another read or a new turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const page = create(GetPartnerGlanceResponseSchema, { rows: [observed("next", PartnerGlancePhase.UNSPECIFIED)] });
+      const snapshot = create(SnapshotSchema, { sessions: [{ sessionId: "next", targetId: "original", nativeBinding: { runtimeGeneration: 7n },
+        inboxSnoozeAllowed: true, inboxAutoRunHoldUntil: timestampFromMs(now + 1_000) }] });
+      const f = await fixture(undefined, [], page, snapshot);
+      await act(async () => { vi.advanceTimersByTime(999); });
+      expect(section("Working")).toEqual(["Observed next"]);
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(section("Inbox")).toEqual(["Observed next"]);
+      expect(f.api.glance).toHaveBeenCalledOnce();
+      expect(f.api.outputs).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
   it("moves an expired snooze back to its observed phase without changing the receipt or refreshing", async () => {
     vi.useFakeTimers();
     try {

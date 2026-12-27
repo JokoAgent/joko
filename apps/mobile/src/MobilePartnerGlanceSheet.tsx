@@ -107,8 +107,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       }
     }
   };
-  const { grouped, matched } = mobilePartnerTasks(rows, snapshot, taskNow);
-  const nextWake = grouped.snoozed[0]?.deadline;
+  const { grouped, matched, nextWake } = mobilePartnerTasks(rows, snapshot, taskNow);
   useLayoutEffect(() => {
     // Native dismissal may arrive after the same sheet has already reopened.
     if (visible) pending.current = undefined;

@@ -2045,6 +2045,26 @@ describe("Sidebar organizer display controls", () => {
     expect(resizedMenu.isConnected).toBe(false);
   });
 
+  it("keeps a timed follow-up working until its owner deadline and restores unread on focus without another snapshot", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-08-25T12:00:00Z");
+    vi.setSystemTime(now);
+    const task = { ...session(), updatedAt: now, inboxSnoozeAllowed: true, attention: attention("done", 1n),
+      inboxAutoRunHoldUntil: now + 1_000 };
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot: scheduleSnapshot([task]) });
+    const dot = () => buttonWithText(view.container, "inbox.title").querySelector(".notification-dot");
+    await act(async () => vi.advanceTimersByTime(999));
+    expect(dot()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(dot()).not.toBeNull();
+    await view.rerenderSnapshot(scheduleSnapshot([{ ...task, inboxAutoRunHoldUntil: now + 2_000 }]));
+    expect(dot()).toBeNull();
+    vi.setSystemTime(now + 2_001);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(dot()).not.toBeNull();
+    expect(task.attention.unread).toBe(true);
+  });
+
   it("wakes the sidebar inbox dot on a deadline and on focus without another snapshot", async () => {
     vi.useFakeTimers();
     const now = Date.parse("2026-08-25T12:00:00Z");

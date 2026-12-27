@@ -8,12 +8,17 @@ export interface SessionTaskActivityProjection {
   readonly silent: boolean;
 }
 const KEY = "task.activity";
-interface NotificationOwner { readonly runId: string; readonly completionNotification?: SessionTaskActivityProjection["completionNotification"]; readonly silent?: boolean; }
+interface NotificationOwner { readonly runId: string; readonly completionNotification?: SessionTaskActivityProjection["completionNotification"]; readonly silent?: boolean; readonly explicitNotify?: boolean; }
 
 /** Typed durable ownership is joined only to its exact current Run. */
 export function isSilentTaskRun(store: OperationalStore, sessionId: string, runId: string): boolean {
   const owner = store.findSetting<NotificationOwner>("session", sessionId, KEY)?.value;
   return owner?.runId === runId && owner.silent === true;
+}
+
+export function hasExplicitTaskNotification(store: OperationalStore, sessionId: string): boolean {
+  const owner = store.findSetting<NotificationOwner>("session", sessionId, KEY)?.value;
+  return owner?.explicitNotify === true && store.findLatestTaskActivityRun(sessionId)?.descriptor.id === owner.runId;
 }
 
 export function persistSessionTaskActivity(store: OperationalStore, sessionId: string, patch: NotificationOwner): void {
@@ -32,7 +37,7 @@ export function persistSessionTaskActivity(store: OperationalStore, sessionId: s
 }
 
 export function sessionTaskActivity(store: OperationalStore, session: StoredSession): SessionTaskActivityProjection | undefined {
-  const run = store.listRuns({ sessionId: session.descriptor.id, limit: 1 })[0]?.descriptor;
+  const run = store.findLatestTaskActivityRun(session.descriptor.id)?.descriptor;
   if (!run) return undefined;
   const row = store.findSetting("session", session.descriptor.id, KEY)?.value as NotificationOwner | undefined;
   const owner = row?.runId === run.id ? row : undefined;

@@ -324,7 +324,7 @@ import { useMobileConversationShare } from "./use-mobile-conversation-share";
 import { measureMobileWindowFrame, readMobileScreenshotVisibleMessages } from "./mobile-screenshot-selection";
 import { useMobileScreenshotSelection } from "./use-mobile-screenshot-selection";
 import {
-  buildMobileHomeSections, buildMobileHomeNavigationLayout, createSwipeRowRegistry, mobileTaskFollowsActiveAutomation, mobileTaskSnooze,
+  buildMobileHomeSections, buildMobileHomeNavigationLayout, createSwipeRowRegistry, mobileTaskFollowsActiveAutomation, mobileTaskInboxWakeAt, mobileTaskSnooze,
   DEFAULT_MOBILE_HOME_DISPLAY, MOBILE_HOME_ACTIVITY_FILTERS, MOBILE_HOME_PROJECT_PREVIEW_LIMIT, MOBILE_HOME_TASK_SORTS,
   hasMobileHomeDisplayFilters, matchesMobileHomeSearchName, mergeMobileHomeProjectOrder, previewMobileHomeProject,
   type MobileHomeDisplayPreferences, type MobileHomeSearchMatch, type MobileHomeSearchSort, type MobileHomeSection, type MobileHomeSessionItem, type MobileHomeStatusFilter
@@ -1790,10 +1790,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   }, [foreground, state.owner?.sessions]);
   useEffect(() => {
     if (!foreground) return;
-    const next = state.owner?.sessions.reduce((earliest, session) => {
-      const until = mobileTaskSnooze(session)?.until ?? 0;
-      return until > filterNow ? Math.min(earliest, until) : earliest;
-    }, Number.POSITIVE_INFINITY) ?? Number.POSITIVE_INFINITY;
+    const next = state.owner?.sessions.reduce((earliest, session) =>
+      Math.min(earliest, mobileTaskInboxWakeAt(session, filterNow)), Infinity) ?? Infinity;
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(() => setFilterNow(Date.now()), Math.max(1, Math.min(next - Date.now(), 2_147_483_647)));
     return () => clearTimeout(timer);

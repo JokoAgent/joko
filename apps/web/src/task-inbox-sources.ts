@@ -11,7 +11,7 @@ export function webPartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Par
     const source = sources.get(task);
     if (!source) return;
     return { targetId: task.targetId, generation: task.generation, activityAt: task.updatedAt, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
-      subscribed: source.subscribed, awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
+      inboxAutoRunHoldUntil: task.inboxAutoRunHoldUntil, subscribed: source.subscribed, awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
       teammate: source.teammate, unread: source.unread, unreadDone: task.attention?.kind === "done" && task.attention.unread };
   }, now);
 }
@@ -62,7 +62,7 @@ export function cachedInboxSources(profile: ConnectionProfile, caches: readonly 
     return [{ session: { id: row.id, name: row.name, backendId: row.backendId, targetId: inbox.targetId, generation: BigInt(inbox.generation),
       state: row.state, pinned: row.pinned, archived: row.archived, updatedAt: row.lastActivityAt,
       lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed, inboxCompletion: inbox.completion,
-      completionBlocked: inbox.completionBlocked },
+      inboxAutoRunHoldUntil: inbox.inboxAutoRunHoldUntil, completionBlocked: inbox.completionBlocked },
       subscribed: inbox.subscribed, awaiting: row.interactionKind !== undefined || row.state === "waiting" || row.attentionUnread === true && row.attentionKind === "error",
       unread: row.attentionUnread === true || inbox.unreadActivityAt !== undefined, unreadActivityAt: inbox.unreadActivityAt, teammate: inbox.teammate }];
   });

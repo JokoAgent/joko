@@ -1,3 +1,4 @@
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { clone, create } from "@bufbuild/protobuf";
 import { NativeSessionBindingSchema, ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionPairedWorkerOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import {
   FULL_SWIPE_RATIO,
   WIDE_SESSION_NAV_MIN_WIDTH,
   buildMobileHomeSections,
+  mobileTaskInboxWakeAt,
   buildMobileHomeNavigationLayout,
   buildWideSessionNavLayout,
   createSwipeRowRegistry,
@@ -92,6 +94,22 @@ describe("mobile Home presentation", () => {
     };
     const preview = previewMobileHomeProject([...extraIdle, workerLead], new Set(), 1_000_000_000);
     expect(preview.some(item => item.session.sessionId === "worker-lead")).toBe(true);
+  });
+
+  it("rechecks the timed follow-up after the earlier snooze deadline and keeps waiting tasks actionable", () => {
+    const next = create(SessionSchema, { ...snapshot.sessions[0]!, sessionId: "next", state: SessionState.IDLE, archived: false,
+      pinned: false, inboxSnoozeAllowed: true, inboxAutoRunHoldUntil: timestampFromMs(90_000),
+      snooze: create(SessionSnoozeSchema, { setAt: timestampFromMs(1_000), until: timestampFromMs(60_000) }) });
+    const section = (now: number) => buildMobileHomeSections({ snapshot: create(SnapshotSchema, { ...snapshot, sessions: [next] }),
+      statusFilter: "all", query: "", labels, now, inboxLabels: { inbox: "Inbox", working: "Working", snoozed: "Later", archived: "Archived" } })
+      .find(row => row.items.length)?.key;
+    expect(mobileTaskInboxWakeAt(next, 59_999)).toBe(60_000);
+    expect(section(59_999)).toBe("snoozed");
+    expect(mobileTaskInboxWakeAt(next, 60_000)).toBe(90_000);
+    expect(section(89_999)).toBe("working");
+    expect(section(90_000)).toBe("inbox");
+    next.state = SessionState.WAITING;
+    expect(section(60_000)).toBe("inbox");
   });
 
   it("places snoozes before activity and keeps a subscribed task working after its result has been read", () => {

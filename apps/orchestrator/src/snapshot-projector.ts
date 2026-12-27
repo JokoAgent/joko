@@ -1,3 +1,4 @@
+import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
 import { randomUUID } from "node:crypto";
 import { acceptedInputTrace } from "./input-trace.js";
 import { readWorkerWorkspaceBinding } from "./collaboration-worker-workspace.js";
@@ -219,6 +220,7 @@ export function sessionProjectionContext(
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     ...(isCollaborationWorkerSession(store, session.descriptor.id) ? { collaborationWorker: true } : {}),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
+    inboxAutoRunHoldUntil: options.inboxSnoozeAllowed === undefined ? undefined : inboxAutoRunHoldUntil(store, session.descriptor),
     inboxCompletion: options.inboxSnoozeAllowed === undefined ? undefined
       : ownerInboxStatus(store, session.descriptor, options.inboxSnoozeAllowed),
     partnerSnoozeAllowed: options.partnerSnoozeAllowed,

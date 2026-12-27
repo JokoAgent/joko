@@ -82,8 +82,9 @@ export class ScheduleRunNotificationController {
     const notice = run && schedule ? this.#notice(saved?.value, run.sessionId, schedule.id) : undefined;
     if (saved) this.#store.deleteSetting("service", NOTIFY_SCOPE, runId);
     const finish = (suppressAttention: boolean, markHistoryRead: boolean, notifyMobile = false, silent = markHistoryRead) => {
-      if (run && this.#store.listRuns({ sessionId: run.sessionId, limit: 1 })[0]?.descriptor.id === runId) {
-        persistSessionTaskActivity(this.#store, run.sessionId, { runId, silent: state === "completed" && silent });
+      if (run && this.#store.findLatestTaskActivityRun(run.sessionId)?.descriptor.id === runId) {
+        persistSessionTaskActivity(this.#store, run.sessionId, { runId, silent: state === "completed" && silent,
+          ...(state === "completed" && notice === "notify" && { explicitNotify: true }) });
       }
       return { suppressAttention, markHistoryRead, ...(notifyMobile && run && this.#canNotifyMobile(run.sessionId) ? { notifyMobile: true as const } : {}) };
     };

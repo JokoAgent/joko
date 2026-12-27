@@ -1,13 +1,11 @@
+import { taskInboxWakeAt } from "@joko/contracts";
 import { useEffect, useState } from "react";
 
 /** Recompute the nearest finite wake-up after sleep, tab suspension or
  * a clock change. A manual snooze has no deadline and needs no timer. */
-export function useTaskSnoozeClock(tasks: readonly { readonly snooze?: { readonly until?: number } }[], owner?: Document): number {
+export function useTaskSnoozeClock(tasks: readonly Parameters<typeof taskInboxWakeAt>[0][], owner?: Document): number {
   const [now, setNow] = useState(Date.now);
-  const next = tasks.reduce((earliest, task) => {
-    const until = task.snooze?.until ?? 0;
-    return until > now ? Math.min(until, earliest) : earliest;
-  }, Infinity);
+  const next = tasks.reduce((earliest, task) => Math.min(earliest, taskInboxWakeAt(task, now)), Infinity);
   useEffect(() => {
     const doc = owner ?? document, view = doc.defaultView;
     if (!view) return;

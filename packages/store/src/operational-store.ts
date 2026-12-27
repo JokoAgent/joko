@@ -11431,6 +11431,18 @@ export class OperationalStore {
     return row.count;
   }
 
+  /** Tied timestamps can include queued inputs. A started Run owns the current
+   * reply before any unstarted sibling. Run IDs carry no chronological order. */
+  findLatestTaskActivityRun(sessionId: string): StoredRun | undefined {
+    this.assertOpen();
+    const filter = runSqlFilter({ sessionId });
+    const row = this.database.prepare(`
+      SELECT run.* FROM runs AS run ${filter.where}
+      ORDER BY run.created_at DESC, run.started_at DESC, run.rowid DESC LIMIT 1
+    `).get(...filter.params) as Row | undefined;
+    return row === undefined ? undefined : this.runWithUsage(row);
+  }
+
   findLatestRunForSessionGeneration(sessionId: string, generation: number): StoredRun | undefined {
     this.assertOpen();
     if (!Number.isSafeInteger(generation) || generation < 0) {

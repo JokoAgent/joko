@@ -1,6 +1,6 @@
 import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, partnerGlanceTasks,
-  matchesTaskListStatus, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
+  matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 import { mobileSessionAttention } from "./mobile-session-attention";
 
@@ -188,6 +188,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
       const session = item.session;
       const unreadRunAt = unreadRunTimes.get(session.sessionId);
       const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, inboxCompletion: session.inboxCompletion, snooze: mobileTaskSnooze(session),
+        inboxAutoRunHoldUntil: mobileAutoRunHold(session),
         awaiting: awaiting.has(session.sessionId) || session.state === SessionState.WAITING || session.attention?.unread === true && session.attention.kind === SessionAttentionKind.ERROR,
         running: item.workerRunning === true || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
         unread: session.attention?.unread === true || unreadRunAt !== undefined, subscribed: subscribedSessions.has(session.sessionId)
@@ -267,12 +268,21 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || task.collaborationWorker) return;
     const attention = mobileSessionAttention(snapshot, task);
     return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, activityAt: sessionActivityMillis(task), archived: task.archived, pinned: task.pinned,
-      snooze: mobileTaskSnooze(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
+      snooze: mobileTaskSnooze(task), inboxAutoRunHoldUntil: mobileAutoRunHold(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
       awaiting: task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
       running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
       teammate: task.inboxSnoozeAllowed === false || task.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE,
       unread: attention !== undefined, unreadDone: attention?.kind === SessionAttentionKind.DONE };
   }, now);
+}
+
+function mobileAutoRunHold(session: Session): number | undefined {
+  const until = session.inboxAutoRunHoldUntil;
+  return until === undefined ? undefined : Number(until.seconds) * 1_000 + until.nanos / 1_000_000;
+}
+
+export function mobileTaskInboxWakeAt(session: Session, now: number): number {
+  return taskInboxWakeAt({ snooze: mobileTaskSnooze(session), inboxAutoRunHoldUntil: mobileAutoRunHold(session) }, now);
 }
 
 export function mobileTaskSnooze(session: Session): { readonly until?: number } | undefined {

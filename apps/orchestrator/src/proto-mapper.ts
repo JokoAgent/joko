@@ -400,6 +400,7 @@ export interface SessionMappingContext {
   readonly historyRewindAllowed?: boolean;
   readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
+  readonly inboxAutoRunHoldUntil?: number;
   readonly inboxCompletion?: { readonly keepOpen: boolean; readonly handledAt?: number; readonly showCompleted: boolean; readonly retentionKey: string };
   readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
@@ -783,6 +784,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
     archived: session.archived,
     hidden: session.hidden === true,
     inboxSnoozeAllowed: context.inboxSnoozeAllowed,
+    inboxAutoRunHoldUntil: optionalTimestamp(context.inboxAutoRunHoldUntil),
     inboxCompletion: context.inboxCompletion === undefined ? undefined
       : message<contract.SessionInboxCompletion>("joko.v1.SessionInboxCompletion", {
         keepOpen: context.inboxCompletion.keepOpen, handledAt: optionalTimestamp(context.inboxCompletion.handledAt),

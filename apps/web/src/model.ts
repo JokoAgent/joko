@@ -58,6 +58,7 @@ export interface MachineSessionCacheView {
   readonly inbox?: {
     readonly targetId: string; readonly generation: string; readonly lastUserInputAt?: number; readonly unreadActivityAt?: number;
     readonly snooze?: { readonly setAt: number; readonly until?: number };
+    readonly inboxAutoRunHoldUntil?: number;
     readonly allowed: boolean; readonly subscribed: boolean; readonly teammate: boolean;
     readonly completion?: import("@joko/contracts").InboxCompletionView;
     readonly completionBlocked?: true;
@@ -65,7 +66,7 @@ export interface MachineSessionCacheView {
 }
 
 export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "backendId" | "targetId" | "updatedAt"
-  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "inboxCompletion" | "completionBlocked" | "partnerSnoozeAllowed" | "collaborationWorker">;
+  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "inboxAutoRunHoldUntil" | "inboxCompletion" | "completionBlocked" | "partnerSnoozeAllowed" | "collaborationWorker">;
 
 export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly session: T;
@@ -1646,6 +1647,7 @@ export interface SessionView {
   readonly historyRewindAllowed?: boolean;
   readonly localAppToolPolicy?: "native" | "client-only";
   readonly inboxSnoozeAllowed?: boolean;
+  readonly inboxAutoRunHoldUntil?: number;
   readonly inboxCompletion?: import("@joko/contracts").InboxCompletionView;
   readonly completionBlocked?: true;
   readonly partnerSnoozeAllowed?: boolean;

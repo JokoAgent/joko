@@ -459,6 +459,9 @@ message Session {
   optional bool manual_unread_supported = 48;
   // Owner-only projection. Absence preserves pre-completion clients.
   SessionInboxCompletion inbox_completion = 49;
+  // Owner-only deadline for grouping this task with its imminent timed follow-up.
+  // Expiry only changes the presentation. It does not mark a run read or schedule a turn.
+  google.protobuf.Timestamp inbox_auto_run_hold_until = 50;
 }
 
 message SessionInboxCompletion {

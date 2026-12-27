@@ -1,3 +1,4 @@
+import { hasExplicitTaskNotification } from "./session-task-activity.js";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
@@ -753,6 +754,7 @@ describe("SchedulerToolBridgeProvider", () => {
     store.updateRunState({ runId: "run-live-1", state: "completed", traceId: "test:completed:1" });
     expect(store.findScheduleRunByRunId("run-live-1")?.readAt).toBeUndefined();
     expect(restarted.hasOverride("run-live-1")).toBe(false);
+    expect(hasExplicitTaskNotification(store, "session-a")).toBe(true);
     store.cancelQueueItem({ queueItemId: queued.inputQueueItem!.id, traceId: "cancel-queued" });
     expect(errorData(await card(original))).toMatchObject({ errorCode: "CARD_SCOPE_UNAVAILABLE" });
     expect(taskCard).toHaveBeenCalledOnce();
@@ -766,6 +768,7 @@ describe("SchedulerToolBridgeProvider", () => {
     expect(runNotifications.hasOverride("run-live-2")).toBe(true);
     store.updateRunState({ runId: "run-live-2", state: "aborted", traceId: "test:aborted:2" });
     expect(restarted.hasOverride("run-live-2")).toBe(false);
+    expect(hasExplicitTaskNotification(store, "session-a")).toBe(false);
     expect(errorData(await call(provider, "schedule_silence_current_run", { runId: "missing" })))
       .toMatchObject({ errorCode: "NOT_FOUND" });
   });
