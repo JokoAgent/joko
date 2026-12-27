@@ -276,6 +276,39 @@ it.each([
   expect(guard.isCoverUp()).toBe(covered);
 });
 
+it("detects a missed console lock under a cover and ignores a late probe across an unlock", async () => {
+  vi.useFakeTimers();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  const snapshot = (locked: boolean) => ({
+    stdout: '{"kCGSSessionUserIDKey"=501,"kCGSSessionOnConsoleKey"=Yes,"CGSSessionScreenIsLocked"=' + (locked ? "Yes" : "No") + '}'
+  });
+  state.readLock.mockImplementation(() => {});
+  await guard.activateNow();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(state.readLock).toHaveBeenCalledOnce();
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  await guard.activateNow();
+  state.readLock.mock.calls[0]![0](null, snapshot(true));
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(guard.isCoverUp()).toBe(true);
+  expect(state.readLock).toHaveBeenCalledTimes(2);
+  state.readLock.mock.calls[1]![0](null, snapshot(true));
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(guard.isCoverUp()).toBe(false);
+  expect(state.stop).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(501);
+  expect(state.stop).toHaveBeenCalledTimes(2);
+  await guard.activateNow();
+  expect(guard.isCoverUp()).toBe(false);
+  state.readLock.mock.calls[2]![0](null, snapshot(false));
+  await vi.advanceTimersByTimeAsync(0);
+  await guard.activateNow();
+  expect(guard.isCoverUp()).toBe(true);
+  expect(state.lock).not.toHaveBeenCalled();
+});
+
 it.each(["preview", "activateNow"] as const)("retires a delayed %s across a full lock and unlock", async action => {
   vi.useFakeTimers();
   const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",

@@ -120,6 +120,8 @@ export async function createDesktopAwayGuardService(
     : { enabled: false, delaySeconds: null };
   let stopped = false;
   let screenLocked = false;
+  let consoleOnlyLock = false;
+  let readingConsole = false;
   let displayAwake: number | null = null;
   let awayAfterMs = DEFAULT_AWAY_MS;
   let displaySleepReadAt = 0;
@@ -502,6 +504,7 @@ export async function createDesktopAwayGuardService(
   };
 
   const onLockScreen = (): void => {
+    consoleOnlyLock = false;
     resetWork();
     cancelManualCover();
     screenLocked = true;
@@ -511,6 +514,7 @@ export async function createDesktopAwayGuardService(
   };
 
   const onUnlockScreen = (): void => {
+    consoleOnlyLock = false;
     cancelManualCover();
     lockKeys?.unlocked();
     screenLocked = false;
@@ -563,23 +567,38 @@ export async function createDesktopAwayGuardService(
   };
   const lockKeys = supported && options.lockKeyRuntime ? createAwayLockKeys(options.lockKeyRuntime, answerLockKey) : undefined;
   const syncLockKeys = () => lockKeys?.sync(settings.enabled && !stopped, shortcutRecording, selectedShortcut);
+  // Electron may miss a lock while a native cover or verification prompt
+  // is frontmost. A probe cannot unlock an OS event or retire a later cover.
+  const checkConsole = (initial = false): void => {
+    if (stopped || readingConsole || settleTimer || (screenLocked && !consoleOnlyLock)) return;
+    if (!initial && !consoleOnlyLock && !controller?.masked && !heldUntilLocked) return;
+    const transition = lockTransition, generation = showGeneration;
+    readingConsole = true;
+    void exec("/usr/sbin/ioreg", ["-n", "Root", "-d1"], { timeout: 5_000, maxBuffer: 1024 * 1024 })
+      .then(({ stdout }) => {
+        if (stopped || transition !== lockTransition || generation !== showGeneration || settleTimer) return;
+        const locked = consoleSessionLocked(stdout, process.getuid?.());
+        if (locked === true && !screenLocked && (initial || controller?.masked || heldUntilLocked)) {
+          onLockScreen();
+          consoleOnlyLock = true;
+        } else if (locked === false && consoleOnlyLock) {
+          onUnlockScreen();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => { readingConsole = false; });
+  };
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   if (supported) {
     options.setPrivacyKeepAwake(settings.enabled);
-    const initialTransition = lockTransition;
-    void exec("/usr/sbin/ioreg", ["-n", "Root", "-d1"], { timeout: 5_000, maxBuffer: 1024 * 1024 })
-      .then(({ stdout }) => {
-        if (stopped || initialTransition !== lockTransition) return;
-        const locked = consoleSessionLocked(stdout, process.getuid?.());
-        if (locked !== null) screenLocked = locked;
-      })
-      .catch(() => undefined);
+    checkConsole(true);
     powerMonitor.on("lock-screen", onLockScreen);
     powerMonitor.on("unlock-screen", onUnlockScreen);
     screen.on("display-added", onDisplayAdded);
     tickTimer = setInterval(() => {
       syncLockKeys();
       void controller?.tick();
+      checkConsole();
     }, TICK_MS);
     tickTimer.unref?.();
   }
