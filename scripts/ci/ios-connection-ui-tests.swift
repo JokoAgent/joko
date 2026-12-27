@@ -1746,9 +1746,16 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func checkOriginalGroupPhotos() throws {
+        // Creating the two groups publishes a new Partner directory. Finish the
+        // original task's single Back gesture before changing that directory.
+        returnToPairedHome(from: "Original workspace PDF task")
+        reportCheckpoint("group-photo-home-restored")
         let groups = try XCTUnwrap(pdfFixtureInput("ci-group-photo/prepare", method: "POST", timeout: 45))
         XCTAssertEqual(groups["verified"], "true")
-        returnToPairedHome(from: "Original workspace PDF task")
+        wait(app.buttons["Open menu"].firstMatch, "exists == true AND enabled == true AND hittable == true")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "task.header.back").count, 0)
+        reportCheckpoint("group-photo-directory-ready")
         for kind in ["local", "network"] {
             if kind == "network" {
                 tapModelControl(app.buttons["Back"].firstMatch, "the ordinary group from Settings")
