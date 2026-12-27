@@ -2,6 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
+import { EndpointTrustError } from "@joko/connection-transport/trust";
 import { create } from "@bufbuild/protobuf";
 import {
   CapabilitySupport, DeviceTerminalService, TerminalSchema, TerminalStatus, TerminalUpdateKind, WatchTerminalResponseSchema,
@@ -16,6 +17,7 @@ import type { MobileSettingsColors } from "./MobileSettingsScreen";
 
 const native = vi.hoisted(() => ({
   commands: vi.fn(), clipboard: vi.fn(async () => "pasted"), clear: vi.fn(),
+  lifecycle: new Set<(value: string) => void>(),
   web: undefined as { source: { html: string }; dataDetectorTypes?: unknown; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
   input: undefined as { onChangeText: (value: string) => void; secureTextEntry: boolean; value?: string;
     onSubmitEditing: (event: { nativeEvent: { text: string } }) => void } | undefined
@@ -35,7 +37,9 @@ vi.mock("./MobileKeyboardAvoidingView", async () => {
 vi.mock("react-native", async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import("react");
   return {
-    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    AppState: { currentState: "active", addEventListener: (_kind: string, handler: (value: string) => void) => {
+      native.lifecycle.add(handler); return { remove() { native.lifecycle.delete(handler); } };
+    } },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: <T,>(style: T) => style },
     View: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
@@ -74,12 +78,88 @@ let mount: Root | undefined;
 let container: HTMLDivElement;
 afterEach(async () => {
   await act(async () => mount?.unmount());
+  vi.useRealTimers();
   mount = undefined;
   container?.remove();
   native.commands.mockClear();
 });
 
 describe("mobile device terminal", () => {
+  it("recovers transient capability and list reads on the same computer before opening exactly one terminal", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.getDeviceTerminalCapabilities.mockRejectedValueOnce(new ConnectError("link interrupted", Code.Unavailable));
+    f.api.listDeviceTerminals.mockRejectedValueOnce(new ConnectError("read deadline", Code.DeadlineExceeded));
+    const stream = new TerminalFrames();
+    stream.frame(1n, terminal, "ready");
+    f.streams.push(stream);
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    expect(button("Send").disabled).toBe(true);
+    expect(f.api.getDeviceTerminalCapabilities).toHaveBeenCalledOnce();
+    expect(f.api.createDeviceTerminal).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(f.api.getDeviceTerminalCapabilities).toHaveBeenCalledTimes(2);
+    expect(f.api.listDeviceTerminals).toHaveBeenCalledTimes(2);
+    for (const method of [f.api.getDeviceTerminalCapabilities, f.api.listDeviceTerminals]) {
+      for (const call of [1, 2]) expect(method).toHaveBeenNthCalledWith(call, target, expect.objectContaining({ signal: expect.anything() }));
+    }
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.watchDeviceTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ terminal: reference }), expect.anything());
+    expect(button("Send").disabled).toBe(false);
+    expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
+    await press("Up");
+    expect(f.api.writeDeviceTerminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ terminal: reference, data: "\x1b[A" }), expect.anything());
+  });
+
+  it.each(["background", "retired", "unmounted"])("cancels a pending terminal discovery read on %s", async reason => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.listDeviceTerminals.mockRejectedValueOnce(new ConnectError("retryable", Code.Unavailable));
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    expect(f.api.listDeviceTerminals).toHaveBeenCalledOnce();
+    await act(async () => {
+      if (reason === "background") { for (const listener of native.lifecycle) listener("background"); }
+      if (reason === "retired") f.active = false;
+      if (reason === "unmounted") { mount!.unmount(); mount = undefined; }
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(f.api.listDeviceTerminals).toHaveBeenCalledOnce();
+    expect(f.api.createDeviceTerminal).not.toHaveBeenCalled();
+    expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
+  });
+
+  it.each([new ConnectError("denied", Code.PermissionDenied), new ConnectError("revoked", Code.Unauthenticated),
+    new ConnectError("trust", Code.Unavailable, undefined, undefined, new EndpointTrustError())])(
+    "does not retry the first read after a terminal authorization or identity failure ($rawMessage)", async error => {
+      vi.useFakeTimers();
+      const f = fixture();
+      f.api.getDeviceTerminalCapabilities.mockRejectedValueOnce(error);
+      await render(f);
+      await act(async () => deliver(browserToken(), { kind: "ready" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(button("Send").disabled).toBe(true);
+      expect(f.api.getDeviceTerminalCapabilities).toHaveBeenCalledOnce();
+      expect(f.api.listDeviceTerminals).not.toHaveBeenCalled();
+      expect(f.api.createDeviceTerminal).not.toHaveBeenCalled();
+    });
+
+  it("bounds consecutive setup failures and reports the failed read without exposing its details", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.listDeviceTerminals.mockRejectedValue(new ConnectError("private connection", Code.Unavailable));
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(f.api.getDeviceTerminalCapabilities).toHaveBeenCalledOnce();
+    expect(f.api.listDeviceTerminals).toHaveBeenCalledTimes(3);
+    expect(f.api.createDeviceTerminal).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Could not load the terminals on this computer.");
+    expect(container.textContent).not.toContain("private connection");
+    expect(button("Reconnect").disabled).toBe(false);
+  });
+
   it("leaves fast typing to the native editor and writes the exact command once across resize, Send and Return", async () => {
     const f = fixture();
     const stream = new TerminalFrames();

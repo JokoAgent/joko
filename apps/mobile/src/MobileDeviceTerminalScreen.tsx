@@ -7,6 +7,7 @@ import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { CapabilitySupport, CreateDeviceTerminalRequestSchema, TerminalStatus, TerminalUpdateKind, type Terminal } from "@joko/contracts";
 import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
@@ -19,11 +20,35 @@ const ANSI = [0x161616, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8
 const FRAME_CHARACTERS = 24_000;
 const MAXIMUM_PENDING_INPUT = 256 * 1024;
 const KEEP_ALIVE_MS = 15_000;
+const DISCOVERY_RETRY_MS = [900, 2_500] as const;
 
 type TerminalTransport = NonNullable<ReturnType<MobileClient["deviceTerminalTransport"]>>;
 type DeviceTerminalReference = { readonly targetDeviceId: string; readonly terminalId: string; readonly generation: bigint };
 type Size = { readonly columns: number; readonly rows: number };
 type Phase = "connecting" | "ready" | "offline" | "unavailable" | "exited" | "closed";
+
+// Only repeat discovery on the same authenticated transport. A shell start,
+// restart, view claim, input or close always follows its own receipt path.
+async function readTerminalDiscovery<T>(signal: AbortSignal, current: () => boolean, read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    if (!current()) throw new ConnectError("The terminal connection changed.", Code.Canceled);
+    try { return await read(); }
+    catch (error) {
+      const delay = DISCOVERY_RETRY_MS[attempt];
+      if (delay === undefined || signal.aborted || !current() || !entryTransportUnavailable(error)) throw error;
+      await new Promise<void>(resolve => {
+        const resume = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", resume);
+          resolve();
+        };
+        const timer = setTimeout(resume, delay);
+        signal.addEventListener("abort", resume, { once: true });
+      });
+    }
+  }
+}
 
 interface ViewLifetime {
   readonly abort: AbortController;
@@ -167,22 +192,29 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   useEffect(() => {
     if (!foreground || bridgeToken !== nonce || ended.current) return;
     const binding = client.deviceTerminalTransport();
-    if (!binding) { setPhase("offline"); return; }
+    if (!binding) {
+      setError(text("Reconnect to the original Joko node to open this terminal.", "请重新连接原 Joko 节点后再打开终端。"));
+      setPhase("offline");
+      return;
+    }
     const abort = new AbortController();
     let keepAlive: ReturnType<typeof setInterval> | undefined;
     const palette = { ansiRgb: ANSI, foregroundRgb: colors.dark ? 0xf4f4f4 : 0x17120a,
       backgroundRgb: colors.dark ? 0x161616 : 0xffffff, cursorRgb: 0xff9800 };
     const active = () => !abort.signal.aborted && binding.current();
+    let discovery: "capabilities" | "list" | undefined = "capabilities";
     setPhase("connecting"); setError("");
     void binding.request(abort.signal, async (api, signal) => {
-      const caps = await api.getDeviceTerminalCapabilities({ targetDeviceId }, { signal });
+      const caps = await readTerminalDiscovery(signal, active, () => api.getDeviceTerminalCapabilities({ targetDeviceId }, { signal }));
       if (!active()) return;
       if (caps.support !== CapabilitySupport.SUPPORTED || caps.maximumColumns < 2 || caps.maximumRows < 1 || caps.maximumInputBytes < 4) {
         setError(text("No interactive shell is available on this computer.", "此电脑没有可用的交互式 Shell。"));
         setPhase("unavailable"); return;
       }
-      const list = await api.listDeviceTerminals({ targetDeviceId }, { signal });
+      discovery = "list";
+      const list = await readTerminalDiscovery(signal, active, () => api.listDeviceTerminals({ targetDeviceId }, { signal }));
       if (!active()) return;
+      discovery = undefined;
       const original = retained.current;
       const size = bestSize.current;
       const originalRestart = restart.current;
@@ -286,7 +318,12 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         if (code === Code.Unauthenticated) setError(text("This pairing is unavailable. Reconnect to the original Joko node.", "此配对不可用。请重新连接原 Joko 节点。"));
         if (code === Code.NotFound) setError(text("The selected Joko node does not own this computer’s terminal.", "所选 Joko 节点不管理这台电脑的终端。"));
         setPhase("unavailable");
-      } else setPhase("offline");
+      } else {
+        if (!binding.current()) setError(text("The paired connection changed. Reconnect to the original node.", "配对连接已变更。请重新连接原节点。"));
+        else if (discovery === "capabilities") setError(text("Could not check terminal support on this computer.", "无法检查这台电脑的终端支持情况。"));
+        else if (discovery === "list") setError(text("Could not load the terminals on this computer.", "无法加载这台电脑的终端列表。"));
+        setPhase("offline");
+      }
     }).finally(() => clearInterval(keepAlive));
     return () => { abort.abort(); clearInterval(keepAlive); if (current.current?.abort === abort) current.current = undefined; };
   }, [client, state.activeProfileId, state.status, state.owner?.generation, bridgeEpoch, bridgeToken, foreground, nonce, retry, targetDeviceId, colors.dark]);
