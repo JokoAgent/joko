@@ -516,7 +516,7 @@ export function CollaborationGoalPanel({
     }}>{t("common.retry")}</Button></div>}
     {actionError !== undefined && <div className="collaboration-panel__notice is-error" role="alert"><span>{actionError}</span><IconButton label={t("common.dismiss")} onClick={() => setActionError(undefined)}><X aria-hidden="true" /></IconButton></div>}
     {actionNotice !== undefined && <p className="collaboration-panel__notice" role="status">{actionNotice}</p>}
-    {!collaborationReadOnly && controller.taskTeams && <TaskTeamRecovery controller={controller} session={session} refresh={() => triggerLoad(true)} />}
+    {!collaborationReadOnly && controller.taskTeams && <TaskTeamRecovery controller={controller} session={session} t={t} refresh={() => triggerLoad(true)} />}
     {loading && tree === undefined && <div className="collaboration-panel__loading"><Spinner label={t("collaboration.loading")} />{t("collaboration.loading")}</div>}
 
     {!loading && tree === undefined && loadError === undefined && <form className="collaboration-panel__empty" onSubmit={createGoal}>

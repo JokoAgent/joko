@@ -1230,6 +1230,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   }>;
   cancelLocalProviderImport?(importId: string): Promise<void>;
   prepareContactsDialogue(draft: TargetDraft, requestId: string, signal: AbortSignal): Promise<Pick<TargetView, "id" | "revision">>;
+  prepareTeamDialogue?(backendId: string, backendGeneration: number, name: string, requestId: string, signal: AbortSignal): Promise<string>;
   deviceAuthorizationOwner?(): import('@joko/connection-transport/device-authorization').DeviceAuthorizationOwner;
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort;
@@ -3686,6 +3687,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async createTarget(draft: TargetDraft, request?: { readonly operationId: string; readonly signal: AbortSignal }): Promise<string> {
+    return (await this.createTargetReceipt(draft, request)).target.targetId;
+  }
+
+  private async createTargetReceipt(draft: TargetDraft, request?: { readonly operationId: string; readonly signal: AbortSignal }) {
     const mutation = this.targetCreationMutation(draft);
     const operation = await this.submit(mutation.payload, true, mutation.preconditions, request?.signal, undefined, request?.operationId);
     const payload = operation.result?.payload;
@@ -3698,7 +3703,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.#refreshPromise?.catch(() => undefined);
     await this.refresh();
     request?.signal.throwIfAborted();
-    return payload.value.targetId;
+    return { target: payload.value, operation };
   }
 
   private targetCreationMutation(draft: TargetDraft): import("@joko/contracts").OperationMutation {
@@ -3718,6 +3723,53 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }
       }
     } });
+  }
+
+  /** Called only after the owner confirms the dedicated managed workspace.
+   * Never trust a project returned by an unrelated or superseded operation. */
+  async prepareTeamDialogue(backendId: string, backendGeneration: number, name: string, requestId: string, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal), generation = this.#snapshot?.generation;
+    const operationId = "team-dialogue:" + requestId;
+    const suffix = sha256HexSync(new TextEncoder().encode(operationId)).slice(0, 24);
+    const check = () => {
+      scope.signal.throwIfAborted();
+      const backend = this.#snapshot?.backends.find(row => row.id === backendId);
+      if (this.#taskSharing || this.requireTransport() !== scope.transport || this.#snapshot?.generation !== generation || !backend
+        || backend.instanceGeneration !== backendGeneration || backend.health === "unavailable"
+        || backend.capabilities.get("input.text")?.supported !== true || !requestId.trim()) throw new GatewayError("The original team computer changed.");
+    };
+    check();
+    const receipt = await this.createTargetReceipt({ backendId, name, workspaceKind: "managedDialogue", serverPath: "", createIfMissing: true },
+      { operationId, signal: scope.signal });
+    const { targetId } = receipt.target;
+    if (receipt.operation.operationId !== operationId || receipt.operation.connectionId !== this.#profile?.id
+      || receipt.target.backendId !== backendId || receipt.target.workspaceId !== "workspace-" + suffix) {
+      throw new GatewayError("The original team operation changed.");
+    }
+    const inspect = () => {
+      check();
+      const target = this.#snapshot?.targets.find(row => row.id === targetId);
+      const workspace = this.#snapshot?.workspaces.find(row => row.id === target?.workspaceId);
+      if (!target || target.id !== "target-" + suffix || target.workspaceId !== "workspace-" + suffix || target.backendId !== backendId
+        || target.remoteWorkspace || target.archived || target.error || !workspace || workspace.kind !== "managedDialogue" || workspace.remoteWorkspace
+        || workspace.targetId !== targetId || target.trusted !== workspace.trusted) throw new GatewayError("The dedicated team workspace changed.");
+      return target;
+    };
+    const target = inspect();
+    if (!target.trusted) {
+      // Revisions are Store-wide. The target and the completed create operation
+      // share the creation transaction's revision, however high that value is.
+      if (target.revision !== receipt.operation.version?.revision?.value || target.revision !== receipt.target.version?.revision?.value) {
+        throw new GatewayError("Trust for the original team workspace changed.");
+      }
+      await this.submit({ case: "setWorkspaceTrust", value: { workspaceId: target.workspaceId, trusted: true } }, true,
+        [{ entity: { kind: EntityKind.TARGET, id: targetId }, expectedRevision: { value: target.revision } }],
+        scope.signal, undefined, operationId + ":trust");
+      await this.#refreshPromise?.catch(() => undefined);
+      await this.refresh();
+      if (!inspect().trusted) throw new GatewayError("The approved team workspace is no longer trusted.");
+    }
+    return targetId;
   }
 
   async prepareContactsDialogue(draft: TargetDraft, requestId: string, signal: AbortSignal): Promise<Pick<TargetView, "id" | "revision">> {
@@ -12119,14 +12171,20 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, requestDigest
       }, { signal: scope.signal });
       scope.signal.throwIfAborted();
-      if (receipt.operationId !== operationId || receipt.state !== PairedWorkerOperationState.APPLIED || !receipt.workerId
+      const rejected = action.kind === "open" && receipt.state === PairedWorkerOperationState.REJECTED
+        && !receipt.queueItemId && !receipt.interruptReceipt;
+      if (receipt.operationId !== operationId || !rejected && receipt.state !== PairedWorkerOperationState.APPLIED || !receipt.workerId
         || (action.kind !== "open" && (action.kind !== "send" || action.worker.id !== receipt.workerId || !receipt.queueItemId))) {
         throw new GatewayError("The execution computer has not confirmed the original assignment.");
       }
       const current = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
       scope.signal.throwIfAborted();
       const tree = mapOwnedCollaborationTree(current.tree, goal.id, goal.leadSessionId);
-      if (!tree.pairedWorkers?.some(worker => worker.id === receipt.workerId)) throw new GatewayError("The original Worker is unavailable.");
+      const worker = tree.pairedWorkers?.find(worker => worker.id === receipt.workerId);
+      if (!worker || action.kind === "open" && (worker.deviceId !== action.device.targetDeviceId || worker.label !== action.label
+        || worker.role !== action.role || !!worker.openingRejected !== rejected || rejected && (worker.state !== "released" || worker.lastQueueItemId))) {
+        throw new GatewayError("The original Worker is unavailable.");
+      }
       return { ...tree, admittedWorkerId: receipt.workerId };
     }
     const result = await client.managePairedWorker(request, { signal: scope.signal });

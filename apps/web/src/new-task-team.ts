@@ -60,6 +60,8 @@ export interface TeamProgress {
   readonly createId: string;
   readonly assignmentId: string;
   readonly expectedGoalRevision?: string;
+  readonly rejectedWorkerId?: string;
+  readonly localOnly?: true;
   readonly workerId?: string;
   readonly workerRevision?: string;
   readonly workerGeneration?: string;
@@ -143,6 +145,9 @@ export function validTeamRecord(value: unknown): value is TeamRecord {
     && Array.isArray(members) && members.length > 0 && members.length <= 256
     && members.every(row => record(row) && validMember(row["form"]) && id(row["createId"]) && id(row["assignmentId"])
       && optional(row["expectedGoalRevision"], version) && optional(row["workerId"], id) && optional(row["workerRevision"], version)
+      && optional(row["rejectedWorkerId"], id) && (!row["rejectedWorkerId"] || !!row["form"].computer && !!row["expectedGoalRevision"]
+        && !row["workerId"] && !row["sent"] && !row["assignmentStarted"])
+      && optional(row["localOnly"], v => v === true) && (!row["localOnly"] || !row["form"].computer)
       && optional(row["workerGeneration"], version) && optional(row["assignmentStarted"], v => v === true)
       && optional(row["sent"], sent => sent === true))
     && new Set(members.map(row => row.form.id)).size === members.length
@@ -226,6 +231,11 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
   if (computer) {
     if (!controller.listCollaborationExecutionTargets || !controller.managePairedWorker || planMode || member.createWorktree
       || member.taskModelGroupId || permissionMode === "acceptEdits") throw bad();
+    if (directory && (directory.length > 4096 || /[\p{Cc}]/u.test(directory)
+      || !/^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/iu.test(directory))) {
+      throw new Error(controller.state.effectiveLocale === "zh-CN"
+        ? "请填写执行设备上所选项目中的绝对目录，或留空。" : "Use an absolute directory inside the project on the selected computer, or leave it blank.");
+    }
     const available = await controller.listCollaborationExecutionTargets(lead, undefined, signal);
     const device = available.devices.find(d => JSON.stringify(deviceIdentity(d.route)) === JSON.stringify(computer.device));
     if (!device) throw bad();

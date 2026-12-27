@@ -530,6 +530,7 @@ export interface AppController extends OperationApi {
     restore(operationId: string): Promise<void>;
   };
   prepareContactsDialogue(...args: Parameters<OrchestratorGateway["prepareContactsDialogue"]>): ReturnType<OrchestratorGateway["prepareContactsDialogue"]>;
+  prepareTeamDialogue?: OrchestratorGateway["prepareTeamDialogue"];
   readRecentProjects(): Promise<readonly RecentProject[]>;
   recordRecentProject(entry: RecentProject): Promise<readonly RecentProject[]>;
   removeRecentProject(entry: RecentProject): Promise<readonly RecentProject[]>;
@@ -5131,6 +5132,7 @@ export function useAppController(): AppController {
       sendRichAnswer: async (...args: Parameters<OperationApi["sendRichAnswer"]>) => original().sendRichAnswer(...args),
       createTarget: async (...args: Parameters<OperationApi["createTarget"]>) => original().createTarget(...args),
       prepareContactsDialogue: async (...args: Parameters<OrchestratorGateway["prepareContactsDialogue"]>) => original().prepareContactsDialogue(...args),
+      prepareTeamDialogue: async (...args: Parameters<NonNullable<OrchestratorGateway["prepareTeamDialogue"]>>) => original().prepareTeamDialogue!(...args),
       createRemoteTarget: async (...args: Parameters<OperationApi["createRemoteTarget"]>) => original().createRemoteTarget(...args),
       createDevicePeerTarget: async (...args: Parameters<OperationApi["createDevicePeerTarget"]>) => original().createDevicePeerTarget(...args),
       listDevicePeers: async (...args: Parameters<OperationApi["listDevicePeers"]>) => original().listDevicePeers(...args),

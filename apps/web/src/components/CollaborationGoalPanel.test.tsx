@@ -22,6 +22,8 @@ import {
   type TargetView
 } from "../model.js";
 import { saveWorkerCreationPrefs } from "../worker-creation-prefs.js";
+import { newTeamMember, type TeamRecord } from "../new-task-team.js";
+import { stageTeamRun } from "../new-task-team-run.js";
 import { CollaborationGoalPanel } from "./CollaborationGoalPanel.js";
 import type { Translator } from "./types.js";
 
@@ -43,6 +45,46 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalPanel", () => {
+  it("rechecks an unopened team member without changing a created Worker or sending the Lead input", async () => {
+    const snapshot = { ...emptySnapshot(), targets: [target()], sessions: [session()],
+      backends: [{ id: "backend-one", name: "Backend", version: "1", health: "healthy" as const, instanceGeneration: 2, capabilities: new Map() }],
+      models: [{ backendId: "backend-one", providerId: "source", modelId: "model", providerName: "Provider", name: "Model", available: true,
+        supportsImages: false, inputModalities: ["text"] as const, outputModalities: ["text"] as const, supportsFast: false,
+        efforts: [], contextWindow: 8192, maximumOutputTokens: 1024, currencyCode: "USD" }] };
+    const member = { ...newTeamMember(snapshot, "target-one", "source", "model"), label: "Pending", role: "Editor" };
+    const run = stageTeamRun("lead-session", 9n, "target-one", { version: 1, members: [
+      { ...member, id: "other", label: "Created" }, member
+    ] }, "First");
+    const existing = { ...run.members[0]!, workerId: "worker-one", workerRevision: "7", workerGeneration: "3" };
+    const record = { ...run, goalStarted: true as const, goalId: "goal-one", members: [existing, { ...run.members[1]!, expectedGoalRevision: "4" }] };
+    const save = vi.fn(async (_value: TeamRecord) => {});
+    const api = controller({
+      taskTeams: { read: async () => record, save, remove: vi.fn(), observe: () => () => {} },
+      previewCollaborationWorkerProject: async () => ({ targetId: "target-one", backendId: "backend-one", backendGeneration: 2n,
+        targetRevision: 1n, workingDirectory: "/project", defaultPermissionMode: "ask", projectFingerprint: "sha256:" + "1".repeat(64) }),
+      readTeamOperation: vi.fn(async () => "missing" as const), send: vi.fn()
+    });
+    Object.assign(api.state, { snapshot, connectionState: "connected", connectionGeneration: 1,
+      activeProfile: { id: "owner", deviceId: "device", serverId: "server", name: "Work", origin: "https://work.example" } });
+    await render(panel(api));
+    const recovery = required(host.querySelector<HTMLElement>(".new-task-team-recovery"));
+    const click = async (label: string) => act(async () => { button(label, recovery).click(); await settle(); });
+    expect(recovery.querySelectorAll("li button")).toHaveLength(1);
+    await click("Edit pending member");
+    expect(button("Save member changes", recovery).disabled).toBe(true);
+    await act(async () => changeValue(required(recovery.querySelector<HTMLInputElement>(".new-task-team__fields input")), "Revised"));
+    await click("Review member");
+    expect(button("Save member changes", recovery).disabled).toBe(false);
+    await click("Save member changes");
+    expect(api.readTeamOperation).toHaveBeenCalledWith(run.members[1]!.createId, expect.any(AbortSignal));
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ members: [
+      existing, expect.objectContaining({ createId: run.members[1]!.createId, form: expect.objectContaining({ label: "Revised" }) })
+    ] }));
+    expect(api.createCollaborationWorker).not.toHaveBeenCalled();
+    expect(api.sendCollaborationWorkerMessage).not.toHaveBeenCalled();
+    expect(api.send).not.toHaveBeenCalled();
+  });
+
   it("shows confirmed dispatch shortcuts once beneath the last reply and rejects a replaced Worker", async () => {
     const rows = ["Reviewer", "Writer", "Designer", "Developer"].map((label, index) =>
       create(WorkerDispatchReceiptSchema, { leadSessionId: "lead", leadGeneration: 3n, runId: "turn", attemptId: "attempt",

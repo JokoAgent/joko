@@ -47,6 +47,30 @@ afterEach(async () => {
 });
 
 describe("NewSessionPage Full Access confirmation", () => {
+  it("prepares a managed team dialogue only after a separate trust confirmation and no Lead or member is created", async () => {
+    const original = controller(snapshot());
+    const ctrl: AppController = { ...original, state: { ...original.state, route: { kind: "newSession" }, connectionGeneration: 1,
+      activeProfile: { id: "owner", deviceId: "device", serverId: "server", name: "Work", origin: "https://work.example" } },
+      taskTeams: { read: async () => undefined, save: vi.fn(), remove: vi.fn(), observe: vi.fn() },
+      prepareTeamDialogue: vi.fn(async () => "target-2"), createCollaborationWorker: vi.fn(), createSession: vi.fn(),
+      readNewSessionDraft: async () => ({ ...draft(), selection: { kind: "dialogue", backendId: "backend-1" } }) };
+    const { container } = await renderPage(ctrl, vi.fn());
+    const panel = required(container.querySelector(".new-task-team"));
+    const click = async (label: string) => act(async () => { buttonWithText(panel, label).click(); });
+    await click("Use an empty dialogue");
+    expect(panel.textContent).toContain("projects.trustWarning");
+    await click("common.cancel");
+    expect(ctrl.prepareTeamDialogue).not.toHaveBeenCalled();
+    await click("Use an empty dialogue");
+    await click("Create and trust dialogue workspace");
+    expect(ctrl.prepareTeamDialogue).toHaveBeenCalledExactlyOnceWith("backend-1", 1, "Team dialogue", expect.any(String), expect.any(AbortSignal));
+    expect(buttonWithText(panel, "collaboration.addWorker").disabled).toBe(false);
+    await click("collaboration.addWorker");
+    expect(panel.querySelector<HTMLSelectElement>(".new-task-team__fields select")?.value).toBe("target-2");
+    expect(ctrl.createSession).not.toHaveBeenCalled();
+    expect(ctrl.createCollaborationWorker).not.toHaveBeenCalled();
+  });
+
   it.each(["ask", "bypassPermissions"])("reviews a Worker before submission and reapplies a template without copying the assignment or its review (%s)", async mode => {
     const base = snapshot();
     const current: AppSnapshot = { ...base, models: [{ backendId: "backend-1", providerId: "source", modelId: "model",

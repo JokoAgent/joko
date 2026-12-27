@@ -1,6 +1,6 @@
 import type { AppController } from "./controller.js";
 import type { CollaborationGoalTreeView } from "./model.js";
-import { checkedMember, invalidTeam, type NewTaskTeamDraft, type TeamProgress, type TeamRun } from "./new-task-team.js";
+import { checkedMember, invalidTeam, type NewTaskTeamDraft, type TeamMember, type TeamProgress, type TeamRun } from "./new-task-team.js";
 import { randomUuid } from "./web-crypto.js";
 
 const normalized = (s: string) => s.normalize().replace(/\r\n?/gu, "\n").trim();
@@ -23,6 +23,50 @@ export function hasTeamLeadInput(controller: AppController, run: TeamRun): boole
 }
 
 type ReadController = () => AppController;
+export function editableTeamMember(row: TeamProgress) {
+  return !row.workerId && !row.workerRevision && !row.workerGeneration && !row.assignmentStarted && !row.sent
+    && (!row.expectedGoalRevision || !row.form.computer || !!row.rejectedWorkerId);
+}
+
+/** Revisions of unopened members never dispatch work. A lost local request
+ * keeps its original operation ID and namespace even after a missing read.
+ * Only a confirmed rejected, released peer reservation gets a new ID. */
+export async function reviseTeamMember(read: ReadController, run: TeamRun, form: TeamMember, signal: AbortSignal) {
+  const owner = read(), storage = owner.taskTeams;
+  const row = run.members.find(item => item.form.id === form.id);
+  if (!storage || !row || !editableTeamMember(row) || !form.review || !form.label.trim() || !form.role.trim()
+    || run.members.some(item => item !== row && normalized(item.form.label).toLowerCase() === normalized(form.label).toLowerCase())) throw invalidTeam(owner);
+  const current = () => {
+    signal.throwIfAborted();
+    const api = read(), state = api.state, lead = state.snapshot?.sessions.find(item => item.id === run.sessionId);
+    if (!lead || lead.archived || lead.targetId !== run.targetId || lead.generation.toString() !== run.generation
+      || state.connectionState !== "connected" || state.sessionAccess || state.taskSource?.kind === "joined"
+      || !state.activeProfile || state.activeProfile.id !== owner.state.activeProfile?.id
+      || state.activeProfile.serverId !== owner.state.activeProfile.serverId || state.activeProfile.deviceId !== owner.state.activeProfile.deviceId
+      || state.connectionGeneration !== owner.state.connectionGeneration) throw invalidTeam(owner);
+    return api;
+  };
+  await checkedMember(current(), run.targetId, form, signal);
+  if (row.expectedGoalRevision) {
+    if (!run.goalId) throw invalidTeam(owner);
+    const tree = await current().getCollaborationGoal(run.goalId, run.sessionId, signal);
+    if (tree.goal.id !== run.goalId || tree.goal.leadSessionId !== run.sessionId || tree.goal.status !== "active"
+      || tree.goal.sessionGeneration.toString() !== run.generation || tree.goal.targetId !== run.targetId) throw invalidTeam(owner);
+    if (row.form.computer) {
+      if (!row.rejectedWorkerId || !tree.pairedWorkers?.some(worker => worker.id === row.rejectedWorkerId && worker.openingRejected
+        && worker.state === "released" && !worker.lastQueueItemId && worker.deviceId === row.form.computer?.device.targetDeviceId)) throw invalidTeam(owner);
+    } else if (form.computer || await current().readTeamOperation?.(row.createId, signal) !== "missing") {
+      throw invalidTeam(owner);
+    }
+  }
+  current();
+  const localOnly = row.localOnly || !!row.expectedGoalRevision && !row.form.computer;
+  if (localOnly && form.computer) throw invalidTeam(owner);
+  const replacement: TeamProgress = { form, createId: row.rejectedWorkerId ? randomUuid() : row.createId, assignmentId: row.assignmentId,
+    ...(localOnly && { localOnly: true }) };
+  await storage.save({ ...run, revision: run.revision + 1, members: run.members.map(item => item === row ? replacement : item) });
+}
+
 export async function continueTaskTeam(read: ReadController, initial: TeamRun, signal: AbortSignal, accepted = false) {
   let run = initial;
   const source = read(), storage = source.taskTeams;
@@ -79,6 +123,7 @@ export async function continueTaskTeam(read: ReadController, initial: TeamRun, s
   for (const original of run.members) {
     let row = original;
     if (row.workerId) continue;
+    if (row.rejectedWorkerId) throw invalidTeam(source);
     const selected = await checkedMember(current(), run.targetId, row.form, signal);
     const reconcile = row.expectedGoalRevision !== undefined;
     if (!reconcile) row = await remember(row, { expectedGoalRevision: tree.goal.revision.toString() });
@@ -93,6 +138,11 @@ export async function continueTaskTeam(read: ReadController, initial: TeamRun, s
     }
     checkGoal();
     const workerId = tree.admittedWorkerId;
+    if (selected.kind === "paired" && workerId && tree.pairedWorkers?.some(worker => worker.id === workerId && worker.openingRejected
+      && worker.state === "released" && !worker.lastQueueItemId && worker.deviceId === selected.action.device.targetDeviceId)) {
+      await remember(row, { rejectedWorkerId: workerId });
+      throw invalidTeam(source);
+    }
     const worker = selected.kind === "paired" ? tree.pairedWorkers?.find(worker => worker.id === workerId && worker.state === "ready"
       && !worker.openingRejected && worker.deviceId === selected.action.device.targetDeviceId)
       : tree.workers.find(worker => worker.id === workerId && worker.status === "idle" && worker.sessionGeneration !== undefined);

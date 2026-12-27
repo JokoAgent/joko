@@ -73,7 +73,7 @@ describe("mounted Collaboration Goal product chain", () => {
     const store = node.application.store, targetId = "workspace-real-pi";
     const objective = "Check both project reviews before reporting back.";
     const labels = ["Source reviewer", "Test reviewer"];
-    const assignments = ["Review the project sources.", "Review the test suite."];
+    const assignments = ["Review the project sources.", "Propose a test strategy in the empty dialogue."];
     browser = await chromium.launch(readerLaunch(requiredEnvironment("JOKO_BROWSER_EXECUTABLE")));
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
     await page.goto(node.baseUrl + "/#/tasks/new?target=" + targetId, { waitUntil: "domcontentloaded" });
@@ -84,6 +84,7 @@ describe("mounted Collaboration Goal product chain", () => {
     await page.getByPlaceholder("Search models and Providers").fill(REAL_PI_MODEL_ID);
     await page.getByRole("option").filter({ hasText: "Joko real Pi E2E model" }).click();
     const editor = page.locator(".new-task-team");
+    let dialogueTarget: string | undefined;
     const click = (name: string) => editor.getByRole("button", { name, exact: true }).click();
     const review = async (count: number) => {
       await click("Review member");
@@ -95,6 +96,14 @@ describe("mounted Collaboration Goal product chain", () => {
       await editor.getByLabel("Role", { exact: true }).fill("Review");
       await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[index]!);
       if (index === 1) {
+        await click("Use an empty dialogue");
+        await click("Create and trust dialogue workspace");
+        const selected = editor.locator("select > option:checked").filter({ hasText: "Team dialogue" });
+        await selected.waitFor({ state: "attached" });
+        dialogueTarget = required((await selected.getAttribute("value")) ?? undefined, "approved Worker dialogue");
+        expect(dialogueTarget).not.toBe(targetId);
+        expect(store.getTarget(dialogueTarget).descriptor).toMatchObject({ trusted: true, managed: true, backendId: "pi" });
+        expect(store.listSessions({ targetId: dialogueTarget })).toHaveLength(0);
         await editor.getByRole("radio", { name: profile.displayName, exact: true }).check();
         await editor.locator("select > option:checked").filter({ hasText: "Use Partner model" }).waitFor({ state: "attached" });
       }
@@ -152,7 +161,8 @@ describe("mounted Collaboration Goal product chain", () => {
     expect(store.listQueueItems({ sessionId: viewerSessionId }).filter(row => row.body.text === objective)).toHaveLength(1);
     for (const [index, label] of labels.entries()) {
       const worker = required(complete.tree?.workers.find(item => item.label === label), "reviewed team member");
-      expect(worker).toMatchObject({ role: "Review", route: { targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID } });
+      expect(worker).toMatchObject({ role: "Review", route: { targetId: index ? dialogueTarget : targetId,
+        providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID } });
       if (index === 1) expect(worker.partner).toMatchObject({ id: profile.partnerId, displayName: profile.displayName, profileVersion: profile.profileVersion });
       else expect(worker.partner).toBeUndefined();
       const sessionId = required(worker.sessionId, "team member Session");

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Plus, Users } from "lucide-react";
 import type { AppController } from "../controller.js";
-import type { CollaborationDraftLeadView, CollaborationPartnerView, PermissionMode } from "../model.js";
+import type { BackendView, CollaborationDraftLeadView, CollaborationPartnerView, PermissionMode } from "../model.js";
 import {
   inspectTeamMember, newTeamMember, selectTeamComputer, teamLead, teamModels, teamPermissionModes, teamScope,
   type NewTaskTeamDraft, type TeamMember, type TeamTemplates
@@ -24,6 +24,9 @@ interface EditorProps {
   t: Translator;
   team?: NewTaskTeamDraft;
   lead?: CollaborationDraftLeadView;
+  dialogueBackendId?: string;
+  onDialogue?(targetId: string): void;
+  recovery?: { localOnly: boolean; save(member: TeamMember): void; cancel(): void };
   providerId: string;
   modelId: string;
   disabled: boolean;
@@ -32,10 +35,10 @@ interface EditorProps {
 
 const permissionLabels = { ask: "permission.ask", auto: "permission.auto", acceptEdits: "permission.edits", bypassPermissions: "permission.full" } as const;
 
-export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disabled, providerId, modelId }: EditorProps) {
+export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogueBackendId, onDialogue, recovery, disabled, providerId, modelId }: EditorProps) {
   const { snapshot, activeProfile, connectionGeneration } = controller.state;
   const zh = controller.state.effectiveLocale === "zh-CN";
-  const storage = controller.taskTeams;
+  const storage = recovery ? undefined : controller.taskTeams;
   const [active, select] = useState<string>(), [reviewing, setReviewing] = useState(false);
   const [issue, setIssue] = useState<string>(), [templates, setTemplates] = useState<TeamTemplates>();
   const [name, setName] = useState(""), [chosen, choose] = useState("");
@@ -46,7 +49,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
   const pending = useRef<AbortController | undefined>(undefined);
   const entries = templates?.entries ?? [];
   const template = entries.find(entry => entry.name === chosen);
-  const scope = JSON.stringify([connectionGeneration, lead?.targetId, String(lead?.expectedTargetRevision), lead?.backendId,
+  const scope = JSON.stringify([String(connectionGeneration), lead?.targetId, String(lead?.expectedTargetRevision), lead?.backendId,
     String(lead?.expectedBackendGeneration), String(snapshot?.settings.collaboration?.revision)]);
   const localTarget = member && !member.computer && teamLead(snapshot, member.targetId);
   const rosterKey = localTarget && JSON.stringify([scope, localTarget.targetId, String(localTarget.expectedTargetRevision),
@@ -93,6 +96,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
   const modes: readonly PermissionMode[] = member ? teamPermissionModes(snapshot, member.targetId) : [];
   const models = member ? teamModels(snapshot, member.targetId) : [];
   const backend = snapshot.backends.find(b => b.id === snapshot.targets.find(target => target.id === member?.targetId)?.backendId);
+  const dialogue = snapshot.backends.find(b => b.id === dialogueBackendId);
   const model = models.find(m => m.providerId === member?.providerId && m.modelId === member?.modelId);
   const selectedPartner = member?.partner;
   const identity = selectedPartner && (partners.find(item => item.id === selectedPartner.id && String(item.profileVersion) === selectedPartner.version)
@@ -141,11 +145,13 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
     update(next); select(next[0]?.id);
   };
   const fieldKey = (provider: string, model: string) => JSON.stringify([provider, model]);
-  return <details className="new-task-team" ref={element => { approval.rootRef.current = element; }}>
-    <summary><Users aria-hidden="true" />{zh ? "组建团队" : "Build a team"}
+  return <details className="new-task-team" open={recovery && true} ref={element => { approval.rootRef.current = element; }}>
+    <summary><Users aria-hidden="true" />{recovery ? zh ? "重新复核成员" : "Review pending member" : zh ? "组建团队" : "Build a team"}
       {members.length > 0 && <span>{count} / {members.length} {zh ? "已复核" : "reviewed"}</span>}<ChevronDown aria-hidden="true" /></summary>
     <fieldset disabled={locked}>
       {issue && <p role="alert">{issue}</p>}
+      {recovery ? <p>{zh ? "保存修改后，仍需核对回执并继续。已收到的任务不会重复派发。" :
+        "After saving, check receipts to continue. Confirmed assignments will stay as delivered."}</p> : <>
       <p>{zh ? "先复核成员。主任务收到首条消息后，系统才会逐个派发初始任务。" :
         "Review the members before sending. Initial assignments start in order after the Lead accepts your first message."}</p>
       <div className="new-task-team__bar">
@@ -158,13 +164,16 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
           {confirmed(item) && <Check aria-hidden="true" />}{item.label || (zh ? "成员 " : "Member ") + (index + 1)}
         </Button>)}
       </div>
-      {!lead && <p role="alert">{zh ? "请选择可信的本机项目或移除团队。" : "Choose a trusted local project or remove the team."}</p>}
+      </>}
+      {!lead && (dialogue && onDialogue ? <TeamDialogue key={scope + dialogue.id} controller={controller} t={t}
+        backend={dialogue} onPrepared={onDialogue} disabled={locked} /> :
+        <p role="alert">{zh ? "请选择可信的本机项目或移除团队。" : "Choose a trusted local project or remove the team."}</p>)}
       {member && <div className="new-task-team__fields" key={member.id}>
         <label>{t("collaboration.workerLabel")}<input maxLength={64} value={member.label} onChange={event => patch({ label: event.target.value }, true)} /></label>
         <label>{t("collaboration.workerRole")}<input maxLength={128} value={member.role} onChange={event => patch({ role: event.target.value }, true)} /></label>
         <label className="wide">{t("collaboration.workerInitialAssignment")}<textarea rows={2} maxLength={32_000}
           value={member.assignment} onChange={event => patch({ assignment: event.target.value }, true)} /></label>
-        {lead && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets key={scope}
+        {lead && !recovery?.localOnly && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets key={scope}
           goal={lead} controller={controller} t={t} load={controller.listCollaborationExecutionTargets}
           defaultPermissionMode={preferred} choose={destination => {
             if (destination) patch(selectTeamComputer(member, destination));
@@ -177,6 +186,8 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
             {!teamLead(snapshot, member.targetId) && <option value={member.targetId} disabled>{t("newTask.unavailable")}</option>}
             {snapshot.targets.filter(target => teamLead(snapshot, target.id)).map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
           </select></label>
+          {backend && lead && !recovery && controller.prepareTeamDialogue && <TeamDialogue key={scope + member.id + member.targetId} controller={controller}
+            t={t} backend={backend} disabled={locked} onPrepared={targetId => patch({ targetId, directory: "", sourceRef: "", createWorktree: false })} />}
           <PartnerAvatarProvider controller={controller} ownerKey={rosterKey || undefined}>
             <WorkerIdentityPicker partners={partners} selected={identity} t={t} onChange={choice => {
               const model = models.find(item => item.providerId === providerId && item.modelId === modelId);
@@ -228,14 +239,19 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
           }}>
             {reviewing ? t("common.loading") : zh ? "复核成员" : "Review member"}
           </Button>
-          <Button tone="ghost" onClick={() => { update(members.filter(item => item !== member)); select(undefined); }}>
+          {recovery ? <>
+            <Button disabled={!confirmed(member) || !member.label.trim() || !member.role.trim()} onClick={() => recovery.save(member)}>
+              {zh ? "保存成员修改" : "Save member changes"}
+            </Button>
+            <Button tone="ghost" onClick={recovery.cancel}>{t("common.cancel")}</Button>
+          </> : <Button tone="ghost" onClick={() => { update(members.filter(item => item !== member)); select(undefined); }}>
             {zh ? "移除成员" : "Remove member"}
-          </Button>
+          </Button>}
         </div>
         <p className="wide" role="status">{confirmed(member) ? [member.review!.directory, member.review!.commit?.slice(0, 12),
           t(permissionLabels[member.permissionMode])].filter(Boolean).join(" · ") : zh ? "等待复核" : "Review required"}</p>
       </div>}
-      <div className="new-task-team__bar">
+      {!recovery && <><div className="new-task-team__bar">
         <input aria-label={zh ? "模板名称" : "Template name"} placeholder={zh ? "模板名称" : "Template name"}
           maxLength={64} value={name} onChange={e => { setName(e.target.value); setConfirmation(undefined); }} />
         <Button disabled={!cleanName || !team || count !== members.length} onClick={save}>
@@ -257,7 +273,52 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
         </>}
       </div>
       <p>{zh ? "模板只保存成员配置。初始任务仅保留在本次草稿。" : "Templates save member settings. Initial assignments stay in this draft."}</p>
+      </>}
     </fieldset>
     {approval.dialog}
   </details>;
+}
+
+function TeamDialogue({ controller, t, backend, disabled, onPrepared }: {
+  controller: AppController;
+  t: Translator;
+  backend: BackendView;
+  disabled: boolean;
+  onPrepared(targetId: string): void;
+}) {
+  const { activeProfile, connectionState, connectionGeneration, snapshot, effectiveLocale } = controller.state;
+  const zh = effectiveLocale === "zh-CN";
+  const [confirm, setConfirm] = useState(false), [issue, setIssue] = useState<string>(), [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | undefined>(undefined), operation = useRef<string | undefined>(undefined);
+  const ready = !disabled && connectionState === "connected" && !controller.state.sessionAccess && controller.state.taskSource?.kind !== "joined";
+  useEffect(() => {
+    setConfirm(false); setIssue(undefined); setBusy(false); operation.current = undefined;
+    return () => { active.current?.abort(); active.current = undefined; };
+  }, [ready, activeProfile?.id, activeProfile?.deviceId, activeProfile?.serverId, connectionGeneration, snapshot.generation, backend.id, backend.instanceGeneration]);
+  const latest = useRef(onPrepared);
+  latest.current = onPrepared;
+  if (!controller.prepareTeamDialogue || backend.instanceGeneration === undefined || backend.health === "unavailable") return null;
+  const prepare = async () => {
+    if (!ready || !confirm || active.current || backend.instanceGeneration === undefined || !controller.prepareTeamDialogue) return;
+    const request = active.current = new AbortController();
+    operation.current ??= randomUuid();
+    setBusy(true); setIssue(undefined);
+    try {
+      const targetId = await controller.prepareTeamDialogue(backend.id, backend.instanceGeneration,
+        zh ? "团队对话" : "Team dialogue", operation.current, request.signal);
+      if (!request.signal.aborted) latest.current(targetId);
+    } catch (error) {
+      if (!request.signal.aborted) setIssue(error instanceof Error ? error.message : String(error));
+    } finally { if (active.current === request) { active.current = undefined; setBusy(false); } }
+  };
+  return <div className="new-task-team__bar wide">
+    {confirm ? <>
+      <p>{zh ? `在 ${activeProfile?.name} 上为 ${backend.name} 创建独立的空白对话工作区。工作区会保留在项目列表中。`
+        : `Create an empty dialogue workspace for ${backend.name} on ${activeProfile?.name}. It will remain in Projects.`} {t("projects.trustWarning")}</p>
+      {issue && <span role="alert">{issue}</span>}
+      <Button disabled={!ready || busy} onClick={() => void prepare()}>{busy ? t("common.loading") :
+        zh ? "创建并信任对话工作区" : "Create and trust dialogue workspace"}</Button>
+      <Button tone="ghost" disabled={busy} onClick={() => setConfirm(false)}>{t("common.cancel")}</Button>
+    </> : <Button disabled={!ready} onClick={() => setConfirm(true)}>{zh ? "使用空白对话" : "Use an empty dialogue"}</Button>}
+  </div>;
 }

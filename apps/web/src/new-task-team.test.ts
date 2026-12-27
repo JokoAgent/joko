@@ -6,8 +6,8 @@ import { extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import { LocalState } from "./local-state.js";
 import { emptySnapshot, type AppSnapshot, type DevicePeerRouteIdentityView } from "./model.js";
 import { checkedMember, inspectTeamMember, newTeamMember, selectTeamComputer,
-  type NewTaskTeamDraft, type TeamTemplates } from "./new-task-team.js";
-import { hasTeamLeadInput, stageTeamRun } from "./new-task-team-run.js";
+  validTeamRecord, type NewTaskTeamDraft, type TeamRun, type TeamTemplates } from "./new-task-team.js";
+import { continueTaskTeam, hasTeamLeadInput, reviseTeamMember, stageTeamRun } from "./new-task-team-run.js";
 import { plainTextToComposerDocument } from "./composer-quote-document.js";
 
 const profile = { id: "home", deviceId: "desktop", serverId: "server", name: "Home", origin: "https://home.example" };
@@ -71,7 +71,7 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
     const target = { targetId: "repo", displayName: "Work", revision: 3n, backendId: "pi", backendGeneration: 5n,
       models: [model], permissionModes: ["auto"] as const };
     const selected = selectTeamComputer(member, { device: route, serverId: "destination", partner, project: target, permissionMode: "auto",
-      providerId: "provider", modelId: "model", fastMode: true, effort: "high", workingDirectory: "src" });
+      providerId: "provider", modelId: "model", fastMode: true, effort: "high", workingDirectory: "/project/src" });
     let updated = false;
     const changed = (kind: string) => updated && change === kind;
     const snapshot = project();
@@ -89,11 +89,20 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
         routeGeneration: changed("route") ? 14n : route.routeGeneration } }] })
     } as unknown as AppController;
     const signal = new AbortController().signal;
+    if (change === "directory") {
+      for (const directory of ["src", "~/work", "D:work", "\\\\server", "/project\nbad", "/" + "a".repeat(4096)]) {
+        await expect(inspectTeamMember(controller, "repo", { ...selected, directory }, signal)).rejects.toThrow("absolute directory");
+      }
+      expect(controller.listCollaborationExecutionTargets).not.toHaveBeenCalled();
+      for (const directory of ["D:\\repo\\src", "C:/repo/src", "\\\\server\\share\\src"]) {
+        expect((await inspectTeamMember(controller, "repo", { ...selected, directory }, signal)).review.directory).toBe(directory);
+      }
+    }
     const review = (await inspectTeamMember(controller, "repo", selected, signal)).review;
     const checked = { ...selected, review };
     await expect(checkedMember(controller, "repo", checked, signal)).resolves.toMatchObject({ kind: "paired", action: {
       kind: "open", device: route, serverId: "destination", project: target, initialTask: "", permissionMode: "auto",
-      fastMode: true, effort: "high", workingDirectory: "src", partner } });
+      fastMode: true, effort: "high", workingDirectory: "/project/src", partner } });
     updated = true;
     if (changed("lead-default")) Object.assign(snapshot.settings.collaboration, { defaultWorkerPermissionMode: "auto" });
     await expect(checkedMember(controller, "repo", checked, signal)).rejects.toThrow("Review each member");
@@ -135,3 +144,51 @@ it("can resume only from an accepted local first message on the original Lead ge
     expect(seen(change)).toBe(false);
   }
 });
+
+it.each(["pending", "missing", "confirmed", "uncertain", "rejected", "wrong-release", "created", "stale"])(
+  "edits only unopened members and leaves existing receipts intact (%s)", async mode => {
+    const snapshot = { ...project(), sessions: [{ id: "lead", targetId: "repo", generation: 3n }],
+      models: [{ backendId: "pi", providerId: "provider", modelId: "model", available: true, outputModalities: ["text"], efforts: [] }] };
+    const signal = new AbortController().signal;
+    const paired = ["rejected", "wrong-release", "uncertain"].includes(mode);
+    const remote = selectTeamComputer(member, {
+      device: { targetDeviceId: "remote", relationId: "relation", targetDeviceRevision: 1n, relationRevision: 5n, routeGeneration: 6n },
+      serverId: "server-2", project: { targetId: "repo2", displayName: "Project", backendId: "pi", revision: 1n, backendGeneration: 1n, models: [] },
+      providerId: "provider", modelId: "model" });
+    const accepted = { ...member, id: "done", label: "Existing" };
+    const initial = stageTeamRun("lead", 3n, "repo", { version: 1, members: [accepted, paired ? remote : member] }, "First");
+    const goal = { id: "goal", leadSessionId: "lead", sessionGeneration: 3n, targetId: "repo", status: "active", revision: 6n };
+    const existing = { ...initial.members[0]!, workerId: "existing", workerRevision: "2", workerGeneration: "4", sent: true as const };
+    const pending = { ...initial.members[1]!, expectedGoalRevision: mode === "pending" ? undefined : "5",
+      ...(mode === "created" && { workerId: "known", workerGeneration: "4" }),
+      ...(paired && mode !== "uncertain" && { rejectedWorkerId: "blocked" }) };
+    const run: TeamRun = { ...initial, goalStarted: true, goalId: goal.id, accepted: true, members: [existing, pending] };
+    const save = vi.fn(async (_value: TeamRun) => {}), create = vi.fn(), send = vi.fn();
+    const controller = { state: { activeProfile: profile, connectionState: "connected", snapshot },
+      previewCollaborationWorkerProject: async () => ({ targetId: "repo", targetRevision: 4n, backendId: "pi", backendGeneration: 3n,
+        defaultPermissionMode: "ask", workingDirectory: "/project", projectFingerprint: "sha256:" + "4".repeat(64) }),
+      getCollaborationGoal: async () => ({ goal, workers: [], queue: [], pairedWorkers: [{ id: "blocked", openingRejected: true,
+        state: "released", deviceId: "remote", lastQueueItemId: mode === "wrong-release" ? "delivered" : "" }] }),
+      readTeamOperation: async () => mode === "confirmed" ? "confirmed" : "missing",
+      createCollaborationWorker: create, sendCollaborationWorkerMessage: send, taskTeams: { save }
+    } as unknown as AppController;
+    const form = { ...member, label: "Revised", review: (await inspectTeamMember(controller, "repo", member, signal)).review };
+    if (mode === "stale") snapshot.sessions[0]!.generation++;
+    const revise = () => reviseTeamMember(() => controller, run, form, signal);
+    if (["pending", "missing", "rejected"].includes(mode)) {
+      await revise();
+      const saved = save.mock.calls[0]![0];
+      expect(validTeamRecord(saved)).toBe(true);
+      expect(saved.members[0]).toEqual(existing);
+      expect(saved.members[1]).toMatchObject({ form, assignmentId: pending.assignmentId });
+      expect(saved.members[1]?.createId === pending.createId).toBe(mode !== "rejected");
+      expect(saved.members[1]?.localOnly).toBe(mode === "missing" ? true : undefined);
+      expect(saved.members[1]?.expectedGoalRevision).toBeUndefined();
+    } else {
+      await expect(revise()).rejects.toThrow();
+      expect(save).not.toHaveBeenCalled();
+    }
+    if (mode === "rejected") await expect(continueTaskTeam(() => controller, run, signal)).rejects.toThrow();
+    expect(create).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });

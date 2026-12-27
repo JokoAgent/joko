@@ -1,16 +1,21 @@
 import { create } from "@bufbuild/protobuf";
+import { createHash } from "node:crypto";
 import type { Transport } from "@connectrpc/connect";
 import {
+  BackendHealth,
+  CapabilitySupport,
   CollaborationDispatchStatus,
   CollaborationGoalStatus,
   CollaborationInterruptStopOutcome,
   CollaborationSessionRole,
   CollaborationWorkerStatus,
+  OperationState,
   PairedWorkerOperationState,
   PermissionMode,
   QueueDeliveryMode,
   QueueItemState,
-  QueueSourceKind
+  QueueSourceKind,
+  WorkspaceKind
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +23,40 @@ import { createOrchestratorGateway } from "./gateway.js";
 
 describe("Collaboration gateway", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each(["ready", "wrong-target", "revoked", "wrong-kind", "backend"])("trusts only the newly approved managed team dialogue (%s)", async mode => {
+    const requests: Array<{ method: string; input: any }> = [];
+    const suffix = createHash("sha256").update("team-dialogue:request").digest("hex").slice(0, 24);
+    const targetId = mode === "wrong-target" ? "old-target" : "target-" + suffix, workspaceId = "workspace-" + suffix;
+    const location = { kind: { case: "serviceNode", value: {} } };
+    let prepared = false, trusted = false;
+    const gateway = connectedGateway(collaborationTransport((method, input) => {
+      if (method === "getSnapshot") return { snapshot: {
+        backends: [{ backendId: "pi", health: BackendHealth.HEALTHY, entityVersion: { generation: mode === "backend" && prepared ? 2n : 1n },
+          capabilities: { capabilities: [{ name: "input.text", support: CapabilitySupport.SUPPORTED }] } }],
+        targets: prepared ? [{ targetId, workspaceId, location, backendId: "pi", version: { revision: revision(mode === "revoked" ? 83n : trusted ? 82n : 80n) } }] : [],
+        workspaces: prepared ? [{ workspaceId, targetId, location, trusted, kind: mode === "wrong-kind" ? WorkspaceKind.USER_PROJECT : WorkspaceKind.MANAGED_DIALOGUE }] : []
+      } };
+      if (method !== "submitOperation") return {};
+      if (input.mutation.payload.case === "createTarget") prepared = true;
+      if (input.mutation.payload.case === "setWorkspaceTrust") trusted = true;
+      return { operation: { operationId: input.operationId, connectionId: "profile", state: OperationState.SUCCEEDED, version: { revision: revision(80n) },
+        result: { payload: { case: "target", value: { targetId, workspaceId, backendId: "pi", version: { revision: revision(mode === "revoked" ? 83n : 80n) } } } } } };
+    }, requests));
+    await gateway.connect();
+    try {
+      const request = gateway.prepareTeamDialogue!("pi", 1, "Team", "request", new AbortController().signal);
+      if (mode === "ready") await expect(request).resolves.toBe(targetId);
+      else await expect(request).rejects.toThrow("changed");
+      const writes = requests.filter(row => row.method === "submitOperation").map(row => row.input);
+      expect(writes).toHaveLength(mode === "ready" ? 2 : 1);
+      expect(writes[0]).toMatchObject({ operationId: "team-dialogue:request", mutation: { payload: { case: "createTarget",
+        value: { workspace: { kind: WorkspaceKind.MANAGED_DIALOGUE, serverPath: "", createIfMissing: true } } } } });
+      if (trusted) expect(writes[1]).toMatchObject({ operationId: "team-dialogue:request:trust", mutation: {
+        preconditions: [{ entity: { id: targetId }, expectedRevision: { value: 80n } }],
+        payload: { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } } } });
+    } finally { gateway.disconnect(); }
+  });
 
   it("uses a read-only draft project before the Lead exists and binds creation to the selected review and operation", async () => {
     const requests: Array<{ method: string; input: any }> = [];
@@ -87,6 +126,31 @@ describe("Collaboration gateway", () => {
       expect(reads[0]!.input).toEqual(reads[1]!.input);
       expect(JSON.stringify(reads)).not.toContain("private");
       expect(requests.some(r => r.method === "managePairedWorker")).toBe(false);
+    } finally { gateway.disconnect(); }
+  });
+
+  it("allows correcting only a definitively rejected paired opening without ever resubmitting its command", async () => {
+    const requests: Array<{ method: string; input: any }> = [];
+    const worker = { workerId: "rejected", revision: { value: 4n }, deviceId: "peer", state: "released",
+      openingRejected: true, label: "Analyst", role: "Review", lastQueueItemId: "" };
+    const gateway = connectedGateway(collaborationTransport(method => {
+      if (method === "getPairedWorkerOperation") return { state: PairedWorkerOperationState.REJECTED, workerId: worker.workerId, operationId: "open" };
+      if (method === "getCollaborationGoal") return { tree: { ...activeTree(), pairedWorkers: [worker] } };
+      return collaborationResponse(method);
+    }, requests));
+    await gateway.connect();
+    try {
+      const { goal } = await gateway.getCollaborationGoal("goal-one", "lead-session");
+      const probe = () => gateway.managePairedWorker!(goal, "open", { kind: "open", serverId: "remote",
+        project: { targetId: "repo", displayName: "Project", backendId: "pi", revision: 1n, backendGeneration: 1n, models: [] },
+        device: { targetDeviceId: "peer", relationId: "relation", relationRevision: 7n, targetDeviceRevision: 4n, routeGeneration: 2n },
+        providerId: "provider", modelId: "model", label: "Analyst", role: "Review", initialTask: "" }, new AbortController().signal, true);
+      await expect(probe()).resolves.toMatchObject({ admittedWorkerId: "rejected", pairedWorkers: [{ openingRejected: true }] });
+      worker.lastQueueItemId = "unexpected";
+      await expect(probe()).rejects.toThrow();
+      worker.lastQueueItemId = ""; worker.openingRejected = false;
+      await expect(probe()).rejects.toThrow();
+      expect(requests.some(item => item.method === "managePairedWorker")).toBe(false);
     } finally { gateway.disconnect(); }
   });
 

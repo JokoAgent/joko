@@ -1874,8 +1874,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && contactsTrust !== undefined && contactsTrust.connectionGeneration === controller.state.connectionGeneration
     && contactsTrust.backendId === backend?.id);
   const groupCatalogReady = !taskModelGroupsAllowed || !taskModelGroupId || groupRevision !== undefined;
-  const teamTarget = startKind === "fresh" && contactsDraft === undefined && !recommendationNonce && !regionCaptureAttachment
-    && !controller.state.partnerWindowOwner && controller.taskTeams && selected && teamLead(snapshot, selected.id);
+  const teamAvailable = startKind === "fresh" && contactsDraft === undefined && !recommendationNonce && !regionCaptureAttachment
+    && !controller.state.partnerWindowOwner && !controller.state.sessionAccess && controller.state.taskSource?.kind !== "joined" && controller.taskTeams;
+  const teamTarget = teamAvailable && selected && teamLead(snapshot, selected.id);
+  const teamDialogue = teamAvailable && selection?.kind === "dialogue" && backend && !unavailableDialogueBackend
+    && backend.instanceGeneration !== undefined && controller.prepareTeamDialogue && backend.id;
   const canCreateTask = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && groupCatalogReady && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
   const canFinishVoiceSend = (canCreateTask || canQueueCreation && hydrated && modelRouteReady && groupCatalogReady && !submitting
     && fullAccessConfirmation === undefined) && !externalHistorySelected && attachmentsAllowed && mentionsAllowed;
@@ -3562,8 +3565,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           </>}
         </section>}
 
-        {hydrated && hydratedProfileScope === profileScope && (team || teamTarget) && <NewTaskTeamEditor
+        {hydrated && hydratedProfileScope === profileScope && (team || teamTarget || teamDialogue) && <NewTaskTeamEditor
           key={profileScope} controller={controller} t={t} lead={teamTarget || undefined}
+          dialogueBackendId={teamDialogue || undefined} onDialogue={targetId => setSelection({ kind: "target", targetId })}
           team={team} onChange={setTeam} disabled={submitting || voice.active}
           providerId={selectedModel?.providerId ?? ""} modelId={selectedModel?.modelId ?? ""} />}
         <div className="new-task-composer-wrap">
