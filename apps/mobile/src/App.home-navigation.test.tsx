@@ -598,6 +598,42 @@ it("wakes a Partner conversation online without offering ordinary completion or 
   expect(queueOfflineInbox).not.toHaveBeenCalled();
 });
 
+it("wires the inbox swipe actions to original completion, wake and offline reopen without archiving a worktree", async () => {
+  const { owner } = unreadTaskProjection();
+  const task = owner.sessions.find(item => item.sessionId === "current")!;
+  const session = create(SessionSchema, { ...task, pinned: false, attention: undefined, inboxSnoozeAllowed: true,
+    nativeBinding: create(NativeSessionBindingSchema, { runtimeGeneration: 7n }), lastActivityAt: create(TimestampSchema, { seconds: 1n }),
+    snooze: create(SessionSnoozeSchema, { setAt: { seconds: 1n } }),
+    inboxCompletion: create(SessionInboxCompletionSchema, { keepOpen: true, showCompleted: false, retentionKey: "lease-1" }) });
+  owner.sessions = [session];
+  const swipe = () => {
+    const section = homeListProps.sections.find(row => row.data.length)!;
+    const element = homeListProps.renderItem({ section, item: section.data[0], index: 0 }) as {
+      props: import("./SwipeableSessionRow").SwipeableSessionRowProps };
+    return element.props.inbox!;
+  };
+  await render({ state: { ...state, owner }, viewState: { ...viewState, taskInbox: true } });
+  expect(swipe().snooze?.label).toBe("taskInbox.wake");
+  await act(async () => swipe().snooze!.press());
+  expect(setSessionSnooze).toHaveBeenCalledExactlyOnceWith("current", "wake");
+  expect(swipe().primary).toMatchObject({ label: "taskInbox.done", disabled: false });
+  await act(async () => swipe().primary!.press());
+  expect(completeRetainedInboxTask).toHaveBeenCalledExactlyOnceWith("current", 7n, 1_000,
+    { keepOpen: true, showCompleted: false, retentionKey: "lease-1" });
+  const retained = create(SessionSchema, { ...session, snooze: undefined,
+    inboxCompletion: create(SessionInboxCompletionSchema, { keepOpen: true, showCompleted: true, handledAt: { seconds: 20n }, retentionKey: "lease-2" }) });
+  canQueueOfflineInbox.mockReturnValue(true);
+  await render({ state: { ...state, status: "offline", owner: create(SnapshotSchema, { ...owner, sessions: [retained] }) } });
+  expect(swipe().offline).toBe(true);
+  expect(swipe().primary).toMatchObject({ label: "taskInbox.reopen", disabled: false });
+  expect(swipe().snooze).toBeUndefined();
+  await act(async () => swipe().primary!.press());
+  expect(queueOfflineInbox).toHaveBeenCalledExactlyOnceWith("current", 7n, "reopen",
+    { keepOpen: true, showCompleted: true, handledAt: 20_000, retentionKey: "lease-2" });
+  expect(prepareSessionArchive).not.toHaveBeenCalled();
+  expect(setSessionArchived).not.toHaveBeenCalled();
+});
+
 it("reopens a retained worktree with the exact offline inbox receipt and never archives it", async () => {
   const { owner } = unreadTaskProjection();
   const task = owner.sessions.find(item => item.sessionId === "current")!;
