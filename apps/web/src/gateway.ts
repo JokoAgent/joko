@@ -802,6 +802,9 @@ import type {
   ExtensionPackageExportCatalogView,
   ExtensionPackageExportJobView,
   ExtensionPackageExportPreviewView,
+  AttachedExtensionPackagePreviewView,
+  ExtensionPackageAttachmentView,
+  ExtensionPackageDetailsView,
   ExtensionPackagePreviewView,
   ExtensionSourceCatalogView,
   ExtensionSourceDraft,
@@ -8669,17 +8672,45 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapExtensionPackagePreview(response.preview);
   }
 
+  async getExtensionAttachmentPreview(attachment: ExtensionPackageAttachmentView, backendId: string,
+    signal: AbortSignal): Promise<AttachedExtensionPackagePreviewView> {
+    const scope = this.captureActionScope(signal);
+    const { preview } = await createClient(ExtensionService, scope.transport).getExtensionPackagePreview({ attachment, backendId }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const reviewed = preview?.reviewedAttachment;
+    const source = reviewed?.attachment;
+    if (!preview || preview.extensionId || preview.extensionRevision || !reviewed || !source
+      || source.artifactId !== attachment.artifactId || source.blobId !== attachment.blobId || source.fileName !== attachment.fileName
+      || source.sessionId !== attachment.sessionId || source.byteSize !== attachment.byteSize || source.byteSize < 1n
+      || reviewed.backendId !== backendId || preview.backendId !== backendId || reviewed.connectionId !== this.#profile?.id
+      || !reviewed.artifactRevision?.value || !reviewed.backendGeneration || !reviewed.sessionGeneration
+      || !/^[a-f0-9]{64}$/u.test(reviewed.sha256Hex) || !/^sha256:[a-f0-9]{64}$/u.test(reviewed.packageContentRevision)) {
+      throw new GatewayError("The package preview does not match the original task attachment.");
+    }
+    const details = mapExtensionPackageDetails(preview);
+    if (!details.compatibilityDetails.some(detail => detail.kind === "extension")) throw new GatewayError("The archive has no Extension.");
+    return { ...details, reviewedAttachment: reviewed };
+  }
+
+  async adoptExtensionAttachment(preview: AttachedExtensionPackagePreviewView, allowSourceReplacement: boolean,
+    signal?: AbortSignal): Promise<void> {
+    return this.adoptExtensionPackage(preview, allowSourceReplacement, signal);
+  }
+
   async adoptExtensionPackage(
-    preview: ExtensionPackagePreviewView,
+    preview: ExtensionPackagePreviewView | AttachedExtensionPackagePreviewView,
     allowSourceReplacement = false,
     signal?: AbortSignal
   ): Promise<void> {
     const scope = this.captureActionScope(signal);
+    if ("reviewedAttachment" in preview && preview.reviewedAttachment.connectionId !== this.#profile?.id) {
+      throw new GatewayError("The original package review connection changed.");
+    }
     await this.submit({
       case: "adoptExtensionPackage",
       value: {
-        extensionId: preview.extensionId,
-        expectedRevision: { value: preview.extensionRevision },
+        ...("reviewedAttachment" in preview ? { reviewedAttachment: preview.reviewedAttachment }
+          : { extensionId: preview.extensionId, expectedRevision: { value: preview.extensionRevision } }),
         backendId: preview.backendId,
         expectedAction: protoExtensionPackageAction(preview.action),
         expectedCurrentResourceId: preview.currentResource?.resourceId ?? "",
@@ -22486,13 +22517,17 @@ function mapExtensionSourceOwner(
 
 function mapExtensionPackagePreview(preview: ProtoExtensionPackagePreview): ExtensionPackagePreviewView {
   const extensionRevision = preview.extensionRevision?.value;
+  if (preview.reviewedAttachment || !preview.extensionId.trim() || extensionRevision === undefined || extensionRevision < 1n) {
+    throw new GatewayError("Orchestrator returned an invalid catalog Extension package identity.");
+  }
+  return { ...mapExtensionPackageDetails(preview), extensionId: preview.extensionId, extensionRevision };
+}
+
+function mapExtensionPackageDetails(preview: ProtoExtensionPackagePreview): ExtensionPackageDetailsView {
   const action = extensionPackageAction(preview.action);
   const current = preview.currentResource;
   if (
-    preview.extensionId.trim() === ""
-    || extensionRevision === undefined
-    || extensionRevision < 1n
-    || preview.resourceId.trim() === ""
+    preview.resourceId.trim() === ""
     || preview.backendId.trim() === ""
     || preview.packageName.trim() === ""
     || (preview.installedVersion !== undefined && preview.installedVersion.trim() === "")
@@ -22513,8 +22548,6 @@ function mapExtensionPackagePreview(preview: ProtoExtensionPackagePreview): Exte
     )
   ) throw new GatewayError("Orchestrator returned an invalid current Extension Resource.");
   return {
-    extensionId: preview.extensionId,
-    extensionRevision,
     action,
     resourceId: preview.resourceId,
     backendId: preview.backendId,

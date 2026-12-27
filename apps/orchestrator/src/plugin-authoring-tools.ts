@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { extract, list } from "tar";
+import { extractExtensionPackageArchive } from "./extension-package-attachment.js";
 import { redactSecrets } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -69,21 +69,17 @@ export class PluginAuthoringTools implements BridgeToolProvider {
       if (basename(fileName) !== fileName || !/^[A-Za-z0-9@][A-Za-z0-9@._+-]*\.tgz$/u.test(fileName)) throw new Error("Npm returned an invalid archive filename.");
       const archive = join(output, fileName), info = await lstat(archive);
       if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAXIMUM_BYTES) throw new Error("The package archive exceeds the host limit.");
-      let files = 0, bytes = 0, invalidArchive = false;
-      await list({ file: archive, strict: true, onReadEntry: entry => {
-        files += 1; bytes += entry.size; const path = entry.path.replace(/\/$/u, "");
-        if (files > 10_000 || bytes > MAXIMUM_BYTES || !["File", "Directory"].includes(entry.type)
-          || path !== "package" && !path.startsWith("package/") || path.split("/").some(part => !part || part === "." || part === "..")
-          || /[:\\\u0000-\u001f\u007f]/u.test(path)) invalidArchive = true;
-      } });
-      if (invalidArchive) throw new Error("The archive contains an unsafe or oversized entry.");
-      assertCurrent(); await extract({ file: archive, cwd: unpacked, strict: true, strip: 1, preservePaths: false }); assertCurrent();
+      await extractExtensionPackageArchive(archive, unpacked, 10_000, MAXIMUM_BYTES, assertCurrent);
       const packed = await inspect(unpacked), after = await inspect(source);
       if (before.discoveredRevision !== after.discoveredRevision) throw new Error("The source changed during packaging. Validate the current source before trying again.");
       const handle = await open(archive, "r");
       try {
-        const artifact = await this.options.artifacts.ingestFileHandle(handle, { expectedSize: info.size, fileName, mimeType: "application/gzip", ...(signal ? { signal } : {}), beforeFinalize: async () => assertCurrent() });
-        assertCurrent(); const { storagePath: _, createdAt: __, expiresAt: ___, ...blob } = artifact;
+        const artifact = await this.options.artifacts.ingestFileHandle(handle, { expectedSize: info.size, fileName,
+          mimeType: "application/gzip", expiresAt: Date.now() + 10 * 60_000, ...(signal ? { signal } : {}), beforeFinalize: async () => assertCurrent() });
+        const { blob } = store.transaction(tx => {
+          assertCurrent();
+          return tx.adoptSessionArtifact({ blob: tx.getArtifact(artifact.id).blob, sessionId: context.sessionId });
+        });
         return { ...result({ ...summary(packed), validated: true, installed: false, artifact: blob }), hostArtifacts: [{ blob, label: fileName }] };
       } finally { await handle.close(); }
     } catch (error) { return { isError: true, content: [{ type: "text", text: redactSecrets(error instanceof Error ? error.message : "Plugin package authoring failed.") }] }; }

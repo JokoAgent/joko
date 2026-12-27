@@ -321,7 +321,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-form-host.test.ts src/extension-view-lifecycle.test.ts src/extension-main-view-manager.test.ts src/extension-surface-manifest.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopExtensionFormHost.test.tsx src/components/ExtensionMainViewPage.test.tsx src/components/ExtensionCard.test.tsx src/gateway.extension-catalog.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopExtensionFormHost.test.tsx src/components/ExtensionMainViewPage.test.tsx src/components/ExtensionCard.test.tsx src/gateway.extension-catalog.test.ts src/components/NativeFileCopyMenu.test.tsx
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build

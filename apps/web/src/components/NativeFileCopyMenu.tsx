@@ -1,8 +1,9 @@
-import { AppWindow, ChevronRight, Clipboard, Ellipsis, ExternalLink, FolderOpen } from "lucide-react";
+import { AppWindow, ChevronRight, Clipboard, Ellipsis, ExternalLink, FolderOpen, PackageCheck } from "lucide-react";
 import { createContext, useLayoutEffect, useRef, useState, type JSX } from "react";
 
 import type { MessageKey } from "../i18n.js";
-import type { ArtifactView, OperationApi } from "../model.js";
+import type { AppController } from "../controller.js";
+import type { ArtifactView, AttachedExtensionPackagePreviewView, BackendView, OperationApi } from "../model.js";
 import {
   listNativeFileOpenApplications,
   nativeArtifactSourceRevealAvailable,
@@ -14,7 +15,8 @@ import {
   type NativeFileOpenApplicationList
 } from "../native-file-actions.js";
 import { RENDERED_SHARE_EXCLUDE_ATTRIBUTE } from "./rendered-share-dom.js";
-import type { Translator } from "./types.js";
+import { ExtensionPackageDialog } from "./ExtensionPackageDialogs.js";
+import type { RunAction, Translator } from "./types.js";
 import "./native-file-actions.css";
 
 export interface NativeArtifactFileActions {
@@ -22,6 +24,14 @@ export interface NativeArtifactFileActions {
   readonly openFile?: OperationApi["openArtifactFile"];
   readonly openFileWithApplication?: OperationApi["openArtifactFileWithApplication"];
   readonly revealSource?: OperationApi["revealArtifactSource"];
+  readonly packageReview?: {
+    readonly owner: string;
+    readonly controller: AppController;
+    readonly backend: BackendView;
+    readonly sessionId: string;
+    readonly generation: bigint;
+    readonly runAction: RunAction;
+  };
 }
 
 export const NativeFileActionsContext = createContext<NativeArtifactFileActions | undefined>(undefined);
@@ -83,6 +93,7 @@ interface MenuOwner {
   readonly document: Document;
   readonly node: HTMLDivElement;
   request?: AbortController;
+  packageRequest?: AbortController;
   timer?: number;
   openWithEpoch: number;
   openWithRequest?: AbortController;
@@ -113,12 +124,19 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
   const [feedback, setFeedback] = useState<Feedback>();
   const [pending, setPending] = useState<"copy" | "open" | "reveal">();
   const [openWithState, setOpenWithState] = useState<OpenWithState>();
+  const [packageState, setPackageState] = useState<"loading" | AttachedExtensionPackagePreviewView>();
+  const [review, setReview] = useState<AttachedExtensionPackagePreviewView>();
   const copyFile = actions?.copyFile;
   const openFile = actions?.openFile;
   const openFileWithApplication = actions?.openFileWithApplication;
   const revealSource = actions?.revealSource;
   const copyAvailable = copyFile !== undefined && nativeFileCopyAvailable();
   const openAvailable = openFile !== undefined && nativeFileOpenAvailable();
+  const packageReview = openAvailable && actions?.packageReview && (!sourceSessionId || sourceSessionId === actions.packageReview.sessionId)
+    && artifactId === blobId && byteSize > 0 && Number.isSafeInteger(byteSize) && /^[^/\\]+\.tgz$/iu.test(name)
+    ? actions.packageReview : undefined;
+  const packageKey = packageReview && JSON.stringify([packageReview.owner, packageReview.sessionId, String(packageReview.generation),
+    packageReview.backend.id, packageReview.backend.instanceGeneration]);
   const openWithAvailable = openAvailable && openFileWithApplication !== undefined && nativeFileOpenWithAvailable();
   const revealAvailable = revealSource !== undefined && sourceRevealAvailable && sourceSessionId !== undefined &&
     sourceSessionId.length > 0 && artifactId.length > 0 && nativeArtifactSourceRevealAvailable();
@@ -157,14 +175,19 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
     setPending(undefined);
     setFeedback(undefined);
     setOpenWithState(undefined);
+    setPackageState(undefined);
+    setReview(undefined);
     const retire = (): void => {
       current.abort.abort();
       current.request?.abort();
+      current.packageRequest?.abort();
       resetOpenWith(current, true);
       if (current.timer !== undefined) ownerWindow?.clearTimeout(current.timer);
       if (owner.current === current) {
         setPending(undefined);
         setFeedback(undefined);
+        setPackageState(undefined);
+        setReview(undefined);
       }
     };
     const restore = (): void => {
@@ -185,9 +208,33 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
       ownerWindow?.removeEventListener("pageshow", restore);
       ownerDocument.removeEventListener("pointerdown", outside);
     };
-  }, [artifactId, available, blobId, byteSize, copyFile, epoch, name, node, openFile, openFileWithApplication, ownerDocument, ownerKey, revealSource, sourceRevealAvailable, sourceSessionId]);
+  }, [artifactId, available, blobId, byteSize, copyFile, epoch, name, node, openFile, openFileWithApplication, ownerDocument, ownerKey, packageKey, revealSource, sourceRevealAvailable, sourceSessionId]);
 
   if (!available) return null;
+
+  const inspectPackage = async (menu: HTMLDetailsElement) => {
+    const current = owner.current;
+    if (!packageReview?.controller.getExtensionAttachmentPreview || !current || current.abort.signal.aborted || current.packageRequest) return;
+    const request = current.packageRequest = new AbortController();
+    const live = () => current.packageRequest === request && owner.current === current && !request.signal.aborted &&
+      current.node.isConnected && current.document.defaultView?.document === current.document && menu.open;
+    setPackageState("loading");
+    try {
+      const { backend, sessionId, generation } = packageReview;
+      const preview = await packageReview.controller.getExtensionAttachmentPreview({
+        sessionId, artifactId, blobId, fileName: name, byteSize: BigInt(byteSize)
+      }, backend.id, request.signal);
+      if (!live()) return;
+      const receipt = preview.reviewedAttachment;
+      setPackageState(receipt.sessionGeneration === generation && preview.backendId === backend.id
+        && (backend.instanceGeneration === undefined || BigInt(backend.instanceGeneration) === receipt.backendGeneration) ? preview : undefined);
+    } catch {
+      // A regular tarball or a legacy host retains the ordinary system actions.
+      if (live()) setPackageState(undefined);
+    } finally {
+      if (current.packageRequest === request) current.packageRequest = undefined;
+    }
+  };
 
   const loadOpenWithApplications = (): void => {
     const current = owner.current;
@@ -319,9 +366,16 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
   const pendingText = pending === "copy" ? t("media.copyingFile") : pending === "open" ? t("media.openingFile") : pending === "reveal" ? t("media.revealingSource") : undefined;
   return <div ref={setNode} {...{ [RENDERED_SHARE_EXCLUDE_ATTRIBUTE]: "" }} className="native-file-actions" aria-busy={pending !== undefined}>
     <details className="message-action-menu" onToggle={(event) => {
-      if (!event.currentTarget.open) {
+      if (event.target !== event.currentTarget) return;
+      if (event.currentTarget.open) void inspectPackage(event.currentTarget);
+      else {
         const current = owner.current;
-        if (current !== undefined) resetOpenWith(current, false);
+        if (current !== undefined) {
+          current.packageRequest?.abort();
+          current.packageRequest = undefined;
+          setPackageState(undefined);
+          resetOpenWith(current, false);
+        }
       }
     }} onKeyDown={(event) => {
       if (event.nativeEvent.isComposing) return;
@@ -340,7 +394,14 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
         if (pending !== undefined) event.preventDefault();
       }}><Ellipsis aria-hidden="true" /></summary>
       <div role="menu" aria-label={t("media.fileActions")} className="message-action-menu__panel">
-        {openWithAvailable ? <details className="native-file-actions__open-with" onToggle={(event) => {
+        {packageState === "loading" ? <span role="status">{t("extensions.package.loading")}</span>
+          : packageState ? <button role="menuitem" type="button" disabled={pending !== undefined} onClick={() => {
+            const current = owner.current;
+            if (!current || current.abort.signal.aborted || !current.node.isConnected || current.document.defaultView?.document !== current.document) return;
+            current.node.querySelector(":scope > details")?.removeAttribute("open");
+            setReview(packageState);
+          }}><PackageCheck aria-hidden="true" />{t("extensions.package.previewTitle", { name: packageState.packageName })}</button>
+          : openWithAvailable ? <details className="native-file-actions__open-with" onToggle={(event) => {
           if (event.currentTarget.open) loadOpenWithApplications();
         }} onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
@@ -377,6 +438,12 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
         {revealAvailable && <button role="menuitem" type="button" disabled={pending !== undefined} onClick={() => start("reveal")}><FolderOpen aria-hidden="true" />{t(pending === "reveal" ? "media.revealingSource" : "media.revealSource")}</button>}
       </div>
     </details>
+    {review && packageReview && <ExtensionPackageDialog attachment={review} controller={packageReview.controller}
+      backends={[packageReview.backend]} resources={[]} t={t} runAction={packageReview.runAction}
+      onChanged={async () => undefined} onClose={() => {
+        setReview(undefined);
+        node?.querySelector<HTMLElement>(":scope > details > summary")?.focus();
+      }} />}
     {pendingText !== undefined && <span role="status">{pendingText}</span>}
     {feedback !== undefined && <span role={feedback === "copied" || feedback === "opened" || feedback === "revealed" ? "status" : "alert"}>{text}</span>}
   </div>;

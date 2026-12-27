@@ -277,6 +277,7 @@ import type {
   ExtensionPackagePublisher,
   PreparedExtensionPackageExport
 } from "./extension-package-publisher.js";
+import { assertPackageAttachment, withPackageAttachment } from "./extension-package-attachment.js";
 import {
   ExtensionSourceError,
   type ExtensionSourceDescriptor as NativeExtensionSourceDescriptor,
@@ -422,6 +423,7 @@ import { materializedRuntimeCommands, SESSION_RUNTIME_COMMANDS_SETTING_KEY } fro
 import type {
   PiExtensionPackageAction as NativePiExtensionPackageAction,
   PiExtensionPackagePreview as NativePiExtensionPackagePreview,
+  PiExtensionSourcePackageInput,
   PiMarketSkillTargetInput,
   PiResourceDescriptor as NativePiResourceDescriptor,
   PiResourceKind as NativePiResourceKind,
@@ -6245,13 +6247,35 @@ export function createConnectServices(application: OrchestratorApplication, proj
       };
     },
     getExtensionPackagePreview: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       if (
         dependencies.extensionCatalog === undefined
         || dependencies.extensionSources === undefined
         || dependencies.piResources === undefined
       ) {
         throw new ConnectError("Extension package installation is unavailable.", Code.Unimplemented);
+      }
+      if (request.attachment) {
+        if (request.extensionId || request.expectedRevision) throw invalidArgument("Choose either a catalog extension or a task attachment.");
+        const backendId = nonBlankRequest(request.backendId, "backend_id");
+        const resources = dependencies.piResources;
+        const assertBackend = () => {
+          if (!backendResourceAdmission(dependencies, backendId).kinds.includes("package")) {
+            throw new ConnectError("The selected Backend does not support package resources.", Code.FailedPrecondition);
+          }
+        };
+        assertBackend();
+        const revoked = new AbortController();
+        const release = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+        try {
+          const signal = AbortSignal.any([context.signal, revoked.signal]);
+          const preview = await withPackageAttachment(dependencies, resources, connection, backendId, request.attachment, signal,
+            async (input, review) => mapExtensionPackagePreview(review, await resources.previewExtensionPackage(input)));
+          signal.throwIfAborted();
+          assertBackend();
+          assertPackageAttachment(dependencies.store, authenticate(context), backendId, request.attachment, preview.reviewedAttachment);
+          return { preview };
+        } finally { release(); }
       }
       if (request.expectedRevision === undefined) throw invalidArgument("expected_revision is required");
       const expectedRevision = fromProtoRevision(request.expectedRevision, "get_extension_package_preview.expected_revision");
@@ -15816,12 +15840,12 @@ function extensionPackageAcquisition(item: NativeExtensionCatalogDescriptor): {
 }
 
 function mapExtensionPackagePreview(
-  extension: NativeExtensionCatalogDescriptor,
+  extension: NativeExtensionCatalogDescriptor | contract.ReviewedExtensionPackageAttachment,
   preview: NativePiExtensionPackagePreview
 ): contract.ExtensionPackagePreview {
   return create(contract.ExtensionPackagePreviewSchema, {
-    extensionId: extension.id,
-    extensionRevision: toProtoRevision(extension.revision),
+    ...("id" in extension ? { extensionId: extension.id, extensionRevision: toProtoRevision(extension.revision) }
+      : { extensionId: "", extensionRevision: undefined, reviewedAttachment: extension }),
     action: protoExtensionPackageAction(preview.action),
     resourceId: preview.resourceId,
     backendId: preview.backendId,
@@ -26310,10 +26334,16 @@ async function dispatchMutation(
       ) {
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Extension package installation is unavailable.");
       }
-      if (payload.value.expectedRevision === undefined) throw invalidArgument("expected_revision is required");
-      const expectedRevision = fromProtoRevision(payload.value.expectedRevision, "adopt_extension_package.expected_revision");
+      const reviewedAttachment = payload.value.reviewedAttachment;
+      if (reviewedAttachment && (payload.value.expectedRevision || payload.value.extensionId || !reviewedAttachment.attachment)) {
+        throw invalidArgument("A reviewed attachment must be the only package source.");
+      }
+      if (!reviewedAttachment && !payload.value.expectedRevision) throw invalidArgument("expected_revision is required");
+      const source = reviewedAttachment ? { reviewedAttachment } : {
+        expectedRevision: fromProtoRevision(payload.value.expectedRevision!, "adopt_extension_package.expected_revision"),
+        extensionId: nonBlankRequest(payload.value.extensionId, "extension_id")
+      };
       const expectedAction = nativeExtensionPackageAction(payload.value.expectedAction);
-      const extensionId = nonBlankRequest(payload.value.extensionId, "extension_id");
       const backendId = nonBlankRequest(payload.value.backendId, "backend_id");
       const expectedCurrentResourceId = payload.value.expectedCurrentResourceId === ""
         ? undefined
@@ -26327,10 +26357,10 @@ async function dispatchMutation(
       // Reconcile before entering the Operation transaction. Final fences use
       // the catalog's read-only current definition so a rejected transaction
       // cannot leave its in-memory projection ahead of rolled-back storage.
-      void requireExtensionMutation(dependencies, extensionId, expectedRevision);
+      if (source.reviewedAttachment) reconcileExtensionCatalog(dependencies);
+      else void requireExtensionMutation(dependencies, source.extensionId, source.expectedRevision);
       return adoptExtensionPackageEffectOperation(dependencies, operationId, connection, mutation, payload.case, {
-        extensionId,
-        expectedRevision,
+        ...source,
         backendId,
         expectedAction,
         ...(expectedCurrentResourceId === undefined ? {} : { expectedCurrentResourceId }),
@@ -27670,15 +27700,17 @@ async function changePluginPackage(dependencies: ConnectServiceDependencies, cha
   }
 }
 
-interface AdoptExtensionPackageOperationInput {
-  readonly extensionId: string;
-  readonly expectedRevision: bigint;
+type AdoptExtensionPackageOperationInput = ({
+  readonly extensionId: string; readonly expectedRevision: bigint; readonly reviewedAttachment?: never;
+} | {
+  readonly reviewedAttachment: contract.ReviewedExtensionPackageAttachment; readonly extensionId?: never; readonly expectedRevision?: never;
+}) & {
   readonly backendId: string;
   readonly expectedAction: NativePiExtensionPackageAction;
   readonly expectedCurrentResourceId?: string;
   readonly expectedCurrentResourceVersion?: bigint;
   readonly allowSourceReplacement: boolean;
-}
+};
 
 async function adoptExtensionPackageEffectOperation(
   dependencies: ConnectServiceDependencies,
@@ -27696,7 +27728,7 @@ async function adoptExtensionPackageEffectOperation(
   let libraryAuthorityChanges: readonly ResourceExtensionLibraryAuthority[] | undefined;
   let prepared: PreparedPiResourceMutation<NativePiResourceDescriptor> | undefined;
   let resourceCatalogFence: symbol | undefined;
-  const assertAuthority = (store: OperationalStore): ReturnType<typeof extensionPackageAcquisition> => {
+  const assertAuthority = (store: OperationalStore) => {
     assertOwner?.();
     const observed = backendResourceAdmission(dependencies, input.backendId, store);
     if (!observed.kinds.includes("package")) {
@@ -27710,15 +27742,19 @@ async function adoptExtensionPackageEffectOperation(
     ) {
       throw new ConnectError("Managed resource Backend authority changed while the Extension operation was in progress.", Code.Aborted);
     }
-    const extension = requireCurrentExtensionMutation(dependencies, input.extensionId, input.expectedRevision);
-    const acquisition = extensionPackageAcquisition(extension);
-    if (admittedAcquisition === undefined) admittedAcquisition = acquisition;
-    else if (!sameExtensionPackageAcquisition(admittedAcquisition, acquisition)) {
-      throw new ConnectError("Extension source selection changed while the operation was in progress.", Code.Aborted);
+    let acquisition: ReturnType<typeof extensionPackageAcquisition> | undefined;
+    let currentResourceId = input.expectedCurrentResourceId;
+    if (input.reviewedAttachment) {
+      assertPackageAttachment(store, connection, input.backendId, input.reviewedAttachment.attachment, input.reviewedAttachment);
+    } else {
+      const extension = requireCurrentExtensionMutation(dependencies, input.extensionId, input.expectedRevision);
+      acquisition = extensionPackageAcquisition(extension);
+      if (admittedAcquisition === undefined) admittedAcquisition = acquisition;
+      else if (!sameExtensionPackageAcquisition(admittedAcquisition, acquisition)) {
+        throw new ConnectError("Extension source selection changed while the operation was in progress.", Code.Aborted);
+      }
+      if (extension.owner.kind === "resource") currentResourceId = extension.owner.resourceId;
     }
-    const currentResourceId = extension.owner.kind === "resource"
-      ? extension.owner.resourceId
-      : input.expectedCurrentResourceId;
     if (currentResourceId !== undefined && dependencies.extensionLibraries !== undefined) {
       const observed = resourceExtensionLibraryAuthorities(dependencies, currentResourceId);
       if (libraryAuthorityChanges === undefined) libraryAuthorityChanges = observed;
@@ -27743,31 +27779,36 @@ async function adoptExtensionPackageEffectOperation(
       precondition: (store) => { void assertAuthority(store); },
       effect: async () => {
         const acquisition = assertAuthority(dependencies.store);
-        lease = await dependencies.extensionSources!.acquireEntry(acquisition);
-        const source = lease.source;
-        const entry = lease.entry;
-        const planned = await dependencies.piResources!.prepareExtensionPackage({
-          resourceId: entry.resourceId,
-          backendId: input.backendId,
-          sourceId: source.id,
-          sourceRevision: source.revision,
-          sourceIdentity: source.sourceIdentity,
-          sourceDisplay: source.sourceDisplay,
-          ...(source.source.kind === "git" ? { gitMarketName: source.name } : {}),
-          packageRelativePath: entry.packageRelativePath,
-          packageContentRevision: entry.packageContentRevision,
-          packageName: entry.packageName,
-          ...(entry.version === undefined ? {} : { version: entry.version }),
-          bindingName: entry.bindingName,
-          bindingOrdinal: entry.bindingOrdinal,
-          packageRoot: lease.packageRoot,
-          approvedByConnectionId: connection.id,
-          expectedAction: input.expectedAction,
-          ...(input.expectedCurrentResourceId === undefined ? {} : { expectedCurrentResourceId: input.expectedCurrentResourceId }),
-          ...(input.expectedCurrentResourceVersion === undefined ? {} : { expectedCurrentResourceVersion: input.expectedCurrentResourceVersion }),
-          allowSourceReplacement: input.allowSourceReplacement
-        });
-        prepared = planned.mutation;
+        const prepare = async (selection: PiExtensionSourcePackageInput) => {
+          const planned = await dependencies.piResources!.prepareExtensionPackage({
+            ...selection,
+            approvedByConnectionId: connection.id,
+            expectedAction: input.expectedAction,
+            ...(input.expectedCurrentResourceId === undefined ? {} : { expectedCurrentResourceId: input.expectedCurrentResourceId }),
+            ...(input.expectedCurrentResourceVersion === undefined ? {} : { expectedCurrentResourceVersion: input.expectedCurrentResourceVersion }),
+            allowSourceReplacement: input.allowSourceReplacement
+          });
+          prepared = planned.mutation;
+        };
+        if (input.reviewedAttachment) {
+          const revoked = new AbortController();
+          const release = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+          try {
+            await withPackageAttachment(dependencies, dependencies.piResources!, connection, input.backendId,
+              input.reviewedAttachment.attachment!, revoked.signal, prepare, input.reviewedAttachment);
+          } finally { release(); }
+        } else {
+          lease = await dependencies.extensionSources!.acquireEntry(acquisition!);
+          const { source, entry } = lease;
+          await prepare({
+            resourceId: entry.resourceId, backendId: input.backendId, sourceId: source.id, sourceRevision: source.revision,
+            sourceIdentity: source.sourceIdentity, sourceDisplay: source.sourceDisplay,
+            ...(source.source.kind === "git" ? { gitMarketName: source.name } : {}),
+            packageRelativePath: entry.packageRelativePath, packageContentRevision: entry.packageContentRevision,
+            packageName: entry.packageName, ...(entry.version === undefined ? {} : { version: entry.version }),
+            bindingName: entry.bindingName, bindingOrdinal: entry.bindingOrdinal, packageRoot: lease.packageRoot
+          });
+        }
         if (libraryAuthorityChanges !== undefined && libraryAuthorityChanges.length > 0) {
           libraryAuthorityLease = await dependencies.extensionLibraries?.acquireAuthorityChanges(
             libraryAuthorityChanges.map((change) => change.extensionId)
@@ -27789,7 +27830,7 @@ async function adoptExtensionPackageEffectOperation(
       if (prepared === undefined || resourceCatalogFence === undefined) {
         throw new StoreError("Extension package operation completed without its Resource fence.");
       }
-      reconcileCommittedExtensionCatalog(dependencies, input.extensionId);
+      reconcileCommittedExtensionCatalog(dependencies, input.extensionId ?? prepared.value.id);
       await reconcileCommittedResourceRuntime(
         dependencies,
         input.backendId,

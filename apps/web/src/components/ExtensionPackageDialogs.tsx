@@ -6,7 +6,9 @@ import type { AppController } from "../controller.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import type {
   BackendView,
+  AttachedExtensionPackagePreviewView,
   ExtensionCatalogEntryView,
+  ExtensionPackageDetailsView,
   ExtensionPackageExportJobView,
   ExtensionPackageExportPreviewView,
   ExtensionPackagePreviewView,
@@ -31,6 +33,7 @@ export function ExtensionPackageDialog({
   backends,
   resources,
   intent,
+  attachment,
   t,
   runAction,
   onClose,
@@ -40,13 +43,14 @@ export function ExtensionPackageDialog({
   readonly backends: readonly BackendView[];
   readonly resources: readonly ResourceView[];
   readonly intent?: ExtensionPackageIntent;
+  readonly attachment?: AttachedExtensionPackagePreviewView;
   readonly t: Translator;
   readonly runAction: RunAction;
   readonly onClose: () => void;
   readonly onChanged: (extensionId: string, preview: ExtensionPackagePreviewView) => Promise<void>;
 }): JSX.Element {
   const [backendId, setBackendId] = useState("");
-  const [preview, setPreview] = useState<ExtensionPackagePreviewView>();
+  const [preview, setPreview] = useState<ExtensionPackagePreviewView | AttachedExtensionPackagePreviewView>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [replacementConfirmed, setReplacementConfirmed] = useState(false);
@@ -61,7 +65,7 @@ export function ExtensionPackageDialog({
   const extensionRevision = intent?.extension.revision;
   const initialBackendId = intent?.backendId;
   const ownerResourceId = intent?.extension.owner.kind === "resource" ? intent.extension.owner.resourceId : undefined;
-  const selectedFixedBackendId = intent?.fixedBackendId ?? (ownerResourceId === undefined
+  const selectedFixedBackendId = attachment?.backendId ?? intent?.fixedBackendId ?? (ownerResourceId === undefined
     ? undefined
     : resources.find((resource) => resource.id === ownerResourceId)?.backendId);
 
@@ -69,17 +73,17 @@ export function ExtensionPackageDialog({
     requestGeneration.current += 1;
     mutationGeneration.current += 1;
     setBackendId(selectedFixedBackendId ?? initialBackendId ?? "");
-    setPreview(undefined);
+    setPreview(attachment);
     setLoading(false);
     setError(undefined);
     setReplacementConfirmed(false);
     setBusy(false);
     setResult(undefined);
     return () => { requestGeneration.current += 1; mutationGeneration.current += 1; };
-  }, [connection, extensionId, extensionRevision, initialBackendId, selectedFixedBackendId]);
+  }, [connection, extensionId, extensionRevision, initialBackendId, selectedFixedBackendId, attachment]);
 
   useEffect(() => {
-    if (extensionId === undefined || extensionRevision === undefined || backendId === "" || busy || result === "success") return;
+    if (attachment || extensionId === undefined || extensionRevision === undefined || backendId === "" || busy || result === "success") return;
     const abort = new AbortController();
     const generation = ++requestGeneration.current;
     setLoading(true);
@@ -99,7 +103,7 @@ export function ExtensionPackageDialog({
       if (!abort.signal.aborted && generation === requestGeneration.current) setLoading(false);
     });
     return () => abort.abort();
-  }, [backendId, busy, connection, extensionId, extensionRevision, result]);
+  }, [backendId, busy, connection, extensionId, extensionRevision, result, attachment]);
 
   const close = (): void => {
     if (busy) return;
@@ -116,7 +120,10 @@ export function ExtensionPackageDialog({
     runAction(`extension-package:${preview.resourceId}`, async () => {
       if (generation !== mutationGeneration.current) return;
       try {
-        await controller.adoptExtensionPackage(preview, replacementConfirmed);
+        if ("reviewedAttachment" in preview) {
+          if (!controller.adoptExtensionAttachment || preview !== attachment) throw new Error(t("extensions.package.failed"));
+          await controller.adoptExtensionAttachment(preview, replacementConfirmed);
+        } else await controller.adoptExtensionPackage(preview, replacementConfirmed);
       } catch (cause) {
         if (generation === mutationGeneration.current) {
           setError(packageError(cause, t));
@@ -127,15 +134,15 @@ export function ExtensionPackageDialog({
       }
       if (generation !== mutationGeneration.current) return;
       setResult("success");
-      await onChanged(preview.extensionId, preview).catch(() => undefined);
+      if ("extensionId" in preview) await onChanged(preview.extensionId, preview).catch(() => undefined);
       if (generation === mutationGeneration.current) setBusy(false);
     });
   };
   const capableBackends = backends.filter((backend) => resourceKindsForBackend(backend).includes("package"));
 
   return <Modal
-    open={intent !== undefined}
-    title={t("extensions.package.previewTitle", { name: intent?.extension.name ?? t("extensions.title") })}
+    open={intent !== undefined || attachment !== undefined}
+    title={t("extensions.package.previewTitle", { name: attachment?.reviewedAttachment.attachment?.fileName ?? intent?.extension.name ?? t("extensions.title") })}
     description={t("extensions.package.previewBody")}
     size="large"
     onClose={close}
@@ -165,13 +172,13 @@ export function ExtensionPackageDialog({
     <div className="modal__actions">
       <Button disabled={busy} onClick={close}>{result === "success" ? t("common.close") : t("common.cancel")}</Button>
       {result !== "success" && <Button tone={preview?.action === "replace" ? "danger" : "primary"} disabled={
-        preview === undefined || busy || (preview.sourceReplacement && !replacementConfirmed)
+        preview === undefined || busy || (attachment !== undefined && result === "failed") || (preview.sourceReplacement && !replacementConfirmed)
       } onClick={confirm}>{busy ? t("extensions.install.installing") : packageActionLabel(preview?.action, t)}</Button>}
     </div>
   </Modal>;
 }
 
-export function ExtensionPackagePreview({ preview, t }: { readonly preview: ExtensionPackagePreviewView; readonly t: Translator }): JSX.Element {
+export function ExtensionPackagePreview({ preview, t }: { readonly preview: ExtensionPackageDetailsView; readonly t: Translator }): JSX.Element {
   return <div className="extension-package-preview">
     <dl className="extension-package-preview__identity">
       <div><dt>{t("extensions.package.packageName")}</dt><dd><code>{preview.packageName}</code></dd></div>

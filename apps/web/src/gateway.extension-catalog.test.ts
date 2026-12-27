@@ -13,6 +13,8 @@ import {
   ExtensionSourceKind,
   ExtensionSourceState,
   ExtensionSetupState,
+  GetExtensionPackagePreviewRequestSchema,
+  OperationMutationSchema,
   OperationState,
   ResourceCompatibility,
   ResourceKind,
@@ -266,6 +268,46 @@ describe("Extension catalog gateway", () => {
 
     await expect(gateway.listExtensions()).rejects.toThrow("invalid Extension install state");
     gateway.disconnect();
+  });
+
+  it("binds a reviewed package attachment to the exact task, connection, Backend and immutable archive for adoption", async () => {
+    const attachment = { sessionId: "task", artifactId: "file", blobId: "file", fileName: "tool.tgz", byteSize: 64n };
+    const review = { attachment, artifactRevision: { value: 3n }, sha256Hex: "4".repeat(64),
+      packageContentRevision: "sha256:" + "c".repeat(64), backendId: "pi", backendGeneration: 7n, sessionGeneration: 8n, connectionId: "connection" };
+    const changes: unknown[] = [];
+    let response: object = { ...review, connectionId: "retired" };
+    const gateway = await mount(async (method, input) => {
+      if (method === "getSnapshot") return { snapshot: {} };
+      if (method === "getExtensionPackagePreview") {
+        const request = create(GetExtensionPackagePreviewRequestSchema, input);
+        expect(request).toMatchObject({ backendId: "pi", attachment, extensionId: "" });
+        expect(request.expectedRevision).toBeUndefined();
+        return { preview: { action: ExtensionPackageAction.INSTALL, resourceId: "new", backendId: "pi", packageName: "task-tools",
+          reviewedAttachment: response, compatibilityDetails: [{ kind: ResourceKind.EXTENSION, name: "tool.js",
+            compatibility: ResourceCompatibility.SUPPORTED }] } };
+      }
+      if (method === "submitOperation") {
+        changes.push(create(OperationMutationSchema, input.mutation).payload);
+        return { operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "acknowledgement", value: { accepted: true } } } } };
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    });
+    try {
+      const request = () => gateway.getExtensionAttachmentPreview!(attachment, "pi", new AbortController().signal);
+      await expect(request()).rejects.toThrow("original task attachment");
+      response = { ...review, attachment: { ...attachment, sessionId: "another" } };
+      await expect(request()).rejects.toThrow("original task attachment");
+      expect(changes).toHaveLength(0);
+      response = review;
+      const result = await request();
+      expect(result.reviewedAttachment).toMatchObject(review);
+      await gateway.adoptExtensionAttachment!(result, false);
+      expect(changes).toMatchObject([{ case: "adoptExtensionPackage", value: {
+        extensionId: "", backendId: "pi", expectedAction: ExtensionPackageAction.INSTALL,
+        allowSourceReplacement: false, reviewedAttachment: review
+      } }]);
+    } finally { gateway.disconnect(); }
   });
 
   it("maps exact package previews and revision-fences adopt and uninstall mutations", async () => {

@@ -4975,9 +4975,19 @@ export interface ExtensionLibraryGraceEntryView {
 
 export type ExtensionPackageActionView = "install" | "update" | "replace";
 
-export interface ExtensionPackagePreviewView {
+export interface ExtensionPackagePreviewView extends ExtensionPackageDetailsView {
   readonly extensionId: string;
   readonly extensionRevision: bigint;
+}
+
+export type ExtensionPackageAttachmentView = Pick<import("@joko/contracts").ExtensionPackageAttachment,
+  "sessionId" | "artifactId" | "blobId" | "fileName" | "byteSize">;
+
+export interface AttachedExtensionPackagePreviewView extends ExtensionPackageDetailsView {
+  readonly reviewedAttachment: import("@joko/contracts").ReviewedExtensionPackageAttachment;
+}
+
+export interface ExtensionPackageDetailsView {
   readonly action: ExtensionPackageActionView;
   readonly resourceId: string;
   readonly backendId: string;
@@ -7347,6 +7357,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   callExtensionLibrary(sessionId: string, call: ExtensionLibraryCallView, signal?: AbortSignal, source?: ExtensionLibrarySourceMatch): Promise<ExtensionLibraryCallResultView>;
   closeExtensionLibrary(sessionId: string, signal?: AbortSignal): Promise<boolean>;
   getExtensionPackagePreview(extensionId: string, expectedRevision: bigint, backendId: string, signal?: AbortSignal): Promise<ExtensionPackagePreviewView>;
+  getExtensionAttachmentPreview?(attachment: ExtensionPackageAttachmentView, backendId: string, signal: AbortSignal): Promise<AttachedExtensionPackagePreviewView>;
+  adoptExtensionAttachment?(preview: AttachedExtensionPackagePreviewView, allowSourceReplacement: boolean, signal?: AbortSignal): Promise<void>;
   adoptExtensionPackage(preview: ExtensionPackagePreviewView, allowSourceReplacement?: boolean, signal?: AbortSignal): Promise<void>;
   removeExtensionPackage(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<void>;
   getExtensionPackageExportPreview(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionPackageExportPreviewView>;

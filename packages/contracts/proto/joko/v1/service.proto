@@ -3197,6 +3197,8 @@ message GetExtensionPackagePreviewRequest {
   string extension_id = 1;
   Revision expected_revision = 2;
   string backend_id = 3;
+  // Mutually exclusive with extension_id and expected_revision.
+  optional ExtensionPackageAttachment attachment = 4;
 }
 
 message GetExtensionPackagePreviewResponse {

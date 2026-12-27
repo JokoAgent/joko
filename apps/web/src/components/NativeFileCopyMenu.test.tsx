@@ -2,7 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import type { OperationApi } from "../model.js";
+import { create } from "@bufbuild/protobuf";
+import { ReviewedExtensionPackageAttachmentSchema } from "@joko/contracts";
+import type { AppController } from "../controller.js";
+import type { AttachedExtensionPackagePreviewView, BackendView, OperationApi } from "../model.js";
 import { NativeFileActionsContext, NativeFileActionsMenu } from "./NativeFileCopyMenu.js";
 import { TimelineArtifactMedia } from "./TimelineArtifactMedia.js";
 import type { Translator } from "./types.js";
@@ -16,6 +19,69 @@ const installDesktop = (desktop: Pick<JokoDesktopApi, "capabilities"> & Partial<
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: desktop });
 const deferred = () => { let resolve!: (value: JokoDesktopCopyFileResult) => void; const promise = new Promise<JokoDesktopCopyFileResult>((accept) => { resolve = accept; }); return { promise, resolve }; };
 const deferredValue = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((accept) => { resolve = accept; }); return { promise, resolve }; };
+
+it("reviews a verified Extension attachment only after the owner opens its menu and confirms the exact replacement", async () => {
+  capability("files.open");
+  const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
+  const attachment = { sessionId: "task", artifactId: "original", blobId: "original", fileName: "tool.tgz", byteSize: 912n };
+  const preview: AttachedExtensionPackagePreviewView = {
+    packageName: "task-tools", backendId: "engine", resourceId: "new", action: "replace", sourceReplacement: true, preservesEnabled: false,
+    currentResource: { name: "Original", sourceDisplay: "Prior source", resourceId: "old", resourceRevision: 4n },
+    reviewedAttachment: create(ReviewedExtensionPackageAttachmentSchema, { attachment, backendId: "engine",
+      backendGeneration: 3n, sessionGeneration: 7n, connectionId: "phone", sha256Hex: "3".repeat(64), artifactRevision: { value: 9n },
+      packageContentRevision: "sha256:" + "1".repeat(64) }),
+    warnings: [], runtimeRequirements: [], disabledLifecycleScripts: ["postinstall"], canToggle: true,
+    compatibilityDetails: [{ kind: "extension", name: "tool.js", compatibility: "supported", issues: [],
+      detectedApis: [], adaptedApis: [], unsupportedApis: [] }]
+  };
+  const backend: BackendView = { id: "engine", instanceGeneration: 3, version: "1.0", health: "healthy", name: "Pi", capabilities: new Map([
+    ["runtime.resources", { name: "runtime.resources", supported: true, options: ["package"] }]
+  ]) };
+  const late = deferredValue<AttachedExtensionPackagePreviewView>();
+  const inspect = vi.fn<NonNullable<OperationApi["getExtensionAttachmentPreview"]>>()
+    .mockImplementationOnce(() => late.promise).mockRejectedValueOnce(new Error("Not an Extension.")).mockResolvedValue(preview);
+  const install = vi.fn<NonNullable<OperationApi["adoptExtensionAttachment"]>>().mockResolvedValue(undefined);
+  const controller = { getExtensionAttachmentPreview: inspect, adoptExtensionAttachment: install, state: {
+    activeProfile: { id: "phone", serverId: "node", deviceId: "device", origin: "https://node.example" },
+    connectionState: "connected", connectionGeneration: 1, snapshot: { generation: 1n }
+  } } as unknown as AppController;
+  const openFile = vi.fn<OperationApi["openArtifactFile"]>().mockResolvedValue({ status: "opened" });
+  const render = async (owner: string) => act(async () => root!.render(<NativeFileActionsMenu key={owner} ownerKey={owner}
+    actions={{ openFile, packageReview: { controller, backend, owner, sessionId: "task", generation: 7n, runAction: (_, action) => { void action(); } } }}
+    artifactId="original" blobId="original" byteSize={912} name="tool.tgz" sourceSessionId="task" sourceRevealAvailable={false} t={t} />));
+  const menu = () => node.querySelector<HTMLDetailsElement>("details")!;
+  const item = () => node.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+  const toggle = async (open: boolean) => act(async () => {
+    menu().open = open;
+    await new Promise<void>(resolve => menu().addEventListener("toggle", () => resolve(), { once: true }));
+  });
+  await render("old");
+  expect(inspect).not.toHaveBeenCalled();
+  await toggle(true);
+  expect(inspect).toHaveBeenCalledWith(attachment, "engine", expect.any(AbortSignal));
+  await render("new");
+  expect(inspect.mock.calls[0]![2].aborted).toBe(true);
+  await act(async () => late.resolve(preview));
+  await toggle(true);
+  expect(item().textContent).toBe("media.openFile");
+  await toggle(false);
+  await toggle(true);
+  expect(item().textContent).toBe("extensions.package.previewTitle");
+  await act(async () => item().click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("task-tools");
+  expect(dialog.textContent).toContain("tool.js");
+  const confirm = Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === "extensions.package.replace")!;
+  expect(confirm.disabled).toBe(true);
+  expect(install).not.toHaveBeenCalled();
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[role="checkbox"]')!.click());
+  await act(async () => confirm.click());
+  expect(install).toHaveBeenCalledExactlyOnceWith(preview, true);
+  expect(openFile).not.toHaveBeenCalled();
+  expect(dialog.textContent).toContain("extensions.package.success");
+  await render("another");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
 
 it("keeps pending synchronous, presents errors for explicit retry, and fences source ABA, pagehide and connection replacement", async () => {
   capability("files.copy"); const first = deferred(); const second = deferred();

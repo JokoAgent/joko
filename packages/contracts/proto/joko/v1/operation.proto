@@ -508,6 +508,8 @@ message AdoptExtensionPackageMutation {
   string expected_current_resource_id = 5;
   optional Revision expected_current_resource_revision = 6;
   bool allow_source_replacement = 7;
+  // Mutually exclusive with extension_id and expected_revision.
+  optional ReviewedExtensionPackageAttachment reviewed_attachment = 8;
 }
 
 message RemoveExtensionPackageMutation {

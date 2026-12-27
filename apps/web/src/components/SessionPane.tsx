@@ -77,6 +77,8 @@ import { MAXIMUM_RENDERED_SHARE_MESSAGES } from "./share-rendered-message-image.
 import { ShareSelectionBar } from "./ShareSelectionBar.js";
 import { Timeline, type InlinePlanVisibility } from "./Timeline.js";
 import { NativeFileActionsContext } from "./NativeFileCopyMenu.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
+import { resourceKindsForBackend } from "../resource-capabilities.js";
 import { useAppShortcut } from "../use-app-shortcut.js";
 import { currentGamepadTaskRoot, useGamepadActions } from "../gamepad-actions.js";
 import { collectConversationMarkdown, ConversationMarkdownError } from "../conversation-markdown.js";
@@ -1096,6 +1098,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const shareableMessages = useMemo(() => shareableTimelineMessages(visibleTimeline), [visibleTimeline]);
   const shareableMessageIds = useMemo(() => shareableMessages.map((item) => item.id), [shareableMessages]);
   const currentShareSelection = shareSelection?.sessionId === session.id ? shareSelection : undefined;
+  const packageOwner = controller.getExtensionAttachmentPreview && controller.adoptExtensionAttachment
+    && !guest && !reviewReadOnly && !session.archived && !currentShareSelection && !session.pairedWorkerOrigin
+    ? authenticatedConnectionKey(controller.state) : undefined;
+  const packageBackend = !packageOwner ? undefined : resourceKindsForBackend(backend).includes("package")
+    ? backend : controller.state.snapshot.backends.find(candidate => resourceKindsForBackend(candidate).includes("package"));
   const memorySearchOwner = !guest && !reviewReadOnly && !session.archived && !session.remoteWorkspace && !currentShareSelection
     && controller.savedMemoryApi && controller.state.connectionState === "connected"
     ? JSON.stringify([timelineResourceOwnerKey, controller.state.connectionGeneration, session.generation.toString()]) : undefined;
@@ -3196,7 +3203,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         copyFile: controller.copyArtifactFile,
         openFile: controller.openArtifactFile,
         openFileWithApplication: controller.openArtifactFileWithApplication,
-        revealSource: controller.revealArtifactSource
+        revealSource: controller.revealArtifactSource,
+        ...(packageOwner && packageBackend ? {
+          packageReview: { owner: packageOwner, controller, backend: packageBackend, runAction, sessionId: session.id, generation: session.generation }
+        } : {})
       } : undefined}>
       <ExtensionMailReaderProvider controller={controller} sessionId={session.id} disabled={session.archived} readOnly={reviewReadOnly} t={t}><ExtensionCardTimelineProvider controller={controller} readOnly={reviewReadOnly || session.archived} cards={timelineWithPersonalReports.flatMap(item => item.extensionCard ? [item.extensionCard] : [])}><McpAppTimelineProvider controller={controller}><PersonalDevelopmentReportActions.Provider value={personalReportActions}><Timeline
         key={timelineResourceOwnerKey}

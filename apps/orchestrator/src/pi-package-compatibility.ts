@@ -122,6 +122,8 @@ export type PiPackageWarning =
 export interface PiPackageInspection {
   readonly name: string;
   readonly packageNameDeclared?: boolean;
+  /** Excludes conventional directory discovery for generic archive attachments. */
+  readonly declaresExtensions?: true;
   readonly version?: string;
   readonly resources: readonly PiPackageResourceDetail[];
   readonly runtimeRequirements: readonly PiPackageRuntimeRequirement[];
@@ -428,6 +430,8 @@ export async function inspectPiPackageCompatibility(
     return completePackageInspection({
       name: boundedDisplay(typeof manifest.name === "string" && manifest.name.trim() !== "" ? manifest.name : basename(source)),
       packageNameDeclared: typeof manifest.name === "string" && manifest.name === boundedDisplay(manifest.name),
+      ...(extensionResources.length > 0 && (Array.isArray(piManifest?.extensions) || surfaceByEntry.size > 0)
+        ? { declaresExtensions: true } : {}),
       ...(typeof manifest.version === "string" && manifest.version.trim() !== ""
         ? { version: boundedDisplay(manifest.version, 128) }
         : {}),

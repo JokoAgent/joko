@@ -6095,6 +6095,16 @@ export function useAppController(): AppController {
     closeExtensionLibrary: async (sessionId, signal) => catalogGateway().closeExtensionLibrary(sessionId, signal),
     getExtensionPackagePreview: async (extensionId, expectedRevision, backendId, signal) =>
       catalogGateway().getExtensionPackagePreview(extensionId, expectedRevision, backendId, signal),
+    getExtensionAttachmentPreview: async (attachment, backendId, signal) => {
+      const current = catalogGateway();
+      if (!current.getExtensionAttachmentPreview || !current.adoptExtensionAttachment) throw new Error("Package attachments are unavailable.");
+      return current.getExtensionAttachmentPreview(attachment, backendId, signal);
+    },
+    adoptExtensionAttachment: async (preview, allowSourceReplacement, signal) => {
+      const current = catalogGateway();
+      if (!current.adoptExtensionAttachment) throw new Error("Package attachments are unavailable.");
+      return current.adoptExtensionAttachment(preview, allowSourceReplacement, signal);
+    },
     adoptExtensionPackage: async (preview, allowSourceReplacement, signal) =>
       catalogGateway().adoptExtensionPackage(preview, allowSourceReplacement, signal),
     removeExtensionPackage: async (extensionId, expectedRevision, signal) =>
