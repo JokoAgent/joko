@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -29,6 +29,7 @@ const authority: ExtensionLibraryAuthority = {
 const cleanups: Array<() => Promise<void>> = [];
 const filesystem = vi.hoisted(() => ({
   orphanMarkerTempPrefix: undefined as string | undefined,
+  staging: undefined as ((path: string) => Promise<void>) | undefined,
   bindingControlTempPrefix: undefined as string | undefined
 }));
 
@@ -48,7 +49,12 @@ vi.mock("node:fs/promises", async importOriginal => {
         filesystem.bindingControlTempPrefix = undefined;
         throw Object.assign(new Error("Injected Library binding control staging error"), { code: "EIO" });
       }
-      return Reflect.apply(actual.open, undefined, args);
+      const handle = await Reflect.apply(actual.open, undefined, args);
+      if (filesystem.staging && typeof path === "string" && path.endsWith(".tmp") && flags === "wx") {
+        try { await filesystem.staging(path); }
+        catch (error) { await handle.close(); throw error; }
+      }
+      return handle;
     }
   };
 });
@@ -56,6 +62,7 @@ vi.mock("node:fs/promises", async importOriginal => {
 afterEach(async () => {
   filesystem.orphanMarkerTempPrefix = undefined;
   filesystem.bindingControlTempPrefix = undefined;
+  filesystem.staging = undefined;
   while (cleanups.length > 0) await cleanups.pop()?.();
 });
 
@@ -526,6 +533,115 @@ describe("ExtensionLibraryManager", () => {
     expect(Buffer.from(source.bytes).toString()).toBe("Original note");
   });
 
+  it.each(["same bytes", "different contents", "removed", "linked", "other temporary", "other lock"] as const)(
+    "refuses to publish over a changed binding control record during staging (%s)", async mode => {
+      const { temporaryPath, manager } = await fixture();
+      const owner = { authority, connectionId: "owner", surfaceId: `extension_surface_${"6".repeat(32)}`,
+        surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: currentAuthority() };
+      await manager.openSession(owner);
+      const control = join(temporaryPath, "owner", "library-state.json");
+      const original = await readFile(control);
+      const replacement = mode === "different contents" ? Buffer.from(original.toString().replace("Canvas", "Studio")) : original;
+      let otherTemporary: string | undefined;
+      let expectedIno: bigint | undefined;
+      filesystem.staging = async path => {
+        if (!path.startsWith(control + ".")) return;
+        filesystem.staging = undefined;
+        if (mode === "other temporary") {
+          otherTemporary = path;
+          await rename(path, path + ".staged");
+          await writeFile(path, "other file");
+        } else if (mode === "other lock") {
+          await rename(control + ".lock", control + ".retained-lock");
+          await writeFile(control + ".lock", "other owner");
+        } else if (mode === "removed") {
+          await rename(control, control + ".retained");
+          return;
+        } else if (mode === "linked") {
+          await link(control, control + ".linked");
+        } else if (mode === "different contents") {
+          expect(replacement).not.toEqual(original);
+          await writeFile(control, replacement);
+        } else {
+          await rename(control, control + ".retained");
+          await writeFile(control, replacement);
+        }
+        expectedIno = (await lstat(control, { bigint: true })).ino;
+      };
+      await expect(manager.unbind(owner)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(filesystem.staging).toBeUndefined();
+      if (mode === "removed") {
+        await expect(readFile(control)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
+      expect(await readFile(control)).toEqual(replacement);
+      expect((await lstat(control, { bigint: true })).ino).toBe(expectedIno);
+      if (mode === "other lock") {
+        expect(await readFile(control + ".lock", "utf8")).toBe("other owner");
+        await rename(control + ".lock", control + ".other-owner");
+      }
+      if (otherTemporary) expect(await readFile(otherTemporary, "utf8")).toBe("other file");
+    }
+  );
+
+  it("retires open handles when the control file goes missing and never repairs over another owner's recovery", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, connectionId: "owner", surfaceId: `extension_surface_${"6".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: currentAuthority() };
+    const session = await manager.openSession(owner);
+    const control = join(temporaryPath, "owner", "library-state.json");
+    await rename(control, control + ".held");
+    await expect(manager.write(session.sessionId, owner.connectionId, { path: "stale.txt", bytes: Buffer.from("stale") }))
+      .rejects.toMatchObject({ code: "CORRUPT" });
+    await expect(manager.read(session.sessionId, owner.connectionId, { path: "stale.txt" })).rejects.toMatchObject({ code: "CORRUPT" });
+    await expect(manager.overview(owner)).resolves.toMatchObject({ state: "unavailable", reason: "state_corrupt" });
+    await rename(control + ".held", control);
+    const restored = await readFile(control);
+    await expect(manager.repairState()).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await readFile(control)).toEqual(restored);
+  });
+
+  it("rechecks the binding after a suspended authority callback before writing through a live session", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const control = join(temporaryPath, "owner", "library-state.json");
+    let replace = false;
+    const owner = { authority, connectionId: "owner", surfaceId: `extension_surface_${"6".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: async () => {
+        if (!replace) return;
+        replace = false;
+        await rename(control, control + ".held");
+        await writeFile(control, await readFile(control + ".held"));
+      } };
+    const session = await manager.openSession(owner);
+    replace = true;
+    await expect(manager.write(session.sessionId, owner.connectionId, { path: "late.txt", bytes: Buffer.from("late") }))
+      .rejects.toMatchObject({ code: "UNAVAILABLE" });
+    const reopened = await manager.openSession(owner);
+    await expect(manager.read(reopened.sessionId, owner.connectionId, { path: "late.txt" }))
+      .rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("rejects a replaced owner directory even when it contains a copy of the binding file", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, connectionId: "owner", surfaceId: `extension_surface_${"6".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: currentAuthority() };
+    const session = await manager.openSession(owner);
+    const root = join(temporaryPath, "owner");
+    const control = join(root, "library-state.json");
+    const bytes = await readFile(control);
+    await rename(root, root + "-held");
+    try {
+      await mkdir(root);
+      await writeFile(control, bytes);
+      await expect(manager.unbind(owner)).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await readFile(control)).toEqual(bytes);
+    } finally {
+      await rename(root, root + "-other");
+      await rename(root + "-held", root);
+    }
+    await expect(manager.openSession(owner)).resolves.toMatchObject({ bindingGeneration: session.bindingGeneration });
+  });
+
   it("keeps the original binding usable after an unbind receipt fails to publish", async () => {
     const { temporaryPath, manager } = await fixture();
     const owner = { authority, connectionId: "original-owner", surfaceId: `extension_surface_${"9".repeat(32)}`,
@@ -685,6 +801,16 @@ describe("ExtensionLibraryManager", () => {
     });
     const session = await manager.openSession({ surfaceId: `extension_surface_${"0".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000, authority, connectionId: "web-relocating", assertAuthorityCurrent: currentAuthority() });
     await manager.write(session.sessionId, "web-relocating", { path: "stable.txt", bytes: Buffer.from("stable") });
+    const otherOwner = { authority, connectionId: "other-owner", surfaceId: `extension_surface_${"5".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: currentAuthority() };
+    const loadAnother = async () => {
+      const other = new ExtensionLibraryManager({ rootDirectory: join(temporaryPath, "owner") });
+      cleanups.push(() => other.close().catch(() => undefined));
+      await other.initialize();
+      return other;
+    };
+    const concurrent = await loadAnother();
+    const peer = await concurrent.openSession(otherOwner);
     const relocation = manager.relocate({
       authority,
       destination: { kind: "custom", candidate: join(temporaryPath, "custom") },
@@ -702,10 +828,18 @@ describe("ExtensionLibraryManager", () => {
         .resolves.toMatchObject({ bytes: Buffer.from("stable") });
       await expect(manager.write(session.sessionId, "web-relocating", { path: "blocked.txt", bytes: Buffer.from("blocked") }))
         .rejects.toMatchObject({ code: "READ_ONLY" });
+      await expect(concurrent.read(peer.sessionId, otherOwner.connectionId, { path: "stable.txt" }))
+        .resolves.toMatchObject({ bytes: Buffer.from("stable") });
+      await expect(concurrent.write(peer.sessionId, otherOwner.connectionId, { path: "peer.txt", bytes: Buffer.from("blocked") }))
+        .rejects.toMatchObject({ code: "READ_ONLY" });
+      const late = await loadAnother();
+      await expect(late.overview(otherOwner)).resolves.toMatchObject({ state: "read_only", operation: { phase: "copying" } });
     } finally {
       release.resolve();
     }
     await expect(relocation).resolves.toMatchObject({ changed: true, location: { kind: "custom", generation: 2n } });
+    await expect(concurrent.read(peer.sessionId, otherOwner.connectionId, { path: "stable.txt" }))
+      .rejects.toMatchObject({ code: "UNAVAILABLE" });
     await expect(manager.read(session.sessionId, "web-relocating", { path: "stable.txt" }))
       .rejects.toMatchObject({ code: "NOT_FOUND" });
   });

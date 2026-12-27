@@ -2370,11 +2370,11 @@ jobs:
           pnpm --filter @joko/tool-terminal exec vitest run --reporter=verbose src/provider.test.ts src/host-pty.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/terminal-connect-service.test.ts src/session-helper-terminal-tools.test.ts src/device-terminal-connect-service.test.ts
 
-      - name: Verify the shared skill lock on real Windows process and directory identities
+      - name: Verify Windows skill locks, Library binding replacement and original directory recovery
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 3
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/cross-process-file-lock.test.ts src/skill-mutation-coordinator.test.ts
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/cross-process-file-lock.test.ts src/skill-mutation-coordinator.test.ts src/extension-library-manager.test.ts
 
       - name: Check Windows worktree registrations, sparse profiles, long paths and checkout cancellation
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

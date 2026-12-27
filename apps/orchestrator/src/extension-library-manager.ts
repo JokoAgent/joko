@@ -1,7 +1,8 @@
 import { createHash, randomUUID, type Hash } from "node:crypto";
-import { constants, type BigIntStats } from "node:fs";
+import { constants, lstatSync, type BigIntStats } from "node:fs";
 import {
   access,
+  link,
   lstat,
   mkdir,
   open,
@@ -16,7 +17,8 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-import { withCrossProcessFileLock } from "./cross-process-file-lock.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { acquireCrossProcessFileLocksSync } from "./cross-process-file-lock.js";
 import type { ExtensionLibraryDescriptor } from "./extension-surface-manifest.js";
 import {
   ExtensionLibrarySqlService,
@@ -348,6 +350,10 @@ export class ExtensionLibraryManager {
   readonly #streams = new Map<string, ActiveStream>();
   #state: StoredManagerState = emptyState();
   #stateUnavailable = false;
+  #ownerDirectory: BigIntStats | undefined;
+  // Retain the identity and contents read under the current lock, even if parsing fails.
+  #controlVersion: string | null = null;
+  #holdsControl: (() => boolean) | undefined;
   #initialized = false;
   #closed = false;
   #tail: Promise<void> = Promise.resolve();
@@ -376,42 +382,40 @@ export class ExtensionLibraryManager {
     if (this.#initialized) return;
     await mkdir(this.#rootDirectory, { recursive: true, mode: 0o700 });
     await assertCanonicalDirectory(this.#rootDirectory);
+    this.#ownerDirectory = await lstat(this.#rootDirectory, { bigint: true });
     await Promise.all([
       mkdir(this.#dataDirectory, { recursive: true, mode: 0o700 }),
       mkdir(this.#trashDirectory, { recursive: true, mode: 0o700 })
     ]);
-    await withCrossProcessFileLock(
-      this.#controlLockPath(),
-      { label: "extension-library-init", waitMs: 5_000, now: this.#now },
-      async (status) => {
-        if (!status.held) {
+    await this.#withControlLock("extension-library-init", async held => {
+      if (!held) {
+        this.#stateUnavailable = true;
+        return;
+      }
+      try {
+        await this.#assertOwnerDirectory();
+        this.#state = await this.#readControl();
+      } catch (error) {
+        if (missing(error) && await this.#isFreshRoot()) {
+          this.#state = emptyState();
+          await this.#persistState();
+        } else {
           this.#stateUnavailable = true;
-          return;
-        }
-        try {
-          this.#state = validateState(JSON.parse((await readManagerRecord(this.#controlPath())).toString("utf8")));
-        } catch (error) {
-          if (missing(error) && await this.#isFreshRoot()) {
-            this.#state = emptyState();
-            await this.#persistState();
-          } else {
-            this.#stateUnavailable = true;
-          }
-        }
-        if (!this.#stateUnavailable) {
-          try {
-            this.#assertStateTopology();
-            await this.#recoverTrashManifests();
-            await this.#recoverMigrations();
-            await this.#recoverRollbacks();
-            await this.#recoverGracePurges();
-            await this.#recoverDefaultBindings();
-          } catch {
-            this.#stateUnavailable = true;
-          }
         }
       }
-    );
+      if (!this.#stateUnavailable) {
+        try {
+          this.#assertStateTopology();
+          await this.#recoverTrashManifests();
+          await this.#recoverMigrations();
+          await this.#recoverRollbacks();
+          await this.#recoverGracePurges();
+          await this.#recoverDefaultBindings();
+        } catch {
+          this.#stateUnavailable = true;
+        }
+      }
+    });
     this.#expirationTimer = setInterval(() => { void this.#expire(); }, Math.min(this.#sessionTtlMilliseconds, 30_000));
     this.#expirationTimer.unref?.();
     this.#initialized = true;
@@ -513,6 +517,7 @@ export class ExtensionLibraryManager {
         }
         try {
           await input.assertAuthorityCurrent();
+          await this.#checkedControl();
         } catch (error) {
           Atomics.store(new Int32Array(authorityState), 0, 1);
           throw new ExtensionLibraryError("UNAVAILABLE", "Extension Library session authority was revoked.", { cause: error });
@@ -865,7 +870,13 @@ export class ExtensionLibraryManager {
   }): Promise<ExtensionLibraryRelocationResult> {
     this.#assertReady();
     validateAuthority(input.authority);
-    const tracked = this.#relocate(input).finally(() => this.#activeRelocations.delete(tracked));
+    const migrationId = `library_migration_${randomUUID().replaceAll("-", "")}`;
+    const tracked = this.#withMigrationLock(migrationId, async isHeld => {
+      if (!isHeld()) throw new ExtensionLibraryError("CONFLICT", "Extension Library migration lock was not acquired.");
+      return this.#relocate(input, migrationId, () => {
+        if (!isHeld()) throw new ExtensionLibraryError("CONFLICT", "Extension Library migration owner changed.");
+      });
+    }).finally(() => this.#activeRelocations.delete(tracked));
     this.#activeRelocations.add(tracked);
     return tracked;
   }
@@ -874,7 +885,7 @@ export class ExtensionLibraryManager {
     readonly authority: ExtensionLibraryAuthority;
     readonly destination: { readonly kind: "default" } | { readonly kind: "custom"; readonly candidate: string };
     readonly assertAuthorityCurrent: () => void | Promise<void>;
-  }): Promise<ExtensionLibraryRelocationResult> {
+  }, migrationId: string, assertMigrationOwner: () => void): Promise<ExtensionLibraryRelocationResult> {
     const prepared = await this.#mutate(async () => {
       this.#assertStateAvailable();
       await input.assertAuthorityCurrent();
@@ -914,7 +925,7 @@ export class ExtensionLibraryManager {
         const free = await this.#freeBytes(dirname(targetRoot)).catch(() => undefined);
         const required = Math.ceil(snapshot.bytes * 1.2) + LOCATION_MINIMUM_FREE_BYTES;
         if (free !== undefined && free < required) throw new ExtensionLibraryError("DISK_FULL", "Extension Library destination lacks migration headroom.");
-        const migrationId = `library_migration_${randomUUID().replaceAll("-", "")}`;
+        assertMigrationOwner();
         const graceId = `library_grace_${randomUUID().replaceAll("-", "")}`;
         const stagingRoot = join(dirname(targetRoot), `.joko-library-migrate-${source.extensionId}-${migrationId.slice(-32)}`);
         if (await exists(stagingRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library migration staging target already exists.");
@@ -952,6 +963,7 @@ export class ExtensionLibraryManager {
         freeBytes: this.#freeBytes,
         onTargetCreated: async (stagingIdentity) => {
           migration = await this.#mutate(async () => {
+            assertMigrationOwner();
             this.#assertMigrationCurrent(migration, "copying");
             return this.#advanceMigration({ ...migration, stagingIdentity }, "copying");
           });
@@ -962,12 +974,14 @@ export class ExtensionLibraryManager {
       }
       migration = await this.#mutate(async () => {
         await input.assertAuthorityCurrent();
+        assertMigrationOwner();
         this.#assertMigrationCurrent(migration, "copying");
         return this.#advanceMigration(migration, "verifying");
       });
       await transferred.vault.snapshot();
       return await this.#mutate(async () => {
         await input.assertAuthorityCurrent();
+        assertMigrationOwner();
         this.#assertMigrationCurrent(migration, "verifying");
         const currentBinding = this.#binding(migration.extensionId);
         if (currentBinding === undefined || !sameBinding(currentBinding, migration.source)) {
@@ -1446,6 +1460,7 @@ export class ExtensionLibraryManager {
   }
 
   async #requireSession(sessionId: string, connectionId: string): Promise<ActiveSession> {
+    this.#assertStateAvailable();
     if (!SESSION_ID.test(sessionId) || !CONNECTION_ID.test(connectionId)) {
       throw new ExtensionLibraryError("NOT_FOUND", "Extension Library session is not available.");
     }
@@ -1463,12 +1478,14 @@ export class ExtensionLibraryManager {
     }
     try {
       await session.assertAuthorityCurrent();
+      await this.#checkedControl();
       if (authorityKey(session.authority) !== session.authorityKey) throw new Error("authority changed");
       const current = this.#binding(session.authority.extensionId);
       if (current === undefined || current.generation !== session.binding.generation || current.root !== session.binding.root) {
         throw new Error("binding changed");
       }
       await assertExtensionLibraryRootIdentity(current.root, current.identity);
+      session.vault.setReadonly(this.#hasOperation(current.extensionId));
       if (Atomics.load(new Int32Array(session.authorityState), 0) !== 0) throw new Error("authority retired");
     } catch (error) {
       await this.#destroySession(session);
@@ -1866,24 +1883,74 @@ export class ExtensionLibraryManager {
     return `${this.#controlPath()}.lock`;
   }
 
+  async #withControlLock<T>(label: string, action: (held: boolean) => Promise<T>): Promise<T> {
+    const deadline = performance.now() + 5_000;
+    do {
+      const lease = acquireCrossProcessFileLocksSync([this.#controlLockPath()], { label, now: this.#now });
+      if (lease) {
+        this.#holdsControl = lease.isHeld;
+        try { return await action(true); } finally {
+          this.#holdsControl = undefined;
+          lease.release();
+        }
+      }
+      await delay(35);
+    } while (performance.now() < deadline);
+    return action(false);
+  }
+
+  // The copy runs outside the short control transaction. A cold reader must distinguish
+  // a live copier (even with a suspended heartbeat) from an interrupted relocation.
+  async #withMigrationLock<T>(id: string, action: (isHeld: () => boolean) => Promise<T>): Promise<T> {
+    const lease = acquireCrossProcessFileLocksSync([join(this.#rootDirectory, id + ".lock")],
+      { label: "extension-library-migration", now: this.#now });
+    try { return await action(lease?.isHeld ?? (() => false)); }
+    finally { lease?.release(); }
+  }
+
+  #assertControlLock(): void {
+    if (!this.#holdsControl?.()) throw new ExtensionLibraryError("CONFLICT", "Extension Library control lock changed.");
+  }
+
+  async #assertOwnerDirectory(): Promise<void> {
+    this.#assertControlLock();
+    const current = await lstat(this.#rootDirectory, { bigint: true });
+    if (!this.#ownerDirectory || !sameManagerObject(current, this.#ownerDirectory)
+      || current.birthtimeNs !== this.#ownerDirectory.birthtimeNs || resolve(await realpath(this.#rootDirectory)) !== this.#rootDirectory) {
+      throw new ExtensionLibraryError("CONFLICT", "Extension Library owner directory was replaced.");
+    }
+  }
+
+  async #readControl(): Promise<StoredManagerState> {
+    this.#controlVersion = null;
+    const { bytes, stat } = await readManagerSnapshot(this.#controlPath());
+    this.#controlVersion = managerRecordVersion(stat, bytes);
+    return validateState(JSON.parse(bytes.toString("utf8")));
+  }
+
+  async #checkedControl(): Promise<Buffer | undefined> {
+    await this.#assertOwnerDirectory();
+    try {
+      const current = await readManagerSnapshot(this.#controlPath());
+      if (this.#controlVersion === managerRecordVersion(current.stat, current.bytes)) return current.bytes;
+    } catch (error) {
+      if (missing(error) && this.#controlVersion === null) return;
+      throw new ExtensionLibraryError("CONFLICT", "Extension Library control state changed before publication.", { cause: error });
+    }
+    throw new ExtensionLibraryError("CONFLICT", "Extension Library control state was replaced before publication.");
+  }
+
   async #reloadStateUnderLock(): Promise<void> {
     if (this.#stateUnavailable) return;
-    let raw: Buffer;
     try {
-      raw = await readManagerRecord(this.#controlPath());
-    } catch (error) {
-      if (missing(error)) return;
-      this.#stateUnavailable = true;
-      throw new ExtensionLibraryError("CORRUPT", "Extension Library control state is corrupt.");
-    }
-    try {
-      const diskState = validateState(JSON.parse(raw.toString("utf8")));
+      const diskState = await this.#readControl();
       if (diskState.revision !== this.#state.revision || JSON.stringify(diskState) !== JSON.stringify(this.#state)) {
         this.#state = diskState;
         this.#assertStateTopology();
       }
     } catch (error) {
       this.#stateUnavailable = true;
+      for (const session of this.#sessions.values()) this.#signalSessionRevoked(session);
       if (error instanceof ExtensionLibraryError) throw error;
       throw new ExtensionLibraryError("CORRUPT", "Extension Library control state is corrupt.");
     }
@@ -1907,28 +1974,35 @@ export class ExtensionLibraryManager {
   async #persistState(state = this.#state, onPublished?: () => void, beforePublish?: () => void): Promise<void> {
     const control = this.#controlPath();
     const previous = this.#previousControlPath();
-    try {
-      const current = await readManagerRecord(control);
-      validateState(JSON.parse(current.toString("utf8")));
-      await atomicBytes(previous, current);
-    } catch (error) {
-      if (!missing(error) && !(error instanceof ExtensionLibraryError) && !(error instanceof SyntaxError)) throw error;
+    const current = await this.#checkedControl();
+    const verify = async () => { await this.#checkedControl(); };
+    if (current) await atomicBytes(previous, current, { verify, beforePublish: () => this.#assertControlLock() });
+    const bytes = Buffer.from(`${JSON.stringify(state)}\n`, "utf8");
+    const staged = await atomicBytes(control, bytes, {
+      verify, exclusive: current === undefined, onPublished,
+      beforePublish: () => {
+        beforePublish?.();
+        this.#assertControlLock();
+      }
+    });
+    // Windows can retain the destination's creation time on replacement. Take the next
+    // version from the published entry only after proving both its file ID and its contents.
+    const published = await readManagerSnapshot(control);
+    if (!sameManagerObject(staged, published.stat) || !bytes.equals(published.bytes)) {
+      throw new ExtensionLibraryError("CONFLICT", "Extension Library control state changed during publication.");
     }
-    await atomicJson(control, state, beforePublish, onPublished);
+    this.#controlVersion = managerRecordVersion(published.stat, published.bytes);
   }
 
   async #preserveUnavailableControl(assertCurrent?: () => void): Promise<void> {
     const control = this.#controlPath();
-    let before: BigIntStats;
-    try {
-      before = await lstat(control, { bigint: true });
-    } catch (error) {
-      if (missing(error)) return;
-      throw error;
-    }
+    if (await this.#checkedControl() === undefined) return;
+    const before = await lstat(control, { bigint: true });
     const preserved = join(this.#rootDirectory, `library-state.corrupt.${this.#now()}.${randomUUID()}`);
     assertCurrent?.();
+    this.#assertControlLock();
     await rename(control, preserved);
+    this.#controlVersion = null;
     const after = await lstat(preserved, { bigint: true });
     if (!sameManagerObject(before, after)) {
       throw new ExtensionLibraryError("CONFLICT", "Extension Library control state changed while it was preserved.");
@@ -2190,6 +2264,7 @@ export class ExtensionLibraryManager {
         throw new ExtensionLibraryError("CORRUPT", "Extension Library data root contains an unknown entry.");
       }
       if (DEFAULT_TRANSFER_STAGE.test(entry.name)) {
+        if (this.#state.migrations.some(migration => sameLocation(root, migration.stagingRoot))) continue;
         await this.#removeEmptyDefaultStage(root);
         continue;
       }
@@ -2279,7 +2354,12 @@ export class ExtensionLibraryManager {
     let changed = false;
     for (const migration of [...this.#state.migrations]) {
       if (migration.phase !== "switching") {
-        await this.#removeStaging(migration);
+        const abandoned = await this.#withMigrationLock(migration.migrationId, async isHeld => {
+          if (!isHeld()) return false;
+          await this.#removeStaging(migration);
+          return true;
+        });
+        if (!abandoned) continue;
         this.#state = reviseState(this.#state, {
           migrations: this.#state.migrations.filter((entry) => entry.migrationId !== migration.migrationId)
         });
@@ -2533,17 +2613,15 @@ export class ExtensionLibraryManager {
 
   #mutate<T>(action: () => Promise<T>): Promise<T> {
     const next = this.#tail.catch(() => undefined).then(() =>
-      withCrossProcessFileLock(
-        this.#controlLockPath(),
-        { label: "extension-library-state", waitMs: 5_000, now: this.#now },
-        async (status) => {
-          if (!status.held) {
-            throw new ExtensionLibraryError("CONFLICT", "Extension Library state is currently locked by another process.");
-          }
-          await this.#reloadStateUnderLock();
-          return action();
+      this.#withControlLock("extension-library-state", async held => {
+        if (!held) {
+          throw new ExtensionLibraryError("CONFLICT", "Extension Library state is currently locked by another process.");
         }
-      )
+        await this.#assertOwnerDirectory();
+        await this.#reloadStateUnderLock();
+        this.#assertControlLock();
+        return action();
+      })
     );
     this.#tail = next.then(() => undefined, () => undefined);
     return next;
@@ -2693,26 +2771,52 @@ async function exists(path: string): Promise<boolean> {
 }
 
 async function atomicJson(path: string, value: unknown, beforePublish?: () => void, onPublished?: () => void): Promise<void> {
-  await atomicBytes(path, Buffer.from(`${JSON.stringify(value)}\n`, "utf8"), beforePublish, onPublished);
+  await atomicBytes(path, Buffer.from(`${JSON.stringify(value)}\n`, "utf8"), { beforePublish, onPublished });
 }
 
-async function atomicBytes(path: string, bytes: Uint8Array, beforePublish?: () => void, onPublished?: () => void): Promise<void> {
+async function atomicBytes(path: string, bytes: Uint8Array, options: {
+  readonly verify?: () => Promise<void>;
+  readonly beforePublish?: (() => void) | undefined;
+  readonly onPublished?: (() => void) | undefined;
+  readonly exclusive?: boolean;
+}): Promise<BigIntStats> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   let handle: FileHandle | undefined;
+  let created: BigIntStats | undefined;
+  const owns = (stat: BigIntStats) => created && sameManagerObject(created, stat) && created.birthtimeNs === stat.birthtimeNs;
   try {
     handle = await open(temporary, "wx", 0o600);
+    created = await handle.stat({ bigint: true });
     await handle.writeFile(bytes);
     await handle.sync();
+    const staged = await handle.stat({ bigint: true });
     await handle.close();
     handle = undefined;
-    beforePublish?.();
-    await rename(temporary, path);
-    onPublished?.();
+    if (options.verify) await options.verify();
+    const entry = lstatSync(temporary, { bigint: true });
+    if (!owns(entry) || !sameManagerFileSnapshot(staged, entry) || entry.nlink !== 1n || entry.size !== BigInt(bytes.length)) {
+      throw new ExtensionLibraryError("CONFLICT", "Extension Library temporary record was replaced.");
+    }
+    options.beforePublish?.();
+    if (options.exclusive) {
+      // A fresh or explicitly repaired control must never replace a newly arrived owner.
+      await link(temporary, path);
+      options.onPublished?.();
+      if (owns(await lstat(temporary, { bigint: true }))) await unlink(temporary);
+    } else {
+      await rename(temporary, path);
+      options.onPublished?.();
+    }
+    created = undefined;
     await syncDirectory(dirname(path));
+    return staged;
   } finally {
     await handle?.close().catch(() => undefined);
-    await unlink(temporary).catch(() => undefined);
+    if (created) {
+      const remaining = await lstat(temporary, { bigint: true }).catch(() => undefined);
+      if (remaining && owns(remaining)) await unlink(temporary).catch(() => undefined);
+    }
   }
 }
 
@@ -2729,9 +2833,17 @@ async function syncDirectory(path: string): Promise<void> {
   }
 }
 
+function managerRecordVersion(stat: BigIntStats, contents: Uint8Array): string {
+  return [stat.dev, stat.ino, stat.birthtimeNs, createHash("sha256").update(contents).digest("hex")].join(":");
+}
+
 async function readManagerRecord(path: string, maximumBytes = MANAGER_RECORD_MAXIMUM_BYTES): Promise<Buffer> {
+  return (await readManagerSnapshot(path, maximumBytes)).bytes;
+}
+
+async function readManagerSnapshot(path: string, maximumBytes = MANAGER_RECORD_MAXIMUM_BYTES): Promise<{ bytes: Buffer; stat: BigIntStats }> {
   const expected = await lstat(path, { bigint: true });
-  if (!expected.isFile() || expected.isSymbolicLink() || expected.size > BigInt(maximumBytes)) {
+  if (!expected.isFile() || expected.isSymbolicLink() || expected.nlink !== 1n || expected.size > BigInt(maximumBytes)) {
     throw new ExtensionLibraryError("CORRUPT", "Extension Library owner record is not a bounded regular file.");
   }
   let handle: FileHandle | undefined;
@@ -2754,7 +2866,7 @@ async function readManagerRecord(path: string, maximumBytes = MANAGER_RECORD_MAX
       || !sameManagerFileSnapshot(after, pathAfter)) {
       throw new ExtensionLibraryError("CONFLICT", "Extension Library owner record changed while it was read.");
     }
-    return bytes;
+    return { bytes, stat: after };
   } finally {
     await handle?.close().catch(() => undefined);
   }
@@ -2780,7 +2892,7 @@ function sameManagerObject(left: BigIntStats, right: BigIntStats): boolean {
 
 function sameManagerFileSnapshot(left: BigIntStats, right: BigIntStats): boolean {
   return left.isFile() && right.isFile() && sameManagerObject(left, right)
-    && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+    && left.nlink === right.nlink && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
 function validateState(value: unknown): StoredManagerState {
