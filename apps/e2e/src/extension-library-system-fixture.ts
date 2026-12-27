@@ -430,7 +430,7 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args, composer
       writeFile(join(task, "main.js"), [
         'const output = document.querySelector("output");',
         'output.value = window.joko?.taskContext?.sessionId ?? "missing";',
-        'window.joko?.taskContext?.presentation?.then(value => { output.value = "directory:" + value.workingDir; });'
+        'window.joko?.taskContext?.presentation?.then(value => { output.value = value.message ? value.message.role + ":" + value.message.content : "directory:" + value.workingDir; });'
       ].join("\n")),
       writeFile(join(settings, "index.html"), '<output id="package-settings">Approved package settings</output>'),
       writeFile(join(pet, "index.html"), '<script defer src="main.js"></script><output id="pet-event">ready</output>'),

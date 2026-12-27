@@ -596,6 +596,129 @@ describe("mounted Extension Library main-view bridge", () => {
     } finally { controlStop.abort(); }
   }, 60_000);
 
+  mountedIt("mounts approved host views over a real Pi answer and cancels pending composer approval on task change and withdrawal", async () => {
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), answer = "Original Pi plugin evidence";
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: () => ({ kind: "text", text: answer }) });
+    try {
+      const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
+      await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true });
+      const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
+      const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
+        const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
+        expect(operation.state).toBe(OperationState.SUCCEEDED);
+      };
+      const plugin = async () => (await owner.clients.extension.getExtension({ extensionId })).extension!;
+      await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision } });
+      const attemptId = (await plugin()).setup?.attemptId;
+      if (!attemptId) throw new Error("Missing the Pi package setup.");
+      for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
+        EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
+        await mutate({ case: "submitExtensionSetupInteraction", value: {
+          extensionId, expectedRevision: (await plugin()).revision, attemptId, fieldId, value: { case: "confirmed", value: true } } });
+      }
+      await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: (await plugin()).revision, attemptId } });
+      const binding = await plugin();
+      const createTask = async (displayName: string) => {
+        const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+          backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
+        }));
+        const result = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
+          operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED, displayName);
+        if (result?.state !== OperationState.SUCCEEDED) throw new Error(result?.error?.message ?? "No Pi task.");
+        return sessionIdFrom(result);
+      };
+      const source = await createTask("Original Pi answer"), alternate = await createTask("Alternate Pi task");
+      const generation = BigInt(pi.application.store.getSession(source).descriptor.binding.generation);
+      const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(source, generation, "Display the original Pi answer")));
+      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "real Pi answer", 25_000);
+      const pending = async (sessionId: string) => (await owner.clients.interaction.listInteractions({ sessionId })).interactions
+        .find(item => item.state === InteractionState.PENDING && item.request.case === "permission");
+      const approval = async (sessionId: string) => {
+        const item = await waitFor(() => pending(sessionId), value => !!value, "pending original composer approval");
+        if (item?.request.case !== "permission") throw new Error("Missing original composer approval.");
+        expect(item.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
+        return item.interactionId;
+      };
+      const decision = (interactionId: string, state: InteractionState) =>
+        waitFor(() => owner.clients.interaction.getInteraction({ interactionId }), item => item.interaction?.state === state, InteractionState[state]);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(13_000);
+      await pairLibraryBrowser(page, pi, "#/tasks/" + source);
+      const timeline = page.locator(".timeline-shell");
+      await timeline.getByText(answer, { exact: true }).waitFor();
+      const display = timeline.locator("select.extension-host-display");
+      await display.waitFor();
+      expect(await display.count()).toBe(1);
+      expect(await display.locator("option").nth(1).textContent()).toContain("Answer details");
+      await display.selectOption({ index: 1 });
+      const body = timeline.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => body.textContent(), text => text === "assistant:" + answer, "the current Pi answer in the approved view");
+      const composer = page.locator(".composer"), control = composer.getByRole("button", { name: "Inspect this task", exact: true });
+      const inline = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await control.click();
+      await waitFor(() => inline.textContent(), text => text === source, "the original composer view");
+      const editor = composer.locator(".composer-rich-editor__content[contenteditable=true]");
+      await editor.click();
+      await page.keyboard.insertText("/preview");
+      const approved = await approval(source);
+      const allow = page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" });
+      const waiting = page.locator(".session-composer-layer[hidden][inert] .composer");
+      await waiting.waitFor({ state: "attached" });
+      expect(await waiting.evaluate(element => element.contains(element.ownerDocument.activeElement))).toBe(false);
+      await allow.click();
+      expect((await decision(approved, InteractionState.RESOLVED)).interaction?.resolution?.decision)
+        .toMatchObject({ case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE } });
+      await composer.getByText("Preview plugin note", { exact: true }).click();
+      await waitFor(() => editor.textContent(), text => text === "Note selected", "the approved completion in the original task");
+      expect(await body.textContent()).toBe("assistant:" + answer);
+      await editor.focus();
+      await editor.press("ControlOrMeta+a");
+      await page.keyboard.insertText("/preview");
+      const abandoned = await approval(source);
+      await allow.waitFor();
+      await page.goto(pi.baseUrl + "/#/tasks/" + alternate);
+      await page.locator(".session-header").getByRole("button", { name: "Alternate Pi task" }).waitFor();
+      expect((await decision(abandoned, InteractionState.DISMISSED)).interaction?.resolution?.decision)
+        .toMatchObject({ case: "dismissal", value: { reason: "The Backend cancelled its native interaction request." } });
+      await body.waitFor({ state: "detached" });
+      expect(await pending(alternate)).toBeUndefined();
+      await control.click();
+      await waitFor(() => inline.textContent(), text => text === alternate, "the current task owns its composer");
+      await editor.click();
+      expect(await editor.textContent()).not.toContain("preview");
+      await composer.evaluate(element => {
+        const transfer = new DataTransfer(), bytes = new Uint8Array(270000);
+        bytes[0] = 41; bytes[269999] = 42;
+        transfer.items.add(new File([bytes], "Input.NOTES", { type: "application/octet-stream" }));
+        element.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      });
+      const withdrawn = await approval(alternate);
+      await allow.waitFor();
+      await mutate({ case: "reviewExtensionHostUi", value: { extensionId, expectedRevision: binding.revision, attemptId,
+        decision: { case: "enabled", value: false } } });
+      expect((await decision(withdrawn, InteractionState.DISMISSED)).interaction?.resolution?.decision)
+        .toMatchObject({ case: "dismissal", value: { reason: "The Backend cancelled its native interaction request." } });
+      await control.waitFor({ state: "detached" });
+      await editor.waitFor();
+      expect(await editor.textContent()).not.toContain("Note processed");
+      expect(await composer.getByText("Processed.txt", { exact: true }).count()).toBe(0);
+      expect(pi.application.store.listRuns({ sessionId: alternate })).toHaveLength(0);
+      await page.goto(pi.baseUrl + "/#/tasks/" + source);
+      await timeline.getByText(answer, { exact: true }).waitFor();
+      expect(await display.count()).toBe(0);
+      expect(await pending(source)).toBeUndefined();
+      expect(pi.application.store.listRuns({ sessionId: source }).map(item => item.descriptor.id)).toEqual([runId]);
+    } finally {
+      await browser?.close();
+      browser = undefined;
+      await pi.close();
+    }
+  }, 120_000);
+
   mountedIt("mounts approved host views with the installed task SDK and a real Pi queue, retiring stale tool permission", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
     let start = 1;
