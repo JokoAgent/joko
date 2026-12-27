@@ -430,6 +430,7 @@ import {
   type DesktopRemoteDesktopSettingsStore
 } from "./remote-desktop-settings.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
+import { resolveDesktopRemoteDesktopInputBinary } from "./remote-desktop-input.js";
 import { installSleepAware } from "./sleep-aware.js";
 import { isAwayGuardAppearance, isAwayGuardDelaySeconds, type AwayGuardState } from "./away-guard.js";
 import {
@@ -1405,6 +1406,13 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === "darwin" && Number(operatingSystemRelease().split(".")[0]) >= 23) {
       desktopAwayGuard = await createDesktopAwayGuardService({
         settingsPath: join(app.getPath("userData"), "away-guard.json"),
+        lockKeyRuntime: {
+          register: (key, action) => globalShortcut.register(key, action),
+          unregister: key => globalShortcut.unregister(key),
+          resolveBinary: resolveDesktopRemoteDesktopInputBinary,
+          spawn: binary => spawn(binary, ["--lock-keys"], { stdio: "pipe", windowsHide: true }),
+          now: () => performance.now()
+        },
         currentWork: () => {
           const owner = managedOrchestratorRuntime;
           if (!owner || !isDesktopDevicePeerAgentAuthorityCurrent(owner.connection)) return undefined;

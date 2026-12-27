@@ -23,6 +23,7 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
   const sourceRoot = join(development.appPath, "native", "remote-desktop");
   const main = join(sourceRoot, "macos-input.swift"), caller = join(sourceRoot, "macos-caller.swift");
   const windowOwnership = join(sourceRoot, "macos-window-ownership.swift");
+  const lockKeys = join(sourceRoot, "macos-lock-keys.swift");
   const firstExecutable = "/Applications/Joko Source.app/Contents/MacOS/Joko";
   const secondExecutable = "/Applications/Joko New.app/Contents/MacOS/Joko";
   let executable = firstExecutable;
@@ -38,6 +39,7 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
   const latestPolicy = "// Latest window ownership";
   const programs: string[] = [];
   const policies: string[] = [];
+  const buttons: string[] = [];
   development.compile.mockImplementation(async (command: string, args: string[]) => {
     expect(command).toBe("xcrun");
     const staged = args.find(arg => arg.endsWith("main.swift"))!;
@@ -46,6 +48,9 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
     expect(args).toContain("REMOTE_DESKTOP_INPUT_DEVELOPMENT");
     programs.push(await fs.readFile(staged, "utf8"));
     policies.push(await fs.readFile(stagedPolicy!, "utf8"));
+    const stagedKeys = join(dirname(staged), "macos-lock-keys.swift");
+    expect(args).toContain(stagedKeys);
+    buttons.push(await fs.readFile(stagedKeys, "utf8"));
     await fs.writeFile(args[args.indexOf("-o") + 1]!, "fixture helper");
   });
   try {
@@ -53,10 +58,12 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
     await fs.writeFile(main, "// Original input");
     await fs.writeFile(caller, initialCaller);
     await fs.writeFile(windowOwnership, originalPolicy);
+    await fs.writeFile(lockKeys, "// Original lock button");
     vi.mocked(fs.access).mockImplementationOnce(async (path, mode) => {
       await fs.writeFile(main, "// Updated input");
       await fs.writeFile(caller, updatedCaller);
       await fs.writeFile(windowOwnership, updatedPolicy);
+      await fs.writeFile(lockKeys, "// Updated lock button");
       await actualFs.access(path, mode);
     });
 
@@ -82,6 +89,11 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
       `// Updated caller\nlet caller = "${secondIdentity}"\n// Updated input`
     ]);
     expect(policies).toEqual([originalPolicy, updatedPolicy, latestPolicy, latestPolicy]);
+    expect(buttons).toEqual(["// Original lock button", ...Array(3).fill("// Updated lock button")]);
+    await fs.writeFile(lockKeys, "// Latest lock button");
+    await expect(resolveDesktopRemoteDesktopInputBinary(false)).rejects.toThrow("REMOTE_DESKTOP_INPUT_NOT_PREPARED");
+    expect(await resolveDesktopRemoteDesktopInputBinary()).not.toBe(changedPolicy);
+    expect(buttons.at(-1)).toBe("// Latest lock button");
   } finally {
     vi.unstubAllGlobals();
     vi.mocked(fs.access).mockRestore();

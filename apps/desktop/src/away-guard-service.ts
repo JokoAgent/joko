@@ -37,6 +37,7 @@ import {
 } from "./remote-desktop-input.js";
 import { watchDesktopAwayGuardInput } from "./remote-desktop-privacy-input.js";
 import { macLockShortcutReserved, observeMacLockShortcut, reserveMacLockShortcut } from "./mac-lock-shortcut.js";
+import { createAwayLockKeys, type AwayLockKeyRuntime } from "./away-guard-lock-keys.js";
 
 const exec = promisify(execFile);
 const TICK_MS = 2_000;
@@ -53,6 +54,7 @@ export interface AwayGuardStoredSettings {
 }
 
 export interface DesktopAwayGuardServiceOptions {
+  readonly lockKeyRuntime?: AwayLockKeyRuntime;
   readonly settingsPath: string;
   readonly locale: () => string;
   readonly onMenuChanged: () => void;
@@ -132,6 +134,7 @@ export async function createDesktopAwayGuardService(
   let registeredShortcut: { accelerator: string } | undefined;
   let selectedShortcut: string | null = null;
   let shortcutRecording = false;
+  let guardGeneration = 0;
   type ManualCover = { shortcut: boolean; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
   let manualCover: ManualCover | undefined;
   let pendingPermission: AbortController | undefined;
@@ -479,6 +482,7 @@ export async function createDesktopAwayGuardService(
       });
       settings = next;
       if (!stopped && change.enabled !== undefined) {
+        guardGeneration++;
         if (!next.enabled) resetWork();
         syncShortcut();
         options.setPrivacyKeepAwake(next.enabled);
@@ -508,6 +512,7 @@ export async function createDesktopAwayGuardService(
 
   const onUnlockScreen = (): void => {
     cancelManualCover();
+    lockKeys?.unlocked();
     screenLocked = false;
     lockScreenUp = false;
     releaseHeld();
@@ -531,6 +536,33 @@ export async function createDesktopAwayGuardService(
     void controller?.displaysChanged();
   };
 
+  const answerLockKey = async (): Promise<boolean> => {
+    if (screenLocked) return true;
+    if (!controller || stopped) return false;
+    cancelManualCover();
+    const transition = lockTransition;
+    const generation = guardGeneration;
+    try {
+      if (controller.masked) {
+        if (await controller.lockCover("lock key") && !heldUntilLocked) return true;
+      } else if (!lockBlocksCover()) {
+        // A system lock must never be held up by a permission dialog.
+        const permission = await readDesktopRemoteDesktopInputPermission();
+        if (stopped || screenLocked || lockTransition !== transition) return !stopped;
+        if (generation === guardGeneration && settings.enabled && !lockBlocksCover()
+          && (permission === "granted" || permission === "notRequired")) {
+          await controller.activate();
+          if (controller.inputShielded) return true;
+        }
+      }
+    } catch { /* Fall back to the original system lock. */ }
+    if (stopped || screenLocked || lockTransition !== transition) return !stopped;
+    const locked = await lockNow();
+    if (!locked && !stopped && transition === lockTransition) notifyFailure("unavailable");
+    return locked;
+  };
+  const lockKeys = supported && options.lockKeyRuntime ? createAwayLockKeys(options.lockKeyRuntime, answerLockKey) : undefined;
+  const syncLockKeys = () => lockKeys?.sync(settings.enabled && !stopped, shortcutRecording, selectedShortcut);
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   if (supported) {
     options.setPrivacyKeepAwake(settings.enabled);
@@ -545,7 +577,10 @@ export async function createDesktopAwayGuardService(
     powerMonitor.on("lock-screen", onLockScreen);
     powerMonitor.on("unlock-screen", onUnlockScreen);
     screen.on("display-added", onDisplayAdded);
-    tickTimer = setInterval(() => void controller?.tick(), TICK_MS);
+    tickTimer = setInterval(() => {
+      syncLockKeys();
+      void controller?.tick();
+    }, TICK_MS);
     tickTimer.unref?.();
   }
 
@@ -606,8 +641,9 @@ export async function createDesktopAwayGuardService(
       return selectedShortcut === null;
     }
     const accelerator = !settings.enabled || shortcutRecording || macLockShortcutReserved(selectedShortcut) ? null : selectedShortcut;
-    if (accelerator !== null && accelerator === registeredShortcut?.accelerator) return true;
-    unregisterShortcut();
+    if (registeredShortcut?.accelerator !== accelerator) unregisterShortcut();
+    syncLockKeys();
+    if (accelerator === registeredShortcut?.accelerator) return true;
     if (accelerator === null) return true;
     try {
       const registration = { accelerator };
@@ -624,6 +660,7 @@ export async function createDesktopAwayGuardService(
     return false;
   };
   const stopObservingLockShortcut = supported ? observeMacLockShortcut(syncShortcut) : undefined;
+  syncLockKeys();
 
   const setEnabled = async (enabled: boolean): Promise<AwayGuardState> => {
     if (!supported || stopped) return readState();
@@ -715,6 +752,7 @@ export async function createDesktopAwayGuardService(
     if (stopped) return;
     stopped = true;
     resetWork();
+    syncLockKeys();
     showGeneration++;
     controller?.masksEnded();
     stopObservingLockShortcut?.();

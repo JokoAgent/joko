@@ -120,6 +120,47 @@ it("uses local work and the three minute timer boundary, retiring stale host and
   expect(read).not.toHaveBeenCalled();
 });
 
+it("answers the system lock immediately with a cover, then locks on a second press or missing permission", async () => {
+  vi.useFakeTimers();
+  const register = vi.fn<(key: string, handler: () => void) => boolean>(() => true);
+  const unregister = vi.fn();
+  const guard = service = await createDesktopAwayGuardService({
+    settingsPath: "unused", locale: () => "en", onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn(),
+    lockKeyRuntime: { register, unregister, now: Date.now, resolveBinary: async () => { throw new Error("not ready"); }, spawn: vi.fn() }
+  });
+  expect(register).not.toHaveBeenCalled();
+  await guard.setEnabled(true);
+  const press = register.mock.calls[0]![1];
+  press();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guard.isCoverUp()).toBe(true);
+  expect(state.lock).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(801);
+  press();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state.lock).toHaveBeenCalledOnce();
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  expect(guard.isCoverUp()).toBe(false);
+  state.permission.mockResolvedValueOnce("missing");
+  press();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state.lock).toHaveBeenCalledTimes(2);
+  expect(guard.isCoverUp()).toBe(false);
+  await vi.advanceTimersByTimeAsync(801);
+  let grant!: () => void;
+  state.permission.mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve("granted"); }));
+  press();
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  grant();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(guard.isCoverUp()).toBe(false);
+  expect(state.lock).toHaveBeenCalledTimes(2);
+  await guard.setEnabled(false);
+  expect(unregister).toHaveBeenCalledExactlyOnceWith("Ctrl+Command+Q");
+});
+
 it("restores a black privacy screen after restart, but keeps lock failure instructions visible", async () => {
   const options = { settingsPath: "unused", locale: () => "en", onMenuChanged: vi.fn(),
     onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() };

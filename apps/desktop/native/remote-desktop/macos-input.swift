@@ -233,6 +233,11 @@ func lockOwnedSession(requireCaller: Bool) -> SessionLockFailure? {
   return awaitLock(3)
 }
 
+if CommandLine.arguments == [CommandLine.arguments[0], "--lock-keys"] {
+  monitorConsoleLockButton(callerAlive: { inputCaller.code() != nil }, unlocked: unlockedSession,
+    fallback: { _ = lockOwnedSession(requireCaller: false) })
+}
+
 if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--verify-owner" {
   guard inputCaller.code() != nil, ownedConsoleSession() != nil else { print("unavailable"); exit(2) }
   let context = LAContext()

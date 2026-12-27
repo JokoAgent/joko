@@ -35,8 +35,9 @@ describe("macOS input helper entry", () => {
       expect(command).toBe("xcrun");
       if (args.includes("swiftc")) {
         const sources = args.filter(argument => argument.endsWith(".swift"));
-        expect(sources.map(path => basename(path))).toEqual(["macos-caller.swift", "macos-window-ownership.swift", "main.swift"]);
-        const [caller, windowOwnership, entry] = sources;
+        expect(sources.map(path => basename(path))).toEqual(["macos-caller.swift", "macos-lock-keys.swift", "macos-window-ownership.swift", "main.swift"]);
+        const [caller, lockKeys, windowOwnership, entry] = sources;
+        expect(readFileSync(lockKeys!)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-lock-keys.swift", import.meta.url)));
         stagedEntry = entry!;
         expect(readFileSync(stagedEntry)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-input.swift", import.meta.url)));
         expect(readFileSync(caller!)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-caller.swift", import.meta.url)));

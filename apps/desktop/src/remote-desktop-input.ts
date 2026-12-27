@@ -963,12 +963,14 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
     const sourceBytes = await readFile(source);
     const macSources = platform === "darwin" ? {
       caller: await readFile(join(sourceRoot, "macos-caller.swift")),
+      lockKeys: await readFile(join(sourceRoot, "macos-lock-keys.swift")),
       windowOwnership: await readFile(join(sourceRoot, "macos-window-ownership.swift"))
     } : undefined;
     const executable = process.execPath;
     const digest = createHash("sha256").update(sourceBytes).update(process.arch).update("v1-O");
     if (macSources !== undefined) {
-      digest.update(macSources.caller).update("\0").update(macSources.windowOwnership).update("\0").update(executable);
+      digest.update(macSources.caller).update("\0").update(macSources.lockKeys).update("\0")
+        .update(macSources.windowOwnership).update("\0").update(executable);
     } else {
       for (const file of [
         join(sourceRoot, "windows-input", "src", "desktop.rs"),
@@ -994,15 +996,17 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
         const buildDirectory = await mkdtemp(join(directory, "compile-"));
         try {
           const main = join(buildDirectory, "main.swift");
+          const lockKeys = join(buildDirectory, "macos-lock-keys.swift");
           const windowOwnership = join(buildDirectory, "macos-window-ownership.swift");
           const program = `${macSources.caller.toString("utf8")}\n${sourceBytes.toString("utf8")}`.replace(
             "REMOTE_DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE",
             Buffer.from(executable).toString("base64")
           );
           await writeFile(main, program, { mode: 0o600 });
+          await writeFile(lockKeys, macSources.lockKeys, { mode: 0o600 });
           await writeFile(windowOwnership, macSources.windowOwnership, { mode: 0o600 });
           await exec("xcrun", ["--sdk", "macosx", "swiftc", "-D", "REMOTE_DESKTOP_INPUT_DEVELOPMENT",
-            windowOwnership, main, "-O", "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",
+            lockKeys, windowOwnership, main, "-O", "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",
             "-framework", "IOKit", "-framework", "LocalAuthentication",
             "-o", temporary], { timeout: 120_000, windowsHide: true });
         } finally {

@@ -3,11 +3,17 @@
 const users = new Set<symbol>();
 const listeners = new Set<() => void>();
 
-export function macLockShortcutReserved(accelerator: string | null): boolean {
-  if (!accelerator || users.size === 0) return false;
+export const MAC_LOCK_SHORTCUT = "Ctrl+Command+Q";
+
+export function isMacLockShortcut(accelerator: string | null): boolean {
+  if (!accelerator) return false;
   const parts = accelerator.toLowerCase().split("+");
   return parts.length === 3 && parts[2] === "q" && (parts.includes("ctrl") || parts.includes("control"))
-    && parts.some(part => ["command", "commandorcontrol", "meta", "super"].includes(part));
+    && parts.some(part => ["cmd", "command", "cmdorctrl", "commandorcontrol", "meta", "super"].includes(part));
+}
+
+export function macLockShortcutReserved(accelerator: string | null): boolean {
+  return users.size > 0 && isMacLockShortcut(accelerator);
 }
 
 export function observeMacLockShortcut(listener: () => void): () => void {
