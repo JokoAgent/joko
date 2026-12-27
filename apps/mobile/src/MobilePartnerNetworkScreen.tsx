@@ -1,9 +1,10 @@
 import * as Clipboard from "expo-clipboard";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, BackHandler, FlatList, Keyboard, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, BackHandler, FlatList, Keyboard, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type FlatListProps } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { AppState } from "./mobile-app-state";
+import { firstUnreadReply, MobileNetworkViewport, readThreadEntry, roomPositionOwner, type MobileRoomPosition } from "./mobile-network-reading";
 import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
 import { randomUUID } from "expo-crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -174,7 +175,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [tasksOpen, setTasksOpen] = useState(false);
   const [failureList, setFailureList] = useState(false);
   const unreadEntry = useRef<string | undefined>(undefined);
-  const entryTarget = useRef<{ id: string; attempts: number } | undefined>(undefined);
+  const entryTarget = useRef<{ id: string; attempts: number; offset?: number } | undefined>(undefined);
+  const returnToMain = useRef<MobileRoomPosition | undefined>(undefined);
   const openedRead = useRef<bigint | undefined>(undefined);
   const reading = useRef<contract.PartnerNetworkReadingWindow | undefined>(undefined);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
@@ -192,6 +194,17 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [visit, setVisit] = useState(0);
   const lifetime = useMemo(() => new AbortController(), [visit, api?.ownerKey]);
   const roomSignal = lifetime.signal;
+  const viewport = useMemo(() => new MobileNetworkViewport(), [roomSignal]);
+  const Cell = useMemo<FlatListProps<TimelineRow>["CellRendererComponent"]>(() =>
+    function RoomCell({ item, style, onLayout, onFocusCapture, children }) {
+      useLayoutEffect(() => () => { viewport.cells.delete(item.id); }, [item.id]);
+      // VirtualizedList passes its native focus handler through the cell wrapper.
+      const cellProps = { style, onFocusCapture };
+      return <View {...cellProps} onLayout={event => {
+        if (!("failure" in item)) viewport.cells.set(item.id, event.nativeEvent.layout);
+        onLayout?.(event);
+      }}>{children}</View>;
+    }, [viewport]);
   const failureReads = useMemo(() => new contract.PartnerFailureReads(), [roomSignal]);
   useLayoutEffect(() => {
     setBusy(false);
@@ -229,7 +242,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     lifetime.abort();
     activeRead.current = undefined;
     pages.current = []; reading.current = undefined; unreadEntry.current = undefined; entryTarget.current = undefined;
-    openedRead.current = undefined;
+    openedRead.current = undefined; returnToMain.current = undefined;
     lastRead.current.clear();
     setVisit(previous => previous + 1);
     setDenied(true); setError(m.denied); setRooms(undefined); setSnapshot(undefined); setMessages([]);
@@ -305,6 +318,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   };
   const failure = (reason: unknown) => reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code) ? m.denied : m.unavailable;
   const selectRoom = (next?: contract.PartnerNetworkRoom, rootId = "", focus?: contract.PartnerNetworkFailurePointer, replyId?: string) => {
+    if (roomSignal.aborted) return;
+    const owner = api && next ? roomPositionOwner(api.ownerKey, next) : undefined;
+    const restore = thread && !rootId && owner && owner === returnToMain.current?.owner && !focus
+      ? returnToMain.current : undefined;
+    if (rootId && !thread && owner && room && api && owner === roomPositionOwner(api.ownerKey, room)) {
+      returnToMain.current = { owner, ...viewport.anchor(rootId), reading: reading.current, pages: [...pages.current],
+        unread: unreadEntry.current, opened: openedRead.current };
+    } else if (!rootId) returnToMain.current = undefined;
     lifetime.abort();
     setVisit(previous => previous + 1);
     activeRead.current = undefined;
@@ -313,6 +334,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     lastRead.current.clear();
     following.current = !focus && !replyId;
     if (replyId) entryTarget.current = { id: replyId, attempts: 0 };
+    if (restore) {
+      reading.current = restore.reading; pages.current = restore.pages;
+      unreadEntry.current = restore.unread; openedRead.current = restore.opened;
+      following.current = false;
+      entryTarget.current = { id: restore.id, offset: restore.offset, attempts: 0 };
+    }
     setVisibleNotices([]); setFailureFocus(focus); focusRetries.current = 0;
     setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
     setCaret(undefined); setMemberQuery("");
@@ -350,20 +377,43 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         reading.current, move, !thread && !failureFocus, before);
       if (signal.aborted || activeRead.current !== flight || !response.snapshot?.room) return;
       if (response.snapshot.room.availability === "denied") return denyAccess();
-      const prior = older || move === "latest" ? [] : await Promise.all(pages.current.map(beforeSequence => current.getPartnerNetwork({ ...key, beforeSequence, threadRootId: thread }, { signal })));
+      const startThread = thread && !older && !reading.current && move === "refresh" && !failureFocus && !entryTarget.current;
+      const isCurrent = () => !signal.aborted && !roomSignal.aborted && activeRead.current === flight;
+      const readBefore = (beforeSequence: bigint) => current.getPartnerNetwork({ ...key, beforeSequence, threadRootId: thread }, { signal });
+      if ((thread || entryTarget.current?.offset !== undefined)
+        && roomPositionOwner("", selected) !== roomPositionOwner("", response.snapshot.room)) return denyAccess();
+      const entry = startThread ? await readThreadEntry(response.snapshot, thread, readBefore, isCurrent) : undefined;
+      if (!isCurrent()) return;
+      if (entry?.denied) return denyAccess();
+      const prior = entry?.prior ?? (older || move === "latest" ? [] : await Promise.all(pages.current.map(readBefore)));
       if (signal.aborted || activeRead.current !== flight) return;
-      if (prior.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
+      if (prior.some(page => !page.snapshot?.room || page.snapshot.room.availability === "denied"
+        || roomPositionOwner("", page.snapshot.room) !== roomPositionOwner("", response.snapshot!.room!))) return denyAccess();
       if (failureReads.supersedes(response.snapshot.room)) return;
-      if (!reading.current && !thread && !failureFocus) {
+      if (!reading.current && !thread && !failureFocus && !entryTarget.current) {
         unreadEntry.current = contract.partnerNetworkUnreadEntry(response.snapshot);
         if (unreadEntry.current) { following.current = false; entryTarget.current = { id: unreadEntry.current, attempts: 0 }; }
       }
-      if (move === "latest") { entryTarget.current = undefined; pages.current = []; following.current = true; }
+      if (move === "latest") { entryTarget.current = undefined; viewport.held = false; pages.current = []; following.current = true; }
       if (!reading.current && response.window?.after.length || move === "next") following.current = false;
       reading.current = response.window;
       if (openedRead.current === undefined) openedRead.current = thread ? response.snapshot.threadReadSequence : response.snapshot.room.readSequence;
       if (before && !pages.current.includes(before)) pages.current.push(before);
       const rows = [...response.snapshot.messages, ...prior.flatMap(page => page.snapshot?.messages ?? [])];
+      if (entry) {
+        pages.current = entry.cursors;
+        const first = firstUnreadReply([...rows].sort((a, b) => a.sequence < b.sequence ? -1 : 1),
+          thread, response.snapshot.room.selfId, response.snapshot.threadReadSequence ?? 0n);
+        if (first && response.snapshot.threadReadSequence !== undefined) {
+          entryTarget.current = { id: first.id, attempts: 0 };
+          following.current = false;
+        }
+      }
+      if (entryTarget.current && !entryTarget.current.attempts) {
+        viewport.held = true;
+        const anchor = entryTarget.current;
+        if (!thread && anchor.offset !== undefined && !rows.some(row => row.id === anchor.id)) entryTarget.current = undefined;
+      }
       const plans = contract.mergePartnerNetworkPlans([
         ...(older ? snapshot?.plans ?? [] : []), ...response.snapshot.plans, ...prior.flatMap(page => page.snapshot?.plans ?? [])
       ]);
@@ -600,7 +650,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         if (draftVersion.current === version) { setQuotes([]); setAlsoShare(false); setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; position({ start: 0, end: 0 }); }
       }
       if (share) await postShare(input.operationId, result.message.id);
-      if (!roomSignal.aborted) await load();
+      if (!roomSignal.aborted) {
+        viewport.held = false; entryTarget.current = undefined; following.current = true;
+        await load(false, roomSignal, "latest");
+        if (!roomSignal.aborted && following.current) list.current?.scrollToEnd({ animated: false });
+      }
     } catch (reason) {
       if (!roomSignal.aborted) {
         setRetained(journal.list());
@@ -691,11 +745,25 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     }
     return rows;
   }, [messages, failures.bySource]);
+  useLayoutEffect(() => {
+    if (!exposed) viewport.through = undefined;
+  }, [viewport, exposed]);
+  const confirmThreadTail = () => {
+    if (!thread || roomSignal.aborted || !exposed || AppState.currentState !== "active" || !viewport.atEnd
+      || !viewport.through || !snapshot || viewport.held && viewport.content > viewport.height) return;
+    const tail = messages.findLast(row => row.threadRootId === thread && !row.deleted);
+    if (tail?.sequence !== viewport.through) return;
+    if (viewport.content <= viewport.height) { following.current = true; viewport.held = false; }
+    markVisible(viewport.through);
+  };
   const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, timeline, rows => {
     if (roomSignal.aborted) return;
     setVisibleNotices(rows.filter(row => "failure" in row).map(row => row.id));
-    markVisible(rows.reduce((latest, row) => !("failure" in row) && !row.deleted && row.threadRootId === thread
-      && row.sequence > latest ? row.sequence : latest, 0n));
+    viewport.firstVisible = rows.find(row => !("failure" in row))?.id;
+    viewport.through = rows.reduce((latest, row) => !("failure" in row) && !row.deleted && row.threadRootId === thread
+      && row.sequence > latest ? row.sequence : latest, 0n);
+    if (thread) confirmThreadTail();
+    else markVisible(viewport.through);
   });
   useLayoutEffect(() => { setVisibleNotices([]); }, [roomSignal, exposed]);
   const viewability = useRef({ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }).current;
@@ -766,7 +834,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     }
     if (index < 0 || !list.current) return;
     target.attempts++;
-    list.current.scrollToIndex({ index, animated: false, viewPosition: 0 });
+    list.current.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: target.offset });
   }, [roomSignal, foreground, failureFocus, timeline, thread, snapshot]);
   const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   const button = (label: string, onPress: () => void, disabled = false, accessibilityLabel?: string) =>
@@ -776,8 +844,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       <Text style={{ color: colors.ink }}>{label}</Text>
     </Pressable>;
   const firstReply = thread ? messages.findIndex(message => message.threadRootId === thread) : -1;
-  const unreadIndex = !thread ? messages.findIndex(message => !message.deleted && message.id === unreadEntry.current) : openedRead.current !== undefined ? messages.findIndex(message => !message.deleted && message.kind !== "member-joined" && message.threadRootId === thread
-    && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
+  const unreadReply = thread && openedRead.current !== undefined
+    ? firstUnreadReply(messages, thread, room?.selfId ?? "", openedRead.current) : undefined;
+  const unreadIndex = !thread ? messages.findIndex(message => !message.deleted && message.id === unreadEntry.current)
+    : unreadReply ? messages.indexOf(unreadReply) : -1;
+  const topicBadges = (topic?: contract.PartnerNetworkThread) => [
+    topic?.mentioned ? m.mentionedYou : "", topic?.unreadCount ? m.newReplies.replace("{count}", String(topic.unreadCount)) : ""
+  ].filter(Boolean);
   const review = async (item: contract.PartnerNetworkRoom) => {
     const current = apiRef.current, application = contract.partnerNetworkApplication(item);
     if (!current || !application || !foreground || busy || roomSignal.aborted) return;
@@ -859,13 +932,30 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       : <>{thread ? snapshot?.readerStateSupported && button(snapshot.threadFollowing ? m.following : m.follow, () => { void followThread(); }, !canSend || busy)
           : !!snapshot?.threads.length && button(m.threadList, () => setThreadList(value => !value))}
         {threadList && !thread && <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 220 }}>{snapshot?.threads.map(topic => <View key={topic.rootId}>
-          {button([contract.groupOwnWords(topic.rootText) || m.replies, topic.mentioned ? m.mentionedYou : "", topic.unreadCount ? m.newReplies.replace("{count}", String(topic.unreadCount)) : ""].filter(Boolean).join(" · "),
+          {button([contract.groupOwnWords(topic.rootText) || m.replies, ...topicBadges(topic)].filter(Boolean).join(" · "),
             () => selectRoom(room, topic.rootId))}</View>)}</ScrollView>}
         {alerts.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
           {button(failureLabel.locate, () => { if (singleFailure) jumpFailure(singleFailure); else setFailureList(true); })}
           {button(failureLabel.dismiss, () => void markFailures(alerts))}
         </View>}
-        <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={timeline} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline} onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; following.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
+        <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={timeline} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}
+        CellRendererComponent={Cell}
+        onLayout={({ nativeEvent }) => {
+          viewport.height = nativeEvent.layout.height;
+          confirmThreadTail();
+        }}
+        onScrollBeginDrag={() => {
+          if (roomSignal.aborted) return;
+          viewport.held = false;
+          entryTarget.current = undefined;
+        }}
+        onScroll={event => {
+          if (roomSignal.aborted) return;
+          const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+          viewport.offset = contentOffset.y; viewport.content = contentSize.height; viewport.height = layoutMeasurement.height;
+          if (viewport.held) return;
+          following.current = viewport.atEnd;
+          confirmThreadTail();
           if (following.current && contentOffset.y > 0 && reading.current?.next !== undefined && !activeRead.current) void load(false, roomSignal, "next");
         }}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
@@ -874,7 +964,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             target.attempts++;
             list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
             setTimeout(() => {
-              if (!roomSignal.aborted && entryTarget.current === target) list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+              if (!roomSignal.aborted && entryTarget.current === target) list.current?.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: target.offset });
             }, 100);
             return;
           }
@@ -884,7 +974,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           setTimeout(() => { if (!roomSignal.aborted) setFailureFocus(current => current === failureFocus
             ? create(contract.PartnerNetworkFailurePointerSchema, { ...current }) : current); }, 100);
         }}
-        onContentSizeChange={() => { if (following.current) list.current?.scrollToEnd({ animated: false }); }} onViewableItemsChanged={viewable} viewabilityConfig={viewability}
+        onContentSizeChange={(_width, height) => {
+          if (roomSignal.aborted) return;
+          viewport.content = height;
+          if (following.current && !viewport.held) list.current?.scrollToEnd({ animated: false });
+          confirmThreadTail();
+        }} onViewableItemsChanged={viewable} viewabilityConfig={viewability}
         ListHeaderComponent={snapshot?.hasMore ? button(m.older, () => { following.current = false; void load(true); }) : undefined}
         ListFooterComponent={<>{reading.current?.next !== undefined && <>
           {button(m.newer, () => { void load(false, roomSignal, "next"); })}
@@ -940,8 +1035,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {shareEnabled && canSend && !item.deleted && item.threadRootId === thread && (!item.kind || item.kind === "message")
             && !retained.some(entry => entry.shareToMain && entry.messageId === item.id && entry.request.roomId === room?.id && entry.request.joinId === room?.joinId)
             && button(m.shareToMain, () => { void shareReply(item.id); }, busy || !journalReady || sendDelay > 0)}
-          {!thread && !item.deleted && (!item.kind || item.kind === "message") && button(item.threadPreview
-            ? `${item.threadPreview.replyCount} ${m.replies} · ${contract.groupOwnWords(item.threadPreview.text)}` : m.thread, () => selectRoom(room, item.id))}
+          {!thread && !item.deleted && (!item.kind || item.kind === "message") && button([item.threadPreview
+            ? `${item.threadPreview.replyCount} ${m.replies} · ${contract.groupOwnWords(item.threadPreview.text)}` : m.thread,
+            ...topicBadges(snapshot?.threads.find(row => row.rootId === item.id))].join(" · "), () => selectRoom(room, item.id))}
           {!item.deleted && item.kind !== "member-joined" && item.kind !== "capability-notice" && <View>
             <View style={styles.actions}>{reactions.view(item).map(row => <Pressable key={row.emoji} accessibilityRole="button"
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}

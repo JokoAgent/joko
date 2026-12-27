@@ -18,11 +18,17 @@ import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
 import { MobileAttachmentFiles, type MobileAttachmentFileSnapshot } from "./mobile-attachment-files";
 import { MobileNetworkFile, mobileNetworkAttachmentPolicy, type MobileNetworkPicker } from "./mobile-network-attachments";
 import { wallpaperReadingFill } from "./mobile-wallpaper";
+type ListMeasurements = {
+  onScrollBeginDrag?(): void;
+  onScroll?(event: { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } }): void;
+  onContentSizeChange?(width: number, height: number): void;
+  onLayout?(event: { nativeEvent: { layout: { height: number } } }): void;
+};
 type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
 const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
-  scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
+  scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copyInvitation }));
@@ -92,13 +98,14 @@ vi.mock("react-native", async () => {
           selection: { start: event.currentTarget.selectionStart!, end: event.currentTarget.selectionEnd! } } }),
         onInput: (event: { currentTarget: { value: string } }) => onChangeText(event.currentTarget.value) }),
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
-    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent, onViewableItemsChanged }: { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode; onViewableItemsChanged?: Viewable }, ref) => {
+    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent, onViewableItemsChanged, ...geometry }: ListMeasurements & { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode; onViewableItemsChanged?: Viewable }, ref) => {
       native.viewable = onViewableItemsChanged;
-      if (onViewableItemsChanged) native.timeline = (data ?? []) as ViewItem[];
-      React.useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToIndex: native.scrollToIndex }));
+      if (onViewableItemsChanged) { native.timeline = (data ?? []) as ViewItem[]; native.geometry = geometry; }
+      React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd, scrollToIndex: native.scrollToIndex }));
       return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
 import { mobileMessage } from "./mobile-messages";
+import { MobileNetworkViewport, readThreadEntry } from "./mobile-network-reading";
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); native.alert.mockClear(); });
@@ -1423,6 +1430,103 @@ it("reads only the exposed notice when two companions fail on one source and the
   await exposeTimelineRows(2);
   expect(reads()).toEqual([[first], [replacement]]);
   expect(manage.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
+});
+
+it("loads the first unread reply before exposing the tail, then returns to the original main page", async () => {
+  const f = fixture();
+  f.room.unread = true;
+  const message = (sequence: number, reply = false, authorId = "partner") => ({
+    id: "m" + sequence, sequence: BigInt(sequence), threadRootId: reply ? "m2" : "", authorId, kind: "message", text: "row " + sequence
+  });
+  const root = message(2);
+  const get = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => {
+    if (!request.threadRootId) return create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: f.room, readingAfterSequence: 0n, nextAfterSequence: 2n, messages: [message(1), root],
+      threads: [{ rootId: root.id, rootText: root.text, unreadCount: 6n, mentioned: true }]
+    } });
+    const earlier = request.beforeSequence === 8n;
+    return create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: f.room, readerStateSupported: true, threadReadSequence: 3n, hasMore: !earlier,
+      messages: earlier ? [root, message(3, true), message(4, true, "owner"), message(5, true), message(6, true)]
+        : [root, message(8, true), message(9, true)]
+    } });
+  });
+  await mount(f, { ...f.api, getPartnerNetwork: get });
+  await click("Shared room");
+  await exposeTimelineRows(1);
+  const copy = contract.partnerNetworkMessages("en");
+  const button = Array.from(document.querySelectorAll("button")).find(row => row.textContent?.startsWith(copy.thread)
+    && row.textContent.includes(copy.mentionedYou));
+  expect(button?.textContent).toContain(copy.newReplies.replace("{count}", "6"));
+  native.scrollToIndex.mockClear(); native.scrollToEnd.mockClear();
+  await act(async () => { button!.click(); await pause(); });
+  expect(get.mock.calls.map(([r]) => [r.threadRootId, r.beforeSequence])).toContainEqual(["m2", 8n]);
+  expect(native.timeline.map(row => row.id)).toEqual(["m2", "m3", "m4", "m5", "m6", "m8", "m9"]);
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 3, viewPosition: 0 }));
+  const events = native.geometry;
+  const scroll = (y: number) => events.onScroll!({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 1100 }, layoutMeasurement: { height: 400 }
+  } });
+  await act(async () => { events.onContentSizeChange!(320, 1100); scroll(700); });
+  expect(native.scrollToEnd).not.toHaveBeenCalled();
+  await exposeTimelineRows(6);
+  expect(f.manage).not.toHaveBeenCalled();
+  await act(async () => { events.onScrollBeginDrag!(); scroll(652); });
+  expect(f.manage).not.toHaveBeenCalled();
+  await act(async () => scroll(653));
+  expect(f.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: "mark-read", threadRootId: "m2", throughSequence: 9n
+  }), expect.anything());
+  native.scrollToIndex.mockClear();
+  await click("Back");
+  expect(get.mock.calls.at(-1)?.[0]).toMatchObject({ threadRootId: "", afterSequence: 0n });
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1, viewOffset: 0 }));
+  await act(async () => { events.onScrollBeginDrag!(); scroll(700); });
+  expect(f.manage).toHaveBeenCalledTimes(1);
+});
+
+it("requires both measured fit and visible rows in a short thread, even after leaving the foreground", async () => {
+  const f = fixture(), root = { id: "q", kind: "message", sequence: 1n, authorId: "owner", text: "Question" };
+  const get = async ({ threadRootId }: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, {
+    snapshot: { room: f.room, readerStateSupported: true, threadReadSequence: 0n,
+      messages: threadRootId ? [root, { id: "r", sequence: 2n, threadRootId, kind: "message", authorId: "partner", text: "Reply" }] : [root] }
+  });
+  const { setForeground } = await mount(f, { ...f.api, getPartnerNetwork: get });
+  await click("Shared room"); await click("Create thread");
+  await exposeTimelineRows(1);
+  expect(f.manage).not.toHaveBeenCalled();
+  await setForeground(false);
+  await act(async () => {
+    native.geometry.onLayout!({ nativeEvent: { layout: { height: 500 } } });
+    native.geometry.onContentSizeChange!(360, 240);
+  });
+  expect(f.manage).not.toHaveBeenCalled();
+  await setForeground(true); await exposeTimelineRows(1);
+  expect(f.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: "mark-read", threadRootId: "q", throughSequence: 2n
+  }), expect.anything());
+});
+
+it("limits backfill to four distinct earlier pages and rejects late, foreign and repeated cursors", async () => {
+  const f = fixture();
+  const response = (sequence: bigint, room = f.room) => create(contract.GetPartnerNetworkResponseSchema, {
+    snapshot: { room, threadReadSequence: 0n, hasMore: true, messages: [{ id: "r" + sequence, sequence, threadRootId: "q" }] }
+  });
+  const first = response(15n).snapshot!;
+  const read = vi.fn(async (before: bigint) => response(before - 1n));
+  expect((await readThreadEntry(first, "q", read, () => true))?.cursors).toEqual([15n, 14n, 13n, 12n]);
+  expect(read).toHaveBeenCalledTimes(4);
+  const repeated = vi.fn(async () => response(15n));
+  await expect(readThreadEntry(first, "q", repeated, () => true)).rejects.toThrow("earlier page");
+  expect(repeated).toHaveBeenCalledTimes(3);
+  let live = true;
+  expect(await readThreadEntry(first, "q", async () => { live = false; return response(2n); }, () => live)).toBeUndefined();
+  expect(await readThreadEntry(first, "q", async () => response(2n, { ...f.room, selfId: "someone-else" }), () => true))
+    .toEqual({ denied: true });
+  const viewport = new MobileNetworkViewport();
+  viewport.cells.set("previous", { y: 0, height: 100 }); viewport.cells.set("partial", { y: 100, height: 160 });
+  viewport.cells.set("next", { y: 260, height: 80 }); viewport.offset = 135; viewport.height = 480;
+  expect(viewport.anchor("next")).toEqual({ id: "partial", offset: -35 });
 });
 
 it("positions a short main timeline on the first incoming unread after a visible earlier row", async () => {
