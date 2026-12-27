@@ -73,14 +73,21 @@ describe("mounted Provider configuration", () => {
       const original = await field.inputValue();
       expect(original.length).toBeGreaterThan(0);
       const countdown = panel.getByRole("timer");
-      const firstTick = await countdown.innerText();
-      expect(firstTick).toMatch(/^Expires in (?:5:00|[0-4]:[0-5]\d)$/u);
-      await waitFor(() => countdown.innerText(), value => /^Expires in [0-4]:[0-5]\d$/u.test(value) && value < firstTick,
-        "original invitation countdown");
+      expect(await countdown.innerText()).toBe("Expires in 24 hours");
+      const secondsLeft = async () => {
+        const value = await countdown.getAttribute("datetime");
+        expect(value).toMatch(/^PT[0-9]+S$/u);
+        return Number(value!.slice(2, -1));
+      };
+      const firstTick = await secondsLeft();
+      expect(firstTick).toBeGreaterThan(86_340);
+      expect(firstTick).toBeLessThanOrEqual(86_400);
+      await waitFor(secondsLeft, value => value > 0 && value < firstTick, "original invitation countdown");
       expect(await page.evaluate(async () => (await navigator.clipboard.readText()) === "before sharing")).toBe(true);
       const [share] = (await providerSharing.listProviderShares({})).owned;
       expect(share).toMatchObject(provider);
       expect(share!.invitations).toHaveLength(1);
+      expect(share!.invitations[0]!.expiresAtMs - share!.invitations[0]!.createdAtMs!).toBe(86_400_000n);
       const retained = await providerSharing.createProviderShareLink({ operationId: randomUUID(), ...provider,
         providerName: share!.providerName, owner: { name: "Sharing owner" } });
       expect(retained.share!.shareId).toBe(share!.shareId);
@@ -96,6 +103,20 @@ describe("mounted Provider configuration", () => {
       expect(await panel.getByText("Invitation copied.", { exact: true }).count()).toBe(0);
       const remaining = (await providerSharing.listProviderShares({})).owned.find(row => row.shareId === share!.shareId);
       expect(remaining?.invitations.map(row => row.linkId)).toEqual([retained.linkId]);
+      // The directory restores only unused metadata. Revoke a fresh link through
+      // the owner control without withdrawing the other party's original invitation.
+      await panel.getByRole("button", { name: "Revoke invitation " + retained.linkId.slice(0, 8) }).waitFor();
+      await panel.getByRole("button", { name: "Generate invitation link" }).click();
+      await field.waitFor();
+      const issued = (await providerSharing.listProviderShares({})).owned.find(item => item.shareId === share!.shareId)!;
+      expect(issued.invitations).toHaveLength(2);
+      const replacement = issued.invitations.find(item => item.linkId !== retained.linkId)!;
+      await panel.getByRole("button", { name: "Revoke invitation " + replacement.linkId.slice(0, 8) }).click();
+      await field.waitFor({ state: "detached" });
+      expect(await countdown.count()).toBe(0);
+      expect(await copy.count()).toBe(0);
+      expect((await providerSharing.listProviderShares({})).owned.find(item => item.shareId === share!.shareId)!
+        .invitations.map(item => item.linkId)).toEqual([retained.linkId]);
       const recipient = await RealPiSystemFixture.start({ taskSharing: true });
       try {
         const home = (await recipient.pair("Recipient")).clients.providerSharing;

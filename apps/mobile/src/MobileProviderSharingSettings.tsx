@@ -20,6 +20,18 @@ type Selection = { profileId: string; account?: { backendId: string; providerId:
 type Pending = { action: MobileShareAction; id: string; label: string; retry: boolean };
 const keyOf = (row: { providerId: string; backendId: string }) => JSON.stringify([row.backendId, row.providerId]);
 
+function invitationCountdown(ms: number, zh: boolean): string {
+  if (ms >= 3_600_000) {
+    const minutes = Math.ceil(ms / 60_000), h = Math.floor(minutes / 60), m = minutes % 60;
+    return zh ? h + " 小时" + (m ? " " + m + " 分钟" : "") + "后失效"
+      : h + (h === 1 ? " hour" : " hours") + (m ? " " + m + " min" : "") + " left";
+  }
+  const seconds = Math.ceil(ms / 1000);
+  if (seconds < 60) return zh ? seconds + " 秒后失效" : seconds + (seconds === 1 ? " second left" : " seconds left");
+  const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  return time + (zh ? " 后失效" : " left");
+}
+
 function Action({ label, press, colors, disabled = false, primary = false, description }: {
   label: string; press: () => void; colors: MobileSettingsColors; disabled?: boolean; primary?: boolean; description?: string;
 }) {
@@ -182,7 +194,12 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
   const canChoose = () => activeControls.current === controls && !locked;
   // Only the private link created here needs a ticking countdown. Keep the
   // other rows stable for accessibility, but retire every action at expiry.
-  let nextChange = available ? now + ((invitation.expiresAt - now) % 1_000 || 1_000) : Infinity;
+  let nextChange = Infinity;
+  if (available) {
+    const remaining = invitation.expiresAt - now;
+    const step = remaining > 3_600_000 ? 60_000 : 1_000;
+    nextChange = now + (remaining % step || step);
+  }
   for (const row of [...(share?.invitations ?? []), ...(share?.requests ?? [])]) {
     const expires = Number(row.expiresAtMs);
     if (expires > now) nextChange = Math.min(nextChange, expires);
@@ -269,9 +286,8 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
     {share?.invitations.filter(row => Number(row.expiresAtMs) > now).map(row => {
       const id = row.linkId.slice(0, 8);
       const current = available && invitation.linkId === row.linkId;
-      const seconds = Math.ceil((Number(row.expiresAtMs) - now) / 1_000);
       const expiry = current
-        ? zh ? `${seconds} 秒后失效` : `${seconds} ${seconds === 1 ? "second" : "seconds"} left`
+        ? invitationCountdown(Number(row.expiresAtMs) - now, zh)
         : (zh ? "失效时间 " : "Expires ") + new Date(Number(row.expiresAtMs)).toLocaleString(zh ? "zh-CN" : "en-US");
       return <View key={row.linkId} style={styles.section}>
         <Text style={ink}>{id} · {expiry}</Text>

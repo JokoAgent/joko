@@ -179,13 +179,43 @@ it("atomically locks only the first submitted applicant and keeps the original f
     expect(s.store.list()[0]!.members).toEqual([]);
   } finally { s.database.close(); }
 });
-it("expires unused links after five minutes and submitted requests after twenty four hours", () => {
-  const s = setup(); try {
-    s.issue("unused"); s.advance(PROVIDER_SHARING_LINK_TTL); expect(() => s.apply("unused")).toThrow();
-    s.issue("pending"); const pending = s.apply("pending"); s.advance(PROVIDER_SHARING_LINK_TTL); s.store.expire();
+it("expires each unused invitation after 24 hours and starts a fresh 24 hours at the first application", () => {
+  const s = setup();
+  try {
+    const { link, share } = s.issue("unused");
+    s.issue("pending");
+    expect(PROVIDER_SHARING_LINK_TTL).toBe(86_400_000);
+    expect(link.expiresAt - link.createdAt).toBe(86_400_000);
+    s.advance(PROVIDER_SHARING_LINK_TTL - 1);
+    expect(s.store.invitations(share.id)).toHaveLength(2);
+    const pending = s.apply("pending");
+    expect(pending.expiresAt - pending.createdAt).toBe(86_400_000);
+    s.advance(1); s.store.expire();
+    expect(s.store.invitations(share.id)).toEqual([]);
+    expect(() => s.apply("unused")).toThrow();
     expect(s.store.request(pending.id).status).toBe("pending");
-    s.advance(PROVIDER_SHARING_REQUEST_TTL); s.store.expire(); expect(s.store.request(pending.id).status).toBe("expired");
-    expect(() => s.store.decide(pending.id, "approve", "member")).toThrow(); expect(s.store.link(pending.linkDigest).state).toBe("expired");
+    s.advance(PROVIDER_SHARING_REQUEST_TTL - 2); s.store.expire();
+    expect(s.store.request(pending.id).status).toBe("pending");
+    s.advance(1); s.store.expire();
+    expect(s.store.request(pending.id).status).toBe("expired");
+    expect(() => s.store.decide(pending.id, "approve", "member")).toThrow();
+    expect(s.store.link(pending.linkDigest).state).toBe("expired");
+  } finally { s.database.close(); }
+});
+
+it("does not extend an existing short invitation on restart", () => {
+  const s = setup();
+  try {
+    const { share, link } = s.issue("legacy");
+    s.database.setSetting("service", "provider-sharing.host.v1", "link:" + link.digest, {
+      ...link, expiresAt: link.createdAt + 300_000
+    });
+    let time = link.createdAt + 299_999;
+    const reopened = new ProviderSharingStore(s.database, () => time);
+    expect(reopened.invitations(share.id)).toHaveLength(1);
+    time++;
+    reopened.expire();
+    expect(reopened.link(link.digest).state).toBe("expired");
   } finally { s.database.close(); }
 });
 it("keeps a continuous reshare but rejects a delayed decision after the same recipient is withdrawn and proposed again", () => {

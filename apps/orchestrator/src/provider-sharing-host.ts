@@ -66,6 +66,7 @@ export class ProviderSharingHost {
     const result = this.records.apply({ id: id(input.requestId), linkDigest: hash(input.invitation), homeServerId: id(input.homeServerId), deviceId: id(input.deviceId),
       person: fromPerson(input.person), requestDigest: digest(input.requestSha256Hex), credentialDigest: digest(input.credentialSha256Hex),
       pairingCode: String(randomInt(0, 10_000)).padStart(4, "0") }, this.options.serverId);
+    for (const [key, value] of this.#issued) if (value.linkId === result.linkDigest) this.#issued.delete(key);
     this.#changed(); return this.requestResponse(result);
   }
   request(requestId: string, authorization: string | undefined): Pick<contract.GetProviderShareRequestResponse, "request" | "member" | "preview"> {
@@ -322,7 +323,7 @@ export class ProviderSharingHost {
       providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: members.map(publicMember),
       memberNotes: members.map(member => ({ memberId: member.id, text: member.ownerNote?.text ?? "", revision: BigInt(member.ownerNote?.revision ?? 0) })),
       requests: this.records.requests(share.id).filter(row => row.status === "pending").map(publicRequest),
-      invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, expiresAtMs: BigInt(row.expiresAt) })),
+      invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, createdAtMs: BigInt(row.createdAt), expiresAtMs: BigInt(row.expiresAt) })),
       reshares: this.records.reshares().filter(row => row.shareId === share.id).map(publicReshare),
       providerModelAccess: contract.toRemoteModelAccess(selected), availableModels,
       memberTokenLimits: limits ? members.map(member => ({ memberId: member.id, status: limits(member) })) : [],

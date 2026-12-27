@@ -8,9 +8,19 @@ export function providerSharingText(language = "en") {
     enableRemote: zh ? "先在远端 Agent 设置开启整机与对应供应商。" : "Enable this computer and Provider in the remote Agent settings first.",
     catalogFailed: zh ? "未能读取供应商列表。请点“刷新”重试。" : "Could not load the Provider list. Select Refresh to try again.",
     privateLink: zh ? "私有邀请链接" : "Private invitation link", linkRule: zh ? "首次提交申请后锁定。请私下发给一人。" : "The first application locks this link. Send it privately to one person.",
-    expiresIn: (seconds: number) => {
-      const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-      return zh ? `${time} 后失效` : `Expires in ${time}`;
+    unusedLinks: zh ? "未使用的邀请" : "Unused invitations",
+    currentLink: zh ? "本次生成" : "Current link",
+    revokeLink: zh ? "撤回邀请" : "Revoke invitation",
+    createdAt: (at: bigint) => (zh ? "生成于 " : "Created ") + new Date(Number(at)).toLocaleString(zh ? "zh-CN" : "en-US"),
+    expiresIn: (ms: number) => {
+      if (ms >= 3_600_000) {
+        const minutes = Math.ceil(ms / 60_000), h = Math.floor(minutes / 60), m = minutes % 60;
+        return zh ? h + " 小时" + (m ? " " + m + " 分钟" : "") + "后失效"
+          : "Expires in " + h + (h === 1 ? " hour" : " hours") + (m ? " " + m + " min" : "");
+      }
+      const seconds = Math.max(0, Math.ceil(ms / 1000));
+      const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      return zh ? time + " 后失效" : "Expires in " + time;
     },
     expired: zh ? "邀请已过期" : "Invitation expired", copy: zh ? "复制链接" : "Copy link", applying: zh ? "申请使用" : "Applying for access",
     copied: zh ? "邀请链接已复制。" : "Invitation copied.", copyFailed: zh ? "无法复制邀请链接，请重试。" : "Could not copy the invitation. Try again.",

@@ -4,7 +4,7 @@ import { StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
 
 const SCOPE = "provider-sharing.host.v1";
-export const PROVIDER_SHARING_LINK_TTL = 5 * 60_000;
+export const PROVIDER_SHARING_LINK_TTL = 24 * 60 * 60_000;
 export const PROVIDER_SHARING_REQUEST_TTL = 24 * 60 * 60_000;
 export interface ProviderSharingPerson { readonly name: string; readonly avatarUrl: string | null; }
 export interface ProviderSharingBudget {
@@ -110,8 +110,9 @@ export class ProviderSharingStore {
       if (!share) share = { format: 1, id: identity(input.shareId), generation: 1, backendId: identity(input.backendId), providerId: identity(input.providerId),
         providerName: text(input.providerName), owner: person(input.owner), createdAt: this.now(), revision: 0, members: [] };
       share = this.save({ ...share, providerName: text(input.providerName), owner: person(input.owner) });
+      const createdAt = this.now();
       const link: ProviderSharingLinkRecord = { format: 1, digest: validatedDigest(input.linkDigest), shareId: share.id,
-        createdAt: this.now(), expiresAt: this.now() + PROVIDER_SHARING_LINK_TTL, state: "unused" };
+        createdAt, expiresAt: createdAt + PROVIDER_SHARING_LINK_TTL, state: "unused" };
       if (this.store.findSetting("service", SCOPE, `link:${link.digest}`)) throw new ProviderSharingStoreError("INVALID");
       this.put(`link:${link.digest}`, link); return { share, link };
     });
@@ -140,9 +141,11 @@ export class ProviderSharingStore {
       if (input.homeServerId === hostServerId) throw new ProviderSharingStoreError("SELF");
       if (share.members.some(row => row.homeServerId === input.homeServerId && ["active", "paused"].includes(row.status))) throw new ProviderSharingStoreError("ALREADY_MEMBER");
       if (!/^\d{4}$/u.test(input.pairingCode)) throw new ProviderSharingStoreError("INVALID");
+      const createdAt = this.now();
+      if (link.expiresAt <= createdAt) throw new ProviderSharingStoreError("EXPIRED");
       const request: ProviderSharingRequestRecord = { ...input, id: identity(input.id), homeServerId: identity(input.homeServerId), deviceId: identity(input.deviceId),
         person: person(input.person), requestDigest: validatedDigest(input.requestDigest), credentialDigest: validatedDigest(input.credentialDigest), format: 1,
-        shareId: share.id, createdAt: this.now(), expiresAt: this.now() + PROVIDER_SHARING_REQUEST_TTL, status: "pending" };
+        shareId: share.id, createdAt, expiresAt: createdAt + PROVIDER_SHARING_REQUEST_TTL, status: "pending" };
       this.put(`request:${request.id}`, request); this.put(`link:${link.digest}`, { ...link, state: "pending", requestId: request.id }); return request;
     });
   }

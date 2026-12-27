@@ -3,7 +3,7 @@ import { equals, toJsonString } from "@bufbuild/protobuf";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type JSX } from "react";
 import { parseProviderSharingLink, readRemoteModelAccess, toRemoteModelAccess, ProviderSharingMemberSchema, ProviderSharingRequestSchema, ProviderSharingReshareSchema,
   type ProviderSharingApi, type GetHostedAgentCatalogResponse, type ListProviderSharesResponse, type ProviderSharingPreview, type ProviderSharingRequest, type ProviderSharingReshare,
-  type ProviderSharingOwned, type ProviderSharingMember } from "@joko/contracts";
+  type ProviderSharingOwned, type ProviderSharingMember, type ProviderSharingInvitation } from "@joko/contracts";
 import { Button, Pill } from "./ui.js";
 import { providerSharingText } from "../provider-sharing-text.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
@@ -58,7 +58,7 @@ function currentGrant(share: ProviderSharingOwned, target: Grant): boolean {
   const matches = share.members.filter(row => row.memberId === target.memberId);
   return target.status === "paused" && matches.length === 1 && equals(ProviderSharingMemberSchema, matches[0]!, target);
 }
-function stillIssued(owned: readonly ProviderSharingOwned[], link: IssuedLink): boolean {
+function stillIssued(owned: readonly ProviderSharingOwned[], link: Omit<IssuedLink, "link">): boolean {
   const shares = owned.filter(share => share.shareId === link.shareId);
   return shares.length === 1 && shares[0]!.backendId === link.backendId && shares[0]!.providerId === link.providerId
     && shares[0]!.invitations.filter(row => row.linkId === link.linkId && row.expiresAtMs === link.expiresAtMs).length === 1
@@ -179,6 +179,25 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
       if (!signal.aborted) setNotice("copied");
     } catch { if (!signal.aborted) setNotice("copyFailed"); }
   });
+  const revoke = (share: ProviderSharingOwned, row: ProviderSharingInvitation) => {
+    const { shareId, backendId, providerId } = share;
+    const { linkId, expiresAtMs } = row;
+    void action(async signal => {
+      const latest = await api.list(signal);
+      if (signal.aborted) return;
+      if (!stillIssued(latest.owned, { shareId, backendId, providerId, linkId, expiresAtMs })) {
+        if (issued?.shareId === shareId && issued.linkId === linkId) setIssued(undefined);
+        setNotice("changed");
+        return;
+      }
+      const { share: saved } = await api.revokeLink({ operationId: randomUuid(), shareId, linkId }, signal);
+      if (signal.aborted) return;
+      if (!saved || saved.shareId !== shareId || saved.backendId !== backendId || saved.providerId !== providerId
+        || saved.invitations.some(item => item.linkId === linkId)) throw new Error("Invitation withdrawal was not confirmed.");
+      if (issued?.shareId === shareId && issued.linkId === linkId) { setIssued(undefined); setNotice(undefined); }
+      setValue(previous => previous && { ...previous, owned: previous.owned.map(item => item.shareId === shareId ? saved : item) });
+    });
+  };
   const inspect = (event: FormEvent) => { event.preventDefault(); setPreview(undefined); void action(async signal => {
     const result = await api.preview(link.trim(), signal); if (current.current?.lifetime.signal === signal) setPreview(result.preview); }); };
   const canGrant = (share: ProviderSharingOwned) => !error && Boolean(readCatalog && providerInstance(providers, share));
@@ -236,7 +255,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
     return confirmed;
   };
   const disabled = busy || loading;
-  const remaining = issued ? Math.ceil((Number(issued.expiresAtMs) - now) / 1000) : 0;
+  const remaining = issued ? Number(issued.expiresAtMs) - now : 0;
   const localSharing = localOwner && window.jokoDesktop?.providerSharing;
   return <section className="provider-sharing-settings" aria-labelledby="provider-sharing-heading">
     <div className="settings-section-heading"><h3 id="provider-sharing-heading">{text.title}</h3><p>{text.body}</p></div>
@@ -256,12 +275,26 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
         {catalogFailed ? <p role="alert">{text.catalogFailed}</p> : catalog && !providers.length && <p>{text.enableRemote}</p>}
         <Button type="submit" tone="primary" disabled={disabled || !selected || !readCatalog || !name.trim()}>{text.createLink}</Button>
         {issued && remaining > 0 && <div className="provider-sharing-invitation"><label>{text.privateLink}<input readOnly value={issued.link} onFocus={event => event.currentTarget.select()} aria-label={text.privateLink} /></label>
-          <p><span role="timer">{text.expiresIn(remaining)}</span> · {text.linkRule}</p>
+          <p><time role="timer" dateTime={"PT" + Math.ceil(remaining / 1000) + "S"}>{text.expiresIn(remaining)}</time> · {text.linkRule}</p>
           <Button disabled={disabled} onClick={() => copy(issued)}>{text.copy}</Button></div>}
         {notice && (issued || notice === "changed" || notice === "expired") && <p role={notice === "copied" ? "status" : "alert"}>{text[notice]}</p>}
       </form>
       {value?.owned.map(share => <article className="settings-card" key={share.shareId}>
         <h4>{share.providerName}</h4>
+        {share.invitations.some(row => row.expiresAtMs > BigInt(now)) && <div>
+          <strong>{text.unusedLinks}</strong>
+          {share.invitations.filter(row => row.expiresAtMs > BigInt(now))
+            .sort((a, b) => Number((b.createdAtMs ?? 0n) - (a.createdAtMs ?? 0n))).map(row => {
+              const id = row.linkId.slice(0, 8);
+              return <div key={row.linkId} className="provider-sharing-person">
+                <p>{id}{issued?.shareId === share.shareId && issued.linkId === row.linkId && " · " + text.currentLink}
+                  {row.createdAtMs !== undefined && " · " + text.createdAt(row.createdAtMs)}
+                  {" · "}{text.expiresIn(Number(row.expiresAtMs) - now)}</p>
+                <Button aria-label={text.revokeLink + " " + id} disabled={disabled}
+                  onClick={() => revoke(share, row)}>{text.revokeLink}</Button>
+              </div>;
+            })}
+        </div>}
         {localOwner && localSharing?.exportRoster && share.members.length > 0 && !error && !catalogFailed &&
           <ProviderShareRosterExport owner={localOwner} bridge={localSharing} shareId={share.shareId}
             key={JSON.stringify([localOwner.profileId, localOwner.serverId, String(share.generation), String(share.revision),

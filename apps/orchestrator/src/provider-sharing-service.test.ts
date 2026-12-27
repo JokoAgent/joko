@@ -194,6 +194,10 @@ it("fences an owner's invitation withdrawal, replay and the applicant's competin
     const invitation = await rpc.createProviderShareLink(input);
     const parsed = contract.parseProviderSharingLink(invitation.link);
     expect(invitation.share!.invitations.map(row => row.linkId)).toEqual([invitation.linkId]);
+    const metadata = (await rpc.listProviderShares({})).owned[0]!.invitations[0]!;
+    expect(metadata.linkId).toBe(invitation.linkId);
+    expect(metadata.expiresAtMs - metadata.createdAtMs!).toBe(86_400_000n);
+    expect(JSON.stringify(metadata, (_key, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(parsed.secret);
     const request = { operationId: "cancel-invitation", shareId: invitation.share!.shareId, linkId: invitation.linkId };
     await expect(owner("ProviderShareGuest foreign").revokeProviderShareLink(request)).rejects.toBeDefined();
     expect(f.sharing.inspect(parsed.secret).state).toBe("unused");

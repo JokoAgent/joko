@@ -130,9 +130,9 @@ it("retries the original owner catalog from Refresh without granting against a f
   expect(button(container, "Generate invitation link").disabled).toBe(true);
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not load the Provider list");
 });
-async function privateLinkForm() {
+async function privateLinkForm(ttl = 300_000) {
   const f = fixture(), secret = "a".repeat(43), endpointPublicKey = `ed25519:${"a".repeat(64)}`;
-  const linkId = sha256HexSync(new TextEncoder().encode(secret)), expiresAtMs = BigInt(Date.now() + 300_000);
+  const linkId = sha256HexSync(new TextEncoder().encode(secret)), expiresAtMs = BigInt(Date.now() + ttl);
   const link = contract.buildProviderSharingLink("http://127.0.0.1:4000", secret, endpointPublicKey);
   const original = f.catalog.backends[0]!;
   original.nodeId = "original";
@@ -158,6 +158,58 @@ async function privateLinkForm() {
   const field = () => container.querySelector<HTMLInputElement>('input[aria-label="Private invitation link"]');
   return { ...f, container, original, issued, link, readCatalog, writeText, render, generate, copy, field };
 }
+it("rounds long invitations to minutes and counts down seconds inside the last hour", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = await privateLinkForm(86_400_000);
+    await f.generate();
+    const timer = () => f.container.querySelector('[role="timer"]')?.textContent;
+    expect(timer()).toBe("Expires in 24 hours");
+    const jump = async (ms: number) => act(async () => {
+      vi.setSystemTime(Number(f.issued.expiresAtMs) - ms);
+      window.dispatchEvent(new Event("focus"));
+    });
+    await jump(3_600_001); expect(timer()).toBe("Expires in 1 hour 1 min");
+    await jump(3_600_000); expect(timer()).toBe("Expires in 1 hour");
+    await jump(3_599_000); expect(timer()).toBe("Expires in 59:59");
+  } finally { vi.useRealTimers(); }
+});
+
+it("withdraws only the original unused link, keeping sibling links private even after reopening", async () => {
+  const f = await privateLinkForm();
+  const share = f.issued.share!;
+  const sibling = create(contract.ProviderSharingInvitationSchema, { linkId: "b".repeat(64), expiresAtMs: f.issued.expiresAtMs });
+  share.invitations.push(sibling);
+  await f.generate();
+  const directory = create(contract.ListProviderSharesResponseSchema, { owned: [share] });
+  f.list.mockResolvedValue(directory); f.refresh.mockResolvedValue(directory);
+  await act(async () => button(f.container, "Refresh").click());
+  const saved = create(contract.ProviderSharingOwnedSchema, { ...share, invitations: [sibling] });
+  const revoke = vi.fn(async () => create(contract.RevokeProviderShareLinkResponseSchema, { share: saved }));
+  Object.assign(f.api, { revokeLink: revoke });
+  f.refresh.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, { owned: [saved] }));
+  const target = () => f.container.querySelector<HTMLButtonElement>('[aria-label="Revoke invitation ' + f.issued.linkId.slice(0, 8) + '"]');
+  await act(async () => target()!.click());
+  expect(revoke).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share", linkId: f.issued.linkId }), expect.any(AbortSignal));
+  expect(target()).toBeNull(); expect(f.field()).toBeNull();
+  await act(async () => button(f.container, "Received").click());
+  await act(async () => button(f.container, "Shared by me").click());
+  expect(f.container.querySelector('[aria-label="Revoke invitation bbbbbbbb"]')).not.toBeNull();
+  expect(f.field()).toBeNull(); expect(f.writeText).not.toHaveBeenCalled();
+});
+
+it("rechecks the original invitation before revocation and drops a taken link", async () => {
+  const f = await privateLinkForm();
+  await f.generate();
+  const revoke = vi.fn();
+  Object.assign(f.api, { revokeLink: revoke });
+  f.list.mockResolvedValueOnce(create(contract.ListProviderSharesResponseSchema));
+  f.refresh.mockResolvedValue(create(contract.ListProviderSharesResponseSchema));
+  await act(async () => button(f.container, "Revoke invitation").click());
+  expect(revoke).not.toHaveBeenCalled();
+  expect(f.field()).toBeNull(); expect(f.container.textContent).toContain("invitation or account changed");
+});
+
 it.each(["deadline", "focus", "visibilitychange"])("counts down the original invitation and retires it at expiry on %s", async change => {
   vi.useFakeTimers();
   try {

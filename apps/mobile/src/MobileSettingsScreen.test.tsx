@@ -1332,6 +1332,20 @@ describe("MobileSettingsScreen", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("rounds long provider share invitations up to minutes and switches to seconds in the last hour", async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, press, invitation } = sharing(3_600_001);
+      await press("Account sharing"); await press("Original plan"); await press("Create invitation"); await press("Confirm");
+      expect(view.container.textContent).toContain("1 hour 1 min left");
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(view.container.textContent).toContain("1 hour left");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(view.container.textContent).toContain("59:59 left");
+      expect(view.container.textContent).not.toContain(invitation.link);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("counts down only the private provider share link and retires its sharing controls on expiry", async () => {
     vi.useFakeTimers();
     try {

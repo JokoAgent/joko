@@ -58,7 +58,11 @@ message ProviderSharingReshare {
   uint64 requested_at_ms = 8; optional uint64 decided_at_ms = 9;
 }
 // Owner-only receipts. The secret is returned only to the issuing operation.
-message ProviderSharingInvitation { string link_id = 1; uint64 expires_at_ms = 2; }
+message ProviderSharingInvitation {
+  string link_id = 1; uint64 expires_at_ms = 2;
+  // Metadata for unused invitations only. Listing never returns the secret.
+  optional uint64 created_at_ms = 3;
+}
 // Private to the issuing Home. Guest membership and grant generations are
 // deliberately independent of the owner's labels.
 message ProviderSharingMemberNote {
