@@ -1,0 +1,101 @@
+import { randomUUID } from "node:crypto";
+import { basename, isAbsolute, resolve } from "node:path";
+import { containsRecognizedCredential } from "@joko/core";
+import type { ConnectionRecord, OperationalStore } from "@joko/store";
+import type { BridgeToolCallContext } from "./mcp-router.js";
+import { persistedLocale } from "./service-locale.js";
+import { SessionHelperError } from "./session-helper-error.js";
+import { projectIdentity, visibleProject } from "./session-helper-projects.js";
+import type { SessionHost } from "./session-host.js";
+
+interface Services {
+  store: OperationalStore;
+  run<T>(id: string, commit: () => Promise<T>): Promise<T>;
+  approve: SessionHost["requestOwnerToolApproval"];
+  revoke: (id: string, abort: () => void) => () => void;
+  redact: (text: string) => string;
+  publish: (id: string, root: string, name: string) => void;
+}
+
+const changed = () => new SessionHelperError("PRECONDITION_FAILED", "The registered project changed. Check list_projects again.");
+const denied = () => new SessionHelperError("PERMISSION_DENIED", "The original task owner must approve this project change.");
+const key = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+
+// Match only a registered local path. Several backends can share one workspace,
+// but independent registrations for the same path cannot be renamed by guess.
+function capture(store: OperationalStore, path: string) {
+  const rows = store.listTargets().filter(row => visibleProject(row, true)
+    && isAbsolute(row.descriptor.workspaceRoot) && key(row.descriptor.workspaceRoot) === key(path));
+  const root = rows.find(row => row.descriptor.id === projectIdentity(row) && row.descriptor.workspaceRoot === path);
+  if (!root || rows.some(row => projectIdentity(row) !== root.descriptor.id)) throw changed();
+  const stamp = JSON.stringify(rows.map(row => [row.descriptor.id, row.revision.toString()]).sort());
+  return { root, stamp };
+}
+
+export class HelperProjectRename {
+  readonly #pending = new Set<string>();
+  constructor(private readonly services: Services) {}
+
+  async rename(path: unknown, name: unknown, context: BridgeToolCallContext,
+    owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal) {
+    const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
+    const { connection, assertCurrent } = owner;
+    const { store, approve, run, publish, redact, revoke } = this.services;
+    assertCurrent();
+    if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
+      || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();
+    if (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /[\p{C}]/u.test(path)
+      || typeof name !== "string" || name.trim().length > 80 || /[\p{C}]/u.test(name)
+      || containsRecognizedCredential(name) || redact(name) !== name) {
+      throw new SessionHelperError("INVALID_ARGS", "Use an exact registered working_dir and a public name of up to 80 characters.");
+    }
+    const displayName = name.trim() || basename(path) || path;
+    const alias = displayName === (basename(path) || path) ? null : displayName;
+    const id = "helper-rename-project-" + requestIdentity;
+    if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "This rename is already in progress.");
+    this.#pending.add(id);
+    const revoked = new AbortController();
+    const detach = revoke(connection.id, () => revoked.abort());
+    try {
+      const current = signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal;
+      const check = () => { current.throwIfAborted(); assertCurrent(); };
+      const operation = { id, kind: "rename_project", body: { effectIdentity, path, alias, sessionId: context.sessionId,
+        generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId } };
+      type Receipt = { approved: false } | { approved: true; working_dir: string; alias: string | null };
+      const before = capture(store, path);
+      const target = before.root.descriptor;
+      let approved = false;
+      if (!store.findOperation(id)) {
+        const zh = persistedLocale(store) === "zh-CN";
+        approved = await approve({
+          id: "helper-project-permission-" + randomUUID(), queueId: input.id, connectionId: connection.id,
+          generation: context.generation, tool: "rename_project", assertCurrent: check,
+          title: zh ? "更改项目显示名称？" : "Change the project display name?",
+          summary: [zh ? "仅更改这台电脑上的显示名称，保留目录、任务和可见性。" :
+            "Only the display name changes on this computer. Folders, tasks and visibility stay the same.",
+            redact(path), redact(target.displayName) + " → " + redact(displayName)].join("\n")
+        }, current);
+      }
+      check();
+      return await run(target.id, async () => {
+        check();
+        let committed: bigint | undefined;
+        const execution = store.runAuthorizedOperation<Receipt>(connection.id, connection.authKeyDigest, operation, () => {
+          check();
+          if (!approved) return { approved: false };
+          if (capture(store, path).stamp !== before.stamp) throw changed();
+          if (target.displayName !== displayName) {
+            committed = store.upsertTarget({ ...target, displayName }, before.root.metadata).revision;
+          }
+          return { approved: true, working_dir: path, alias };
+        });
+        if (!execution.value.approved) throw denied();
+        if (committed !== undefined) {
+          publish(target.id, path, displayName);
+          if (target.id === context.targetId) context.acceptProjectRename?.(committed, displayName);
+        }
+        return { ...execution.value, operation_id: id, replayed: execution.replayed };
+      });
+    } finally { detach(); this.#pending.delete(id); }
+  }
+}

@@ -255,6 +255,48 @@ async function fixture(options: FixtureOptions = {}) {
 }
 
 describe("McpRouter", () => {
+  it.each(["alias", "metadata", "trust", "revision", "other tool"])(
+    "accepts only the original root rename's own target change (%s)", async mode => {
+      const { router, store } = await fixture();
+      const scope = bridgeScope(1);
+      const helper = new SessionHelperToolBridgeProvider({ store, host: () => undefined });
+      router.registerBridgeToolProvider(helper);
+      router.setNativeToolAdmission(async () => ({ assertCurrent: () => {},
+        inputQueueItem: { id: "queue", runId: "run", attemptId: "attempt" } }));
+      const snapshot = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+        sessionId: scope.sessionId, targetId: scope.targetId, expectedPiGeneration: 1 });
+      const original = store.getTarget(scope.targetId);
+      const args = mode === "other tool" ? { name: "delete_session", args: { session_id: scope.sessionId } }
+        : { name: "rename_project", args: { working_dir: original.descriptor.workspaceRoot, name: "Reviewed" } };
+      const call = { ...scope, serverId: helper.id, toolName: "call_tool", arguments: args };
+      const nativeRootProof = snapshot.mcpBridge.captureRootCall!({ ...call, assertCurrent: () => {},
+        queueInput: { queueItemId: "queue", assertCurrent: () => {} } });
+      const seen: string[] = [];
+      vi.spyOn(helper, "callTool").mockImplementation(async (_name, _args, _signal, context) => {
+        const accept = context.acceptProjectRename;
+        if (accept) {
+          const current = store.upsertTarget({ ...original.descriptor, displayName: "Reviewed",
+            ...(mode === "trust" && { trusted: false }) }, mode === "metadata" ? { pinned: true } : original.metadata);
+          const offer = () => accept(mode === "revision" ? original.revision : current.revision, "Reviewed");
+          for (let index = 0; index < 2; index++) {
+            try { offer(); seen.push("accepted"); } catch { seen.push("denied"); }
+          }
+        } else seen.push("unavailable");
+        return { isError: false, content: [{ type: "text", text: "{}" }] };
+      });
+      try {
+        const result = router.executeBridgeCall({ ...call, nativeRootProof, generation: 1,
+          authorization: "Bearer " + snapshot.mcpBridge.token });
+        if (mode === "alias" || mode === "other tool") {
+          await expect(result).resolves.toMatchObject({ isError: false });
+          expect(seen).toEqual(mode === "alias" ? ["accepted", "denied"] : ["unavailable"]);
+        } else {
+          await expect(result).resolves.toMatchObject({ content: [], isError: true, error: expect.stringContaining("owner is no longer active") });
+          expect(seen).toEqual(["denied", "denied"]);
+        }
+      } finally { snapshot.revoke(); await router.dispose(); store.close(); }
+    });
+
   it("reads only the calling grant's runtime tools without invoking or rediscovering any upstream", async () => {
     const { router, store, factory } = await fixture({ targetReferences: () => ({ mcpIds: new Set(["selected"]) }) });
     const helper = new SessionHelperToolBridgeProvider({ store, host: () => undefined });

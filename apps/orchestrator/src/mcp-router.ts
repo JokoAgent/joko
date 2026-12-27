@@ -331,6 +331,8 @@ export interface BridgeToolCallContext {
   readonly acceptDispatchedImageResult?: (assertCredentialCurrent: () => void) => void;
   /** Present only after consuming a service-owned proof of the SDK root tool. */
   readonly assertNativeRoot?: () => void;
+  /** Only the reviewed local rename can advance the target for its own reply. */
+  readonly acceptProjectRename?: (nextRevision: bigint, displayName: string) => void;
   /** The original input when the parent Pi RPC tied it to this native root proof. */
   readonly nativeRootQueueInput?: PiNativeRootQueueInput;
   /** The sole active Queue Attempt captured before native tool admission awaited policy. */
@@ -1678,7 +1680,8 @@ export class McpRouter {
           guard();
         }
       } else {
-        const targetRevision = this.#store.getTarget(session.targetId).revision;
+        const originalTarget = this.#store.getTarget(session.targetId);
+        let targetRevision = originalTarget.revision;
         let assertDispatchedImageCredential: (() => void) | undefined;
         const context = {
           sessionId: input.sessionId,
@@ -1737,6 +1740,22 @@ export class McpRouter {
                 assertDispatchedImageCredential = assertCredential;
               },
               ...(assertNativeRoot === undefined ? {} : { assertNativeRoot }),
+              ...(!input.hostedExecutor && grant.productScope && assertNativeRoot && admission?.inputQueueItem
+                && input.serverId === SESSION_HELPER_TOOL_PROVIDER_ID && input.toolName === "call_tool"
+                && input.arguments?.["name"] === "rename_project" ? {
+                  acceptProjectRename: (nextRevision: bigint, displayName: string) => {
+                    const current = this.#store.getTarget(context.targetId);
+                    if (targetRevision !== originalTarget.revision || nextRevision <= targetRevision || current.revision !== nextRevision
+                      || current.descriptor.remoteWorkspace || current.descriptor.managed
+                      || originalTarget.descriptor.displayName === displayName
+                      || operationBodyHash({ ...originalTarget.descriptor, displayName }) !== operationBodyHash(current.descriptor)
+                      || operationBodyHash(originalTarget.metadata) !== operationBodyHash(current.metadata)) {
+                      throw new Error("The reviewed project changed during its rename.");
+                    }
+                    targetRevision = nextRevision;
+                    guard();
+                  }
+                } : {}),
               ...(nativeRootQueueInput === undefined ? {} : { nativeRootQueueInput }),
               ...(admission?.taskSharingAction ? { taskSharingAction: admission.taskSharingAction } : {}),
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),

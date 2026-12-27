@@ -3275,8 +3275,12 @@ export class OperationalStore {
         asSqlInteger(this.requireActiveRevision())
       );
       const saved = this.getTarget(descriptor.id);
-      if (existingRow !== undefined && targetVisibility(targetFromRow(existingRow).metadata) !== targetVisibility(saved.metadata)) {
-        this.appendOwnerEvent("target-catalog-changed", now, { type: "target_catalog_changed" });
+      if (existingRow !== undefined) {
+        const previous = targetFromRow(existingRow);
+        if (previous.descriptor.displayName !== saved.descriptor.displayName
+          || targetVisibility(previous.metadata) !== targetVisibility(saved.metadata)) {
+          this.appendOwnerEvent("target-catalog-changed", now, { type: "target_catalog_changed" });
+        }
       }
       return saved;
     });

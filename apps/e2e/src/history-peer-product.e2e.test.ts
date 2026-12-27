@@ -1,9 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
-
 import { create } from "@bufbuild/protobuf";
 import { PiBackendAdapter } from "@joko/adapter-pi";
 import { Code, createClient } from "@connectrpc/connect";
@@ -811,6 +810,66 @@ it("sends a bounded ordinary Pi handoff to another computer with its original so
       for (const prompt of prompts) expect(prompt).toContain("Leave the result in this task");
     });
   } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
+it("renames a project discovered by Pi only after each original owner decision without moving the active task", { timeout: 120_000 }, async () => {
+  const replies: { ok: boolean; data?: { projects?: { working_dir: string; alias: string | null }[] } }[] = [];
+  const name = "Review workspace";
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      switch (replies.length) {
+        case 0: case 3: case 5: return tool("list_projects", {});
+        case 1: case 2: case 4: return tool("rename_project", {
+          working_dir: replies[0]?.data?.projects?.[0]?.working_dir, name: replies.length === 4 ? "" : name
+        });
+        default: return { kind: "text", text: "The project is back to its folder name." };
+      }
+    } });
+  try {
+    const owner = authorizeDesktop(fixture, "Original owner"), other = authorizeDesktop(fixture, "Different owner");
+    const caller = await createTask(owner, "Review the project display name");
+    const { store, workspaces } = fixture.application;
+    const targetId = "workspace-real-pi", target = store.getTarget(targetId).descriptor;
+    const original = store.getSession(caller).descriptor;
+    const marker = join(target.workspaceRoot, "keep.txt");
+    await writeFile(marker, "Original file");
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(caller, BigInt(original.binding.generation), "Show the project and ask me before changing its name.")));
+    const decisions = new Set<string>();
+    for (const [index, before] of [target.displayName, target.displayName, name].entries()) {
+      const { open } = await waitFor(async () => ({
+        open: store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        state: store.getRun(runId).descriptor.state, replies
+      }), row => !!row.open && !decisions.has(row.open.id) || row.replies.length === 6
+        || ["failed", "completed", "cancelled"].includes(row.state), "a separate project rename approval " + index, 30_000);
+      expect(open, "Missing project rename approval " + index).toBeDefined();
+      expect(open!.payload).toMatchObject({ kind: "permission", toolName: "rename_project",
+        summary: expect.stringContaining(target.workspaceRoot), choices: ["allow_once", "deny_once"] });
+      decisions.add(open!.id);
+      const answer = (device: PairedClient, decision: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
+        resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open!.generation), interactionId: open!.id, decision }));
+      await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(store.getInteraction(open!.id).status).toBe("open");
+      expect((await owner.clients.target.getTarget({ targetId })).target?.displayName).toBe(before);
+      expect((await answer(owner, index ? PermissionDecisionKind.ALLOW_ONCE : PermissionDecisionKind.DENY_ONCE)).state).toBe(OperationState.SUCCEEDED);
+    }
+    await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "project rename results", 35_000);
+    expect(replies).toMatchObject([
+      { ok: true, data: { projects: [{ working_dir: target.workspaceRoot }] } },
+      { ok: false, errorCode: "PERMISSION_DENIED" },
+      { ok: true, data: { alias: name, working_dir: target.workspaceRoot, replayed: false } },
+      { ok: true, data: { projects: [{ alias: name }] } },
+      { ok: true, data: { alias: null, working_dir: target.workspaceRoot, replayed: false } },
+      { ok: true, data: { projects: [{ alias: null }] } }
+    ]);
+    const displayName = basename(target.workspaceRoot);
+    expect(store.getTarget(targetId).descriptor).toEqual({ ...target, displayName });
+    expect(workspaces.listRegistrations().find(row => row.id === targetId)).toMatchObject({ displayName, root: target.workspaceRoot });
+    expect(store.getSession(caller).descriptor).toMatchObject({ targetId, binding: original.binding });
+    expect(await readFile(marker, "utf8")).toBe("Original file");
+  } finally { await fixture.close(); }
 });
 
 it("confirms every local and paired Pi task deletion on the original device and never retries a lost reply", { timeout: 150_000 }, async () => {

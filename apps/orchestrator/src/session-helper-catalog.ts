@@ -42,8 +42,8 @@ export interface Control {
 const GROUPS: readonly Control[] = [
   {
     key: "tasks.projects", domain: "tasks", title: "Registered projects",
-    summary: "Find an existing project path on the computer that will run a new task.",
-    names: ["list_projects"], terms: "项目列表 项目目录 项目路径 空项目 查询项目 任务电脑 project path directory"
+    summary: "Find an existing project on the task computer or review a local display name change.",
+    names: ["list_projects", "rename_project"], terms: "项目列表 项目目录 项目路径 空项目 查询项目 任务电脑 项目别名 项目改名 project path directory alias rename"
   },
   {
     key: "models.available", domain: "models", title: "Available models and groups",

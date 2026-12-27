@@ -61,6 +61,7 @@ import { provisionPeerDialogue, type PeerDialogues } from "./session-helper-peer
 import { project as registeredProject } from "./session-helper-peer-create.js";
 import { baseResult, handoffBase, handoffBaseReceipt, worktreeFailed } from "./session-helper-worktree.js";
 import { presentProjects, projectPage, visibleProject } from "./session-helper-projects.js";
+import type { HelperProjectRename } from "./session-helper-project-rename.js";
 import { peerModelPage, remoteCreateOptions, remoteModelDirectory } from "./task-control-models.js";
 import { taskReplyAddress, tryTaskReply } from "./task-reply.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
@@ -655,6 +656,14 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     true
   ),
   nestedTool(
+    "rename_project",
+    "control",
+    "Change the display name of one registered project on this computer after owner approval. Copy working_dir exactly from list_projects. Use an empty name to restore the folder name. Files, tasks and visibility stay unchanged.",
+    objectSchema({ working_dir: { type: "string", minLength: 1, maxLength: 4096 },
+      name: { type: "string", maxLength: 80 } }, ["working_dir", "name"]),
+    false
+  ),
+  nestedTool(
     "list_available_models",
     "control",
     "List available models and model groups. Choose a paired provider_device_id from locations to use its models on a local project. Use query or overview for sources, cached limits, defaults and recent measured use. Usage is not a preference. Copy one select to send_to_session. Groups can switch models. Times are milliseconds. Use next_offset to continue.",
@@ -892,7 +901,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", ...HELPER_SETTINGS_ACTIONS],
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "rename_project", ...HELPER_SETTINGS_ACTIONS],
     nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
@@ -1002,6 +1011,7 @@ export interface SessionHelperToolProviderOptions {
   readonly taskControl?: CaptureTaskControl;
   readonly historyRewind?: () => HelperRewindServices | undefined;
   readonly taskDeletion?: () => HelperDeletionServices | undefined;
+  readonly projectRename?: () => HelperProjectRename | undefined;
   readonly localModels?: () => HelperModelCatalog | undefined;
   readonly peerDialogues?: PeerDialogues;
   readonly pairedLocations?: (controller: string) => ReadonlyMap<string, string>;
@@ -1095,6 +1105,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #taskControl: CaptureTaskControl | undefined;
   readonly #historyRewind: SessionHelperToolProviderOptions["historyRewind"];
   readonly #taskDeletion: SessionHelperToolProviderOptions["taskDeletion"];
+  readonly #projectRename: SessionHelperToolProviderOptions["projectRename"];
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
   readonly #peerDialogues: PeerDialogues | undefined;
   readonly #pairedLocations: SessionHelperToolProviderOptions["pairedLocations"];
@@ -1128,6 +1139,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#taskControl = options.taskControl;
     this.#historyRewind = options.historyRewind;
     this.#taskDeletion = options.taskDeletion;
+    this.#projectRename = options.projectRename;
     this.#localModels = options.localModels;
     this.#peerDialogues = options.peerDialogues;
     this.#pairedLocations = options.pairedLocations;
@@ -1760,6 +1772,21 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "stop_session_turn": return this.#stopSessionTurn(input);
       case "list_available_models": return this.#listAvailableModels(input, caller, context, signal);
       case "list_projects": return this.#listProjects(input, caller, context, signal);
+      case "rename_project": {
+        assertKeys(input, ["working_dir", "name"]);
+        const owner = this.#taskControlOwner(caller, context, signal);
+        const service = this.#projectRename?.();
+        if (!service) throw new SessionHelperError("HOST_NOT_READY", "Project settings are unavailable.");
+        const assertCurrent = () => {
+          owner.assertCurrent();
+          this.#assertLocalControlTarget(owner.host, caller.id);
+          if (caller.remoteWorkspace || this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace
+            || isActiveIncomingPairedWorker(this.#store, caller.id) || service !== this.#projectRename?.()) {
+            throw new SessionHelperError("PERMISSION_DENIED", "Use an original local task to manage this project.");
+          }
+        };
+        return service.rename(input["working_dir"], input["name"], context, { connection: owner.connection, assertCurrent }, signal);
+      }
       case "get_session_runtime": return this.#getSessionRuntime(input, caller, context, signal);
       case "set_session_runtime": return this.#setSessionRuntime(input, caller, context, signal);
       case "scan_importable_sessions": return this.#scanImportableSessions(input, context, signal);
@@ -2411,6 +2438,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
             : !!this.#historyRewind && !!this.#host()?.messageRewindBoundary);
         if (tool.name === "list_available_models") return !!context.inputQueueItem && this.#canSelectModels(caller, context);
         if (tool.name === "list_projects") return localOwner && !!context.inputQueueItem && this.#canSelectModels(caller, context);
+        if (tool.name === "rename_project") return localOwner && !caller.planMode && !!context.inputQueueItem
+          && !!this.#host()?.captureOwnerInputConnection && !!this.#projectRename?.();
         if (tool.name === "send_to_session") return this.#canSendTaskMessage(caller, undefined);
         return true;
       }

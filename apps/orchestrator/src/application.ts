@@ -277,6 +277,7 @@ import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
 import { localHelperModels, pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import type { HelperDeletionExecutor } from "./session-helper-deletion.js";
+import type { HelperProjectRename } from "./session-helper-project-rename.js";
 import { DeferredBackendRestartCoordinator } from "./deferred-backend-restart.js";
 import { VisionBridgeToolProvider } from "./vision-bridge-tool-provider.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
@@ -537,6 +538,7 @@ export interface OrchestratorApplication {
   readonly taskSharingHome?: TaskSharingHome;
   readonly attachTaskSharingHost?: (host: TaskSharingHost) => void;
   readonly attachHelperTaskDeletion?: (execute: HelperDeletionExecutor) => void;
+  readonly attachHelperProjectRename?: (rename: HelperProjectRename) => void;
   readonly partnerIdentity?: PartnerIdentityDirectory;
   readonly config: OrchestratorConfig;
   readonly store: OperationalStore;
@@ -1547,6 +1549,7 @@ export async function createOrchestratorApplication(
     host: () => sessionHostForHelperTools, computerName: contactSyncDisplayName() });
   let taskSharingHost: TaskSharingHost | undefined;
   let helperTaskDeletion: HelperDeletionExecutor | undefined;
+  let helperProjectRename: HelperProjectRename | undefined;
   const codexCompactionOwner = (): CodexCompactionOwner | undefined => {
     const adapter = backendInstances.adapter(codexBackendId);
     if (!(adapter instanceof CodexBackendAdapter)) return;
@@ -1627,6 +1630,7 @@ export async function createOrchestratorApplication(
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
     taskControl: createTaskControlCapture(devicePeers),
+    projectRename: () => helperProjectRename,
     taskDeletion: () => helperTaskDeletion && ({
       execute: helperTaskDeletion,
       approve: async (request, signal) => {
@@ -4917,6 +4921,7 @@ export async function createOrchestratorApplication(
     taskSharingHome,
     attachTaskSharingHost: host => { taskSharingHost = host; },
     attachHelperTaskDeletion: execute => { helperTaskDeletion = execute; },
+    attachHelperProjectRename: rename => { helperProjectRename = rename; },
     store,
     connections,
     phoneDiagnostics,

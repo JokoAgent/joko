@@ -603,6 +603,7 @@ import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.
 import { matchesRemoteWorktreeTargetRevision, recordSshWorktreeDisplayRename } from "./ssh-worktree-rename-authority.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { PeerDeletionAuthority } from "./history-operation-authority.js";
+import { HelperProjectRename } from "./session-helper-project-rename.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
 import {
@@ -1680,6 +1681,14 @@ export function createConnectServices(application: OrchestratorApplication, proj
   }
   scheduleDeletionRetryDisposed.delete(application.store);
   sessionLifecycleRetryDisposed.delete(application.store);
+  application.attachHelperProjectRename?.(new HelperProjectRename({
+    store: dependencies.store,
+    run: (id, task) => dependencies.targetWorkspaceRuntime.run(id, task),
+    approve: (request, signal) => dependencies.sessionHost.requestOwnerToolApproval(request, signal),
+    revoke: (id, close) => dependencies.connections.onRevoked(id, close),
+    redact: text => dependencies.credentials?.redactText(text) ?? text,
+    publish: (id, root, name) => dependencies.workspaceService.changeLocalDisplayName(id, root, name)
+  }));
   application.attachHelperTaskDeletion?.(async ({ sessionId, connection, assertCurrent }) => {
     assertCurrent();
     const operationId = connection instanceof PeerDeletionAuthority ? connection.operationId : "helper-delete-" + randomUUID();

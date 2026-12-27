@@ -747,6 +747,12 @@ export class WorkspaceService {
     return registration;
   }
 
+  changeLocalDisplayName(workspaceId: string, root: string, displayName: string): void {
+    const previous = this.#workspaces.get(workspaceId);
+    if (!previous || previous.remote || previous.root !== root || previous.displayName === displayName) return;
+    this.#workspaces.set(workspaceId, { ...previous, displayName });
+  }
+
   changeRemoteDisplayName(workspaceId: string, displayName: string): void {
     const previous = this.requireWorkspace(workspaceId);
     if (previous.remote?.binding.kind !== "ssh" || this.#remoteDelegate?.changeDisplayName === undefined) {

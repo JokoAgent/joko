@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
+import { HelperProjectRename } from "./session-helper-project-rename.js";
 import { peerModelPage, remoteModelDirectory, validModelPage } from "./task-control-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
@@ -50,12 +51,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(68);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(68);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(69);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(69);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(34);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(35);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -68,7 +69,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 34 },
+        { name: "control", tool_count: 35 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -115,6 +116,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "steer_session",
       "stop_session_turn",
       "list_projects",
+      "rename_project",
       "list_available_models",
       "get_session_runtime",
       "set_session_runtime"
@@ -1702,6 +1704,67 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect([roots.a, roots.b]).not.toContain(target.workspaceRoot);
     expect(workspaces.listRegistrations()).toMatchObject([{ root: target.workspaceRoot, trusted: true }]);
     expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("renames only the reviewed local project and never moves, reveals, or retargets its tasks", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const original = store.getTarget("target-a").descriptor;
+    const metadata = { state: "archived", pinned: true, archivedAt: NOW - 1 };
+    store.upsertTarget(original, metadata);
+    const task = store.getSession("session-a");
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const publish = vi.fn(), detach = vi.fn(), authorize = vi.fn();
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: authorize }) };
+    let revokeOwner: (() => void) | undefined;
+    const rename = new HelperProjectRename({ store, approve, run: (_id, task) => task(), revoke: (_id, close) => {
+      revokeOwner = close;
+      return detach;
+    },
+      publish, redact: text => text });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectRename: () => rename });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, requestIdentity: "1".repeat(64), effectIdentity: "a".repeat(64) };
+    const call = (args = {}, caller: BridgeToolCallContext = input) =>
+      callNested(provider, "rename_project", { working_dir: roots.a, name: "  Blue project  ", ...args }, caller);
+    expect(errorData(await call({}, { ...input, ...context() }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    for (const bad of [{ device: "peer" }, { name: null }, { name: "x".repeat(81) }, { name: "a\nb" }, { working_dir: "b" }]) {
+      expect(errorData(await call(bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await call({ working_dir: join(roots.a, "child") }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(errorData(await call({}, { ...input, assertNativeRoot: undefined }))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(approve).not.toHaveBeenCalled();
+    expect(resultData(await call())).toMatchObject({ working_dir: roots.a, alias: "Blue project", approved: true, replayed: false });
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ connectionId: connection.id, tool: "rename_project",
+      summary: expect.stringContaining(roots.a) }), expect.any(AbortSignal));
+    expect(resultData(await call())).toMatchObject({ alias: "Blue project", replayed: true });
+    expect(approve).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledExactlyOnceWith(original.id, roots.a, "Blue project");
+    expect(store.getTarget(original.id)).toMatchObject({ descriptor: { ...original, displayName: "Blue project" }, metadata });
+    expect(store.getSession("session-a")).toEqual(task);
+    expect(existsSync(roots.a)).toBe(true);
+    const next = (id: string) => ({ ...input, requestIdentity: id.repeat(64) });
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await call({ name: "" }, next("2")))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await call({ name: "" }, next("2")))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(resultData(await call({ name: "" }, next("3")))).toMatchObject({ alias: null });
+    expect(store.getTarget(original.id).descriptor.displayName).toBe(basename(roots.a));
+    approve.mockImplementationOnce(async () => {
+      store.upsertTarget(original, metadata);
+      store.upsertTarget({ ...original, displayName: basename(roots.a) }, metadata);
+      return true;
+    });
+    expect(errorData(await call({}, next("4")))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    const previous = store.getTarget(original.id);
+    approve.mockImplementationOnce(async () => { revokeOwner!(); return true; });
+    await expect(call({}, next("6"))).rejects.toMatchObject({ name: "AbortError" });
+    expect(store.getTarget(original.id)).toEqual(previous);
+    expect(store.findOperation("helper-rename-project-" + "6".repeat(64))).toBeUndefined();
+    store.upsertTarget({ ...original, id: "unrelated" });
+    expect(errorData(await call({}, next("5")))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(store.getTarget(original.id).metadata).toEqual(metadata);
   });
 
   it("pages only registered ordinary projects, including empty and missing folders, for the current owner", async () => {
