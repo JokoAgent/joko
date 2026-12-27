@@ -848,6 +848,15 @@ message SubagentModelSettings {
   bool smart_routing_restart_pending = 12;
   optional uint64 runtime_generation = 13;
   string runtime_revision = 14;
+  // Mutually exclusive with model. A group never changes the parent's provider.
+  optional string task_model_group_id = 15;
+  repeated SubagentModelGroup available_groups = 16;
+  Revision group_revision = 17;
+}
+
+message SubagentModelGroup {
+  string group_id = 1;
+  string name = 2;
 }
 
 message VisionBridgeSettings {

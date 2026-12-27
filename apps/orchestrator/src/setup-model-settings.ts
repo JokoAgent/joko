@@ -28,7 +28,7 @@ export function applySetupSubagentSettings(owner: SubagentModelSettings, backend
   let appliedFields = 0, retainedFields = 0, smartRoutingBackendId: string | undefined;
   if (group.claudeModel) {
     if (!claude || group.claudeBackendId !== claude.backendId) throw new ConnectError("The destination subagent Backend changed.", Code.FailedPrecondition);
-    if (claude.model) retainedFields++;
+    if (claude.model || claude.taskModelGroupId) retainedFields++;
     else {
       if (!claude.available) throw new ConnectError("The destination subagent model is unavailable.", Code.FailedPrecondition);
       owner.replace(claude.backendId, { providerId: group.claudeModel.providerId, modelId: group.claudeModel.modelId }, claude.revision);

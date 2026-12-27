@@ -91,6 +91,52 @@ it("persists subagent defaults through authenticated clients, CAS, replay, reset
     .rejects.toMatchObject({ code: Code.Aborted });
 });
 
+it("keeps local Claude groups bound to the reviewed catalog and original provider across two authenticated clients and restart", async () => {
+  const profile = { ...PI_LIKE_PROFILE,
+    capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "subagents.default_model", supported: true }] };
+  let groupRevision = 42n;
+  const groupId = "local-task", model = { providerId: "test", modelId: "text" };
+  let owner: SubagentModelSettings;
+  const options: FixtureOptions = {
+    profiles: [], backendFactories: [{ instanceId: profile.id, displayName: "Local Claude", adapterKind: "claude-agent-sdk-stdio",
+      create: () => new SubagentSettingsAdapter(profile) }],
+    createAuxiliaryServices: async store => {
+      owner = new SubagentModelSettings({ store, groups: accepts => ({ revision: groupRevision, groups: [{
+        groupId, name: "Quick answers", effectiveGroupId: groupId, models: [{ ...model, backendId: profile.id }].filter(accepts)
+      }] }) });
+      return { subagentModels: owner };
+    }
+  };
+  fixture = await OrchestratorE2eFixture.start(options);
+  rootDirectory = fixture.rootDirectory;
+  const first = await fixture.pair("Group owner");
+  const second = await fixture.pair("Group observer");
+  const read = async (clients: E2eClients) => (await clients.settings.getSettings({})).settings!.subagentModels.find(row => row.backendId === profile.id)!;
+  const initial = await read(first.clients);
+  expect(initial).toMatchObject({ groupRevision: { value: groupRevision }, availableGroups: [{ groupId, name: "Quick answers" }] });
+  const mutation = (expectedRevision: bigint, extra = {}) => create(OperationMutationSchema, {
+    payload: { case: "updateSubagentModelSettings", value: { backendId: profile.id, expectedRevision: initial.revision,
+      taskModelGroup: { groupId, expectedRevision }, ...extra } }
+  });
+  for (const extra of [{ model }, { clearDefaultModel: true }, { smartRoutingEnabled: false }]) {
+    await expect(submit(first.clients.operation, first.connectionId, mutation(groupRevision, extra))).rejects.toMatchObject({ code: Code.InvalidArgument });
+  }
+  groupRevision++;
+  await expect(submit(first.clients.operation, first.connectionId, mutation(initial.groupRevision!.value))).rejects.toMatchObject({ code: Code.Aborted });
+  const id = randomUUID();
+  await submit(first.clients.operation, first.connectionId, mutation(groupRevision), id);
+  const saved = await read(second.clients);
+  expect(saved).toMatchObject({ taskModelGroupId: groupId, available: true });
+  expect(saved.model).toBeUndefined();
+  await fixture.close({ removeRoot: false });
+  fixture = await OrchestratorE2eFixture.start({ ...options, rootDirectory });
+  const reconnected = fixture.clients(first.authKey);
+  await submit(reconnected.operation, first.connectionId, mutation(groupRevision), id);
+  expect(await read(fixture.clients(second.authKey))).toEqual(saved);
+  expect(owner!.resolve(profile.id, model.providerId)).toBe(model.modelId);
+  expect(owner!.resolve(profile.id, "another")).toBeUndefined();
+});
+
 it("commits smart routing through the typed operation and replaces the idle Backend generation", async () => {
   const profile = {
     ...PI_LIKE_PROFILE,

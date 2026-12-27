@@ -15,6 +15,27 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway, mapSnapshot } from "./gateway.js";
 
 describe("runtime governance gateway", () => {
+  it("sends a catalog-fenced local subagent group without a model or reset flag", async () => {
+    const incoming = create(SnapshotSchema, { settings: {
+      auxiliaryText: { revision: { value: 0n }, runtimeRevision: "epoch:1" },
+      subagentModels: [{ backendId: "claude", taskModelGroupId: "local", groupRevision: { value: 9n },
+        revision: { value: 4n }, availableGroups: [{ groupId: "local", name: "Team" }] }],
+      agentResource: { processPriority: ManagedProcessPriority.LOW }, collaboration: {},
+      gitSafety: { mode: GitSafetyMode.ALL_PROJECTS }, modelFavorites: { revision: { value: 0n } }
+    } });
+    const row = mapSnapshot(incoming).settings.subagentModels[0]!;
+    expect(row).toMatchObject({ model: { taskModelGroupId: "local", groupRevision: 9n }, groups: [{ id: "local", name: "Team" }] });
+    const payloads: { value: { model?: unknown } }[] = [];
+    const gateway = createOrchestratorGateway(
+      { id: "connection-1", deviceId: "device-test", name: "Desktop", origin: "https://orchestrator.example", serverId: "server-test" },
+      "secret", {}, () => operationTransport(payloads));
+    await gateway.connect();
+    await gateway.updateSubagentModelSettings(row.backendId, row.model, row.revision);
+    expect(payloads).toMatchObject([{ case: "updateSubagentModelSettings", value: { backendId: "claude",
+      taskModelGroup: { groupId: "local", expectedRevision: 9n, hasImages: false }, expectedRevision: { value: 4n }, clearDefaultModel: false } }]);
+    expect(payloads[0]!.value.model).toBeUndefined();
+    gateway.disconnect();
+  });
   it("preserves approved auxiliary group and account revisions across settings and submissions", async () => {
     const group = { backendId: "", providerId: "", modelId: "", taskModelGroupId: "team", sourceRuntimeRevision: "epoch:1" };
     const account = { backendId: "codex", providerId: "openai", modelId: "mini", nativeAccount: true, sourceRuntimeRevision: "epoch:1" } as const;

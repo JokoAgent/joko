@@ -60,6 +60,34 @@ it("uses the shared picker, waits for committed settings, serializes saves and r
   expect(document.body.textContent).not.toContain("Waiting for the current settings");
 });
 
+it("displays local Claude groups in the shared picker, rejects a stale group retry and supports explicit reset", async () => {
+  const choices = { ...setting(a, 2n), groups: [{ id: "team", name: "Quick answers" }], groupRevision: 8n };
+  const fixture = await mount(choices);
+  const pick = async () => {
+    await act(async () => trigger().click());
+    const selector = document.querySelector<HTMLSelectElement>(".model-picker__task-groups");
+    if (selector) await act(async () => {
+      selector.value = "team"; selector.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    else await act(async () => document.querySelector<HTMLElement>(".model-picker__group")!.click());
+  };
+  fixture.save.mockRejectedValueOnce(new Error("group changed"));
+  await pick();
+  expect(fixture.save).toHaveBeenLastCalledWith("worker", { taskModelGroupId: "team", groupRevision: 8n }, 2n);
+  expect(trigger().textContent).toContain("Quick answers");
+  await fixture.publish({ ...choices, groupRevision: 9n });
+  expect(document.body.textContent).toContain("selected group or account changed");
+  expect(document.body.textContent).not.toContain("Save selection with latest settings");
+  await click(t("settings.subagentModels.reload"));
+  await pick();
+  const model = { taskModelGroupId: "team", groupRevision: 9n };
+  expect(fixture.save).toHaveBeenLastCalledWith("worker", model, 2n);
+  await fixture.publish({ ...choices, groupRevision: 9n, model, revision: 3n });
+  expect(trigger().textContent).toContain("Quick answers");
+  await click("Restore default");
+  expect(fixture.save).toHaveBeenLastCalledWith("worker", undefined, 3n);
+});
+
 it("retains a failed selection and resolves cross-window conflict explicitly without accepting an older snapshot", async () => {
   const fixture = await mount();
   fixture.save.mockRejectedValueOnce(new Error("failed"));

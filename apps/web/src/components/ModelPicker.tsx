@@ -616,9 +616,11 @@ export function ModelPicker({
     }
   };
 
-  const selectedLabel = connectSourceRequired && value === undefined
+  const selectedGroupName = value === undefined && taskGroups?.selectedId
+    ? taskGroups.choices.find(group => group.id === taskGroups.selectedId)?.name ?? taskGroups.selectedId : undefined;
+  const selectedLabel = selectedGroupName ?? (connectSourceRequired && value === undefined
     ? t("modelPicker.connectSource")
-    : selectedModel?.name ?? (value === undefined ? defaultLabel ?? t("modelPicker.default") : value.modelId);
+    : selectedModel?.name ?? (value === undefined ? defaultLabel ?? t("modelPicker.default") : value.modelId));
   const selectedEffortLabel = effortEnabled && selectedModel !== undefined && value?.effort !== undefined
     ? effortLabel(selectedModel, value.effort, t)
     : undefined;
@@ -687,10 +689,10 @@ export function ModelPicker({
           </select>}
           {allowDefault && query.trim() === "" && rail === "all" && <button
             type="button"
-            className={cx("model-picker__default-row", value === undefined && "is-selected")}
+            className={cx("model-picker__default-row", value === undefined && !selectedGroupName && "is-selected")}
             disabled={selectionBusy}
             onClick={() => commitSelection(undefined)}
-          ><span><Bot aria-hidden="true" /></span><strong>{defaultLabel ?? t("modelPicker.default")}</strong>{value === undefined && <Check aria-hidden="true" />}</button>}
+          ><span><Bot aria-hidden="true" /></span><strong>{defaultLabel ?? t("modelPicker.default")}</strong>{value === undefined && !selectedGroupName && <Check aria-hidden="true" />}</button>}
           <div id={listboxId} className="model-picker__list" role="listbox">
             {groupRows.length > 0 && <div className="model-picker__section-label">{t("modelGroups.title")}</div>}
             {taskGroups && groupRevision !== undefined && groupRows.map(({ key, group, favorite, selected }) => {

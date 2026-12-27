@@ -3,12 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { BackendModelAccessUpdateSchema } from "@joko/contracts";
+import { BackendModelAccessUpdateSchema, SetupSubagentSettingsSchema, TaskModelGroupSchema, TaskModelGroupStrategy } from "@joko/contracts";
 import type { BackendDescriptor } from "@joko/core";
 import { OperationalStore, RevisionConflictError } from "@joko/store";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { writeBackendModelAccess } from "./backend-model-access.js";
+import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
+import { applySetupSubagentSettings } from "./setup-model-settings.js";
+import { TaskModelGroups } from "./task-model-groups.js";
 import {
   SUBAGENT_DEFAULT_MODEL_CAPABILITY,
   SUBAGENT_SMART_ROUTING_CAPABILITY,
@@ -25,6 +29,47 @@ afterEach(() => {
 });
 
 describe("SubagentModelSettings", () => {
+  it("uses only the first enabled local group member offered by the original Claude parent and preserves the group on import", () => {
+    const store = new OperationalStore(":memory:");
+    stores.push(store);
+    const claude = backend({ adapterKind: "claude-agent-sdk-stdio" });
+    store.upsertBackend(claude);
+    const ownerGeneration = () => "one";
+    const directory = new ProviderGroupDirectory({ ownerGeneration, running: () => 0,
+      quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }),
+      sources: () => ["provider-a", "provider-b"].map(providerId => ({
+        backendId: claude.id, nativeBackendId: claude.id, providerId, providerName: "Provider", key: providerId,
+        models: claude.models.filter(model => model.providerId === providerId), displayName: "Local",
+        agentKind: claude.adapterKind, kind: "local", nodeId: "home", available: true, remotelyEnabled: true, assertCurrent: () => {}
+      })) });
+    const groups = new TaskModelGroups({ store, directory, ownerGeneration, now: Date.now, ownerId: "home", modelEnabled: () => true });
+    const slot = (providerId: string, modelId: string) => ({ source: { sourceKey: providerId, backendId: claude.id, providerId, modelId } });
+    const groupId = "Local team";
+    const saved = groups.save(0n, [create(TaskModelGroupSchema, { groupId, name: "Local team", strategy: TaskModelGroupStrategy.ORDERED,
+      candidates: [slot("provider-b", "model-a"), slot("provider-a", "model-b"), slot("provider-a", "model-a")] })]);
+    const owner = new SubagentModelSettings({ store, groups: accepts => groups.localTextGroups(accepts) });
+    const choice = { taskModelGroupId: groupId, groupRevision: saved.revision };
+    expect(() => owner.replace(claude.id, { ...choice, groupRevision: 0n }, 0n)).toThrow(RevisionConflictError);
+    expect(() => owner.replace(claude.id, { ...choice, taskModelGroupId: "missing" }, 0n)).toThrow(/unavailable/u);
+    owner.replace(claude.id, choice, 0n);
+    expect(owner.resolve(claude.id, "provider-a")).toBe("model-b");
+    expect(owner.resolve(claude.id, "provider-b")).toBe("model-a");
+    expect(owner.resolve(claude.id, "unknown")).toBeUndefined();
+    expect(applySetupSubagentSettings(owner, [claude], create(SetupSubagentSettingsSchema, {
+      claudeBackendId: claude.id, claudeModel: selection()
+    }))).toEqual({ appliedFields: 0, retainedFields: 1 });
+    disable(store, "provider-a", "model-b");
+    expect(owner.resolve(claude.id, "provider-a")).toBe("model-a");
+    disable(store, "provider-a", "model-a");
+    expect(owner.resolve(claude.id, "provider-a")).toBeUndefined();
+    expect(owner.resolve(claude.id, "provider-b")).toBe("model-a");
+    groups.save(saved.revision, []);
+    expect(owner.snapshot()[0]).toMatchObject({ taskModelGroupId: groupId, available: false });
+    expect(owner.resolve(claude.id, "provider-b")).toBeUndefined();
+    owner.replace(claude.id, undefined, owner.snapshot()[0]!.revision);
+    expect(owner.snapshot()[0]?.taskModelGroupId).toBeUndefined();
+  });
+
   it("uses capability-owned rows and a native default without writing initial settings", () => {
     const { store, settings } = setup();
     store.upsertBackend(backend({ id: "backend-other", capabilities: new Map() }));
@@ -237,6 +282,8 @@ describe("SubagentModelSettings", () => {
     for (const invalid of [
       { format: 1, model: { ...selection(), privateValue: "private-secret" }, smartRoutingEnabled: false },
       { format: 1, model: selection(), smartRoutingEnabled: false, privateValue: "private-secret" },
+      { format: 1, model: selection(), smartRoutingEnabled: false, taskModelGroupId: "group" },
+      { format: 1, model: null, smartRoutingEnabled: false, taskModelGroupId: "   " },
       { format: 1, model: { providerId: "provider-a" }, smartRoutingEnabled: false },
       { format: 1, model: selection() },
       { format: 1 }

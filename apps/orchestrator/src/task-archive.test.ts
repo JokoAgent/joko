@@ -122,7 +122,10 @@ it("reviews local Claude subagent sources and Codex routing together and fences 
   const f = await settingsFixture(), section = "subagent-models";
   expect(await f.call("list_app_settings", { query: section })).toMatchObject({ data: { sections: [] } });
   const runtime = { applied: false, restartPending: false, unavailableReason: "", runtimeRevision: "native-a" };
-  const owner = new SubagentModelSettings({ store: f.store, smartRoutingState: id => id === "codex" ? runtime : undefined });
+  let groupRevision = 1n;
+  const owner = new SubagentModelSettings({ store: f.store, smartRoutingState: id => id === "codex" ? runtime : undefined,
+    groups: accepts => ({ revision: groupRevision, groups: [{ groupId: "short", effectiveGroupId: "short", name: "Local group",
+      models: [{ backendId: "claude-code", providerId: "two", modelId: "shared" }].filter(accepts) }] }) });
   const base = f.store.getBackend(f.adapter.id).descriptor;
   const providers = ["one", "two"];
   const claudeCode = f.store.upsertBackend({
@@ -186,6 +189,21 @@ it("reviews local Claude subagent sources and Codex routing together and fences 
   });
   expect(owner.snapshot().find(row => row.backendId === "codex")?.smartRoutingCustomized).toBe(false);
   expect(hold).toHaveBeenCalledTimes(2);
+  expect(read).toMatchObject({ data: { runtime: { claudeCodeGroups: [{ name: "Local group", claudeCode: "route:short" }] } } });
+  for (const patch of [{ claudeCode: "route:unknown" }, { claudeCode: "route:short", claudeCodeProviderId: "two" }]) {
+    expect(await f.call("update_app_settings", { ...request(), patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  const group = () => ({ ...request(), patch: { claudeCode: "route:short" } });
+  f.approve.mockImplementationOnce(async () => { groupRevision++; return true; });
+  expect(await f.call("update_app_settings", group(), f.owner(6))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(await f.call("update_app_settings", group(), f.owner(7))).toMatchObject({
+    ok: true, data: { value: { claudeCode: "route:short", claudeCodeProviderId: null } }
+  });
+  expect(owner.resolve(claudeCode.id, "one")).toBeUndefined();
+  expect(owner.resolve(claudeCode.id, "two")).toBe("shared");
+  expect(await f.call("reset_app_settings", request(), f.owner(8))).toMatchObject({
+    ok: true, data: { value: { claudeCode: null, claudeCodeProviderId: null } }
+  });
 });
 
 it("reviews the active memory switches together, suppresses conflicting native edits and never resets entries or unlisted Backends", async () => {

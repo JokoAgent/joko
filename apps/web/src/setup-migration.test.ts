@@ -434,6 +434,11 @@ it("keeps local model selections and offers the source's ordered routes only on 
   expect(ready[0]?.mutation).toMatchObject({ case: "auxiliaryModels", value: { values: [primary, fallback] } });
   expect(ready[1]?.mutation).toMatchObject({ case: "subagentModels", value: { claudeBackendId: "local-claude",
     claudeModel: model, codexBackendId: "local-codex", codexSmartRoutingEnabled: true } });
+  const protectedRoutes = planSetupGroups(source, local, { ...catalog,
+    auxiliaryRoutes: [primary, { ...fallback, nativeAccount: true }],
+    subagents: [catalog.subagents[0]!, { ...catalog.subagents[1]!, model: { taskModelGroupId: "local", groupRevision: 7n } }] });
+  expect(protectedRoutes.map(group => group.fields.map(field => field.status))).toEqual([["unavailable"], ["keep", "ready"]]);
+  expect(protectedRoutes[1]?.mutation).not.toHaveProperty("value.claudeModel");
   local.subagentModels!.codexSmartRoutingEnabled = false;
   expect(planSetupGroups(source, local, { ...catalog, models: [], auxiliaryRoutes: [primary] })
     .map(group => group.fields.map(field => field.status))).toEqual([["unavailable"], ["unavailable", "keep"]]);

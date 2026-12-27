@@ -943,6 +943,9 @@ export async function createOrchestratorApplication(
   };
   const subagentModels = new SubagentModelSettings({
     store,
+    groups: accepts => providerGroups?.taskModels.localTextGroups(accepts, ({ backendId, providerId, modelId }, now) =>
+      providerGroupQuota(providers.list(backendId).some(provider => provider.provider.id === providerId
+        && provider.capabilities?.has("provider.account_usage")) ? providerAccountUsage.peek(providerId) : undefined, providerId, modelId, now)),
     smartRoutingState: (backendId) => {
       const adapter = backendInstances?.adapter(backendId);
       if (!(adapter instanceof CodexBackendAdapter)) return undefined;

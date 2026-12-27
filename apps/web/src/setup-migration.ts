@@ -15,6 +15,7 @@ import {
   type ApplySetupSettingsGroupMutation, type ModelRouteRefList, type Operation, type SetupMemorySettings, type SetupModelPriceEntry,
   type SetupBaseModelDisplayEntries, type SetupCatalogModelPatch, type SetupLocalModelCatalog, type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
 } from "@joko/contracts";
+import type { AuxiliaryTextReference } from "@joko/contracts";
 import type { MessageKey } from "./i18n.js";
 import type { ConnectionProfile, ModelRouteRefView, SubagentModelSettingsView } from "./model.js";
 import { sha256HexSync } from "./web-crypto.js";
@@ -361,8 +362,8 @@ function previewMemory(source: SetupMemorySettings, local: SetupMemorySettings |
 
 interface DestinationModels {
   readonly models: readonly ModelRouteRefView[];
-  readonly auxiliaryRoutes: readonly ModelRouteRefView[];
-  readonly subagents: readonly Pick<SubagentModelSettingsView, "backendId" | "available" | "smartRoutingAvailable">[];
+  readonly auxiliaryRoutes: readonly AuxiliaryTextReference[];
+  readonly subagents: readonly Pick<SubagentModelSettingsView, "backendId" | "available" | "smartRoutingAvailable" | "model">[];
   readonly accessProviders?: readonly { readonly backendId: string; readonly providerId: string }[];
   readonly accessModels?: readonly ModelRouteRefView[];
   readonly priceModels?: readonly ModelRouteRefView[];
@@ -409,9 +410,10 @@ function previewModelPrices(source: SetupModelPriceOverrides, local: SetupModelP
 }
 
 function previewAuxiliary(source: ModelRouteRefList, local: ModelRouteRefList | undefined, catalog?: DestinationModels): SetupGroupPreview {
+  const portable = catalog?.auxiliaryRoutes.filter(route => !route.nativeAccount && !route.taskModelGroupId);
   const show = (list: ModelRouteRefList) => list.values.map(route => `${route.backendId} / ${route.providerId} / ${route.modelId}`).join(" → ");
   const row = modelField("settings.auxiliaryText.mode", show(source), local?.values.length ? show(local) : undefined,
-    local !== undefined && equals(ModelRouteRefListSchema, source, local), Boolean(local) && source.values.every(route => routeAvailable(catalog?.auxiliaryRoutes, route)));
+    local !== undefined && equals(ModelRouteRefListSchema, source, local), Boolean(local) && source.values.every(route => !route.auxiliarySource && routeAvailable(portable, route)));
   return { id: "auxiliaryModels", fields: [row], mutation: { case: "auxiliaryModels", value: source } };
 }
 
@@ -419,9 +421,11 @@ function previewSubagents(source: SetupSubagentSettings, local: SetupSubagentSet
   const patch = create(SetupSubagentSettingsSchema), fields: SetupFieldPreview[] = [];
   if (source.claudeModel) {
     const model = source.claudeModel, current = local?.claudeModel, id = local?.claudeBackendId ?? "";
+    const selection = catalog?.subagents.find(row => row.backendId === id)?.model;
+    const group = selection && "taskModelGroupId" in selection ? selection.taskModelGroupId : undefined;
     const available = catalog?.subagents.some(row => row.backendId === id && row.available) && routeAvailable(catalog.models, { backendId: id, ...model });
     const row = modelField("settings.subagentModels.default", `${model.providerId} / ${model.modelId}`,
-      current && `${current.providerId} / ${current.modelId}`, Boolean(current && equals(ModelKeySchema, model, current)), Boolean(available));
+      group ?? (current && `${current.providerId} / ${current.modelId}`), Boolean(current && equals(ModelKeySchema, model, current)), Boolean(available));
     fields.push(row);
     if (row.status === "ready") { patch.claudeBackendId = id; patch.claudeModel = model; }
   }

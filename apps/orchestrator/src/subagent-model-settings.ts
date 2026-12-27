@@ -2,6 +2,7 @@ import type { BackendDescriptor } from "@joko/core";
 import { RevisionConflictError, type OperationalStore } from "@joko/store";
 
 import { modelRoutingEnabled } from "./backend-model-access.js";
+import type { TaskModelGroups } from "./task-model-groups.js";
 
 export const SUBAGENT_DEFAULT_MODEL_CAPABILITY = "subagents.default_model";
 export const SUBAGENT_SMART_ROUTING_CAPABILITY = "subagents.smart_routing";
@@ -16,6 +17,9 @@ export interface SubagentModelSelection {
 export interface SubagentModelSettingsSnapshot {
   readonly backendId: string;
   readonly model?: SubagentModelSelection;
+  readonly taskModelGroupId?: string;
+  readonly groupRevision?: bigint;
+  readonly groups?: readonly { readonly id: string; readonly name: string; readonly models: readonly SubagentModelSelection[] }[];
   readonly defaultModelSupported: boolean;
   readonly available: boolean;
   readonly unavailableReason: string;
@@ -42,9 +46,12 @@ export interface SubagentSmartRoutingRuntimeState {
 interface StoredSubagentModelSettings {
   readonly format: 1;
   readonly model: SubagentModelSelection | null;
+  readonly taskModelGroupId?: string;
   readonly smartRoutingEnabled: boolean;
   readonly smartRoutingCustomized?: true;
 }
+
+type GroupReader = (accepts: Parameters<TaskModelGroups["localTextGroups"]>[0]) => ReturnType<TaskModelGroups["localTextGroups"]> | undefined;
 
 export function subagentModelSettingKey(backendId: string): string {
   return `${SETTING_PREFIX}${requiredId(backendId, 128)}`;
@@ -53,14 +60,28 @@ export function subagentModelSettingKey(backendId: string): string {
 /** Owns model choices only; the Adapter keeps ownership of the parent's credentials. */
 export class SubagentModelSettings {
   readonly #store: OperationalStore;
+  readonly #groups: GroupReader | undefined;
   readonly #smartRoutingState: ((backendId: string) => SubagentSmartRoutingRuntimeState | undefined) | undefined;
 
   constructor(options: {
     readonly store: OperationalStore;
+    readonly groups?: GroupReader;
     readonly smartRoutingState?: (backendId: string) => SubagentSmartRoutingRuntimeState | undefined;
   }) {
     this.#store = options.store;
+    this.#groups = options.groups;
     this.#smartRoutingState = options.smartRoutingState;
+  }
+
+  #localGroups(backend: BackendDescriptor | undefined) {
+    if (!backend || backend.adapterKind !== "claude-agent-sdk-stdio" || !this.#groups) return undefined;
+    const catalog = this.#groups(route => route.backendId === backend.id && this.canSelect(backend, {
+      providerId: route.providerId, modelId: route.modelId
+    }));
+    return catalog && { groupRevision: catalog.revision, groups: catalog.groups.flatMap(group => {
+      const members = group.models.filter(route => route.backendId === backend.id).map(({ providerId, modelId }) => ({ providerId, modelId }));
+      return members.length ? [{ id: group.groupId, name: group.name, models: members }] : [];
+    }) };
   }
 
   snapshot(): readonly SubagentModelSettingsSnapshot[] {
@@ -78,24 +99,30 @@ export class SubagentModelSettings {
         ? { format: 1 as const, model: null, smartRoutingEnabled: false }
         : readStored(stored.value);
       const model = decoded?.model ?? undefined;
+      const taskModelGroupId = decoded?.taskModelGroupId;
       const backend = backends.get(backendId);
       const defaultModelSupported = backend?.capabilities.get(SUBAGENT_DEFAULT_MODEL_CAPABILITY)?.supported === true;
+      const groups = defaultModelSupported ? this.#localGroups(backend) : undefined;
       const smartRoutingSupported = backend?.capabilities.get(SUBAGENT_SMART_ROUTING_CAPABILITY)?.supported === true;
       const defaultReason = decoded === undefined ? "Subagent model settings are invalid."
         : !defaultModelSupported ? "Backend does not support a subagent default model."
         : this.#backendUnavailableReason(backendId, backend, SUBAGENT_DEFAULT_MODEL_CAPABILITY)
-          || (model === undefined ? "" : this.#modelUnavailableReason(backend!, model));
+          || (taskModelGroupId && !groups?.groups.some(group => group.id === taskModelGroupId)
+            ? "Model group has no available local Claude Code models."
+            : model === undefined ? "" : this.#modelUnavailableReason(backend!, model));
       const runtime = this.#smartRoutingState?.(backendId);
       const smartReason = decoded === undefined ? "Subagent model settings are invalid."
         : !smartRoutingSupported ? "Backend does not support smart subagent routing."
         : this.#backendUnavailableReason(backendId, backend, SUBAGENT_SMART_ROUTING_CAPABILITY)
           || runtime?.unavailableReason
           || "";
-      const defaultRecoveryVisible = defaultModelSupported || model !== undefined || decoded === undefined;
+      const defaultRecoveryVisible = defaultModelSupported || model !== undefined || taskModelGroupId !== undefined || decoded === undefined;
       const smartRecoveryVisible = smartRoutingSupported || decoded?.smartRoutingEnabled === true || decoded === undefined;
       return {
         backendId,
         ...(model === undefined ? {} : { model }),
+        ...(taskModelGroupId && { taskModelGroupId }),
+        ...groups,
         defaultModelSupported,
         available: defaultModelSupported && defaultReason === "",
         unavailableReason: defaultRecoveryVisible && defaultReason !== ""
@@ -116,17 +143,27 @@ export class SubagentModelSettings {
   }
 
   /** Run synchronously inside the authenticated operation's Store transaction. */
-  replace(backendId: string, model: SubagentModelSelection | undefined, expectedRevision: bigint): void {
+  replace(backendId: string, model: SubagentModelSelection | { taskModelGroupId: string; groupRevision: bigint } | undefined, expectedRevision: bigint): void {
     const key = subagentModelSettingKey(backendId);
     const stored = this.#store.findSetting<unknown>("service", "orchestrator", key);
     const revision = stored?.revision ?? 0n;
     if (expectedRevision !== revision) {
       throw new RevisionConflictError("Subagent model settings", key, expectedRevision, revision);
     }
-    const nextModel = model === undefined ? null : readSelection(model);
+    const group = model && typeof model === "object" && "taskModelGroupId" in model ? model : undefined;
+    if (group && (!validGroupId(group.taskModelGroupId) || typeof group.groupRevision !== "bigint" || Object.keys(group).length !== 2)) {
+      throw new RangeError("Subagent group choice is invalid.");
+    }
+    const nextModel = model === undefined || group ? null : readSelection(model);
     if (nextModel === undefined) throw new RangeError("Subagent model choice is invalid.");
     const backend = this.#store.listBackends().find(({ descriptor }) => descriptor.id === backendId)?.descriptor;
-    if (nextModel !== null) {
+    if (group) {
+      const catalog = this.#localGroups(backend);
+      if (!catalog?.groups.some(item => item.id === group.taskModelGroupId)) throw new RangeError("The local Claude group is unavailable.");
+      if (catalog.groupRevision !== group.groupRevision) {
+        throw new RevisionConflictError("Subagent model group", group.taskModelGroupId, group.groupRevision, catalog.groupRevision);
+      }
+    } else if (nextModel !== null) {
       const reason = this.#backendUnavailableReason(backendId, backend, SUBAGENT_DEFAULT_MODEL_CAPABILITY)
         || this.#modelUnavailableReason(backend!, nextModel);
       if (reason !== "") throw new RangeError(reason);
@@ -138,6 +175,7 @@ export class SubagentModelSettings {
     this.#store.setSetting("service", "orchestrator", key, {
       format: 1,
       model: nextModel,
+      ...(group && { taskModelGroupId: group.taskModelGroupId }),
       smartRoutingEnabled: current?.smartRoutingEnabled ?? false,
       ...(current?.smartRoutingCustomized && !current.smartRoutingEnabled ? { smartRoutingCustomized: true } : {})
     } satisfies StoredSubagentModelSettings);
@@ -175,6 +213,7 @@ export class SubagentModelSettings {
     this.#store.setSetting("service", "orchestrator", key, {
       format: 1,
       model: current?.model ?? null,
+      ...(current?.taskModelGroupId && { taskModelGroupId: current.taskModelGroupId }),
       smartRoutingEnabled: enabled,
       ...(customized && !enabled ? { smartRoutingCustomized: true } : {})
     } satisfies StoredSubagentModelSettings);
@@ -195,10 +234,17 @@ export class SubagentModelSettings {
   /** Capture once when creating a Query; undefined delegates to the native default. */
   resolve(backendId: string, parentProviderId: string): string | undefined {
     const stored = this.#store.findSetting<unknown>("service", "orchestrator", subagentModelSettingKey(backendId));
-    const model = stored === undefined ? undefined : readStored(stored.value)?.model;
-    if (model === undefined || model === null || !validId(parentProviderId, 128)) return undefined;
+    const saved = stored === undefined ? undefined : readStored(stored.value);
+    if (!saved || !validId(parentProviderId, 128)) return undefined;
     const backend = this.#store.listBackends().find(({ descriptor }) => descriptor.id === backendId)?.descriptor;
     if (this.#backendUnavailableReason(backendId, backend, SUBAGENT_DEFAULT_MODEL_CAPABILITY) !== "") return undefined;
+    if (saved.taskModelGroupId) {
+      // Never resolve a different group's provider or activate another account.
+      const group = this.#localGroups(backend)?.groups.find(item => item.id === saved.taskModelGroupId);
+      return group?.models.find(member => member.providerId === parentProviderId && this.canSelect(backend!, member))?.modelId;
+    }
+    const model = saved.model;
+    if (!model) return undefined;
     // The saved Provider identifies the selection source, never the dispatch credential route.
     const parentCopy = { providerId: parentProviderId, modelId: model.modelId };
     return this.#modelUnavailableReason(backend!, parentCopy) === "" ? model.modelId : undefined;
@@ -238,12 +284,20 @@ export class SubagentModelSettings {
 }
 
 function readStored(value: unknown): StoredSubagentModelSettings | undefined {
-  if (!isRecord(value) || Object.keys(value).some(key => !["format", "model", "smartRoutingEnabled", "smartRoutingCustomized"].includes(key))
+  if (!isRecord(value) || Object.keys(value).some(key => !["format", "model", "taskModelGroupId", "smartRoutingEnabled", "smartRoutingCustomized"].includes(key))
     || value["format"] !== 1 || (value["smartRoutingCustomized"] !== undefined && value["smartRoutingCustomized"] !== true)
     || !("model" in value) || typeof value["smartRoutingEnabled"] !== "boolean") return undefined;
   const model = value["model"] === null ? null : readSelection(value["model"]);
+  const taskModelGroupId = value["taskModelGroupId"];
+  if (taskModelGroupId !== undefined && (model !== null || !validGroupId(taskModelGroupId))) return undefined;
   return model === undefined ? undefined : { format: 1, model, smartRoutingEnabled: value["smartRoutingEnabled"],
+    ...(taskModelGroupId && { taskModelGroupId }),
     ...(value["smartRoutingCustomized"] === true || value["smartRoutingEnabled"] ? { smartRoutingCustomized: true } : {}) };
+}
+
+function validGroupId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 96 && value === value.trim()
+    && !/[\p{Cc}\u2028\u2029]/u.test(value) && !["__proto__", "constructor", "prototype"].includes(value);
 }
 
 function readSelection(value: unknown): SubagentModelSelection | undefined {

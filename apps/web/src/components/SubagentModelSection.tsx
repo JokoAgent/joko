@@ -66,8 +66,11 @@ function SubagentModelControl({ controller, snapshot, setting: incoming, ownerDo
     }
   }, [draft, setting]);
   const selected = draft === undefined ? setting.model : draft.model;
-  const conflict = draft !== undefined && setting.revision > draft.revision && !sameModel(setting.model, draft.model);
-  const awaiting = draft?.awaiting === true && setting.revision <= draft.revision;
+  const group = selected && "taskModelGroupId" in selected ? selected : undefined;
+  const changedGroup = !!(draft && group && (group.groupRevision !== setting.groupRevision
+    || !setting.groups?.some(row => row.id === group.taskModelGroupId)));
+  const conflict = changedGroup || draft !== undefined && setting.revision > draft.revision && !sameModel(setting.model, draft.model);
+  const awaiting = !changedGroup && draft?.awaiting === true && setting.revision <= draft.revision;
   const backend = snapshot.backends.find((value) => value.id === setting.backendId);
   const supports = setting.defaultModelSupported
     && backend?.capabilities.get("subagents.default_model")?.supported === true;
@@ -118,7 +121,16 @@ function SubagentModelControl({ controller, snapshot, setting: incoming, ownerDo
       <div><strong>{backend?.name ?? setting.backendId}</strong><span>{t("settings.subagentModels.default")}</span></div>
       <div className="subagent-model-actions">
         <ModelPicker models={snapshot.models.filter((model) => model.backendId === setting.backendId)}
-        ownerId={controller.state.activeProfile?.id} value={selected === undefined ? undefined : { backendId: setting.backendId, ...selected, fastMode: false }}
+        ownerId={controller.state.activeProfile?.id}
+        value={selected && "modelId" in selected ? { backendId: setting.backendId, ...selected, fastMode: false } : undefined}
+        taskGroups={setting.groups?.length || group ? {
+          choices: setting.groups ?? [], revision: setting.groupRevision, selectedId: group?.taskModelGroupId,
+          select: async id => {
+            if (setting.groupRevision !== undefined && setting.groups?.some(row => row.id === id)) {
+              await persist({ taskModelGroupId: id, groupRevision: setting.groupRevision });
+            }
+          }
+        } : undefined}
         favoriteSettings={snapshot.settings.modelFavorites} onMutateFavorite={controller.updateModelFavorites}
         providerOrder={snapshot.settings.providerOrder?.keys}
         t={t} allowDefault defaultLabel={t("settings.subagentModels.unspecified")} ariaLabel={`${backend?.name ?? setting.backendId} ${t("settings.subagentModels.default")}`}
@@ -131,10 +143,11 @@ function SubagentModelControl({ controller, snapshot, setting: incoming, ownerDo
       </div>
     </div>}
     {showsDefault && !setting.available && <p role="status">{setting.unavailableReason || t("settings.subagentModels.unavailable")}</p>}
-    {showsDefault && setting.model !== undefined && !setting.available && <p>{setting.model.modelId} · {setting.model.providerId}</p>}
+    {showsDefault && setting.model !== undefined && !setting.available && <p>{"taskModelGroupId" in setting.model
+      ? setting.model.taskModelGroupId : setting.model.modelId + " · " + setting.model.providerId}</p>}
     {pending && <p role="status">{t("common.working")}</p>}
     {error && <p role="alert">{t("settings.subagentModels.saveFailed")}</p>}
-    {conflict && <div role="alert"><p>{t("settings.subagentModels.conflict")}</p><Button disabled={pending} onClick={() => { setDraft(undefined); setError(false); }}>{t("settings.subagentModels.reload")}</Button><Button disabled={blocked} onClick={() => { void persist(selected); }}>{t("settings.subagentModels.retryLatest")}</Button></div>}
+    {conflict && <div role="alert"><p>{t(changedGroup ? "settings.auxiliaryText.sourceChanged" : "settings.subagentModels.conflict")}</p><Button disabled={pending} onClick={() => { setDraft(undefined); setError(false); }}>{t("settings.subagentModels.reload")}</Button>{!changedGroup && <Button disabled={blocked} onClick={() => { void persist(selected); }}>{t("settings.subagentModels.retryLatest")}</Button>}</div>}
     {draft !== undefined && !conflict && !awaiting && !pending && <Button disabled={blocked} onClick={() => { void persist(selected); }}>{t("common.retry")}</Button>}
     {awaiting && <div role="status"><p>{t("settings.subagentModels.confirming")}</p><Button disabled={pending || !loaded} onClick={() => { void refresh(); }}>{t("common.refresh")}</Button></div>}
     {(setting.smartRoutingSupported || setting.smartRoutingEnabled || setting.smartRoutingUnavailableReason !== "") && <SmartRoutingControl
@@ -249,4 +262,8 @@ function SmartRoutingControl({ backendName, controller, setting: incoming, loade
   </div>;
 }
 
-function sameModel(left: Selection, right: Selection): boolean { return left?.providerId === right?.providerId && left?.modelId === right?.modelId; }
+function sameModel(left: Selection, right: Selection): boolean {
+  if (!left || !right) return left === right;
+  if ("taskModelGroupId" in left) return "taskModelGroupId" in right && left.taskModelGroupId === right.taskModelGroupId;
+  return "modelId" in right && left.providerId === right.providerId && left.modelId === right.modelId;
+}

@@ -4,7 +4,7 @@ import type { OperationalStore } from "@joko/store";
 import { z } from "zod";
 import { backendModelAccessSettingKey } from "./backend-model-access.js";
 import { SessionHelperError } from "./session-helper-error.js";
-import { usableModelKey, type HelperModelCatalog } from "./session-helper-models.js";
+import { helperModelLabel, usableModelKey, type HelperModelCatalog } from "./session-helper-models.js";
 import type { SubagentModelSettings } from "./subagent-model-settings.js";
 
 const model = z.string().trim().min(1).max(256).nullable();
@@ -44,6 +44,9 @@ function publicChoice(providerId: string, modelId: string) {
     && !containsRecognizedCredential(providerId) && !containsRecognizedCredential(modelId);
 }
 
+const groupPrefix = "route:";
+const safeGroupId = (id: string) => usableModelKey(id) && !containsRecognizedCredential(id);
+
 export function readSubagentPreferences(store: OperationalStore, target?: HelperSubagents) {
   if (!target || !hasSubagentSettings(target)) throw unavailable();
   const { claude, codex } = activeRows(target);
@@ -55,6 +58,8 @@ export function readSubagentPreferences(store: OperationalStore, target?: Helper
   const overrides: SubagentPatch = {
     ...(claude?.model && publicChoice(claude.model.providerId, claude.model.modelId)
       && { claudeCode: claude.model.modelId, claudeCodeProviderId: claude.model.providerId }),
+    ...(claude?.taskModelGroupId && safeGroupId(claude.taskModelGroupId)
+      && { claudeCode: groupPrefix + claude.taskModelGroupId, claudeCodeProviderId: null }),
     ...(codex?.smartRoutingCustomized && { codexSmartSubagentRouting: codex.smartRoutingEnabled })
   };
   const origins = [target.claudeCode, target.codex].map(backend => backend && [
@@ -64,10 +69,15 @@ export function readSubagentPreferences(store: OperationalStore, target?: Helper
   ]);
   const runtime = {
     ...(claude && { claudeCodeAvailable: claude.available }),
+    ...(claude?.groups && { claudeCodeGroups: claude.groups.filter(group => safeGroupId(group.id)).map(group => ({
+      claudeCode: groupPrefix + group.id,
+      ...(!containsRecognizedCredential(group.name) && { name: helperModelLabel(group.name) })
+    })) }),
     ...(codex && { codexSmartRoutingAvailable: codex.smartRoutingAvailable, codexSmartRoutingApplied: codex.smartRoutingApplied,
       codexRestartDeferred: codex.smartRoutingRestartPending })
   };
   const revision = createHash("sha256").update(JSON.stringify([origins, target.providerGeneration, runtime, defaults,
+    String(claude?.groupRevision), claude?.groups,
     String(claude?.revision), String(codex?.revision), codex?.runtimeRevision])).digest("hex");
   return { defaults, overrides, value: { ...defaults, ...overrides }, runtime, revision };
 }
@@ -82,8 +92,18 @@ export function planSubagentChange(store: OperationalStore, target: HelperSubage
   const changeModel = !!claude && (!patch || patch.claudeCode !== undefined || patch.claudeCodeProviderId !== undefined);
   const changeRouting = !!codex && (!patch || patch.codexSmartSubagentRouting !== undefined);
   if (changeRouting && next.codexSmartSubagentRouting && !codex?.smartRoutingAvailable) throw unavailable();
+  let group: { taskModelGroupId: string; groupRevision: bigint } | undefined;
   if (changeModel && claudeCode) {
     if (!next.claudeCode) next.claudeCodeProviderId = null;
+    else if (next.claudeCode.startsWith(groupPrefix)) {
+      const taskModelGroupId = next.claudeCode.slice(groupPrefix.length);
+      if (patch?.claudeCodeProviderId || claude?.groupRevision === undefined || !safeGroupId(taskModelGroupId)
+        || !claude.groups?.some(row => row.id === taskModelGroupId)) {
+        throw new SessionHelperError("INVALID_ARGS", "Choose an available local Claude Code group without a provider override.");
+      }
+      next.claudeCodeProviderId = null;
+      group = { taskModelGroupId, groupRevision: claude.groupRevision };
+    }
     else {
       // The provider identifies the choice. Claude still uses the parent's
       // credentials and falls back natively if the model is missing there.
@@ -101,8 +121,8 @@ export function planSubagentChange(store: OperationalStore, target: HelperSubage
   return {
     next,
     commit() {
-      if (claude && changeModel) owner.replace(claude.backendId, next.claudeCode
-        ? { providerId: next.claudeCodeProviderId!, modelId: next.claudeCode } : undefined, claude.revision);
+      if (claude && changeModel) owner.replace(claude.backendId, group ?? (next.claudeCode
+        ? { providerId: next.claudeCodeProviderId!, modelId: next.claudeCode } : undefined), claude.revision);
       if (!codex || !changeRouting) return;
       if (patch) owner.replaceSmartRouting(codex.backendId, next.codexSmartSubagentRouting!, codex.revision);
       else owner.resetSmartRouting(codex.backendId, codex.revision);

@@ -5395,7 +5395,9 @@ export interface AuxiliaryTextSettingsView {
 
 export interface SubagentModelSettingsView {
   readonly backendId: string;
-  readonly model?: { readonly providerId: string; readonly modelId: string };
+  readonly model?: { readonly providerId: string; readonly modelId: string } | { readonly taskModelGroupId: string; readonly groupRevision: bigint };
+  readonly groupRevision?: bigint;
+  readonly groups?: readonly { readonly id: string; readonly name: string }[];
   readonly defaultModelSupported: boolean;
   readonly available: boolean;
   readonly unavailableReason: string;

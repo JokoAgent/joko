@@ -17227,6 +17227,7 @@ function setupSettingsOverrides(
     }),
     subagentModels: readGroup(() => {
       const rows = subagentSettings ?? dependencies.subagentModels?.snapshot();
+      if (rows?.some(row => row.taskModelGroupId)) partial = true;
       return rows && descriptors && setupSubagentOverrides(setupSubagentTargets(rows, descriptors));
     }),
     modelVisibility: readGroup(() => descriptors && setupModelVisibility(dependencies.store, descriptors)),
@@ -17590,6 +17591,9 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
     subagentModels: (subagentSettings ?? []).map((setting) => create(contract.SubagentModelSettingsSchema, {
       backendId: setting.backendId,
       ...(setting.model === undefined ? {} : { model: create(contract.ModelKeySchema, setting.model) }),
+      taskModelGroupId: setting.taskModelGroupId,
+      availableGroups: setting.groups?.map(group => create(contract.SubagentModelGroupSchema, { groupId: group.id, name: group.name })) ?? [],
+      ...(setting.groupRevision !== undefined && { groupRevision: toProtoRevision(setting.groupRevision) }),
       available: setting.available,
       unavailableReason: setting.unavailableReason,
       defaultModelSupported: setting.defaultModelSupported,
@@ -24817,12 +24821,14 @@ async function dispatchMutation(
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case,
           "Subagent model settings are not configured on this Orchestrator node.");
       }
-      const { backendId, model, clearDefaultModel, smartRoutingEnabled } = payload.value;
-      const actionCount = Number(model !== undefined) + Number(clearDefaultModel) + Number(smartRoutingEnabled !== undefined);
-      if (actionCount !== 1) {
-        throw invalidArgument("Specify exactly one of model, clear_default_model, or smart_routing_enabled");
+      const { backendId, model, clearDefaultModel, smartRoutingEnabled, taskModelGroup } = payload.value;
+      const actionCount = Number(model !== undefined) + Number(clearDefaultModel) + Number(smartRoutingEnabled !== undefined) + Number(!!taskModelGroup);
+      if (actionCount !== 1 || taskModelGroup?.hasImages) {
+        throw invalidArgument("Specify exactly one model, local text group, default reset, or smart routing change.");
       }
-      const selection = model === undefined ? undefined : { providerId: model.providerId, modelId: model.modelId };
+      const selection = taskModelGroup
+        ? { taskModelGroupId: taskModelGroup.groupId, groupRevision: taskModelGroup.expectedRevision }
+        : model === undefined ? undefined : { providerId: model.providerId, modelId: model.modelId };
       const execution = await host.mutate({
         operationId, connection, kind: payload.case, body: mutation,
         commit: () => {

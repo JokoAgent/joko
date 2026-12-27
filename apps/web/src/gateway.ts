@@ -13975,7 +13975,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       case: "updateSubagentModelSettings",
       value: {
         backendId,
-        ...(model === undefined ? { clearDefaultModel: true } : { model: { ...model } }),
+        ...(model === undefined ? { clearDefaultModel: true } : "taskModelGroupId" in model
+          ? { taskModelGroup: { groupId: model.taskModelGroupId, expectedRevision: model.groupRevision, hasImages: false } }
+          : { model: { ...model } }),
         expectedRevision: { value: expectedRevision }
       }
     }, true);
@@ -23866,9 +23868,14 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
     },
     subagentModels: settings.subagentModels.map((setting) => {
       if (setting.backendId === "" || setting.revision === undefined) throw new Error("Orchestrator returned incomplete subagent model settings.");
+      if (setting.taskModelGroupId !== undefined && (!setting.taskModelGroupId || setting.model)
+        || setting.availableGroups.length && !setting.groupRevision) throw new Error("Orchestrator returned invalid subagent groups.");
       return {
         backendId: setting.backendId,
-        ...(setting.model === undefined ? {} : { model: { providerId: setting.model.providerId, modelId: setting.model.modelId } }),
+        ...(setting.taskModelGroupId ? { model: { taskModelGroupId: setting.taskModelGroupId, groupRevision: setting.groupRevision?.value ?? 0n } }
+          : setting.model === undefined ? {} : { model: { providerId: setting.model.providerId, modelId: setting.model.modelId } }),
+        ...(setting.groupRevision && { groupRevision: setting.groupRevision.value,
+          groups: setting.availableGroups.map(group => ({ id: group.groupId, name: group.name })) }),
         defaultModelSupported: setting.defaultModelSupported,
         available: setting.available,
         unavailableReason: setting.unavailableReason,

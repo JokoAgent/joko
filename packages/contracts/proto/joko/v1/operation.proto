@@ -1626,6 +1626,8 @@ message UpdateSubagentModelSettingsMutation {
   // Explicitly distinguishes default reset from a smart-routing-only update.
   bool clear_default_model = 4;
   optional bool smart_routing_enabled = 5;
+  // Select a current local Claude group instead of the other three actions.
+  TaskModelGroupSelection task_model_group = 6;
 }
 
 message UpdateModelFavoritesMutation {
