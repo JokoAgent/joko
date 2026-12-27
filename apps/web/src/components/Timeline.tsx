@@ -424,8 +424,9 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
   const latestReply = useMemo(() => partnerPresentation ? undefined : latestTimelineReplySpan(renderItems), [partnerPresentation, renderItems]);
   const replyStart = latestReply === undefined ? undefined : renderItems[latestReply.start];
   const replyKey = replyStart?.type === "item" ? JSON.stringify([viewportOwnerKey, replyStart.item.runId ?? replyStart.item.messageId ?? replyStart.key]) : undefined;
-  const currentReplyRef = useRef<{ key: string; first: string; last: string; bottomInset: number } | undefined>(undefined);
-  currentReplyRef.current = latestReply && replyKey ? { key: replyKey, first: renderItems[latestReply.start]!.key, last: renderItems[latestReply.end]!.key, bottomInset } : undefined;
+  const currentReplyRef = useRef<{ key: string; first: string; last: string; question?: string; bottomInset: number } | undefined>(undefined);
+  currentReplyRef.current = latestReply && replyKey ? { key: replyKey, first: renderItems[latestReply.start]!.key, last: renderItems[latestReply.end]!.key,
+    question: latestReply.question === undefined ? undefined : renderItems[latestReply.question]?.key, bottomInset } : undefined;
   const explicitBottomRef = useRef<string | undefined>(undefined);
   const topPinnedRef = useRef<string | undefined>(undefined);
   const [topPinned, setTopPinned] = useState<string>();
@@ -540,11 +541,15 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
     const pinnedReply = following ? latestReply : undefined;
     if (!pinnedReply && pinnedEditRow === undefined && pinnedShareRows.length === 0 && pageSearchRows.size === 0) return visible;
     const ordinaryWindowRows = new Set([...visible, ...pinnedShareRows]);
-    if (pinnedReply) { ordinaryWindowRows.add(pinnedReply.start); ordinaryWindowRows.add(pinnedReply.end); }
+    if (pinnedReply) {
+      ordinaryWindowRows.add(pinnedReply.start);
+      ordinaryWindowRows.add(pinnedReply.end);
+      if (pinnedReply.question !== undefined) ordinaryWindowRows.add(pinnedReply.question);
+    }
     if (pinnedEditRow !== undefined) ordinaryWindowRows.add(pinnedEditRow);
     ordinaryWindowRowsRef.current = ordinaryWindowRows;
     return [...new Set([...ordinaryWindowRows, ...pageSearchRows])].sort((left, right) => left - right);
-  }, [following, latestReply?.start, latestReply?.end, pageSearchRows, pinnedEditRow, pinnedShareRows]);
+  }, [following, latestReply?.start, latestReply?.end, latestReply?.question, pageSearchRows, pinnedEditRow, pinnedShareRows]);
   const virtualizer = useVirtualizer({
     count: renderItems.length,
     getScrollElement: () => scrollRef.current,
@@ -965,12 +970,14 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
     workGroupAnchorRef.current = undefined;
     const reply = currentReplyRef.current;
     if (fromUser) explicitBottomRef.current = reply?.key;
-    let bounds: { top: number; bottom: number } | undefined;
+    let bounds: { top: number; bottom: number; questionTop?: number } | undefined;
     if (reply && explicitBottomRef.current !== reply.key) {
       const rows = [...node.querySelectorAll<HTMLElement>(MEASURED_TIMELINE_ROW)];
       const first = rows.find(row => row.dataset.timelineItemId === reply.first)?.getBoundingClientRect();
       const last = reply.first === reply.last ? first : rows.find(row => row.dataset.timelineItemId === reply.last)?.getBoundingClientRect();
-      if (first && last) bounds = { top: first.top, bottom: last.bottom };
+      const question = reply.question === undefined ? undefined : rows.find(row => row.dataset.timelineItemId === reply.question)?.getBoundingClientRect();
+      if (first && first.height > 0) bounds = { top: first.top, bottom: Math.max(first.bottom, last?.bottom ?? first.bottom),
+        ...(question && question.height > 0 ? { questionTop: question.top } : {}) };
     }
     const pin = resolveTimelineReplyPin(node.scrollHeight, node.clientHeight, node.scrollTop, node.getBoundingClientRect().top, bounds, reply?.bottomInset);
     const anchored = pin.atReplyStart ? reply?.key : undefined;

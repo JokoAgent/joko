@@ -8,6 +8,18 @@ import { AutomationOriginBadge, CollapsibleUserMessageContent, ObjectiveLifecycl
 import { TIMELINE_NEAR_BOTTOM_THRESHOLD_PX, TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, mergeTimelineWindows, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineReplyPin, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds } from "./timeline-behavior.js";
 import { projectTimelineRenderItems } from "./timeline-render-items.js";
 
+it("retains a short question only when at least 120 pixels of the reply fit above the bottom overlay", () => {
+  const pin = (questionTop: number, bottom = 900) =>
+    resolveTimelineReplyPin(1500, 500, 300, 70, { top: 500, bottom, questionTop }, 40);
+  expect(pin(176)).toEqual({ top: 390, atReplyStart: true });
+  expect(pin(175)).toEqual({ top: 1000, atReplyStart: false });
+  expect(pin(175, 950)).toEqual({ top: 714, atReplyStart: true });
+  expect(pin(501, 950)).toEqual({ top: 714, atReplyStart: true });
+  expect(pin(NaN, 950)).toEqual({ top: 714, atReplyStart: true });
+  expect(pin(300, 744)).toEqual({ top: 1000, atReplyStart: false });
+  expect(pin(300, 745)).toEqual({ top: 514, atReplyStart: true });
+});
+
 it("keeps short replies at the end and measures a long reply from the current viewport after reflow", () => {
   expect(resolveTimelineReplyPin(1500, 500, 300, 70, { top: 350, bottom: 620 })).toEqual({ top: 1000, atReplyStart: false });
   expect(resolveTimelineReplyPin(1500, 500, 300, 70, { top: 350, bottom: 900 })).toEqual({ top: 564, atReplyStart: true });

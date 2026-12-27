@@ -5,10 +5,28 @@ import {
   TIMELINE_WORK_HISTORY_GAP_MS,
   findTimelineRenderItemIndex,
   isTimelineWorkActivity,
+  latestTimelineReplySpan,
   projectTimelineRenderItems,
   timelineRenderChildIndex,
   type TimelineWorkRenderItem
 } from "./timeline-render-items.js";
+
+it("uses the current question across work but never reaches across a previous completion, gap or synthetic trigger", () => {
+  const question = timelineItem("question", "user", 1, { runId: "run", text: "Why?" });
+  const reply = timelineItem("reply", "assistant", 4, { runId: "run", text: "Answer", streaming: true });
+  const work = timelineItem("tool", "tool", 3, { runId: "run" });
+  const span = (...items: TimelineItemView[]) => latestTimelineReplySpan(projectTimelineRenderItems(items));
+  const lead = timelineItem("lead", "assistant", 2, { runId: "run", text: "Checking" });
+  expect(span(question, lead, work, reply)).toEqual({ question: 0, start: 3, end: 3 });
+  expect(span(question, lead, work)).toBeUndefined();
+  expect(span(question, { ...lead, runTerminal: "completed" }, reply)).toEqual({ start: 2, end: 2 });
+  expect(span(question, { ...reply, runId: "different" })).toEqual({ start: 1, end: 1 });
+  expect(span({ ...question, inputDelivery: "scheduler" }, reply)).toEqual({ start: 1, end: 1 });
+  expect(span(question, { ...lead, streamAttempt: "gone" }, { ...reply, streamAttempt: "new" })).toEqual({ start: 2, end: 2 });
+  expect(latestTimelineReplySpan(projectTimelineRenderItems([question, reply], { unloadedGapBefore: reply.id })))
+    .toEqual({ start: 1, end: 1 });
+  expect(span(question, lead, reply)).toEqual({ question: 0, start: 1, end: 2 });
+});
 
 describe("projectTimelineRenderItems", () => {
   it("uses the first durable child id as a deterministic work key", () => {

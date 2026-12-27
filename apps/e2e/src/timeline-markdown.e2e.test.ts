@@ -389,7 +389,29 @@ describe("mounted Timeline Markdown documents", () => {
     await timeline.getByText(shortText, { exact: true }).waitFor();
     await expect.poll(async () => (await state()).end).toBeLessThan(3);
 
-    const long = await begin("Long reply input");
+    const questionText = "Which updates are ready?";
+    const questionRun = await begin(questionText);
+    const opening = "The updates are ready.";
+    const explanation = opening + "\n\n" + "Some additional context.\n\n".repeat(42);
+    await questionRun.emit({ type: "text_delta", blockId: "question-reply", delta: explanation });
+    const question = timeline.locator(".message-user__content").filter({ hasText: questionText });
+    const position = async () => {
+      const row = await question.evaluate(node => node.closest<HTMLElement>(".timeline__row")!.getBoundingClientRect().top);
+      const start = await timeline.getByText(opening, { exact: true }).evaluate(node => node.closest<HTMLElement>(".timeline__row")!.getBoundingClientRect().top);
+      const viewport = await timeline.evaluate(node => ({ top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }));
+      return Math.abs(row - viewport.top - 16) < 1 && start > row && start + 120 <= viewport.bottom;
+    };
+    await expect.poll(position, { timeout: 15_000 }).toBe(true);
+    await questionRun.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: explanation }] });
+    await questionRun.emit({ type: "done", outcome: "completed" });
+    await expect.poll(position).toBe(true);
+    await page.getByRole("button", { name: /Jump to latest/u }).click();
+    await expect.poll(async () => (await state()).end).toBeLessThan(3);
+
+    const long = await begin("Long reply input\n" + "Detailed question line.\n".repeat(56));
+    const longQuestion = timeline.locator(".timeline__row").filter({ hasText: "Long reply input" });
+    await longQuestion.locator(".message-user__collapse-toggle").click();
+    await expect.poll(() => longQuestion.evaluate(node => node.getBoundingClientRect().height > node.closest(".timeline")!.clientHeight)).toBe(true);
     const title = "Start of the oversized reply.";
     const body = timeline.getByText(title, { exact: true });
     const anchor = () => body.evaluate(node => {

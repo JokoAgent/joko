@@ -149,11 +149,17 @@ export function resolveTimelineResizeScrollTop({
 }
 
 export function resolveTimelineReplyPin(scrollHeight: number, clientHeight: number, currentTop: number, viewportTop: number,
-  reply?: { readonly top: number; readonly bottom: number }, bottomInset = 0): { readonly top: number; readonly atReplyStart: boolean } {
-  const maximum = Math.max(0, scrollHeight - clientHeight), padding = 16;
-  if (reply && clientHeight > bottomInset + padding && reply.bottom - reply.top > clientHeight - bottomInset - padding) {
-    const start = Math.max(0, Math.round(currentTop + reply.top - viewportTop - padding));
-    if (start < maximum) return { top: start, atReplyStart: true };
+  reply?: { readonly top: number; readonly bottom: number; readonly questionTop?: number }, bottomInset = 0): { readonly top: number; readonly atReplyStart: boolean } {
+  const maximum = Math.max(0, scrollHeight - clientHeight), padding = 16, minimumOpening = 120;
+  const readable = clientHeight - (Number.isFinite(bottomInset) ? Math.max(0, bottomInset) : 0) - padding;
+  if (reply && readable > 0) {
+    const lead = reply.top - (reply.questionTop ?? NaN);
+    const keepQuestion = readable > minimumOpening && lead >= 0 && lead <= readable - minimumOpening;
+    const target = keepQuestion ? reply.questionTop! : reply.top;
+    if (reply.bottom - target > readable) {
+      const start = Math.max(0, Math.round(currentTop + target - viewportTop - padding));
+      if (start < maximum) return { top: start, atReplyStart: true };
+    }
   }
   return { top: maximum, atReplyStart: false };
 }
