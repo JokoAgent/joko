@@ -9,6 +9,7 @@ import type { NativeToolAuthorization } from "@joko/core";
 import type { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import type { EnqueueResult } from "./session-host.js";
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import { sessionHandoffChildren } from "./session-handoff-links.js";
 
 interface Task {
@@ -70,7 +71,7 @@ export class GroupAssistantSessions {
       const session = this.store.findSession(record.sessionId)?.descriptor;
       const target = this.store.findTarget(record.targetId)?.descriptor;
       if (!session || session.hidden || session.deletedAt !== undefined || session.targetId !== record.targetId || !target?.trusted
-        || this.store.findCollaborationWorkerBySession(session.id) || this.lanes.profiles.getSessionLink(session.id)
+        || isCollaborationWorkerSession(this.store, session.id) || this.lanes.profiles.getSessionLink(session.id)
         || target.remoteWorkspace || session.remoteWorkspace || session.derivationOrigin?.sideChat
         || target.workspaceRoot !== record.directory || this.store.hasAdmittedTaskGuestInput(session.id)) continue;
       tasks.push({ session, thread, current: current && !session.archived });
@@ -95,7 +96,7 @@ export class GroupAssistantSessions {
   private usable(task: Task, project: string) {
     const session = this.store.findSession(task.sessionId)?.descriptor;
     return session && !session.hidden && !session.archived && session.deletedAt === undefined && session.targetId === task.targetId
-      && !session.worktree && !this.store.hasAdmittedTaskGuestInput(session.id) && (!project || task.directory === project)
+      && !session.worktree && !isCollaborationWorkerSession(this.store, session.id) && !this.store.hasAdmittedTaskGuestInput(session.id) && (!project || task.directory === project)
       && this.targetAllowed(task.targetId, task.directory, !project) && task.identity === identity(task.directory) ? session : undefined;
   }
 
@@ -212,7 +213,8 @@ export class GroupAssistantSessions {
       assertCurrent();
       const session = store.getSession(taskId).descriptor;
       const target = store.getTarget(session.targetId).descriptor;
-      if (session.hidden || session.deletedAt !== undefined || !target.trusted || target.remoteWorkspace) throw unavailable();
+      if (session.hidden || session.deletedAt !== undefined || !target.trusted || target.remoteWorkspace
+        || isCollaborationWorkerSession(store, session.id)) throw unavailable();
       store.setSetting("service", owner.group, "opened:" + networkHash(taskId), {
         opener: sessionId, sessionId: taskId, targetId: target.id, directory: target.workspaceRoot, identity: identity(target.workspaceRoot)
       });

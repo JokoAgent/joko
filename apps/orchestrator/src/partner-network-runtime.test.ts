@@ -1,3 +1,4 @@
+import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -184,6 +185,11 @@ describe("Built-in conversation authority and execution", () => {
     const shared = toJsonString(contract.PartnerNetworkSnapshotSchema, foreign);
     for (const task of updated.localTasks) expect(shared).not.toContain(task.sessionId);
     expect(shared).not.toContain(project);
+    f.store.setSetting("service", current.sessionId, sessionBindingKey, current.sessionId);
+    f.store.setSetting("service", incomingScope, current.sessionId, { sessionId: current.sessionId, state: "released" });
+    const retained = (await get()).localTasks;
+    expect(retained.map(row => row.sessionId)).not.toContain(current.sessionId);
+    expect(retained.map(row => row.sessionId)).toContain(main.sessionId);
   }, 30_000);
 
   it("reports a group assistant dispatch failure without exposing the sender diagnostics to another Home", async () => {

@@ -14,6 +14,7 @@ import { parseCodeHostPullRequestReference, type CodeHostProvider, type CodeHost
 import type { WorkspaceService } from "./workspace-service.js";
 
 import type { PartnerManager } from "./partner-manager.js";
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import type { PartnerRoutineManager } from "./partner-routine-manager.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
@@ -367,9 +368,11 @@ export class PartnerWorkbenchManager {
     if (source.carried) return { task, transcript: [], truncated: false, artifacts: [] };
     if (source.project !== "") await this.#requireProject(owner, state, source.project);
     if (source.delegationId !== undefined) await this.#partners.getDelegation(source.delegationId, owner.partnerId);
+    if (source.sessionId && isCollaborationWorkerSession(this.#store, source.sessionId)) throw taskMissing();
     const preview = source.native !== undefined ? await this.#host.readNativeSessionPreview(source.native.backendId, source.native.entry)
       : source.sessionId === undefined ? { messages: [], truncated: false } : this.#transcript(source.sessionId);
     await this.#assertScopeAfter(owner, source.project);
+    if (source.sessionId && isCollaborationWorkerSession(this.#store, source.sessionId)) throw taskMissing();
     const artifacts = source.sessionId === undefined ? [] : this.#store.listArtifacts({ sessionId: source.sessionId, limit: 100 })
       .filter((item) => item.deletedAt === undefined).map((item) => ({ id: item.blob.id, title: item.blob.fileName ?? "Artifact", mimeType: item.blob.mimeType, byteSize: item.blob.byteLength, sessionId: source.sessionId! }));
     return { task, transcript: preview.messages, truncated: preview.truncated, artifacts };
@@ -499,6 +502,7 @@ export class PartnerWorkbenchManager {
     if (source.delegationId !== undefined) await this.#partners.getDelegation(source.delegationId, owner.partnerId);
     let objective = message.trim() || source.item?.next || task.judgment?.next || "";
     if (!objective) throw invalid("A continuation message or a saved next step is required.");
+    if (source.sessionId && isCollaborationWorkerSession(this.#store, source.sessionId)) throw taskMissing();
     if (source.independentTaskId !== undefined) {
       const manager = this.#sessionTasks(); if (!manager) throw taskMissing();
       const continued = await manager.message(owner.sessionId, source.independentTaskId, operationId, { mode: "queue", message: objective }, () => this.#assertScope(owner, source.project));
@@ -568,7 +572,8 @@ export class PartnerWorkbenchManager {
       }
       await this.#assertScopeAfter(owner, source.project);
       const session = this.#store.getSession(sessionId!).descriptor;
-      if (session.archived || session.deletedAt !== undefined || !this.#sameComputer(owner, this.#store.getTarget(session.targetId).descriptor)) throw taskMissing();
+      if (session.archived || session.deletedAt !== undefined || isCollaborationWorkerSession(this.#store, session.id)
+        || !this.#sameComputer(owner, this.#store.getTarget(session.targetId).descriptor)) throw taskMissing();
       const latest = this.#store.listRuns({ sessionId: session.id, limit: 1 })[0]?.descriptor;
       if (latest?.state === "dispatch_unknown") throw new PartnerWorkbenchError("WORKBENCH_DISPATCH_UNKNOWN", "The task's latest dispatch is unconfirmed. Inspect it before sending more work.");
       this.#assertScope(owner, source.project);
@@ -845,6 +850,13 @@ export class PartnerWorkbenchManager {
     };
     let olderCount = 0;
     const allSessions = this.#store.listSessions();
+    // A Worker can acquire a paired binding during native scans. Never return an older project count or digest.
+    const observedSessions = new Set<string>();
+    const observe = (id: string): boolean => {
+      if (isCollaborationWorkerSession(this.#store, id)) return false;
+      observedSessions.add(id);
+      return true;
+    };
     const nativeBindings = new Set(allSessions.flatMap((item) => item.descriptor.binding.nativeSessionId === undefined ? [] : [`${item.descriptor.backendId}:${item.descriptor.binding.nativeSessionId}`]));
     for (const stored of allSessions) {
       const session = stored.descriptor;
@@ -854,6 +866,7 @@ export class PartnerWorkbenchManager {
       if (!this.#sameComputer(owner, target) || !target.trusted || session.archived || session.deletedAt !== undefined) continue;
       const ownedTask = independent.get(session.id);
       if (background === undefined && delegation === undefined && ownedTask === undefined && (this.#partnerStore.getSessionLink(session.id) !== undefined || this.#store.sessionCreationServiceKind(session.id) !== undefined)) continue;
+      if (!observe(session.id)) continue;
       const directory = session.worktree?.repositoryRoot ?? target.workspaceRoot;
       if (background === undefined && delegation === undefined) option(directory, "taskCount", session.worktree !== undefined);
       const project = background?.project ?? this.#projectFor(owner, directory, available) ?? (delegation === undefined && ownedTask === undefined ? undefined : "");
@@ -906,7 +919,7 @@ export class PartnerWorkbenchManager {
       }
     }
     for (const schedule of this.#store.listSchedules()) {
-      if (isPartnerRoutineSchedule(schedule)) continue;
+      if (isPartnerRoutineSchedule(schedule) || (schedule.sessionId && !observe(schedule.sessionId))) continue;
       const target = this.#store.getTarget(schedule.targetId).descriptor;
       if (!this.#sameComputer(owner, target) || !target.trusted) continue;
       option(target.workspaceRoot, "automationCount");
@@ -993,6 +1006,7 @@ export class PartnerWorkbenchManager {
     const seenOutputs = new Set<string>();
     const outputs: PartnerWorkbenchArtifact[] = [];
     for (const sessionId of [...new Set(outputOwners)].slice(0, 41)) {
+      if (!observe(sessionId)) continue;
       for (const item of this.#store.listArtifacts({ sessionId, limit: 20 })) {
         if (item.deletedAt !== undefined || seenOutputs.has(item.blob.id)) continue;
         seenOutputs.add(item.blob.id);
@@ -1003,6 +1017,9 @@ export class PartnerWorkbenchManager {
     }
     await this.#assertScopeAfter(owner, "");
     if (this.#grants.get(owner.partnerId)?.revision !== state.revision) throw new PartnerWorkbenchError("WORKBENCH_OWNER_CHANGED", "The workbench changed while loading. Reload its current state.");
+    for (const id of observedSessions) {
+      if (isCollaborationWorkerSession(this.#store, id)) throw taskMissing();
+    }
     const tasks = candidates.filter((item) => item.kind !== "external" || item.judgment !== undefined);
     refreshSessionCodeHostReferencesInBackground(this.#store, tasks.flatMap((item) => item.sessionId === undefined ? [] : [item.sessionId]));
     const itemReferences = new Map(tasks.flatMap((item) => {

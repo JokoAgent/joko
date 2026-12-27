@@ -1,3 +1,4 @@
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import { isPartnerGlanceFile } from "@joko/contracts";
 import type { OperationalStore, PartnerStore } from "@joko/store";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
@@ -93,7 +94,8 @@ export class PartnerTaskOutputProjection {
     return [...tasks, ...delegations].flatMap(source => {
       try {
         const session = this.store.getSession(source.sessionId).descriptor;
-        return session.deletedAt === undefined ? [{ ...source, sessionGeneration: session.binding.generation }] : [];
+        return session.deletedAt === undefined && !isCollaborationWorkerSession(this.store, source.sessionId)
+          ? [{ ...source, sessionGeneration: session.binding.generation }] : [];
       } catch { return []; }
     });
   }

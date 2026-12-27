@@ -1,3 +1,4 @@
+import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -81,6 +82,44 @@ describe("Partner workbench service and Queue ownership", () => {
     const clipped = await detail();
     expect(clipped.transcript.map(item => item.text.length)).toEqual([200, 1100, 1100, 1100]);
     expect(clipped.truncated).toBe(true);
+  });
+
+  it("keeps a paired Worker out of project workbench counts, reads and follow-ups even after release", async () => {
+    const f = await fixture();
+    const { owner } = await grant(f);
+    const task = createProjectTask(f, Date.now());
+    const id = "task:" + task.id;
+    const projectRows = async () => {
+      const view = await f.workbench.readState(f.partner.id);
+      return [...view.tasks, ...view.candidates].filter(row => row.sessionId === task.id);
+    };
+    expect((await projectRows()).map(row => row.id)).toEqual([id, id]);
+    f.store.setSetting("service", task.id, sessionBindingKey, task.id);
+    for (const state of ["missing", "ready", "released"]) {
+      if (state !== "missing") f.store.setSetting("service", incomingScope, task.id, { sessionId: task.id, state });
+      expect(await projectRows()).toEqual([]);
+      const view = await f.workbench.readState(f.partner.id);
+      expect(view.projectOptions.some(option => option.path === f.project && option.taskCount > 0)).toBe(false);
+      await expect(f.workbench.readDetail(owner, id)).rejects.toMatchObject({ code: "WORKBENCH_TASK_NOT_FOUND" });
+      await expect(f.workbench.continueTask(owner, id, "Continue", "continue-" + state))
+        .rejects.toMatchObject({ code: "WORKBENCH_TASK_NOT_FOUND" });
+      expect(f.store.listQueueItems({ sessionId: task.id })).toEqual([]);
+    }
+  });
+
+  it("discards a project observation when a paired Worker binding arrives during the native scan", async () => {
+    const f = await fixture();
+    await grant(f);
+    const task = createProjectTask(f, Date.now());
+    const scan = f.host.scanNativeSessionPreviews.bind(f.host);
+    vi.spyOn(f.host, "scanNativeSessionPreviews").mockImplementationOnce(async (...args) => {
+      const result = await scan(...args);
+      f.store.setSetting("service", task.id, sessionBindingKey, task.id);
+      f.store.setSetting("service", incomingScope, task.id, { sessionId: task.id, state: "ready" });
+      return result;
+    });
+    await expect(f.workbench.readState(f.partner.id)).rejects.toMatchObject({ code: "WORKBENCH_TASK_NOT_FOUND" });
+    expect((await f.workbench.readState(f.partner.id)).tasks.some(row => row.sessionId === task.id)).toBe(false);
   });
 
   it("lists an old project task by the time of its recent answer", async () => {

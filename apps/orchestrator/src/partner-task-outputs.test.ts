@@ -1,3 +1,4 @@
+import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,7 +82,7 @@ describe("Partner task output projection", () => {
     expect((await f.projection.list("requester"))[0]!.readiness).toBe("pending");
   });
 
-  it.each(["execution", "generation", "requester"] as const)("rejects late output metadata after %s ownership changes", async change => {
+  it.each(["execution", "generation", "requester", "paired Worker"] as const)("rejects late output metadata after %s ownership changes", async change => {
     const f = fixture(); f.addRun("accepted"); f.saveTask({ executionRunIds: ["accepted"], runId: "accepted" });
     let release!: (value: WorkspaceRunOutput) => void;
     f.read.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
@@ -90,8 +91,17 @@ describe("Partner task output projection", () => {
     if (change === "execution") f.saveTask({ execution: 2, executionRunIds: [], runId: undefined });
     if (change === "generation") f.store.updateSession("child", { binding: { opaqueRef: "fake://next", generation: 2 } });
     if (change === "requester") f.partner = { ...f.partner, revision: 2n, canonicalSessionId: "new-parent" };
+    if (change === "paired Worker") {
+      f.store.setSetting("service", "child", sessionBindingKey, "incoming");
+      f.store.setSetting("service", incomingScope, "incoming", { sessionId: "child", state: "released" });
+    }
     release({ readiness: "ready", changes: [{ path: "late.txt", status: "added" }] });
     await expect(request).rejects.toBeInstanceOf(PartnerTaskOutputChangedError);
+    if (change === "paired Worker") {
+      expect(await f.projection.list("requester")).toEqual([]);
+      expect(await f.projection.list("requester", true)).toEqual([]);
+      expect(f.read).toHaveBeenCalledOnce();
+    }
   });
 });
 

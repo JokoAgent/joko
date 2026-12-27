@@ -1,3 +1,4 @@
+import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -100,6 +101,20 @@ describe("Partner task observation", () => {
     const task = f.store.getSession("review-51");
     f.store.updateSession("review-51", { title: "Replaced title" }, task.revision);
     expect(() => f.autonomy.glance(f.partner.id, first.snapshotToken, first.nextOffset)).toThrow("expired");
+  });
+
+  it("drops active and released paired Workers from the Partner home and invalidates their older observation", async () => {
+    const f = await fixture();
+    const ordinary = f.task("visible-task");
+    const tasks = ["ready", "released", "missing"].map(state => ({ state, task: f.task("worker-" + state) }));
+    const first = f.autonomy.glance(f.partner.id);
+    expect(first.rows).toHaveLength(4);
+    for (const { state, task } of tasks) {
+      f.store.setSetting("service", task.id, sessionBindingKey, task.id);
+      if (state !== "missing") f.store.setSetting("service", incomingScope, task.id, { sessionId: task.id, state });
+    }
+    expect(f.autonomy.glance(f.partner.id).rows.map(row => row.sessionId)).toEqual([ordinary.id]);
+    expect(() => f.autonomy.glance(f.partner.id, first.snapshotToken, 1)).toThrow("expired");
   });
 
   it("reads current and archived home tasks without adopting another partner's tasks or waking a Backend", async () => {

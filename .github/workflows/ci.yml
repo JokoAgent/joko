@@ -430,7 +430,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-autonomy.test.ts src/partner-task-outputs.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-connect-service.test.ts -t 'maps bounded task output metadata|does not publish task output metadata|serves an accepted sealed Task output'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-workbench-manager.test.ts -t 'observes only bound project labels|projects owned routines'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-workbench-manager.test.ts -t 'observes only bound project labels|projects owned routines|paired Worker out of project workbench|project observation when a paired Worker'
       - name: Check Partner activity and original navigation on Web and Mobile
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

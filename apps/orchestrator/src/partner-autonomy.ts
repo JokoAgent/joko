@@ -4,6 +4,7 @@ import type { SessionDescriptor } from "@joko/core";
 import { GetPartnerNetworkRequestSchema, isJoinedPartnerNetworkGroup, type PartnerNetworkLocalTask, type PartnerNetworkRoom,
   type PartnerTaskGroup } from "@joko/contracts";
 import { NETWORK_ASSISTANT_ID, type OperationalStore, type PartnerStore } from "@joko/store";
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
@@ -43,7 +44,7 @@ export class PartnerAutonomyManager {
       if (!partners.has(partnerId)) continue;
       const session = store.findSession(sessionId)?.descriptor;
       if (!session || session.hidden || session.archived || session.deletedAt !== undefined || session.targetId !== targetId
-        || store.findCollaborationWorkerBySession(sessionId)) continue;
+        || isCollaborationWorkerSession(store, sessionId)) continue;
       rooms ??= network.rooms();
       const matches = rooms.filter(room => room.hostServerId === origin.hostServerId && room.id === origin.roomId
         && room.joinId === origin.joinId);
@@ -71,7 +72,7 @@ export class PartnerAutonomyManager {
       if (task.archived || tasks.creatorForSession(task.sessionId)) return [];
       const session = store.findSession(task.sessionId)?.descriptor;
       return session && !session.archived && !session.hidden && session.deletedAt === undefined
-        && !session.derivationOrigin?.sideChat && !store.findCollaborationWorkerBySession(session.id) ? [session] : [];
+        && !session.derivationOrigin?.sideChat && !isCollaborationWorkerSession(store, session.id) ? [session] : [];
     });
   }
 
@@ -144,7 +145,7 @@ export class PartnerAutonomyManager {
     }
     const sessions = [...ids].flatMap(id => {
       const session = store.findSession(id)?.descriptor;
-      if (!session || id === home.id || session.deletedAt !== undefined || session.hidden || store.findCollaborationWorkerBySession(id)) return [];
+      if (!session || id === home.id || session.deletedAt !== undefined || session.hidden || isCollaborationWorkerSession(store, id)) return [];
       const link = profiles.getSessionLink(id);
       if (link && link.role !== "delegation" && link.role !== "routine") return [];
       if (link?.delegationId) creators.set(id, profiles.getDelegation(link.delegationId).requesterPartnerId);
