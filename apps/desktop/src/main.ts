@@ -281,6 +281,7 @@ import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, Dev
   isMenubarSupportedPlatform } from "@joko/contracts";
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { fromBinary, toBinary } from "@bufbuild/protobuf";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { withManagedDesktopHostAuthority } from "./managed-desktop-host-authority.js";
 import { browserHostReviewDialog, reviewBrowserHost } from "./browser-host-review.js";
 import { watchBrowserTaskFocus } from "./browser-task-focus.js";
@@ -1404,6 +1405,17 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === "darwin" && Number(operatingSystemRelease().split(".")[0]) >= 23) {
       desktopAwayGuard = await createDesktopAwayGuardService({
         settingsPath: join(app.getPath("userData"), "away-guard.json"),
+        currentWork: () => {
+          const owner = managedOrchestratorRuntime;
+          if (!owner || !isDesktopDevicePeerAgentAuthorityCurrent(owner.connection)) return undefined;
+          return {
+            owner,
+            read: async signal => {
+              const { runningTasks, nextScheduledRunAt } = await readDesktopLocalWork(owner.connection, signal, owner);
+              return { runningTasks, ...(nextScheduledRunAt && { nextScheduledRunAt: timestampMs(nextScheduledRunAt) }) };
+            }
+          };
+        },
         locale: () => applicationMenuLocale,
         onMenuChanged: () => {
           installDesktopApplicationMenu();
@@ -8822,13 +8834,7 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         machineActivity: {
           idleSeconds: () => powerMonitor.getSystemIdleTime(),
           onBattery: () => powerMonitor.isOnBatteryPower(),
-          runningTasks: async signal => {
-            const hostProof = await readDesktopDevicePeerAgentRouteAuthorization(connection.profileId);
-            if (!hostProof) throw new Error("Local machine activity is unavailable.");
-            return withManagedDesktopHostAuthority({ connection, signal, readAuthKey: readCredential,
-              readDesktopHostAuthKey: () => hostProof, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent }, async transport =>
-              (await createClient(DevicePeerService, transport).readLocalMachineTaskCount({}, { signal })).runningTasks);
-          }
+          runningTasks: async signal => (await readDesktopLocalWork(connection, signal)).runningTasks
         },
         desktopSetup: createDesktopSetupUpdatePort({ connection, current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
           auto: requireDesktopUpdateAutoSettings, channel: requireDesktopUpdateChannelSettings, menu: () => desktopMenuBar,
@@ -8956,6 +8962,18 @@ function reconcileDesktopDevicePeerAgentLifecycle(): void {
       readHostKey: readDesktopDevicePeerAgentRouteAuthorization, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent });
   }
   desktopPersonalDevelopmentHost?.setConnection(connection);
+}
+
+async function readDesktopLocalWork(
+  connection: DesktopManagedOrchestratorConnection,
+  signal: AbortSignal,
+  owner = managedOrchestratorRuntime
+) {
+  if (!owner || !isDesktopDevicePeerAgentAuthorityCurrent(connection)) throw new Error("Local machine activity is unavailable.");
+  return withManagedDesktopHostAuthority({
+    connection, signal, readAuthKey: readCredential, readDesktopHostAuthKey: () => owner.readDesktopHostAuthKey(),
+    isAuthorityCurrent: candidate => owner === managedOrchestratorRuntime && isDesktopDevicePeerAgentAuthorityCurrent(candidate)
+  }, transport => createClient(DevicePeerService, transport).readLocalMachineTaskCount({}, { signal }));
 }
 
 function isDesktopDevicePeerAgentAuthorityCurrent(

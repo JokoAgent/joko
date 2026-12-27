@@ -324,6 +324,8 @@ test("device-peer contracts fence exact authority and keep workspace locations d
   assert.deepEqual([...fieldNames(contract.ReadDevicePeerWakeResponseSchema)], ["receipt"]);
   assert.equal(contract.ReadDevicePeerWakeResponseSchema.fields[0].message, contract.WakeDevicePeerResponseSchema);
   assert.equal(fields(contract.ReadLocalMachineTaskCountRequestSchema).length, 0);
+  assert.deepEqual([...fieldNames(contract.ReadLocalMachineTaskCountResponseSchema)], ["running_tasks", "next_scheduled_run_at"]);
+  assert.equal(contract.ReadLocalMachineTaskCountResponseSchema.fields[1].message.typeName, "google.protobuf.Timestamp");
 
   assert.deepEqual(oneofMembers(contract.WorkspaceLocationSchema, "kind"), [
     "service_node", "ssh_host", "device_peer"

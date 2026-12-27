@@ -1,6 +1,7 @@
 import { create, fromJson } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   DEVICE_PEER_AGENT_AUTHORIZATION_HEADER,
   DevicePeerRouteRegistry
@@ -19,6 +20,36 @@ afterEach(() => {
 });
 
 describe("DevicePeerService Connect boundary", () => {
+  it("reports only the earliest enabled timer to the current local Desktop host", async () => {
+    const { store, service, controllerKey, targetKey, targetHostKey, target } = setup({ targetKind: "desktop" });
+    const read = (key: string, hostKey?: string) => {
+      const handler = context(key);
+      if (hostKey) handler.requestHeader.set(DESKTOP_HOST_AUTHORIZATION_HEADER, `Bearer ${hostKey}`);
+      return invoke<contract.ReadLocalMachineTaskCountResponse>(service.readLocalMachineTaskCount, {}, handler);
+    };
+    await expect(read(targetKey)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(read(controllerKey, targetHostKey)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect((await read(targetKey, targetHostKey)).nextScheduledRunAt).toBeUndefined();
+    store.upsertBackend({ id: "agent", adapterKind: "fixture", displayName: "Agent", version: "1", instanceGeneration: 0,
+      health: "healthy", installationState: "installed", authenticationState: "not_required", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "target", backendId: "agent", displayName: "Target", workspaceRoot: "/project", managed: false, trusted: true });
+    const schedule = store.upsertSchedule({ id: "first", name: "Private", backendId: "agent", targetId: "target",
+      sessionMode: "fresh", kind: "one_shot", nextRunAt: 12_345, timezone: "UTC", enabled: true,
+      prompt: { text: "Private", images: [], files: [], mentions: [], disposition: "prompt" }, overlapPolicy: "queue",
+      misfirePolicy: "skip", executionSnapshot: { permissionMode: "ask" } });
+    store.upsertSchedule({ ...schedule, id: "later", nextRunAt: 99_000 });
+    store.upsertSchedule({ ...schedule, id: "paused", enabled: false, nextRunAt: 1_000 });
+    const { nextRunAt: _next, ...manual } = schedule;
+    store.upsertSchedule({ ...manual, kind: "manual", id: "manual" });
+    await expect(read(targetKey, targetHostKey)).resolves.toMatchObject({
+      runningTasks: 0, nextScheduledRunAt: { seconds: 12n, nanos: 345_000_000 }
+    });
+    store.upsertSchedule({ ...schedule, enabled: false });
+    expect((await read(targetKey, targetHostKey)).nextScheduledRunAt?.seconds).toBe(99n);
+    store.revokeConnection(target.id);
+    await expect(read(targetKey, targetHostKey)).rejects.toMatchObject({ code: Code.Unauthenticated });
+  });
+
   it.each([false, true])("persists the trusted native default while preserving the manual name (split=%s)", async (split) => {
     const fixture = setup({ targetKind: "desktop" });
     const device = fixture.store.getDevice(fixture.target.deviceId);

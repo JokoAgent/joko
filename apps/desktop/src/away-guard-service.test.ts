@@ -22,10 +22,10 @@ const state = vi.hoisted(() => ({
 
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
-  return { powerMonitor: new EventEmitter(), screen: new EventEmitter(), BrowserWindow: { getFocusedWindow: () => null },
+  return { powerMonitor: Object.assign(new EventEmitter(), { getSystemIdleTime: () => 0 }), screen: new EventEmitter(), BrowserWindow: { getFocusedWindow: () => null },
     app: {}, dialog: { showMessageBox: state.notify },
     globalShortcut: { register: state.register, unregister: state.unregister },
-    powerSaveBlocker: { start: () => 1, stop: vi.fn() } };
+    powerSaveBlocker: { start: vi.fn(() => 1), stop: vi.fn() } };
 });
 vi.mock("node:child_process", () => ({
   execFile: (path: string, _args: string[], _options: object, done: (error: Error | null, result?: { stdout: string }) => void) => {
@@ -73,6 +73,51 @@ afterEach(() => {
   vi.resetAllMocks();
   state.permission.mockResolvedValue("granted");
   vi.useRealTimers();
+});
+
+it("uses local work and the three minute timer boundary, retiring stale host and lock reads", async () => {
+  vi.useFakeTimers();
+  const { powerSaveBlocker } = await import("electron");
+  vi.mocked(powerSaveBlocker.start).mockReturnValue(13);
+  const read = vi.fn<(signal: AbortSignal) => Promise<{ runningTasks: number; nextScheduledRunAt?: number }>>();
+  let owner = {};
+  const later = vi.fn<() => void>();
+  const defer = () => new Promise<{ runningTasks: number }>(resolve => later.mockImplementation(() => resolve({ runningTasks: 5 })));
+  state.read.mockResolvedValueOnce({ enabled: true, delaySeconds: 30 });
+  const start = Date.now();
+  read.mockResolvedValue({ runningTasks: 0, nextScheduledRunAt: start + 184_000 });
+  service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en", onMenuChanged: vi.fn(),
+    onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn(), currentWork: () => ({ owner, read }) });
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(powerSaveBlocker.start).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(powerSaveBlocker.start).toHaveBeenCalledExactlyOnceWith("prevent-display-sleep");
+  read.mockResolvedValue({ runningTasks: 1 });
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(powerSaveBlocker.stop).not.toHaveBeenCalled();
+  read.mockRejectedValue(new Error("host unavailable"));
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(powerSaveBlocker.stop).toHaveBeenCalledExactlyOnceWith(13);
+  read.mockImplementationOnce(defer);
+  await vi.advanceTimersByTimeAsync(2_000);
+  const old = read.mock.calls.at(-1)![0];
+  owner = {};
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(old.aborted).toBe(true);
+  later();
+  read.mockImplementationOnce(defer);
+  await vi.advanceTimersByTimeAsync(2_000);
+  const locked = read.mock.calls.at(-1)![0];
+  powerMonitor.emit("lock-screen");
+  expect(locked.aborted).toBe(true);
+  powerMonitor.emit("unlock-screen");
+  later();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(powerSaveBlocker.start).toHaveBeenCalledOnce();
+  await service.setEnabled(false);
+  read.mockClear();
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(read).not.toHaveBeenCalled();
 });
 
 it("restores a black privacy screen after restart, but keeps lock failure instructions visible", async () => {

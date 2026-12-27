@@ -18968,6 +18968,15 @@ export class OperationalStore {
     ).all(...params) as Row[]).map(scheduleFromRow);
   }
 
+  nextScheduledRunAt(): number | undefined {
+    this.assertOpen();
+    const first = this.database.prepare(`
+      SELECT next_run_at FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL
+      ORDER BY next_run_at LIMIT 1
+    `).get() as { next_run_at: number } | undefined;
+    return first?.next_run_at;
+  }
+
   listDueSchedules(at = this.now(), limit = 100, offset = 0): ScheduleRecord[] {
     this.assertOpen();
     return (this.database.prepare(`

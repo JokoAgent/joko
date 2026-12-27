@@ -42,6 +42,8 @@ const exec = promisify(execFile);
 const TICK_MS = 2_000;
 const DEFAULT_AWAY_MS = 10 * 60_000;
 const DISPLAY_SLEEP_REFRESH_MS = 60_000;
+const SCHEDULE_LEAD_MS = 3 * 60_000;
+const WORK_READ_TIMEOUT_MS = 5_000;
 const LOCK_SCREEN_SETTLE_MS = 1_500;
 
 export interface AwayGuardStoredSettings {
@@ -56,6 +58,10 @@ export interface DesktopAwayGuardServiceOptions {
   readonly onMenuChanged: () => void;
   readonly onStateChanged: (state: AwayGuardState) => void;
   readonly setPrivacyKeepAwake: (enabled: boolean) => void;
+  readonly currentWork?: () => {
+    readonly owner: object;
+    readonly read: (signal: AbortSignal) => Promise<{ runningTasks: number; nextScheduledRunAt?: number }>;
+  } | undefined;
   readonly onExcludedWindows?: (ids: readonly number[]) => void;
 }
 
@@ -315,6 +321,39 @@ export async function createDesktopAwayGuardService(
     }
   };
 
+  // Never wait on the host before covering an idle desktop. Samples belong to
+  // one managed runtime and are useful only while automatic protection is on.
+  let workOwner: object | undefined;
+  let pendingWork: AbortController | undefined;
+  let sample: { runningTasks: number; nextScheduledRunAt?: number; started: number } | undefined;
+  const resetWork = () => {
+    workOwner = undefined;
+    sample = undefined;
+    pendingWork?.abort();
+    pendingWork = undefined;
+  };
+  const needsDisplay = (): boolean => {
+    const source = options.currentWork?.();
+    if (source?.owner !== workOwner) resetWork();
+    if (!source) return false;
+    const now = Date.now();
+    if (!pendingWork) {
+      workOwner = source.owner;
+      const request = pendingWork = new AbortController();
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(WORK_READ_TIMEOUT_MS)]);
+      void source.read(signal).then(work => {
+        if (request !== pendingWork || signal.aborted || source.owner !== options.currentWork?.()?.owner) return;
+        sample = { ...work, started: now };
+      }).catch(() => {
+        if (request === pendingWork) sample = undefined;
+      }).finally(() => {
+        if (request === pendingWork) pendingWork = undefined;
+      });
+    }
+    return !!sample && sample.started <= now && now - sample.started < WORK_READ_TIMEOUT_MS
+      && (sample.runningTasks > 0 || (sample.nextScheduledRunAt !== undefined && sample.nextScheduledRunAt - now <= SCHEDULE_LEAD_MS));
+  };
+
   let showGeneration = 0;
   const controller = supported ? new AwayGuardController({
     enabled: () => settings.enabled && !stopped,
@@ -328,6 +367,7 @@ export async function createDesktopAwayGuardService(
       }
     },
     awayAfterMs: currentAwayAfterMs,
+    needsDisplay,
     keepDisplayAwake: setDisplayAwake,
     showMasks: async (ownerCurrent) => {
       if (heldUntilLocked) {
@@ -439,6 +479,7 @@ export async function createDesktopAwayGuardService(
       });
       settings = next;
       if (!stopped && change.enabled !== undefined) {
+        if (!next.enabled) resetWork();
         syncShortcut();
         options.setPrivacyKeepAwake(next.enabled);
         if (!next.enabled && controller?.masked) void controller.lockCover("disabled");
@@ -457,6 +498,7 @@ export async function createDesktopAwayGuardService(
   };
 
   const onLockScreen = (): void => {
+    resetWork();
     cancelManualCover();
     screenLocked = true;
     lockScreenUp = true;
@@ -672,6 +714,7 @@ export async function createDesktopAwayGuardService(
   const dispose = (): void => {
     if (stopped) return;
     stopped = true;
+    resetWork();
     showGeneration++;
     controller?.masksEnded();
     stopObservingLockShortcut?.();

@@ -31,7 +31,7 @@ import {
   type DevicePeerSelectionIdentity,
   type DevicePeerSelectionView
 } from "./device-peer-owner.js";
-import { toProtoRevision } from "./proto-mapper.js";
+import { toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
 import type { DevicePeerWake } from "./device-peer-wake.js";
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -52,7 +52,7 @@ type PeerConnections = Pick<
   ConnectionManager,
   "authenticate" | "authenticateDevicePeerAgent" | "fence" | "onRevoked" | "refreshDeviceNameSource"
 > & Partial<Pick<ConnectionManager, "isLocalDesktopHostConnection" | "authenticateDesktopHost">>;
-type PeerStore = Pick<OperationalStore, "touchConnection"> & Partial<Pick<OperationalStore, "countLocalRunningTasks">>;
+type PeerStore = Pick<OperationalStore, "touchConnection"> & Partial<Pick<OperationalStore, "countLocalRunningTasks" | "nextScheduledRunAt">>;
 
 export interface DevicePeerConnectServiceDependencies {
   readonly owner: DevicePeerOwner;
@@ -139,7 +139,11 @@ export function createDevicePeerConnectService(
       }
       dependencies.connections.authenticateDesktopHost(connection, context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined);
       context.signal.throwIfAborted();
-      return create(contract.ReadLocalMachineTaskCountResponseSchema, { runningTasks: dependencies.store.countLocalRunningTasks() });
+      const next = dependencies.store.nextScheduledRunAt?.();
+      return create(contract.ReadLocalMachineTaskCountResponseSchema, {
+        runningTasks: dependencies.store.countLocalRunningTasks(),
+        nextScheduledRunAt: next === undefined ? undefined : toProtoTimestamp(next)
+      });
     }),
 
     listDevicePeerRecentDirectories: async (request, context) => peerRpc(async () => {

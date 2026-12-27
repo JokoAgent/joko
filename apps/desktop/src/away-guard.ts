@@ -65,6 +65,7 @@ export interface AwayGuardDeps {
   screenLocked(): boolean;
   msSinceOwnerInput(): number | null;
   awayAfterMs(): number;
+  needsDisplay?(): boolean;
   keepDisplayAwake(awake: boolean): void;
   showMasks(current?: () => boolean): Promise<void>;
   coverNewDisplays(): Promise<void>;
@@ -287,7 +288,7 @@ export class AwayGuardController {
       return this.#standDown("disabled");
     }
     if (this.#mask !== "none") {
-      deps.keepDisplayAwake(this.#mask !== "ending");
+      deps.keepDisplayAwake(this.#mask !== "ending" && (deps.needsDisplay?.() ?? true));
       return;
     }
     const since = deps.msSinceOwnerInput();
@@ -300,7 +301,7 @@ export class AwayGuardController {
       deps.keepDisplayAwake(false);
       return;
     }
-    deps.keepDisplayAwake(true);
+    deps.keepDisplayAwake(deps.needsDisplay?.() ?? true);
     if (now - this.#ownerInputAt < deps.awayAfterMs()) return;
     const pending = this.#show();
     const generation = this.#coverGeneration;

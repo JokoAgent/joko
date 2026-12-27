@@ -63,6 +63,30 @@ function createController(overrides: Partial<AwayGuardDeps> = {}) {
 }
 
 describe("AwayGuardController", () => {
+  it("releases and reacquires the automatic display blocker without ever lifting the mask", async () => {
+    let work = false;
+    const f = createController({ needsDisplay: () => work });
+    await f.controller.tick();
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+    f.advance(30_000);
+    f.setIdleMs(30_000);
+    await f.controller.tick();
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+    work = true;
+    await f.controller.tick();
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
+    work = false;
+    await f.controller.tick();
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.showMasks).toHaveBeenCalledOnce();
+    expect(f.hideMasks).not.toHaveBeenCalled();
+    await f.controller.activate();
+    await f.controller.tick();
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
+  });
+
   it("discards a queued preview if a lock retires it before the windows are created", async () => {
     const f = createController();
     const pending = f.controller.preview();

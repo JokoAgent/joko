@@ -862,7 +862,11 @@ message DevicePeerAgentResult {
 message DevicePeerWakeNetworkResult { uint32 packets_sent = 1; }
 
 message ReadLocalMachineTaskCountRequest {}
-message ReadLocalMachineTaskCountResponse { uint32 running_tasks = 1; }
+message ReadLocalMachineTaskCountResponse {
+  uint32 running_tasks = 1;
+  // Earliest enabled timer on this host. Never forwarded to peer status readers.
+  google.protobuf.Timestamp next_scheduled_run_at = 2;
+}
 
 message DevicePeerReadMachineStatusAction {}
 
