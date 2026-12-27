@@ -31,7 +31,10 @@ export const LIVE_SCREEN_STREAM = String.raw`() => {
     return { codec: "avc1." + [...bytes.subarray(1, 4)].map(b => b.toString(16).padStart(2, "0")).join(""),
       description: bytes, optimizeForLatency: true };
   };
-  const start = ({ sessionId, screenId, leaseId, fps, quality }) => {
+  const start = ({ sessionId, screenId, leaseId, fps, quality }, screen) => {
+    // Let Chromium pick a compatible decoder for the original surface. With
+    // no size hints some hardware decoders silently return empty small frames.
+    const dimensions = validSize(screen?.width, screen?.height) ? { codedWidth: screen.width, codedHeight: screen.height } : {};
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d", { alpha: false });
     if (!context) fail();
@@ -93,7 +96,7 @@ export const LIVE_SCREEN_STREAM = String.raw`() => {
       }
       if (frame.mediaType !== "video/avc") fail();
       if (frame.kind === "description") {
-        config = avcConfig(bytesOf(frame.base64, 65536));
+        config = { ...dimensions, ...avcConfig(bytesOf(frame.base64, 65536)) };
         configure();
         return null;
       }
@@ -148,7 +151,7 @@ export const LIVE_SCREEN_STREAM = String.raw`() => {
     signal.throwIfAborted();
     if (type === "open") {
       if (leases.has(leaseId) || leases.size >= 16) fail();
-      leases.set(leaseId, start(input));
+      leases.set(leaseId, start(input, result));
     }
     return result;
   };

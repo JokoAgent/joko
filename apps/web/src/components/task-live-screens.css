@@ -1,0 +1,52 @@
+.task-live-screen {
+  display: grid;
+  min-width: 0;
+  gap: var(--settings-card-gap);
+  overflow-wrap: anywhere;
+}
+
+.task-live-screen canvas {
+  height: auto;
+  justify-self: center;
+  user-select: none;
+}
+
+.task-live-screen canvas[data-control="true"] {
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.task-live-screen__actions,
+.task-live-screen form,
+.task-live-screen label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--settings-row-gap);
+}
+
+.task-live-screen label {
+  font-size: var(--text-11);
+  color: var(--text-soft);
+}
+
+.task-live-screen input {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.task-live-screen input,
+.task-live-screen select {
+  min-height: var(--settings-control-height);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.task-live-screen :is(canvas, select, input):focus-visible {
+  outline: 2px solid var(--accent-edge);
+  outline-offset: 2px;
+}

@@ -103,6 +103,7 @@ import {
   type UsageLimitRecoveryHint
 } from "../usage-limit-recovery.js";
 import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
+import { TaskLiveScreens } from "./TaskLiveScreens.js";
 import { ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
 import { SessionHeaderActionsMenu } from "./SessionHeaderActionsMenu.js";
 import { SessionPullRequestAssociations } from "./SessionPullRequestAssociations.js";
@@ -3036,6 +3037,12 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           </div>
         </div>
         <div className="session-header__actions">
+          {!guest && !reviewReadOnly && !session.archived && !session.pairedWorkerOrigin && !session.collaborationWorker
+            && !currentShareSelection && !session.derivationOrigin?.sideChat && !session.remoteWorkspace && presentation === "standard"
+            && controller.state.connectionState === "connected" && <TaskLiveScreens
+              key={`${timelineResourceOwnerKey}:${controller.state.connectionGeneration}:${session.id}:${session.generation}`}
+              sessionId={session.id} generation={session.generation} read={controller.extensionCardApi}
+              extensions={controller.state.snapshot.extensions} t={t} />}
           <ExtensionHostUiSlot position="window.titlebar" t={t} />
           <ExtensionHostUiSlot position="session.header" t={t} />
           {canStop && running && session.activeRunId !== undefined && <Button className="session-header__abort" tone="danger" disabled={stopInFlight} onClick={stopRun}><CircleStop aria-hidden="true" />{t("controls.abort")}</Button>}

@@ -1,4 +1,5 @@
 import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
+import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
@@ -8038,6 +8039,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         assertCurrent();
         if (this.#taskSharing || this.#profile !== profile) throw new GatewayError("Extension shortcut owner changed.");
       }),
+      taskLiveScreens: (sessionId, generation) => this.#taskSharing || !profile ? undefined
+        : createTaskScreenAccess(createClient(ExtensionService, transport), sessionId, generation, owner.signal, () => {
+          assertCurrent();
+          if (this.#taskSharing || this.#profile !== profile) throw new GatewayError("The live-screen owner changed.");
+        }),
       reviewArchive: async (request, options) => {
         assertCurrent();
         if (this.#taskSharing) throw new GatewayError("Archive is unavailable for shared tasks.");

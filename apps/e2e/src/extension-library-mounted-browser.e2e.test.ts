@@ -282,7 +282,8 @@ describe("mounted Extension Library main-view bridge", () => {
 
   mountedIt("streams an installed plugin screen to the original paired task and retires transferred screens", async () => {
     fixture = await ExtensionLibrarySystemFixture.start({
-      liveScreens: true, externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE")
+      liveScreens: true, externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"),
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR"))
     });
     const owner = await fixture.pair("Live screen owner"), other = await fixture.pair("Other connection");
     const installed = await installLibraryExtension(fixture, owner);
@@ -409,6 +410,52 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(frame).toMatchObject({ mediaType: "image/jpeg", width: 32, height: 24, geometryRevision: 1 });
       expect((await api.closeExtensionLiveScreen({ leaseId: saver.leaseId })).closed).toBe(true);
     } finally { saverStop.abort(); }
+
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 850 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(10_000);
+    await pairLibraryBrowser(page, fixture, `#/tasks/${encodeURIComponent(sessionId)}`);
+    await page.locator(`main[data-input-session-id="${sessionId}"] .session-header`).waitFor();
+    const entry = page.locator(".session-header").getByRole("button", { name: /^Open Virtual phone/ });
+    await entry.click();
+    const dialog = page.getByRole("dialog", { name: "Virtual phone" }), canvas = dialog.locator("canvas");
+    const pixels = () => canvas.evaluate(element => {
+      const picture = element as HTMLCanvasElement;
+      return { width: picture.width, height: picture.height, red: picture.getContext("2d")!.getImageData(0, 0, 1, 1).data[0]! };
+    });
+    const home = dialog.getByRole("button", { name: "Home", exact: true });
+    const type = dialog.getByRole("textbox", { name: "Type on screen" });
+    const control = dialog.getByRole("button", { name: "Control screen" });
+    await control.waitFor();
+    expect(await pixels()).toEqual({ width: 32, height: 24, red: 219 });
+    expect(await home.count()).toBe(0);
+    expect(await type.count()).toBe(0);
+    await control.click();
+    await home.click();
+    await waitFor(pixels, pixel => pixel.red === 36, "plugin button updates the displayed frame");
+    await dialog.getByLabel("Frame rate").selectOption("60");
+    await home.waitFor();
+    expect(await pixels()).toEqual({ width: 32, height: 24, red: 219 });
+    await dialog.getByLabel("Quality").selectOption("hd");
+    await home.waitFor();
+    expect(await dialog.getByLabel("Frame rate").inputValue()).toBe("60");
+    expect(await dialog.getByLabel("Quality").inputValue()).toBe("hd");
+    expect((await pixels()).red).toBeGreaterThan(180);
+    await type.fill("Plugin input");
+    await dialog.getByRole("button", { name: "Send text" }).click();
+    await waitFor(pixels, pixel => pixel.red < 70 && pixel.width === 32, "plugin text advances the AVC delta");
+    await canvas.click();
+    await waitFor(pixels, pixel => pixel.red > 180 && pixel.width === 24 && pixel.height === 32,
+      "pointer input recovers a rotated key frame");
+    await dialog.getByRole("button", { name: "Stop controlling" }).click();
+    await control.waitFor();
+    expect(await type.count()).toBe(0);
+    expect(await home.count()).toBe(0);
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(otherTaskId)}`);
+    await page.locator(`main[data-input-session-id="${otherTaskId}"] .session-header`).waitFor();
+    expect(await dialog.count()).toBe(0);
+    expect(await entry.count()).toBe(0);
+    await page.close();
 
     const controlled = (await api.openExtensionLiveScreen({ ...request, control: true })).lease!;
     const controlStop = new AbortController();
