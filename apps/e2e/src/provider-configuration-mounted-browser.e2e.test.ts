@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
 import { CODEX_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-codex";
 import { PI_MANAGED_PROVIDER_SUPPORT, piProviderModel } from "@joko/adapter-pi";
-import { ProviderApiCompatibility } from "@joko/contracts";
+import { ModelInputModality, ProviderApiCompatibility, ProviderLoginMethod } from "@joko/contracts";
 import type { BackendDescriptor, ProviderRuntimeProtocol } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -45,6 +45,95 @@ describe("mounted Provider configuration", () => {
     await fixture?.close();
     fixture = undefined;
     vi.restoreAllMocks();
+  });
+
+  mountedIt("signs in from the MiniMax China preset and removes the original device grant without changing the key catalog",
+    { timeout: 120_000 }, async () => {
+    const id = "minimax-cn-plan";
+    const original = globalThis.fetch;
+    const clientId = "mounted-registered-client";
+    const requests: string[] = [];
+    let approve = false;
+    vi.stubEnv("JOKO_MINIMAX_CN_OAUTH_CLIENT_ID", clientId);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.origin !== "https://api.minimaxi.com") return original(input, init);
+      requests.push(url.pathname);
+      const fields = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+      if (url.pathname === "/oauth/code" && fields.get("client_id") === clientId) return Response.json({
+        state: fields.get("state"), user_code: "CONFIRM-OWNER", verification_uri: "https://platform.minimaxi.com/verify",
+        expired_in: 120, interval: 2000
+      });
+      if (url.pathname === "/oauth/token" && fields.get("user_code") === "CONFIRM-OWNER") return Response.json(approve
+        ? { status: "success", access_token: "fixture-private-access", refresh_token: "fixture-private-refresh", expired_in: 3600 }
+        : { status: "pending" });
+      if (url.pathname === "/anthropic/v1/models" && new Headers(init?.headers).get("authorization") === "Bearer fixture-private-access") {
+        return Response.json({ data: [{ id: "MiniMax-M2.7" }] });
+      }
+      return Response.json({ error: "unexpected" }, { status: 400 });
+    });
+    let node: RealPiSystemFixture | undefined;
+    try {
+      node = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+        webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!) });
+      const { backend } = (await node.pair("Device account inspector")).clients;
+      const account = async () => (await backend.listProviders({ backendId: "pi", page: { pageSize: 100 } }))
+        .providers.find(provider => provider.providerId === id);
+      expect(await account()).toMatchObject({ ownerManaged: true, supportsLogin: true, loginMethods: [ProviderLoginMethod.DEVICE_CODE] });
+      const models = async (providerId: string) => (await backend.listModels({ backendId: "pi", providerId })).models;
+      const metered = () => node!.application.providerAuth!.listNativeModels()
+        .find(model => model.providerId === "minimax-cn" && model.modelId === "MiniMax-M2.7");
+      expect(metered()).toMatchObject({ contextWindow: 204_800, supportsImages: false });
+      browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+      const context = await browser.newContext({ locale: "en-US", viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
+      await routeFixtureDiscovery(context, node.baseUrl);
+      const page = await context.newPage(), errors = browserErrors(page);
+      await page.goto(`${node.baseUrl}/#/settings/providers`, { waitUntil: "domcontentloaded" });
+      await pairMountedNode(page, node, "Device account Web");
+      const add = page.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true });
+      const select = (name: string) => page.locator(".provider-add-wizard__catalog button")
+        .filter({ has: page.getByText(name, { exact: true }) }).filter({ hasText: "Sign in ·" }).click();
+      const dialog = page.locator(".provider-login-modal");
+      await add.click();
+      for (const name of ["OpenRouter", "GitHub Copilot", "Kimi Code (coding plan)", "Nous Research (Hermes)", "MiniMax (Global)"]) {
+        await select(name);
+        await dialog.getByRole("button", { name: "Use official API key" }).waitFor();
+        await dialog.locator(".provider-flow-header-back").click();
+      }
+      await select("MiniMax (China)");
+      expect(requests).toEqual([]);
+      await dialog.getByRole("button", { name: "Start sign-in" }).click();
+      await dialog.getByText("CONFIRM-OWNER", { exact: true }).waitFor();
+      expect(await dialog.getByRole("link").getAttribute("href")).toBe("https://platform.minimaxi.com/verify");
+      expect(node.application.providers!.readNativeCredential(id)).toBeUndefined();
+      approve = true;
+      await dialog.waitFor({ state: "hidden", timeout: 20_000 });
+      const card = page.locator(".provider-master-row", { hasText: "MiniMax Plan (China)" });
+      await card.click();
+      await page.locator(".provider-model-row__name").getByText("MiniMax-M2.7", { exact: true }).first().waitFor();
+      const plan = (await models(id)).find(model => model.key?.modelId === "MiniMax-M2.7");
+      expect(plan).toMatchObject({ contextWindowTokens: 1_000_000n, maximumOutputTokens: 524_288n, supportsFastMode: false });
+      expect(plan?.inputModalities).toContain(ModelInputModality.IMAGE);
+      expect(requests).toContain("/oauth/token");
+      expect(await page.locator("body").innerText()).not.toContain("fixture-private");
+      await page.getByRole("button", { name: "Remove MiniMax Plan (China)", exact: true }).click();
+      await page.getByRole("button", { name: "Remove authorization", exact: true }).click();
+      await card.waitFor({ state: "hidden", timeout: 20_000 });
+      expect(node.application.providers!.readNativeCredential(id)).toBeUndefined();
+      expect(node.application.providerAuth!.listNativeModels().some(model => model.providerId === id)).toBe(false);
+      expect(metered()).toMatchObject({ contextWindow: 204_800, supportsImages: false });
+      await add.click();
+      await select("MiniMax (China)");
+      await dialog.getByRole("button", { name: "Use official API key" }).click();
+      await page.locator('.provider-editor-modal input[type="password"]').waitFor();
+      expect(requests.filter(path => path === "/oauth/code")).toHaveLength(1);
+      expect(errors).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      await browser?.close();
+      browser = undefined;
+      await node?.close();
+    }
   });
 
   mountedIt("copies an unused Provider invitation, retires only the withdrawn link and restores member limits and guest cleanup on the original host", { timeout: 90_000 }, async () => {
