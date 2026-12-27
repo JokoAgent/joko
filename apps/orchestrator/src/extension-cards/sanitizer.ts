@@ -56,10 +56,10 @@ const VOID_TAGS = new Set(['br', 'hr', 'img']);
  * 其余不认识的标签只拆壳留子(如 <a>丢链接壳、文字保留)。
  * plaintext 语义是"吞掉余下全部输入",单独处理。
  */
-const DROP_WITH_CONTENT = new Set([
-  'script', 'textarea', 'title', 'xmp', 'noscript', 'noembed', 'noframes',
-  'iframe', 'object', 'embed', 'template', 'svg', 'math', 'select',
+const RAW_TEXT_TAGS = new Set([
+  'script', 'textarea', 'title', 'xmp', 'noscript', 'noembed', 'noframes', 'iframe',
 ]);
+const DROP_WITH_CONTENT = new Set([...RAW_TEXT_TAGS, 'object', 'embed', 'template', 'svg', 'math', 'select']);
 
 /** img.src 唯一放行形态:本机媒体总仓图片地址(整串精确匹配)。 */
 const IMG_SRC_RE = /^joko-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|gif|webp)$/;
@@ -172,6 +172,10 @@ function stripControlChars(s: string): string {
 }
 
 function sanitizeCss(css: string, opts: CssOpts): string {
+  if (css.includes('<')) {
+    if (opts.keepAnimations) opts.violated.v = true;
+    return '';
+  }
   let out = stripControlChars(css);
   // 注释先剥(无语义,零损失):`/**/` 可以插在任意 token 中间当空白骗过
   // 后续所有字面量正则(如 `;/**/animation:`),必须在一切匹配之前清场。
@@ -206,7 +210,7 @@ function sanitizeCss(css: string, opts: CssOpts): string {
   // 持续 CPU 泄漏,主机代码强制、不靠作者自觉):@keyframes 块整体剥除
   // (容一层嵌套花括号),animation / animation-* 声明剥除。transition
   // 保留——无脚本下只有 :hover 等瞬态能触发,属一次性过渡,不常驻。
-  out = out.replace(/@[-a-z]*keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '');
+  out = out.replace(/@[-a-z]*keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, ' ');
   // 容 -webkit- 等厂商前缀:`-webkit-animation` 是 Blink 认的别名,不带前缀
   // 匹配会整体漏过。嵌套规则结束后可以直接接声明。
   out = out.replace(/(^|[;{}])\s*(?:-[a-z]+-)?animation[a-z-]*\s*:[^;}]*/gi, '$1');
@@ -407,14 +411,14 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   return parts.join('');
 }
 
-/** 从 pos 起寻找 `</name` 的关闭标签,返回其 '>' 之后的下标;找不到返回输入末尾。 */
-function skipToClose(input: string, pos: number, name: string): number {
+/** A slash on an HTML raw-text start tag never ends its content. */
+function rawTextEnd(input: string, pos: number, name: string): { start: number; end: number } {
   const re = new RegExp(`</${name}(?=[\\s>/])|</${name}$`, 'ig');
   re.lastIndex = pos;
   const m = re.exec(input);
-  if (!m) return input.length;
+  if (!m) return { start: input.length, end: input.length };
   const gt = input.indexOf('>', m.index);
-  return gt === -1 ? input.length : gt + 1;
+  return { start: m.index, end: gt < 0 ? input.length : gt + 1 };
 }
 
 /**
@@ -514,7 +518,7 @@ function rebuildExtensionCardHtml(
       break;
     }
     if (DROP_WITH_CONTENT.has(name)) {
-      i = selfClosed ? afterTag : skipToClose(html, afterTag, name);
+      i = selfClosed && !RAW_TEXT_TAGS.has(name) ? afterTag : rawTextEnd(html, afterTag, name).end;
       continue;
     }
     if (!ALLOWED_TAGS.has(name)) {
@@ -525,14 +529,10 @@ function rebuildExtensionCardHtml(
 
     if (name === 'style') {
       // raw-text:收内容到 </style>,CSS 过滤后原样(不转义,CSS 不是 HTML)落地。
-      const closeRe = /<\/style(?=[\s>/])[^>]*>/gi;
-      closeRe.lastIndex = afterTag;
-      const cm = closeRe.exec(html);
-      const cssEnd = cm ? cm.index : n;
-      const clean = sanitizeCss(html.slice(afterTag, cssEnd), opts);
-      // 任何 '<' 在 CSS 文本块中均可构造 rawtext 闭合/标签注入歧义，直接 fail-closed 丢弃整段 <style>。
-      if (!clean.includes('<') && clean.trim().length > 0) out.push(`<style>${clean}</style>`);
-      i = cm ? cm.index + cm[0].length : n;
+      const close = rawTextEnd(html, afterTag, name);
+      const clean = sanitizeCss(html.slice(afterTag, close.start), opts);
+      if (clean.trim()) out.push(`<style>${clean}</style>`);
+      i = close.end;
       continue;
     }
 

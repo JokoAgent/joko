@@ -295,6 +295,24 @@ it("preserves extension card reads, updates, and project enforcement after targe
   await expect(manager.dispatch({ sessionId: "task", cardId: id, actionId: "save", prompt: "", formValues: {}, change: false }, () => {})).rejects.toThrow("disabled");
 });
 
+it("retires only the withdrawn extension's pending clicks and rejects its late replies", async () => {
+  const { manager } = await fixture();
+  const begin = (extensionId: string, callId: string) => manager.pending.begin({
+    extensionId, sessionId: "task", callId, spawnCallId: callId + "::reply", actionId: "save", label: "Saving"
+  });
+  const first = begin("extension-one", "one");
+  const second = begin("extension-one", "two");
+  const other = begin("extension-other", "three");
+  expect(manager.acknowledgeAction("extension-one", { clickId: second, status: "accepted" })).toBe(true);
+  manager.revoke("extension-one");
+  for (const [callId, clickId] of [["one", first], ["two", second]] as const) {
+    expect(manager.pending.view(callId)).toBeNull();
+    expect(manager.acknowledgeAction("extension-one", { clickId, status: "done" })).toBe(false);
+  }
+  expect(manager.pending.isLocked("three")).toBe(true);
+  expect(manager.acknowledgeAction("extension-other", { clickId: other, status: "done" })).toBe(true);
+});
+
 it("tracks per-click pending state, locks duplicate labeled clicks, enforces ack ownership, and clears on card update", async () => {
   const f = await fixture();
   const id = f.manager.registerCall("extension-one", f.source().key, "task", "native-tool");

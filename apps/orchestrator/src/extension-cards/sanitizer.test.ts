@@ -14,6 +14,25 @@ import { readExtensionCardForm, readExtensionCardModelPickers } from '@joko/cont
 const HASH = 'a'.repeat(64);
 const GOOD_IMG = `joko-media://blobs/${HASH}.png`;
 
+it.each(["script", "textarea", "title", "xmp", "noscript", "noembed", "noframes", "iframe"])(
+  "keeps raw text inside a slash-terminated %s inert", name => {
+    const start = `<p>Before</p><${name} /><button data-joko-action="hidden">Hidden</button>`;
+    expect(ok(start)).toBe("<p>Before</p>");
+    expect(ok(start + `</${name} ><button data-joko-action="visible">After</button>`))
+      .toBe('<p>Before</p><button data-joko-action="visible" type="button">After</button>');
+  }
+);
+
+it("does not recover ambiguous CSS in live cards or join tokens across removed keyframes", () => {
+  const result = sanitizeExtensionCardHtml('<style>.a{color:red;content:"<b>"}</style><p style="animation:show 1s">Live</p>');
+  expect(result).toMatchObject({ ok: true, html: "<p>Live</p>" });
+  expect(result).not.toHaveProperty("animatedHtml");
+  expect(ok("<style>.left@keyframes show{to{opacity:1}}right{color:blue}</style><p>Live</p>"))
+    .toContain(".left right{color:blue}");
+  expect(ok("<style>.a{color:red}</style")).toBe("<style>.a{color:red}</style>");
+  expect(ok("<svg/><div>After</div>")).toBe("<div>After</div>");
+});
+
 it("preserves valid review declarations on their supported elements", () => {
   const html = ok('<div data-joko-pr-status="acme/app#12"></div><span data-joko-pr-open-only="acme/app#13"></span>' +
     '<button data-joko-action="review" data-joko-pr-merge-ready="acme/app#14">Review</button>' +
