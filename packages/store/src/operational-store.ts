@@ -6890,14 +6890,26 @@ export class OperationalStore {
     };
   }
 
-  getMessagingChatSettings(conversation: MessagingConversationRecord): MessagingChatSettingsRecord {
+  listConfiguredMessagingChats(connectionId: string): NonNullable<PutMessagingChatSettingsInput["directoryChat"]>[] {
+    this.assertOpen();
+    return (this.database.prepare(`SELECT conversation_kind, provider_conversation_id FROM messaging_chat_settings
+      WHERE connection_id = ? ORDER BY revision DESC`).all(connectionId) as Row[]).map(row => ({
+        conversationKind: enumValue(row["conversation_kind"], ["direct", "group", "channel"] as const),
+        providerConversationId: stringValue(row["provider_conversation_id"])
+      }));
+  }
+
+  getMessagingChatSettings(conversation: Pick<MessagingConversationRecord,
+    "id" | "connectionId" | "channelGeneration" | "conversationKind" | "providerConversationId">): MessagingChatSettingsRecord {
     this.assertOpen();
     const { id, connectionId, channelGeneration, conversationKind, providerConversationId } = conversation;
     const row = this.database.prepare(`
       SELECT * FROM messaging_chat_settings LEFT JOIN messaging_chat_model_sources
       USING (connection_id, conversation_kind, provider_conversation_id)
-      WHERE connection_id = ? AND conversation_kind = ? AND provider_conversation_id = ?
-    `).get(connectionId, conversationKind, providerConversationId) as Row | undefined;
+      WHERE connection_id = ? AND conversation_kind = ?
+        AND (provider_conversation_id = ? OR (conversation_kind = 'direct' AND provider_conversation_id = '@dm'))
+      ORDER BY provider_conversation_id = ? DESC LIMIT 1
+    `).get(connectionId, conversationKind, providerConversationId, providerConversationId) as Row | undefined;
     const identity = { conversationId: id, connectionId, channelGeneration, conversationKind, providerConversationId };
     if (!row) return { ...identity, overrides: { fastMode: false }, membersPaused: false, memberStreak: 0 };
     return {
@@ -6928,9 +6940,14 @@ export class OperationalStore {
     return this.write(() => {
       const connection = this.getMessagingConnection(input.connectionId);
       assertMessagingGeneration(connection, input.expectedGeneration);
-      const conversation = this.getMessagingConversation(input.conversationId);
+      const conversation = input.directoryChat ? {
+        id: input.conversationId, connectionId: connection.id, channelGeneration: connection.generation,
+        status: "observed" as const, partnerId: undefined, ...input.directoryChat
+      } : this.getMessagingConversation(input.conversationId);
       if (!["telegram", "discord", "feishu", "lark", "dingtalk", "wecom"].includes(connection.channel)
         || conversation.connectionId !== connection.id || conversation.channelGeneration !== connection.generation
+        || input.directoryChat && (conversation.conversationKind === "direct" ? conversation.providerConversationId !== "@dm"
+          : conversation.conversationKind !== (connection.channel === "discord" ? "channel" : "group"))
         || conversation.status === "retired" || conversation.partnerId !== undefined) {
         throw new StoreError("Messaging chat settings require a current personal conversation.");
       }
@@ -6961,6 +6978,11 @@ export class OperationalStore {
         throw new StoreError("Invalid messaging group member policy.");
       }
       const reset = input.resumeMembers || o.members !== current.overrides.members || o.memberLimit !== current.overrides.memberLimit;
+      // Do not fork a second policy when the first real owner DM arrives.
+      // An existing exact per-address policy still takes precedence.
+      const address = conversation.conversationKind === "direct" && !this.database.prepare(
+        "SELECT 1 FROM messaging_chat_settings WHERE connection_id = ? AND conversation_kind = 'direct' AND provider_conversation_id = ?"
+      ).get(connection.id, conversation.providerConversationId) ? "@dm" : conversation.providerConversationId;
       this.database.prepare(`
         INSERT INTO messaging_chat_settings (
           connection_id, conversation_kind, provider_conversation_id, target_id, provider_id, model_id,
@@ -6971,12 +6993,12 @@ export class OperationalStore {
           effort = excluded.effort, fast_mode = excluded.fast_mode, permission_mode = excluded.permission_mode,
           plan_mode = excluded.plan_mode, members = excluded.members, member_limit = excluded.member_limit,
           members_paused = excluded.members_paused, member_streak = excluded.member_streak, revision = excluded.revision
-      `).run(connection.id, conversation.conversationKind, conversation.providerConversationId,
+      `).run(connection.id, conversation.conversationKind, address,
         o.targetId ?? null, model.providerId ?? null, model.modelId ?? null, model.effort ?? null, speedInt(model.fastMode),
         o.permissionMode ?? null, o.planMode === undefined ? null : Number(o.planMode),
         o.members === undefined ? null : Number(o.members), o.memberLimit ?? null,
         !reset && current.membersPaused ? 1 : 0, reset ? 0 : current.memberStreak, asSqlInteger(this.requireActiveRevision()));
-      const identity = [connection.id, conversation.conversationKind, conversation.providerConversationId];
+      const identity = [connection.id, conversation.conversationKind, address];
       this.database.prepare(`DELETE FROM messaging_chat_model_sources
         WHERE connection_id = ? AND conversation_kind = ? AND provider_conversation_id = ?`).run(...identity);
       if (o.modelSource) this.database.prepare(`INSERT INTO messaging_chat_model_sources

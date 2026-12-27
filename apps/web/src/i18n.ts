@@ -7749,6 +7749,12 @@ const en = {
   ,"messaging.chatHelp": "Topics in a chat share these settings. Project, model and permission changes apply to new tasks."
   ,"messaging.chatSource": "Computer or model group"
   ,"messaging.chatProjectSource": "Use the project's backend"
+  ,"messaging.chatSearch": "Search by chat name or ID"
+  ,"messaging.chatChoose": "Select a matching chat"
+  ,"messaging.chatNoMatch": "No matching chats"
+  ,"messaging.chatDirectoryPermission": "The bot cannot list groups. Showing known chats. Check the bot’s permissions and refresh."
+  ,"messaging.chatDirectoryUnavailable": "The connected chat list is unavailable. Showing known chats."
+  ,"messaging.chatDirectoryRefresh": "Refresh chat list"
   ,"messaging.chatGroupSource": "Model group"
   ,"messaging.chatSelectModel": "Select a model"
   ,"messaging.chatDirect": "Direct"
@@ -13593,6 +13599,12 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.chatHelp": "同一会话的话题共用设置。项目、模型和权限变更对新任务生效。",
     "messaging.chatSource": "执行电脑或模型组",
     "messaging.chatProjectSource": "使用项目的后端",
+    "messaging.chatSearch": "按会话名称或 ID 搜索",
+    "messaging.chatChoose": "请选择匹配的会话",
+    "messaging.chatNoMatch": "没有匹配的会话",
+    "messaging.chatDirectoryPermission": "机器人无权读取群列表，已显示已知会话。请检查机器人权限并刷新。",
+    "messaging.chatDirectoryUnavailable": "暂时无法读取远端列表，已显示已知会话。",
+    "messaging.chatDirectoryRefresh": "刷新会话列表",
     "messaging.chatGroupSource": "模型组",
     "messaging.chatSelectModel": "选择模型",
     "messaging.chatDirect": "私聊",

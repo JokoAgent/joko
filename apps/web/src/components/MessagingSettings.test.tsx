@@ -39,14 +39,14 @@ describe("Messaging settings", () => {
     const connection = telegramConnection();
     const original: MessagingChatView = {
       connectionId: connection.id, conversationId: "first-topic", kind: "group", providerConversationId: "-100",
-      channelGeneration: connection.generation, revision: 11n, membersPaused: true,
+      channelGeneration: connection.generation, revision: 11n, membersPaused: true, name: "Release team", directoryStatus: "permission" as const,
       overrides: { members: true, fastMode: false, memberLimit: 10 }
     };
     const settings = { ...messagingSettings([connection]), routes: [messagingRoute()], chatModelSources: [
       { key: "group", name: "Reviewers", taskModelGroupId: "review", computers: ["Office"] },
       { key: "pc", name: "Office", backendId: "backend-one", computers: [] }
     ], chats: [original, {
-      ...original, kind: "direct" as const, conversationId: "dm-one", providerConversationId: "42",
+      ...original, kind: "direct" as const, conversationId: "dm-one", providerConversationId: "42", name: undefined,
       overrides: { fastMode: false }, membersPaused: false
     }] };
     const put = vi.fn(async (draft: MessagingChatDraftView) => ({ ...draft.original, overrides: draft.overrides, membersPaused: false, revision: 12n }))
@@ -55,6 +55,15 @@ describe("Messaging settings", () => {
     await act(async () => button(container, "Chat settings").click());
     let dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
     const selectOption = (value: string) => required(Array.from(dialog.querySelectorAll("option")).find(option => option.value === value)?.closest("select"));
+    expect(dialog.textContent).toContain("The bot cannot list groups");
+    const filter = required(dialog.querySelector<HTMLInputElement>('input[type="search"]'));
+    await change(filter, "not-found");
+    expect(dialog.textContent).toContain("No matching chats");
+    expect(button(dialog, "Save").disabled).toBe(true);
+    await change(filter, "RELEASE");
+    expect(selectOption("first-topic").options).toHaveLength(1);
+    await change(filter, "42");
+    expect(button(dialog, "Save").disabled).toBe(true);
     await change(selectOption("dm-one"), "dm-one");
     expect(dialog.textContent).not.toContain("Member requests");
     await change(selectOption("first-topic"), "first-topic");

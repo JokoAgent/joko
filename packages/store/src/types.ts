@@ -1052,6 +1052,8 @@ export interface MessagingChatSettingsRecord {
 }
 
 export interface PutMessagingChatSettingsInput {
+  /** Issued by the active bot directory before a message has been received. */
+  readonly directoryChat?: Pick<MessagingConversationRecord, "conversationKind" | "providerConversationId">;
   readonly connectionId: string;
   readonly conversationId: string;
   readonly expectedGeneration: number;

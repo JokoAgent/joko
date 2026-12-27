@@ -5651,6 +5651,9 @@ export interface MessagingChatOverridesView {
 }
 
 export interface MessagingChatView {
+  readonly name?: string;
+  readonly avatarUrl?: string;
+  readonly directoryStatus?: "local" | "remote" | "permission" | "unavailable";
   readonly connectionId: string;
   readonly conversationId: string;
   readonly channelGeneration: bigint;
@@ -7590,7 +7593,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   clearProviderCredentialSurface(backendId: string, providerId: string, surfaceId: string): Promise<void>;
   saveCredential(draft: CredentialDraft, signal?: AbortSignal): Promise<void>;
   deleteCredential(credentialId: string): Promise<void>;
-  getMessagingSettings(signal?: AbortSignal): Promise<MessagingSettingsView>;
+  getMessagingSettings(signal?: AbortSignal, directory?: "cached" | "refresh"): Promise<MessagingSettingsView>;
   createTelegramMessagingConnection(
     ownerProviderUserId: string,
     configuration?: TelegramMessagingConfigurationView,

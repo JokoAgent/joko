@@ -67,6 +67,14 @@ export class DiscordApi {
     return this.requestJson("GET", `channels/${channelId}`, undefined, { signal });
   }
 
+  guild(guildId: string, signal?: AbortSignal): Promise<{ id: string; name: string }> {
+    return this.requestJson("GET", `guilds/${guildId}`, undefined, { signal });
+  }
+
+  guildChannels(guildId: string, signal?: AbortSignal): Promise<DiscordChannel[]> {
+    return this.requestJson("GET", `guilds/${guildId}/channels`, undefined, { signal });
+  }
+
   message(channelId: string, messageId: string, signal?: AbortSignal): Promise<DiscordMessage> {
     return this.requestJson("GET", `channels/${channelId}/messages/${messageId}`, undefined, { signal });
   }

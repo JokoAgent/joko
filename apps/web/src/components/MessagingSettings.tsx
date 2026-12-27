@@ -129,13 +129,13 @@ export function MessagingSettings({ controller, snapshot, t }: {
   useEffect(() => {
     const abort = new AbortController();
     let inFlight = false;
-    const load = async (initial: boolean): Promise<void> => {
+    const load = async (initial: boolean, force = false): Promise<void> => {
       if (inFlight || abort.signal.aborted) return;
       inFlight = true;
       if (initial) setLoading(true);
       else setRefreshing(true);
       try {
-        const next = await getMessagingSettings(abort.signal);
+        const next = await getMessagingSettings(abort.signal, force ? "refresh" : "cached");
         if (!abort.signal.aborted) {
           setSettings(next);
           setError(undefined);
@@ -150,7 +150,7 @@ export function MessagingSettings({ controller, snapshot, t }: {
         }
       }
     };
-    reloadRef.current = () => load(false);
+    reloadRef.current = () => load(false, true);
     void load(true);
     const timer = window.setInterval(() => void load(false), 5_000);
     return () => {
@@ -947,6 +947,7 @@ export function MessagingSettings({ controller, snapshot, t }: {
     {dialog?.kind === "chats" && dialog.ownerKey === ownerKey && dialog.readOwner === getMessagingSettings
       && connectionForDialog && <MessagingChatDialog
         dialog={dialog} snapshot={snapshot} settings={settings!} t={t} busy={busy !== undefined} error={error}
+        refresh={() => { void reloadRef.current(); }} refreshing={refreshing}
         onClose={() => setDialog(undefined)}
         onSubmit={draft => { void (async () => {
           const saved = await run(`chats:${dialog.connectionId}`, () => controller.putMessagingChatSettings(draft));
@@ -954,7 +955,8 @@ export function MessagingSettings({ controller, snapshot, t }: {
             setSettings(previous => previous && ({ ...previous, chats: previous.chats?.map(chat =>
               chat.connectionId === saved.connectionId && chat.channelGeneration === saved.channelGeneration
                 && chat.providerConversationId === saved.providerConversationId && chat.kind === saved.kind
-                && (chat.revision ?? 0n) < (saved.revision ?? 0n) ? saved : chat) }));
+                && (chat.revision ?? 0n) < (saved.revision ?? 0n) ? { ...chat, overrides: saved.overrides,
+                  membersPaused: saved.membersPaused, revision: saved.revision } : chat) }));
             setDialog(current => current === dialog ? undefined : current);
           }
         })(); }}
@@ -1699,8 +1701,10 @@ function ClearCredentialDialog({ open, connection, busy, t, onClose, onConfirm }
   </Modal>;
 }
 
-function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClose, onSubmit }: {
+function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClose, onSubmit, refresh, refreshing }: {
   readonly dialog: Extract<MessagingDialog, { kind: "chats" }>;
+  readonly refresh: () => void;
+  readonly refreshing: boolean;
   readonly settings: MessagingSettingsView;
   readonly snapshot: AppSnapshot;
   readonly busy: boolean;
@@ -1710,12 +1714,22 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
   readonly onSubmit: (draft: MessagingChatDraftView) => void;
 }): JSX.Element {
   const [original, setOriginal] = useState(dialog.chats[0]!);
+  const [query, setQuery] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [draft, setDraft] = useState(original.overrides);
   const [resume, setResume] = useState(false);
   const update = (patch: Partial<MessagingChatOverridesView>) => setDraft(value => ({ ...value, ...patch }));
-  const live = settings.chats?.find(chat => chat.connectionId === original.connectionId && chat.kind === original.kind
-    && chat.providerConversationId === original.providerConversationId);
+  const chats = settings.chats?.filter(item => item.connectionId === original.connectionId
+    && item.channelGeneration === original.channelGeneration) ?? [];
+  const live = chats.find(chat => chat.kind === original.kind && chat.providerConversationId === original.providerConversationId
+    && chat.conversationId === original.conversationId);
+  const status = chats[0]?.directoryStatus;
+  const label = (chat: MessagingChatView) => [
+    t(chat.kind === "direct" ? "messaging.chatDirect" : chat.kind === "group" ? "messaging.chatGroup" : "messaging.chatChannel"),
+    chat.name, chat.providerConversationId === "@dm" ? "" : chat.providerConversationId
+  ].filter(Boolean).join(" · ");
+  const matches = chats.filter(chat => label(chat).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const selected = matches.some(chat => chat.conversationId === original.conversationId);
   const route = settings.routes.find(value => value.connectionId === original.connectionId)
     ?? settings.routes.find(value => value.connectionId === undefined);
   const stale = !live || live.revision !== original.revision || live.channelGeneration !== original.channelGeneration
@@ -1729,7 +1743,7 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
   const models = snapshot.models.filter(item => item.backendId === backendId && item.available && item.routingEnabled !== false);
   const model = models.find(item => item.providerId === draft.providerId && item.modelId === draft.modelId);
   const edits = snapshot.backends.find(item => item.id === backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits");
-  const unavailable = (!!draft.targetId && !target) || (!!draft.modelId && !model)
+  const unavailable = !selected || (!!draft.targetId && !target) || (!!draft.modelId && !model)
     || (!!draft.modelSourceKey && !source) || (!!source?.backendId && !model)
     || (!!draft.effort && !model?.efforts.includes(draft.effort)) || draft.permissionMode === "acceptEdits" && !edits;
   const inherited = t("messaging.inherited");
@@ -1746,7 +1760,7 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
       ...(consent.unlimited ? { confirmedUnlimitedMembers: true } : {}) });
   };
   if (confirming) return <Modal danger open dialogRole="alertdialog" title={t("messaging.chatConfirm")}
-    description={original.providerConversationId} closeLabel={t("common.close")} onClose={() => setConfirming(false)}>
+    description={label(original)} closeLabel={t("common.close")} onClose={() => setConfirming(false)}>
     {consent.permissionMode && <p>{t("messaging.chatConfirmPermission")}{" "}
       <strong>{permissionLabel(original.overrides.permissionMode ?? inheritedPermission, t)} → {permissionLabel(consent.permissionMode, t)}</strong>
     </p>}
@@ -1769,13 +1783,26 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
       event.preventDefault();
       submit(false);
     }}>
-      <label className="messaging-form__wide"><span>{t("messaging.chatScope")}</span>
-        <SelectControl value={original.conversationId} disabled={busy} onChange={event => {
-          const next = dialog.chats.find(chat => chat.conversationId === event.target.value);
-          if (next) { setOriginal(next); setDraft(next.overrides); setResume(false); }
-        }}>{dialog.chats.map(chat => <option key={chat.conversationId} value={chat.conversationId}>
-          {t(chat.kind === "direct" ? "messaging.chatDirect" : chat.kind === "group" ? "messaging.chatGroup" : "messaging.chatChannel")} · {chat.providerConversationId}
-        </option>)}</SelectControl>
+      {(status === "permission" || status === "unavailable") && <p className="messaging-form__wide messaging-form__warning" role="status">
+        {t(status === "permission" ? "messaging.chatDirectoryPermission" : "messaging.chatDirectoryUnavailable")}
+      </p>}
+      <label><span>{t("messaging.chatSearch")}</span>
+        <input type="search" value={query} disabled={busy} onChange={event => setQuery(event.target.value)} />
+      </label>
+      <Button type="button" disabled={busy || refreshing} onClick={refresh} tone="secondary">
+        <RefreshCw aria-hidden="true" />{t("messaging.chatDirectoryRefresh")}
+      </Button>
+      <label className="messaging-form__wide"><span>
+        {selected && live?.avatarUrl && <img key={live.avatarUrl} src={live.avatarUrl} width={20} height={20} alt=""
+          referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true; }} />}
+        {t("messaging.chatScope")}</span>
+        <SelectControl value={selected ? original.conversationId : ""} disabled={busy || matches.length === 0} onChange={event => {
+          const next = matches.find(chat => chat.conversationId === event.target.value);
+          if (next) { setOriginal(next); setDraft(next.overrides); setResume(false); setQuery(""); }
+        }}>
+          {!selected && <option value="" disabled>{t(matches.length ? "messaging.chatChoose" : "messaging.chatNoMatch")}</option>}
+          {matches.map(chat => <option key={chat.conversationId} value={chat.conversationId}>{label(chat)}</option>)}
+        </SelectControl>
       </label>
       <label><span>{t("messaging.target")}</span>
         <SelectControl disabled={busy} value={draft.targetId ?? ""} onChange={event => update({

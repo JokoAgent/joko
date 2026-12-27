@@ -19,6 +19,25 @@ afterEach(async () => {
 });
 
 describe("DiscordTransport effects", () => {
+  it("limits the chat directory to enabled channel roots in the original Discord guild", async () => {
+    const guild = "555555555555555555", wrong = "777777777777777777";
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/api/v10/guilds/" + guild) return json({ id: guild, name: "Guild" });
+      if (path === "/api/v10/guilds/" + guild + "/channels") return json([
+        { id: MESSAGE_ID, type: 11, guild_id: guild }, { id: DM_ID, type: 0, guild_id: wrong },
+        { id: OWNER_ID, type: 0, guild_id: guild }, { id: BOT_ID, type: 0, guild_id: guild, name: "Work" }
+      ]);
+      throw new Error("Unrelated guild");
+    });
+    const transport = new DiscordTransport({ token: TOKEN, connectionId: "discord-directory", generation: 1, ownerUserId: OWNER_ID,
+      groupActivation: { [guild + "/" + BOT_ID]: "mention", [guild + "/" + MESSAGE_ID]: "always",
+        [guild + "/" + DM_ID]: "always", [wrong + "/" + OWNER_ID]: "disabled" },
+      apiBaseUrl: "http://127.0.0.1:7777/api/v10/", fetch });
+    expect(await transport.listChatDirectory()).toEqual([{ id: BOT_ID, name: "Guild #Work" }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each([true, false])("closes an in-flight resume with the intended session lifetime (service shutdown=%s)", async shutdown => {
     const gateway = await gatewayServer();
     const controller = new AbortController();

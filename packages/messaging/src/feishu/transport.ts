@@ -191,6 +191,11 @@ export class FeishuTransport {
     return result;
   }
 
+  async listChatDirectory(signal?: AbortSignal) {
+    if (!this.#api.listChatDirectory) throw new Error("Chat directory is unavailable.");
+    return this.#api.listChatDirectory(signal);
+  }
+
   async loadGroupHistory(address: MessagingAddress, signal?: AbortSignal, limit = 250): Promise<readonly MessagingGroupObservation[]> {
     this.#assertAddress(address);
     if (address.conversationKind === "direct") return [];

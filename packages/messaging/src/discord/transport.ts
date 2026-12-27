@@ -156,6 +156,25 @@ export class DiscordTransport {
     };
   }
 
+  async listChatDirectory(signal?: AbortSignal) {
+    const groups: { id: string; name: string }[] = [];
+    const guildIds = new Set(Object.entries(this.#groupActivation).flatMap(([key, mode]) =>
+      mode === "disabled" ? [] : [discordSnowflake(key.split("/")[0]!, "guild identifier")]));
+    for (const id of guildIds) {
+      signal?.throwIfAborted();
+      const [guild, channels] = await Promise.all([this.#api.guild(id, signal), this.#api.guildChannels(id, signal)]);
+      signal?.throwIfAborted();
+      if (guild.id !== id || !Array.isArray(channels)) throw malformed("Discord returned a different guild.");
+      for (const channel of channels) {
+        if (channel.guild_id !== id || channel.type !== 0 && channel.type !== 5) continue;
+        const mode = this.#groupActivation[`${id}/${channel.id}`];
+        if (mode !== "always" && mode !== "mention") continue;
+        groups.push({ id: channel.id, name: `${guild.name} #${channel.name || channel.id}` });
+      }
+    }
+    return groups;
+  }
+
   async poll(input: {
     readonly cursor: string | null;
     readonly timeoutSeconds?: number;

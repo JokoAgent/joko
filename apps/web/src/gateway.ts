@@ -590,6 +590,7 @@ import {
   type MessagingRoute as ProtoMessagingRoute,
   type MessagingChatSettings as ProtoMessagingChatSettings,
   MessagingChatKind,
+  MessagingChatDirectoryStatus,
   type DingTalkMessagingConfiguration as ProtoDingTalkMessagingConfiguration,
   type DiscordMessagingConfiguration as ProtoDiscordMessagingConfiguration,
   type FeishuMessagingConfiguration as ProtoFeishuMessagingConfiguration,
@@ -10937,10 +10938,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "deleteCredential", value: { credentialReferenceId: credentialId } }, true);
   }
 
-  async getMessagingSettings(signal?: AbortSignal): Promise<MessagingSettingsView> {
+  async getMessagingSettings(signal?: AbortSignal, directory?: "cached" | "refresh"): Promise<MessagingSettingsView> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(MessagingService, scope.transport)
-      .getMessagingSettings({}, { signal: scope.signal });
+      .getMessagingSettings({ includeChatDirectory: !!directory, refreshChatDirectory: directory === "refresh" }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     const channels = response.channels.map((value) => ({
       channel: mapMessagingChannel(value.channel),
@@ -10953,7 +10954,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return {
       connections: response.connections.map(mapMessagingConnection),
       routes: response.routes.map(mapMessagingRoute),
-      chats: response.chats.map(mapMessagingChat),
+      chats: response.chats.map(chat => {
+        const status = response.chatDirectories.find(item => item.connectionId === chat.connectionId
+          && item.channelGeneration === chat.channelGeneration)?.status;
+        const directoryStatus: MessagingChatView["directoryStatus"] = status === MessagingChatDirectoryStatus.REMOTE ? "remote"
+          : status === MessagingChatDirectoryStatus.PERMISSION ? "permission" : status === MessagingChatDirectoryStatus.UNAVAILABLE
+            ? "unavailable" : status === MessagingChatDirectoryStatus.LOCAL ? "local" : undefined;
+        return { ...mapMessagingChat(chat), directoryStatus };
+      }),
       chatModelSources: response.chatModelSources.map(({ key, name, backendId, taskModelGroupId, computers }) =>
         ({ key, name, backendId, taskModelGroupId, computers })),
       channels
@@ -11388,7 +11396,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       || !!o.modelSourceKey && (saved.overrides.providerId !== o.providerId || saved.overrides.modelId !== o.modelId)
       || saved.providerConversationId !== original.providerConversationId || saved.revision === undefined
       || saved.revision <= (original.revision ?? 0n)) throw new GatewayError("Messaging chat receipt does not match the edited conversation.");
-    return saved;
+    return { ...original, ...saved };
   }
 
   async putMessagingRoute(
@@ -27282,9 +27290,12 @@ function mapMessagingChat(value?: ProtoMessagingChatSettings): MessagingChatView
     || o.memberLimit !== undefined && ![0, 10, 30, 50, 100].includes(o.memberLimit)) {
     throw new GatewayError("Orchestrator returned invalid messaging chat settings.");
   }
+  const avatar = value.avatarUrl && value.avatarUrl.length <= 2048 && URL.canParse(value.avatarUrl) ? new URL(value.avatarUrl) : undefined;
   return {
     connectionId: value.connectionId, conversationId: value.conversationId, channelGeneration: value.channelGeneration,
     providerConversationId: value.providerConversationId, kind, membersPaused: value.membersPaused, revision: value.revision?.value,
+    ...(value.name?.trim() ? { name: value.name.trim() } : {}),
+    ...(avatar?.protocol === "https:" && !avatar.username && !avatar.password ? { avatarUrl: avatar.href } : {}),
     overrides: { targetId: o.targetId, providerId: o.providerId, modelId: o.modelId, effort: o.effort, modelSourceKey: o.modelSourceKey,
       fastMode: decodeModelSpeed(o), permissionMode: o.permissionMode === undefined ? undefined : uiPermission(o.permissionMode),
       planMode: o.planMode, members: o.members, memberLimit: o.memberLimit }

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MessagingModelDirectory, type MessagingModelSources, type ChatAdmission } from "./messaging-model-sources.js";
+import { MessagingChatDirectory, type ChatDirectoryPort, type NamedChat } from "./messaging-chat-directory.js";
 import {
   beginWeChatNoticePreparation, delayedWeChatReply, finishWeChatNoticePreparation, hasWeChatNoticeReceipt,
   recoverWeChatNoticePreparations, rememberWeChatQuestion, saveWeChatNoticeReceipt, weChatDelayedNotice
@@ -385,7 +386,7 @@ interface TelegramTransportPort extends MessagingTransportEffectsPort {
   normalize(updates: readonly TelegramUpdate[]): TelegramNormalizationResult;
 }
 
-interface DiscordTransportPort extends MessagingTransportEffectsPort {
+interface DiscordTransportPort extends MessagingTransportEffectsPort, ChatDirectoryPort {
   readonly channel: "discord";
   probe(signal?: AbortSignal, purpose?: "test"): Promise<MessagingConnectionProbe>;
   close?(options?: { readonly preserveSession: boolean }): Promise<void>;
@@ -410,7 +411,7 @@ interface DingTalkTransportPort extends MessagingTransportEffectsPort {
   ownerAddress(): MessagingAddress;
 }
 
-interface FeishuTransportPort extends MessagingTransportEffectsPort {
+interface FeishuTransportPort extends MessagingTransportEffectsPort, ChatDirectoryPort {
   readonly applyTaskCard?: FeishuTransport["applyTaskCard"];
   readonly channel: "feishu" | "lark";
   readonly sendRichReply: NonNullable<MessagingTransportEffectsPort['sendRichReply']>;
@@ -635,6 +636,7 @@ export class MessagingManager {
   readonly #artifacts: MessagingManagerOptions["artifacts"];
   readonly #contacts: MessagingManagerOptions["contacts"];
   readonly #modelDirectory?: MessagingModelDirectory;
+  readonly #chatDirectory: MessagingChatDirectory;
   readonly #createTelegramTransport: NonNullable<MessagingManagerOptions["createTelegramTransport"]>;
   readonly #createDiscordTransport: NonNullable<MessagingManagerOptions["createDiscordTransport"]>;
   readonly #createDingTalkTransport: NonNullable<MessagingManagerOptions["createDingTalkTransport"]>;
@@ -696,6 +698,7 @@ export class MessagingManager {
     this.#contacts = options.contacts;
     if (options.modelSources) this.#modelDirectory = new MessagingModelDirectory(options.store, options.modelSources);
     this.#now = options.now ?? Date.now;
+    this.#chatDirectory = new MessagingChatDirectory(options.store, this.#now);
     this.#replyStreamTiming = options.replyStreamTiming ?? { telegramMs: 1500, discordMs: 1300 };
     this.#isDesktopFocused = options.isDesktopFocused ?? (() => false);
     this.#suppressSessionNotifications = options.suppressSessionNotifications ?? (() => false);
@@ -1177,14 +1180,53 @@ export class MessagingManager {
     return chats;
   }
 
-  putChatSettings(input: PutMessagingChatSettingsInput & {
+  #chatPort(connection: MessagingConnectionRecord) {
+    const worker = this.#workers.get(connection.id), port = worker?.transport;
+    if (!worker || worker.generation !== connection.generation || worker.controller.signal.aborted
+      || !connection.enabled || connection.runtimeStatus !== "connected" || port?.channel !== connection.channel
+      || port.channel !== "discord" && port.channel !== "feishu" && port.channel !== "lark") return;
+    return { port, signal: worker.controller.signal };
+  }
+
+  #directoryProjection(connection: MessagingConnectionRecord, known: readonly MessagingChatSettingsRecord[]) {
+    const configuration = decodeSupportedConnection(connection);
+    return this.#chatDirectory.project(connection, this.#chatPort(connection)?.signal,
+      known.filter(item => item.connectionId === connection.id),
+      "groupActivation" in configuration ? configuration.groupActivation : {});
+  }
+
+  async chatDirectory(refresh: boolean) {
+    this.#assertReady();
+    const connections = () => this.#store.listMessagingConnections().filter(connection =>
+      chatSettingsChannel(connection.channel) && !this.#partnerRuntime?.binding(connection.id).partnerId);
+    await Promise.all(connections().map(connection => {
+      const current = this.#chatPort(connection);
+      if (current) return this.#chatDirectory.refresh(current.port, current.signal, refresh);
+    }));
+    this.#assertReady();
+    const chats: NamedChat[] = [], known = this.listChatSettings();
+    const directories = connections().map(connection => {
+      const result = this.#directoryProjection(connection, known);
+      chats.push(...result.chats);
+      return { connectionId: connection.id, channelGeneration: connection.generation, status: result.status };
+    });
+    return { chats, directories };
+  }
+
+  putChatSettings(input: Omit<PutMessagingChatSettingsInput, "directoryChat"> & {
     readonly confirmedPermissionMode?: MessagingRouteRecord["permissionMode"];
     readonly confirmedUnlimitedMembers?: boolean;
   }): MessagingChatSettingsRecord {
     this.#assertReady();
     if (this.#partnerRuntime?.binding(input.connectionId).partnerId) throw invalid("This connection belongs to a Partner.");
     const connection = this.#store.getMessagingConnection(input.connectionId);
-    const conversation = this.#store.getMessagingConversation(input.conversationId);
+    if (!chatSettingsChannel(connection.channel)) throw invalid("Chat settings are unavailable for this connection.");
+    const stored = this.#store.findMessagingConversation(input.conversationId);
+    const directoryChat = stored ? undefined
+      : this.#directoryProjection(connection, this.listChatSettings()).candidates.get(input.conversationId);
+    if (!stored && !directoryChat) throw invalid("The selected directory entry is no longer available.");
+    const conversation = stored ?? { id: input.conversationId, connectionId: connection.id, channelGeneration: connection.generation,
+      status: "observed" as const, ...directoryChat! };
     if (conversation.connectionId !== connection.id || conversation.channelGeneration !== input.expectedGeneration
       || connection.generation !== input.expectedGeneration || conversation.status === "retired") throw invalid("The selected chat changed.");
     const inherited = conversation.conversationKind !== "direct" && (connection.channel === "feishu" || connection.channel === "lark")
@@ -1202,7 +1244,7 @@ export class MessagingManager {
         this.#modelDirectory.review(input.overrides, input.overrides.targetId ?? this.#store.resolveMessagingRoute(connection.id).targetId);
       } catch { throw invalid("Review the selected chat model and computer before saving."); }
     }
-    return this.#store.putMessagingChatSettings(input);
+    return this.#store.putMessagingChatSettings({ ...input, directoryChat });
   }
 
   createTelegramConnection(input: {

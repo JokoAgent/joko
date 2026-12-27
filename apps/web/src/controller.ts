@@ -5370,7 +5370,7 @@ export function useAppController(): AppController {
     }
     return directory;
   }, [artifactGateway, linkGatewayGeneration]);
-  const getMessagingSettings = useCallback<AppController["getMessagingSettings"]>(async (signal) => {
+  const getMessagingSettings = useCallback<AppController["getMessagingSettings"]>(async (signal, directory) => {
     signal?.throwIfAborted();
     const assertCurrent = () => {
       if (artifactGateway === undefined || gatewayRef.current !== artifactGateway
@@ -5379,7 +5379,7 @@ export function useAppController(): AppController {
       }
       return artifactGateway;
     };
-    const settings = await assertCurrent().getMessagingSettings(signal);
+    const settings = await assertCurrent().getMessagingSettings(signal, directory);
     signal?.throwIfAborted();
     assertCurrent();
     return settings;

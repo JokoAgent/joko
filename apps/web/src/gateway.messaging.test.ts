@@ -10,6 +10,7 @@ import {
   FeishuReplyQuoteMode,
   MessagingChannel,
   MessagingChatKind,
+  MessagingChatDirectoryStatus,
   MessagingConnectionRuntimeStatus,
   MessagingConnectionTestFailure,
   PermissionMode,
@@ -33,8 +34,12 @@ describe("Messaging gateway", () => {
   it("uses the current generation, chat and inherited route for a change and rejects a different receipt", async () => {
     const fixture = await mount();
     fixture.includeChat = true;
-    const settings = await fixture.gateway.getMessagingSettings();
+    const settings = await fixture.gateway.getMessagingSettings(undefined, "refresh");
+    expect(fixture.requests.at(-1)?.input).toMatchObject({ includeChatDirectory: true, refreshChatDirectory: true });
     const original = settings.chats![0]!;
+    expect(original.name).toBe("Group One");
+    expect(original.directoryStatus).toBe("permission");
+    expect(original.avatarUrl).toBeUndefined();
     expect(settings.chatModelSources).toEqual([{ name: "Editors", key: "a".repeat(64), taskModelGroupId: "team", computers: ["Office"] }]);
     expect(original).toMatchObject({ kind: "group", revision: 12n, channelGeneration: 3n,
       membersPaused: true, overrides: { fastMode: "ultrafast", memberLimit: 10 } });
@@ -630,7 +635,8 @@ async function mount() {
               ...(fixture.includeSlack ? [slackConnection(fixture.invalidSlackConfiguration)] : [])
             ],
             routes: [route()],
-            chats: fixture.includeChat ? [chat] : [],
+            chats: fixture.includeChat ? [{ ...chat, name: "Group One", avatarUrl: "https://forbidden@example.test/a" }] : [],
+            chatDirectories: [{ connectionId: "telegram-one", channelGeneration: 3n, status: MessagingChatDirectoryStatus.PERMISSION }],
             chatModelSources: fixture.includeChat ? [{ name: "Editors", key: "a".repeat(64), taskModelGroupId: "team", computers: ["Office"] }] : [],
             channels: fixture.duplicateCapabilities ? [...channels, channels[0]] : channels
           };

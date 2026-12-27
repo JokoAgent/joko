@@ -993,6 +993,77 @@ describe("MessagingManager", () => {
     expect(deliveries().map(({ attempts }) => attempts)).toEqual([2, 1]);
   });
 
+  it("prepares a private chat and an authorized bot directory before any message, without creating an inbox or task", async () => {
+    const list = vi.fn(async () => [
+      { id: "oc_remote", name: "  Review team ", avatarUrl: "https://cdn.example.test/team" },
+      { id: "oc_other", name: "Other", avatarUrl: "https://person@cdn.example.test/other" }
+    ]);
+    class DirectoryTransport extends FakeFeishuTransport {
+      listChatDirectory = list;
+    }
+    const transport = new DirectoryTransport({ ...feishuInitialBatch(), events: [], groupObservations: [] });
+    const fixture = await createFixture(undefined, undefined, undefined, undefined, () => transport);
+    const { store, manager } = fixture;
+    manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = manager.createFeishuConnection({ channel: "feishu", configuration: feishuConfiguration() });
+    const connection = await replaceCredential(fixture, created, "feishu", true);
+    await vi.waitFor(() => expect(store.getMessagingConnection(connection.id)).toMatchObject({
+      runtimeStatus: "connected", ownerProviderUserId: "ou_owner", cursor: "feishu-cursor-1"
+    }));
+    const service = createMessagingConnectService(manager, () => ({ connectionId: "control", deviceId: "device" }));
+    const context = {} as HandlerContext;
+    const read = (force = false) => service.getMessagingSettings(create(contract.GetMessagingSettingsRequestSchema, {
+      includeChatDirectory: true, refreshChatDirectory: force
+    }), context);
+    expect(manager.listChatSettings()).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first.chatDirectories![0]!.status).toBe(contract.MessagingChatDirectoryStatus.REMOTE);
+    expect(first.chats).toEqual(second.chats);
+    expect(first.chats!.map(chat => chat.providerConversationId)).toEqual(["@dm", "oc_remote", "oc_other", "oc_group"]);
+    expect(first.chats![1]).toMatchObject({ name: "Review team", avatarUrl: "https://cdn.example.test/team" });
+    expect(first.chats![2]!.avatarUrl).toBeUndefined();
+    const put = (index: number) => service.putMessagingChatSettings(create(contract.PutMessagingChatSettingsRequestSchema, {
+      connectionId: connection.id, expectedGeneration: BigInt(connection.generation),
+      conversationId: first.chats![index]!.conversationId,
+      expectedRouteRevision: { value: store.getMessagingRoute("global").revision },
+      overrides: { providerId: "test", modelId: "text", planMode: true }
+    }), context);
+    const dm = await put(0);
+    await put(1);
+    expect(store.listMessagingConversations({ connectionId: connection.id })).toHaveLength(0);
+    expect(store.listSessions()).toHaveLength(0);
+    expect((await read()).chats![1]!.overrides?.modelId).toBe("text");
+    expect(list).toHaveBeenCalledTimes(1);
+    list.mockRejectedValueOnce(new MessagingTransportError("provider_rejected", "denied", {
+      providerStatus: 403, effect: "none", retryable: false
+    }));
+    const fallback = await read(true);
+    expect(fallback.chatDirectories![0]!.status).toBe(contract.MessagingChatDirectoryStatus.PERMISSION);
+    expect(fallback.chats!.map(chat => chat.providerConversationId)).toEqual(["@dm", "oc_group", "oc_remote"]);
+    await expect(put(2)).rejects.toThrow(/directory/);
+    const ensure = (address: string, direct: boolean) => store.ensureMessagingConversation({ connectionId: connection.id,
+      expectedChannelGeneration: connection.generation, providerConversationId: address, conversationKind: direct ? "direct" : "group",
+      ...(direct ? {} : { providerThreadId: "topic" }), observedAt: Date.now() });
+    const privateChat = ensure("oc_first_dm", true);
+    expect(store.getMessagingChatSettings(privateChat).revision).toBe(dm.chat!.revision!.value);
+    expect(store.resolveMessagingRoute(connection.id, privateChat).planMode).toBe(true);
+    expect(store.resolveMessagingRoute(connection.id, ensure("oc_remote", false)).modelId).toBe("text");
+    expect(store.resolveMessagingRoute(connection.id, ensure("oc_other", false)).planMode).toBe(false);
+    const actual = (await read()).chats!;
+    expect(actual.filter(chat => chat.kind === contract.MessagingChatKind.DIRECT).map(chat => chat.conversationId)).toEqual([privateChat.id]);
+    await expect(put(0)).rejects.toThrow(/directory/);
+    let resolve!: (value: Awaited<ReturnType<typeof list>>) => void;
+    list.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const stale = read(true);
+    await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+    const latest = store.getMessagingConnection(connection.id);
+    await manager.setEnabled({ connectionId: latest.id, expectedGeneration: latest.generation,
+      expectedRevision: latest.revision, enabled: false });
+    resolve([{ id: "oc_retired", name: "Old account", avatarUrl: "" }]);
+    expect((await stale).chats!.some(item => item.providerConversationId === "oc_retired")).toBe(false);
+  });
+
   it.each(["computer", "group", "revoked", "member"] as const)("admits only the reviewed chat model source for %s", async kind => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

@@ -27,6 +27,23 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it.each(["feishu", "lark"] as const)("reads only the %s bot's paged chat directory and stops a repeated token", async service => {
+    const list = vi.fn().mockResolvedValueOnce({ data: { items: [
+      { chat_id: "oc_one", name: "One", avatar: "https://example.test/one" }, { chat_id: "ou_person" }
+    ], has_more: true, page_token: "more" } }).mockResolvedValueOnce({ data: {
+      items: [{ chat_id: "oc_one", name: "Other" }, { chat_id: "oc_two", name: "Two" }], has_more: true, page_token: "more"
+    } });
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service,
+      client: { im: { v1: { chat: { list } } } } as unknown as Lark.Client });
+    expect(await api.listChatDirectory()).toEqual([{ id: "oc_one", name: "One", avatarUrl: "https://example.test/one" },
+      { id: "oc_two", name: "Two" }]);
+    expect(list.mock.calls).toEqual([[{ params: { page_size: 100 } }], [{ params: { page_size: 100, page_token: "more" } }]]);
+    list.mockResolvedValueOnce({ code: 99991672, msg: "denied" });
+    await expect(api.listChatDirectory()).rejects.toMatchObject({ permission: "group" });
+    await expect(api.listChatDirectory(AbortSignal.abort())).rejects.toThrow();
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
   it.each(["feishu", "lark"] as const)("limits %s topic videos to the exact readable parent, chat and thread", async service => {
     const get = vi.fn(), signal = new AbortController().signal;
     const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service,

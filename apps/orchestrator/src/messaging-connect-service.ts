@@ -82,13 +82,27 @@ export function createMessagingConnectService(
       });
   if (weChatAuthorization !== undefined) options.registerCleanup?.(() => weChatAuthorization.close());
   return {
-    getMessagingSettings: async (_request, context) => messagingRpc(async () => {
+    getMessagingSettings: async (request, context) => messagingRpc(async () => {
       const controller = authenticate(context);
       const owner = requireManager(manager);
+      const directory = request.includeChatDirectory ? await owner.chatDirectory(request.refreshChatDirectory) : undefined;
+      if (directory) {
+        context.signal?.throwIfAborted();
+        const current = authenticate(context);
+        if (current.connectionId !== controller.connectionId || current.deviceId !== controller.deviceId) {
+          throw new ConnectError("The directory owner changed.", Code.PermissionDenied);
+        }
+      }
+      const status = contract.MessagingChatDirectoryStatus;
       return create(contract.GetMessagingSettingsResponseSchema, {
         connections: owner.listConnections().map(toProtoConnection),
         routes: owner.listRoutes().map(toProtoRoute),
-        chats: owner.listChatSettings().map(toProtoChatSettings),
+        chats: (directory?.chats ?? owner.listChatSettings()).map(toProtoChatSettings),
+        chatDirectories: directory?.directories.map(item => ({
+          connectionId: item.connectionId, channelGeneration: BigInt(item.channelGeneration),
+          status: item.status === "local" ? status.LOCAL : item.status === "remote" ? status.REMOTE
+            : item.status === "permission" ? status.PERMISSION : status.UNAVAILABLE
+        })),
         chatModelSources: owner.listChatModelSources(controller.deviceId),
         partnerBindings: options.partnerRuntime?.listBindings().map(toProtoPartnerBinding) ?? [],
         channels: CHANNELS.map((channel) => create(contract.MessagingChannelCapabilitySchema, {
@@ -1105,9 +1119,10 @@ function toProtoConnection(value: MessagingConnectionRecord): contract.Messaging
   });
 }
 
-function toProtoChatSettings(value: MessagingChatSettingsRecord): contract.MessagingChatSettings {
+function toProtoChatSettings(value: MessagingChatSettingsRecord & { name?: string; avatarUrl?: string }): contract.MessagingChatSettings {
   const o = value.overrides;
   return create(contract.MessagingChatSettingsSchema, {
+    name: value.name, avatarUrl: value.avatarUrl,
     connectionId: value.connectionId, conversationId: value.conversationId,
     channelGeneration: BigInt(value.channelGeneration), providerConversationId: value.providerConversationId,
     kind: value.conversationKind === "direct" ? contract.MessagingChatKind.DIRECT

@@ -279,7 +279,25 @@ message MessagingRoute {
   bool ultrafast_mode = 14;
 }
 
-message GetMessagingSettingsRequest {}
+message GetMessagingSettingsRequest {
+  // Only an interactive settings reader needs the connected bot directory.
+  bool include_chat_directory = 1;
+  bool refresh_chat_directory = 2;
+}
+
+enum MessagingChatDirectoryStatus {
+  MESSAGING_CHAT_DIRECTORY_STATUS_UNSPECIFIED = 0;
+  MESSAGING_CHAT_DIRECTORY_STATUS_LOCAL = 1;
+  MESSAGING_CHAT_DIRECTORY_STATUS_REMOTE = 2;
+  MESSAGING_CHAT_DIRECTORY_STATUS_PERMISSION = 3;
+  MESSAGING_CHAT_DIRECTORY_STATUS_UNAVAILABLE = 4;
+}
+
+message MessagingChatDirectory {
+  string connection_id = 1;
+  uint64 channel_generation = 2;
+  MessagingChatDirectoryStatus status = 3;
+}
 
 message GetMessagingSettingsResponse {
   repeated MessagingConnection connections = 1;
@@ -288,6 +306,7 @@ message GetMessagingSettingsResponse {
   repeated PartnerMessagingBinding partner_bindings = 4;
   repeated MessagingChatSettings chats = 5;
   repeated MessagingChatModelSource chat_model_sources = 6;
+  repeated MessagingChatDirectory chat_directories = 7;
 }
 
 // Keys are issued for this controller and the reviewed execution grants.
@@ -332,6 +351,8 @@ message MessagingChatSettings {
   MessagingChatOverrides overrides = 6;
   bool members_paused = 7;
   optional Revision revision = 8;
+  optional string name = 9;
+  optional string avatar_url = 10;
 }
 
 message PutMessagingChatSettingsRequest {

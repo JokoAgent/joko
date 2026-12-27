@@ -61,6 +61,7 @@ export interface FeishuTaskCardChange {
 }
 
 export interface FeishuApiPort {
+  listChatDirectory?(signal?: AbortSignal): Promise<readonly { id: string; name?: string; avatarUrl?: string }[]>;
   applyTaskCard?(address: MessagingAddress, change: FeishuTaskCardChange, signal: AbortSignal,
     assertCurrent: () => void): Promise<{ readonly entityId: string; readonly messageId?: string; readonly chatId?: string }>;
   probe(signal?: AbortSignal): Promise<FeishuProbeResult>;
@@ -206,6 +207,31 @@ export class FeishuApi implements FeishuApiPort {
         providerMessageId: messageId, author: boundedDisplayName(item.sender?.sender_name ?? item.sender?.id ?? "Unknown"),
         text: `Video: ${fileName}`, isBot: item.sender?.sender_type === "app", attachmentCount: 1
       } };
+    });
+  }
+
+  async listChatDirectory(signal?: AbortSignal) {
+    return this.#read(async () => {
+      const groups = new Map<string, { id: string; name?: string; avatarUrl?: string }>();
+      const tokens = new Set<string>();
+      let token: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        signal?.throwIfAborted();
+        const result = await this.#checkPermission("group", this.#client.im.v1.chat.list({
+          params: { page_size: 100, ...(token ? { page_token: token } : {}) }
+        }));
+        signal?.throwIfAborted();
+        assertBusinessSuccess(result, "chat list");
+        for (const item of (result.data?.items ?? []).slice(0, 100)) {
+          const id = item.chat_id;
+          if (!id || !/^oc_[A-Za-z0-9_-]{1,253}$/u.test(id) || groups.has(id)) continue;
+          groups.set(id, { id, name: item.name, avatarUrl: item.avatar });
+        }
+        token = result.data?.page_token;
+        if (!result.data?.has_more || !token || tokens.has(token)) break;
+        tokens.add(token);
+      }
+      return [...groups.values()];
     });
   }
 
