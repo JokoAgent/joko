@@ -1779,6 +1779,36 @@ it("hands off through the native journal before an accepted send and commits its
   expect(f.store.getQueueItem(queued.queueItemId).body.text).toBe("after-quota"); expect(f.groups.store.binding(sessionId)?.memberKey).toBe(f.members[1]!.key);
   expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.pending).toBeUndefined();
 });
+it.each([false, true])("publishes the original provider group's bounded reconnect attempts and clears progress (restart %s)", async restarting => {
+  const f = await fixture();
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: f.members }, 0n);
+  const sessionId = (await f.create("group-restart-progress")).value.sessionId;
+  const sessions = f.host.providerGroupSessionPort(), session = sessions.read(sessionId)!;
+  const router = f.groups.router, signal = new AbortController().signal;
+  const original = await router.readMember(f.key, f.members[0]!, { agentKind: session.agentKind, modelId: "text", ownTask: true }, signal);
+  const remote = { ...f.members[1]!, kind: "device" as const };
+  vi.spyOn(router, "readMember").mockResolvedValue({ ...original, member: remote, available: false, reachable: false });
+  const release = vi.fn(), commit = vi.fn();
+  const assignment = { group: f.key, member: remote, profile: { ...session.profile, backendId: remote.backendId },
+    status: { ...original, member: remote }, snapshot: router.store.snapshot(f.key), assertCurrent: () => {}, release, commit };
+  const pick = vi.spyOn(router, "pick").mockRejectedValue(new ProviderGroupUnavailableError());
+  const progress = () => f.host.providerReconnect(f.store.getSession(sessionId));
+  const delays: number[] = [];
+  const service = new ProviderGroupService({ router, sessions, providerRestarting: member => restarting && member === remote,
+    sleep: async delay => {
+      delays.push(delay);
+      expect(progress()).toEqual({ attempt: delays.length, maximumAttempts: restarting ? 6 : 5, providerRestarting: restarting });
+    } });
+  const failure = Object.assign(new Error("Peer connection ended."), { code: "HOSTED_SOURCE_DISCONNECTED", stateMayHaveChanged: false });
+  await expect(service.nextAfterStartFailure({ sessionId, agentKind: session.agentKind, profile: session.profile }, assignment, failure, signal))
+    .rejects.toBeInstanceOf(ProviderGroupUnavailableError);
+  expect(delays).toEqual([3_000, 6_000, 12_000, 20_000, 20_000, ...(restarting ? [20_000] : [])]);
+  expect(progress()).toBeUndefined();
+  expect(pick).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(commit).not.toHaveBeenCalled();
+});
+
 it("obtains a fresh group lease after reconnecting a candidate and honors newly occupied capacity", async () => {
   const f = await fixture();
   f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: f.members }, 0n);

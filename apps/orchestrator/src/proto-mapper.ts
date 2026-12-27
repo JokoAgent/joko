@@ -410,6 +410,7 @@ export interface SessionMappingContext {
   readonly manualUnreadSupported?: boolean;
   readonly ordinaryInputRecovery?: boolean;
   readonly pairedCodexReconnect?: boolean;
+  readonly providerReconnect?: import("./paired-codex-queue.js").ProviderReconnectProgress;
   readonly provisionalDraftId?: string;
   readonly localWorkspace?: { readonly workspaceId: string; readonly path: string };
   readonly taskActivity?: import("./session-task-activity.js").SessionTaskActivityProjection;
@@ -805,6 +806,8 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
     manualUnreadSupported: context.manualUnreadSupported,
     ordinaryInputRecovery: context.ordinaryInputRecovery,
     pairedCodexReconnect: context.pairedCodexReconnect,
+    providerReconnect: context.providerReconnect === undefined ? undefined
+      : message<contract.ProviderReconnectProgress>("joko.v1.ProviderReconnectProgress", context.providerReconnect),
     snooze: session.snooze === undefined || !(context.inboxSnoozeAllowed || context.partnerSnoozeAllowed) ? undefined
       : message<contract.SessionSnooze>("joko.v1.SessionSnooze", {
         setAt: toProtoTimestamp(session.snooze.setAt),

@@ -472,6 +472,14 @@ export class HostedAgentSources {
       .finally(() => { if (this.#refreshing.get(connection.deviceId) === refreshing) this.#refreshing.delete(connection.deviceId); });
     this.#refreshing.set(connection.deviceId, refreshing); return refreshing;
   }
+  providerRestarting(member: { backendId: string; nodeId: string; nativeBackendId: string; providerId: string }): boolean {
+    const entry = this.#entries.get(member.backendId);
+    if (!entry || entry.record.received || entry.catalog.nodeId !== member.nodeId
+      || entry.record.source.backendId !== member.nativeBackendId || !entry.record.remoteControlEnabled
+      || !entry.catalog.providers.some(provider => provider.providerId === member.providerId && provider.remoteInvocationEnabled)) return false;
+    const { controllerDeviceId, targetDeviceId } = entry.record.source;
+    return this.#options.peers.providerRestarting(controllerDeviceId, targetDeviceId);
+  }
   /** A cached catalog identifies the original route, never a live execution grant. */
   pairedCodexRoute({ backendId, providerId, modelId }: SubscriptionRoute): PairedCodexRoute | undefined {
     const entry = this.#entries.get(backendId);
@@ -495,7 +503,9 @@ export class HostedAgentSources {
           } };
       } catch (error) {
         if (error instanceof DevicePeerAuthorityError && error.code === "route_unavailable"
-          && (this.#options.peers.offlineForMs(targetDeviceId) ?? 0) < 120_000) return route;
+          && (this.#options.peers.offlineForMs(targetDeviceId) ?? 0) < 120_000) {
+          return { ...route, providerRestarting: this.#options.peers.providerRestarting(controllerDeviceId, targetDeviceId) };
+        }
       }
     } catch { /* Missing or withdrawn authority is not a temporary disconnection. */ }
     return undefined;

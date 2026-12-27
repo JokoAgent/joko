@@ -8,6 +8,7 @@ import type { ProviderSharingDirectoryPort, ProviderSharingRecipient } from "./p
 import { providerGroupRebalanceTarget, type ProviderGroupQuota } from "./provider-group-quota.js";
 import type { ProviderGroupMemberStatus } from "./provider-group-directory.js";
 import { isLocalOpenAiPool, localOpenAiPoolKey } from "./local-openai-pool.js";
+import { providerReconnectLimit, type ProviderReconnectProgress } from "./paired-codex-queue.js";
 
 const REBALANCE_CHOICE_KEY = "provider.group-rebalance-choice.v1", REBALANCE_REMEMBER_KEY = "provider.group-rebalance-auto.v1", REBALANCE_BACKOFF_KEY = "provider.group-rebalance-backoff.v1";
 export interface ProviderGroupRebalanceChoice { readonly suggestionKey: string; readonly remember: boolean; }
@@ -50,10 +51,12 @@ export interface ProviderGroupSessionPort {
     readonly cause: string; readonly switched: boolean; readonly isCurrent: () => boolean;
   }): Promise<void>;
   status(sessionId: string, value: "switching" | "idle" | "unavailable"): void;
+  reconnecting?(sessionId: string, progress: ProviderReconnectProgress | undefined): void;
 }
 export interface ProviderGroupServiceOptions {
   readonly router: ProviderGroupRouter; readonly sessions: ProviderGroupSessionPort;
   readonly sharing?: ProviderSharingDirectoryPort;
+  readonly providerRestarting?: (member: ProviderGroupMember) => boolean;
   readonly ownedRecipients?: (group: ProviderGroupKey) => readonly ProviderSharingRecipient[];
   readonly sleep?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
   readonly log?: (event: Readonly<Record<string, unknown>>) => void;
@@ -68,6 +71,7 @@ export class ProviderGroupService {
   readonly #epochs = new Map<string, number>();
   readonly #locks = new Map<string, Promise<unknown>>();
   readonly #reconnects = new Map<string, Map<string, { used: number; at: number }>>();
+  readonly #reconnectOwners = new Map<string, object>();
   readonly #closed = new AbortController();
   constructor(readonly options: ProviderGroupServiceOptions) {}
   get router(): ProviderGroupRouter { return this.options.router; }
@@ -400,7 +404,11 @@ export class ProviderGroupService {
     });
   }
   noteUserAction(sessionId: string): void { this.#epochs.set(sessionId, (this.#epochs.get(sessionId) ?? 0) + 1); this.noteProgress(sessionId); }
-  noteProgress(sessionId: string): void { this.router.clearTurn(sessionId); this.#reconnects.delete(sessionId); }
+  noteProgress(sessionId: string): void {
+    this.router.clearTurn(sessionId);
+    this.#reconnects.delete(sessionId);
+    if (this.#reconnectOwners.delete(sessionId)) this.options.sessions.reconnecting?.(sessionId, undefined);
+  }
   turnStarted(sessionId: string): void {
     const binding = this.router.store.binding(sessionId); if (binding) {
       this.router.leases.started({ sessionId, memberKey: binding.memberKey, backendId: binding.backendId, providerId: binding.providerId });
@@ -508,6 +516,9 @@ export class ProviderGroupService {
   async #recoverConnection(sessionId: string, group: ProviderGroupKey, member: ProviderGroupMember, input: Pick<ProviderGroupStartInput, "agentKind" | "profile" | "logicalModelId">,
     mode: "lost" | "check", current: () => void, signal: AbortSignal): Promise<boolean> {
     if (member.kind === "local") return false;
+    const providerRestarting = this.options.providerRestarting?.(member) === true;
+    const maximumAttempts = providerReconnectLimit(providerRestarting);
+    const owner = {};
     const probe = async () => {
       current(); await this.router.directory.refresh(signal); current();
       const status = await this.router.readMember(group, member, { ...this.#request(input, true), fresh: true }, signal); current(); return status;
@@ -516,18 +527,28 @@ export class ProviderGroupService {
     const nextAttempt = () => {
       const perMember = this.#reconnects.get(sessionId) ?? new Map<string, { used: number; at: number }>(); this.#reconnects.set(sessionId, perMember);
       const previous = perMember.get(member.key), used = previous && this.router.now() - previous.at < 30 * 60_000 ? previous.used : 0;
-      if (used >= 5) return undefined;
-      perMember.set(member.key, { used: used + 1, at: this.router.now() }); return used;
+      if (used >= maximumAttempts) return undefined;
+      perMember.set(member.key, { used: used + 1, at: this.router.now() });
+      this.#reconnectOwners.set(sessionId, owner);
+      this.options.sessions.reconnecting?.(sessionId, { attempt: used + 1, maximumAttempts, providerRestarting });
+      return used;
     };
-    if (status?.reachable) return mode === "lost" && status.available && nextAttempt() !== undefined;
-    for (;;) {
-      const attempt = nextAttempt(); if (attempt === undefined) break;
-      const delay = [3000, 6000, 12_000, 20_000, 20_000][attempt]!;
-      await (this.options.sleep ?? abortableSleep)(delay, signal); current();
-      try { status = await probe(); } catch { current(); continue; }
-      if (status.reachable) return status.available;
+    try {
+      if (status?.reachable) return mode === "lost" && status.available && nextAttempt() !== undefined;
+      for (;;) {
+        const attempt = nextAttempt(); if (attempt === undefined) break;
+        const delay = Math.min(20_000, 3_000 * 2 ** attempt);
+        await (this.options.sleep ?? abortableSleep)(delay, signal); current();
+        try { status = await probe(); } catch { current(); continue; }
+        if (status.reachable) return status.available;
+      }
+      this.options.log?.({ action: "connection-exhausted", sessionId, group: groupKey(group), memberKey: member.key }); return false;
+    } finally {
+      if (this.#reconnectOwners.get(sessionId) === owner) {
+        this.#reconnectOwners.delete(sessionId);
+        this.options.sessions.reconnecting?.(sessionId, undefined);
+      }
     }
-    this.options.log?.({ action: "connection-exhausted", sessionId, group: groupKey(group), memberKey: member.key }); return false;
   }
   #request(input: Pick<ProviderGroupStartInput, "agentKind" | "profile" | "logicalModelId">, fresh: boolean) {
     return { agentKind: input.agentKind, modelId: input.profile.modelId, ownTask: true, fresh,

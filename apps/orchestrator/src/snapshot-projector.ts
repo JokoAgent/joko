@@ -121,6 +121,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveManualUnreadSupported?: (session: StoredSession) => boolean | undefined;
   readonly resolveOrdinaryInputRecovery?: (session: StoredSession) => boolean | undefined;
   readonly resolvePairedCodexReconnect?: (session: StoredSession) => boolean | undefined;
+  readonly resolveProviderReconnect?: (session: StoredSession) => SessionMappingContext["providerReconnect"];
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
   readonly canRecoverFailedQueueInput?: (item: QueueItemRecord) => boolean;
@@ -165,6 +166,7 @@ export interface SessionProjectionContextOptions {
   readonly manualUnreadSupported?: boolean;
   readonly ordinaryInputRecovery?: boolean;
   readonly pairedCodexReconnect?: boolean;
+  readonly providerReconnect?: SessionMappingContext["providerReconnect"];
   readonly activeRun?: StoredRun;
   readonly runtimeAttached?: boolean;
   readonly resolveContextDefaults?: SnapshotProjectorOptions["resolveSessionContextDefaults"];
@@ -234,6 +236,7 @@ export function sessionProjectionContext(
     manualUnreadSupported: options.manualUnreadSupported,
     ordinaryInputRecovery: options.ordinaryInputRecovery,
     pairedCodexReconnect: options.pairedCodexReconnect,
+    providerReconnect: options.providerReconnect,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
     ...(localWorkspace === undefined ? {} : { localWorkspace: { workspaceId: localWorkspace.workspaceId, path: localWorkspace.path } }),
     ...(options.activeRun === undefined ? {} : { activeRun: options.activeRun }),
@@ -721,6 +724,7 @@ export class SnapshotProjector {
         manualUnreadSupported: this.options.resolveManualUnreadSupported?.(session),
         ordinaryInputRecovery: this.options.resolveOrdinaryInputRecovery?.(session),
         pairedCodexReconnect: this.options.resolvePairedCodexReconnect?.(session),
+        providerReconnect: this.options.resolveProviderReconnect?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
         ...(activeRun === undefined ? {} : { activeRun }),
         runtimeAttached: activeRun !== undefined,

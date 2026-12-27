@@ -18167,6 +18167,11 @@ function mapSession(
     ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
     ...(session.ordinaryInputRecovery === undefined ? {} : { ordinaryInputRecovery: session.ordinaryInputRecovery }),
     ...(session.pairedCodexReconnect === undefined ? {} : { pairedCodexReconnect: session.pairedCodexReconnect }),
+    ...(session.providerReconnect && session.providerReconnect.attempt > 0
+      && session.providerReconnect.attempt <= session.providerReconnect.maximumAttempts && {
+      providerReconnect: { attempt: session.providerReconnect.attempt, maximumAttempts: session.providerReconnect.maximumAttempts,
+        providerRestarting: session.providerReconnect.providerRestarting }
+    }),
     ...(session.ordinaryViewedAttention === undefined ? {} : { ordinaryViewedAttention: session.ordinaryViewedAttention }),
     ...(session.manualUnreadSupported ? { manualUnreadSupported: true } : {}),
     ...(session.taskSummary === "" ? {} : { summary: session.taskSummary }),

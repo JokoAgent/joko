@@ -128,6 +128,13 @@ export class DesktopDevicePeerAgentLifecycle {
     this.#lifecycle.setConnection(this.#nodeDesired);
   }
 
+  shutdown(): void {
+    this.#cancelNativeRecovery();
+    this.#desired = undefined;
+    this.#nodeDesired = undefined;
+    this.#lifecycle.shutdown();
+  }
+
   async stop(): Promise<void> {
     this.#cancelNativeRecovery();
     this.#desired = undefined;

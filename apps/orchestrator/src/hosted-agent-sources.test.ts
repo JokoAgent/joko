@@ -535,6 +535,29 @@ it("reads a completed retained workflow through the actual paired Source without
   }
 });
 
+it("grants one extra probe only to an explicit provider restart and bounds it by the original deadline", () => {
+  vi.useFakeTimers();
+  const wake = vi.fn(), changed = vi.fn(), queue = new PairedCodexQueue(wake, changed);
+  const jitter = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    let attempt = 0;
+    for (const delay of [3_000, 6_000, 12_000, 20_000, 20_000, 20_000]) {
+      expect(queue.wait("task", "original", "node", true)).toBe(true);
+      expect(queue.progress("task", "original")).toEqual({ attempt: ++attempt, maximumAttempts: 6, providerRestarting: true });
+      expect(queue.progress("task", "another")).toBeUndefined();
+      vi.advanceTimersByTime(delay);
+      expect(wake).toHaveBeenCalledTimes(attempt);
+    }
+    expect(queue.wait("task", "original", "node", true)).toBe(false);
+    expect(queue.progress("task", "original")).toBeUndefined();
+    expect(queue.wait("task", "late", "node", true, Date.now() - 179_997)).toBe(true);
+    vi.advanceTimersByTime(3);
+    expect(wake).toHaveBeenCalledTimes(7);
+    expect(queue.wait("task", "late", "node", true)).toBe(false);
+    expect(changed).toHaveBeenCalledTimes(9);
+  } finally { jitter.mockRestore(); queue.close(); vi.useRealTimers(); }
+});
+
 it("bounds paired Codex queue probes, wakes only the original device and retires superseded timers", () => {
   vi.useFakeTimers();
   const wake = vi.fn(), queue = new PairedCodexQueue(wake);

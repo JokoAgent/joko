@@ -42,6 +42,9 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const MINIMUM_HEARTBEAT_INTERVAL_MS = 10;
 const MAXIMUM_HEARTBEAT_INTERVAL_MS = 60_000;
 
+/** Sent only by the owning process on its explicit exit path. */
+export const NATIVE_PROVIDER_SHUTDOWN = Symbol("native-provider-shutdown");
+
 export interface NodeDevicePeerAgentConnection {
   readonly credentialId: string;
   readonly deviceId: string;
@@ -143,7 +146,19 @@ export async function runNodeDevicePeerAgentRoute(
   const routeController = new AbortController();
   const port = options.port ?? DEFAULT_NODE_DEVICE_PEER_AGENT_ROUTE_PORT;
   const queue = new BoundedAsyncQueue<OpenDevicePeerAgentRouteRequest>(MAXIMUM_OUTBOUND_FRAMES);
+  const workSignal = AbortSignal.any([options.signal, routeController.signal]);
+  let finalMarker: (() => void) | undefined, closeTimer: ReturnType<typeof setTimeout> | undefined;
   const abortRoute = (): void => {
+    if (options.signal.reason === NATIVE_PROVIDER_SHUTDOWN && finalMarker && !routeController.signal.aborted) {
+      try {
+        // All command and bridge authority ends synchronously. Only the
+        // already-authenticated transport can finish this final write.
+        finalMarker();
+        closeTimer = setTimeout(() => { queue.close(); routeController.abort(); }, 750);
+        closeTimer.unref();
+        return;
+      } catch { /* A closed or full route is an ordinary disconnect. */ }
+    }
     // A cancelled response may wait for its upload to finish before returning.
     // Release this owner's pending upload read before aborting its transport.
     queue.close();
@@ -224,10 +239,18 @@ export async function runNodeDevicePeerAgentRoute(
     if (first.done || first.value.payload.case !== "accepted") throw routeFailure();
     const negotiatedCapabilities = first.value.payload.value.capabilities;
     const generation = await acceptRoute(options, first.value, helloRequestId, routeController.signal);
+    if (first.value.payload.value.supportsProviderShutdown && negotiatedCapabilities.includes(DevicePeerCapabilityKind.NATIVE_AGENTS)) {
+      finalMarker = () => queue.push(create(OpenDevicePeerAgentRouteRequestSchema, {
+        targetDeviceId: options.connection.deviceId,
+        routeGeneration: generation,
+        requestId: freshRequestId(requestIds, commandRequestIds, helloRequestId, commands),
+        payload: { case: "heartbeat", value: create(DevicePeerAgentHeartbeatSchema, { providerShutdown: true }) }
+      }));
+    }
     if (options.bindTaskReply && negotiatedCapabilities.includes(DevicePeerCapabilityKind.TASK_CONTROL)) {
       const owner = createClient(DevicePeerService, createDevicePeerAgentTransport(origin, undefined, routeAuthorization, endpointPublicKey, endpoint));
       releaseReply = options.bindTaskReply(async (request, signal) => {
-        const active = AbortSignal.any([signal, routeController.signal]);
+        const active = AbortSignal.any([signal, workSignal]);
         await assertAuthority(options, active);
         try { return await owner.forwardTaskReply({ ...request, routeGeneration: generation }, { signal: active }); }
         finally { await assertAuthority(options, active); }
@@ -236,7 +259,7 @@ export async function runNodeDevicePeerAgentRoute(
     if (options.bindWorkerBridge) {
       const owner = createClient(CollaborationService, createDevicePeerAgentTransport(origin, undefined, routeAuthorization, endpointPublicKey, endpoint));
       releaseBridge = options.bindWorkerBridge(async (request, signal) => {
-        const active = AbortSignal.any([signal, routeController.signal]);
+        const active = AbortSignal.any([signal, workSignal]);
         await assertAuthority(options, active);
         try { return await owner.forwardPairedWorkerTool(request, { signal: active }); }
         finally { await assertAuthority(options, active); }
@@ -252,16 +275,20 @@ export async function runNodeDevicePeerAgentRoute(
       commandRequestIds,
       helloRequestId,
       commands,
-      signal: routeController.signal,
+      signal: workSignal,
       failRoute
     });
 
     while (!routeController.signal.aborted) {
       const next = await iterator.next();
       if (next.done) break;
+      if (workSignal.aborted) {
+        if (next.value.payload.case === "retire") break;
+        continue;
+      }
       const response = next.value;
       validateRouteEnvelope(response, options.connection.deviceId, generation);
-      await assertAuthority(options, routeController.signal);
+      await assertAuthority(options, workSignal);
 
       switch (response.payload.case) {
         case "command": {
@@ -278,7 +305,7 @@ export async function runNodeDevicePeerAgentRoute(
             requestId: response.requestId,
             generation,
             commandController,
-            routeSignal: routeController.signal,
+            routeSignal: workSignal,
             queue
           }).catch(() => failRoute()).finally(() => {
             commands.delete(response.requestId);
@@ -313,6 +340,7 @@ export async function runNodeDevicePeerAgentRoute(
         && (error.code === Code.Unauthenticated || error.code === Code.PermissionDenied)) terminalFailure = error;
     }
   } finally {
+    clearTimeout(closeTimer);
     releaseReply?.();
     releaseBridge?.();
     options.signal.removeEventListener("abort", abortRoute);

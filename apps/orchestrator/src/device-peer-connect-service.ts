@@ -512,6 +512,12 @@ async function consumeAgentInput(
       case "heartbeat":
         transport.receiveHeartbeat(request.requestId);
         dependencies.connections.fence(connection);
+        if (request.payload.value.providerShutdown) {
+          if (request.payload.value.wakeNetwork || !dependencies.owner.retireProvider(connection, toSafeGeneration(request.routeGeneration))) {
+            throw protocolViolation("The provider shutdown does not belong to an active native route.");
+          }
+          return;
+        }
         dependencies.store.touchConnection(connection.id);
         if (request.payload.value.wakeNetwork) dependencies.wake?.report(connection, request.payload.value.wakeNetwork.interfaces);
         dependencies.connections.fence(connection);
@@ -557,6 +563,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
       payload: {
         case: "accepted",
         value: create(contract.DevicePeerAgentRouteAcceptedSchema, {
+          supportsProviderShutdown: frame.capabilities.includes("native_agents"),
           capabilities: frame.capabilities.map(toProtoCapability)
         })
       }

@@ -7,7 +7,7 @@ import {
   DevicePeerRouteRegistry
 } from "@joko/device-peer";
 import { OperationalStore } from "@joko/store";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { createDevicePeerConnectService } from "./device-peer-connect-service.js";
@@ -110,6 +110,49 @@ describe("DevicePeerService Connect boundary", () => {
     )).resolves.toBeDefined();
     await downlink.next();
     await downlink.next();
+  });
+
+  it.each(["expiry", "reauthorization", "replacement", "revocation"] as const)("binds explicit provider shutdown to the original native route until %s", async mode => {
+    const fixture = setup();
+    const { owner, controller, target } = fixture;
+    const open = async (id: string) => {
+      const input = new TestInput<contract.OpenDevicePeerAgentRouteRequest>();
+      const first = hello(target.deviceId, id);
+      if (first.payload.case === "hello") first.payload.value.capabilities.push(contract.DevicePeerCapabilityKind.NATIVE_AGENTS);
+      input.push(first);
+      const output = openRoute(fixture.service, input, context(fixture.targetKey));
+      const accepted = await output.next();
+      expect(accepted.value).toMatchObject({ payload: { case: "accepted", value: { supportsProviderShutdown: true } } });
+      return { input, output };
+    };
+    const restarting = () => owner.providerRestarting(controller.deviceId, target.deviceId);
+    const { input, output } = await open("hello-1");
+    const now = performance.now(), clock = vi.spyOn(performance, "now").mockReturnValue(now);
+    try {
+      expect(restarting()).toBe(false);
+      input.push(create(contract.OpenDevicePeerAgentRouteRequestSchema, { targetDeviceId: target.deviceId,
+        routeGeneration: 1n, requestId: "native-exit", payload: { case: "heartbeat", value: { providerShutdown: true } } }));
+      expect((await output.next()).value).toMatchObject({ payload: { case: "retire" } });
+      await output.next();
+      expect(restarting()).toBe(true);
+      expect(owner.retireProvider(target, 1)).toBe(false);
+      if (mode === "expiry") {
+        clock.mockReturnValue(now + 119_999);
+        expect(restarting()).toBe(true);
+        clock.mockReturnValue(now + 120_000);
+      } else if (mode === "reauthorization") {
+        for (const inboundAllowed of [false, true]) fixture.store.setDeviceControlRelation({
+          controllerDeviceId: controller.deviceId, targetDeviceId: target.deviceId, inboundAllowed
+        });
+      } else if (mode === "replacement") {
+        const next = await open("hello-2");
+        expect(owner.retireProvider(target, 1)).toBe(false);
+        expect(owner.retireRoute({ targetDeviceId: target.deviceId, routeGeneration: 2 }, "connection_closed")).toBe(true);
+        await next.output.next();
+        await next.output.next();
+      } else fixture.connections.revoke(target.id);
+      expect(restarting()).toBe(false);
+    } finally { clock.mockRestore(); }
   });
 
   it("authenticates the exact target route and fences directory results plus heartbeat presence", async () => {

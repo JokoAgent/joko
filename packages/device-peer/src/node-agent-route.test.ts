@@ -22,6 +22,7 @@ import {
   type NodeDevicePeerAgentRoutePort,
   runNodeDevicePeerAgentRoute
 } from "./node-agent-route.js";
+import { NodeDevicePeerAgentLifecycle } from "./node-agent-lifecycle.js";
 
 vi.mock("@connectrpc/connect", async () => {
   const actual = await vi.importActual<typeof import("@connectrpc/connect")>("@connectrpc/connect");
@@ -145,6 +146,48 @@ describe("Node Device peer agent route capabilities", () => {
     })).resolves.toBeUndefined();
     expect(outbound).toHaveLength(1);
     expect(retire).toHaveBeenCalledOnce();
+  });
+
+  it.each(["shutdown", "retired", "legacy"] as const)("sends a native provider shutdown only on the accepted exit route (%s)", async mode => {
+    let active!: () => void;
+    const ready = new Promise<void>(resolve => { active = resolve; });
+    const frames: OpenDevicePeerAgentRouteRequest[] = [];
+    const execute = vi.fn(async () => {});
+    const port: NodeDevicePeerAgentRoutePort = {
+      readServerId: async () => "server-1", verifyIdentity: async () => undefined,
+      async *open(_origin, _authorization, requests) {
+        const input = requests[Symbol.asyncIterator]();
+        const hello = await requiredNext(input);
+        yield create(OpenDevicePeerAgentRouteResponseSchema, {
+          targetDeviceId: "desktop-1", routeGeneration: 7n, requestId: hello.requestId,
+          payload: { case: "accepted", value: { capabilities: [...CAPABILITIES], supportsProviderShutdown: mode !== "legacy" } }
+        });
+        active();
+        const last = await input.next();
+        if (last.done) return;
+        frames.push(last.value);
+        yield create(OpenDevicePeerAgentRouteResponseSchema, { targetDeviceId: "desktop-1", routeGeneration: 7n,
+          requestId: "late-command", payload: { case: "command", value: {} } });
+        yield create(OpenDevicePeerAgentRouteResponseSchema, { targetDeviceId: "desktop-1", routeGeneration: 7n,
+          requestId: hello.requestId, payload: { case: "retire", value: { reason: DevicePeerRetireReason.CONNECTION_RETIRED } } });
+      }
+    };
+    const lifecycle = new NodeDevicePeerAgentLifecycle({
+      createExecutor: () => ({ capabilities: CAPABILITIES, execute, retire: async () => {} }),
+      readAuthKey: async () => "A".repeat(43), readRouteAuthorization: async () => "R".repeat(43),
+      readDefaultDeviceName: () => "Desktop", isAuthorityCurrent: () => true,
+      runRoute: options => runNodeDevicePeerAgentRoute({ ...options, port })
+    });
+    try {
+      lifecycle.setConnection({ credentialId: "desktop-1", deviceId: "desktop-1", serverId: "server-1",
+        origin: "https://exit-route.example", endpointPublicKey: `ed25519:${"a".repeat(64)}`, expectedDeviceKind: DeviceKind.DESKTOP });
+      await ready;
+      if (mode === "retired") lifecycle.setConnection(undefined);
+      else lifecycle.shutdown();
+    } finally { await lifecycle.dispose(); }
+    expect(execute).not.toHaveBeenCalled();
+    expect(frames).toMatchObject(mode === "shutdown" ? [{ targetDeviceId: "desktop-1", routeGeneration: 7n,
+      payload: { case: "heartbeat", value: { providerShutdown: true } } }] : []);
   });
 
   it("finishes a cancelled route whose response waits for upload EOF and fences its late command", async () => {

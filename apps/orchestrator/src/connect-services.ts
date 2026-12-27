@@ -2241,6 +2241,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveManualUnreadSupported: session => dependencies.sessionHost.supportsManualUnread?.(session),
         resolveOrdinaryInputRecovery: session => dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
         resolvePairedCodexReconnect: session => dependencies.sessionHost.canQueueForPairedCodex?.(session),
+        resolveProviderReconnect: session => dependencies.sessionHost.providerReconnect?.(session),
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
           dependencies.sessionHost.getSessionRuntimeControl(sessionId).effective
@@ -9742,6 +9743,7 @@ function eventContext(
         manualUnreadSupported: sharedTask ? undefined : dependencies.sessionHost.supportsManualUnread?.(session),
         ordinaryInputRecovery: sharedTask ? undefined : dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
         pairedCodexReconnect: sharedTask ? undefined : dependencies.sessionHost.canQueueForPairedCodex?.(session),
+        providerReconnect: sharedTask ? undefined : dependencies.sessionHost.providerReconnect?.(session),
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
         runtimeAttached: sessionActiveRun !== undefined,
@@ -9932,6 +9934,7 @@ export function mapSession(
     manualUnreadSupported: dependencies.sessionHost.supportsManualUnread?.(session),
     ordinaryInputRecovery: dependencies.sessionHost.canRecoverOrdinaryInput?.(session),
     pairedCodexReconnect: dependencies.sessionHost.canQueueForPairedCodex?.(session),
+    providerReconnect: dependencies.sessionHost.providerReconnect?.(session),
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
     runtimeAttached: sessionActiveRun !== undefined,

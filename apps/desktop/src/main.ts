@@ -1262,7 +1262,7 @@ if (!app.requestSingleInstanceLock()) {
     desktopRemoteDesktopViewerPrewarm.cancel();
     // Route authority ends at quit admission, before renderer beforeunload can
     // delay or cancel the later managed-runtime handoff.
-    desktopDevicePeerAgentLifecycle?.setConnection(undefined);
+    desktopDevicePeerAgentLifecycle?.shutdown();
     activeDiscoveryAbort?.abort();
     sessionDragPreviewCoordinator.dispose();
     sessionDragNativeResultFence.dispose();

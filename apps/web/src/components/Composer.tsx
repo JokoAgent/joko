@@ -3247,6 +3247,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         {voice.draftError !== undefined && <p className="composer__error" role="alert">{voice.draftError}</p>}
         {voiceUpdate?.state === "done" && voice.speakerNotice && <small role="status">{voice.speakerNotice}</small>}
         {!readOnly && <ModelSourceNotice key={JSON.stringify([voiceDictionaryOwnerKey, sendRouteKey])} controller={controller} backend={backend} selection={session.model} model={session.model} pairedCodexReconnect={pairedCodexReconnect} t={t} />}
+        {!readOnly && !guest && !session.archived && session.providerReconnect && <small role="status">
+          {t(session.providerReconnect.providerRestarting ? "modelPicker.providerRestarting" : "modelPicker.providerReconnecting",
+            { attempt: session.providerReconnect.attempt, maximum: session.providerReconnect.maximumAttempts })}
+        </small>}
         {voiceUpdate !== undefined && voiceUpdate.state !== "idle" && voiceUpdate.state !== "done" && voiceUpdate.state !== "cancelled" && (
           <VoiceInputOverlay
             state={voice.phase ?? voiceUpdate.state}

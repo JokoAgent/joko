@@ -17,7 +17,7 @@ import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
 import { BROWSER_BRIDGE_PROVIDER_ID } from "./browser-tool-bridge.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
-import { PairedCodexQueue, type PairedCodexRoute } from "./paired-codex-queue.js";
+import { PairedCodexQueue, type PairedCodexRoute, type ProviderReconnectProgress } from "./paired-codex-queue.js";
 import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
 import { readEngineAccountHandoff, stageEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -1426,7 +1426,9 @@ export class SessionHost {
   readonly #providerRoutingEnabled: (backendId: string, providerId: string) => boolean;
   readonly #modelRoutingEnabled: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly #pairedCodexRoute: ((profile: SessionRuntimeProfile) => PairedCodexRoute | undefined) | undefined;
-  readonly #pairedCodexQueue = new PairedCodexQueue(id => { if (!this.#disposed) void this.drain(id); });
+  readonly #pairedCodexQueue = new PairedCodexQueue(id => { if (!this.#disposed) void this.drain(id); },
+    id => this.#notifyProviderReconnect(id));
+  readonly #groupReconnect = new Map<string, ProviderReconnectProgress>();
   readonly #modelAccessRestricted: (backendId: string) => boolean;
   readonly #sessionRuntimeFallbackContext: (backendId: string) => {
     readonly availableProviderIds: ReadonlySet<string>;
@@ -1528,6 +1530,11 @@ export class SessionHost {
         return effective?.backendId === profile.backendId && effective.providerId === profile.providerId && effective.modelId === profile.modelId ? "committed" : "unknown";
       },
       continue: (sessionId, lease, options) => this.#continueProviderGroup(sessionId, lease, options),
+      reconnecting: (sessionId, progress) => {
+        if (progress) this.#groupReconnect.set(sessionId, progress);
+        else this.#groupReconnect.delete(sessionId);
+        this.#notifyProviderReconnect(sessionId);
+      },
       status: (sessionId, state) => {
         const session = this.#store.getSession(sessionId).descriptor;
         this.#store.setSetting("session", sessionId, "provider.group-status", { format: 1, state, at: Date.now() });
@@ -14683,6 +14690,27 @@ export class SessionHost {
   }
   resumePairedCodexQueue(deviceId: string): void { this.#pairedCodexQueue.available(deviceId); }
 
+  providerReconnect(stored: StoredSession): ProviderReconnectProgress | undefined {
+    const { id, archived, deletedAt } = stored.descriptor;
+    if (this.#disposed || archived || deletedAt !== undefined) return;
+    const group = this.#groupReconnect.get(id);
+    if (group) return group;
+    const pending = this.#pairedCodexQueue.pendingItem(id);
+    if (!pending) return;
+    const item = this.nextQueueItemForDispatch(id);
+    if (!item || pending !== item.id || item.editLocked || !item.body.pairedCodexReconnect) return;
+    const route = this.#originalCodexRoute(item);
+    if (route && route.generation === undefined) return this.#pairedCodexQueue.progress(id, item.id);
+  }
+
+  #notifyProviderReconnect(sessionId: string): void {
+    if (this.#disposed) return;
+    const session = this.#store.findSession(sessionId)?.descriptor;
+    if (!session) return;
+    this.#store.appendEvent({ backendId: session.backendId, targetId: session.targetId, sessionId, generation: session.binding.generation,
+      emittedAt: Date.now(), traceId: `provider-reconnect:${sessionId}`, payload: { type: "session_changed" } });
+  }
+
   canRecoverOrdinaryInput(stored: StoredSession): boolean {
     const { id } = stored.descriptor;
     return this.isOrdinarySession(stored) && readProvisionalSession(this.#store, id) === undefined
@@ -19415,7 +19443,8 @@ export class SessionHost {
 
   async #preparePairedCodex(item: QueueItemRecord): Promise<"waiting" | "failed" | (() => boolean)> {
     const route = this.#originalCodexRoute(item);
-    if (!route) return "failed";
+    if (!route || Date.now() - item.createdAt >= 180_000) return "failed";
+    let providerRestarting = route.providerRestarting === true;
     if (route.generation !== undefined) {
       try {
         if (!await route.refresh()) return "failed";
@@ -19425,10 +19454,11 @@ export class SessionHost {
         // peer's refusal, a superseded grant or a malformed catalog cannot.
         const current = this.#originalCodexRoute(item);
         if (!current || current.generation !== undefined) return "failed";
+        providerRestarting = current.providerRestarting === true;
       }
     }
-    return !this.isSessionActive(item.sessionId) && Date.now() - item.createdAt < 120_000
-      && this.#pairedCodexQueue.wait(item.sessionId, item.id, route.targetDeviceId) ? "waiting" : "failed";
+    return !this.isSessionActive(item.sessionId) && (providerRestarting || Date.now() - item.createdAt < 120_000)
+      && this.#pairedCodexQueue.wait(item.sessionId, item.id, route.targetDeviceId, providerRestarting, item.createdAt) ? "waiting" : "failed";
   }
 
   #failPairedCodex(item: QueueItemRecord): void {

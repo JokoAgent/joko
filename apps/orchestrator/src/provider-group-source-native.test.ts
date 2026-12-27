@@ -4,7 +4,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { createPiAdapter, type PiMcpBridgeOptions } from "@joko/adapter-pi";
 import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@joko/device-peer";
@@ -15,6 +15,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { createArtifactMentionResolver } from "./artifact-mention-resolver.js";
 import { SessionHost } from "./session-host.js";
+import { toProtoSession } from "./proto-mapper.js";
 import { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import { HostedAgentSources } from "./hosted-agent-sources.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
@@ -154,7 +155,7 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
   }
   return { root, calls, nativeTrust, mcpCalls, node, pair, fail: (value: boolean) => { failA = value; }, close: async () => { for (const node of nodes.reverse()) await node.close(); model.closeAllConnections(); await new Promise<void>(resolve => model.close(() => resolve())); await rm(root, { recursive: true, force: true, maxRetries: 3 }); } };
 }
-it("holds an offline assigned Codex prompt before claim and sends once only after the same paired grant returns", { timeout: 60_000 }, async () => {
+it.each([false, true])("holds an offline assigned Codex prompt before claim and sends once only after the same paired grant returns (provider restart %s)", { timeout: 60_000 }, async restarting => {
   const f = await fixture(undefined, undefined, "A");
   try {
     const a = await f.node("A"), c = await f.node("C");
@@ -172,7 +173,8 @@ it("holds an offline assigned Codex prompt before claim and sends once only afte
     expect(allowed()).toBeUndefined();
     const send = (id: string) => c.host.enqueueInput({ operationId: id + "-prompt", sessionId: id, connection: c.connection,
       prompt: { text: "APPLICATION_INSTRUCTION_CHECK " + id, disposition: "prompt", images: [], files: [], mentions: [] } }).value;
-    expect(c.peers.retireRoute(first.lease, "connection_closed")).toBe(true);
+    expect(restarting ? c.peers.retireProvider(first.device, first.lease.routeGeneration)
+      : c.peers.retireRoute(first.lease, "connection_closed")).toBe(true);
     await c.sources.refresh(c.connection);
     expect(allowed()).toBe(true);
     const offline = vi.spyOn(c.peers, "offlineForMs");
@@ -186,9 +188,17 @@ it("holds an offline assigned Codex prompt before claim and sends once only afte
     expect(c.store.getQueueItem(original.queueItemId)).toMatchObject({ state: "accepted", attemptId: original.attemptId,
       body: { pairedCodexReconnect: expect.any(String) } });
     expect(c.store.getRun(original.runId).descriptor.state).toBe("queued");
+    const progress = () => c.host.providerReconnect(c.store.getSession(sessionId));
+    expect(progress()).toEqual({ attempt: 1, maximumAttempts: restarting ? 6 : 5, providerRestarting: restarting });
+    const snapshot = () => fromBinary(contract.SessionSchema, toBinary(contract.SessionSchema, toProtoSession(c.store.getSession(sessionId),
+      { providerReconnect: progress() })));
+    expect(snapshot().providerReconnect).toMatchObject(progress()!);
     expect(f.calls).toHaveLength(0);
     c.store.cancelQueueItem({ queueItemId: cancelled.queueItemId, traceId: "withdraw" });
+    expect(c.host.providerReconnect(c.store.getSession(withdrawn))).toBeUndefined();
     const second = await f.pair(c, a, undefined, first.device);
+    expect(progress()).toBeUndefined();
+    expect(snapshot().providerReconnect).toBeUndefined();
     await vi.waitFor(() => {
       const item = c.store.getQueueItem(original.queueItemId);
       expect(item.state, JSON.stringify(item.error)).toBe("completed");

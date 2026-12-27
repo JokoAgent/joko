@@ -2,6 +2,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { isEndpointTrustError } from "@joko/connection-transport/node";
 import type { NodeDevicePeerAgentExecutor } from "./node-agent-executor.js";
 import {
+  NATIVE_PROVIDER_SHUTDOWN,
   runNodeDevicePeerAgentRoute,
   type NodeDevicePeerAgentConnection,
   type NodeDevicePeerAgentRouteOptions
@@ -108,6 +109,15 @@ export class NodeDevicePeerAgentLifecycle {
 
   /** Reconcile the single ready managed Connection, or retire it immediately. */
   setConnection(connection: NodeDevicePeerAgentConnection | undefined): void {
+    this.#replace(connection);
+  }
+
+  /** The application is exiting. Credential changes and manual stops use setConnection. */
+  shutdown(): void {
+    this.#replace(undefined, NATIVE_PROVIDER_SHUTDOWN);
+  }
+
+  #replace(connection: NodeDevicePeerAgentConnection | undefined, reason?: symbol): void {
     if (this.#disposed && connection !== undefined) {
       throw new Error("Device peer agent lifecycle is disposed.");
     }
@@ -119,7 +129,7 @@ export class NodeDevicePeerAgentLifecycle {
       this.#revision += 1;
       const active = this.#active;
       if (active !== undefined) {
-        active.controller.abort();
+        active.controller.abort(reason);
         void retireAttempt(active);
       }
       this.#backoff?.controller.abort();

@@ -174,6 +174,7 @@ export class ServiceDevicePeerAgent {
 
   async close(): Promise<void> {
     if (!this.#closed) {
+      this.#lifecycle.shutdown();
       this.#closed = true;
       this.#started = false;
     }

@@ -90,9 +90,35 @@ export class DevicePeerOwner {
   readonly #routes: DevicePeerRouteRegistry;
   readonly #available = new Set<(deviceId: string) => void>();
   readonly #offlineSince = new Map<string, number>();
+  readonly #providerShutdown = new Map<string, { connectionId: string; connectionRevision: bigint; revision: bigint; at: number }>();
   offlineForMs(deviceId: string): number | undefined {
     const since = this.#offlineSince.get(deviceId);
     return since === undefined ? undefined : performance.now() - since;
+  }
+  /** Only a final frame from the current native route extends a reconnect wait. */
+  retireProvider(connection: ConnectionRecord, generation: number): boolean {
+    const current = this.#currentConnection(connection), route = this.#routes.getRoute(current.deviceId);
+    if (!route || route.routeGeneration !== generation || !route.capabilities.includes("native_agents")) return false;
+    const revision = this.#store.readRevision();
+    if (!this.retireRoute(route, "connection_closed") || this.#routes.getRoute(current.deviceId)) return false;
+    this.#providerShutdown.set(current.deviceId, { connectionId: current.id, connectionRevision: current.revision, revision, at: performance.now() });
+    if (this.#providerShutdown.size > 256) this.#providerShutdown.delete(this.#providerShutdown.keys().next().value!);
+    return true;
+  }
+
+  providerRestarting(controllerDeviceId: string, targetDeviceId: string): boolean {
+    const notice = this.#providerShutdown.get(targetDeviceId);
+    if (!notice) return false;
+    if (performance.now() - notice.at >= 120_000) {
+      this.#providerShutdown.delete(targetDeviceId);
+      return false;
+    }
+    try {
+      const { controller, target, relation } = originalDeviceControlRelation(this.#store, controllerDeviceId, targetDeviceId);
+      const connection = this.#store.getConnection(notice.connectionId);
+      return connection.state === "active" && connection.revision === notice.connectionRevision && connection.deviceId === target.id
+        && controller.revision <= notice.revision && target.revision <= notice.revision && relation.revision <= notice.revision;
+    } catch { return false; }
   }
   readonly #localDesktopChanged = new Set<() => void>();
   readonly #localDesktopHostConnection: ((connection: ConnectionRecord) => boolean) | undefined;
@@ -128,6 +154,7 @@ export class DevicePeerOwner {
       if (hadLocalDesktop || proof) for (const listener of this.#localDesktopChanged) listener();
     }
     if (!options.deferredActivation) {
+      this.#providerShutdown.delete(device.id);
       this.#offlineSince.delete(device.id);
       for (const listener of this.#available) listener(device.id);
     }
@@ -211,6 +238,7 @@ export class DevicePeerOwner {
 
   activateRoute(identity: Pick<DevicePeerRouteLease, "targetDeviceId" | "routeGeneration">): DevicePeerRouteLease {
     const lease = this.#routes.activateRoute(identity);
+    this.#providerShutdown.delete(identity.targetDeviceId);
     this.#offlineSince.delete(identity.targetDeviceId);
     const proof = this.#pendingLocalDesktopRoutes.get(identity.targetDeviceId);
     this.#pendingLocalDesktopRoutes.delete(identity.targetDeviceId);
@@ -588,6 +616,7 @@ export class DevicePeerOwner {
 
   shutdown(): void {
     this.#routes.shutdown();
+    this.#providerShutdown.clear();
     this.#localDesktopRoutes.clear();
     this.#pendingLocalDesktopRoutes.clear();
   }

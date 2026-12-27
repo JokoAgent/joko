@@ -249,6 +249,22 @@ describe("Composer model authorization", () => {
     expect(view.send().disabled).toBe(false);
   });
 
+  it("shows provider restart and ordinary reconnect progress without granting send access", async () => {
+    const view = await mount();
+    const source = { kind: "device" as const, nativeAdapterKind: "codex", displayName: "Original", nodeId: "node",
+      nodeName: "Computer", groupMemberCount: 0, grouped: false };
+    const assigned = { ...session, model: { ...model, source, available: false } };
+    const unavailable = { ...backend, health: "unavailable" as const };
+    for (const providerRestarting of [true, false]) {
+      const maximumAttempts = providerRestarting ? 6 : 5;
+      await view.render([provider], { ...assigned, providerReconnect: { attempt: maximumAttempts, maximumAttempts, providerRestarting } }, unavailable);
+      expect(view.send().disabled).toBe(true);
+      expect(view.host.textContent).toContain(providerRestarting ? "modelPicker.providerRestarting" : "modelPicker.providerReconnecting");
+    }
+    await view.render([provider], assigned, unavailable);
+    expect(view.host.textContent).not.toContain("modelPicker.providerReconnecting");
+  });
+
   it("queues only an assigned offline Codex prompt with current owner permission", async () => {
     const rebalance = vi.fn(), view = await mount(undefined, rebalance);
     const source = { kind: "device" as const, nativeAdapterKind: "codex", displayName: "Original", nodeId: "node",

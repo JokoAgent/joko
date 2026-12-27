@@ -467,6 +467,14 @@ message Session {
   // A direct owner prompt may stay queued for the original paired Codex.
   // Never authorizes steering, model selection or dispatch without a live grant.
   optional bool paired_codex_reconnect = 52;
+  // Current owner-side wait only. Does not grant access to the provider.
+  ProviderReconnectProgress provider_reconnect = 53;
+}
+
+message ProviderReconnectProgress {
+  uint32 attempt = 1;
+  uint32 maximum_attempts = 2;
+  bool provider_restarting = 3;
 }
 
 // Owner-only creation facts. Older services may omit them. No parent task,

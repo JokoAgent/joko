@@ -281,10 +281,15 @@ message DevicePeerWakeNetwork {
 // network metadata does not advance Device, relation, or route revisions.
 message DevicePeerAgentHeartbeat {
   DevicePeerWakeNetwork wake_network = 1;
+  // Final marker on this authenticated route when the native provider exits.
+  // A missing heartbeat or an interrupted transport never implies shutdown.
+  bool provider_shutdown = 2;
 }
 
 message DevicePeerAgentRouteAccepted {
   repeated DevicePeerCapabilityKind capabilities = 1;
+  // The receiving service can retire this exact route on the final marker.
+  bool supports_provider_shutdown = 2;
 }
 
 // First frame on the split-route upstream. The enclosing target, generation,
