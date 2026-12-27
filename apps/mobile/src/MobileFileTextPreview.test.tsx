@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mobileTextDocument } from "./mobile-text-pages";
 import { MobileFileTextPreview } from "./MobileFileTextPreview";
 import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import type { MobileClient } from "./mobile-client";
@@ -589,6 +590,52 @@ describe("native file reading", () => {
     await click("Previous page");
     expect(native.web?.source.html).toContain(childHtml);
     await act(async () => { root.unmount(); });
+  });
+
+  it("searches all pages, keeps absolute line numbers and retires a late copy after turning the page", async () => {
+    const bytes = new TextEncoder().encode("hit\n" + ("x".repeat(1_023) + "\n").repeat(1_024) + "HIT😀");
+    const documentText = await mobileTextDocument(bytes, new AbortController().signal);
+    const preview = { ...base, ...documentText, byteSize: BigInt(bytes.length) };
+    const host = document.createElement("div"); const root = createRoot(host);
+    const press = async (label: string) => { await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click(); }); };
+    let finish!: (value: "copied") => void;
+    const copyPage = vi.fn((_page: number, _signal: AbortSignal) => new Promise<"copied">(resolve => { finish = resolve; }));
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en", copyPage })));
+      expect(host.textContent).toContain("1 / 16");
+      await press("Next page");
+      expect(host.querySelector('[data-selectable="false"]')?.textContent).toBe("66");
+      await press("Copy this page");
+      expect(copyPage).toHaveBeenLastCalledWith(1, expect.any(AbortSignal));
+      await press("Previous page");
+      expect(copyPage.mock.calls[0]![1].aborted).toBe(true);
+      await act(async () => finish("copied"));
+      expect(host.textContent).not.toContain("Copied page");
+      await press("Find");
+      await act(async () => native.address!.onChangeText("x"));
+      await act(async () => vi.advanceTimersByTimeAsync(250));
+      expect(host.textContent).toContain("1/200+");
+      await act(async () => native.address!.onChangeText("hit"));
+      await act(async () => vi.advanceTimersByTimeAsync(250));
+      expect(host.textContent).toContain("1/2");
+      await press("Previous match");
+      expect(host.textContent).toContain("16 / 16");
+      expect(native.list!.data.at(-1)).toBe("HIT😀");
+      await press("Copy this page");
+      await act(async () => finish("copied"));
+      expect(host.textContent).toContain("Copied page 16 of 16.");
+      await act(async () => vi.advanceTimersByTimeAsync(2_400));
+      expect(host.textContent).not.toContain("Copied page");
+      await press("Next match");
+      expect(host.textContent).toContain("1 / 16");
+      await act(async () => native.address!.onChangeText("HIT😀"));
+      await act(async () => root.render(createElement(MobileFileTextPreview, {
+        preview: { ...base, text: "new", revisionKey: "new" }, colors, locale: "en" })));
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      expect(native.list!.data).toEqual(["new"]);
+      expect(host.querySelector("input")).toBeNull();
+    } finally { await act(async () => root.unmount()); vi.useRealTimers(); }
   });
 
   it("finds distant rows in both directions and keeps the selected match as wrap and numbers change", async () => {

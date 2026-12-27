@@ -110,15 +110,20 @@ describe("mobile Timeline preview artifacts", () => {
       artifactBlock("archive.zip", "application/zip", "Archive"),
       artifactBlock("empty.txt", "text/plain", "Empty", { byteSize: 0n }),
       artifactBlock("large.pdf", "application/pdf", "Large", { byteSize: 33_554_433n }),
-      artifactBlock("large.html", "text/html", "Large page", { byteSize: 2_097_153n })
+      artifactBlock("large.html", "text/html", "Large page", { byteSize: 2_097_153n }),
+      artifactBlock("oversized.txt", "text/plain", "Too large", { byteSize: 33_554_433n })
     ]);
     expect(mobileTimelineArtifacts(event)).toMatchObject([
       { source: { kind: "timeline", contentIndex: 0 }, title: "Archive", mediaType: "application/zip" },
       { source: { kind: "timeline", contentIndex: 1 }, title: "Empty", mediaType: "text/plain" },
       { source: { kind: "timeline", contentIndex: 2 }, title: "Large", mediaType: "application/pdf" },
-      { source: { kind: "timeline", contentIndex: 3 }, title: "Large page", mediaType: "text/html" }
+      { source: { kind: "timeline", contentIndex: 3 }, title: "Large page", mediaType: "text/html" },
+      { source: { kind: "timeline", contentIndex: 4 }, title: "Too large", mediaType: "text/plain" }
     ]);
-    expect(mobileTimelinePreviewArtifacts(event)).toMatchObject([{ title: "Empty", previewKind: "text", byteSize: 0n }]);
+    expect(mobileTimelinePreviewArtifacts(event)).toMatchObject([
+      { title: "Empty", previewKind: "text", byteSize: 0n },
+      { title: "Large page", previewKind: "text", byteSize: 2_097_153n }
+    ]);
     const selected = mobileTimelineArtifacts(event)[0]!;
     expect(resolveMobileTimelineArtifact([event], selected)?.blob.fileName).toBe("archive.zip");
   });

@@ -1,3 +1,5 @@
+import { mobileTextDocument } from "./mobile-text-pages";
+import type { MobileFilesClipboardLease } from "./mobile-files-clipboard";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { PartnerGroupAttachmentCategory, type PartnerGroupApi, type PartnerGroupAttachment, type PartnerGroupMessage, type PartnerGroupSummary, type BlobRef, type ImageThumbnail } from "@joko/contracts";
@@ -62,7 +64,9 @@ export function createMobileGroupMedia(input: {
       || source.mediaType !== blob.mediaType) throw new Error("The authorized group attachment changed.");
     await input.fileShare.perform({ source, signal, assertCurrent, onDispatch });
   };
+  const textOwners = new WeakMap<MobileGroupFilePreview, Source>();
   const releaseMediaFile = async (preview: MobileGroupFilePreview): Promise<void> => {
+    textOwners.delete(preview);
     if (preview.kind === "pdf") await input.pdfPreview?.files.remove(preview.pdf);
     else if (preview.kind === "media") await input.mediaPreview?.files.remove(preview.media);
     else if (preview.kind === "model") await input.modelPreview?.files.remove(preview.model);
@@ -92,13 +96,27 @@ export function createMobileGroupMedia(input: {
           throw error;
         }
       }
-      const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      if (decoded.includes("\0")) return { kind: "unsupported" };
+      if (bytes.includes(0)) return { kind: "unsupported" };
+      const document = await mobileTextDocument(bytes, signal);
       await revalidate(source, signal);
-      return { kind: "text", title: attachment.name, fileName: attachment.name, sourceLabel: group.name,
+      const preview: MobileGroupFilePreview = { kind: "text", title: attachment.name, fileName: attachment.name, sourceLabel: group.name,
         mediaType: normalizeMediaType(blob.mediaType), byteSize: blob.byteSize, revisionKey: blob.sha256Hex,
-        text: decoded, languageId: "", startByte: 0n, endByte: blob.byteSize, truncated: false,
-        totalLines: decoded === "" ? 0 : decoded.split(/\r?\n/gu).length };
+        ...document, languageId: "", startByte: 0n };
+      if (document.pages) textOwners.set(preview, source);
+      return preview;
+    },
+    prepareMediaTextPage: async (preview: MobileGroupFilePreview, page: number, signal: AbortSignal): Promise<MobileFilesClipboardLease> => {
+      const owner = textOwners.get(preview);
+      if (!owner || preview.kind !== "text" || !preview.pages) throw new Error("The group text was closed.");
+      const text = preview.pages.read(page).text;
+      const assertCurrent = (effect?: AbortSignal) => {
+        signal.throwIfAborted(); effect?.throwIfAborted(); input.current(signal);
+        if (textOwners.get(preview) !== owner) throw new Error("The group text was closed.");
+      };
+      const blob = await revalidate(owner, signal);
+      assertCurrent();
+      if (blob.sha256Hex !== preview.revisionKey) throw new Error("The group text changed.");
+      return { kind: "source", text, assertCurrent };
     },
     releaseMediaFile,
     shareMediaFile: async (group: PartnerGroupSummary, message: PartnerGroupMessage, attachment: PartnerGroupAttachment, signal: AbortSignal) => {

@@ -52,7 +52,7 @@ export function mobileTimelineArtifacts(event: Event): readonly MobileTimelineAr
         blob.blobId, blob.fileName, mediaType, blob.byteSize.toString(10), blob.sha256Hex,
         mobileAudioMetadataSourceKey(content.audioMetadata)
       ]),
-      ...(previewKind && blob.byteSize <= (previewKind === "text" ? 2_097_152n : BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) ? { previewKind } : {})
+      ...(previewKind && blob.byteSize <= BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES) ? { previewKind } : {})
     }];
   });
 }

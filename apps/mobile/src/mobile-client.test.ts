@@ -18804,6 +18804,59 @@ describe("native current-task Files ownership", () => {
     expect(app.state.files.preview).toMatchObject({ kind: "text", text: "a: yes", mediaType: "application/yaml", languageId: "yaml" });
   });
 
+  it("pages a large Workspace text from one complete revision and rechecks the exact page before copying", async () => {
+    const network = fakeNetwork(); configureFiles(network, handoffSnapshot);
+    const bytes = new TextEncoder().encode("start\r\n" + "z".repeat(2_100_000) + "\r\nend😀");
+    const digest = sha256Hex(bytes);
+    const observed = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "notes.txt", displayName: "notes.txt",
+      mediaType: "text/plain", kind: FileKind.REGULAR, revision: { opaqueRevision: "file-r1", byteSize: BigInt(bytes.length) } });
+    const entry = create(WorkspaceEntrySchema, { ...observed, revision: { ...observed.revision!, sha256Hex: digest,
+      opaqueRevision: "sha256:" + digest + ":" + bytes.length } });
+    const blob = create(BlobRefSchema, { blobId: "large-workspace", fileName: "notes.txt", mediaType: "text/plain", byteSize: BigInt(bytes.length), sha256Hex: digest });
+    vi.mocked(network.listWorkspaceDirectory).mockResolvedValue({ entries: [observed], revision: "directory-r1" });
+    vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry: observed, truncated: true,
+      content: { case: "text", value: { utf8Text: "start\r\n", startByte: 0n, endByte: 7n, totalLines: 2 } } }));
+    vi.mocked(network.materializeWorkspaceFileBlob).mockResolvedValue({ entry, blob });
+    vi.mocked(network.downloadBlob).mockResolvedValue({ bytes, mediaType: blob.mediaType });
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start(); await app.openFiles(); await app.openFilesPreviewPager({ kind: "workspace-entry", entry: observed });
+    const preview = app.state.files.preview;
+    expect(preview).toMatchObject({ kind: "text", totalLines: 3, workspaceEntry: entry });
+    if (preview?.kind !== "text" || !preview.pages) throw new Error("Missing full text");
+    expect(network.materializeWorkspaceFileBlob).toHaveBeenCalledWith(credential, "workspace", "notes.txt", observed.revision, expect.any(AbortSignal));
+    const signal = new AbortController().signal;
+    await expect(app.prepareFileTextSourceCopy(preview, signal)).rejects.toThrow("page");
+    const last = preview.pages.count - 1;
+    const lease = await app.prepareFileTextSourceCopy(preview, signal, last);
+    expect(lease.text).toBe("z".repeat(2_100_007 - 32 * 65_536) + "\r\nend😀");
+    expect(network.materializeWorkspaceFileBlob).toHaveBeenLastCalledWith(credential, "workspace", "notes.txt", entry.revision, expect.any(AbortSignal));
+    expect(network.downloadBlob).toHaveBeenCalledOnce();
+    vi.mocked(network.materializeWorkspaceFileBlob).mockResolvedValueOnce({ entry, blob: { ...blob, sha256Hex: "0".repeat(64) } });
+    await expect(app.prepareFileTextSourceCopy(preview, signal, last)).rejects.toThrow("changed");
+    app.closeFilesPreview();
+    expect(() => lease.assertCurrent()).toThrow();
+  });
+
+  it("pages a large Generated file and refuses modified downloads even with the same byte count", async () => {
+    const network = fakeNetwork(); configureFiles(network);
+    const bytes = new TextEncoder().encode("a".repeat(2_100_000) + "\nend");
+    const source = create(ArtifactSchema, { ...artifact, blob: { ...artifact.blob!, byteSize: BigInt(bytes.length), sha256Hex: sha256Hex(bytes) } });
+    vi.mocked(network.listSessionArtifacts).mockResolvedValue({ artifacts: [source], revision: "artifacts-text" });
+    vi.mocked(network.downloadBlob).mockResolvedValue({ bytes, mediaType: "text/plain" });
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start(); await app.openFiles(); app.openGeneratedFiles();
+    await app.previewArtifact(app.state.files.artifacts[0]!);
+    const preview = app.state.files.preview;
+    if (preview?.kind !== "text" || !preview.pages) throw new Error("Missing Generated pages.");
+    expect(preview.pages.count).toBe(33);
+    const copied = await app.prepareFileTextSourceCopy(preview, new AbortController().signal, 32);
+    expect(copied.text.endsWith("\nend")).toBe(true);
+    bytes[0] = 98;
+    await app.previewArtifact(app.state.files.artifacts[0]!);
+    expect(app.state.files.preview).toMatchObject({ kind: "error" });
+    expect(() => copied.assertCurrent()).toThrow();
+  });
+
   it.each(["main.zig", "events.jsonl", "movie.srt", "Gemfile", ".gitignore", ".env", "production.env.local", "layout.xhtml"])
   ("reads and source-copies a canonical Generated text filename %s while retaining its declared MIME", async (fileName) => {
     const network = fakeNetwork();
@@ -18812,7 +18865,7 @@ describe("native current-task Files ownership", () => {
     const bytes = new TextEncoder().encode(text);
     const source = create(ArtifactSchema, {
       ...artifact, title: fileName,
-      blob: { ...artifact.blob!, fileName, mediaType: "application/octet-stream", byteSize: BigInt(bytes.length) }
+      blob: { ...artifact.blob!, fileName, mediaType: "application/octet-stream", byteSize: BigInt(bytes.length), sha256Hex: sha256Hex(bytes) }
     });
     vi.mocked(network.listSessionArtifacts).mockResolvedValue({ artifacts: [source], revision: "artifacts-text" });
     vi.mocked(network.downloadBlob).mockResolvedValue({ bytes, mediaType: "application/octet-stream" });
@@ -18831,7 +18884,7 @@ describe("native current-task Files ownership", () => {
   ("rejects invalid canonical Generated text bytes without exposing a text preview", async (bytes) => {
     const network = fakeNetwork(); configureFiles(network);
     const source = create(ArtifactSchema, { ...artifact, blob: {
-      ...artifact.blob!, fileName: "main.zig", mediaType: "application/octet-stream", byteSize: BigInt(bytes.length)
+      ...artifact.blob!, fileName: "main.zig", mediaType: "application/octet-stream", byteSize: BigInt(bytes.length), sha256Hex: sha256Hex(bytes)
     } });
     vi.mocked(network.listSessionArtifacts).mockResolvedValue({ artifacts: [source], revision: "artifacts-text" });
     vi.mocked(network.downloadBlob).mockResolvedValue({ bytes, mediaType: "application/octet-stream" });
@@ -21096,6 +21149,8 @@ describe("native current-task Files ownership", () => {
     "keeps the current Files window on unrelated changes and RESYNC, then retires it on %s", async (kind) => {
       const network = fakeNetwork();
       configureFiles(network);
+      const report = create(ArtifactSchema, { ...artifact, blob: { ...artifact.blob!, sha256Hex: sha256Hex(new TextEncoder().encode("report")) } });
+      vi.mocked(network.listSessionArtifacts).mockResolvedValue({ artifacts: [report], revision: "artifacts-1" });
       const file = create(WorkspaceEntrySchema, { ...readme, relativePath: "docs/a.txt", displayName: "a.txt", mediaType: "text/plain" });
       vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, path) => ({
         entries: path === "docs" ? [file] : [sourceDirectory], revision: `directory:${path}`

@@ -1,6 +1,12 @@
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 
+const pageLabels = {
+  "files.preview.nextPage": "Next page", "files.preview.previousPage": "Previous page",
+  "files.preview.copyPage": "Copy this page", "files.preview.copiedPage": "Copied page {page} of {count}."
+} as const;
+
 const en = {
+  ...pageLabels,
     "files.preview.rendered": "Rendered",
     "files.preview.source": "Source",
     "files.preview.fileQuote": "Quote from File", "files.preview.quoteSelection": "Add to conversation",
@@ -36,6 +42,8 @@ type Catalog = { readonly [K in keyof typeof en]: string };
 export const mobileFilesMessages: Readonly<Record<MobileSupportedLocale, Catalog>> = {
   en,
   "zh-CN": {
+    "files.preview.nextPage": "下一页", "files.preview.previousPage": "上一页",
+    "files.preview.copyPage": "复制当前页", "files.preview.copiedPage": "已复制第 {page} 页，共 {count} 页。",
     "files.preview.rendered": "渲染",
     "files.preview.source": "源码",
     "files.preview.fileQuote": "文件引文", "files.preview.quoteSelection": "添加到对话",
@@ -67,6 +75,7 @@ export const mobileFilesMessages: Readonly<Record<MobileSupportedLocale, Catalog
     "files.presentation.preferenceError": "无法读取或保存显示偏好，请重试。"
   },
   "zh-TW": {
+    ...pageLabels,
     "files.preview.rendered": "呈現",
     "files.preview.source": "原始碼",
     "files.preview.fileQuote": "檔案引文", "files.preview.quoteSelection": "加入對話",
@@ -98,6 +107,7 @@ export const mobileFilesMessages: Readonly<Record<MobileSupportedLocale, Catalog
     "files.presentation.preferenceError": "無法讀取或儲存顯示偏好，請重試。"
   },
   ja: {
+    ...pageLabels,
     "files.preview.rendered": "表示",
     "files.preview.source": "ソース",
     "files.preview.fileQuote": "ファイルからの引用", "files.preview.quoteSelection": "会話に追加",
@@ -129,6 +139,7 @@ export const mobileFilesMessages: Readonly<Record<MobileSupportedLocale, Catalog
     "files.presentation.preferenceError": "表示設定を読み込む、または保存することができませんでした。もう一度お試しください。"
   },
   ko: {
+    ...pageLabels,
     "files.preview.rendered": "렌더링",
     "files.preview.source": "소스",
     "files.preview.fileQuote": "파일 인용", "files.preview.quoteSelection": "대화에 추가",

@@ -409,7 +409,8 @@ import { MobileExtensionsScreen } from "./MobileExtensionsScreen";
 import { MobileFilesToolbar } from "./MobileFilesToolbar";
 import { MobileFilesBrowser } from "./MobileFilesBrowser";
 import { mobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
-import { MobileFilesClipboard, type MobileFilesClipboardLease, type MobileFilesClipboardResult } from "./mobile-files-clipboard";
+import type { MobileFilesClipboardLease, MobileFilesClipboardResult } from "./mobile-files-clipboard";
+import { filesClipboard } from "./mobile-files-native-clipboard";
 import type { MobileFilesPreferences } from "./mobile-files-presentation";
 import { MobileSettingsScreen, PiReleaseForComputer } from "./MobileSettingsScreen";
 import { MobileDeviceTerminalScreen } from "./MobileDeviceTerminalScreen";
@@ -9968,7 +9969,6 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   </View>;
 }
 
-const filesClipboard = new MobileFilesClipboard((text) => Clipboard.setStringAsync(text));
 const filesClipboardMessages = { copied: "files.presentation.copied", failed: "files.presentation.copyFailed", unknown: "files.presentation.copyUnknown", busy: "files.presentation.copyBusy" } as const;
 
 export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSource }: ScreenProps & {
@@ -10540,7 +10540,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
               language: preview.languageId || mobileMessage(locale, "preview.plainText"),
               lines: preview.totalLines,
               start: preview.startByte.toString(10),
-              end: preview.endByte.toString(10)
+              end: (preview.pages ? preview.byteSize : preview.endByte).toString(10)
             })}
           </Text>}
           {preview.kind === "media" && <Text accessibilityRole={mediaStatus?.state === "error" ? "alert" : "text"}
@@ -10632,6 +10632,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           : preview.kind === "text" ? <MobileFileTextPreview key={preview.revisionKey + "/" + preview.focusLine + "/" + preview.focusColumn}
             preview={preview} locale={locale} colors={colors} client={client} onViewChange={onTextViewChange}
             themePreference={mobileThemePreferences?.snapshot?.preference ?? "system"}
+            copyPage={async (index, signal) => filesClipboard.copy(await client.prepareFileTextSourceCopy(preview, signal, index), signal)}
             workspaceHtmlNavigation={workspaceHtmlNavigation} actions={{ ...textActions, busy: blocked || !textActions.available }} />
           : <View style={styles.previewMessage}>
             <Text accessibilityRole="alert" style={[styles.label, { color: preview.kind === "error" ? colors.negative : colors.ink }]}>

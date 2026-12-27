@@ -120,6 +120,7 @@ import {
 import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, parseMobileNativeIntent } from "./mobile-native-intent";
 import { awaitMobileMarkdownResourceRead, MobileMarkdownResourceReader, type MobileMarkdownResourceContext, type MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { normalizeMobileFileText } from "./mobile-file-text-source";
+import { inlineMobileTextBytes, mobileTextDocument } from "./mobile-text-pages";
 import { MobileFileHtmlReader, type MobileFileHtmlContext, type MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
 import { isMobileHtmlDocumentPath, mobileFileHtmlComplete } from "./mobile-file-html";
 import { HtmlResourceBudgetError } from "./mobile-file-html-resources";
@@ -9577,16 +9578,10 @@ export class MobileClient {
           preview = { ...base, kind: "model", ...stagedModel };
         }
       } else if (isTextFilePreviewMetadata(mediaType, blob.fileName)) {
-        if (blob.byteSize > 2_097_152n) {
-          preview = { ...base, kind: "unsupported",
-            reason: `This text file is ${blob.byteSize.toString(10)} bytes and exceeds the 2097152-byte text preview window.` };
-        } else {
-          const download = await this.network.downloadBlob(context.credential, blob, controller.signal);
-          const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(download.bytes);
-          if (text.includes("\0")) throw new Error("The Generated text file contains binary data.");
-          preview = { ...base, kind: "text", text, languageId: "", startByte: 0n,
-            endByte: blob.byteSize, totalLines: text === "" ? 0 : text.split(/\r?\n/gu).length, truncated: false };
-        }
+        const download = await this.network.downloadBlob(context.credential, blob, controller.signal);
+        if (normalizeMediaType(download.mediaType) !== mediaType || BigInt(download.bytes.length) !== blob.byteSize
+          || bytesToHex(sha256(download.bytes)) !== blob.sha256Hex) throw new Error("The Generated text bytes changed.");
+        preview = { ...base, kind: "text", languageId: "", startByte: 0n, ...await mobileTextDocument(download.bytes, controller.signal) };
       } else if (mobileMediaPreviewKind(mediaType)) {
         if (!this.mediaPreviewFiles) {
           preview = { ...base, kind: "unsupported", reason: "Audio/video preview is unavailable on this mobile runtime." };
@@ -9750,10 +9745,7 @@ export class MobileClient {
         if (BigInt(download.bytes.byteLength) !== source.blob.byteSize || bytesToHex(sha256(download.bytes)) !== source.blob.sha256Hex) {
           throw new Error("The Timeline text bytes do not match their canonical Blob.");
         }
-        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(download.bytes);
-        if (text.includes("\0")) throw new Error("The Timeline text file contains binary data.");
-        preview = { ...base, kind: "text", text, languageId: "", startByte: 0n,
-          endByte: source.blob.byteSize, totalLines: text === "" ? 0 : text.split(/\r?\n/gu).length, truncated: false };
+        preview = { ...base, kind: "text", languageId: "", startByte: 0n, ...await mobileTextDocument(download.bytes, controller.signal) };
       } else if (source.artifact.previewKind === "media") {
         if (!this.mediaPreviewFiles) throw new Error("Audio/video preview is unavailable on this mobile runtime.");
         stagedMedia = await this.mediaPreviewFiles.stage(
@@ -10022,12 +10014,14 @@ export class MobileClient {
     }
   }
 
-  async prepareFileTextSourceCopy(preview: Extract<MobileFilePreview, { kind: "text" }>, signal: AbortSignal): Promise<MobileFilesClipboardLease> {
+  async prepareFileTextSourceCopy(preview: Extract<MobileFilePreview, { kind: "text" }>, signal: AbortSignal, page?: number): Promise<MobileFilesClipboardLease> {
+    if ((page !== undefined) !== !!preview.pages) throw new Error("Choose the current text page.");
+    const text = page === undefined ? preview.text : preview.pages!.read(page).text;
     const source = this.#fileTextActionSource(preview, "copy");
     source.assertCurrent(signal);
     await this.#readFilesPager(() => source.revalidate(signal), signal);
     source.assertCurrent(signal);
-    return { kind: "source", text: preview.text, assertCurrent: (effectSignal) => { signal.throwIfAborted(); source.assertCurrent(effectSignal); } };
+    return { kind: "source", text, assertCurrent: (effectSignal) => { signal.throwIfAborted(); source.assertCurrent(effectSignal); } };
   }
 
   async addFileTextQuoteToComposer(preview: Extract<MobileFilePreview, { kind: "text" }>, selectedText: string, signal: AbortSignal): Promise<void> {
@@ -10126,6 +10120,16 @@ export class MobileClient {
     const entry = preview.workspaceEntry;
     if (!entry?.revision || entry.kind !== FileKind.REGULAR || entry.relativePath !== preview.workspacePath) {
       throw new Error("The file text has no current canonical source.");
+    }
+    if (preview.pages) {
+      const current = await this.#readWorkspacePreviewSource(credential, preview, signal, () =>
+        this.network.materializeWorkspaceFileBlob(credential, entry.workspaceId, entry.relativePath, entry.revision!, signal));
+      assertCurrent();
+      if (!sameFilesWorkspaceEntry(current.entry, entry) || current.blob.sha256Hex !== entry.revision.sha256Hex
+        || current.blob.byteSize !== entry.revision.byteSize || normalizeMediaType(current.blob.mediaType) !== normalizeMediaType(preview.mediaType)) {
+        throw new Error("The canonical Workspace text bytes changed.");
+      }
+      return;
     }
     const read = await this.#readWorkspacePreviewSource(credential, preview, signal, () =>
       this.network.readWorkspaceFile(credential, entry.workspaceId, entry.relativePath, entry.revision!, signal));
@@ -20753,13 +20757,40 @@ export class MobileClient {
     };
     if (preview.content.case === "text") {
       const text = preview.content.value;
-      const visibleBytes = BigInt(new TextEncoder().encode(text.utf8Text).byteLength);
+      const prefix = new TextEncoder().encode(text.utf8Text);
+      const visibleBytes = BigInt(prefix.byteLength);
       if (!isTextMediaType(mediaType) || text.startByte !== 0n || text.endByte < text.startByte
         || text.endByte > revision.byteSize || !Number.isSafeInteger(text.totalLines) || text.totalLines < 0) {
         throw new Error("The Joko node returned invalid text preview metadata.");
       }
       if (visibleBytes !== text.endByte - text.startByte) {
         throw new Error("The Joko node returned a text preview with a mismatched byte window.");
+      }
+      if (revision.byteSize > BigInt(inlineMobileTextBytes) && revision.byteSize <= BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) {
+        let owner = entry;
+        let bytes: Uint8Array;
+        if (preview.truncated) {
+          const file = await this.network.materializeWorkspaceFileBlob(context.credential, entry.workspaceId, entry.relativePath, revision, signal);
+          signal.throwIfAborted();
+          owner = file.entry;
+          if (!owner.revision || !workspaceComposerRevisionMatches(revision, owner.revision)
+            || owner.workspaceId !== entry.workspaceId || owner.relativePath !== entry.relativePath || owner.kind !== FileKind.REGULAR
+            || normalizeMediaType(owner.mediaType) !== mediaType || normalizeMediaType(file.blob.mediaType) !== mediaType
+            || file.blob.fileName !== base.fileName || file.blob.byteSize !== revision.byteSize || file.blob.sha256Hex !== owner.revision.sha256Hex) {
+            throw new Error("The Workspace text revision changed before paging.");
+          }
+          const download = await this.network.downloadBlob(context.credential, file.blob, signal);
+          signal.throwIfAborted();
+          bytes = download.bytes;
+          if (normalizeMediaType(download.mediaType) !== mediaType || !prefix.every((byte, i) => byte === bytes[i])) {
+            throw new Error("The Workspace text prefix changed before paging.");
+          }
+        } else bytes = prefix;
+        if (!owner.revision || BigInt(bytes.length) !== revision.byteSize || bytesToHex(sha256(bytes)) !== owner.revision.sha256Hex) {
+          throw new Error("The complete Workspace text bytes changed.");
+        }
+        return { ...base, kind: "text", workspaceEntry: owner, revisionKey: workspaceEntryRevisionKey(owner.revision),
+          languageId: text.languageId, startByte: 0n, ...await mobileTextDocument(bytes, signal) };
       }
       return { ...base, kind: "text", workspaceEntry: entry, text: text.utf8Text, languageId: text.languageId,
         startByte: text.startByte, endByte: text.endByte, totalLines: text.totalLines,

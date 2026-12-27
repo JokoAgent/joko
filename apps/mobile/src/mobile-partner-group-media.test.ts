@@ -125,6 +125,23 @@ describe.each(["ios", "android"])("%s group image save after the photo permissio
   });
 });
 
+it("copies a single group text page only while the original message and preview remain readable", async () => {
+  const f = await fixture({ category: wire.PartnerGroupAttachmentCategory.TEXT, name: "notes.txt", mediaType: "text/plain",
+    bytes: new TextEncoder().encode("a".repeat(1_048_576) + "tail😀") });
+  const signal = new AbortController().signal;
+  const preview = await f.tools.prepareMediaFile(f.group, f.message, f.attachment, signal);
+  if (preview.kind !== "text" || !preview.pages) throw new Error("Missing text pages");
+  const last = preview.pages.count - 1;
+  const copy = await f.tools.prepareMediaTextPage(preview, last, signal);
+  expect(copy.text).toBe("a".repeat(65_536) + "tail😀");
+  copy.assertCurrent();
+  await expect(f.tools.prepareMediaTextPage({ ...preview }, last, signal)).rejects.toThrow("closed");
+  f.hide();
+  await expect(f.tools.prepareMediaTextPage(preview, last, signal)).rejects.toThrow("source changed");
+  await f.tools.releaseMediaFile(preview);
+  expect(() => copy.assertCurrent()).toThrow("closed");
+});
+
 it("opens the ready text attachment only through its original readable group and rejects changed bytes", async () => {
   const f = await fixture({ category: wire.PartnerGroupAttachmentCategory.TEXT, name: "notes.txt", mediaType: "text/plain",
     bytes: new TextEncoder().encode("An approved group attachment.") });

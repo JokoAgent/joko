@@ -70,6 +70,7 @@ export type MobileFilePreview =
       readonly kind: "text";
       readonly workspaceEntry?: WorkspaceEntry;
       readonly text: string;
+      readonly pages?: import("./mobile-text-pages").MobileTextPages;
       readonly languageId: string;
       readonly startByte: bigint;
       readonly endByte: bigint;
