@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { AppState } from "./mobile-app-state";
 import { Host } from "@expo/ui";
 import { BottomSheet, Button, Circle, Form, Group, HStack, RNHostView, Section, Text, ZStack } from "@expo/ui/swift-ui";
-import { accessibilityAddTraits, accessibilityLabel, buttonStyle, disabled, foregroundStyle, frame, presentationDragIndicator, strokeBorder } from "@expo/ui/swift-ui/modifiers";
+import { accessibilityAddTraits, accessibilityLabel, buttonStyle, contentShape, disabled, foregroundStyle, frame, presentationDragIndicator, shapes, strokeBorder } from "@expo/ui/swift-ui/modifiers";
 import { DeferredSheetAction } from "./task-actions";
 import { mobileMessage } from "./mobile-messages";
 import type { MobileTaskOptionsSheetProps } from "./MobileTaskOptionsSheet";
@@ -50,14 +50,20 @@ export function MobileTaskOptionsSheet<Action extends string>(props: MobileTaskO
             {section.filter(item => item.swatch !== undefined).map(item => <Button key={item.id} onPress={() => select(item.id)}
               modifiers={[buttonStyle("plain"), disabled(item.disabled === true), frame({ maxWidth: Infinity, minHeight: 44 }),
                 accessibilityLabel(item.label), accessibilityAddTraits(item.swatch!.selected ? ["isSelected"] : [])]}>
-              <ZStack><Circle modifiers={[foregroundStyle(item.swatch!.color), frame({ width: 24, height: 24 }),
+              <ZStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), contentShape(shapes.rectangle())]}>
+                <Circle modifiers={[foregroundStyle(item.swatch!.color), frame({ width: 24, height: 24 }),
                 strokeBorder({ color: props.colors.border, shape: "circle", style: { lineWidth: 1 } })]} />
                 {item.swatch!.selected && <Text modifiers={[foregroundStyle(props.colors.ink)]}>✓</Text>}
               </ZStack>
             </Button>)}
-          </HStack> : null : <Button key={item.id} label={item.label} role={item.destructive ? "destructive" : undefined}
-            onPress={() => select(item.id)} modifiers={[buttonStyle("plain"), disabled(item.disabled === true), frame({ minHeight: 44 }),
-              foregroundStyle(item.destructive ? props.colors.negative : props.colors.ink), accessibilityLabel(item.label)]} />)}
+          </HStack> : null : <Button key={item.id} role={item.destructive ? "destructive" : undefined}
+            onPress={() => select(item.id)} modifiers={[buttonStyle("plain"), disabled(item.disabled === true),
+              foregroundStyle(item.destructive ? props.colors.negative : props.colors.ink), accessibilityLabel(item.label)]}>
+            {/* A plain SwiftUI button hit-tests its label, including the space after a short title. */}
+            <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 44, alignment: "leading" }), contentShape(shapes.rectangle())]}>
+              <Text>{item.label}</Text>
+            </HStack>
+          </Button>)}
         </Section>)}
         <Section><Button label={mobileMessage(props.locale, "common.cancel")} onPress={cancel}
           modifiers={[accessibilityLabel(props.cancelAccessibilityLabel ?? mobileMessage(props.locale, "common.cancel"))]} /></Section>

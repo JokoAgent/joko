@@ -8,12 +8,13 @@ import { MobileTaskTagsNative } from "./MobileTaskTagsNative.ios";
 import type { MobileTaskTagsNativeProps } from "./MobileTaskTagsNative";
 
 const native = vi.hoisted(() => ({ state: "active", sheet: undefined as undefined | { onDismiss?: () => void; onIsPresentedChange: (value: boolean) => void },
-  buttons: new Map<string, () => void>(), announce: vi.fn(), listeners: new Set<(state: string) => void>(),
+  buttons: new Map<string, () => void>(), targets: new Map<string, unknown[]>(), announce: vi.fn(), listeners: new Set<(state: string) => void>(),
   move: undefined as undefined | ((sources: number[], destination: number) => void), editMode: "" }));
 vi.mock("react-native", () => ({ AppState: { get currentState() { return native.state; }, addEventListener: (_kind: string, listener: (state: string) => void) => {
   native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) }; } }, AccessibilityInfo: { announceForAccessibility: native.announce } }));
 vi.mock("@expo/ui", async () => { const React = await import("react"); return { Host: ({ children }: { children: ReactNode }) => React.createElement("div", {}, children) }; });
-vi.mock("@expo/ui/swift-ui/modifiers", () => Object.fromEntries(["accessibilityLabel", "accessibilityAddTraits", "buttonStyle", "deleteDisabled", "disabled", "environment", "foregroundStyle", "frame", "interactiveDismissDisabled", "moveDisabled", "pickerStyle", "presentationDragIndicator", "strokeBorder", "tag"].map(key => [key, (value: unknown, detail?: unknown) => ({ key, value, detail })])));
+vi.mock("@expo/ui/swift-ui/modifiers", () => ({ shapes: { rectangle: () => "rectangle" },
+  ...Object.fromEntries(["accessibilityLabel", "accessibilityAddTraits", "buttonStyle", "contentShape", "deleteDisabled", "disabled", "environment", "foregroundStyle", "frame", "interactiveDismissDisabled", "moveDisabled", "pickerStyle", "presentationDragIndicator", "strokeBorder", "tag"].map(key => [key, (value: unknown, detail?: unknown) => ({ key, value, detail })])) }));
 vi.mock("@expo/ui/swift-ui", async () => {
   const React = await import("react"); const container = ({ children }: { children: ReactNode }) => React.createElement("div", {}, children);
   return { Group: container, HStack: container, VStack: container, ZStack: container, Form: ({ children, modifiers = [] }: { children: ReactNode; modifiers?: Array<{ key: string; value: unknown; detail: unknown }> }) => {
@@ -24,8 +25,11 @@ vi.mock("@expo/ui/swift-ui", async () => {
     BottomSheet: ({ isPresented, children, ...callbacks }: { isPresented: boolean; children: ReactNode; onDismiss?: () => void; onIsPresentedChange: (value: boolean) => void }) => {
       native.sheet = callbacks; return isPresented ? React.createElement("div", { "data-native-sheet": true }, children) : null;
     },
-    Button: ({ label, onPress, modifiers = [] }: { label: string; onPress: () => void; modifiers?: Array<{ key: string; value: unknown }> }) => {
-      native.buttons.set(label, onPress); return React.createElement("button", { onClick: onPress, disabled: modifiers.some(value => value.key === "disabled" && value.value === true) }, label);
+    Button: ({ children, label, onPress, modifiers = [] }: { children?: ReactNode; label?: string; onPress: () => void; modifiers?: Array<{ key: string; value: unknown }> }) => {
+      const title = label ?? String(modifiers.find(modifier => modifier.key === "accessibilityLabel")?.value);
+      native.buttons.set(title, onPress);
+      if (React.isValidElement<{ modifiers?: unknown[] }>(children)) native.targets.set(title, children.props.modifiers ?? []);
+      return React.createElement("button", { onClick: onPress, disabled: modifiers.some(value => value.key === "disabled" && value.value === true) }, label ?? children);
     },
     Picker: ({ children }: { children: ReactNode }) => React.createElement("div", {}, children),
     TextField: ({ text, onTextChange, modifiers = [] }: { text: { get: () => string }; onTextChange: (value: string) => void; modifiers?: Array<{ key: string; value: unknown }> }) => React.createElement("input", {
@@ -35,7 +39,7 @@ vi.mock("@expo/ui/swift-ui", async () => {
     useNativeState: (initial: string) => { const value = React.useRef(initial); return React.useMemo(() => ({ get: () => value.current, set: (next: string) => { value.current = next; } }), []); }
   };
 });
-afterEach(() => { native.state = "active"; native.sheet = undefined; native.buttons.clear(); native.listeners.clear(); native.announce.mockReset(); });
+afterEach(() => { native.state = "active"; native.sheet = undefined; native.buttons.clear(); native.targets.clear(); native.listeners.clear(); native.announce.mockReset(); });
 
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#777", accent: "#f90", border: "#ddd", negative: "#b00", brandBackground: "#ffe" };
 it("runs a native task option only after its actual dismissal and rejects a previous presentation's dismissal", async () => {
@@ -51,6 +55,35 @@ it("runs a native task option only after its actual dismissal and rejects a prev
     await show(true); await act(() => native.buttons.get("Archive")!()); await show(false);
     await act(() => oldDismiss()); expect(action).toHaveBeenCalledOnce();
     await act(() => native.sheet!.onDismiss?.()); expect(action).toHaveBeenCalledTimes(2);
+  } finally { await act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
+});
+
+it("makes the full Controls label tappable and rechecks the option before its sheet finishes closing", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const close = vi.fn(), action = vi.fn();
+  const show = (visible: boolean, disabled = false) => act(() => root.render(createElement(MobileTaskOptionsSheet<string>, {
+    visible, items: [{ id: "controls", label: "Controls", disabled }, { id: "red", label: "Red", swatch: { color: "#f00", selected: false } }],
+    colors, locale: "en", onClose: close, onAction: action
+  })));
+  try {
+    await show(true);
+    for (const label of ["Controls", "Red"]) {
+      expect(native.targets.get(label)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: "frame", value: expect.objectContaining({ maxWidth: Infinity, minHeight: 44 }) }),
+        expect.objectContaining({ key: "contentShape", value: "rectangle" })
+      ]));
+    }
+    await act(() => native.buttons.get("Controls")!());
+    expect(close).toHaveBeenCalledOnce();
+    await show(false, true);
+    await act(() => native.sheet!.onDismiss?.());
+    expect(action).not.toHaveBeenCalled();
+    await show(true);
+    await act(() => native.buttons.get("Controls")!());
+    await show(false);
+    await act(() => native.sheet!.onDismiss?.());
+    expect(action).toHaveBeenCalledExactlyOnceWith("controls");
   } finally { await act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
 });
 
