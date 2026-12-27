@@ -1416,6 +1416,7 @@ describe("Connect typed feature boundaries", () => {
       findSessionRuntimePolicy: () => undefined,
       findCollaborationWorkerBySession: () => undefined,
       sessionCreationServiceKind: () => undefined,
+      taskListCreation: () => undefined,
       acknowledgeSessionAttention
     };
     const sessionHost = {
@@ -1487,7 +1488,8 @@ describe("Connect typed feature boundaries", () => {
       findPendingSessionLifecycleCleanup: () => undefined,
       findSessionRuntimePolicy: () => undefined,
       findCollaborationWorkerBySession: () => undefined,
-      sessionCreationServiceKind: () => undefined
+      sessionCreationServiceKind: () => undefined,
+      taskListCreation: (id: string) => id === "session-clear" ? { groupAssistant: false } : undefined
     };
     const resetSession = vi.fn(async (input: any) => {
       input.precondition?.(store);
@@ -1516,7 +1518,7 @@ describe("Connect typed feature boundaries", () => {
     expect(response.operation?.mutation?.payload.case).toBe("resetSession");
     expect(response.operation?.result?.payload).toMatchObject({
       case: "session",
-      value: { sessionId: "session-clear", displayName: "Clear in place" }
+      value: { sessionId: "session-clear", displayName: "Clear in place", listOrigin: { createdByTask: true, groupAssistant: false } }
     });
     const result = response.operation?.result?.payload;
     expect(result?.case === "session" && result.value.inboxCompletion === undefined).toBe(true);
