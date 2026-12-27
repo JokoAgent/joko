@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { EXTENSION_LIVE_SCREEN_PERMISSION, ExtensionLiveScreenSchema } from "@joko/contracts";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
 import { emptySnapshot, type AppSnapshot, type ExtensionCatalogEntryView, type ExtensionMainViewSurfaceView, type ExtensionTaskViewOpenView, type SessionView, type TerminalView, type TerminalPaletteView } from "../model.js";
 import { InspectorWorkspace } from "./InspectorWorkspace.js";
+import { TaskLiveScreens } from "./TaskLiveScreens.js";
+import type { TaskScreenAccess } from "../extension-live-screen.js";
 import { inspectorExtensionIdentity, inspectorLayoutOwner, openInspectorExtension, readInspectorLayout } from "./inspector-layout.js";
 import type { Translator } from "./types.js";
 import { resetClientLayout } from "../client-layout-reset.js";
@@ -164,6 +169,112 @@ describe("Inspector workspace production integration", () => {
     expect(originalPageSignal.aborted).toBe(true);
     expect(h.host.textContent).not.toContain("Task evidence");
     expect(h.taskViewWatchers.at(-1)!.signal.aborted).toBe(true);
+  });
+
+  it("opens a screen plugin task page once per appearance without acquiring a screen lease", async () => {
+    const extension = { ...samplePlugin(), taskView: { title: "Phone tools" }, permissions: [
+      { id: EXTENSION_LIVE_SCREEN_PERMISSION, granted: true, required: true, label: "Screens", description: "" }
+    ] };
+    const phone = create(ExtensionLiveScreenSchema, {
+      extensionId: extension.id, extensionRevision: { value: extension.revision }, extensionName: extension.name,
+      screenId: "phone", name: "Phone", platform: "android"
+    });
+    const tablet = create(ExtensionLiveScreenSchema, { ...phone, screenId: "tablet", name: "Tablet", platform: "ipados" });
+    const list = vi.fn(async () => [phone, tablet]), owner = new AbortController();
+    const source: TaskScreenAccess = { owner: owner.signal, list, open: vi.fn(async () => { throw new Error("No running viewer"); }) };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const header = document.body.appendChild(document.createElement("div"));
+    const buttons = createRoot(header);
+    roots.push(buttons);
+    let revision = 0;
+    const refresh = async (id = "one", generation = 1n, access = source) => {
+      await act(async () => buttons.render(<TaskLiveScreens key={revision++} sessionId={id} generation={generation}
+        read={() => ({ taskLiveScreens: () => access })} extensions={[extension]} t={t} />));
+      await settle();
+    };
+    await refresh();
+    expect(list).not.toHaveBeenCalled();
+    focus.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(list).toHaveBeenCalledOnce();
+    const h = await fixture([], undefined, [extension], 8, source);
+    expect(h.openExtensionTaskView).toHaveBeenCalledExactlyOnceWith(extension.id, 1n, "one", expect.any(AbortSignal));
+    expect(h.host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Phone tools");
+    const closePage = async () => {
+      await click(h.host, `button[aria-label="${t("inspector.closeNamedTab", { name: "Phone tools" })}"]`);
+      await settle();
+      expect(h.host.textContent).not.toContain("Phone tools");
+    };
+    await closePage();
+    await refresh();
+    expect(h.openExtensionTaskView).toHaveBeenCalledOnce();
+    expect(header.querySelectorAll("button")).toHaveLength(1);
+    expect(header.querySelector("button")?.getAttribute("aria-label")).toBe("Open Phone, Tablet · Sample plugin");
+    expect(source.open).not.toHaveBeenCalled();
+    await click(header, "button");
+    await click(document, '[role="dialog"] button', "Open Phone · Sample plugin");
+    await settle();
+    expect(h.openExtensionTaskView).toHaveBeenCalledTimes(2);
+    expect(source.open).toHaveBeenCalledExactlyOnceWith(phone, expect.objectContaining({ control: false }), expect.any(AbortSignal));
+    await refresh();
+    await closePage();
+    list.mockResolvedValueOnce([]);
+    await refresh();
+    await refresh("two");
+    await refresh("one", 2n);
+    await refresh("one", 1n, { ...source, owner: new AbortController().signal });
+    list.mockResolvedValueOnce([create(ExtensionLiveScreenSchema, { ...phone, extensionRevision: { ...phone.extensionRevision!, value: 2n } })]);
+    await refresh();
+    expect(h.openExtensionTaskView).toHaveBeenCalledTimes(2);
+    await refresh();
+    expect(h.openExtensionTaskView).toHaveBeenCalledTimes(3);
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(source.open).toHaveBeenCalledOnce();
+    await closePage();
+    const permission = extension.permissions[0]!;
+    h.snapshot.extensions[0] = { ...extension, permissions: [{ ...permission, granted: false }] };
+    await h.render("one");
+    await refresh();
+    expect(h.openExtensionTaskView).toHaveBeenCalledTimes(3);
+  });
+
+  it("backs off screen discovery failures and suspends the retired owner without replaying a viewer open", async () => {
+    const extension = { ...samplePlugin(), permissions: [
+      { id: EXTENSION_LIVE_SCREEN_PERMISSION, granted: true, required: true, label: "Screens", description: "" }
+    ] };
+    const list = vi.fn(async () => [create(ExtensionLiveScreenSchema, {
+      extensionId: extension.id, extensionRevision: { value: extension.revision }, screenId: "phone", name: "Phone"
+    })]).mockRejectedValueOnce(new ConnectError("Busy", Code.Unavailable)).mockRejectedValueOnce(new ConnectError("Busy", Code.Unavailable));
+    const source: TaskScreenAccess = { owner: new AbortController().signal, list, open: vi.fn() };
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const header = document.body.appendChild(document.createElement("div"));
+    const buttons = createRoot(header);
+    roots.push(buttons);
+    vi.useFakeTimers();
+    try {
+      const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await act(async () => buttons.render(<TaskLiveScreens sessionId="one" generation={1n}
+        read={() => ({ taskLiveScreens: () => source })} extensions={[extension]} t={t} />));
+      expect(list).toHaveBeenCalledOnce();
+      await advance(15_000);
+      expect(list).toHaveBeenCalledTimes(2);
+      await advance(29_999);
+      expect(list).toHaveBeenCalledTimes(2);
+      await advance(1);
+      expect(header.querySelector("button")).not.toBeNull();
+      focus.mockReturnValue(false);
+      await advance(60_000);
+      expect(list).toHaveBeenCalledTimes(3);
+      list.mockRejectedValueOnce(new ConnectError("Grant retired", Code.PermissionDenied));
+      focus.mockReturnValue(true);
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(header.querySelector("button")).toBeNull();
+      await advance(180_000);
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(list).toHaveBeenCalledTimes(4);
+      expect(source.open).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps native window subscriptions behind the advertised Inspector capabilities", async () => {
@@ -330,7 +441,8 @@ function child(index: string) {
   }, selectionContextMenu: { onAddToChat: () => () => undefined } } satisfies JokoInspectorDesktopApi });
   return { window, document: window.document, occurrence, identity, ready, close, requestClose: () => requestClose() };
 }
-async function fixture(children: readonly ReturnType<typeof child>[] = [], capabilities: readonly string[] = ["inspector.detach", "inspector.tabs"], extensions: ExtensionCatalogEntryView[] = [], maximumTerminals = 8) {
+async function fixture(children: readonly ReturnType<typeof child>[] = [], capabilities: readonly string[] = ["inspector.detach", "inspector.tabs"],
+  extensions: ExtensionCatalogEntryView[] = [], maximumTerminals = 8, screens?: TaskScreenAccess) {
   const snapshot = { ...emptySnapshot(), sessions: [task("one"), task("two")], extensions } as AppSnapshot & { sessions: SessionView[]; extensions: ExtensionCatalogEntryView[] };
   const state = { activeProfile: { id: "profile", deviceId: "device", serverId: "node", name: "Node", origin: "http://127.0.0.1:4315" }, connectionGeneration: 1,
     ready: false, connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES, effectiveLocale: "en", snapshot, route: { kind: "session", sessionId: "one" } as AppController["state"]["route"] };
@@ -344,6 +456,7 @@ async function fixture(children: readonly ReturnType<typeof child>[] = [], capab
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   }));
   const controller = { state, createTerminal, closeTerminal, navigate, setInspectorOpen: vi.fn(async () => undefined), releaseArtifactUrl: vi.fn(),
+    extensionCardApi: () => ({ taskLiveScreens: () => screens }),
     getExtension: vi.fn(async () => ({ extensions })), openExtensionTaskView, openExtensionMainView, closeExtensionMainView: vi.fn(async () => true),
     watchExtensionTaskViews: (focusedSessionId: string | undefined, signal: AbortSignal, onOpen: (event: ExtensionTaskViewOpenView) => void) => {
       taskViewWatchers.push({ focusedSessionId, signal, onOpen });

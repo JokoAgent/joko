@@ -11,6 +11,7 @@ import { detachedInspectorHostAlive, initializeDetachedInspectorHost, inspectorD
   syncDetachedInspectorDocument, type DetachedInspectorHost } from "./inspector-detach.js";
 import { ExtensionMainViewPage, extensionMainViewReady, extensionTaskViewReady } from "./ExtensionMainViewPage.js";
 import { isExtensionApplicationWindow, openExtensionWindowFallback } from "../extension-window-navigation.js";
+import { canListPluginScreens, observeTaskScreenPages } from "../extension-live-screen.js";
 import type { AppShortcutOverrides } from "../app-shortcuts.js";
 import { isSessionApplicationWindow } from "../session-window-navigation.js";
 import { randomUuid } from "../web-crypto.js";
@@ -72,6 +73,42 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
   const focusedTaskId = session?.remoteWorkspace === undefined ? session?.id : undefined;
   const connected = controller.state.connectionState === "connected";
   const connectionGeneration = controller.state.connectionGeneration;
+  const openTaskView = useCallback((extension: ExtensionCatalogEntryView, task: InspectorProps["session"], focus: boolean) => {
+    if (!extensionTaskViewReady(extension) || task.createdAt === undefined || task.archived || task.hidden || task.remoteWorkspace) return;
+    const live = current.current;
+    const view = { sessionId: task.id, sessionCreatedAt: task.createdAt, extensionIdentity: inspectorExtensionIdentity(extension), selected: true };
+    commit(value => ({ ...value, taskViews: [...(value.taskViews ?? []).filter(item => inspectorTaskViewKey(item) !== inspectorTaskViewKey(view)).map(item =>
+      item.sessionId === task.id ? { ...item, selected: false } : item), view] }));
+    if (focus || live.session?.id === task.id) void live.controller.setInspectorOpen(true).catch(() => undefined);
+    if (focus && live.session?.id !== task.id) live.controller.navigate({ kind: "session", sessionId: task.id });
+  }, [commit]);
+  const screenPages = useRef(new Map<string, Set<string>>());
+  const hasScreenPages = snapshot.extensions.some(entry => extensionTaskViewReady(entry) && canListPluginScreens(entry));
+  useEffect(() => {
+    if (!connected || !globalEnabled || !hasScreenPages) { screenPages.current.clear(); return; }
+    if (!focusedTaskId) return;
+    return observeTaskScreenPages((catalog, explicit) => {
+      const live = current.current, task = live.session;
+      if (!task || task.id !== catalog.sessionId || task.generation !== catalog.generation || task.remoteWorkspace
+        || document.hidden || !document.hasFocus() || live.controller.state.sessionAccess?.role === "guest"
+        || catalog.source.owner.aborted || live.controller.state.connectionState !== "connected") return;
+      try {
+        const access = live.controller.extensionCardApi?.()?.taskLiveScreens?.(task.id, task.generation);
+        if (access?.owner !== catalog.source.owner) return;
+      } catch { return; }
+      const taskKey = JSON.stringify([task.id, task.createdAt, task.generation.toString()]);
+      const previous = screenPages.current.get(taskKey), present = new Set<string>();
+      for (const entry of live.snapshot.extensions) {
+        if (!extensionTaskViewReady(entry) || !canListPluginScreens(entry)
+          || !catalog.screens.some(screen => screen.extensionId === entry.id && screen.extensionRevision?.value === entry.revision)) continue;
+        const identity = inspectorExtensionIdentity(entry);
+        present.add(identity);
+        if (explicit ? explicit.extensionId === entry.id : !previous?.has(identity)) openTaskView(entry, task, false);
+      }
+      if (!previous && screenPages.current.size >= 200) screenPages.current.delete(screenPages.current.keys().next().value!);
+      screenPages.current.set(taskKey, present);
+    });
+  }, [connected, focusedTaskId, globalEnabled, hasScreenPages, openTaskView, session?.generation]);
   useEffect(() => {
     if (!globalEnabled || !connected || !hasTaskViews) return;
     const controllerAtOpen = current.current.controller;
@@ -94,12 +131,7 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
             live.controller.navigate({ kind: "session", sessionId: task.id });
           return;
         }
-        if (!extensionTaskViewReady(extension) || !task || task.createdAt === undefined || task.archived || task.hidden || task.remoteWorkspace) return;
-        const view = { sessionId: task.id, sessionCreatedAt: task.createdAt, extensionIdentity: inspectorExtensionIdentity(extension), selected: true };
-        commit(value => ({ ...value, taskViews: [...(value.taskViews ?? []).filter(item => inspectorTaskViewKey(item) !== inspectorTaskViewKey(view)).map(item =>
-          item.sessionId === task.id ? { ...item, selected: false } : item), view] }));
-        if (event.focus || live.session?.id === task.id) void live.controller.setInspectorOpen(true).catch(() => undefined);
-        if (event.focus && live.session?.id !== task.id) live.controller.navigate({ kind: "session", sessionId: task.id });
+        if (extension && task) openTaskView(extension, task, event.focus);
       }).catch(error => {
         if (error instanceof ConnectError && [Code.Unimplemented, Code.PermissionDenied, Code.Unauthenticated].includes(error.code)) retryAllowed = false;
       }).finally(() => { if (!signal.aborted && retryAllowed) retry = window.setTimeout(start, 1_000); });
@@ -112,7 +144,7 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
       stop(); window.removeEventListener("focus", start); window.removeEventListener("blur", start);
       document.removeEventListener("visibilitychange", start);
     };
-  }, [commit, connected, connectionGeneration, focusedTaskId, globalEnabled, hasTaskViews]);
+  }, [connected, connectionGeneration, focusedTaskId, globalEnabled, hasTaskViews, openTaskView]);
   const refreshWindows = (): void => { setWindows([...windowsRef.current]); dock.changed(); };
   const plugin = (identity: string): ExtensionCatalogEntryView | undefined => current.current.snapshot.extensions.find(extension => inspectorExtensionIdentity(extension) === identity && extensionMainViewReady(extension));
   const visibleTabs = (): InspectorDockTab[] => [...dock.tabs.values()].filter(tab => tab.pluginIdentity !== undefined || open && tab.sessionId === session?.id);

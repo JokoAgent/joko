@@ -1,8 +1,10 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Client } from "@connectrpc/connect";
+import { EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
 import type {
   ExtensionLiveScreen, ExtensionLiveScreenInputSchema, ExtensionLiveScreenLease, ExtensionService, WatchExtensionLiveScreenResponse
 } from "@joko/contracts";
+import type { ExtensionCatalogEntryView } from "./model.js";
 
 type ScreenClient = Pick<Client<typeof ExtensionService>,
   "listExtensionLiveScreens" | "openExtensionLiveScreen" | "watchExtensionLiveScreen" | "sendExtensionLiveScreenInput" | "closeExtensionLiveScreen">;
@@ -22,6 +24,42 @@ export interface TaskScreenAccess {
   readonly owner: AbortSignal;
   list(signal: AbortSignal): Promise<readonly ExtensionLiveScreen[]>;
   open(screen: ExtensionLiveScreen, settings: ScreenSettings, signal: AbortSignal): Promise<TaskScreenLease>;
+}
+
+export function canListPluginScreens(item: ExtensionCatalogEntryView): boolean {
+  return item.installed && item.enabled && item.owner.kind === "resource"
+    && (item.setup.state === "ready" || item.setup.state === "notRequired")
+    && item.permissions.some(p => p.id === EXTENSION_LIVE_SCREEN_PERMISSION && p.granted);
+}
+
+export interface TaskScreenCatalog {
+  readonly sessionId: string;
+  readonly generation: bigint;
+  readonly source: TaskScreenAccess;
+  readonly screens: readonly ExtensionLiveScreen[];
+}
+
+// Task headers and the inspector load independently. Keep only the mounted
+// headers' current lists in this renderer, never a lease or a persisted command.
+type ScreenPageListener = (catalog: TaskScreenCatalog, explicit?: ExtensionLiveScreen) => void;
+const visibleCatalogs = new Set<TaskScreenCatalog>();
+const pageListeners = new Set<ScreenPageListener>();
+
+export function publishTaskScreens(catalog: TaskScreenCatalog): () => void {
+  visibleCatalogs.add(catalog);
+  for (const listener of pageListeners) listener(catalog);
+  return () => { visibleCatalogs.delete(catalog); };
+}
+
+export function requestTaskScreenPage(catalog: TaskScreenCatalog, screen: ExtensionLiveScreen): void {
+  if (!visibleCatalogs.has(catalog) || !catalog.screens.includes(screen)) return;
+  for (const listener of pageListeners) listener(catalog, screen);
+}
+
+export function observeTaskScreenPages(listener: ScreenPageListener): () => void {
+  pageListeners.add(listener);
+  for (const catalog of visibleCatalogs) listener(catalog);
+  return () => { pageListeners.delete(listener); };
 }
 
 export function screenIdentity(screen: ExtensionLiveScreen): string {

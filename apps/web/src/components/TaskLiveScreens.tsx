@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { Monitor, Smartphone, Tablet, Tv } from "lucide-react";
-import { EXTENSION_LIVE_SCREEN_PERMISSION, type ExtensionLiveScreen, type ExtensionLiveScreenLease } from "@joko/contracts";
+import { Code, ConnectError } from "@connectrpc/connect";
+import type { ExtensionLiveScreen, ExtensionLiveScreenLease } from "@joko/contracts";
 import {
-  screenIdentity, type ScreenInput, type ScreenSettings, type TaskScreenAccess, type TaskScreenLease
+  canListPluginScreens, publishTaskScreens, requestTaskScreenPage, screenIdentity,
+  type ScreenInput, type ScreenSettings, type TaskScreenAccess, type TaskScreenCatalog, type TaskScreenLease
 } from "../extension-live-screen.js";
 import type { ExtensionCardApi, ExtensionCatalogEntryView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -12,15 +14,13 @@ import "./task-live-screens.css";
 interface ScreenProps {
   readonly sessionId: string;
   readonly generation: bigint;
-  readonly read?: () => ExtensionCardApi | undefined;
+  readonly read?: () => Pick<ExtensionCardApi, "taskLiveScreens"> | undefined;
   readonly extensions: readonly ExtensionCatalogEntryView[];
   readonly t: Translator;
 }
 
 export function TaskLiveScreens(props: ScreenProps) {
-  const allowed = props.extensions?.filter(item => item.installed && item.enabled && item.owner.kind === "resource"
-    && (item.setup.state === "ready" || item.setup.state === "notRequired")
-    && item.permissions.some(p => p.id === EXTENSION_LIVE_SCREEN_PERMISSION && p.granted));
+  const allowed = props.extensions?.filter(canListPluginScreens);
   if (!allowed?.length) return null;
   const key = JSON.stringify(allowed.map(item => [item.id, item.revision.toString()]));
   return <ScreenButtons key={key} {...props} extensions={allowed} />;
@@ -28,16 +28,19 @@ export function TaskLiveScreens(props: ScreenProps) {
 
 interface Selection {
   readonly document: Document;
+  readonly plugin?: string;
   readonly screen?: ExtensionLiveScreen;
 }
 
 function ScreenButtons({ sessionId, generation, read, extensions, t }: ScreenProps) {
   const latest = useRef(read);
   latest.current = read;
-  const [catalog, setCatalog] = useState<{ source: TaskScreenAccess; screens: readonly ExtensionLiveScreen[] }>();
+  const [catalog, setCatalog] = useState<TaskScreenCatalog>();
   const [selection, select] = useState<Selection>();
+  useLayoutEffect(() => catalog && publishTaskScreens(catalog), [catalog]);
   useLayoutEffect(() => {
     let active: AbortController | undefined, timer: number | undefined, busy = false, started = 0;
+    let failures = 0, suspended = false, paused = false;
     const stop = () => {
       active?.abort();
       active = undefined;
@@ -47,7 +50,9 @@ function ScreenButtons({ sessionId, generation, read, extensions, t }: ScreenPro
     };
     const refresh = async () => {
       const owner = active;
-      if (!owner || busy || document.hidden) return;
+      if (!owner || busy || suspended || document.hidden) return;
+      if (!document.hasFocus()) { paused = true; return; }
+      paused = false;
       busy = true;
       started = Date.now();
       window.clearTimeout(timer);
@@ -56,17 +61,27 @@ function ScreenButtons({ sessionId, generation, read, extensions, t }: ScreenPro
         if (!source) throw new Error("Missing live-screen transport.");
         const screens = await source.list(owner.signal);
         if (owner !== active) return;
+        if (!document.hasFocus()) { paused = true; return; }
+        failures = 0;
         const admitted = screens.filter(screen => extensions.some(item => item.id === screen.extensionId
           && item.revision === screen.extensionRevision?.value));
-        setCatalog(current => ({ source: current?.source.owner === source.owner ? current.source : source, screens: admitted }));
-        select(current => current?.screen && !admitted.some(screen => screenIdentity(screen) === screenIdentity(current.screen!))
-          ? undefined : current);
-      } catch {
-        if (owner === active) { setCatalog(undefined); select(undefined); }
+        setCatalog(current => ({ sessionId, generation, source: current?.source.owner === source.owner ? current.source : source, screens: admitted }));
+        select(current => {
+          if (!current || !admitted.length) return undefined;
+          if (current.plugin && !admitted.some(screen => screen.extensionId === current.plugin)) return undefined;
+          if (current.screen && !admitted.some(screen => screenIdentity(screen) === screenIdentity(current.screen!))) return undefined;
+          return current;
+        });
+      } catch (error) {
+        if (owner === active) {
+          setCatalog(undefined); select(undefined);
+          suspended = [Code.Unimplemented, Code.PermissionDenied, Code.Unauthenticated].includes(ConnectError.from(error).code);
+          failures++;
+        }
       } finally {
         if (owner === active) {
           busy = false;
-          timer = window.setTimeout(refresh, 15_000);
+          if (!suspended && !paused) timer = window.setTimeout(refresh, Math.min(120_000, 15_000 * 2 ** Math.max(0, failures - 1)));
         }
       }
     };
@@ -77,7 +92,7 @@ function ScreenButtons({ sessionId, generation, read, extensions, t }: ScreenPro
       busy = false;
       void refresh();
     };
-    const refocus = () => { if (Date.now() - started >= 3_000) void refresh(); };
+    const refocus = () => { if (paused || Date.now() - started >= 3_000) void refresh(); };
     start();
     document.addEventListener("visibilitychange", start);
     window.addEventListener("focus", refocus);
@@ -101,15 +116,30 @@ function ScreenButtons({ sessionId, generation, read, extensions, t }: ScreenPro
   if (!catalog?.screens.length) return null;
   const label = (screen: ExtensionLiveScreen) => t("extensions.screen.open", { screen: screen.name, plugin: screen.extensionName });
   const close = () => select(undefined);
+  const open = (screen: ExtensionLiveScreen, document: Document) => {
+    requestTaskScreenPage(catalog, screen);
+    select({ document, screen });
+  };
+  const groups = new Map<string, ExtensionLiveScreen[]>();
+  for (const screen of catalog.screens) {
+    const group = groups.get(screen.extensionId);
+    if (group) group.push(screen);
+    else groups.set(screen.extensionId, [screen]);
+  }
   return <>
-    {catalog.screens.length > 3
+    {groups.size > 3
       ? <IconButton label={t("extensions.screen.list")} onClick={event => select({ document: event.currentTarget.ownerDocument })}>
         <Monitor aria-hidden="true" />
       </IconButton>
-      : catalog.screens.map(screen => {
+      : [...groups.values()].map(group => {
+        const screen = group[0]!;
         const Icon = screen.platform === "tvos" ? Tv : screen.platform === "ipados" ? Tablet : Smartphone;
-        return <IconButton key={screenIdentity(screen)} label={label(screen)}
-          onClick={event => select({ document: event.currentTarget.ownerDocument, screen })}>
+        const title = t("extensions.screen.open", { screen: group.map(item => item.name).join(", "), plugin: screen.extensionName });
+        return <IconButton key={screen.extensionId} label={title} onClick={event => {
+          const ownerDocument = event.currentTarget.ownerDocument;
+          if (group.length > 1) select({ document: ownerDocument, plugin: screen.extensionId });
+          else open(screen, ownerDocument);
+        }}>
           <Icon aria-hidden="true" />
         </IconButton>;
       })}
@@ -118,8 +148,8 @@ function ScreenButtons({ sessionId, generation, read, extensions, t }: ScreenPro
       size={selection.screen ? "large" : "small"}>
       {selection.screen
         ? <ScreenViewer source={catalog.source} screen={selection.screen} t={t} />
-        : <div className="task-live-screen">{catalog.screens.map(screen =>
-          <Button key={screenIdentity(screen)} onClick={() => select({ ...selection, screen })}>{label(screen)}</Button>)}</div>}
+        : <div className="task-live-screen">{catalog.screens.filter(screen => !selection.plugin || selection.plugin === screen.extensionId).map(screen =>
+          <Button key={screenIdentity(screen)} onClick={() => open(screen, selection.document)}>{label(screen)}</Button>)}</div>}
     </Modal>}
   </>;
 }
