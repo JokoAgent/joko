@@ -13,6 +13,7 @@ import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
 import { planModeSupported } from "./backend-control-capabilities.js";
 import type { Translator } from "./types.js";
 import { Button, CheckboxControl } from "./ui.js";
+import { usePartnerPermissionConfirmation } from "./use-partner-permission-confirmation.js";
 import "./new-task-team.css";
 
 interface EditorProps {
@@ -43,6 +44,9 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
   const template = entries.find(entry => entry.name === chosen);
   const scope = JSON.stringify([connectionGeneration, lead?.targetId, String(lead?.expectedTargetRevision), lead?.backendId,
     String(lead?.expectedBackendGeneration), String(snapshot?.settings.collaboration?.revision)]);
+  const approval = usePartnerPermissionConfirmation(JSON.stringify([scope, member?.id, member && snapshot && lead && activeProfile
+    && teamScope(activeProfile, snapshot, lead, member)]), !disabled && !reviewing && !!lead && !!member
+    && controller.state.connectionState === "connected", t);
   const update = (rows: readonly TeamMember[]) => {
     setIssue(undefined); setConfirmation(undefined);
     onChange(rows.length ? { version: 1, members: rows } : undefined);
@@ -118,7 +122,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
     update(next); select(next[0]?.id);
   };
   const fieldKey = (provider: string, model: string) => JSON.stringify([provider, model]);
-  return <details className="new-task-team">
+  return <details className="new-task-team" ref={element => { approval.rootRef.current = element; }}>
     <summary><Users aria-hidden="true" />{zh ? "组建团队" : "Build a team"}
       {members.length > 0 && <span>{count} / {members.length} {zh ? "已复核" : "reviewed"}</span>}<ChevronDown aria-hidden="true" /></summary>
     <fieldset disabled={locked}>
@@ -174,7 +178,8 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
             <option value="">{t("common.none")}</option>
             {model?.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
           </select></label>
-          <ModelSpeedControl value={member.fastMode} t={t} supportsFast={!!model?.supportsFast} supportsUltrafast={!!model?.supportsUltrafast}
+          <ModelSpeedControl className={!model?.supportsUltrafast && member.fastMode !== "ultrafast" ? "choice" : undefined}
+            value={member.fastMode} t={t} supportsFast={!!model?.supportsFast} supportsUltrafast={!!model?.supportsUltrafast}
             onChange={fastMode => patch({ fastMode })} />
           {planModeSupported(backend) && <label className="choice"><CheckboxControl checked={member.planMode} onChange={event => patch({ planMode: event.target.checked })} />{t("controls.plan")}</label>}
           <label className="wide">{t("collaboration.workerDirectory")}<input maxLength={32_768} value={member.directory}
@@ -184,7 +189,10 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
             onChange={e => patch({ sourceRef: e.target.value })} /></label>}
         </> : lead && <Button onClick={() => reset(lead.targetId)}>{t("collaboration.useLocalComputer")}</Button>}
         <div className="new-task-team__bar wide">
-          <Button tone="primary" disabled={!lead || !member.label.trim() || !member.role.trim()} onClick={() => void review()}>
+          <Button tone="primary" disabled={!lead || !member.label.trim() || !member.role.trim()} onClick={() => {
+            if ((member.followDefault ? effective : member.permissionMode) === "bypassPermissions") approval.request(() => void review());
+            else void review();
+          }}>
             {reviewing ? t("common.loading") : zh ? "复核成员" : "Review member"}
           </Button>
           <Button tone="ghost" onClick={() => { update(members.filter(item => item !== member)); select(undefined); }}>
@@ -217,5 +225,6 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disable
       </div>
       <p>{zh ? "模板只保存成员配置。初始任务仅保留在本次草稿。" : "Templates save member settings. Initial assignments stay in this draft."}</p>
     </fieldset>
+    {approval.dialog}
   </details>;
 }

@@ -124,9 +124,14 @@ export async function continueTaskTeam(read: ReadController, initial: TeamRun, s
       const worker = tree.workers.find(item => item.id === row.workerId);
       if (!worker || !row.workerGeneration || worker.sessionGeneration?.toString() !== row.workerGeneration) throw invalidTeam(source);
       const prior = reconcile ? await checkOperation(row.assignmentId) : "missing";
-      if (prior === "missing" && (worker.revision !== approvedRevision || worker.status !== "idle")) throw invalidTeam(source);
-      if (!reconcile) row = await remember(row, { assignmentStarted: true });
-      tree = await current().sendCollaborationWorkerMessage(tree.goal, { ...worker, revision: approvedRevision }, message, signal, row.assignmentId);
+      if (prior === "missing") {
+        if (worker.revision !== approvedRevision || worker.status !== "idle"
+          || tree.queue.some(entry => entry.dispatch.operationId === row.assignmentId)) throw invalidTeam(source);
+        if (!reconcile) row = await remember(row, { assignmentStarted: true });
+        tree = await current().sendCollaborationWorkerMessage(tree.goal, worker, message, signal, row.assignmentId);
+      }
+      // The queue and the operation are committed together. An operation by
+      // itself cannot identify the original Worker, and never warrants a resend.
       if (!tree.queue.some(entry => entry.dispatch.operationId === row.assignmentId && entry.dispatch.workerId === row.workerId
         && entry.dispatch.queueItemId && entry.dispatch.message === message && entry.dispatch.status === "queued")) throw invalidTeam(source);
     }

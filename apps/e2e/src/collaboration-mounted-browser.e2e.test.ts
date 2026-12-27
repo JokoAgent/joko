@@ -55,6 +55,97 @@ describe("mounted Collaboration Goal product chain", () => {
     fixture = undefined;
   });
 
+  mountedIt("reviews a new task team and recovers a lost Worker receipt without repeating the Lead or an assignment", { timeout: 150_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: () => ({ kind: "text", text: "TEAM_ASSIGNMENT_SETTLED" })
+    });
+    const { clients: { collaboration } } = await node.pair("Team setup manager");
+    const store = node.application.store, targetId = "workspace-real-pi";
+    const objective = "Check both project reviews before reporting back.";
+    const labels = ["Source reviewer", "Test reviewer"];
+    const assignments = ["Review the project sources.", "Review the test suite."];
+    browser = await chromium.launch(readerLaunch(requiredEnvironment("JOKO_BROWSER_EXECUTABLE")));
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+    await page.goto(node.baseUrl + "/#/tasks/new?target=" + targetId, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, node, "Team setup Web");
+    const composer = page.locator(".new-task-composer");
+    await composer.locator(".model-picker-trigger").click();
+    await page.getByRole("button", { name: "All models", exact: true }).click();
+    await page.getByPlaceholder("Search models and Providers").fill(REAL_PI_MODEL_ID);
+    await page.getByRole("option").filter({ hasText: "Joko real Pi E2E model" }).click();
+    const editor = page.locator(".new-task-team");
+    const click = (name: string) => editor.getByRole("button", { name, exact: true }).click();
+    const review = async (count: number) => {
+      await click("Review member");
+      await editor.locator("summary").filter({ hasText: count + " / " + count + " reviewed" }).waitFor();
+    };
+    const add = async (index: number) => {
+      await click("Add worker");
+      await editor.getByLabel("Label", { exact: true }).fill(labels[index]!);
+      await editor.getByLabel("Role", { exact: true }).fill("Review");
+      await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[index]!);
+      await review(index + 1);
+    };
+    await editor.locator("summary").click();
+    await add(0);
+    await editor.getByLabel("Template name").fill("Review team");
+    await click("Save team template");
+    await editor.getByLabel("Team templates").waitFor();
+    await click("Remove member");
+    await editor.getByLabel("Team templates").selectOption("Review team");
+    await click("Apply");
+    expect(await editor.getByLabel("Initial assignment (optional)", { exact: true }).inputValue()).toBe("");
+    await editor.getByText("Review required", { exact: true }).waitFor();
+    await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[0]!);
+    await review(1);
+    await add(1);
+    expect(store.listCollaborationGoals()).toHaveLength(0);
+    expect(store.listSessions({ targetId }).every(item => store.listQueueItems({ sessionId: item.descriptor.id }).length === 0)).toBe(true);
+    await captureCollaboration(page, "new-team-reviewed", { members: labels.length, goalCount: 0 });
+    await editor.locator("summary").click();
+    const deliveries: { workers: number; accepted: number }[] = [];
+    await page.route("**/joko.v1.CollaborationService/SendCollaborationWorkerMessage", async route => {
+      const [goal] = store.listCollaborationGoals();
+      deliveries.push({ workers: goal ? store.listCollaborationWorkers({ goalId: goal.id }).length : 0,
+        accepted: goal ? store.listQueueItems({ sessionId: goal.leadSessionId }).filter(item => item.body.text === objective).length : 0 });
+      if (deliveries.length !== 1) return route.continue();
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "unavailable", message: "Lost Worker receipt" }) });
+    });
+    await composer.locator(".composer-rich-editor__content").fill(objective);
+    await composer.locator(".send-button").click();
+    const [goal] = await waitFor(async () => store.listCollaborationGoals(), goals => goals.length === 1,
+      "the reviewed team Goal", 30_000);
+    const { id: goalId, leadSessionId: viewerSessionId } = required(goal, "new team Goal");
+    const read = () => collaboration.getCollaborationGoal({ goalId, viewerSessionId });
+    const partial = await waitFor(read, value => value.tree?.workers.length === 2
+      && value.tree.workers.some(worker => worker.label === labels[0] && worker.status === CollaborationWorkerStatus.COMPLETED),
+    "the first real Worker assignment after a lost response", 50_000);
+    expect(partial.tree?.workers.find(worker => worker.label === labels[1])?.status).toBe(CollaborationWorkerStatus.IDLE);
+    expect(deliveries).toEqual([{ workers: 2, accepted: 1 }]);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Open collaboration", exact: true }).click();
+    const recovery = page.locator(".new-task-team-recovery");
+    await recovery.getByText(labels[0] + " · Awaiting receipt", { exact: true }).waitFor();
+    await recovery.getByRole("button", { name: "Check receipts and continue" }).click();
+    await recovery.waitFor({ state: "hidden" });
+    const complete = await waitFor(read, value => value.tree?.workers.length === 2
+      && value.tree.workers.every(worker => worker.status === CollaborationWorkerStatus.COMPLETED),
+    "the original team to settle after reloading the Lead", 50_000);
+    expect(deliveries).toEqual([{ workers: 2, accepted: 1 }, { workers: 2, accepted: 1 }]);
+    expect(store.listCollaborationGoals()).toHaveLength(1);
+    expect(store.listQueueItems({ sessionId: viewerSessionId }).filter(row => row.body.text === objective)).toHaveLength(1);
+    for (const [index, label] of labels.entries()) {
+      const worker = required(complete.tree?.workers.find(item => item.label === label), "reviewed team member");
+      expect(worker).toMatchObject({ role: "Review", route: { targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID } });
+      const sessionId = required(worker.sessionId, "team member Session");
+      expect(store.listQueueItems({ sessionId }).map(item => item.body.text)).toEqual([assignments[index]]);
+    }
+    await captureCollaboration(page, "new-team-recovered", { members: labels.length, deliveries: deliveries.length });
+  });
+
   mountedIt("selects the original Worker Partner by keyboard and dispatches its saved identity through production Web", { timeout: 120_000 }, async () => {
     const node = fixture = await RealPiSystemFixture.start({
       webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), workspaceTrusted: true, enableInternalServer: true,

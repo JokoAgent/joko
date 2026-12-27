@@ -113,10 +113,9 @@ it.each(["ok", "stale", "rejected", "lost"])("checks team drafts before Lead cre
     sendCollaborationWorkerMessage: async (_goal: unknown, worker: { id: string }, message: string, _signal: unknown, id: string) => {
       expect(stored?.accepted).toBe(true);
       expect(stored?.members.some(row => row.assignmentId === id && row.assignmentStarted)).toBe(true);
-      if (!queue.some(item => item.dispatch.operationId === id)) {
-        steps.push("assign-" + message);
-        queue.push({ dispatch: { operationId: id, workerId: worker.id, message, queueItemId: "queue-" + id, status: "queued" } });
-      }
+      expect(queue.some(item => item.dispatch.operationId === id)).toBe(false);
+      steps.push("assign-" + message);
+      queue.push({ dispatch: { operationId: id, workerId: worker.id, message, queueItemId: "queue-" + id, status: "queued" } });
       if (lose) { lose = false; throw new Error("lost receipt"); }
       return tree();
     }

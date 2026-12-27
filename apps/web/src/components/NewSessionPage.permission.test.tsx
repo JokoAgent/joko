@@ -47,7 +47,7 @@ afterEach(async () => {
 });
 
 describe("NewSessionPage Full Access confirmation", () => {
-  it("reviews a Worker before submission and reapplies a template without copying the assignment or its review", async () => {
+  it.each(["ask", "bypassPermissions"])("reviews a Worker before submission and reapplies a template without copying the assignment or its review (%s)", async mode => {
     const base = snapshot();
     const current: AppSnapshot = { ...base, models: [{ backendId: "backend-1", providerId: "source", modelId: "model",
       providerName: "Provider", name: "Model", available: true, supportsImages: false, inputModalities: ["text"], outputModalities: ["text"],
@@ -73,7 +73,22 @@ describe("NewSessionPage Full Access confirmation", () => {
     await fill(".new-task-team__fields > label:nth-child(1) input", "Analyst");
     await fill(".new-task-team__fields > label:nth-child(2) input", "review");
     await fill("textarea", "Only for this task");
-    await click("Review member");
+    const review = async () => {
+      await click("Review member");
+      if (mode === "bypassPermissions") {
+        expect(panel.textContent).toContain("Review required");
+        await act(async () => confirmButton().click());
+      } else expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    };
+    if (mode === "bypassPermissions") {
+      const field = required(panel.querySelector<HTMLOptionElement>('option[value="bypassPermissions"]')?.closest("select"));
+      await act(async () => setSelect(field, mode));
+      await click("Review member");
+      await act(async () => buttonWithText(required(document.querySelector('[role="alertdialog"]')), "common.cancel").click());
+      expect(ctrl.previewCollaborationWorkerProject).not.toHaveBeenCalled();
+      expect(panel.textContent).toContain("Review required");
+    }
+    await review();
     expect(panel.textContent).toContain("/project");
     await fill('input[aria-label="Template name"]', "Reviewers");
     await click("Save team template");
@@ -86,10 +101,10 @@ describe("NewSessionPage Full Access confirmation", () => {
     expect(panel.textContent).toContain("Review required");
     expect(panel.querySelector("textarea")?.value).toBe("");
     await fill("textarea", "New assignment");
-    await click("Review member");
+    await review();
     await act(async () => sendButton(container).click()); await flush();
     expect(onSubmit.mock.calls[0]?.[2]?.team?.members).toMatchObject([{ label: "Analyst", role: "review", assignment: "New assignment",
-      targetId: "target-1", permissionMode: "ask", review: { directory: "/project" } }]);
+      targetId: "target-1", permissionMode: mode, review: { directory: "/project" } }]);
   });
 
   it("sends the advertised Accept edits mode unchanged without a Full Access confirmation", async () => {

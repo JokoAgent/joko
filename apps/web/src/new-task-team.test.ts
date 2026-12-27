@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AppController } from "./controller.js";
+import { extensionSettingsProfileKey } from "./extension-settings-operation.js";
+import { LocalState } from "./local-state.js";
+import { emptySnapshot, type AppSnapshot, type DevicePeerRouteIdentityView } from "./model.js";
+import { checkedMember, inspectTeamMember, newTeamMember, selectTeamComputer,
+  type NewTaskTeamDraft, type TeamTemplates } from "./new-task-team.js";
+import { hasTeamLeadInput, stageTeamRun } from "./new-task-team-run.js";
+import { plainTextToComposerDocument } from "./composer-quote-document.js";
+
+const profile = { id: "home", deviceId: "desktop", serverId: "server", name: "Home", origin: "https://home.example" };
+function project(): AppSnapshot {
+  return { ...emptySnapshot(), backends: [{ id: "pi", name: "Pi", version: "1", health: "healthy",
+    instanceGeneration: 3, capabilities: new Map() }], targets: [{ id: "repo", workspaceId: "work", backendId: "pi",
+    name: "Project", workspaceName: "Project", revision: 4n, trusted: true, pinned: false, archived: false }] };
+}
+
+const member = { ...newTeamMember(project(), "repo", "provider", "model"), role: "Reviewer", label: "Analyst", assignment: "Private review" };
+const team: NewTaskTeamDraft = { version: 1, members: [member] };
+afterEach(() => vi.unstubAllGlobals());
+
+it("restores the draft, templates and original operation IDs privately, rejecting a second writer or re-paired owner", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const scope = profile.serverId + "\0" + profile.id;
+  const origin = { owner: extensionSettingsProfileKey(profile), profileId: profile.id, backendId: "pi", backendGeneration: 3,
+    target: { id: "repo", revision: 4n, workspaceId: "work" } };
+  const draft = { selection: { kind: "target", targetId: "repo" }, nativeStart: { kind: "fresh" }, providerId: "provider", modelId: "model",
+    fastMode: false, permissionMode: "ask", planMode: false, text: "First", editorDocument: plainTextToComposerDocument("First"),
+    mentions: [], attachments: [] } as const;
+  await local.saveNewSessionDraft(scope, draft, origin);
+  expect(await local.pendingNewComposerDraft(profile)).toBeDefined();
+  await local.saveNewSessionDraft(scope, { ...draft, team }, origin);
+  const original = local.taskTeams(profile);
+  const templates: TeamTemplates = { kind: "templates", revision: 1, entries: [{ name: "Reviewers",
+    team: { ...team, members: [{ ...member, assignment: "" }] } }] };
+  const run = stageTeamRun("lead", 3n, "repo", team, "First");
+  await original.save(templates);
+  await original.save(run);
+  const reopened = await LocalState.open();
+  expect(await reopened.pendingNewComposerDraft(profile)).toBeUndefined();
+  expect((await reopened.readNewSessionDraft(scope))?.team).toEqual(team);
+  const saved = reopened.taskTeams(profile);
+  expect(await saved.read()).toEqual(templates);
+  expect(await saved.read("lead")).toEqual(run);
+  await expect(reopened.taskTeams({ ...profile, deviceId: "replacement" }).read("lead")).rejects.toThrow("unavailable");
+  const next = { ...run, revision: 2, goalStarted: true as const };
+  await saved.save(next);
+  await expect(original.save({ ...next, goalId: "other" })).rejects.toThrow("another window");
+  await expect(original.remove(run)).rejects.toThrow("another window");
+  await expect(original.save({ ...next, revision: 3, goalOperationId: "replaced" })).rejects.toThrow("another window");
+  expect(await saved.read("lead")).toEqual(next);
+  await reopened.deleteProfile(profile);
+  await expect(original.read("lead")).rejects.toThrow("unavailable");
+  await reopened.saveProfile(profile, "paired");
+  expect(await saved.read()).toBeUndefined();
+  expect(await saved.read("lead")).toBeUndefined();
+  expect(await reopened.readNewSessionDraft(scope)).toBeUndefined();
+});
+
+it.each(["revoked", "repaired", "route", "server", "project", "instance", "permission", "effort", "speed", "directory", "partner", "lead-default"])(
+  "rechecks the original remote member without opening a Worker when the reviewed selection changes (%s)", async change => {
+    const route = { targetDeviceId: "target-computer", relationId: "relation", targetDeviceRevision: 10n,
+      relationRevision: 7n, routeGeneration: 11n };
+    const partner = { id: "identity", displayName: "Original", description: "Review", profileVersion: 4n };
+    const model = { providerId: "provider", modelId: "model", displayName: "Current", efforts: ["high"], supportsFast: true };
+    const target = { targetId: "repo", displayName: "Work", revision: 3n, backendId: "pi", backendGeneration: 5n,
+      models: [model], permissionModes: ["auto"] as const };
+    const selected = selectTeamComputer(member, { device: route, serverId: "destination", partner, project: target, permissionMode: "auto",
+      providerId: "provider", modelId: "model", fastMode: true, effort: "high", workingDirectory: "src" });
+    let updated = false;
+    const changed = (kind: string) => updated && change === kind;
+    const snapshot = project();
+    const managePairedWorker = vi.fn();
+    const controller = { state: { activeProfile: profile, connectionState: "connected", snapshot },
+      managePairedWorker,
+      listCollaborationExecutionTargets: vi.fn(async (_lead: unknown, device: DevicePeerRouteIdentityView | undefined) => device ? {
+        devices: [], catalog: { serverId: changed("server") ? "replacement" : "destination", supportsWorkerCommands: true,
+          supportsWorkerDirectory: !changed("directory"), partners: [{ ...partner, profileVersion: changed("partner") ? 5n : 4n }],
+          targets: [{ ...target, revision: changed("project") ? 4n : target.revision,
+            backendGeneration: changed("instance") ? 8n : target.backendGeneration,
+            models: [{ ...model, efforts: changed("effort") ? [] : model.efforts, supportsFast: !changed("speed") }],
+            permissionModes: changed("permission") ? [] : target.permissionModes }] }
+      } : { devices: changed("revoked") ? [] : [{ route: { ...route, relationId: changed("repaired") ? "replacement" : route.relationId,
+        routeGeneration: changed("route") ? 14n : route.routeGeneration } }] })
+    } as unknown as AppController;
+    const signal = new AbortController().signal;
+    const review = (await inspectTeamMember(controller, "repo", selected, signal)).review;
+    const checked = { ...selected, review };
+    await expect(checkedMember(controller, "repo", checked, signal)).resolves.toMatchObject({ kind: "paired", action: {
+      kind: "open", device: route, serverId: "destination", project: target, initialTask: "", permissionMode: "auto",
+      fastMode: true, effort: "high", workingDirectory: "src", partner } });
+    updated = true;
+    if (changed("lead-default")) Object.assign(snapshot.settings.collaboration, { defaultWorkerPermissionMode: "auto" });
+    await expect(checkedMember(controller, "repo", checked, signal)).rejects.toThrow("Review each member");
+    expect(managePairedWorker).not.toHaveBeenCalled();
+  });
+
+it("can resume only from an accepted local first message on the original Lead generation", () => {
+  const run = stageTeamRun("lead", 3n, "repo", team, "First");
+  const item = { kind: "user", userInputAccepted: true, localUserInput: true, inputOperationId: "original", text: "First", sourceSessionGeneration: 3n };
+  const seen = (change: object) => hasTeamLeadInput({ state: {
+    snapshot: { timelineBySession: new Map([["lead", [{ ...item, ...change }]]]) }
+  } } as unknown as AppController, run);
+  expect(seen({})).toBe(true);
+  for (const change of [{ userInputAccepted: false }, { localUserInput: false }, { sharedTaskAuthor: {} }, { pairedTaskMessageSource: {} },
+    { failedInput: true }, { inputOperationId: undefined }, { kind: "assistant" }, { text: "Other" }, { sourceSessionGeneration: 4n }]) {
+    expect(seen(change)).toBe(false);
+  }
+});
