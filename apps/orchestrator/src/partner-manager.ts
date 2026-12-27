@@ -1295,9 +1295,60 @@ export class PartnerManager {
     return reconciled;
   }
 
+  directoryModelPolicy() {
+    const state = this.#store.directoryState();
+    return { revision: state.revision, followsAppDefault: !state.defaultCapabilities,
+      models: (state.defaultCapabilities ?? this.#followingDefaults())?.modelChain ?? [],
+      followers: this.#store.listPartners().filter(profile => profile.usesDirectoryDefaults).length };
+  }
+
+  validateDirectoryModel(expectedRevision: bigint, route: PartnerModelRouteRecord) {
+    const state = this.#store.directoryState();
+    if (state.revision !== expectedRevision) throw new PartnerStoreError("PARTNER_DIRECTORY_CHANGED", "The Partner directory changed.");
+    this.#validateCapabilities({ permissionMode: "ask", planMode: false,
+      ...(state.defaultCapabilities ?? state.followingDefaultPolicy), modelChain: [route] });
+    for (const profile of this.#store.listPartners()) {
+      if (!profile.usesDirectoryDefaults) continue;
+      if (this.#homeChanging(profile.id)) throw modelUnavailable();
+      this.#validateCapabilities({ ...profile.capabilities, modelChain: [route] });
+      if (!profile.canonicalSessionId) continue;
+      const current = this.#operationalStore.getSession(profile.canonicalSessionId).descriptor;
+      const home = this.#operationalStore.getTarget(profile.homeTargetId).descriptor;
+      if (current.targetId !== home.id || !home.trusted || !home.managed || current.archived || current.deletedAt !== undefined
+        || current.permissionMode !== profile.capabilities.permissionMode || current.planMode !== profile.capabilities.planMode
+        || !this.#homeRouteAvailable(home, route) || route.taskModelGroupId && home.remoteWorkspace) throw modelUnavailable();
+      if (profile.capabilities.permissionMode === "bypassPermissions") this.#assertFullAccessTarget(profile);
+    }
+  }
+
+  /** Commit the reviewed Partner DB change once. The existing per-profile
+   * recovery path also completes any interrupted native application. */
+  commitDirectoryModel(expectedRevision: bigint, route: PartnerModelRouteRecord, followAppDefault: boolean) {
+    this.validateDirectoryModel(expectedRevision, route);
+    const profiles = this.#store.setDirectoryDefaultModel(expectedRevision, route, followAppDefault);
+    return async (assertCurrent: () => void): Promise<"applied" | "partial"> => {
+      let failed = false;
+      for (const profile of profiles) {
+        assertCurrent();
+        await this.#serialized(profile.id, async () => {
+          assertCurrent();
+          const current = this.#store.getPartner(profile.id);
+          if (current.profileVersion !== profile.profileVersion || this.#homeChanging(profile.id)) { failed = true; return; }
+          try {
+            const result = await this.#initializeCurrent(profile.id);
+            if (result.initializationState === "error") failed = true;
+          } catch { failed = true; }
+        });
+      }
+      return failed ? "partial" : "applied";
+    };
+  }
+
   #followingDefaults(current?: PartnerProfileRecord): PartnerCapabilitiesRecord | undefined {
     const route = this.#appDefaultModel?.();
-    return route === undefined ? undefined : { modelChain: [route], permissionMode: current?.capabilities.permissionMode ?? "ask", planMode: current?.capabilities.planMode ?? false, inputHandoff: current?.capabilities.inputHandoff ?? true };
+    const policy = current?.capabilities ?? this.#store.directoryState().followingDefaultPolicy;
+    return route === undefined ? undefined : { modelChain: [route], permissionMode: policy?.permissionMode ?? "ask",
+      planMode: policy?.planMode ?? false, inputHandoff: policy?.inputHandoff ?? true };
   }
   #effectiveDefaults(current: PartnerProfileRecord, modelOnly: boolean): PartnerCapabilitiesRecord | undefined {
     const defaults = this.#store.directoryState().defaultCapabilities ?? this.#followingDefaults(current);

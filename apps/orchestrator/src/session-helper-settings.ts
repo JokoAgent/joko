@@ -22,9 +22,11 @@ import { checkMemoryPatch, commitHelperMemory, readMemoryPreferences, type Memor
 import { hasSubagentSettings, planSubagentChange, readSubagentPreferences, subagentPatch, type HelperSubagents } from "./session-helper-subagents.js";
 import { auxiliaryOptions, auxiliaryPatch, planAuxiliaryChange, readAuxiliaryPreferences, testAndCommitAuxiliary } from "./session-helper-auxiliary.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
+import { partnerModelOptions, partnerModelPatch, planPartnerModel, readPartnerModel, type HelperPartnerModels } from "./session-helper-partner-model.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  "teammate-default-model": partnerModelPatch,
   "auxiliary-models": auxiliaryPatch,
   "subagent-models": subagentPatch,
   memory: z.strictObject({ maker: z.boolean(), claudeCode: z.boolean(), codex: z.boolean() }).partial(),
@@ -46,6 +48,9 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  "teammate-default-model": { title: "Partner default model", zh: "伙伴默认模型",
+    effect: "Replace the model chain for Partners following the default with one local option. Groups use their saved tuning. Reset follows the application model. Permissions, plan mode and customized Partners stay unchanged.",
+    zhEffect: "为所有跟随默认值的伙伴选择一个本机选项，替换原模型链。模型组沿用已保存的参数。恢复默认后跟随应用模型。权限、计划模式和单独设置模型的伙伴保持不变。", defaults: undefined },
   "auxiliary-models": { title: "Auxiliary models", zh: "辅助模型",
     effect: "Choose up to three option IDs in order. Saving sends each selected provider a short connection test with fixed text. Charges may apply. An empty list restores automatic routing without a test.",
     zhEffect: "按顺序选择最多三个选项 ID。保存会向每个所选供应商发送一条固定文本的连接测试，可能产生费用。空列表恢复自动选择，不发测试请求。", defaults: { models: [] } },
@@ -93,16 +98,18 @@ const entries = {
 const section = z.enum(Object.keys(entries) as Section[]);
 const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
 const policyRevision = z.string().regex(/^[a-f0-9]{64}$/u);
+const withOptions = ["auxiliary-models", "teammate-default-model"] as const;
 const read = z.discriminatedUnion("section", [
-  z.strictObject({ section: section.exclude(["auxiliary-models"]) }),
-  z.strictObject({ section: z.literal("auxiliary-models"), cursor: z.string().regex(/^[a-f0-9]{64}\.\d{1,8}$/u).optional() })
+  z.strictObject({ section: section.exclude(withOptions) }),
+  z.strictObject({ section: z.enum(withOptions), cursor: z.string().regex(/^[a-f0-9]{64}\.\d{1,8}$/u).optional() })
 ]);
-const reviewedSections = ["builtinTools", "memory", "subagent-models", "auxiliary-models"] as const;
+const reviewedSections = ["builtinTools", "memory", "subagent-models", ...withOptions] as const;
 const reset = z.discriminatedUnion("section", [
   z.strictObject({ section: section.exclude(reviewedSections), expectedRevision: revision }),
   z.strictObject({ section: z.enum(reviewedSections), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("teammate-default-model"), expectedRevision: policyRevision, patch: partnerModelPatch }),
   z.strictObject({ section: z.literal("auxiliary-models"), expectedRevision: policyRevision, patch: auxiliaryPatch }),
   z.strictObject({ section: z.literal("subagent-models"), expectedRevision: policyRevision, patch: subagentPatch }),
   z.strictObject({ section: z.literal("memory"), expectedRevision: policyRevision, patch: patches.memory }),
@@ -130,13 +137,14 @@ const tool = (name: string, description: string, input: z.ZodType, readOnly: boo
 export const HELPER_SETTINGS_TOOLS = [
   tool("get_settings_link", "Omit page to list settings pages. Provide one page and an optional public search query. Show the returned Markdown unchanged. The link opens settings only after a click. It cannot change settings, authorize access or complete a sign-in.", navigate, true),
   tool("list_app_settings", "Find settings managed by this task's original node. Client preferences stay on their original device.", search, true),
-  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision. For auxiliary-models, continue with nextCursor as cursor to read additional options.", read, true),
+  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision. Continue with nextCursor as cursor to read additional options.", read, true),
   tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", update, false),
   tool("reset_app_settings", "Reset one section only, using the expectedRevision from get_app_settings. Each reset needs approval from the original device.", reset, false)
 ];
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  partnerModels?: () => HelperPartnerModels | undefined;
   auxiliary?: () => AuxiliaryTextRouting | undefined;
   subagents?: () => HelperSubagents | undefined;
   memory?: () => MemorySettingsProjection;
@@ -179,6 +187,7 @@ export class SessionHelperSettings {
   constructor(private readonly services: Services) {}
 
   available(id: string): boolean {
+    if (id === "teammate-default-model") return !!this.services.partnerModels?.();
     if (id === "auxiliary-models") return !!this.services.auxiliary?.();
     if (id === "subagent-models") return hasSubagentSettings(this.services.subagents?.());
     if (id === "memory") return !!this.services.memory;
@@ -196,6 +205,7 @@ export class SessionHelperSettings {
   }
 
   #defaults(id: Section) {
+    if (id === "teammate-default-model") return readPartnerModel(this.services.partnerModels?.()).defaults;
     if (id === "subagent-models") return readSubagentPreferences(this.services.store, this.services.subagents?.()).defaults;
     if (id === "memory") return this.#memory().defaults;
     if (id === "builtinTools") return this.services.toolPolicies?.().builtinDefaults().defaults;
@@ -217,6 +227,7 @@ export class SessionHelperSettings {
 
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (id === "teammate-default-model") return readPartnerModel(this.services.partnerModels?.());
     if (id === "auxiliary-models") return readAuxiliaryPreferences(this.services.auxiliary?.());
     if (id === "subagent-models") return readSubagentPreferences(this.services.store, this.services.subagents?.());
     if (id === "memory") return this.#memory();
@@ -261,14 +272,20 @@ export class SessionHelperSettings {
     if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
     const shape = id === "builtinTools" || id === "memory" || id === "subagent-models"
       ? z.strictObject(Object.fromEntries(Object.entries(patches[id].shape).filter(([key]) => Object.hasOwn(snapshot.value, key)))) : patches[id];
-    return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(shape),
+    return { ...this.#describe(id, owner.canUpdate), ...snapshot,
+      defaults: "defaults" in snapshot ? snapshot.defaults : this.#defaults(id), patchSchema: schema(shape),
+      ...(input.section === "teammate-default-model" && partnerModelOptions(this.services.partnerModels?.(), input.cursor)),
       ...(input.section === "auxiliary-models" && auxiliaryOptions(this.services.auxiliary!()!, input.cursor)),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
   #commit(change: Change, piPatch?: PiSettingsPatch, approvedSubagentModel?: ReturnType<typeof planSubagentChange>["next"],
-    auxiliary?: ReturnType<typeof planAuxiliaryChange>) {
+    auxiliary?: ReturnType<typeof planAuxiliaryChange>, partner?: ReturnType<typeof planPartnerModel>) {
     const { governance } = this.services;
+    if (change.section === "teammate-default-model") {
+      if (!partner) throw changed();
+      return partner.commit();
+    }
     if (change.section === "auxiliary-models") {
       if (!auxiliary) throw changed();
       auxiliary.commit();
@@ -369,6 +386,7 @@ export class SessionHelperSettings {
       let project: ReturnType<typeof commitHelperMemory> | undefined;
       let approvedSubagentModel: ReturnType<typeof planSubagentChange>["next"] | undefined;
       let auxiliary: ReturnType<typeof planAuxiliaryChange> | undefined;
+      let partner: ReturnType<typeof planPartnerModel> | undefined;
       const target = isNodeToggle(change.section) ? captureNodeToggle(this.services, change.section) : undefined;
       const pi = change.section === "piCompaction" ? this.#pi() : undefined;
       const piPatch = pi && change.section === "piCompaction" ? create(PiSettingsPatchSchema, {
@@ -387,7 +405,9 @@ export class SessionHelperSettings {
           approvedSubagentModel = planSubagentChange(store, this.services.subagents?.(), change.patch).next;
         }
         if (change.section === "auxiliary-models") auxiliary = planAuxiliaryChange(this.services.auxiliary?.(), change.patch);
-        const next = auxiliary?.proposed ?? approvedSubagentModel ?? (change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section));
+        if (change.section === "teammate-default-model") partner = planPartnerModel(this.services.partnerModels?.(), change.patch);
+        const next = partner?.proposed ?? auxiliary?.proposed ?? approvedSubagentModel
+          ?? (change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section));
         if (change.section === "collaboration" && change.patch) {
           const limits = { ...this.services.governance.collaboration(), ...change.patch };
           if (limits.workerSoftLimit > limits.workerHardLimit) throw invalid();
@@ -408,10 +428,23 @@ export class SessionHelperSettings {
         assertCurrent();
         if (!approved) return { approved: false as const };
         if (pi && !pi.isCurrent() || target && !target.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
-        project = this.#commit(change, piPatch, approvedSubagentModel, auxiliary);
+        project = this.#commit(change, piPatch, approvedSubagentModel, auxiliary, partner);
         return { approved: true as const, ...this.#snapshot(change.section) };
       };
-      const execution = approved && auxiliary && auxiliary.proposed.length
+      const commitPartner = () => {
+        // The Partner directory owns a separate database. A durable claim
+        // must precede its mutation, even when both commits are synchronous.
+        const claim = store.claimAuthorizedDeferredEffectOperation<ReturnType<typeof commit>>(connection.id, connection.authKeyDigest, operation);
+        if (!claim.claimed) return claim;
+        try {
+          return store.completeAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest, id, claim.operation.bodyHash, commit);
+        } catch (error) {
+          store.failEffectOperation(id, claim.operation.bodyHash, new Error("The Partner default setting receipt was not confirmed."));
+          if (project) throw new SessionHelperError("DELIVERY_UNKNOWN", "Check the Partner default before another change. Do not retry automatically.");
+          throw error;
+        }
+      };
+      const execution = approved && partner ? commitPartner() : approved && auxiliary && auxiliary.proposed.length
         ? await testAndCommitAuxiliary(store, connection, operation, async () => {
           const review = ++this.#auxiliaryReview;
           await auxiliary.test(() => {
@@ -449,8 +482,8 @@ export class SessionHelperSettings {
         }
       }
       assertCurrent();
-      const current = change.section === "subagent-models" && !execution.replayed && project
-        ? readSubagentPreferences(store, this.services.subagents?.()) : undefined;
+      const current = (change.section === "subagent-models" || change.section === "teammate-default-model")
+        && !execution.replayed && project ? this.#snapshot(change.section) : undefined;
       if (current && JSON.stringify(current.value) !== JSON.stringify(saved.value)) throw changed();
       return { ...this.#describe(change.section, owner.canUpdate), ...saved, ...current, operationId: id, replayed: execution.replayed,
         ...(liveProjection && { liveProjection }) };

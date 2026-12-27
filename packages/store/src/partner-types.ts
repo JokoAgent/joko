@@ -96,6 +96,8 @@ export interface PartnerDirectoryState {
   readonly archivedCount: number;
   readonly errorCount: number;
   readonly defaultCapabilities?: PartnerCapabilitiesRecord;
+  /** Non-model defaults retained when the model follows the application picker. */
+  readonly followingDefaultPolicy?: Omit<PartnerCapabilitiesRecord, "modelChain">;
   readonly updatedAt: number;
 }
 

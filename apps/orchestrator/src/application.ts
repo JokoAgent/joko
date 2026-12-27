@@ -1561,6 +1561,11 @@ export async function createOrchestratorApplication(
       && { claudeCode: backendInstances.get(claudeCodeBackendId).descriptor })
   });
   let helperRefreshSmartRouting: ((id: string) => Promise<void>) | undefined;
+  let helperPartners: PartnerManager | undefined;
+  const helperLocalModels = () => sessionHostForHelperTools && localHelperModels({
+    store, providers, localModelCatalogSettings,
+    ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
+  }, sessionHostForHelperTools, providerGroups?.taskModels);
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
@@ -1569,6 +1574,10 @@ export async function createOrchestratorApplication(
       toolPolicies: () => toolPolicies,
       codex: codexCompactionOwner,
       auxiliary: () => auxiliaryTextForMemory,
+      partnerModels: () => helperPartners && appDefaultModels && ({
+        partners: helperPartners, defaults: appDefaultModels, localModels: helperLocalModels, providerGeneration: providers.generation,
+        ...(providerGroups ? { groups: providerGroups.taskModels } : {})
+      }),
       subagents: () => helperRefreshSmartRouting && ({
         owner: subagentModels, ...helperNativeBackends(), providerGeneration: providers.generation,
         localModels: () => sessionHostForHelperTools && localHelperModels({
@@ -1670,10 +1679,7 @@ export async function createOrchestratorApplication(
       }
     }),
     peerDialogues: { root: resolve(config.dataDirectory, "managed-workspaces"), workspaces: () => workspaceServiceForExternalImport },
-    localModels: () => sessionHostForHelperTools && localHelperModels({
-      store, providers, localModelCatalogSettings,
-      ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
-    }, sessionHostForHelperTools, providerGroups?.taskModels),
+    localModels: helperLocalModels,
     pairedLocations: controller => hostedAgentSources ? pairedHelperLocations({ hosted: hostedAgentSources, peers: devicePeers }, controller) : new Map(),
     pairedModels: (controller, device) => sessionHostForHelperTools && hostedAgentSources && pairedHelperModels({
       store, providers, localModelCatalogSettings, hostedAgentSources, ...(providerGroups ? { providerGroups } : {})
@@ -3898,6 +3904,7 @@ export async function createOrchestratorApplication(
   const unregisterPartnerRoutineTools = mcpRouter.registerBridgeToolProvider(new PartnerRoutineTools(
     partnerRoutines, partnerProfileTools, scheduleHookScripts, scheduleRunNotifications));
   appDefaultModels = new AppDefaultModelCoordinator(store, () => sessionHost.appDefaultModelChoices(), () => partners.followAppDefaultModel());
+  helperPartners = partners;
   globalMemoryTidy = createGlobalMemoryTidy({ store, partners, memory: makerMemory, skills: partnerSkills, learning: partnerLearning, nightly,
     appDefaults: appDefaultModels, registry: backendInstances, routes: modelRoutes });
   const unregisterAppDefaultModelTools = mcpRouter.registerBridgeToolProvider(new AppDefaultModelTools(appDefaultModels, partnerProfileTools));

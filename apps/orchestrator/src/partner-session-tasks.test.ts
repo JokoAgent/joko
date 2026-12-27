@@ -21,6 +21,9 @@ import { PartnerSessionTaskTools } from "./partner-session-task-tools.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { registerConnectServices } from "./connect-services.js";
 import { AppDefaultModelCoordinator } from "./app-default-model.js";
+import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { SessionHelperSettings } from "./session-helper-settings.js";
+import { readPartnerModel, type HelperPartnerModels } from "./session-helper-partner-model.js";
 import { createPublicServer } from "./server.js";
 import type { OrchestratorApplication } from "./application.js";
 import { PartnerSessionTaskGroupPublisher } from "./partner-session-task-group-publisher.js";
@@ -932,6 +935,89 @@ describe("Partner independent Session tasks", () => {
       expect(f.store.getQueueItem(sent.queueItemId).body.text).toBe("Continue through the public profile");
     } finally { await server.close(); }
   });
+  it("reviews only the Partner default model and restores the current application choice without changing individual grants or the picker", async () => {
+    let defaults: AppDefaultModelCoordinator | undefined;
+    const f = await fixture(0, () => {
+      const current = defaults?.current();
+      if (!current) return;
+      return { backendId: current.backendId, providerId: current.providerId, modelId: current.modelId,
+        ...(current.effort && { effort: current.effort }), fastMode: current.fastMode };
+    });
+    defaults = new AppDefaultModelCoordinator(f.store, () => f.host.appDefaultModelChoices(), async () => {}, f.now);
+    const connections = new ConnectionManager(f.store), challenge = connections.issuePairing("Original owner");
+    const { connection } = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Original owner" });
+    const owner = "partner-model-picker";
+    const watch = () => defaults!.watch(connection.id, owner, () => {}, () => {});
+    let close = watch();
+    const choices = defaults.read().available;
+    const primary = choices.find(row => row.backendId === f.primary.id && row.modelId === "text")!;
+    const secondary = choices.find(row => row.backendId === f.secondary.id && row.modelId === "text")!;
+    const sync = (hidden: string[] = []) => defaults!.sync(connection.id, owner, primary, hidden, []);
+    sync();
+    const following = await f.partners.createPartner({ requestId: "review-following", expectedDirectoryRevision: f.partnerStore.directoryState().revision,
+      displayName: "Following model", avatar: "orbit", identitySource: "Keep permissions", templateId: "general",
+      capabilities: f.partners.directory().state.defaultCapabilities!, usesDirectoryDefaults: true });
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const group = "authors", groupId = JSON.stringify(["group", group]);
+    let generation = 1;
+    const target: HelperPartnerModels = { defaults, partners: f.partners, providerGeneration: 1,
+      groups: { config: { revision: 1n, groups: [] }, localFallbackReader: () => id => id === group ? [f.route] : undefined,
+        captureCardSelection: () => {
+          const current = generation;
+          return () => { if (generation !== current) throw new Error("Source changed"); };
+        } },
+      localModels: () => ({
+        captureDirect: () => () => {},
+        choices: [{ name: "Authors", source: "group", select: { model_group: group } },
+          ...choices.map(value => ({ name: value.modelId, source: "local", select: { agent_kind: value.backendId,
+            provider_id: value.providerId, model: value.modelId, provider_device_id: "local" } }))]
+      }) };
+    const service = new SessionHelperSettings({ store: f.store, partnerModels: () => target, locale: () => "en",
+      archive: () => undefined, governance: new RuntimeGovernanceSettingsRepository({ store: f.store, now: f.now }),
+      approve, applyPriority: async () => {} });
+    const section = "teammate-default-model";
+    const call = (name: string, args: Record<string, unknown>, index = 0) => service.call(name, args, {
+      sessionId: f.parent, targetId: f.partner.homeTargetId, generation: 1, inputQueueItem: { id: "queue", runId: "run", attemptId: "attempt" },
+      requestIdentity: index.toString(16).padStart(64, "0"), effectIdentity: index.toString(16).padStart(64, "a")
+    }, { connection, canUpdate: true, assertCurrent: () => {} });
+    const request = () => ({ section, expectedRevision: readPartnerModel(target).revision });
+    const update = (id = secondary.id) => ({ ...request(), patch: { modelChain: [{ id }] } });
+    expect(await call("get_app_settings", { section })).toMatchObject({ followsAppDefault: true, followers: 1,
+      value: { modelChain: [{ id: primary.id }] }, options: expect.arrayContaining([expect.objectContaining({ id: groupId })]) });
+    for (const patch of [{ modelChain: [{ id: secondary.id }, { id: primary.id }] }, { modelChain: [{ id: secondary.id, effort: "invalid" }] },
+      { modelChain: [{ id: secondary.id }], permissionMode: "bypassPermissions" }, { modelChain: [{ id: groupId, effort: "low" }] }]) {
+      await expect(call("update_app_settings", { ...request(), patch })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockImplementationOnce(async () => { sync([secondary.id]); sync(); return true; });
+    await expect(call("update_app_settings", update(), 1)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    approve.mockImplementationOnce(async () => { close(); close = watch(); sync(); return true; });
+    await expect(call("update_app_settings", update(), 2)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    approve.mockImplementationOnce(async () => { generation++; return true; });
+    await expect(call("update_app_settings", update(groupId), 3)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(f.partnerStore.getPartner(following.id)).toEqual(following);
+    const change = update();
+    for (const replayed of [false, true]) {
+      expect(await call("update_app_settings", change, 4)).toMatchObject({ replayed, followsAppDefault: false,
+        value: { modelChain: [{ id: secondary.id }] }, ...(!replayed && { liveProjection: "applied" }) });
+    }
+    expect(approve).toHaveBeenCalledTimes(4);
+    expect(f.host.getSessionRuntimeControl(following.canonicalSessionId!).pending?.profile.backendId).toBe(f.secondary.id);
+    expect(await call("update_app_settings", update(groupId), 5)).toMatchObject({ followsAppDefault: false,
+      value: { modelChain: [{ id: groupId }] } });
+    expect(f.partnerStore.getPartner(following.id).capabilities.modelChain[0]?.taskModelGroupId).toBe(group);
+    expect(await call("reset_app_settings", request(), 6)).toMatchObject({ followsAppDefault: true, value: { modelChain: [{ id: primary.id }] } });
+    expect(defaults.current()).toEqual(primary);
+    expect(f.partnerStore.getPartner(following.id).capabilities).toEqual(following.capabilities);
+    expect(f.partnerStore.getPartner(f.partner.id)).toEqual(f.partner);
+    expect(f.partnerStore.directoryState().defaultCapabilities).toBeUndefined();
+    defaults.sync(connection.id, owner, secondary, [], []);
+    await f.partners.followAppDefaultModel();
+    expect(f.partnerStore.getPartner(following.id).capabilities.modelChain[0]?.backendId).toBe(secondary.backendId);
+    expect(f.partnerStore.getPartner(f.partner.id)).toEqual(f.partner);
+    close();
+  });
+
   it("confirms UI-owned defaults through authenticated HTTP and follows only uncustomized Partner models", async () => {
     let defaults: AppDefaultModelCoordinator | undefined;
     const f = await fixture(0, () => { const route = defaults?.current(); if (!route) return undefined; const { effort, ...base } = route; return { ...base, ...(effort ? { effort } : {}) }; });

@@ -450,12 +450,15 @@ export class PartnerStore {
     `).get() as Row | undefined;
     if (row === undefined) throw unavailable("The partner directory row is missing.");
     const defaultCapabilities = nullableCapabilitiesFromRow(row, "default_");
+    const following = defaultCapabilities?.modelChain.length === 0;
     return {
       revision: BigInt(safeInteger(row["revision"], "Partner directory revision")),
       activeCount: safeInteger(row["active_count"], "Partner active count"),
       archivedCount: safeInteger(row["archived_count"], "Partner archived count"),
       errorCount: safeInteger(row["error_count"], "Partner error count"),
-      ...(defaultCapabilities === undefined ? {} : { defaultCapabilities }),
+      ...(defaultCapabilities === undefined ? {} : following ? { followingDefaultPolicy: {
+        permissionMode: defaultCapabilities.permissionMode, planMode: defaultCapabilities.planMode, inputHandoff: defaultCapabilities.inputHandoff
+      } } : { defaultCapabilities }),
       updatedAt: timestamp(row["updated_at"], "Partner directory updated time")
     };
   }
@@ -464,20 +467,37 @@ export class PartnerStore {
     expectedDirectoryRevision: bigint,
     capabilities: PartnerCapabilitiesRecord
   ): readonly PartnerProfileRecord[] {
+    return this.#writeDefaults(expectedDirectoryRevision, capabilities);
+  }
+
+  /** A model-only review never grants a directory permission to a follower.
+   * An empty default chain stores the existing policy while the application
+   * owns model selection. Every profile keeps its resolved, runnable route. */
+  setDirectoryDefaultModel(expectedDirectoryRevision: bigint, route: PartnerModelRouteRecord, followAppDefault: boolean) {
+    const current = this.directoryState();
+    const policy = current.defaultCapabilities ?? current.followingDefaultPolicy ?? {
+      permissionMode: "ask" as const, planMode: false, inputHandoff: true
+    };
+    return this.#writeDefaults(expectedDirectoryRevision, { ...policy, modelChain: [route] }, followAppDefault ? "follow" : "model");
+  }
+
+  #writeDefaults(expectedDirectoryRevision: bigint, capabilities: PartnerCapabilitiesRecord, mode?: "model" | "follow"): readonly PartnerProfileRecord[] {
     return this.#write(() => {
       const directory = this.directoryState();
       if (directory.revision !== expectedDirectoryRevision) {
         throw new PartnerStoreError("PARTNER_DIRECTORY_CHANGED", "The partner directory changed; read it again and retry.");
       }
       const next = capabilitiesValue(capabilities);
-      if (directory.defaultCapabilities !== undefined
+      if (!mode && directory.defaultCapabilities !== undefined
         && sameCapabilities(directory.defaultCapabilities, next)) {
         return this.listPartners().filter((profile) => profile.usesDirectoryDefaults);
       }
       const at = this.#now();
-      const profiles = this.listPartners().filter((profile) => profile.usesDirectoryDefaults);
+      const profiles = this.listPartners().filter((profile) => profile.usesDirectoryDefaults
+        && (!mode || modelChainJson(profile.capabilities.modelChain) !== modelChainJson(next.modelChain)));
       for (const current of profiles) this.#assertRestartIdle(current.id);
       for (const current of profiles) {
+        const effective = mode ? { ...current.capabilities, modelChain: next.modelChain } : next;
         const nextRevision = nextNumber(current.revision, "Partner revision");
         const nextVersion = nextSafeInteger(current.profileVersion, "Partner profile version");
         const result = this.#database.prepare(`
@@ -486,15 +506,15 @@ export class PartnerStore {
             invitation_stage = CASE WHEN lifecycle = 'paused' THEN 'ready' ELSE 'home' END,
             initialization_error_code = NULL, updated_at = ?
           WHERE id = ? AND revision = ?
-        `).run(nextRevision, nextVersion, modelChainJson(next.modelChain), next.permissionMode,
-          next.planMode ? 1 : 0, next.inputHandoff === false ? 0 : 1, at, current.id, Number(current.revision));
+        `).run(nextRevision, nextVersion, modelChainJson(effective.modelChain), effective.permissionMode,
+          effective.planMode ? 1 : 0, effective.inputHandoff === false ? 0 : 1, at, current.id, Number(current.revision));
         if (Number(result.changes) !== 1) throw changed(current.id);
-        this.#insertVersion(current.id, nextVersion, current.identitySource, next, true, at, current.taskModelOverride);
+        this.#insertVersion(current.id, nextVersion, current.identitySource, effective, true, at, current.taskModelOverride);
       }
       this.#database.prepare(`
         UPDATE partner_directory SET default_model_chain_json = ?, default_permission_mode = ?,
           default_plan_mode = ?, default_input_handoff = ?, revision = ?, updated_at = ? WHERE singleton = 1
-      `).run(modelChainJson(next.modelChain), next.permissionMode, next.planMode ? 1 : 0, next.inputHandoff === false ? 0 : 1,
+      `).run(modelChainJson(mode === "follow" ? [] : next.modelChain), next.permissionMode, next.planMode ? 1 : 0, next.inputHandoff === false ? 0 : 1,
         nextNumber(directory.revision, "Partner directory revision"), at);
       return profiles.map((profile) => this.getPartner(profile.id));
     });
@@ -2555,7 +2575,7 @@ function capabilitiesFromColumns(row: Row, prefix: string): PartnerCapabilitiesR
     permissionMode: permissionMode as PartnerCapabilitiesRecord["permissionMode"],
     planMode: booleanInteger(row[`${prefix}plan_mode`], "Partner Plan mode"),
     inputHandoff: booleanInteger(row[`${prefix}input_handoff`], "Partner input handoff")
-  }, prefix === "");
+  }, prefix === "" || prefix === "default_");
 }
 
 function modelChainJson(routes: readonly PartnerModelRouteRecord[]): string {

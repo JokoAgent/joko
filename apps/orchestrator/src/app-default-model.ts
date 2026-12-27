@@ -45,6 +45,7 @@ const unavailable = () => new ConnectError("The application default model was no
 export class AppDefaultModelCoordinator {
   readonly #owners: UiOwner[] = [];
   #mirror: Mirror | undefined;
+  #reviewGeneration = randomUUID();
   #pending: PendingSelection | undefined;
   #changed: Promise<void> = Promise.resolve();
   constructor(readonly store: OperationalStore, readonly catalog: () => readonly AppDefaultModelChoice[],
@@ -98,6 +99,12 @@ export class AppDefaultModelCoordinator {
     } else if (pending && (!sameAppDefaultModelRoute(current, pending.expected) || this.#catalogStamp(next) !== pending.catalog)) {
       pending.reject(unavailable());
     }
+    if (owner !== this.#mirror?.owner || !sameAppDefaultModelRoute(before, current)
+      || JSON.stringify([...(this.#mirror?.hidden ?? [])]) !== JSON.stringify(hidden)
+      || JSON.stringify([...(this.#mirror?.visible ?? [])]) !== JSON.stringify(visible)
+      || JSON.stringify([...(this.#mirror?.tuning.values() ?? [])]) !== JSON.stringify(tuning)) {
+      this.#reviewGeneration = randomUUID();
+    }
     this.#mirror = next;
     if (current !== undefined && !sameAppDefaultModelRoute(before, current)) {
       this.#changed = this.#changed.catch(() => undefined).then(() => this.onChanged(current));
@@ -122,6 +129,13 @@ export class AppDefaultModelCoordinator {
   readSnapshot(): { readonly current?: AppDefaultModelRouteValue; readonly hasLiveOwner: boolean } {
     const current = this.current();
     return { ...(current === undefined ? {} : { current }), hasLiveOwner: this.hasLiveOwner() };
+  }
+  /** Partner settings may follow the current picker without moving it. */
+  reviewPartnerDefaults() {
+    const mirror = this.#mirror;
+    if (this.#pending || mirror && mirror.owner !== this.#owners[0]) throw unavailable();
+    mirror?.owner.assertLive();
+    return { generation: this.#reviewGeneration, current: mirror?.current, choices: this.#choices() };
   }
   #visible(choice: AppDefaultModelChoice, mirror: Mirror | undefined): boolean {
     return !mirror?.hidden.has(choice.id) && (mirror?.visible.has(choice.id) === true || choice.defaultVisible !== false);

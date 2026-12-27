@@ -16,6 +16,37 @@ afterEach(async () => {
 });
 
 describe("PartnerStore", () => {
+  it("persists a model-only directory change and a return to the application picker without overwriting separate follower modes", async () => {
+    const f = await fileStore();
+    const directory = { ...capabilities(), permissionMode: "bypassPermissions" as const, planMode: true, inputHandoff: false };
+    f.store.setDirectoryDefaults(f.store.directoryState().revision, directory);
+    const own = readyPartner(f.store, "own", "Independent", "own-task");
+    const created = readyPartner(f.store, "following", "Following", "following-task");
+    const task = route("backend-two", "provider-two", "independent-task");
+    const following = f.store.updatePartner(created.id, created.revision, { usesDirectoryDefaults: true, taskModelOverride: task }, capabilities());
+    const original = f.store.directoryState().revision;
+    const selected = route("backend-two", "provider-two", "chosen");
+    const affected = f.store.setDirectoryDefaultModel(original, selected, false);
+    expect(affected).toHaveLength(1);
+    expect(affected[0]).toMatchObject({ id: following.id, taskModelOverride: task,
+      capabilities: { ...capabilities(), modelChain: [selected] } });
+    expect(f.store.directoryState().defaultCapabilities).toEqual({ ...directory, modelChain: [selected] });
+    expectStoreError(() => f.store.setDirectoryDefaultModel(original, selected, true), "PARTNER_DIRECTORY_CHANGED");
+    expect(f.store.getPartner(own.id)).toEqual(own);
+    const app = route("backend-one", "provider-one", "app-current");
+    f.store.setDirectoryDefaultModel(f.store.directoryState().revision, app, true);
+    f.store.close();
+    const reopened = new PartnerStore(f.path);
+    cleanups.push(async () => reopened.close());
+    expect(reopened.directoryState().defaultCapabilities).toBeUndefined();
+    expect(reopened.directoryState().followingDefaultPolicy).toEqual({ permissionMode: "bypassPermissions", planMode: true, inputHandoff: false });
+    expect(reopened.getPartner(following.id)).toMatchObject({ taskModelOverride: task, capabilities: { ...capabilities(), modelChain: [app] } });
+    expect(reopened.getPartner(own.id)).toEqual(own);
+    reopened.setDirectoryDefaults(reopened.directoryState().revision, directory);
+    expect(reopened.directoryState().followingDefaultPolicy).toBeUndefined();
+    expect(reopened.getPartner(following.id).capabilities).toEqual(directory);
+  });
+
   it('retains old routine history while a home move reserves a fresh independent execution owner', async () => {
     const f = await fileStore(), partner = readyPartner(f.store, 'routine-owner', 'Routine owner', 'main-session');
     f.store.bindRoutineSession({ partnerId: partner.id, expectedRevision: partner.revision, profileVersion: partner.profileVersion,
