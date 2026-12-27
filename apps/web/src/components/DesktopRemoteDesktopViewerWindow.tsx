@@ -48,7 +48,7 @@ export function DesktopRemoteDesktopViewerWindow(): JSX.Element {
       window.removeEventListener("blur", blur); inputFocus(false); owner.dispose();
       if (controller.current === owner) controller.current = undefined; };
   }, [api]);
-  const t = desktopViewerMessages(state?.locale ?? "en");
+  const t = desktopViewerMessages(state?.locale ?? "en", state?.caps?.privacyOnExit);
   const controlDisabled = !state?.ready || !state.caps?.canControl || state.controlPending || state.closing;
   const inputDisabled = !state?.ready || !state.controlling || state.controlPending || state.settingsBusy;
   const togglePanel = (next: "display" | "clipboard"): void => {

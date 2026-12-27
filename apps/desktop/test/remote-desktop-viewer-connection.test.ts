@@ -397,6 +397,17 @@ describe("Desktop viewer connection authority", () => {
     version.resolve({ peer: PEER, result: { version: "4" } }); expect((await pending).ok).toBe(false);
   });
 
+  it.each([true, false])("negotiates privacy on protected exit only with a compatible host (%s)", async eligible => {
+    const f = fixture({ getRemoteDesktopCapabilities: () => ({ peer: PEER, capabilities: {
+      lockOnExit: true, ...(eligible && { hostIdle: true, privacyOnExit: true })
+    } }), stopRemoteDesktop: () => ({ peer: PEER }) });
+    await f.request("getRemoteDesktopCapabilities");
+    await f.request("startRemoteDesktop", { displayId: "display", mode: 1 });
+    await f.connection.stop(true);
+    expect(f.calls.at(-1)?.input).toMatchObject({ lockScreen: true, controlGeneration: 1n });
+    expect(f.calls.at(-1)?.input["allowPrivacyScreen"]).toBe(eligible ? true : undefined);
+  });
+
   it("admits a view-only lock only through dedicated stop and retains its failure until explicit terminated-lease recovery", async () => {
     const failure = (reason: RemoteDesktopFailureReason) => new ConnectError("Exit failed", Code.FailedPrecondition, undefined,
       [{ desc: RemoteDesktopFailureSchema, value: create(RemoteDesktopFailureSchema, { reason }) }]);

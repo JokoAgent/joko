@@ -1839,7 +1839,7 @@ describe("RemoteDesktopCoordinator", () => {
     await expect(stopping).resolves.toBeUndefined();
   });
 
-  it("fences lock on exit by the exact lease generation while allowing view-only exit", async () => {
+  it.each([true, false])("fences lock on exit by the exact lease generation while allowing view-only exit (privacy %s)", async privacy => {
     const fake = new FakeDevicePeerOwner();
     const coordinator = fakeCoordinator(fake).coordinator;
     const lease = await start(coordinator);
@@ -1851,7 +1851,10 @@ describe("RemoteDesktopCoordinator", () => {
       }, signal)).rejects.toMatchObject({ detail: { reason: contract.RemoteDesktopFailureReason.LOCK_EXPIRED } });
     }
     expect(fake.actions()).not.toContain("stopRemoteDesktop");
-    const exit = { leaseId: lease.leaseId, lockScreen: true, controlGeneration: state.controlGeneration };
+    await expect(coordinator.stop(connection, identity, { leaseId: lease.leaseId, lockScreen: false,
+      controlGeneration: 0n, allowPrivacyScreen: true }, signal)).rejects.toBeDefined();
+    const exit = { leaseId: lease.leaseId, lockScreen: true, controlGeneration: state.controlGeneration,
+      ...(privacy && { allowPrivacyScreen: true }) };
     await expect(coordinator.stop(connection, identity, exit, signal)).resolves.toBeUndefined();
     expect(fake.calls.at(-1)).toMatchObject({ input: { action: "stopRemoteDesktop", effectKind: "side_effect",
       payload: { action: { case: "stopRemoteDesktop", value: exit } } } });

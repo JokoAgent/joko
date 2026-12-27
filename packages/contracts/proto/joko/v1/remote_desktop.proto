@@ -122,6 +122,8 @@ message StopRemoteDesktopRequest {
   string lease_id = 2;
   bool lock_screen = 3;
   uint64 control_generation = 4;
+  // Only for lock_screen. Without opt-in the host must confirm a system lock.
+  optional bool allow_privacy_screen = 5;
 }
 
 message StopRemoteDesktopResponse {

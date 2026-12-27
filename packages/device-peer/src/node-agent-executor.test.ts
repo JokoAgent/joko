@@ -1111,12 +1111,13 @@ describe("Node Device peer Remote Desktop host ownership", () => {
     const executor = new NodeDevicePeerAgentExecutor({
       recentDirectoriesPath: join(root, "lock-exit-host.json"), remoteDesktop: fixture.port
     });
-    const action = (lockScreen: boolean, controlGeneration: bigint) => remoteDesktopCommand({
+    const action = (lockScreen: boolean, controlGeneration: bigint, allowPrivacyScreen?: boolean) => remoteDesktopCommand({
       case: "stopRemoteDesktop", value: create(DevicePeerStopRemoteDesktopActionSchema, {
-        leaseId: "lease-1", lockScreen, controlGeneration
+        leaseId: "lease-1", lockScreen, controlGeneration, allowPrivacyScreen
       })
     }, DevicePeerEffectKind.SIDE_EFFECT);
     await expect(execute(executor, action(true, 0n))).rejects.toBeDefined();
+    await expect(execute(executor, action(false, 0n, true))).rejects.toBeDefined();
     expect(fixture.state.calls).toEqual([]);
     await execute(executor, action(true, 7n));
     expect(fixture.state.calls[0]).toMatchObject({ method: "stop", request: {
@@ -1124,6 +1125,10 @@ describe("Node Device peer Remote Desktop host ownership", () => {
     } });
     await execute(executor, action(false, 0n));
     expect(fixture.state.calls[1]).toMatchObject({ method: "stop", request: { lockScreen: false, controlGeneration: 0n } });
+    await execute(executor, action(true, 7n, true));
+    expect(fixture.state.calls[2]).toMatchObject({ method: "stop", request: {
+      lockScreen: true, controlGeneration: 7n, allowPrivacyScreen: true
+    } });
     await executor.retire();
   });
 

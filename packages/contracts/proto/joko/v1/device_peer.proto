@@ -469,6 +469,7 @@ message DevicePeerStopRemoteDesktopAction {
   string lease_id = 1;
   bool lock_screen = 2;
   uint64 control_generation = 3;
+  optional bool allow_privacy_screen = 4;
 }
 
 message DevicePeerSetRemoteDesktopControlAction {

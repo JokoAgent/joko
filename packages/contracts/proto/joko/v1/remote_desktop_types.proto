@@ -85,6 +85,10 @@ message RemoteDesktopCapabilities {
   bool auto_control = 31;
   bool handoff_window = 32;
   bool consent_available = 33;
+  // The host applies its local idle timer, independent of media heartbeats.
+  optional bool host_idle = 34;
+  // A protected exit may retain a physical privacy screen on this host.
+  optional bool privacy_on_exit = 35;
 }
 
 enum RemoteDesktopSystemActionKind {

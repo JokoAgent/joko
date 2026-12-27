@@ -243,7 +243,8 @@ export class DesktopRemoteDesktopViewerConnection {
         if (caps.platform !== "darwin" || !caps.handoffWindow) throw new ConnectError("Input window is unavailable.", Code.FailedPrecondition);
         output.capabilities = { ...caps, systemAudio: false, clipboardText: false, clipboardContent: false, clipboardSync: false,
           clipboardInline: false, displayModes: false, resolutionRestore: false, viewerDisplay: false, viewerDisplayRestore: false,
-          hostMute: false, lockOnExit: false, privacyScreen: false, nativeCredentials: false, workspaceNavigation: false, systemMenu: false };
+          hostMute: false, lockOnExit: false, hostIdle: false, privacyOnExit: false,
+          privacyScreen: false, nativeCredentials: false, workspaceNavigation: false, systemMenu: false };
       }
       if (output.capabilities !== undefined) this.#caps = output.capabilities;
       if (output.state !== undefined && this.#lease !== undefined && this.#lease.leaseId === requestLeaseId && output.state.controlGeneration >= this.#lease.controlGeneration) {
@@ -304,7 +305,8 @@ export class DesktopRemoteDesktopViewerConnection {
     if (lease === undefined) return;
     const method = RemoteDesktopService.method.stopRemoteDesktop;
     const reply = await this.#request(method.localName, toBinary(method.input, create(method.input, {
-      leaseId: lease.leaseId, lockScreen, controlGeneration: lockScreen ? lease.controlGeneration : 0n
+      leaseId: lease.leaseId, lockScreen, controlGeneration: lockScreen ? lease.controlGeneration : 0n,
+      ...(lockScreen && this.#caps?.privacyOnExit === true && this.#caps.hostIdle && { allowPrivacyScreen: true })
     })), guard, lockScreen ? lease : undefined);
     if (!reply.ok) throw new ConnectError("Remote Desktop exit could not be confirmed.", reply.code);
   }

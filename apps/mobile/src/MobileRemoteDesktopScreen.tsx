@@ -126,7 +126,6 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
   const mouseButtonsPreference = useSyncExternalStore(mouseButtonsPreferences.subscribe, () => mouseButtonsPreferences.snapshot);
   const inputModeEdited = useRef(false);
   const [rotation, setRotation] = useState<"idle" | "pending" | "failed">("idle");
-  const copy = mobileRemoteDesktopCopy(locale);
   const videoPreferences = useMemo(() => createMobileRemoteDesktopVideoPreferenceStore(), []);
   const hostMutePreferences = useMemo(() => createMobileRemoteDesktopHostMutePreferenceStore(AsyncStorage), []);
   const lockPreferences = useMemo(() => createMobileRemoteDesktopLockPreferenceStore(AsyncStorage), []);
@@ -161,6 +160,7 @@ function RemoteDesktopSession({ transport, preferredDeviceId, routeFocused, inte
   ),
     [transport.ownerKey, preferredDeviceId, nativePresentation, hostMutePreferences, lockPreferences, clipboardSyncPreferences, privacyPreferences, credentialEnvironment]);
   const snapshot = useSyncExternalStore(controller.subscribe, () => controller.snapshot);
+  const copy = mobileRemoteDesktopCopy(locale, snapshot.capabilities?.privacyOnExit);
   const permissionGuideVisible = snapshot.status === "permission" || panelPage === "permissions";
   useEffect(() => {
     controller.setPermissionGuideVisible(permissionGuideVisible);

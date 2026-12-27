@@ -673,7 +673,7 @@ export class RemoteDesktopController {
       case "stop":
         if (request.lockScreen) {
           if (this.#locking !== undefined) throw new Error("REMOTE_DESKTOP_BUSY");
-          const operation = this.#lockStop(authority, active, request.controlGeneration);
+          const operation = this.#lockStop(authority, active, request.controlGeneration, undefined, request.allowPrivacyScreen === true);
           const settled = operation.then(() => undefined, () => undefined);
           this.#lockPending = settled;
           void settled.then(() => { if (this.#lockPending === settled) this.#lockPending = undefined; });

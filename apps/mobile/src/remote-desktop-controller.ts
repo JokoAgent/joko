@@ -232,7 +232,7 @@ export interface MobileRemoteDesktopTransport {
     signal?: AbortSignal, control?: boolean): Promise<RemoteDesktopLease>;
   heartbeat(host: DevicePeerDescriptor, leaseId: string, signal?: AbortSignal): Promise<RemoteDesktopControlState>;
   stop(host: DevicePeerDescriptor, leaseId: string,
-    exit: { readonly lockScreen: boolean; readonly controlGeneration: bigint }, signal?: AbortSignal): Promise<void>;
+    exit: { readonly lockScreen: boolean; readonly controlGeneration: bigint; readonly allowPrivacyScreen?: boolean }, signal?: AbortSignal): Promise<void>;
   control(host: DevicePeerDescriptor, leaseId: string, enabled: boolean,
     signal?: AbortSignal): Promise<RemoteDesktopControlState>;
   systemAction(host: DevicePeerDescriptor, leaseId: string, controlGeneration: bigint, action: RemoteDesktopSystemAction,
@@ -385,6 +385,7 @@ interface MobileRemoteDesktopExitContext {
   readonly lease: RemoteDesktopLease;
   readonly ownerKey: string;
   readonly lockScreen: boolean;
+  readonly allowPrivacyScreen: boolean;
   readonly controlGeneration: bigint;
   readonly request: AbortController;
 }
@@ -1279,6 +1280,7 @@ export class MobileRemoteDesktopController {
     const lockScreen = this.#displaySwitch === undefined && this.#snapshot.lockOnExitLoaded && this.#snapshot.lockOnExit
       && this.#snapshot.capabilities?.lockOnExit === true;
     return { host, lease, ownerKey: this.transport.ownerKey, lockScreen,
+      allowPrivacyScreen: lockScreen && this.#snapshot.capabilities?.hostIdle === true && this.#snapshot.capabilities.privacyOnExit === true,
       controlGeneration: lockScreen ? this.#controlGeneration : 0n, request: new AbortController() };
   }
 
@@ -1306,7 +1308,8 @@ export class MobileRemoteDesktopController {
       try {
         if (!this.transport.canStop()) throw new MobileRemoteDesktopAuthorityError();
         await this.transport.stop(context.host, context.lease.leaseId,
-          { lockScreen: context.lockScreen, controlGeneration: context.controlGeneration }, context.request.signal);
+          { lockScreen: context.lockScreen, controlGeneration: context.controlGeneration,
+            ...(context.allowPrivacyScreen && { allowPrivacyScreen: true }) }, context.request.signal);
         if (!current()) return "failed";
         if (!this.transport.canStop()) throw new MobileRemoteDesktopAuthorityError();
         return confirmClosed();
@@ -4268,6 +4271,7 @@ function validCapabilities(value: RemoteDesktopCapabilities): boolean {
     && typeof value.displayModes === "boolean" && typeof value.cursorOverlay === "boolean"
     && typeof value.resolutionRestore === "boolean"
     && typeof value.lockOnExit === "boolean"
+    && (!value.hostIdle || value.lockOnExit) && (!value.privacyOnExit || value.hostIdle === true)
     && typeof value.workspaceNavigation === "boolean" && typeof value.systemMenu === "boolean"
     && (!(value.workspaceNavigation || value.systemMenu) || value.platform === "linux")
     && (!value.lockOnExit || value.platform !== "win32")

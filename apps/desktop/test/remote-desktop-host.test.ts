@@ -1392,6 +1392,29 @@ describe("Desktop Remote Desktop host", () => {
     }
   );
 
+  it("does not commit a delayed privacy exit or issue a fallback lock after the original request is cancelled", async () => {
+    let finish!: () => void;
+    let authorized = true;
+    const coverOnExit = vi.fn(async (_owner: object | undefined, current: () => boolean) => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      authorized = current();
+    });
+    const value = fixture({ enabled: true, platform: "darwin",
+      hostIdle: () => ({ awayAfterMs: 30_000, keepWhileWorking: false, cover: true }), coverOnExit });
+    hosts.push(value.host);
+    const request = await controlledRequest(value);
+    const command = new AbortController();
+    const result = expect(value.host.stop({ ...request, signal: command.signal, lockScreen: true,
+      allowPrivacyScreen: true })).rejects.toBeDefined();
+    await vi.waitFor(() => expect(coverOnExit).toHaveBeenCalledOnce());
+    command.abort();
+    finish();
+    await result;
+    expect(authorized).toBe(false);
+    expect(value.lockScreen).not.toHaveBeenCalled();
+    expect(value.host.state).toBeUndefined();
+  });
+
   it("propagates exact command cancellation to native lock and cannot replay it", async () => {
     const value = fixture({ enabled: true, platform: "darwin" });
     hosts.push(value.host);
@@ -1503,6 +1526,21 @@ describe("Desktop Remote Desktop host", () => {
     expect(value.host.state?.leaseId).toBe(lease.leaseId);
     await expect(value.host.heartbeat({ ...REQUEST, leaseId: lease.leaseId })).resolves.toMatchObject({ controlling: false });
     expect(value.media.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["darwin", "linux"] as const)("offers host privacy on a negotiated %s exit only", async platform => {
+    const coverOnExit = vi.fn(async () => undefined);
+    const value = fixture({ enabled: true, platform, privacyScreen: true,
+      linuxCapabilities: { canControl: true, cursorOverlay: true, privacyScreen: true, lockOnExit: true },
+      hostIdle: () => ({ awayAfterMs: 30_000, keepWhileWorking: false, cover: true }), coverOnExit });
+    hosts.push(value.host);
+    await expect(value.host.getCapabilities(REQUEST)).resolves.toMatchObject({ hostIdle: true, privacyOnExit: true, lockOnExit: true });
+    const request = await controlledRequest(value);
+    await expect(value.host.stop({ ...request, lockScreen: false, allowPrivacyScreen: true })).rejects.toBeDefined();
+    expect(coverOnExit).not.toHaveBeenCalled();
+    await value.host.stop({ ...request, lockScreen: true, allowPrivacyScreen: true });
+    expect(coverOnExit).toHaveBeenCalledOnce();
+    expect(value.lockScreen).not.toHaveBeenCalled();
   });
 
   it.each(["darwin", "linux"] as const)("hands an idle %s host to local privacy on its own timer", async platform => {

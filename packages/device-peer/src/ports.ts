@@ -197,6 +197,7 @@ export interface DevicePeerRemoteDesktopHostPort {
   heartbeat(request: DevicePeerRemoteDesktopLeaseRequest): Promise<RemoteDesktopControlState>;
   stop(request: DevicePeerRemoteDesktopLeaseRequest & {
     readonly lockScreen: boolean;
+    readonly allowPrivacyScreen?: boolean;
     readonly controlGeneration: bigint;
   }): Promise<void>;
   setControl(request: DevicePeerRemoteDesktopLeaseRequest & {

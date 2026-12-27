@@ -575,8 +575,18 @@ const KO: MobileRemoteDesktopCopy = {
   pipUnavailable: "화면 속 화면을 시작하지 못했습니다. 여기에서 계속 시청하세요."
 };
 
-export function mobileRemoteDesktopCopy(locale: MobileSupportedLocale): MobileRemoteDesktopCopy {
-  return locale === "zh-CN" ? ZH_CN : locale === "zh-TW" ? ZH_TW : locale === "ja" ? JA : locale === "ko" ? KO : EN;
+export function mobileRemoteDesktopCopy(locale: MobileSupportedLocale, privacyOnExit = false): MobileRemoteDesktopCopy {
+  const copy = locale === "zh-CN" ? ZH_CN : locale === "zh-TW" ? ZH_TW : locale === "ja" ? JA : locale === "ko" ? KO : EN;
+  if (!privacyOnExit) return copy;
+  return locale === "zh-CN" ? { ...copy,
+    lockOnExit: "退出时保护桌面", lockOnExitHint: "断开连接或退出后的画中画结束时，主机会开启隐私屏或锁屏。",
+    lockingOnExit: "正在保护桌面并断开连接…", lockFailed: "无法确认桌面保护已开启。请检查主机。",
+    lockPreferenceLoadFailed: "无法读取退出保护偏好。", lockPreferenceSaveFailed: "无法保存退出保护偏好。"
+  } : { ...copy,
+    lockOnExit: "Protect desktop on exit", lockOnExitHint: "The host covers or locks the desktop on disconnect or when Picture in Picture ends after leaving this page.",
+    lockingOnExit: "Protecting desktop and disconnecting…", lockFailed: "Desktop protection could not be confirmed. Check the host.",
+    lockPreferenceLoadFailed: "Could not load the exit protection preference.", lockPreferenceSaveFailed: "Could not save the exit protection preference."
+  };
 }
 
 export function mobileRemoteDesktopStatusLabel(snapshot: MobileRemoteDesktopSnapshot, copy: MobileRemoteDesktopCopy): string {

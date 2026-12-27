@@ -762,6 +762,7 @@ export class NodeDevicePeerAgentExecutor {
           controllerDeviceId: command.controllerDeviceId,
           leaseId: command.action.value.leaseId,
           lockScreen: command.action.value.lockScreen,
+          ...(command.action.value.allowPrivacyScreen && { allowPrivacyScreen: true }),
           controlGeneration: command.action.value.controlGeneration,
           signal
         });
@@ -2305,6 +2306,7 @@ function validateCommandInput(command: DevicePeerCommand): void {
       remoteDesktopControllerId(command.controllerDeviceId);
       remoteDesktopLeaseId(command.action.value.leaseId);
       if (typeof command.action.value.lockScreen !== "boolean"
+        || (command.action.value.allowPrivacyScreen && !command.action.value.lockScreen)
         || typeof command.action.value.controlGeneration !== "bigint"
         || command.action.value.controlGeneration < 0n) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       if (command.action.value.lockScreen) remoteDesktopControlGeneration(command.action.value.controlGeneration);
@@ -2657,6 +2659,7 @@ function validateRemoteDesktopCapabilities(value: RemoteDesktopCapabilities): vo
     || typeof value.displayModes !== "boolean" || typeof value.cursorOverlay !== "boolean"
     || typeof value.hostMute !== "boolean"
     || typeof value.lockOnExit !== "boolean"
+    || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
     || typeof value.clipboardSync !== "boolean" || typeof value.clipboardInline !== "boolean"
     || typeof value.privacyScreen !== "boolean"
     || typeof value.nativeCredentials !== "boolean"

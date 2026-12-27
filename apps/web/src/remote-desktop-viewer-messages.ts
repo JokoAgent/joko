@@ -100,6 +100,16 @@ const chinese: DesktopViewerMessages = {
   clipboardSyncUnknown: "无法确认剪贴板写入结果，请重试以重新建立同步基线；桌面仍保持连接。",
   clipboardSyncError: "剪贴板同步因错误暂停，将稍后重试；桌面仍保持连接。"
 };
-export function desktopViewerMessages(locale: string): DesktopViewerMessages {
-  return locale === "zh-CN" ? chinese : desktopViewerEnglish;
+export function desktopViewerMessages(locale: string, privacyOnExit = false): DesktopViewerMessages {
+  const messages = locale === "zh-CN" ? chinese : desktopViewerEnglish;
+  if (!privacyOnExit) return messages;
+  return locale === "zh-CN" ? { ...messages,
+    lockOnExit: "断开连接时保护主机", lockOnExitHint: "主动断开连接时，主机会开启隐私屏或锁屏。",
+    lockingOnExit: "正在保护主机并断开…", lockOnExitSaveError: "无法保存退出保护偏好，请重试。",
+    lockOnExitError: "无法确认主机保护和断开结果。请检查主机。"
+  } : { ...messages,
+    lockOnExit: "Protect host on disconnect", lockOnExitHint: "When you disconnect, the host activates its privacy screen or locks.",
+    lockingOnExit: "Protecting host and disconnecting…", lockOnExitSaveError: "Could not save the exit protection preference. Try again.",
+    lockOnExitError: "Host protection and disconnection could not be confirmed. Check the host."
+  };
 }

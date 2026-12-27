@@ -123,6 +123,8 @@ export interface RemoteDesktopCapabilities {
   readonly cursorOverlay: boolean;
   readonly hostMute: boolean;
   readonly lockOnExit: boolean;
+  readonly hostIdle?: boolean;
+  readonly privacyOnExit?: boolean;
   readonly clipboardSync: boolean;
   readonly clipboardInline: boolean;
   readonly privacyScreen: boolean;
@@ -183,7 +185,8 @@ export type RemoteDesktopRequest =
   | { readonly op: "start"; readonly displayId: string; readonly resume?: boolean; readonly takeover?: boolean; readonly control?: boolean; readonly inputHandoffRequestId?: string }
   | { readonly op: "heartbeat"; readonly lease: string }
   | { readonly op: "stop"; readonly lease: string; readonly lockScreen?: false }
-  | { readonly op: "stop"; readonly lease: string; readonly lockScreen: true; readonly controlGeneration: number }
+  | { readonly op: "stop"; readonly lease: string; readonly lockScreen: true; readonly controlGeneration: number;
+      readonly allowPrivacyScreen?: true }
   | { readonly op: "frame"; readonly lease: string; readonly cursorOverlay: boolean }
   | { readonly op: "control"; readonly lease: string; readonly enabled: boolean }
   | { readonly op: "presentation"; readonly lease: string; readonly enabled: boolean }
@@ -261,6 +264,9 @@ export function parseRemoteDesktopHostCapabilities(value: unknown): RemoteDeskto
     || typeof value.cursorOverlay !== "boolean"
     || typeof value.hostMute !== "boolean"
     || typeof value.lockOnExit !== "boolean"
+    || (value.hostIdle !== undefined && typeof value.hostIdle !== "boolean")
+    || (value.privacyOnExit !== undefined && typeof value.privacyOnExit !== "boolean")
+    || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
     || typeof value.clipboardSync !== "boolean"
     || typeof value.clipboardInline !== "boolean"
     || typeof value.privacyScreen !== "boolean"
@@ -312,6 +318,8 @@ export function parseRemoteDesktopHostCapabilities(value: unknown): RemoteDeskto
     cursorOverlay: value.cursorOverlay,
     hostMute: value.hostMute,
     lockOnExit: value.lockOnExit,
+    ...(value.hostIdle && { hostIdle: true }),
+    ...(value.privacyOnExit && { privacyOnExit: true }),
     clipboardSync: value.clipboardSync,
     clipboardInline: value.clipboardInline,
     privacyScreen: value.privacyScreen,
@@ -425,11 +433,13 @@ export function parseRemoteDesktopRequest(value: unknown): RemoteDesktopRequest 
       return Object.freeze({ op: value.op, lease });
     case "stop":
       if (value.lockScreen === true) {
-        requireExactKeys(value, ["op", "lease", "lockScreen", "controlGeneration"]);
+        requireExactKeys(value, ["op", "lease", "lockScreen", "controlGeneration"], ["allowPrivacyScreen"]);
+        if (value.allowPrivacyScreen !== undefined && value.allowPrivacyScreen !== true) throw new Error("INVALID_REMOTE_DESKTOP_REQUEST");
         if (!Number.isSafeInteger(value.controlGeneration) || (value.controlGeneration as number) < 1) {
           throw new Error("INVALID_REMOTE_DESKTOP_REQUEST");
         }
-        return Object.freeze({ op: "stop", lease, lockScreen: true, controlGeneration: value.controlGeneration as number });
+        return Object.freeze({ op: "stop", lease, lockScreen: true, controlGeneration: value.controlGeneration as number,
+          ...(value.allowPrivacyScreen && { allowPrivacyScreen: true as const }) });
       }
       requireExactKeys(value, ["op", "lease"], ["lockScreen"]);
       if (value.lockScreen !== undefined && value.lockScreen !== false) throw new Error("INVALID_REMOTE_DESKTOP_REQUEST");

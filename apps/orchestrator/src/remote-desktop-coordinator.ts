@@ -536,10 +536,11 @@ export class RemoteDesktopCoordinator {
   async stop(
     connection: ConnectionRecord,
     identity: DevicePeerSelectionIdentity,
-    input: { readonly leaseId: string; readonly lockScreen: boolean; readonly controlGeneration: bigint },
+    input: { readonly leaseId: string; readonly lockScreen: boolean; readonly controlGeneration: bigint; readonly allowPrivacyScreen?: boolean },
     signal: AbortSignal
   ): Promise<void> {
-    if (typeof input.lockScreen !== "boolean" || typeof input.controlGeneration !== "bigint") {
+    if (typeof input.lockScreen !== "boolean" || typeof input.controlGeneration !== "bigint"
+      || (input.allowPrivacyScreen !== undefined && (typeof input.allowPrivacyScreen !== "boolean" || (input.allowPrivacyScreen && !input.lockScreen)))) {
       throw invalidArgument("Remote Desktop exit options are required.");
     }
     let state: RemoteDesktopLeaseState;
@@ -1828,6 +1829,7 @@ function validateCapabilities(value: contract.RemoteDesktopCapabilities): void {
     || typeof value.backgroundViewing !== "boolean" || typeof value.displayModes !== "boolean"
     || typeof value.cursorOverlay !== "boolean" || typeof value.hostMute !== "boolean"
     || typeof value.lockOnExit !== "boolean" || typeof value.clipboardSync !== "boolean"
+    || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
     || typeof value.privacyScreen !== "boolean" || typeof value.nativeCredentials !== "boolean"
     || typeof value.resolutionRestore !== "boolean"
     || typeof value.viewerDisplay !== "boolean" || typeof value.viewerDisplayRestore !== "boolean"

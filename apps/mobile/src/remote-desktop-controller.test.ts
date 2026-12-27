@@ -1923,6 +1923,18 @@ describe("MobileRemoteDesktopController", () => {
     expect(value.stop.mock.calls.at(-1)?.[2]).toEqual({ lockScreen: false, controlGeneration: 0n });
   });
 
+  it("allows a privacy screen only on a host that offers protected exit", async () => {
+    const value = fixture(true, false, false, true);
+    value.capabilities.hostIdle = true;
+    value.capabilities.privacyOnExit = true;
+    const controller = new MobileRemoteDesktopController(value.transport, undefined, undefined, undefined, undefined,
+      { load: async () => true, save: async () => undefined });
+    await controller.open(); await flushAsync();
+    expect(await controller.leave(true)).toBe("closed");
+    expect(value.stop.mock.calls[0]?.[2]).toEqual({ lockScreen: true, controlGeneration: 1n, allowPrivacyScreen: true });
+    await controller.close();
+  });
+
   it("waits for an exact view-only exit acknowledgement and never automatically resends lock", async () => {
     vi.useFakeTimers();
     const value = fixture(true, false, false, true);

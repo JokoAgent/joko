@@ -122,7 +122,8 @@ export function createRemoteDesktopConnectService(
       const connection = authenticate(dependencies.connections, context);
       const peer = fromProtoRouteIdentity(request.peer);
       await dependencies.coordinator.stop(connection, peer, {
-        leaseId: request.leaseId, lockScreen: request.lockScreen, controlGeneration: request.controlGeneration
+        leaseId: request.leaseId, lockScreen: request.lockScreen, controlGeneration: request.controlGeneration,
+        ...(request.allowPrivacyScreen && { allowPrivacyScreen: true })
       }, context.signal);
       dependencies.connections.fence(connection);
       return create(contract.StopRemoteDesktopResponseSchema, { peer: toProtoRouteIdentity(peer) });

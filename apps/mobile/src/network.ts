@@ -295,7 +295,7 @@ export interface MobileNetwork {
   heartbeatRemoteDesktop?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
     signal?: AbortSignal): Promise<RemoteDesktopControlState>;
   stopRemoteDesktop?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
-    exit: { readonly lockScreen: boolean; readonly controlGeneration: bigint }, signal?: AbortSignal): Promise<void>;
+    exit: { readonly lockScreen: boolean; readonly controlGeneration: bigint; readonly allowPrivacyScreen?: boolean }, signal?: AbortSignal): Promise<void>;
   setRemoteDesktopControl?(credential: PairedCredential, peer: DevicePeerRouteIdentity, leaseId: string,
     enabled: boolean, signal?: AbortSignal): Promise<RemoteDesktopControlState>;
   setRemoteDesktopHostMute?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
@@ -2072,6 +2072,7 @@ export const mobileNetwork: MobileNetwork = {
   },
   async stopRemoteDesktop(credential, peer, leaseId, exit, signal) {
     if (typeof exit.lockScreen !== "boolean" || typeof exit.controlGeneration !== "bigint" || exit.controlGeneration < 0n
+      || (exit.allowPrivacyScreen !== undefined && (typeof exit.allowPrivacyScreen !== "boolean" || (exit.allowPrivacyScreen && !exit.lockScreen)))
       || exit.controlGeneration > 0xffffffffffffffffn
       || (exit.lockScreen ? exit.controlGeneration < 1n : exit.controlGeneration !== 0n)) {
       throw new Error("Invalid Remote Desktop exit authority.");

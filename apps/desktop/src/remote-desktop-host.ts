@@ -278,7 +278,8 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
         hostIdle: dependencies.hostIdle,
         coverOnExit: async (owner: object | undefined, current: () => boolean, cancellation: AbortSignal) => {
           const generation = this.#sessionGeneration;
-          const valid = () => !this.#retired && dependencies.enabled() && !cancellation.aborted
+          const signal = AbortSignal.any([cancellation, this.#signal()]);
+          const valid = () => !this.#retired && dependencies.enabled() && !signal.aborted
             && this.#sessionState === "unlocked" && this.#sessionGeneration === generation
             && this.#sessionTransitionGeneration === undefined && current();
           await this.#refreshSessionState();
@@ -699,6 +700,8 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       readonly cursorOverlay: boolean;
       readonly hostMute: boolean;
       readonly lockOnExit: boolean;
+      readonly hostIdle?: boolean;
+      readonly privacyOnExit?: boolean;
       readonly clipboardSync: boolean;
       readonly clipboardInline: boolean;
       readonly privacyScreen: boolean;
@@ -744,6 +747,8 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       cursorOverlay: value.cursorOverlay,
       hostMute: value.hostMute,
       lockOnExit: value.lockOnExit,
+      hostIdle: value.hostIdle,
+      privacyOnExit: value.privacyOnExit,
       clipboardSync: value.clipboardSync,
       clipboardInline: value.clipboardInline,
       privacyScreen: value.privacyScreen,
@@ -822,14 +827,17 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
 
   async stop(request: DevicePeerRemoteDesktopLeaseRequest & {
     readonly lockScreen?: boolean;
+    readonly allowPrivacyScreen?: boolean;
     readonly controlGeneration?: bigint;
   }): Promise<void> {
-    if (request.lockScreen && (request.controlGeneration === undefined || request.controlGeneration < 1n
-      || request.controlGeneration > BigInt(Number.MAX_SAFE_INTEGER))) {
+    if ((request.allowPrivacyScreen && !request.lockScreen)
+      || (request.lockScreen && (request.controlGeneration === undefined || request.controlGeneration < 1n
+      || request.controlGeneration > BigInt(Number.MAX_SAFE_INTEGER)))) {
       throw failure(RemoteDesktopFailureReason.LOCK_EXPIRED, false);
     }
     await this.#request(request, request.lockScreen ? {
-      op: "stop", lease: request.leaseId, lockScreen: true, controlGeneration: Number(request.controlGeneration)
+      op: "stop", lease: request.leaseId, lockScreen: true, controlGeneration: Number(request.controlGeneration),
+      ...(request.allowPrivacyScreen === true && { allowPrivacyScreen: true })
     } : { op: "stop", lease: request.leaseId });
   }
 
@@ -1336,6 +1344,11 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       lockOnExit: (this.#dependencies.platform === "darwin" || linux?.lockOnExit === true)
         && this.#dependencies.lockScreen !== undefined
         && (this.#dependencies.platform !== "linux" || this.#dependencies.lockSessionState !== undefined),
+      ...(this.#dependencies.hostIdle && this.#dependencies.coverOnExit && this.#dependencies.lockScreen
+        && (this.#dependencies.platform === "darwin" || (linux?.lockOnExit && this.#dependencies.lockSessionState)) && {
+        hostIdle: true,
+        privacyOnExit: this.#sessionState === "unlocked" && this.#dependencies.hostIdle().cover
+      }),
       clipboardSync: this.#sessionState === "unlocked" && this.#dependencies.clipboard !== undefined
         && this.#dependencies.clipboardCounter !== undefined,
       privacyScreen: this.#sessionState === "unlocked" && this.#dependencies.privacyScreen !== undefined
