@@ -8415,6 +8415,23 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
   }
 
+  async runExtensionHostUi(input: import("./model.js").ExtensionHostUiActionView, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal), client = createClient(ExtensionService, scope.transport);
+    const owner = { extensionId: input.extensionId, expectedRevision: { value: input.revision }, sessionId: input.sessionId,
+      expectedSessionGeneration: input.generation };
+    if (input.list) {
+      const result = await client.listExtensionHostUiItems({ ...owner, contributionId: input.id }, { signal: scope.signal });
+      scope.signal.throwIfAborted();
+      if (!result.selectionToken) throw new GatewayError("The plugin choices expired.");
+      return { items: mapExtensionHostChoices(result.items), selectionToken: result.selectionToken };
+    }
+    const result = await client.invokeExtensionHostUi({ ...owner,
+      placement: { case: input.kind === "command" ? "commandId" : "contributionId", value: input.id },
+      value: input.value, selectionToken: input.selectionToken }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (!result.completed) throw new GatewayError("The plugin action did not complete.");
+  }
+
   async openExtensionHostUi(extensionId: string, expectedRevision: bigint, placement: import("./model.js").ExtensionHostUiOpenView,
     sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView> {
     const scope = this.captureActionScope(signal);
@@ -22224,6 +22241,13 @@ function mapExtensionRecommendations(
   return recommendations;
 }
 
+function mapExtensionHostChoices(items: readonly import("./model.js").ExtensionHostUiOptionView[]) {
+  const valid = (value: string) => value.length > 0 && value.length <= 128 && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
+  if (items.length > 64 || new Set(items.map(item => item.value)).size !== items.length || items.some(item => !valid(item.title) || !valid(item.value)))
+    throw new GatewayError("Invalid plugin choices.");
+  return items.map(({ value, title, disabled }) => ({ value, title, disabled }));
+}
+
 function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import("./model.js").ExtensionHostUiView | undefined {
   if (!value) return undefined;
   const title = (text: string, limit = 80) => text.length > 0 && text.length <= limit && text.trim() === text && !/[\r\n]/u.test(text);
@@ -22238,16 +22262,21 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
       throw new GatewayError("Invalid plugin host control.");
     }
     const { contributionId, inline, taskScoped, status, position } = item;
-    return [{ contributionId, inline, taskScoped, status, position, title: item.title }];
+    const options = mapExtensionHostChoices(item.options ?? []);
+    if (item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
+      || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
+      throw new GatewayError("Invalid plugin action.");
+    return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),
+      ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }) }];
   });
   const declaredCommands = value.commands ?? [];
   if (declaredCommands.length > 24 || new Set(declaredCommands.map(item => item.commandId)).size !== declaredCommands.length
-    || declaredCommands.some(item => !isExtensionHostUiId(item.commandId) || !title(item.title)
+    || declaredCommands.some(item => !isExtensionHostUiId(item.commandId) || !title(item.title) || item.invokesTool && !item.taskScoped
       || item.shortcut !== undefined && !parseExtensionHostUiShortcut(item.shortcut))) {
     throw new GatewayError("Invalid plugin host command.");
   }
-  const commands = declaredCommands.map(({ commandId, title, taskScoped, shortcut }) => ({
-    commandId, title, taskScoped, ...(shortcut === undefined ? {} : { shortcut })
+  const commands = declaredCommands.map(({ commandId, title, taskScoped, shortcut, invokesTool }) => ({
+    commandId, title, taskScoped, ...(shortcut === undefined ? {} : { shortcut }), ...(invokesTool && { invokesTool: true as const })
   }));
   const pet = value.composerPet;
   if (pet && (!title(pet.title) || pet.width < 24 || pet.width > 96 || pet.height < 24 || pet.height > 96

@@ -849,6 +849,9 @@ message ExtensionHostUiCommand {
   string title = 2;
   bool task_scoped = 3;
   optional string shortcut = 4;
+  // The host resolves the original tool and its arguments. Clients only receive
+  // the placement and presentation needed to request that action.
+  bool invokes_tool = 5;
 }
 
 message ExtensionHostUiContribution {
@@ -858,6 +861,15 @@ message ExtensionHostUiContribution {
   bool status = 4;
   bool task_scoped = 5;
   bool inline = 6;
+  bool invokes_tool = 7;
+  bool dynamic_items = 8;
+  repeated ExtensionHostUiOption options = 9;
+}
+
+message ExtensionHostUiOption {
+  string value = 1;
+  string title = 2;
+  bool disabled = 3;
 }
 
 message ExtensionComposerPetDescriptor {

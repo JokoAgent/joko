@@ -690,6 +690,7 @@ export interface OrchestratorApplication {
   readonly extensionForms?: ExtensionFormHost;
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
   readonly extensionCards?: ExtensionCardsManager;
+  readonly extensionHostActions?: Pick<ExtensionCardRuntime, "hostAction">;
   readonly extensionMessageHooks?: Pick<ExtensionCardRuntime, "hasMessageHook" | "screenMessage" | "publishSessionLifecycle">;
   readonly memorySearchProviders?: ExtensionCardRuntime["memorySearch"];
   readonly extensionNetwork?: ExtensionNetworkSettings;
@@ -3694,6 +3695,7 @@ export async function createOrchestratorApplication(
     continueTask: (scope, text, guard) => sessionHost.enqueueExtensionCardMessage(scope.sessionId, scope.extensionId, text, guard) });
   const extensionForms = dependencies.desktopExtensionForms ? new ExtensionFormHost() : undefined;
   extensionCardRuntime = new ExtensionCardRuntime({ catalog: extensionCatalog, resources: piResources, store, projects: extensionProjects, forms: extensionForms,
+    authorizeHostAction: (...args) => sessionHost.authorizeMcpAppTool(...args),
     nodeWorkers: new ExtensionNodeWorkers({ rootDirectory: join(config.dataDirectory, "extension-node-workers"),
       generation: durableRuntimeGeneration(), supervisor: createDefaultManagedProcessSupervisor(), resources: piResources, redact: value => credentials.redactText(value) }),
     subscriptionTarget: (...args) => sessionHost.extensionMessageHookTarget(...args),
@@ -4942,6 +4944,7 @@ export async function createOrchestratorApplication(
     extensionForms,
     extensionDirectoryPicker,
     extensionCards,
+    extensionHostActions: extensionCardRuntime,
     extensionMessageHooks: extensionCardRuntime,
     memorySearchProviders: extensionCardRuntime.memorySearch,
     extensionNetwork,

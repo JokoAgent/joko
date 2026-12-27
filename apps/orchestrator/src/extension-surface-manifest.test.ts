@@ -1,11 +1,28 @@
 import { describe, expect, it } from "vitest";
 
-import { parseExtensionSurfaceManifest, validateExtensionRecommendations } from "./extension-surface-manifest.js";
+import { parseExtensionHostUi, parseExtensionSurfaceManifest, validateExtensionRecommendations } from "./extension-surface-manifest.js";
 
 const entries = ["extensions/review.ts", "extensions/search/index.js"];
 const files = [...entries, "ui/review/index.html", "ui/review/app.js", "ui/search.html"];
 
 describe("Extension surface manifest", () => {
+  it("binds task controls and tool commands only to tools inspected in the same runtime", () => {
+    const command = { id: "run", title: "Run", tool: "approved", arguments: { scope: "fixed" } };
+    const dynamic = { ...command, position: "composer.header", dynamicItems: true, visible: true };
+    const choice = { id: "choose", title: "Choose", tool: "approved", kind: "select", position: "composer.toolbar", options: [{ label: "Only", value: "one" }] };
+    const inspect = (hostUi: unknown) => parseExtensionSurfaceManifest({ joko: { extensionSurfaces: {
+      schemaVersion: 1, extensions: [{ entry: entries[0], hostUi, runtime: { html: "ui/review/index.html",
+        tools: [{ name: "approved", description: "Use a choice", inputSchema: { type: "object" }, readOnly: true }] } }]
+    } } }, entries, files);
+    const parsed = inspect({ commands: [command], contributions: [dynamic, choice] })[0]!.hostUi!;
+    expect(parsed).toMatchObject({ commands: [command], contributions: [dynamic, choice] });
+    expect(parseExtensionHostUi(parsed)).toEqual(parsed);
+    for (const bad of [{ commands: [{ ...command, tool: "unknown" }] }, { commands: [{ ...command, view: "view" }] },
+      { commands: [{ ...command, arguments: { dir_deposit: { token: "foreign" } } }] },
+      { contributions: [{ ...dynamic, position: "settings.section" }] }, { contributions: [{ ...dynamic, position: "session.menu" }] },
+      { contributions: [{ ...dynamic, arguments: { value: "forged" } }] }, { contributions: [{ ...choice, options: [...choice.options, ...choice.options] }] },
+      { contributions: [{ ...choice, kind: "status" }] }, { contributions: [{ ...choice, options: [] }] }]) expect(() => inspect(bad)).toThrow();
+  });
   it("binds host slots and a separate composer pet to their inspected pages", () => {
     const views = [
       { id: "review", title: "Review", html: files[2], scope: "task" },

@@ -33,6 +33,8 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
   const [focus, setFocus] = useState<TaskCommandFocus>();
   const [verified, setVerified] = useState<{ key: string; entries: readonly ExtensionCatalogEntryView[] }>();
   const [selected, setSelected] = useState<Selection>();
+  const [failed, setFailed] = useState<Selection>();
+  const running = useRef<AbortController | undefined>(undefined);
   const current = useRef(controller);
   current.current = controller;
   const { state } = controller;
@@ -41,6 +43,7 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
   const enabled = global.length > 0;
   const focused = enabled ? commandTask(controller, focus) : undefined;
   const taskKey = owner && focused && JSON.stringify([owner, focused.id, focused.generation.toString()]);
+  useEffect(() => () => { running.current?.abort(); running.current = undefined; }, [owner, taskKey]);
   const capture = (task: TaskCommandFocus | undefined) => {
     if (task) setFocus(previous => previous?.sessionId === task.sessionId && previous.generation === task.generation ? previous : task);
   };
@@ -72,7 +75,8 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
     if (requested && !task) return [];
     const key = task && JSON.stringify([owner, task.id, task.generation.toString()]);
     const entries = task ? verified?.key === key ? verified?.entries ?? [] : [] : global;
-    const candidates = entries.flatMap(entry => (entry.hostUi?.commands ?? []).filter(command => task || !command.taskScoped)
+    const candidates = entries.flatMap(entry => (entry.hostUi?.commands ?? []).filter(command => (task || !command.taskScoped)
+      && (!command.invokesTool || !!controller.runExtensionHostUi))
       .map(command => {
         const shortcut = parseExtensionHostUiShortcut(command.shortcut);
         const modifiers = shortcut?.modifiers;
@@ -92,7 +96,15 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
         if (document.visibilityState === "hidden" || authenticatedConnectionKey(now.state) !== connectionOwner
           || now.state.navigationRevision !== state.navigationRevision || !active
           || task && commandTask(now, captureTaskCommandFocus(document))?.id !== task.id) return;
-        setSelected({ owner, entry, command, task });
+        if (command.invokesTool) {
+          if (!task || !now.runExtensionHostUi || running.current) return;
+          const abort = new AbortController();
+          running.current = abort; setFailed(undefined);
+          void now.runExtensionHostUi({ extensionId: entry.id, revision: entry.revision, sessionId: task.id, generation: task.generation,
+            kind: "command", id: command.commandId }, abort.signal)
+            .catch(() => { if (!abort.signal.aborted) setFailed({ owner, entry, command, task }); })
+            .finally(() => { if (running.current === abort) running.current = undefined; });
+        } else setSelected({ owner, entry, command, task });
       };
       return { id: `plugin-${entry.id}-${command.commandId}`, title: command.title, extensionName: entry.name, ...(usable ? { combo } : {}), run };
     });
@@ -120,7 +132,10 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
 
   const picked = selected && selected.owner === owner && selectionCurrent(selected, controller) ? selected : undefined;
   const close = () => setSelected(undefined);
-  const modal = picked && <Modal open showClose title={picked.command.title} closeLabel={t("common.close")} onClose={close}
+  const modal = failed && failed.owner === owner && selectionCurrent(failed, controller)
+    ? <Modal open showClose title={failed.command.title} closeLabel={t("common.close")} onClose={() => setFailed(undefined)}
+      ownerDocument={document} size="small"><p role="alert">{t("extensions.hostUi.actionFailed")}</p></Modal>
+    : picked && <Modal open showClose title={picked.command.title} closeLabel={t("common.close")} onClose={close}
     ownerDocument={document} size="large">
     <ExtensionMainViewPage key={`${picked.entry.id}:${picked.command.commandId}`} controller={controller} t={t}
       extensionId={picked.entry.id} hostRevision={picked.entry.revision} hostUi={{ kind: "command", id: picked.command.commandId }}

@@ -328,7 +328,9 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             ...(liveScreens && { runtime: { html: "runtime/index.html", tools: [], liveScreens: true } }),
             ...(cardFixtureUri && { runtime: { html: "runtime/index.html", card: {},
               tools: [{ name: "publish_card", description: "Publish a workspace card", inputSchema: { type: "object" }, readOnly: true }] } }),
-            ...(hostUi && { hostUi: {
+            ...(hostUi && { runtime: { html: "runtime/index.html",
+              tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
+              hostUi: {
               views: [
                 { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
                 { id: "pet", title: "Test companion", html: "host/pet/index.html" },
@@ -339,9 +341,14 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                 { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" },
                 { id: "task-menu-page", title: "Inspect this task from its menu", position: "session.menu", view: "task-view" },
                 { id: "settings-page", title: "Open package settings", position: "settings.section", view: "options" },
-                { id: "sidebar-page", title: "Open package section", position: "sidebar.section", view: "options" }
+                { id: "sidebar-page", title: "Open package section", position: "sidebar.section", view: "options" },
+                { id: "options-list", title: "Plugin choices", position: "composer.header", tool: "host_action", dynamicItems: true, visible: true,
+                  arguments: { scope: "fixed" } },
+                { id: "priority", title: "Plugin priority", position: "composer.toolbar", tool: "host_action", kind: "select",
+                  options: [{ label: "High", value: "high" }], arguments: { scope: "priority" } }
               ],
               commands: [
+                { id: "confirm-task", title: "Confirm plugin task", tool: "host_action", arguments: { scope: "command" } },
                 { id: "inspect-current-task", title: "Inspect task from command palette", view: "task-view", shortcut: "Mod+Shift+Y" },
                 { id: "companion-overview", title: "Open companion overview", view: "pet", shortcut: "Mod+Shift+P" }
               ],
@@ -374,6 +381,26 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"))
   ]);
   if (hostUi) {
+    const runtime = join(packageDirectory, "runtime");
+    await mkdir(runtime, { recursive: true });
+    await Promise.all([
+      writeFile(join(runtime, "index.html"), '<script defer src="host.js"></script>'),
+      writeFile(join(runtime, "host.js"), `
+const active = new Map();
+joko.hostUi.registerItems("options-list", ({ sessionId }) => ({
+  items: [{ id: "two", title: active.get(sessionId) || "Set option two" },
+    { id: "locked", title: "Locked choice", disabled: true }, { id: "hidden", title: "Hidden choice", visible: false }]
+}));
+joko.tools.register("host_action", async ({ sessionId, arguments: args }) => {
+  const title = args.scope === "fixed" && args.value === "two" ? "Option two selected"
+    : args.scope === "priority" && args.value === "high" ? "High priority"
+    : args.scope === "command" && args.value === undefined ? "Task confirmed" : null;
+  if (!title) return { ok: false };
+  active.set(sessionId, title);
+  return { ok: true, result: { completed: true } };
+});
+`)
+    ]);
     const task = join(packageDirectory, "host", "task"), pet = join(packageDirectory, "host", "pet");
     const settings = join(packageDirectory, "host", "options");
     await Promise.all([mkdir(task, { recursive: true }), mkdir(pet, { recursive: true }), mkdir(settings, { recursive: true })]);

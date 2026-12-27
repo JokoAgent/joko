@@ -595,6 +595,8 @@ service ExtensionService {
   rpc OpenExtensionMainView(OpenExtensionMainViewRequest) returns (OpenExtensionMainViewResponse);
   rpc OpenExtensionTaskView(OpenExtensionTaskViewRequest) returns (OpenExtensionTaskViewResponse);
   rpc OpenExtensionHostUi(OpenExtensionHostUiRequest) returns (OpenExtensionHostUiResponse);
+  rpc ListExtensionHostUiItems(ListExtensionHostUiItemsRequest) returns (ListExtensionHostUiItemsResponse);
+  rpc InvokeExtensionHostUi(InvokeExtensionHostUiRequest) returns (InvokeExtensionHostUiResponse);
   rpc ListExtensionLiveScreens(ListExtensionLiveScreensRequest) returns (ListExtensionLiveScreensResponse);
   rpc OpenExtensionLiveScreen(OpenExtensionLiveScreenRequest) returns (OpenExtensionLiveScreenResponse);
   rpc WatchExtensionLiveScreen(WatchExtensionLiveScreenRequest) returns (stream WatchExtensionLiveScreenResponse);
@@ -3269,6 +3271,33 @@ message OpenExtensionHostUiRequest {
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
+}
+message ListExtensionHostUiItemsRequest {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  string session_id = 3;
+  uint64 expected_session_generation = 4;
+  string contribution_id = 5;
+}
+message ListExtensionHostUiItemsResponse {
+  repeated ExtensionHostUiOption items = 1;
+  // Scoped to the authenticated connection and exact task and plugin runtime.
+  string selection_token = 2;
+}
+message InvokeExtensionHostUiRequest {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  string session_id = 3;
+  uint64 expected_session_generation = 4;
+  oneof placement {
+    string contribution_id = 5;
+    string command_id = 6;
+  }
+  optional string value = 7;
+  optional string selection_token = 8;
+}
+message InvokeExtensionHostUiResponse {
+  bool completed = 1;
 }
 message ListExtensionLiveScreensRequest { string session_id = 1; }
 message ListExtensionLiveScreensResponse { repeated ExtensionLiveScreen screens = 1; }

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ExtensionHostUiPosition } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { ExtensionCatalogEntryView, ExtensionHostUiOpenView, ExtensionHostUiView, SessionView } from "../model.js";
+import type { ExtensionCatalogEntryView, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill } from "./ui.js";
@@ -101,8 +101,11 @@ export function ExtensionHostUiSlot({ position, t, onInvoke }: {
     onInvoke?.();
     select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId, document });
   };
+  const tool = (extension: CatalogItem, item: Contribution) => session && controller.runExtensionHostUi &&
+    <ToolControl key={JSON.stringify([owner, extension.id, item.contributionId])} controller={controller} t={t}
+      extension={extension} item={item} session={session} onInvoke={onInvoke} />;
   if (position === "session.menu") return <>
-    {controls.map(({ extension, item }) => <button key={`${extension.id}:${item.contributionId}`} type="button" role="menuitem"
+    {controls.map(({ extension, item }) => item.invokesTool ? tool(extension, item) : <button key={`${extension.id}:${item.contributionId}`} type="button" role="menuitem"
       aria-haspopup="dialog" title={extension.name}
       onClick={event => activation(extension, item, false, event.currentTarget.ownerDocument)}>{item.title}</button>)}
   </>;
@@ -111,6 +114,7 @@ export function ExtensionHostUiSlot({ position, t, onInvoke }: {
       {controls.map(({ extension, item }) => {
         const key = `${extension.id}:${item.contributionId}`;
         if (item.status) return <Pill key={key} title={extension.name}>{item.title}</Pill>;
+        if (item.invokesTool) return tool(extension, item);
         const open = selectedControl?.extension.id === extension.id && selectedControl.item.contributionId === item.contributionId;
         const inline = opensInline(item);
         return <Button key={key} tone="ghost" type="button" title={extension.name}
@@ -124,6 +128,59 @@ export function ExtensionHostUiSlot({ position, t, onInvoke }: {
       controller={controller} extension={selectedControl.extension} session={session} ownerDocument={selected.document}
       placement={{ kind: "contribution", id: selectedControl.item.contributionId }} dismiss={() => select(undefined)} t={t} />}
   </div>;
+}
+
+function ToolControl({ controller, extension, item, session, t, onInvoke }: {
+  readonly controller: AppController; readonly extension: CatalogItem; readonly item: Contribution;
+  readonly session: SessionView; readonly t: Translator; readonly onInvoke?: () => void;
+}) {
+  const active = useRef(controller), running = useRef<AbortController | undefined>(undefined);
+  active.current = controller;
+  const [choices, setChoices] = useState<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string }>();
+  const [error, setError] = useState(false), [busy, setBusy] = useState(false);
+  const { id: extensionId, revision } = extension, { id: sessionId, generation } = session;
+  const id = item.contributionId;
+  useEffect(() => () => running.current?.abort(), []);
+  useEffect(() => {
+    if (!item.dynamicItems || busy) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        if (document.visibilityState === "hidden") return;
+        const next = await active.current.runExtensionHostUi?.({ extensionId, revision, sessionId, generation, id,
+          kind: "contribution", list: true }, abort.signal);
+        if (!abort.signal.aborted) setChoices(next);
+      } catch { if (!abort.signal.aborted) setChoices(undefined); }
+      finally { if (!abort.signal.aborted) timer = setTimeout(() => { void refresh(); }, 10_000); }
+    };
+    void refresh();
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [busy, extensionId, generation, id, item.dynamicItems, revision, sessionId]);
+  const invoke = async (value?: string) => {
+    if (running.current || !controller.runExtensionHostUi || document.visibilityState === "hidden") return;
+    const abort = new AbortController();
+    running.current = abort; setBusy(true); setError(false);
+    try {
+      await controller.runExtensionHostUi({ extensionId, revision, sessionId, generation, id, kind: "contribution", value,
+        selectionToken: choices?.selectionToken }, abort.signal);
+      if (!abort.signal.aborted) onInvoke?.();
+    } catch { if (!abort.signal.aborted) setError(true); }
+    finally { running.current = undefined; if (!abort.signal.aborted) setBusy(false); }
+  };
+  return <>
+    {item.dynamicItems ? choices?.items.map(option =>
+      <Button key={option.value} type="button" tone="ghost" title={extension.name} disabled={busy || option.disabled}
+        onClick={() => { void invoke(option.value); }}>{option.title}</Button>)
+      : item.options ? <select aria-label={item.title} disabled={busy} value="" onChange={event => { if (event.target.value) void invoke(event.target.value); }}>
+        <option value="" disabled>{item.title}</option>{item.options.map(option =>
+          <option key={option.value} value={option.value} disabled={option.disabled}>{option.title}</option>)}
+      </select>
+      : item.position === "session.menu" ? <button type="button" role="menuitem" title={extension.name}
+        disabled={busy} onClick={() => { void invoke(); }}>{item.title}</button>
+      : <Button type="button" tone="ghost" title={extension.name} disabled={busy} onClick={() => { void invoke(); }}>{item.title}</Button>}
+    {error && <span role="alert">{t("extensions.hostUi.actionFailed")}</span>}
+  </>;
 }
 
 function HostPage({ controller, extension, session, ownerDocument, placement, dismiss, t }: {

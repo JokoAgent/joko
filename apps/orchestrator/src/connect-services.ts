@@ -633,6 +633,7 @@ import type { LocalCodexRuntime, LocalBackendRuntimeSnapshot } from "./local-cod
 export interface ConnectServiceDependencies {
   readonly resolveListOrigin?: (session: StoredSession) => ReturnType<typeof taskListOrigin>;
   readonly extensionCards?: OrchestratorApplication["extensionCards"];
+  readonly extensionHostActions?: OrchestratorApplication["extensionHostActions"];
   readonly hostedAgentSources?: OrchestratorApplication["hostedAgentSources"];
   readonly taskShares?: TaskShareStore;
   readonly connections: ConnectionManager;
@@ -1509,6 +1510,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const dependencies: ConnectServiceDependencies = {
     resolveListOrigin: session => taskListOrigin(application.store, application.partnerStore, application.partnerSessionTasks, session),
     extensionCards: application.extensionCards,
+    extensionHostActions: application.extensionHostActions,
     ...(application.taskSharingHome === undefined ? {} : { taskShares: new TaskShareStore(application.store) }),
     connections: application.connections,
     store: application.store,
@@ -6109,6 +6111,29 @@ export function createConnectServices(application: OrchestratorApplication, proj
     };
     return { screens: dependencies.extensionLiveScreens, caller };
   };
+  const hostAction = async (request: contract.ListExtensionHostUiItemsRequest | contract.InvokeExtensionHostUiRequest, context: HandlerContext) => {
+    const connection = authenticate(context);
+    if (!dependencies.extensionHostActions) throw new ConnectError("Plugin actions are unavailable.", Code.Unimplemented);
+    const action = "placement" in request ? request.placement : { case: "contributionId", value: request.contributionId };
+    if (!contract.isExtensionHostUiId(action.value) || !request.expectedRevision || !request.sessionId || !request.extensionId)
+      throw invalidArgument("The original plugin control and task are required.");
+    const assertCurrent = () => { context.signal.throwIfAborted(); dependencies.connections.fence(connection); };
+    assertCurrent();
+    try {
+      const result = await dependencies.extensionHostActions.hostAction({
+        extensionId: request.extensionId, revision: request.expectedRevision.value, sessionId: request.sessionId, generation: request.expectedSessionGeneration,
+        kind: action.case === "commandId" ? "command" : "contribution", id: action.value,
+        connectionId: connection.id, assertCurrent, signal: context.signal,
+        ...("placement" in request ? { value: request.value, selectionToken: request.selectionToken } : { list: true })
+      });
+      assertCurrent();
+      return result;
+    } catch (error) {
+      assertCurrent();
+      if (error instanceof ConnectError) throw error;
+      throw new ConnectError("The original plugin control is unavailable or changed.", Code.FailedPrecondition);
+    }
+  };
   const extension = {
     getSetupExtensionGitSource: (request, context) => {
       authenticate(context);
@@ -6395,6 +6420,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
         await dependencies.extensionMainViews.closeSurface(surface.id, connection.id).catch(() => undefined);
         throw error;
       }
+    },
+    listExtensionHostUiItems: async (request, context) => {
+      const result = await hostAction(request, context);
+      if (!result) throw new ConnectError("The plugin list is unavailable.", Code.FailedPrecondition);
+      return result;
+    },
+    invokeExtensionHostUi: async (request, context) => {
+      await hostAction(request, context);
+      return { completed: true };
     },
     openExtensionHostUi: async (request, context) => {
       const connection = authenticate(context);
@@ -14038,12 +14072,15 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   permissions: NativeExtensionCatalogDescriptor["permissions"]): contract.ExtensionHostUiDescriptor | undefined {
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
   const controls = allowed(contract.EXTENSION_HOST_UI_PERMISSION);
-  const contributions = controls ? hostUi.contributions.map(item => create(contract.ExtensionHostUiContributionSchema, {
+  const contributions = controls ? hostUi.contributions.filter(item => item.visible !== false || item.dynamicItems).map(item => create(contract.ExtensionHostUiContributionSchema, {
     contributionId: item.id, title: item.title, position: item.position, status: item.kind === "status",
-    taskScoped: hostUi.views.some(view => view.id === item.view && view.scope === "task"), inline: item.inline === true
+    invokesTool: !!item.tool, dynamicItems: !!item.dynamicItems,
+    options: item.options?.map(option => create(contract.ExtensionHostUiOptionSchema, { value: option.value, title: option.label, disabled: false })) ?? [],
+    taskScoped: !!item.tool || hostUi.views.some(view => view.id === item.view && view.scope === "task"), inline: item.inline === true
   })) : [];
   const commands = (controls ? hostUi.commands ?? [] : []).map(item => create(contract.ExtensionHostUiCommandSchema, {
-    commandId: item.id, title: item.title, shortcut: item.shortcut, taskScoped: hostUi.views.some(view => view.id === item.view && view.scope === "task")
+    commandId: item.id, title: item.title, shortcut: item.shortcut, invokesTool: !!item.tool,
+    taskScoped: !!item.tool || hostUi.views.some(view => view.id === item.view && view.scope === "task")
   }));
   const pet = allowed(contract.EXTENSION_COMPOSER_PET_PERMISSION) ? hostUi.composerPet : undefined;
   const petView = pet && hostUi.views.find(view => view.id === pet.view);

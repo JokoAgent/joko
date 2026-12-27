@@ -13,8 +13,13 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   const handlers = new Map(), listeners = [], calls = new Map(), hooks = new Map(), liveScreens = new Map();
   const screenStream = capabilities.liveScreens ? (${LIVE_SCREEN_STREAM})() : null;
   const workerRequest = (type, { callId, ...payload } = {}) => request({ type, callId, payload });
+  const hostControls = new Map();
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
+    ...(capabilities.hostUi?.length ? { hostUi: Object.freeze({ registerItems: (id, handler) => {
+      if (!capabilities.hostUi.includes(id) || hostControls.has(id) || typeof handler !== "function") throw new Error("Invalid task control.");
+      hostControls.set(id, handler);
+    } }) } : {}),
     ...(capabilities.form ? { form: spec => request({ ...spec, type: "form-request" }) } : {}),
     onHostMessage: listener => { if (typeof listener !== "function" || listeners.length >= 64) throw new Error("Invalid event listener."); listeners.push(listener); },
     ...(capabilities.messageHooks?.length ? { messages: Object.freeze({ register: (name, handler) => {
@@ -59,6 +64,14 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     }]))) } : {})
   }), writable: false, configurable: false });
   target.__jokoRuntime = {
+    async hostUi({ callId, id, sessionId }) {
+      const handler = hostControls.get(id);
+      if (!handler) throw new Error("Plugin choices are unavailable.");
+      const controller = new AbortController();
+      calls.set(callId, controller);
+      try { return await handler({ id, sessionId, signal: controller.signal }); }
+      finally { calls.delete(callId); }
+    },
     async liveScreen({ callId, type, ...input }) {
       const handler = liveScreens.get(type);
       if (!handler || !screenStream) throw new Error("Live-screen handler unavailable.");

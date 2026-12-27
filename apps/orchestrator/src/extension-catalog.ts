@@ -1003,10 +1003,13 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
 
 function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequirement & { readonly kind: "confirmation" })[] {
   if (!hostUi) return [];
+  const toolActions = hostUi.commands?.some(command => command.tool) || hostUi.contributions.some(control => control.tool);
   return [
     ...(hostUi.contributions.length || hostUi.commands?.length ? [{
       id: EXTENSION_HOST_UI_PERMISSION, label: "Plugin controls · 插件控件",
-      description: "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
+      description: toolActions
+        ? "Shows controls that can list choices for this task and run declared plugin tools when selected. · 允许插件在当前任务显示选项，选中时运行声明的工具。"
+        : "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
       kind: "confirmation" as const, required: false
     }] : []),
     ...(hostUi.composerPet ? [{

@@ -85,7 +85,7 @@ describe("mounted Extension Library main-view bridge", () => {
     binding = await getExtension();
     const currentRequest = { ...request, expectedRevision: binding.revision };
     expect(binding.hostUi?.contributions.map(item => item.contributionId))
-      .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page"]);
+      .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority"]);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, sessionId: "unknown-task" }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(owner.clients.extension.openExtensionHostUi({
@@ -93,6 +93,17 @@ describe("mounted Extension Library main-view bridge", () => {
     })).rejects.toMatchObject({ code: Code.PermissionDenied });
     const commandRequest = { ...currentRequest, placement: { case: "commandId" as const, value: "inspect-current-task" } };
     const liveGeneration = (await owner.clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+    const action = { extensionId, sessionId, expectedRevision: binding.revision, expectedSessionGeneration: liveGeneration };
+    const dynamic = { ...action, contributionId: "options-list" };
+    const list = () => owner.clients.extension.listExtensionHostUiItems(dynamic);
+    await expect(fixture.anonymous.extension.listExtensionHostUiItems(dynamic)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const initial = await list();
+    expect(initial.items.map(item => [item.value, item.disabled])).toEqual([["two", false], ["locked", true]]);
+    const invoke = { ...action, placement: { case: "contributionId" as const, value: "options-list" }, selectionToken: initial.selectionToken };
+    for (const value of ["locked", "hidden", "forged"]) await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value: "two", expectedSessionGeneration: liveGeneration + 1n }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     await expect(owner.clients.extension.openExtensionHostUi(commandRequest)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     await expect(owner.clients.extension.openExtensionHostUi({ ...commandRequest, expectedSessionGeneration: liveGeneration + 1n }))
       .rejects.toMatchObject({ code: Code.FailedPrecondition });
@@ -107,6 +118,27 @@ describe("mounted Extension Library main-view bridge", () => {
     await closeCompactNavigationDrawer(page);
     const details = page.locator(".inspector-dock-layout").getByRole("button", { name: "Close details", exact: true }).first();
     if (await details.isVisible()) await details.click();
+    const approveTool = async () => {
+      const approval = await waitFor(async () => (await owner.clients.interaction.listInteractions({ sessionId })).interactions
+        .find(item => item.state === InteractionState.PENDING && item.request.case === "permission"),
+      item => !!item, "permission for the original plugin action");
+      if (approval?.request.case !== "permission") throw new Error("Missing the plugin tool approval.");
+      expect(approval.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
+      await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click();
+      const resolved = await waitFor(() => owner.clients.interaction.getInteraction({ interactionId: approval.interactionId }),
+        result => result.interaction?.state === InteractionState.RESOLVED, "the current plugin tool approval");
+      expect(resolved.interaction?.resolution?.decision).toMatchObject({ case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE } });
+    };
+    await composer.getByRole("button", { name: "Set option two" }).waitFor();
+    expect(await composer.getByRole("button", { name: "Hidden choice" }).count()).toBe(0);
+    expect(await composer.getByRole("button", { name: "Locked choice" }).isDisabled()).toBe(true);
+    await composer.getByRole("button", { name: "Set option two" }).click();
+    await approveTool();
+    await composer.getByRole("button", { name: "Option two selected" }).waitFor();
+    await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value: "two" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await composer.getByRole("combobox", { name: "Plugin priority" }).selectOption("high");
+    await approveTool();
+    await waitFor(async () => (await list()).items[0]?.title, title => title === "High priority", "approved option and fixed arguments");
     await control.click();
     const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
@@ -122,6 +154,13 @@ describe("mounted Extension Library main-view bridge", () => {
     await page.keyboard.press("Control+Shift+P");
     const palette = page.getByRole("dialog", { name: "Commands", exact: true });
     const search = palette.getByRole("combobox");
+    await search.fill("Confirm plugin task");
+    await palette.getByRole("option", { name: /Confirm plugin task/u }).waitFor();
+    await search.press("Enter");
+    await approveTool();
+    await waitFor(async () => (await list()).items[0]?.title, title => title === "Task confirmed", "tool command on the focused original task");
+    await control.focus();
+    await page.keyboard.press("Control+Shift+P");
     await search.fill("Inspect task from command palette");
     await palette.getByRole("option", { name: /Inspect task from command palette/u }).waitFor();
     await search.press("Enter");

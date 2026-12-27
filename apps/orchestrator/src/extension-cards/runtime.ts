@@ -41,6 +41,7 @@ import { decodeExtensionFormValues, EXTENSION_LIVE_SCREEN_PERMISSION, parseExten
 import { extensionTaskViewInstallation, type ExtensionTaskViewDispatcher } from "../extension-task-view-dispatcher.js";
 import type { ExtensionLiveScreenProvider } from "../extension-live-screens.js";
 import type { ExtensionNodeWorkers } from "./node-workers.js";
+import { hostActionItems, resolveHostAction, type ExtensionHostAction, type ExtensionHostItems } from "../extension-host-actions.js";
 
 interface Authority extends ExtensionCardAuthority {
   readonly surface: ExtensionMainViewAuthority;
@@ -118,6 +119,7 @@ interface Options {
   readonly subscriptionTarget?: (sessionId: string, generation: bigint, archived?: boolean) => string | undefined;
   readonly subscriptionRun?: (sessionId: string, runId: string) => { readonly modelId?: string; readonly assertCurrent: () => void } | undefined;
   readonly surfaces: ExtensionMainViewManager; readonly cards: ExtensionCardsManager;
+  readonly authorizeHostAction?: (sessionId: string, serverId: string, tool: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<void>;
   readonly taskViews?: ExtensionTaskViewDispatcher;
   readonly registerProvider: (provider: BridgeToolProvider) => () => void;
   readonly redact: (text: string) => string;
@@ -187,6 +189,50 @@ export class ExtensionCardRuntime {
   }
   authority(id: string): ExtensionCardAuthority | undefined {
     try { return this.#capture(id); } catch { return; }
+  }
+
+  async hostAction(input: ExtensionHostAction): Promise<ExtensionHostItems | undefined> {
+    const read = () => {
+      const extension = this.options.catalog.get(input.extensionId);
+      const action = resolveHostAction(input, extension, this.options.store);
+      this.options.projects?.assertEnabledForSession(input.extensionId, input.sessionId);
+      const { extensionEntry, ...host } = extension.hostUi!;
+      if (extension.owner.kind !== "resource" || !this.options.resources.get(extension.owner.resourceId).resourceDetails.some(detail =>
+        detail.kind === "extension" && detail.entryPath === extensionEntry && JSON.stringify(detail.hostUi) === JSON.stringify(host)))
+        throw new Error("The inspected package no longer owns this action.");
+      return action;
+    };
+    const selected = read();
+    const deadline = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);
+    const instance = await this.#prepareMessageHook(this.#capture(input.extensionId), deadline);
+    if (!instance) throw new Error("The original plugin is unavailable.");
+    const guard = () => {
+      this.#assert(instance);
+      const latest = read();
+      if (latest.session.targetId !== selected.session.targetId || latest.tool !== selected.tool
+        || latest.policyGeneration !== selected.policyGeneration || latest.session.permissionMode !== selected.session.permissionMode
+        || latest.session.planMode !== selected.session.planMode
+        || JSON.stringify(latest.args) !== JSON.stringify(selected.args)) throw new Error("The plugin control changed.");
+    };
+    guard();
+    const choices = async () => {
+      const readSignal = AbortSignal.any([input.signal, AbortSignal.timeout(10_000)]);
+      const raw = await this.#invokeHook(instance, readSignal, guard, { id: input.id, sessionId: input.sessionId }, "hostUi");
+      guard(); readSignal.throwIfAborted(); validateExtensionEnvelope(raw);
+      return hostActionItems(input, instance.connectionId, raw, selected.visible, this.options.redact);
+    };
+    if (input.list) return choices();
+    if (!this.options.authorizeHostAction) throw new Error("Plugin tool approval is unavailable.");
+    if (selected.dynamic) await choices();
+    await this.options.authorizeHostAction(input.sessionId, extensionRuntimeProviderId(input.extensionId), selected.tool, selected.args, input.signal);
+    guard();
+    if (selected.dynamic) await choices();
+    guard();
+    const response = await this.#call(instance, selected.tool, selected.args, input.signal, {
+      sessionId: input.sessionId, targetId: selected.session.targetId, generation: selected.session.binding.generation, assertCurrent: guard
+    });
+    guard();
+    if (response.isError || response.structuredContent?.setup_required) throw new Error("The declared plugin action did not complete.");
   }
 
   get desktopHostLocale(): string | undefined { return this.#desktopLocale?.value; }
@@ -510,6 +556,7 @@ export class ExtensionCardRuntime {
       agent: instance.authority.runtime.agent === true, network: instance.authority.runtime.network !== undefined,
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
       form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
+      hostUi: this.options.catalog.get(instance.authority.surface.extensionId).hostUi?.contributions.filter(item => item.dynamicItems).map(item => item.id),
       liveScreens: instance.authority.liveScreensApproved })})` });
     if (!instance.projectRead && instance.authority.runtime.mail) await page.addInitScript({ content: `${MAIL_COMPOSE_RUNTIME_SOURCE}\nObject.defineProperty(window, "jokoMail", { value: jokoMail, writable: false, configurable: false });` });
     await page.goto(url.href, { waitUntil: "load", timeout: 15_000 }); this.#assert(instance);
@@ -1071,7 +1118,7 @@ export class ExtensionCardRuntime {
   }
 
   async #invokeHook(instance: Instance, deadline: AbortSignal, guard: () => void, input: Readonly<Record<string, unknown>>,
-    channel: "message" | "liveScreen" = "message") {
+    channel: "message" | "liveScreen" | "hostUi" = "message") {
     let page: Page | undefined;
     const callId = randomUUID();
     const signal = AbortSignal.any([deadline, instance.abort.signal]);
@@ -1088,7 +1135,7 @@ export class ExtensionCardRuntime {
         guard();
         signal.throwIfAborted();
         return page.evaluate(({ channel, payload }) => (window as unknown as {
-          __jokoRuntime: Record<"message" | "liveScreen", (input: unknown) => Promise<unknown>>;
+          __jokoRuntime: Record<"message" | "liveScreen" | "hostUi", (input: unknown) => Promise<unknown>>;
         }).__jokoRuntime[channel](payload), { channel, payload: { callId, ...input } });
       })()]);
     } finally {

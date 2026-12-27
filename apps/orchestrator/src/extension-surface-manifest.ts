@@ -49,8 +49,13 @@ export interface ExtensionHostUiContribution {
   readonly id: string;
   readonly title: string;
   readonly position: ExtensionHostUiPosition;
-  readonly kind?: "status";
+  readonly kind?: "status" | "select";
   readonly view?: string;
+  readonly tool?: string;
+  readonly arguments?: Readonly<Record<string, unknown>>;
+  readonly dynamicItems?: true;
+  readonly visible?: boolean;
+  readonly options?: readonly { readonly value: string; readonly label: string }[];
   readonly inline?: true;
 }
 
@@ -73,7 +78,9 @@ export interface ExtensionHostUiDescriptor {
 interface ExtensionHostUiCommand {
   readonly id: string;
   readonly title: string;
-  readonly view: string;
+  readonly view?: string;
+  readonly tool?: string;
+  readonly arguments?: Readonly<Record<string, unknown>>;
   readonly shortcut?: string;
 }
 
@@ -303,6 +310,10 @@ export function parseExtensionSurfaceManifest(
     const rawRuntime = binding.runtime === undefined ? undefined : requirePlainObject(binding.runtime, "Extension runtime");
     if (rawRuntime?.form !== undefined) throw new Error("Declare form on the extension surface.");
     const runtime = rawRuntime === undefined ? undefined : parseExtensionRuntime({ ...rawRuntime, ...(binding.form ? { form: true } : {}) }, taskView !== undefined);
+    for (const action of [...hostUi?.commands ?? [], ...hostUi?.contributions ?? []]) {
+      if (action.tool && (!runtime?.tools.some(tool => tool.name === action.tool) || !hostActionVisible(runtime, action.tool)))
+        throw new Error("Extension host actions require a tool declared on the same inspected extension.");
+    }
     const taskEngines = binding.taskEngines === undefined ? undefined : parseExtensionTaskEngines(binding.taskEngines);
     if (taskEngines?.some(engine => discoveredEntries.has(engine.entry) || !discoveredFiles.has(engine.entry))) {
       throw new Error("Task engines must use inspected Node files separate from the package's Pi extensions.");
@@ -631,6 +642,30 @@ export function isExtensionTaskViewDescriptor(value: unknown): value is Extensio
   try { parseExtensionTaskView(value); return true; } catch { return false; }
 }
 
+export function hostActionVisible(runtime: ExtensionRuntimeDescriptor, toolName: string) {
+  // A host-only package grants use through its declared action. An explicit
+  // MCP App visibility list remains authoritative when there is one.
+  const ui = runtime.mcpApps?.ui;
+  if (!ui) return true;
+  const link = Object.hasOwn(ui.tools, toolName) ? ui.tools[toolName] : undefined;
+  return !!link && (link.visibility === undefined || link.visibility.includes("app"));
+}
+
+function hostTool(item: Record<string, unknown>) {
+  if (typeof item.tool !== "string" || !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/u.test(item.tool) || item.view !== undefined)
+    throw new Error("Extension host actions require exactly one view or tool.");
+  if (item.arguments === undefined) return { tool: item.tool };
+  const args = requirePlainObject(item.arguments, "Extension host action arguments");
+  if (["dir", "save_dir", "dir_deposit", "save_deposit", "callId", "sessionId"].some(key => Object.hasOwn(args, key)))
+    throw new Error("Extension host actions cannot create task or file capabilities.");
+  const serialized = JSON.stringify(args, (key, value: unknown) => {
+    if (["__proto__", "prototype", "constructor"].includes(key)) throw new Error("Invalid extension host argument key.");
+    return value;
+  });
+  if (Buffer.byteLength(serialized) > 16 * 1024) throw new Error("Extension host action arguments are too large.");
+  return { tool: item.tool, arguments: structuredClone(args) };
+}
+
 export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
   const raw = requirePlainObject(value, "Extension host UI");
   requireExactKeys(raw, ["views", "contributions", "commands", "composerPet"], [], "Extension host UI");
@@ -645,10 +680,32 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
   const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
-    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline"], ["id", "title", "position"], "Host contribution");
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options"], ["id", "title", "position"], "Host contribution");
     if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
       throw new Error("Extension host contribution identity or position is invalid.");
     }
+    if (item.tool !== undefined) {
+      const tool = hostTool(item);
+      if (item.inline !== undefined || item.position === "settings.section" || item.position === "sidebar.section"
+        || item.kind !== undefined && item.kind !== "button" && item.kind !== "select"
+        || item.dynamicItems !== undefined && typeof item.dynamicItems !== "boolean"
+        || item.visible !== undefined && typeof item.visible !== "boolean"
+        || item.dynamicItems && (item.position !== "composer.header" && item.position !== "composer.toolbar" || item.kind === "select")
+        || item.kind === "select" && (item.position === "session.menu" || item.position === "sidebar.navigation")
+        || item.kind !== "select" && item.options !== undefined) throw new Error("Invalid extension tool placement.");
+      const options = readHostUiList(item.options, 64, "Extension host choices").map(option => {
+        requireExactKeys(option, ["label", "value"], ["label", "value"], "Extension host choice");
+        return { label: requireTitle(option.label), value: requireTitle(option.value) };
+      });
+      if (item.kind === "select" && !options.length || new Set(options.map(option => option.value)).size !== options.length
+        || (item.dynamicItems || options.length) && tool.arguments && Object.hasOwn(tool.arguments, "value"))
+        throw new Error("Extension host choices require distinct, host-selected values.");
+      return { id: item.id, title: requireTitle(item.title), position: item.position, ...tool,
+        ...(item.dynamicItems === true && { dynamicItems: true as const }), ...(options.length && { kind: "select" as const, options }),
+        ...(typeof item.visible === "boolean" && { visible: item.visible }) };
+    }
+    if (item.arguments !== undefined || item.visible !== undefined || item.dynamicItems !== undefined || item.options !== undefined)
+      throw new Error("This host control requires a declared tool.");
     const view = views.find(candidate => candidate.id === item.view);
     if (item.kind === "status") {
       if (item.view !== undefined || item.inline !== undefined || item.position !== "statusbar" && item.position !== "statusbar.trailing") {
@@ -665,12 +722,13 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(contributions.map(item => item.id)).size !== contributions.length) throw new Error("Extension host contribution IDs must be unique.");
   const commands = readHostUiList(raw.commands, 24, "Host commands").map(item => {
-    requireExactKeys(item, ["id", "title", "view", "shortcut"], ["id", "title", "view"], "Host command");
+    requireExactKeys(item, ["id", "title", "view", "tool", "arguments", "shortcut"], ["id", "title"], "Host command");
     const view = views.find(candidate => candidate.id === item.view);
-    if (!isExtensionHostUiId(item.id) || !view || item.shortcut !== undefined && !parseExtensionHostUiShortcut(item.shortcut)) {
-      throw new Error("Extension host command must open a declared view with an optional valid shortcut.");
+    if (!isExtensionHostUiId(item.id) || item.tool === undefined && (!view || item.arguments !== undefined)
+      || item.shortcut !== undefined && !parseExtensionHostUiShortcut(item.shortcut)) {
+      throw new Error("Extension host command requires a declared action with an optional valid shortcut.");
     }
-    return { id: item.id, title: requireTitle(item.title), view: view.id,
+    return { id: item.id, title: requireTitle(item.title), ...(item.tool === undefined ? { view: view!.id } : hostTool(item)),
       ...(typeof item.shortcut === "string" ? { shortcut: item.shortcut.trim() } : {}) };
   });
   if (new Set(commands.map(item => item.id)).size !== commands.length) throw new Error("Extension host command IDs must be unique.");

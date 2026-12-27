@@ -1,0 +1,72 @@
+import { createHmac } from "node:crypto";
+import { z } from "zod";
+import { EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
+import type { OperationalStore } from "@joko/store";
+import type { ExtensionCatalogDescriptor } from "./extension-catalog.js";
+import { localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
+import { hostActionVisible } from "./extension-surface-manifest.js";
+import { policySnapshotFor } from "./policy-settings.js";
+
+export interface ExtensionHostAction {
+  readonly extensionId: string; readonly revision: bigint;
+  readonly sessionId: string; readonly generation: bigint;
+  readonly kind: "command" | "contribution"; readonly id: string;
+  readonly connectionId: string; readonly signal: AbortSignal; readonly assertCurrent: () => void;
+  readonly list?: true; readonly value?: string; readonly selectionToken?: string;
+}
+
+export interface ExtensionHostItems {
+  readonly items: { value: string; title: string; disabled: boolean }[];
+  readonly selectionToken: string;
+}
+
+const label = z.string().min(1).max(128).refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value));
+const presentation = z.strictObject({
+  visible: z.boolean().optional(), disabled: z.boolean().optional(),
+  items: z.array(z.strictObject({ id: label, title: label, visible: z.boolean().optional(), disabled: z.boolean().optional() })).max(64)
+});
+
+/** Arguments and target come from the inspected package and original task.
+ * A client selects only a declared action and (when applicable) a displayed value. */
+export function resolveHostAction(request: ExtensionHostAction, extension: ExtensionCatalogDescriptor, store: OperationalStore) {
+  request.signal.throwIfAborted(); request.assertCurrent();
+  const session = localExtensionTaskViewSession(store, request.sessionId), host = extension.hostUi;
+  if (!session || session.worktree?.checkoutPending || BigInt(session.binding.generation) !== request.generation
+    || !store.getTarget(session.targetId).descriptor.trusted || extension.id !== request.extensionId || extension.revision !== request.revision
+    || extension.owner.kind !== "resource" || !extension.enabled || !extension.installed || !host || !extension.runtime
+    || host.extensionEntry !== extension.runtime.extensionEntry || !["ready", "not_required"].includes(extension.setup.state)
+    || !extension.permissions.some(item => item.id === EXTENSION_HOST_UI_PERMISSION && item.granted)
+    || extension.permissions.some(item => item.required && !item.granted)) throw new Error("The original plugin control is unavailable.");
+  const control = request.kind === "contribution" ? host.contributions.find(item => item.id === request.id) : undefined;
+  const action = request.kind === "command" ? host.commands?.find(item => item.id === request.id) : control;
+  const tool = action?.tool;
+  if (!tool || control?.visible === false && !control.dynamicItems || !extension.runtime.tools.some(item => item.name === tool)
+    || !hostActionVisible(extension.runtime, tool))
+    throw new Error("The original plugin tool is unavailable.");
+  if (control?.dynamicItems) {
+    if (request.list ? request.value !== undefined || request.selectionToken !== undefined : !request.value || !request.selectionToken)
+      throw new Error("A current dynamic plugin choice is required.");
+  } else if (request.list || request.selectionToken !== undefined || (control?.options
+    ? !control.options.some(option => option.value === request.value) : request.value !== undefined))
+    throw new Error("The plugin choice was not declared.");
+  return { session, tool, dynamic: control?.dynamicItems === true, visible: control?.visible === true,
+    policyGeneration: policySnapshotFor(store, store.getTarget(session.targetId).descriptor).generation,
+    args: { ...action.arguments, ...(request.value === undefined ? {} : { value: request.value }) } };
+}
+
+/** Never accept a selection from another task, connection, sandbox or prior
+ * presentation. Read the current snapshot again immediately before dispatch. */
+export function hostActionItems(request: ExtensionHostAction, instance: string, raw: unknown, initiallyVisible: boolean,
+  redact: (text: string) => string): ExtensionHostItems {
+  const state = presentation.parse(raw);
+  if (new Set(state.items.map(item => item.id)).size !== state.items.length) throw new Error("Ambiguous plugin choices.");
+  const items = (state.visible ?? initiallyVisible) ? state.items.filter(item => item.visible !== false).map(item => {
+    if (redact(item.id) !== item.id) throw new Error("The plugin choice contains a protected value.");
+    return { value: item.id, title: redact(item.title), disabled: !!(state.disabled || item.disabled) };
+  }) : [];
+  const selectionToken = createHmac("sha256", instance).update(JSON.stringify([request.connectionId, request.extensionId,
+    request.revision.toString(), request.sessionId, request.generation.toString(), request.id, items])).digest("hex");
+  if (!request.list && (selectionToken !== request.selectionToken || !items.some(item => item.value === request.value && !item.disabled)))
+    throw new Error("The original plugin choices changed.");
+  return { items, selectionToken };
+}

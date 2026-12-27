@@ -4795,6 +4795,9 @@ export interface ExtensionHostUiView {
     readonly status: boolean;
     readonly taskScoped: boolean;
     readonly inline: boolean;
+    readonly invokesTool?: true;
+    readonly dynamicItems?: true;
+    readonly options?: readonly ExtensionHostUiOptionView[];
   }[];
   readonly composerPet?: {
     readonly title: string;
@@ -4812,6 +4815,20 @@ export interface ExtensionHostUiCommandView {
   readonly title: string;
   readonly taskScoped: boolean;
   readonly shortcut?: string;
+  readonly invokesTool?: true;
+}
+
+export interface ExtensionHostUiOptionView {
+  readonly value: string;
+  readonly title: string;
+  readonly disabled: boolean;
+}
+
+export interface ExtensionHostUiActionView {
+  readonly extensionId: string; readonly revision: bigint;
+  readonly sessionId: string; readonly generation: bigint;
+  readonly kind: "command" | "contribution"; readonly id: string;
+  readonly list?: true; readonly value?: string; readonly selectionToken?: string;
 }
 
 export type ExtensionHostUiOpenView = import("@joko/contracts").ExtensionHostUiPlacement;
@@ -7398,6 +7415,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getExtension(extensionId: string, sessionId?: string, signal?: AbortSignal, includeProjectDisabled?: boolean): Promise<ExtensionCatalogView>;
   openExtensionMainView(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
+  runExtensionHostUi?(input: ExtensionHostUiActionView, signal: AbortSignal): Promise<{ items: readonly ExtensionHostUiOptionView[]; selectionToken: string } | undefined>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
     sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView>;
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
