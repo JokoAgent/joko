@@ -4,6 +4,36 @@ import type { PiMcpToolDescriptor } from "./config.js";
 const tool: PiMcpToolDescriptor = { serverId: "owner_input", name: "request_input", runtimeName: "request_owner_input", description: "Owner input", inputSchema: { type: "object" }, requiresPermission: false, requiresNativeRoot: true };
 const event = (requestId = "native-1", serverId = tool.serverId) => ({ method: "input", id: "ui-1", title: NATIVE_ROOT_REQUEST_PREFIX + Buffer.from(JSON.stringify({ requestId, serverId, toolName: tool.name })).toString("base64url") });
 describe("native root tool admission", () => {
+  it("requests a parent proof only for the specified remote session actions, including serialized arguments", () => {
+    const { requiresNativeRoot: _, ...shared } = tool;
+    const mint = vi.fn(() => "a".repeat(43)), root = {};
+    const registry = new PiNativeRootTools([{ ...shared, nativeRootActions: ["delete_session"],
+      nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime"] }], mint);
+    const start = { type: "tool_execution_start", toolCallId: "native-1", toolName: shared.runtimeName };
+    for (const args of [
+      { name: "get_session_runtime", args: {} },
+      { name: "set_session_runtime", args: { session_id: "local-task" } },
+      { name: "get_session_runtime", args: { session_id: " local ::task" } },
+      { name: "list_tasks", args: { session_id: "peer::task" } }
+    ]) {
+      registry.observe({ ...start, args }, root, () => true);
+      expect(registry.request(event(), root)).toMatchObject({ cancelled: true });
+    }
+    expect(mint).not.toHaveBeenCalled();
+    for (const args of [
+      { name: "get_session_runtime", args: { session_id: "peer::task" } },
+      { name: " set_session_runtime ", args: JSON.stringify({ session_id: "peer::task", fast: false }) },
+      { name: "delete_session", args: { session_id: "local-task" } }
+    ]) {
+      registry.observe({ ...start, args }, root, () => true);
+      expect(registry.request(event(), {})).toMatchObject({ cancelled: true });
+      expect(registry.request(event(), root)).toEqual({ id: "ui-1", value: "a".repeat(43) });
+      expect(mint).toHaveBeenLastCalledWith(expect.objectContaining({ arguments: args }));
+      registry.observe({ ...start, type: "tool_execution_end" }, root, () => true);
+    }
+    expect(mint).toHaveBeenCalledTimes(3);
+  });
+
   it("only attributes the designated nested action to a parent ToolStart with its full original arguments", () => {
     const { requiresNativeRoot: _, ...shared } = tool;
     const mint = vi.fn(() => "a".repeat(43)), root = {};

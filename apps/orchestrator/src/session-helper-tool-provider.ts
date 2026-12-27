@@ -854,6 +854,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
     nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session"],
+    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },

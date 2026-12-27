@@ -184,6 +184,7 @@ export interface PiMcpToolDescriptor {
   /** Owner assistance can only originate in the authenticated native root turn. */
   readonly requiresNativeRoot?: true;
   readonly nativeRootActions?: readonly string[];
+  readonly nativeRootRemoteSessionActions?: readonly string[];
   /** Hint for Claude Code MCP tool search to load the tool eagerly. */
   readonly alwaysLoad?: true;
 }
@@ -457,9 +458,11 @@ export async function writeMcpDescriptor(path: string, descriptor: PiMcpBridgeDe
     if (typeof tool.requiresPermission !== "boolean") {
       throw piError("PI_MCP_INVALID_PERMISSION_HINT", `MCP tool '${fullName}' has an invalid permission hint`, "provision");
     }
-    if (tool.nativeRootActions !== undefined && (!Array.isArray(tool.nativeRootActions) || !tool.nativeRootActions.length
-      || tool.nativeRootActions.length > 128 || tool.nativeRootActions.some(name => typeof name !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/u.test(name)))) {
-      throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid native root tool actions", "provision");
+    for (const actions of [tool.nativeRootActions, tool.nativeRootRemoteSessionActions]) {
+      if (actions !== undefined && (!Array.isArray(actions) || !actions.length || actions.length > 128
+        || actions.some(name => typeof name !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/u.test(name)))) {
+        throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid native root tool actions", "provision");
+      }
     }
     if (tool.requiresNativeRoot !== undefined && tool.requiresNativeRoot !== true) throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid native root tool requirement", "provision");
     if (tool.alwaysLoad !== undefined && tool.alwaysLoad !== true) throw piError("PI_MCP_INVALID_ROOT_HINT", "Invalid always-load tool hint", "provision");

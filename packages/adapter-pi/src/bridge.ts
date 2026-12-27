@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { PROJECT_SNAPSHOT_REGISTRATION } from "./project-snapshot-bridge.js";
-import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES } from "@joko/core";
+import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES, requiresNativeRootCall } from "@joko/core";
+import { managedRuntimeFactorySource } from "./managed-runtime-factory-source.js";
 import {
   MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
   MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
@@ -60,13 +61,15 @@ import { createPiModelCatalogAdditions } from "./joko-managed-model-catalog.mjs"
 import { createPiHostedExecutor } from "./joko-managed-hosted-executor.mjs";
 import { createPiShellPolicy } from "./joko-managed-shell-policy.mjs";
 
+${managedRuntimeFactorySource("requiresNativeRootCall", requiresNativeRootCall)}
+
 type ApprovedRoot = { path: string; access: "read_only" | "read_write" };
 type Control = { generation: number; policyGeneration: number; permissionMode: "ask" | "auto" | "bypassPermissions"; planMode: boolean; fastMode: boolean; fastModeRoute?: { providerId: string; modelId: string }; approvedRoots: ApprovedRoot[]; runtimePolicy: "standard" | "review_read_only"; writtenAt: string };
 type PolicySubjectKind = "file_read" | "file_write" | "command" | "network" | "mcp" | "browser" | "resource" | "extra_directory";
 type PolicyRisk = "read_only" | "low" | "medium" | "high" | "critical";
 type PolicyObservation = { subjectKind: PolicySubjectKind; risk: PolicyRisk; workspaceRelativePath?: string; toolProviderId?: string; toolName?: string };
 type PolicyDecisionReply = { decision: "allow" | "deny" | "ask" | "default" | "stale" | "delegated_allow"; ownerUserInstructions: readonly string[] };
-type McpTool = { serverId: string; name: string; runtimeName?: string; policySubject?: PolicySubjectKind; description: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown>; requiresPermission: boolean; requiresNativeRoot?: true; nativeRootActions?: readonly string[] };
+type McpTool = { serverId: string; name: string; runtimeName?: string; policySubject?: PolicySubjectKind; description: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown>; requiresPermission: boolean; requiresNativeRoot?: true; nativeRootActions?: readonly string[]; nativeRootRemoteSessionActions?: readonly string[] };
 type McpDescriptor = { endpoint: string; generation: number; sessionId: string; targetId: string; tools: McpTool[] };
 type McpBridgeErrorCode = "resource_exhausted" | "artifact_unavailable" | "invalid_result";
 type NativeBinding = { opaqueRef: string; nativeSessionId?: string; generation: number };
@@ -1439,8 +1442,7 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
           }
           if (!ctx.hasUI) throw new Error("The original tool turn bridge is unavailable");
           const captureRequest = Buffer.from(JSON.stringify({ requestId: _id, serverId: descriptor.serverId, toolName: descriptor.name }), "utf8").toString("base64url");
-          const action = params && typeof params === "object" ? (params as Record<string, unknown>)["name"] : undefined;
-          const rootRequired = descriptor.requiresNativeRoot || typeof action === "string" && descriptor.nativeRootActions?.includes(action.trim());
+          const rootRequired = requiresNativeRootCall(descriptor, params);
           const nativeRootProof = rootRequired ? await ctx.ui.input(NATIVE_ROOT_REQUEST_PREFIX + captureRequest, "") : undefined;
           if (rootRequired && (typeof nativeRootProof !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(nativeRootProof))) throw new Error("Ask the parent agent to request owner input.");
           const partnerLearningProof = await ctx.ui.input(PARTNER_LEARNING_REQUEST_PREFIX + captureRequest, "");

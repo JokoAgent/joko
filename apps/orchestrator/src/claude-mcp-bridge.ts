@@ -67,6 +67,7 @@ export function createClaudeMcpBridge(options: {
           ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
           ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
           ...(tool.nativeRootActions ? { nativeRootActions: [...tool.nativeRootActions] } : {}),
+          ...(tool.nativeRootRemoteSessionActions ? { nativeRootRemoteSessionActions: [...tool.nativeRootRemoteSessionActions] } : {}),
           ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {}),
           ...((!tool.requiresPermission && tool.serverId === PARTNER_IMPORT_COMMAND_SERVER && tool.name === PARTNER_IMPORT_COMMAND_TOOL)
             || (tool.serverId === "joko_computer" && tool.name === "call_tool")

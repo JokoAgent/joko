@@ -137,6 +137,7 @@ export interface McpToolDescriptor {
   readonly requiresPermission: boolean;
   readonly requiresNativeRoot?: true;
   readonly nativeRootActions?: readonly string[];
+  readonly nativeRootRemoteSessionActions?: readonly string[];
   readonly alwaysLoad?: true;
   readonly modelVisible?: boolean;
   readonly appResourceUri?: string;
@@ -1293,6 +1294,7 @@ export class McpRouter {
           requiresPermission: tool.requiresPermission,
           ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
           ...(tool.nativeRootActions ? { nativeRootActions: [...tool.nativeRootActions] } : {}),
+          ...(tool.nativeRootRemoteSessionActions ? { nativeRootRemoteSessionActions: [...tool.nativeRootRemoteSessionActions] } : {}),
           ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {})
         });
         if (tool.audioResultMapping !== undefined) {
@@ -1339,6 +1341,7 @@ export class McpRouter {
           requiresPermission: tool.requiresPermission,
           ...(tool.requiresNativeRoot ? { requiresNativeRoot: true as const } : {}),
           ...(tool.nativeRootActions ? { nativeRootActions: [...tool.nativeRootActions] } : {}),
+          ...(tool.nativeRootRemoteSessionActions ? { nativeRootRemoteSessionActions: [...tool.nativeRootRemoteSessionActions] } : {}),
           ...(tool.alwaysLoad ? { alwaysLoad: true as const } : {})
         });
         if (tool.audioResultMapping !== undefined) {
@@ -3604,6 +3607,7 @@ function bridgeGrantAuthorityDigest(input: {
       requiresPermission: tool.requiresPermission,
       ...(tool.requiresNativeRoot ? { requiresNativeRoot: true } : {}),
       ...(tool.nativeRootActions ? { nativeRootActions: tool.nativeRootActions } : {}),
+      ...(tool.nativeRootRemoteSessionActions ? { nativeRootRemoteSessionActions: tool.nativeRootRemoteSessionActions } : {}),
       ...(tool.alwaysLoad ? { alwaysLoad: true } : {})
     })),
     audioResultMappings: [...input.audioResultMappings]

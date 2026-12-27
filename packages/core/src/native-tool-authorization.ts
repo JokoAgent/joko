@@ -143,13 +143,26 @@ export function computerToolApprovalPolicy(
 
 /** A multiplexed helper may require the native parent for specific actions.
  * Match the same trimmed action name used by dispatch. This is a requirement,
- * never proof. Only the original runtime can acknowledge a tool start. */
+ * never proof. Only the original runtime can acknowledge a tool start.
+ * Keep this closure-free for the isolated Pi bridge. */
 export function requiresNativeRootCall(tool: {
   readonly requiresNativeRoot?: true;
   readonly nativeRootActions?: readonly string[];
+  readonly nativeRootRemoteSessionActions?: readonly string[];
 }, input: unknown): boolean {
   if (tool.requiresNativeRoot) return true;
-  if (!tool.nativeRootActions || typeof input !== "object" || input === null || Array.isArray(input)) return false;
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
   const action = (input as Record<string, unknown>)["name"];
-  return typeof action === "string" && tool.nativeRootActions.includes(action.trim());
+  if (typeof action !== "string") return false;
+  if (tool.nativeRootActions?.includes(action.trim())) return true;
+  if (!tool.nativeRootRemoteSessionActions?.includes(action.trim())) return false;
+  let args = (input as Record<string, unknown>)["args"];
+  if (typeof args === "string") {
+    try { args = JSON.parse(args) as unknown; } catch { return false; }
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  const sessionId = (args as Record<string, unknown>)["session_id"];
+  if (typeof sessionId !== "string") return false;
+  const split = sessionId.indexOf("::");
+  return split > 0 && sessionId.slice(0, split).trim() !== "local";
 }
