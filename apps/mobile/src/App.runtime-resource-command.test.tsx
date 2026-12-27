@@ -27,6 +27,7 @@ import type { MobileSheetActionItem } from "./MobileActionSheet";
 import type { MobileMessageActionId } from "./task-actions";
 import type { MobileProviderUsageTransport } from "./mobile-account-usage";
 import { MobileInteractionDraftStore, mobileInteractionDraftIdentity } from "./interaction-draft-store";
+import { MobileMessageFocus } from "./mobile-message-focus";
 import { pendingMobileInteractions } from "./mobile-interactions";
 import type { MobileInteractionSheet } from "./MobileInteractionSheet";
 import { MobileFilesPreferenceStore } from "./mobile-files-preferences";
@@ -1249,6 +1250,86 @@ function homeBodyAnchor() {
   return { ...target, homeSourceKey: JSON.stringify(["profile", null, null]), homeTaskSourceKey: sendFollowSourceKey };
 }
 
+it("anchors a measured message focus near the top and bounds animation and reflow by the readable viewport", () => {
+  vi.useFakeTimers();
+  const focus = new MobileMessageFocus(), correct = vi.fn();
+  expect(focus.start("first", "a", correct)).toEqual({ animated: false, viewPosition: 0, viewOffset: 16 });
+  focus.scroll(100, 400, 4_000);
+  focus.measure("a", 732, 1_500);
+  expect(focus.start("reduced", "a", correct)?.animated).toBe(false);
+  focus.reducedMotion = false;
+  expect(focus.start("near", "a", correct)).toEqual({ animated: true, viewPosition: 0, viewOffset: 32 });
+  focus.measure("a", 733, 1_500);
+  vi.advanceTimersToNextFrame();
+  expect(correct).not.toHaveBeenCalled();
+  expect(focus.start("far", "a", correct)?.animated).toBe(false);
+  focus.scroll(701, 400, 4_000);
+  focus.measure("a", 735, 1_500);
+  vi.advanceTimersToNextFrame();
+  expect(correct).not.toHaveBeenCalled();
+  focus.measure("a", 766, 1_600);
+  focus.measure("a", 768, 1_600);
+  vi.advanceTimersToNextFrame();
+  expect(correct).toHaveBeenCalledExactlyOnceWith(736);
+  focus.resize(800, 1_390);
+  vi.advanceTimersToNextFrame();
+  expect(focus.lead).toBe(48);
+  expect(correct).toHaveBeenLastCalledWith(590);
+  vi.advanceTimersByTime(1_801);
+  focus.measure("a", 420, 50);
+  vi.advanceTimersToNextFrame();
+  expect(correct).toHaveBeenCalledTimes(2);
+  expect(focus.start("different", "unmeasured", correct)?.animated).toBe(false);
+  focus.measure("unmeasured", 400, 500);
+  focus.cancel("different");
+  vi.advanceTimersToNextFrame();
+  expect(focus.start("different", "unmeasured", correct)).toBeUndefined();
+  expect(correct).toHaveBeenCalledTimes(2);
+});
+
+it("limits measured message focus correction to twenty frames, including after native animation settles", () => {
+  vi.useFakeTimers();
+  const focus = new MobileMessageFocus(), correct = vi.fn();
+  focus.reducedMotion = false;
+  focus.scroll(100, 400, 4_000);
+  focus.measure("a", 532, 50);
+  expect(focus.start("near", "a", correct)?.animated).toBe(true);
+  focus.scroll(500, 400, 4_000);
+  for (let frame = 1; frame <= 21; frame++) {
+    focus.measure("a", 532 + frame * 10, 50);
+    vi.advanceTimersToNextFrame();
+  }
+  expect(correct).toHaveBeenCalledTimes(20);
+  expect(correct).toHaveBeenLastCalledWith(700);
+  expect(focus.start("next", "a", correct)?.animated).toBe(true);
+  focus.settled();
+  vi.advanceTimersToNextFrame();
+  expect(correct).toHaveBeenLastCalledWith(710);
+});
+
+it.each(["drag", "background", "return to foreground", "replace", "retry"] as const)("keeps a measured message focus retry on its original task until %s", async reason => {
+  vi.useFakeTimers();
+  const first = homeBodyAnchor();
+  await act(async () => root.render(taskScreen()));
+  await act(async () => timelineList!.onScroll!(timelineScrollSample(60, 1_500)));
+  scrollTimelineToIndex.mockImplementationOnce(({ index }) => timelineList!.onScrollToIndexFailed!({ index, averageItemLength: 80 }));
+  await act(async () => root.render(taskScreen(first)));
+  await act(async () => vi.advanceTimersByTimeAsync(32));
+  const options = { index: 0, viewPosition: 0, viewOffset: 32, animated: false };
+  expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith(options);
+  expect(scrollTimelineToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 0, animated: false });
+  if (reason === "drag") await act(async () => timelineList!.onScrollBeginDrag!());
+  if (reason === "background") nativeAppState.currentState = "background";
+  if (reason === "return to foreground") await act(async () => {
+    changeNativeAppStatus("background");
+    changeNativeAppStatus("active");
+  });
+  if (reason === "replace") sendFollowSourceKey = "retired";
+  await act(async () => vi.advanceTimersByTimeAsync(120));
+  expect(scrollTimelineToIndex).toHaveBeenCalledTimes(reason === "retry" ? 2 : 1);
+  expect(scrollTimelineToIndex).toHaveBeenLastCalledWith(options);
+});
+
 it("releases only the located home body request after its highlight and restores ordinary prepend anchoring", async () => {
   vi.useFakeTimers();
   const first = homeBodyAnchor();
@@ -1256,7 +1337,7 @@ it("releases only the located home body request after its highlight and restores
   const consume = vi.fn((focus: MobileNativeIntentMessageFocus) => { if (focus === replacement) root.render(taskScreen()); });
   await act(async () => root.render(taskScreen(first, consume)));
   await act(async () => { vi.advanceTimersByTime(100); });
-  expect(scrollTimelineToIndex).toHaveBeenCalledWith({ index: 0, animated: false, viewPosition: 0.5 });
+  expect(scrollTimelineToIndex).toHaveBeenCalledWith({ index: 0, animated: false, viewPosition: 0, viewOffset: 16 });
   const visible = { item: timelineList!.data[0], isViewable: true };
   await act(async () => timelineList!.onViewableItemsChanged({ viewableItems: [visible] }));
   await act(async () => { vi.advanceTimersByTime(900); });
@@ -1371,7 +1452,7 @@ it("reads newer history at the end of a linked window without returning to lates
   await act(async () => vi.advanceTimersByTimeAsync(30));
   const list = timelineList!.instance;
   expect(timelineList!.data).toEqual([expect.objectContaining({ id: anchor.eventId, text: "Linked old message" })]);
-  expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, animated: false, viewPosition: 0.5 });
+  expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, animated: false, viewPosition: 0, viewOffset: 16 });
   expect(newerButton()?.disabled).toBe(false);
 
   await act(async () => { newerButton()!.click(); newerButton()!.click(); });

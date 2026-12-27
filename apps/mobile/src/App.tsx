@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import {
   AccessibilityInfo, ActivityIndicator, Alert, Animated, Appearance, BackHandler, FlatList, Keyboard, Linking, Modal, PanResponder, Platform,
   Image, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, findNodeHandle, useColorScheme,
-  useWindowDimensions, View, type NativeScrollEvent
+  useWindowDimensions, View, type FlatListProps, type NativeScrollEvent
 } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -211,6 +211,7 @@ import { useMobileAudioArtwork } from "./use-mobile-audio-artwork";
 import { projectMobileInlinePlans } from "./mobile-plan-projection";
 import { mobilePlanMessage } from "./mobile-plan-messages";
 import { isWorkGroup, mobilePiWorkThinkingPreview, mobileWorkContains, mobileWorkExpansionKeys, mobileWorkItems, type MobileWorkItem } from "./mobile-work-projection";
+import { MobileMessageFocus } from "./mobile-message-focus";
 import { mobileReplyOverflows, mobileTailReply, replyTopInset, type MobileReplyFollow } from "./mobile-reply-follow";
 import { mobileExpandedBlockStore } from "./mobile-expanded-block-memory";
 import { MobileToolCallCard } from "./MobileToolCallCard";
@@ -5378,6 +5379,19 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const timelineListKey = state.status === "connecting" && partnerConversationTransport === undefined
     && sendRefresh && sendRefresh.draftKey === draftIdentityKey && sendRefresh.refreshCurrent?.()
     ? sendRefresh.listKey : timelineOwnerKey;
+  const focusLayout = useMemo(() => new MobileMessageFocus(), [timelineListKey]);
+  const reduceFocusMotion = useReducedMotion(true);
+  useLayoutEffect(() => { focusLayout.reducedMotion = reduceFocusMotion !== false; }, [focusLayout, reduceFocusMotion]);
+  const FocusCell = useMemo<FlatListProps<MobileWorkItem<TimelineRow>>["CellRendererComponent"]>(() =>
+    function TimelineCell({ item, style, onLayout, onFocusCapture, children }) {
+      useLayoutEffect(() => () => { focusLayout.cells.delete(item.id); }, [item.id]);
+      const cellProps = { style, onFocusCapture };
+      return <View {...cellProps} onLayout={event => {
+        const { y, height } = event.nativeEvent.layout;
+        focusLayout.measure(item.id, y, height);
+        onLayout?.(event);
+      }}>{children}</View>;
+    }, [focusLayout]);
   const visibleTimelineRows = timelineVisibility?.key === timelineOwnerKey ? timelineVisibility.events : undefined;
   const onTimelineRowsVisible = useMemo(() => ({ viewableItems }: { readonly viewableItems: readonly { readonly item: MobileWorkItem<TimelineRow>; readonly isViewable: boolean }[] }) => {
     const source = client.taskHeaderSourceKey();
@@ -5736,7 +5750,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const messageFocusKey = messageFocusIndex < 0 ? undefined : activeMessageFocus
     ? `${activeMessageFocus.requestId}\u001f${activeMessageFocus.messageId}\u001f${activeMessageFocus.messageEventId ?? ""}`
     : JSON.stringify(["reading-position", headerSourceKey, readingFocus?.eventId]);
+  const focusedRowId = displayRows[messageFocusIndex]?.id;
   const activeMessageFocusId = activeMessageFocus?.requestId;
+  const interruptFocus = useCallback(() => {
+    focusLayout.cancel(messageFocusKey);
+    if (messageFocusRetryRef.current !== undefined) clearTimeout(messageFocusRetryRef.current);
+    messageFocusRetryRef.current = undefined;
+  }, [focusLayout, messageFocusKey]);
   // Only an exact, visible home body hit on the ordinary list can release its own anchor.
   const homeFocus = messageFocus?.homeTaskSourceKey && activeMessageFocus === messageFocus ? messageFocus : undefined;
   const locatedHomeFocus = useRef<MobileTaskMessageFocus | undefined>(undefined);
@@ -5787,6 +5807,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   };
   useLayoutEffect(() => {
     if (!hasAcceptedFollow || !currentSendFollow(acceptedFollow)) return;
+    interruptFocus();
     if (sendFollowTarget === undefined) {
       if (acceptedFollow.seek || latestObservedRows.some(row => row.kind === "user" && row.operationId === acceptedFollow.operationId)) {
         latestSendFollowRef.current = undefined;
@@ -5807,28 +5828,37 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     acceptedFollow.seek = seek;
     acceptedFollow.list.scrollToIndex({ index: sendFollowIndex, animated: false, viewPosition: 0.2 });
     if (!seek.waitingForMeasurement && latestSendFollowRef.current === acceptedFollow) latestSendFollowRef.current = undefined;
-  }, [acceptedFollow, currentSendFollow, hasAcceptedFollow, latestObservedRows, sendFollowIndex, sendFollowTarget, sendFollowVisible]);
+  }, [acceptedFollow, currentSendFollow, hasAcceptedFollow, interruptFocus, latestObservedRows, sendFollowIndex, sendFollowTarget, sendFollowVisible]);
   const focusedWorkKey = JSON.stringify(activeMessageFocus === undefined ? [] : mobileWorkExpansionKeys(displayRows,
     (row) => mobileNativeIntentMessageMatches(activeMessageFocus, row)));
   useEffect(() => {
     for (const key of JSON.parse(focusedWorkKey) as string[]) mobileExpandedBlockStore.setExpanded(blockOwnerKey, key, true);
   }, [blockOwnerKey, focusedWorkKey]);
   useEffect(() => {
-    if (messageFocusKey === undefined || messageFocusIndex < 0) {
+    if (messageFocusKey === undefined || messageFocusIndex < 0 || !focusedRowId) {
       setMessageFocusHighlight(undefined);
       if (readingFocus) onReadingPositionHandled?.(readingFocus);
       return;
     }
     messageFocusRetryKeyRef.current = undefined;
     setMessageFocusHighlight(readingFocus ? undefined : messageFocusKey);
+    const lifecycle = AppState.addEventListener("change", (status) => {
+      if (status !== "active") interruptFocus();
+    });
     let sought = false;
     const frame = requestAnimationFrame(() => {
       const list = timelineListRef.current;
-      if (!list || readingFocus && client.taskHeaderSourceKey() !== readingFocusOwner) return;
+      if (!list || !taskMountedRef.current || AppState.currentState !== "active" || focusLayout.interrupted(messageFocusKey)
+        || client.taskHeaderSourceKey() !== headerSourceKey) return;
       const follow = latestTimelineFollowRef.current;
       if (readingFocus && follow && follow.sourceKey === readingFocusOwner) follow.position = "earlier";
-      list.scrollToIndex({ index: messageFocusIndex, animated: false, viewPosition: readingFocus ? 0 : 0.5,
-        ...(readingFocus ? { viewOffset: readingFocus.viewOffset } : {}) });
+      const position = readingFocus ? { animated: false, viewPosition: 0, viewOffset: readingFocus.viewOffset }
+        : focusLayout.start(messageFocusKey, focusedRowId, offset => {
+          if (taskMountedRef.current && list === timelineListRef.current && AppState.currentState === "active"
+            && client.taskHeaderSourceKey() === headerSourceKey) list.scrollToOffset({ offset, animated: false });
+        });
+      if (!position) return;
+      list.scrollToIndex({ index: messageFocusIndex, ...position });
       sought = true;
       if (readingFocus && messageFocusRetryKeyRef.current === undefined) onReadingPositionHandled?.(readingFocus);
     });
@@ -5840,13 +5870,15 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         && latestSendFollowRef.current?.messageFocusId !== homeFocus.requestId) onMessageFocusConsumed?.(homeFocus);
     }, 3_000);
     return () => {
+      lifecycle.remove();
       cancelAnimationFrame(frame);
+      focusLayout.cancel();
       clearTimeout(highlightTimer);
       if (messageFocusRetryRef.current !== undefined) clearTimeout(messageFocusRetryRef.current);
       messageFocusRetryRef.current = undefined;
       messageFocusRetryKeyRef.current = undefined;
     };
-  }, [homeFocus, messageFocusIndex, messageFocusKey, onReadingPositionHandled, readingFocus, readingFocusOwner]);
+  }, [homeFocus, messageFocusIndex, messageFocusKey, onReadingPositionHandled, readingFocus, readingFocusOwner, focusLayout, focusedRowId, headerSourceKey, interruptFocus]);
   const unknown = state.pending.some((item) => item.kind === "send" && item.sessionId === state.selectedId && item.state === "unknown");
   const queueItems = client.taskQueueItems();
   const queueSteerRunId = client.taskQueueSteerRunId();
@@ -6210,6 +6242,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     if (!follow || !list || (follow.position !== "earlier" && follow.reply?.mode !== "holding")
       || newTimelineMessages !== follow || state.historyBusy || client.state.historyBusy) return;
     if (follow.reply) follow.reply.mode = "bottom";
+    interruptFocus();
     retireSendFollowForTimeline();
     follow.position = "latest";
     follow.motion = "idle";
@@ -9049,6 +9082,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     </View>}
     {conversationShare.notice && <Banner text={conversationShare.notice} colors={colors} />}
     <View ref={timelineViewportRef} collapsable={false} style={styles.fill} onLayout={(event) => {
+      focusLayout.resize(event.nativeEvent.layout.height);
       const follow = currentTimelineFollow();
       if (follow) {
         follow.viewportHeight = event.nativeEvent.layout.height;
@@ -9056,12 +9090,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       }
       setImageViewportPulse((value) => value + 1);
     }}>
-    <FlatList key={timelineListKey} ref={timelineListRef} data={displayRows} testID="task.timeline"
+    <FlatList key={timelineListKey} CellRendererComponent={FocusCell} ref={timelineListRef} data={displayRows} testID="task.timeline"
       extraData={{ selection: conversationShare.selectedIds, visibleTimelineRows, imageViewportPulse, searchFocus }} keyExtractor={(row) => !isWorkGroup(row) && row.kind === "user" && row.operationId ? `local-send:${row.operationId}` : row.id} style={styles.fill} contentContainerStyle={styles.list}
       maintainVisibleContentPosition={earlierPagingAvailable ? { minIndexForVisible: 1 } : undefined}
       viewabilityConfig={timelineViewability} onViewableItemsChanged={onTimelineRowsVisible}
       scrollEventThrottle={100} onScroll={(event) => {
         observeReadingScroll(event.nativeEvent);
+        focusLayout.scroll(event.nativeEvent.contentOffset.y, event.nativeEvent.layoutMeasurement.height, event.nativeEvent.contentSize.height);
         if (initialTimelineTail.requested && !initialTimelineTail.finished) {
           const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
           if (layoutMeasurement.height > 0 && contentSize.height - contentOffset.y - layoutMeasurement.height <= 1) initialTimelineTail.finished = true;
@@ -9071,6 +9106,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       }}
       onScrollBeginDrag={(event) => {
         initialTimelineTail.finished = true;
+        interruptFocus();
         if (useReadingPosition && requestedReadingPosition) onReadingPositionHandled?.(requestedReadingPosition);
         retireSendFollowForTimeline();
         const follow = currentTimelineFollow();
@@ -9098,6 +9134,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         if (follow?.motion === "released") follow.motion = "momentum";
       }}
       onMomentumScrollEnd={(event) => {
+        focusLayout.scroll(event.nativeEvent.contentOffset.y, event.nativeEvent.layoutMeasurement.height, event.nativeEvent.contentSize.height);
+        focusLayout.settled();
         observeReadingScroll(event.nativeEvent);
         recordReadingPosition.current?.();
         const follow = currentTimelineFollow();
@@ -9106,6 +9144,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         follow.motion = "idle";
       }}
       onContentSizeChange={(width, height) => {
+        focusLayout.content(height);
         const follow = currentTimelineFollow(), previous = follow?.measurement;
         if (follow) {
           follow.measurement = { width, height, older: state.older };
@@ -9160,15 +9199,16 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         }
         if (messageFocusKey === undefined || index !== messageFocusIndex
           || readingFocus === undefined && messageFocusKey !== messageFocusHighlight) return;
-        if (messageFocusRetryKeyRef.current === messageFocusKey) return;
+        if (focusLayout.interrupted(messageFocusKey) || messageFocusRetryKeyRef.current === messageFocusKey) return;
         messageFocusRetryKeyRef.current = messageFocusKey;
         timelineListRef.current?.scrollToOffset({ offset: Math.max(0, averageItemLength * index), animated: false });
         if (messageFocusRetryRef.current !== undefined) clearTimeout(messageFocusRetryRef.current);
         messageFocusRetryRef.current = setTimeout(() => {
           const current = readingFocus ? client.taskHeaderSourceKey() === readingFocusOwner : messageFocusKey === messageFocusHighlight;
-          if (taskMountedRef.current && current) {
-            timelineListRef.current?.scrollToIndex({ index, animated: false, viewPosition: readingFocus ? 0 : 0.5,
-              ...(readingFocus ? { viewOffset: readingFocus.viewOffset } : {}) });
+          if (taskMountedRef.current && current && !focusLayout.interrupted(messageFocusKey) && AppState.currentState === "active"
+            && client.taskHeaderSourceKey() === headerSourceKey) {
+            timelineListRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0,
+              viewOffset: readingFocus?.viewOffset ?? focusLayout.lead });
             if (readingFocus) onReadingPositionHandled?.(readingFocus);
           }
           messageFocusRetryRef.current = undefined;

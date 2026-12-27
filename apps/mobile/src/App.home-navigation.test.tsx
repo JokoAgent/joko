@@ -2744,7 +2744,7 @@ describe("actual Task Home navigation composition", () => {
     expect(focus).toEqual({ requestId: -1, sessionId: "current", messageId: "search-message-1", messageEventId: match.eventId });
     await renderTask({ messageFocus: focus });
     await act(async () => { vi.advanceTimersToNextFrame(); });
-    expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, animated: false, viewPosition: 0.5 });
+    expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, animated: false, viewPosition: 0, viewOffset: 16 });
     const focused = Array.from(host.querySelectorAll('[aria-live="polite"]')).find(row => row.textContent?.includes("Original needle reply"));
     expect(focused).toBeDefined();
     expect(focused!.getAttribute("data-native-style")).toContain('"borderWidth":2');
