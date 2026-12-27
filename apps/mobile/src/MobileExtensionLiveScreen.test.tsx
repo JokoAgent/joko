@@ -10,8 +10,16 @@ import type { MobileTaskLiveScreenSource } from "./mobile-extension-live-screens
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 
 type Notification = (status: string, leaseId?: string) => void;
+interface Surface {
+  testID?: string;
+  style?: { width?: number; height?: number; left?: number; top?: number };
+  onLayout?(value: unknown): void;
+  onTouchStart?(value: unknown): void;
+  onTouchMove?(value: unknown): void;
+  onTouchEnd?(value: unknown): void;
+}
 const state = vi.hoisted(() => ({ listeners: new Set<(value: string) => void>(), app: "active", native: true,
-  notify: undefined as Notification | undefined }));
+  notify: undefined as Notification | undefined, window: { width: 390, height: 844 }, views: new Map<string, Surface>() }));
 vi.mock("./MobilePluginScreenPresentation", async () => {
   const { createElement: h } = await import("react");
   function Presentation({ sample, onPresentation }: {
@@ -25,9 +33,13 @@ vi.mock("./MobilePluginScreenPresentation", async () => {
 });
 vi.mock("react-native", async () => {
   const { createElement: h } = await import("react");
-  const View = ({ children }: { children?: ReactNode }) => h("div", {}, children);
+  const View = (props: Surface & { children?: ReactNode }) => {
+    if (props.testID) state.views.set(props.testID, props);
+    return h("div", { "data-surface": props.testID }, props.children);
+  };
   return {
-    View, Text: View, Modal: View, ActivityIndicator: View, TextInput: View,
+    View, Text: View, Modal: View, ScrollView: View, ActivityIndicator: View, TextInput: View,
+    useWindowDimensions: () => state.window,
     Image: ({ source }: { source: { uri: string } }) => h("img", { src: source.uri }),
     Pressable: ({ children, disabled, onPress }: { children?: ReactNode; disabled?: boolean; onPress?: () => void }) =>
       h("button", { disabled, onClick: onPress }, children),
@@ -42,12 +54,13 @@ vi.mock("react-native-safe-area-context", async () => ({ SafeAreaView: (await im
 let root: Root, host: HTMLElement;
 beforeEach(() => {
   state.app = "active"; state.native = true; state.notify = undefined;
+  state.views.clear(); state.window = { width: 390, height: 844 };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("section"); document.body.appendChild(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-async function fixture(legacy = false, remembered = false) {
+async function fixture(legacy = false, remembered = false, orientation = false) {
   const screen = create(ExtensionLiveScreenSchema, { extensionId: "phone-view", extensionRevision: { value: 3n }, name: "Phone",
     screenId: "phone", extensionName: "Device", platform: "android" });
   const order: string[] = [];
@@ -56,7 +69,9 @@ async function fixture(legacy = false, remembered = false) {
     const leaseId = "lease-" + ++number;
     order.push("open " + leaseId);
     return { lease: create(ExtensionLiveScreenLeaseSchema, { leaseId, sessionId: value.sessionId, screen, width: 100, height: 150,
-      keyboard: true, control: value.control, ...(!legacy && value.video ? { video: value.video } : {}) }) };
+      maxTouches: 2, keyboard: true, control: value.control, ...(!legacy && value.video ? { video: value.video } : {}),
+      buttons: orientation ? [{ buttonId: "orientation-landscape", label: "Landscape" },
+        { buttonId: "orientation-portrait", label: "Portrait" }, { buttonId: "rotate-right", label: "Rotate right" }] : [] }) };
   });
   const close = vi.fn(async ({ leaseId }: { leaseId: string }) => { order.push("close " + leaseId); return { closed: true }; });
   const send = vi.fn(async (value: MessageInitShape<typeof SendExtensionLiveScreenInputRequestSchema>) => ({ sequence: value.sequence }));
@@ -208,4 +223,69 @@ it("keeps an unavailable native presentation out of display settings", async () 
   expect(preferences.getItem).not.toHaveBeenCalled();
   expect(host.textContent).not.toContain("Picture in Picture");
   expect(host.querySelector("img")).toBeTruthy();
+});
+
+it("fits, fills and zooms locally, releases active contacts and maps input inside the displayed crop", async () => {
+  const { click, open, send, mount } = await fixture();
+  await click("Control screen");
+  const view = (name: string) => state.views.get("extension.screen" + name)!;
+  const points = (...positions: number[][]) => {
+    const touches = positions.map(([locationX, locationY], identifier) => ({ locationX, locationY, identifier }));
+    return { nativeEvent: { touches, changedTouches: touches } };
+  };
+  await act(async () => view("Viewport").onLayout!({ nativeEvent: { layout: { width: 300, height: 400 } } }));
+  expect(view("Frame").style).toMatchObject({ left: 0, top: 100, width: 300, height: 200 });
+  await click("Display settings");
+  await click("Fill");
+  expect(view("Frame").style).toMatchObject({ left: -150, top: 0, width: 600, height: 400 });
+  await act(async () => view("Frame").onTouchStart!(points([150, 100])));
+  expect(send.mock.calls[0]![0]).toMatchObject({ geometryRevision: 2,
+    events: [{ event: { case: "touch", value: { touches: [{ phase: "down", x: 0.25, y: 0.25 }] } } }] });
+  await click("Display settings");
+  expect(send.mock.calls[1]![0]).toMatchObject({ sequence: 2n, events: [{ event: { case: "release", value: true } }] });
+  await click("Zoom");
+  await act(async () => view("Zoom").onTouchStart!(points([100, 200], [200, 200])));
+  await act(async () => view("Zoom").onTouchMove!(points([50, 200], [250, 200])));
+  expect(view("Frame").style).toMatchObject({ left: -150, top: 0, width: 600, height: 400 });
+  await act(async () => view("Zoom").onTouchEnd!(points([50, 200])));
+  await act(async () => view("Zoom").onTouchMove!(points([75, 240])));
+  expect(view("Frame").style).toMatchObject({ left: -125, top: 0 });
+  await act(async () => view("Frame").onTouchStart!(points([300, 200])));
+  expect(send).toHaveBeenCalledTimes(2);
+  await click("Zoom in");
+  expect(host.textContent).toContain("250%");
+  await click("Zoom out");
+  await click("Finish zoom");
+  await act(async () => view("Frame").onTouchStart!(points([300, 200])));
+  expect(send.mock.calls[2]![0]).toMatchObject({ geometryRevision: 2,
+    events: [{ event: { case: "touch", value: { touches: [{ phase: "down", x: 0.5, y: 0.5 }] } } }] });
+  await act(async () => view("Frame").onTouchEnd!(points([300, 200])));
+  state.window = { width: 844, height: 390 };
+  await mount();
+  expect(view("Frame").style).toMatchObject({ left: 0, top: 100, width: 300, height: 200 });
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it("follows orientation only for explicit control and pauses after a manual turn until re-enabled", async () => {
+  const { click, send, mount } = await fixture(false, false, true);
+  expect(send).not.toHaveBeenCalled();
+  await click("Control screen");
+  expect(send.mock.calls[0]![0]).toMatchObject({ leaseId: "lease-2", geometryRevision: 2,
+    events: [{ event: { case: "buttonId", value: "orientation-portrait" } }] });
+  await mount();
+  expect(send).toHaveBeenCalledTimes(1);
+  state.window = { width: 844, height: 390 };
+  await mount();
+  expect(send.mock.calls[1]![0]).toMatchObject({ events: [{ event: { value: "orientation-landscape" } }] });
+  await click("Rotate right");
+  state.window = { width: 390, height: 844 };
+  await mount();
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(send.mock.calls[2]![0]).toMatchObject({ events: [{ event: { value: "rotate-right" } }] });
+  await click("Follow device orientation");
+  expect(send.mock.calls[3]![0]).toMatchObject({ events: [{ event: { value: "orientation-portrait" } }] });
+  await click("Stop controlling");
+  state.window = { width: 844, height: 390 };
+  await mount();
+  expect(send).toHaveBeenCalledTimes(4);
 });

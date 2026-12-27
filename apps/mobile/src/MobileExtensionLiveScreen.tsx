@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View,
   type GestureResponderEvent, type LayoutRectangle
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -14,6 +14,8 @@ import type { MobilePlainStorageDriver } from "./connection-storage";
 import { AppState } from "./mobile-app-state";
 import { mobileLiveScreenKey, type MobileTaskLiveScreenSource, usePluginScreenPresentationPreference } from "./mobile-extension-live-screens";
 import { MobilePluginScreenPresentation, type PluginScreenPresentationStatus } from "./MobilePluginScreenPresentation";
+import { usePluginScreenPicture } from "./mobile-plugin-screen-picture";
+import { MOBILE_LIGHTBOX_MAX_SCALE, MOBILE_LIGHTBOX_MIN_SCALE } from "./mobile-image-lightbox";
 
 type ScreenEvent = MessageInitShape<typeof ExtensionLiveScreenInputSchema>;
 type TouchPhase = "down" | "move" | "up" | "cancel";
@@ -27,6 +29,7 @@ interface ScreenStream {
   writing: boolean;
   sequence: bigint;
   geometryRevision: number;
+  releasePending: boolean;
   presentation: "off" | "ready" | "active";
   transition?: ReturnType<typeof setTimeout> | undefined;
 }
@@ -46,6 +49,10 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
   const [display, setDisplay] = useState<{ lease: ExtensionLiveScreenLease; uri: string; ratio: number; geometryRevision: number }>();
   const [failed, setFailed] = useState(false);
   const [layout, setLayout] = useState<LayoutRectangle>();
+  const window = useWindowDimensions();
+  const landscape = window.width > window.height;
+  const [following, setFollowing] = useState(true);
+  const lastDirection = useRef<string | undefined>(undefined);
   const [typed, setTyped] = useState("");
   const stream = useRef<ScreenStream | undefined>(undefined);
   const closing = useRef<Promise<void>>(Promise.resolve());
@@ -71,7 +78,7 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
     const owner = identity.current.source, selection = identity.current.screen;
     const active: ScreenStream = {
       controller: new AbortController(), source: owner, pending: [], frameReady: false, writing: false, sequence: 0n,
-      geometryRevision: 0, presentation: "off"
+      geometryRevision: 0, releasePending: false, presentation: "off"
     };
     const { signal } = active.controller;
     const previous = closing.current;
@@ -112,6 +119,7 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
             if (geometryRevision !== active.geometryRevision) {
               active.geometryRevision = geometryRevision;
               active.pending.length = 0;
+              if (touches.current.size) active.releasePending = true;
               touches.current.clear();
             }
             clearTimeout(firstFrame);
@@ -239,10 +247,39 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
       onClose();
     }
   };
-  const width = display && layout ? Math.min(layout.width, layout.height * display.ratio) : 0;
-  const height = display ? width / display.ratio : 0;
+  const picture = usePluginScreenPicture(layout, display?.ratio ?? 1,
+    JSON.stringify([lease?.leaseId, display?.geometryRevision, display?.ratio, landscape]));
+  const { width, height } = picture;
+  const canFollow = lease?.control && ["orientation-portrait", "orientation-landscape"].every(id =>
+    lease.buttons.some(button => button.buttonId === id));
+  const releaseContacts = () => {
+    const active = stream.current;
+    if (!active || !(active.releasePending || touches.current.size)) return;
+    active.releasePending = false;
+    touches.current.clear();
+    send({ event: { case: "release", value: true } });
+  };
+  useEffect(() => {
+    if (!lease?.control) return;
+    if (stream.current?.releasePending) releaseContacts();
+    if (!following || !canFollow || picture.editing) return;
+    const direction = landscape ? "orientation-landscape" : "orientation-portrait";
+    const pose = lease.leaseId + "/" + direction;
+    if (lastDirection.current === pose) return;
+    releaseContacts();
+    lastDirection.current = pose;
+    send({ event: { case: "buttonId", value: direction } });
+  }, [lease, display?.geometryRevision, canFollow, following, landscape, picture.editing]);
+  const pressButton = (buttonId: string) => {
+    if (["rotate-left", "rotate-right", "orientation-portrait", "orientation-landscape"].includes(buttonId)) {
+      releaseContacts();
+      lastDirection.current = undefined;
+      setFollowing(false);
+    }
+    send({ event: { case: "buttonId", value: buttonId } });
+  };
   const touch = (phase: TouchPhase, event: GestureResponderEvent) => {
-    if (!lease?.control || !lease.maxTouches || !width || !height) return;
+    if (picture.editing || showSettings || !lease?.control || !lease.maxTouches || !width || !height) return;
     const tracked = touches.current;
     const points = event.nativeEvent.changedTouches.flatMap(point => {
       const pointerId = Number(point.identifier);
@@ -261,17 +298,34 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
     style={[styles.button, { borderColor: colors.border }, disabled && styles.disabled]}>
     <Text style={{ color: colors.ink }}>{label}</Text>
   </Pressable>;
-  return <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={onClose}>
+  const back = () => {
+    if (showSettings) setShowSettings(false);
+    else if (picture.editing) picture.done();
+    else onClose();
+  };
+  const choosePicture = (value: "fit" | "fill" | "zoom") => {
+    releaseContacts();
+    setShowSettings(false);
+    picture.change(value);
+  };
+  return <Modal visible animationType="none" presentationStyle="fullScreen" onRequestClose={back}>
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]} testID="extension.liveScreen">
       <View style={[styles.toolbar, { borderColor: colors.border }]}>
         <View style={styles.heading}>
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.ink }]}>{screen.name}</Text>
           <Text numberOfLines={1} style={{ color: colors.muted }}>{screen.extensionName}</Text>
         </View>
-        {lease?.video && action(zh ? "显示设置" : "Display settings", () => setShowSettings(value => !value))}
-        {action(zh ? "完成" : "Done", onClose)}
+        {lease?.video && !picture.editing && action(zh ? "显示设置" : "Display settings", () => {
+          releaseContacts();
+          setShowSettings(value => !value);
+        })}
+        {action(zh ? "完成" : "Done", back)}
       </View>
-      {lease?.video && showSettings && <View style={[styles.controls, { borderColor: colors.border }]}>
+      {lease?.video && showSettings && <ScrollView style={styles.panel}
+        contentContainerStyle={[styles.controls, { borderColor: colors.border }]}>
+        {action(zh ? "适应屏幕" : "Fit", () => choosePicture("fit"), picture.value === "fit")}
+        {action(zh ? "填满屏幕" : "Fill", () => choosePicture("fill"), picture.value === "fill")}
+        {action(zh ? "缩放" : "Zoom", () => choosePicture("zoom"))}
         <Text style={{ color: colors.ink }}>{zh ? "帧率" : "Frame rate"}</Text>
         {action("30 FPS", () => restart(lease.control, { fps: 30 }), settings.fps === 30)}
         {action("60 FPS", () => restart(lease.control, { fps: 60 }), settings.fps === 60)}
@@ -285,14 +339,15 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
           if (lease.control) restart(false);
           setShowSettings(false);
         })}
-      </View>}
+      </ScrollView>}
       {presentationFailed && <Text accessibilityRole="alert" style={{ color: colors.ink }}>
         {zh ? "无法启动画中画。可在此继续观看。" : "Picture in Picture is unavailable. Continue watching here."}
       </Text>}
-      <View style={styles.viewport} onLayout={event => setLayout(event.nativeEvent.layout)}>
-        {display ? <View collapsable={false} onTouchStart={event => touch("down", event)}
+      <View style={styles.viewport} testID="extension.screenViewport" onLayout={event => setLayout(event.nativeEvent.layout)}>
+        {display ? <View collapsable={false} testID="extension.screenFrame" onTouchStart={event => touch("down", event)}
           onTouchMove={event => touch("move", event)} onTouchEnd={event => touch("up", event)} onTouchCancel={event => touch("cancel", event)}
-          style={{ width, height, overflow: "hidden", borderRadius: Math.min(width, height) * display.lease.cornerRadius }}>
+          style={{ width, height, position: "absolute", left: picture.left, top: picture.top, overflow: "hidden",
+            borderRadius: Math.min(width, height) * display.lease.cornerRadius }}>
           <View pointerEvents="none" style={styles.frame}>
             {presentation && MobilePluginScreenPresentation ? <MobilePluginScreenPresentation key={display.lease.leaseId}
               accessibilityLabel={screen.name} style={styles.frame}
@@ -304,8 +359,18 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
           <Text accessibilityRole="alert" style={{ color: colors.ink }}>{zh ? "插件屏幕已断开。" : "The plugin screen disconnected."}</Text>
           {action(zh ? "重新连接" : "Reconnect", () => restart(false))}
         </View> : <ActivityIndicator color={colors.accent} accessibilityLabel={zh ? "正在打开屏幕" : "Opening screen"} />}
+        {display && picture.editing && <View testID="extension.screenZoom" style={StyleSheet.absoluteFill}
+          onTouchStart={picture.move} onTouchMove={picture.move} onTouchEnd={picture.move} onTouchCancel={picture.cancel} />}
       </View>
-      {lease && <View style={[styles.controls, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+      {lease && picture.editing && <View style={[styles.controls, { borderColor: colors.border }]}>
+        <Text style={{ color: colors.ink }}>{zh ? "双指缩放，拖动平移" : "Pinch to zoom and drag to pan"}</Text>
+        {action(zh ? "缩小" : "Zoom out", () => picture.step(-0.5), picture.scale <= MOBILE_LIGHTBOX_MIN_SCALE)}
+        <Text style={{ color: colors.ink }}>{Math.round(picture.scale * 100)}%</Text>
+        {action(zh ? "放大" : "Zoom in", () => picture.step(0.5), picture.scale >= MOBILE_LIGHTBOX_MAX_SCALE)}
+        {action(zh ? "完成缩放" : "Finish zoom", picture.done)}
+      </View>}
+      {lease && !picture.editing && <ScrollView style={styles.panel} keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[styles.controls, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         {presentation ? <>
           <Text style={{ color: colors.muted }}>{zh ? "离开应用时自动进入画中画，仅可观看" : "Automatic Picture in Picture · View only"}</Text>
           {action(zh ? "立即进入" : "Start now", () => setManualStart(true), manualStart)}
@@ -317,8 +382,9 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
           })}
         </> : action(lease.control ? (zh ? "结束控制" : "Stop controlling") : (zh ? "控制屏幕" : "Control screen"),
           () => restart(!lease.control))}
+        {canFollow && action(zh ? "跟随设备方向" : "Follow device orientation", () => setFollowing(true), following)}
         {lease.control && lease.buttons.map(button => <View key={button.buttonId}>
-          {action(button.label, () => send({ event: { case: "buttonId", value: button.buttonId } }))}
+          {action(button.label, () => pressButton(button.buttonId))}
         </View>)}
         {lease.control && lease.keyboard && <>
           <View style={styles.keyboard}>
@@ -335,7 +401,7 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
           {action(zh ? "回车" : "Enter", () => send({ event: { case: "key", value: { code: "Enter" } } }))}
           {action(zh ? "退格" : "Backspace", () => send({ event: { case: "key", value: { code: "Backspace" } } }))}
         </>}
-      </View>}
+      </ScrollView>}
     </SafeAreaView>
   </Modal>;
 }
@@ -346,6 +412,7 @@ const styles = StyleSheet.create({
   heading: { flex: 1, minWidth: 0 },
   title: { fontSize: 17, fontWeight: "600" },
   viewport: { flex: 1, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  panel: { flexGrow: 0, maxHeight: "36%" },
   frame: { width: "100%", height: "100%" },
   failure: { alignItems: "center", gap: 10 },
   controls: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, padding: 8, borderTopWidth: StyleSheet.hairlineWidth },
