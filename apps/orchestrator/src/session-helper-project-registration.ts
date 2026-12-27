@@ -1,0 +1,182 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, realpath, rmdir } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { create } from "@bufbuild/protobuf";
+import { TaskControlPeerProjectQuerySchema } from "@joko/contracts";
+import type { TargetDescriptor } from "@joko/core";
+import type { OperationalStore, ConnectionRecord } from "@joko/store";
+import { persistedLocale } from "./service-locale.js";
+import { SessionHelperError } from "./session-helper-error.js";
+import { projectPage, visibleProject } from "./session-helper-projects.js";
+import type { SessionHost } from "./session-host.js";
+
+export interface ProjectRegistration {
+  privateRoot: string | undefined;
+  validate(target: TargetDescriptor): Promise<void>;
+  register(workspace: { id: string; displayName: string; root: string; trusted: false }): Promise<unknown>;
+  unregister(id: string): void;
+}
+
+interface Request {
+  store: OperationalStore;
+  connection: ConnectionRecord;
+  input: { id: string; runId: string; attemptId: string };
+  sessionId: string;
+  generation: number;
+  id: string;
+  effectIdentity: string;
+  name: string | undefined;
+  path: string | undefined;
+  check(): void;
+  redact(text: string): string;
+  approve: SessionHost["requestOwnerToolApproval"];
+  signal: AbortSignal;
+}
+
+type Receipt = { approved: false } | { approved: true; working_dir: string; project_path: string; project_key: string; device: "local" };
+const changed = () => new SessionHelperError("PRECONDITION_FAILED", "Review the local directory and project list again.");
+const within = (path: string, root: string) => {
+  const part = relative(root, path);
+  return !isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep);
+};
+
+function folderName(input: string) {
+  const name = input.replace(/[<>:"/\\|?*]/gu, "-").trim().replace(/[. ]+$/u, "");
+  return name && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(name) ? name : "Project";
+}
+
+function available(request: Request, path: string, privateRoot: string | undefined) {
+  if (!isAbsolute(path) || path !== resolve(path) || path === dirname(path) || path.length > 4096
+    || /[\p{C}]/u.test(path) || (process.platform === "win32" ? !/^[a-z]:\\/iu.test(path) : path.includes("\\"))
+    || request.redact(path) !== path || privateRoot && within(path, privateRoot)) throw changed();
+  for (const row of request.store.listTargets()) {
+    if (row.descriptor.remoteWorkspace) continue;
+    const root = row.descriptor.workspaceRoot;
+    if (relative(root, path) === "" || !visibleProject(row, true) && within(path, root)) throw changed();
+  }
+  for (const { descriptor } of request.store.listSessions({ includeArchived: true })) {
+    if (descriptor.worktree && !descriptor.worktree.remote && within(path, descriptor.worktree.path)) throw changed();
+  }
+}
+
+async function identity(path: string) {
+  const entry = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw changed();
+    return undefined;
+  });
+  if (!entry) return undefined;
+  if (!entry.isDirectory() || !entry.ino || await realpath(path).catch(() => undefined) !== path) throw changed();
+  return [entry.dev, entry.ino, entry.birthtimeNs].join(":");
+}
+
+async function preview(request: Request, privateRoot: string | undefined) {
+  if (request.path !== undefined) {
+    available(request, request.path, privateRoot);
+    const original = await identity(request.path);
+    if (!original) throw changed();
+    return { path: request.path, original, parent: undefined };
+  }
+  const page = await projectPage(request.store, create(TaskControlPeerProjectQuerySchema, { limit: 1 }), request.check);
+  const parent = await identity(page.projectsRoot);
+  if (!parent && !await identity(dirname(page.projectsRoot))) throw changed();
+  const base = folderName(request.name || "Project");
+  for (let suffix = 1; suffix <= 1000; suffix++) {
+    request.check();
+    const path = join(page.projectsRoot, suffix === 1 ? base : base + "-" + suffix);
+    const exists = await lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw changed();
+      return false;
+    });
+    if (exists) continue;
+    available(request, path, privateRoot);
+    return { path, original: undefined, parent };
+  }
+  throw changed();
+}
+
+async function releaseEmptyDirectory(path: string, original: string | undefined) {
+  if (original && await identity(path).catch(() => undefined) === original) await rmdir(path).catch(() => {});
+}
+
+/** The owner reviews the exact allocation. Replays never choose another suffix or reissue trust. */
+export async function registerProject(service: ProjectRegistration, request: Request) {
+  const { store, connection, check, sessionId, generation, id, effectIdentity, input, name } = request;
+  const operation = { id, kind: "register_project", body: { sessionId, generation, input, effectIdentity,
+    ...(name && { name }), ...(request.path && { path: request.path }) } };
+  const result = (value: Receipt, replayed: boolean) => {
+    if (!value.approved) throw new SessionHelperError("PERMISSION_DENIED", "The owner declined project registration.");
+    return { ...value, operation_id: id, replayed };
+  };
+  if (store.findOperation(id)) {
+    const replay = store.runAuthorizedOperation<Receipt>(connection.id, connection.authKeyDigest, operation, () => { throw changed(); });
+    return result(replay.value, true);
+  }
+  check();
+  const { path, original, parent } = await preview(request, service.privateRoot);
+  const backendId = store.getSession(sessionId).descriptor.backendId;
+  const displayName = name || basename(path);
+  const zh = persistedLocale(store) === "zh-CN";
+  check();
+  const approved = await request.approve({
+    id: "helper-project-permission-" + randomUUID(), queueId: input.id, connectionId: connection.id, generation,
+    tool: "create_project", assertCurrent: check,
+    title: original ? (zh ? "将已有目录登记为项目？" : "Register the existing directory as a project?")
+      : (zh ? "新建项目目录？" : "Create a new project directory?"),
+    summary: [displayName, path, backendId, zh ? "仅登记项目。运行任务前仍须单独信任。" :
+      "Register only. Running a task requires a separate trust decision."].join("\n")
+  }, request.signal);
+  check();
+  if (!approved) {
+    return result(store.runAuthorizedOperation<Receipt>(connection.id, connection.authKeyDigest, operation, () => ({ approved: false })).value, false);
+  }
+  const claim = store.claimAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest, operation, check);
+  if (!claim.claimed) return result(claim.value, true);
+  const workspaceId = "workspace-" + randomUUID();
+  const target: TargetDescriptor = { id: "target-" + randomUUID(), backendId, displayName,
+    workspaceRoot: path, managed: false, trusted: false };
+  let owned: string | undefined, ownedParent: string | undefined, registering = false;
+  try {
+    check();
+    available(request, path, service.privateRoot);
+    if (!original) {
+      const root = dirname(path);
+      if (await identity(root) !== parent) throw changed();
+      if (!parent) {
+        check();
+        await mkdir(root);
+        ownedParent = await identity(root);
+        if (!ownedParent) throw changed();
+      }
+      check();
+      await mkdir(path);
+      owned = await identity(path);
+      if (!owned) throw changed();
+    }
+    const reviewed = original ?? owned;
+    if (await identity(path) !== reviewed) throw changed();
+    check();
+    await service.validate(target);
+    check();
+    registering = true;
+    await service.register({ id: workspaceId, displayName, root: path, trusted: false });
+    if (await identity(path) !== reviewed) throw changed();
+    check();
+    const saved = store.completeAuthorizedDeferredEffectOperation<Receipt>(connection.id, connection.authKeyDigest,
+      id, claim.operation.bodyHash, transaction => {
+        check();
+        available(request, path, service.privateRoot);
+        transaction.upsertTarget(target, { workspaceId });
+        transaction.recordTargetCatalogChange();
+        return { approved: true, working_dir: path, project_path: path, project_key: "local:" + path, device: "local" };
+      });
+    return result(saved.value, saved.replayed);
+  } catch (error) {
+    if (registering) service.unregister(workspaceId);
+    await releaseEmptyDirectory(path, owned);
+    await releaseEmptyDirectory(dirname(path), ownedParent);
+    const failure = changed();
+    store.failEffectOperation(id, claim.operation.bodyHash, failure);
+    if (request.signal.aborted) throw error;
+    throw failure;
+  }
+}

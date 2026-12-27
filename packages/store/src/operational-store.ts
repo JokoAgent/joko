@@ -3369,6 +3369,10 @@ export class OperationalStore {
       device: deviceContentProjection(device, this.listDeviceConnections(device.id), emittedAt) });
   }
 
+  recordTargetCatalogChange(): void {
+    this.write(() => this.appendOwnerEvent("target-catalog-changed", this.now(), { type: "target_catalog_changed" }));
+  }
+
   recordExtensionCatalogChange(): void {
     this.write(() => this.appendOwnerEvent("extension-catalog-changed", this.now(), { type: "extension_catalog_changed" }));
   }

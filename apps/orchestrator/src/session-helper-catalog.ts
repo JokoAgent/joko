@@ -42,9 +42,9 @@ export interface Control {
 const GROUPS: readonly Control[] = [
   {
     key: "tasks.projects", domain: "tasks", title: "Registered projects",
-    summary: "Find a registered project, change its display name, remove it from the sidebar or restore it.",
+    summary: "Find, create or register a project, change its display name, remove it from the sidebar or restore it.",
     names: ["list_projects", "rename_project", "remove_project", "create_project"],
-    terms: "项目列表 项目目录 项目路径 空项目 查询项目 任务电脑 项目别名 项目改名 移除项目 恢复项目 project path directory alias rename remove restore"
+    terms: "项目列表 项目目录 项目路径 空项目 查询项目 任务电脑 项目别名 项目改名 移除项目 恢复项目 创建项目 添加项目 project path directory alias rename remove restore create register"
   },
   {
     key: "models.available", domain: "models", title: "Available models and groups",

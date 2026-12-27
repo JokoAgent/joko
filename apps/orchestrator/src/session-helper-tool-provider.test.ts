@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -1706,6 +1706,60 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect([roots.a, roots.b]).not.toContain(target.workspaceRoot);
     expect(workspaces.listRegistrations()).toMatchObject([{ root: target.workspaceRoot, trusted: true }]);
     expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("pins the approved project directory, allocates a collision once and keeps new targets untrusted", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => request.summary.includes(roots.base));
+    const register = vi.fn(async (_value: unknown) => {}), unregister = vi.fn(), validate = vi.fn(async () => {});
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(),
+      registration: { privateRoot: join(roots.base, "private"), validate, register, unregister },
+      revoke: () => () => {}, publish: vi.fn(), redact: text => text });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const call = (id: string, args: Record<string, unknown>, plan = false) => callNested(provider, "create_project", args, {
+      ...(plan ? context() : context("session-b", "target-b")), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" },
+      requestIdentity: id.repeat(64), effectIdentity: "a".repeat(64)
+    });
+    const directory = join(roots.base, "existing");
+    mkdirSync(directory);
+    const originalCount = store.listTargets().length;
+    expect(errorData(await call("0", { working_dir: directory }, true))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await call("1", { working_dir: join(roots.base, "private") }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await call("2", { name: "Declined" }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await call("2", { name: "Declined" }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledOnce();
+    expect(existsSync(join(roots.base, "Declined"))).toBe(false);
+    approve.mockImplementationOnce(async () => {
+      renameSync(directory, directory + "-old");
+      mkdirSync(directory);
+      return true;
+    });
+    expect(errorData(await call("3", { working_dir: directory }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(store.listTargets()).toHaveLength(originalCount);
+    const add = { working_dir: directory, name: "Owner selected" };
+    expect(resultData(await call("4", add))).toMatchObject({ project_path: directory, replayed: false });
+    expect(resultData(await call("4", add))).toMatchObject({ project_key: "local:" + directory, replayed: true });
+    expect(register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ root: directory, trusted: false, displayName: "Owner selected" }));
+    const allocation = join(roots.base, "target-a-2");
+    expect(resultData(await call("5", { name: "target-a" }))).toMatchObject({ project_path: allocation, device: "local" });
+    expect(resultData(await call("5", { name: "target-a" }))).toMatchObject({ project_path: allocation, replayed: true });
+    expect(existsSync(allocation)).toBe(true);
+    expect(existsSync(join(roots.base, "target-a-3"))).toBe(false);
+    expect(store.listTargets().filter(row => [directory, allocation].includes(row.descriptor.workspaceRoot))
+      .map(row => row.descriptor.trusted)).toEqual([false, false]);
+    validate.mockRejectedValueOnce(new Error("Backend unavailable"));
+    expect(errorData(await call("6", { name: "Rollback" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(existsSync(join(roots.base, "Rollback"))).toBe(false);
+    register.mockRejectedValueOnce(new Error("Workspace unavailable"));
+    expect(errorData(await call("7", { name: "Failed" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(unregister).toHaveBeenCalledOnce();
+    expect(existsSync(join(roots.base, "Failed"))).toBe(false);
+    expect(store.listTargets()).toHaveLength(originalCount + 2);
   });
 
   it("removes a whole project from navigation only and restores just its original visible Backend targets", async () => {

@@ -673,8 +673,9 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "create_project",
     "control",
-    "Restore an existing registered project to this computer's sidebar after owner approval. Copy the exact working_dir from list_projects including hidden projects. This keeps the original name and trust setting.",
-    objectSchema({ working_dir: { type: "string", minLength: 1, maxLength: 4096 }, device: { type: "string", enum: ["local"] } }, ["working_dir"]),
+    "After owner approval, register an existing local directory, or omit working_dir to allocate a new folder under projects_root using name. New projects require separate trust. Pass a hidden project's exact working_dir alone to restore it with unchanged trust.",
+    objectSchema({ working_dir: { type: "string", minLength: 1, maxLength: 4096 },
+      name: { type: "string", maxLength: 80 }, device: { type: "string", enum: ["local"] } }),
     false
   ),
   nestedTool(
@@ -1791,7 +1792,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "remove_project":
       case "create_project": {
         assertKeys(input, name === "rename_project" ? ["working_dir", "name"] :
-          name === "create_project" ? ["working_dir", "device"] : ["working_dir"]);
+          name === "create_project" ? ["working_dir", "device", "name"] : ["working_dir"]);
         if (input["device"] !== undefined && input["device"] !== "local") {
           throw new SessionHelperError("INVALID_ARGS", "Choose a project on the task computer.");
         }

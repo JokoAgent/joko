@@ -6,11 +6,13 @@ import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
+import { registerProject, type ProjectRegistration } from "./session-helper-project-registration.js";
 import { hiddenWithProject, projectIdentity, projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
 import type { SessionHost } from "./session-host.js";
 
 interface Services {
   store: OperationalStore;
+  registration?: ProjectRegistration;
   run<T>(id: string, commit: () => Promise<T>): Promise<T>;
   approve: SessionHost["requestOwnerToolApproval"];
   revoke: (id: string, abort: () => void) => () => void;
@@ -62,15 +64,14 @@ export class HelperProjectChanges {
     assertCurrent();
     if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
       || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();
-    if (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /[\p{C}]/u.test(path)) {
+    if (!(path === undefined && tool === "create_project") &&
+      (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /[\p{C}]/u.test(path))) {
       throw new SessionHelperError("INVALID_ARGS", "Use an exact registered working_dir on the task computer.");
     }
-    if (tool === "rename_project" && (typeof name !== "string" || name.trim().length > 80 || /[\p{C}]/u.test(name)
+    if ((tool === "rename_project" || name !== undefined) && (typeof name !== "string" || name.trim().length > 80 || /[\p{C}]/u.test(name)
       || containsRecognizedCredential(name) || redact(name) !== name)) {
       throw new SessionHelperError("INVALID_ARGS", "Use a public name of up to 80 characters.");
     }
-    const displayName = (typeof name === "string" && name.trim()) || basename(path) || path;
-    const alias = displayName === (basename(path) || path) ? null : displayName;
     const id = "helper-" + tool.replace("_", "-") + "-" + requestIdentity;
     if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "This project change is already in progress.");
     this.#pending.add(id);
@@ -79,6 +80,21 @@ export class HelperProjectChanges {
     try {
       const current = signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal;
       const check = () => { current.throwIfAborted(); assertCurrent(); };
+      if (tool === "create_project") {
+        const existing = store.findOperation(id);
+        const fresh = existing ? existing.kind === "register_project" : typeof path !== "string" ||
+          !store.listTargets().some(row => visibleProject(row, true) && key(row.descriptor.workspaceRoot) === key(path));
+        if (fresh) {
+          if (!this.services.registration) throw new SessionHelperError("HOST_NOT_READY", "Project registration is unavailable.");
+          return await registerProject(this.services.registration, { store, approve, check, connection, signal: current,
+            path: typeof path === "string" ? path : undefined, name: typeof name === "string" ? name.trim() : undefined,
+            id, input, effectIdentity, sessionId: context.sessionId, generation: context.generation, redact });
+        }
+        if (name !== undefined) throw new SessionHelperError("INVALID_ARGS", "Use rename_project for an already registered project.");
+      }
+      if (typeof path !== "string") throw changed();
+      const displayName = (typeof name === "string" && name.trim()) || basename(path) || path;
+      const alias = displayName === (basename(path) || path) ? null : displayName;
       const operation = { id, kind: tool, body: { effectIdentity, path, ...(tool === "rename_project" && { alias }), sessionId: context.sessionId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId } };
       const before = capture(store, path);

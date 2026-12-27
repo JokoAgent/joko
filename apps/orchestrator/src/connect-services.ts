@@ -1684,6 +1684,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
   sessionLifecycleRetryDisposed.delete(application.store);
   application.attachHelperProjectChanges?.(new HelperProjectChanges({
     store: dependencies.store,
+    registration: {
+      privateRoot: application.config.dataDirectory,
+      validate: target => dependencies.sessionHost.validateTarget(target),
+      register: value => dependencies.workspaceService.register(value),
+      unregister: id => dependencies.workspaceService.unregister(id)
+    },
     run: (id, task) => dependencies.targetWorkspaceRuntime.run(id, task),
     approve: (request, signal) => dependencies.sessionHost.requestOwnerToolApproval(request, signal),
     revoke: (id, close) => dependencies.connections.onRevoked(id, close),

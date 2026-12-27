@@ -812,6 +812,58 @@ it("sends a bounded ordinary Pi handoff to another computer with its original so
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
+it("registers and allocates local projects from the approved Pi task without granting trust", { timeout: 120_000 }, async () => {
+  const replies: { ok: boolean; data?: { projects?: { working_dir: string; trusted: boolean }[] } }[] = [];
+  let directory = "";
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      switch (replies.length) {
+        case 0: return tool("create_project", { working_dir: directory, name: "Existing folder" });
+        case 1: return tool("create_project", { name: "project" });
+        case 2: return tool("list_projects", {});
+        default: return { kind: "text", text: "The two projects are available for separate trust review." };
+      }
+    } });
+  try {
+    const root = await realpath(fixture.rootDirectory);
+    directory = join(root, "project");
+    const allocated = join(root, "project-2");
+    await mkdir(directory);
+    const owner = authorizeDesktop(fixture, "Original owner");
+    const caller = await createTask(owner, "Review project registration");
+    const { store, workspaces } = fixture.application;
+    const original = store.getSession(caller).descriptor;
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(caller, BigInt(original.binding.generation), "Register this directory and allocate a new project with the same folder name.")));
+    const answered = new Set<string>();
+    for (const path of [directory, allocated]) {
+      const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        request => !!request && !answered.has(request.id), "the separate local registration approval", 35_000);
+      expect(open!.payload).toMatchObject({ kind: "permission", toolName: "create_project", summary: expect.stringContaining(path) });
+      expect(store.listTargets().some(row => row.descriptor.workspaceRoot === path)).toBe(false);
+      if (path === allocated) await expect(realpath(allocated)).rejects.toMatchObject({ code: "ENOENT" });
+      answered.add(open!.id);
+      expect((await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
+        connectionId: owner.connectionId, generation: BigInt(open!.generation), interactionId: open!.id,
+        decision: PermissionDecisionKind.ALLOW_ONCE }))).state).toBe(OperationState.SUCCEEDED);
+    }
+    await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "project registration results", 35_000);
+    expect(replies).toMatchObject([
+      { ok: true, data: { project_path: directory, device: "local" } },
+      { ok: true, data: { project_path: allocated, device: "local" } },
+      { ok: true }
+    ]);
+    for (const path of [directory, allocated]) {
+      expect(await realpath(path)).toBe(path);
+      expect(replies[2]!.data!.projects).toContainEqual(expect.objectContaining({ working_dir: path, trusted: false }));
+      expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ root: path, trusted: false }));
+    }
+    expect(store.getSession(caller).descriptor).toMatchObject({ targetId: original.targetId, binding: original.binding });
+  } finally { await fixture.close(); }
+});
+
 it.each(["configured", "registered"])("renames a project discovered by Pi only after each original owner decision without moving the active task (%s)",
   { timeout: 120_000 }, async mode => {
   const replies: { ok: boolean; data?: { projects?: { working_dir: string; alias: string | null }[] } }[] = [];
