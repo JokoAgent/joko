@@ -6,6 +6,7 @@ function surface(key: string, domain: Control["domain"], title: string, summary:
   operations?: Pick<Control, "names" | "provider" | "section">): Control {
   return { key, domain, title, summary, terms, location, names: [], ...operations };
 }
+const settings = (section: string) => ({ section, names: ["get_app_settings", "update_app_settings", "reset_app_settings"] });
 
 export const INDEPENDENT_CONTROLS: readonly Control[] = [
   surface("application.preferences", "application", "Language, theme and notifications",
@@ -31,16 +32,16 @@ export const INDEPENDENT_CONTROLS: readonly Control[] = [
     "自定义壁纸 图片 媒体 导入 custom wallpaper", "Settings > General > Appearance"),
   surface("tasks.auto-archive", "tasks", "Automatic archive",
     "Check how long idle tasks stay active before the original node archives them.",
-    "自动归档 闲置任务 存储空间 保留天数 auto archive idle retention", "Settings > About > Diagnostics"),
+    "自动归档 闲置任务 存储空间 保留天数 auto archive idle retention", "Settings > About > Diagnostics", settings("task-management")),
   surface("tasks.goal-defaults", "tasks", "Goal limits",
     "Review turn, token and no-progress limits for new objectives.",
-    "目标模式 预算 轮数 限制 goal defaults budget", "Settings > General"),
+    "目标模式 预算 轮数 限制 goal defaults budget", "Settings > General", settings("goal-defaults")),
   surface("projects.git-safety", "projects", "Git safety snapshots",
     "Review automatic workspace snapshots before the next turn.",
-    "安全快照 自动快照 git safety", "Settings > General"),
+    "安全快照 自动快照 git safety", "Settings > General", settings("git-safety")),
   surface("runtimes.resources", "runtimes-and-storage", "Command and process resources",
     "Inspect command concurrency, process priority and thread limits.",
-    "命令 并发 进程 优先级 工具链 资源 线程 concurrency priority", "Settings > General"),
+    "命令 并发 进程 优先级 工具链 资源 线程 concurrency priority", "Settings > General", settings("agent-resources")),
   surface("runtimes.pi", "runtimes-and-storage", "Managed Pi",
     "Check installed runtime status and Pi's retry, steering and compaction preferences.",
     "运行环境 升级 版本 pi runtime", "Settings > About > Backends, Settings > General > Pi"),

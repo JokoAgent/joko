@@ -8,7 +8,8 @@ import type { SessionHost } from "./session-host.js";
 import type { TaskActivityRegistry } from "./task-activity.js";
 
 const DAY = 86_400_000;
-const DEFAULTS = { enabled: true, days: 7 };
+export const DEFAULT_TASK_ARCHIVE_SETTINGS = Object.freeze({ enabled: true, days: 7 });
+const DEFAULTS = DEFAULT_TASK_ARCHIVE_SETTINGS;
 const SCOPE = "task-management";
 const KEY = "idle-archive";
 const validDays = (days: unknown): days is number => typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= 365;
@@ -72,6 +73,22 @@ export class TaskArchiveManager {
     });
   }
 
+  /** Shared by the UI and owner-approved helper inside an authorized Store operation. */
+  commitPolicy(settings: Pick<Policy, "enabled" | "days">, expectedRevision: bigint) {
+    if (typeof settings.enabled !== "boolean" || !validDays(settings.days)) {
+      throw new ConnectError("Invalid task archive request.", Code.InvalidArgument);
+    }
+    if (this.#policy().revision !== expectedRevision) throw new ConnectError("Task archive settings changed.", Code.Aborted);
+    this.ports.store.setSetting("service", SCOPE, KEY, { enabled: settings.enabled, days: settings.days });
+  }
+
+  /** A replay must not reschedule the scanner or send another notification. */
+  publishPolicyChange() {
+    this.#epoch++;
+    this.#schedule(true);
+    this.ports.activity.archiveChanged();
+  }
+
   control(connection: ConnectionRecord, request: ControlTaskArchiveRequest) {
     const { action, requestId, expectedRevision } = request;
     if (!/^[a-zA-Z0-9._:-]{1,160}$/u.test(requestId) || !action.case
@@ -88,8 +105,7 @@ export class TaskArchiveManager {
     const result = this.ports.store.runAuthorizedOperation(connection.id, connection.authKeyDigest,
       { id: requestId, kind: "control_task_archive", body }, store => {
         if (settings) {
-          if (this.#policy().revision !== expectedRevision) throw new ConnectError("Task archive settings changed.", Code.Aborted);
-          store.setSetting("service", SCOPE, KEY, settings);
+          this.commitPolicy(settings, expectedRevision);
           return { restored: 0 };
         }
         let restored = 0;
@@ -108,12 +124,9 @@ export class TaskArchiveManager {
         return { restored };
       });
     if (!result.replayed) {
-      if (settings) {
-        this.#epoch++;
-        this.#schedule(true);
-      }
       if (batchId) this.#batches.delete(batchId);
-      this.ports.activity.archiveChanged();
+      if (settings) this.publishPolicyChange();
+      else this.ports.activity.archiveChanged();
     }
     return { state: this.state(), restored: result.value.restored };
   }

@@ -45,6 +45,7 @@ import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-languag
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
+import { HELPER_SETTINGS_ACTIONS, HELPER_SETTINGS_TOOLS, type SessionHelperSettings } from "./session-helper-settings.js";
 import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-runtime-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
 import { helperModelDirectory, type HelperModelFacts } from "./session-helper-model-directory.js";
@@ -111,7 +112,7 @@ const SEARCH_HISTORY_ROLES = [
 const HISTORY_ROLES = [...SEARCH_HISTORY_ROLES, "error"] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
-const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal"] as const;
+const HELPER_CATEGORIES = ["product", "control", "history", "handoff", "github", "terminal", "settings"] as const;
 const CONTROL_KEY = { type: "string", minLength: 1, maxLength: 160 } as const;
 const publicCapabilities = new Set<string>(Object.values(capabilityNames));
 const CONTROL_QUERY = { type: "string", minLength: 1, maxLength: 200 } as const;
@@ -379,6 +380,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   ...EXTERNAL_SESSION_IMPORT_TOOLS,
   ...GITHUB_READ_TOOLS,
   ...TERMINAL_HELPER_TOOLS,
+  ...HELPER_SETTINGS_TOOLS,
   nestedTool(
     "get_shared_task_state",
     "control",
@@ -865,7 +867,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session"],
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", ...HELPER_SETTINGS_ACTIONS],
     nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
@@ -961,6 +963,7 @@ type HelperHost = Pick<
   | "navigateTree" | "rewindMessageHistory" | "previewMessageRewindFiles">>;
 
 export interface SessionHelperToolProviderOptions {
+  readonly appSettings?: SessionHelperSettings;
   readonly store: OperationalStore;
   readonly host: () => HelperHost | undefined;
   readonly taskArchive?: () => Pick<TaskArchiveManager, "archiveSafely"> | undefined;
@@ -1045,6 +1048,7 @@ interface TaskTagDeleteConfirmation {
  * task, Target, and generation identity are never accepted from model input.
  */
 export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
+  readonly #appSettings: SessionHelperSettings | undefined;
   readonly id = SESSION_HELPER_TOOL_PROVIDER_ID;
   readonly generation = 1;
   readonly available = true;
@@ -1079,6 +1083,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #confirmationSecret = randomBytes(32);
 
   constructor(options: SessionHelperToolProviderOptions) {
+    this.#appSettings = options.appSettings;
     this.#store = options.store;
     this.#host = options.host;
     this.#taskArchive = options.taskArchive;
@@ -1629,7 +1634,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       });
     }
     if (!isHelperCategory(categoryValue)) {
-      throw new SessionHelperError("INVALID_ARGS", "category must be product, control, history, handoff, github, or terminal.");
+      throw new SessionHelperError("INVALID_ARGS", "Choose a listed category: " + HELPER_CATEGORIES.join(", ") + ".");
     }
     return toolResult({
       category: categoryValue,
@@ -1655,6 +1660,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   ): Promise<unknown> {
     switch (name) {
       case "get_capabilities": return this.#getCapabilities(input, caller, context);
+      case "list_app_settings":
+      case "get_app_settings":
+      case "update_app_settings":
+      case "reset_app_settings": {
+        if (!this.#appSettings) throw new SessionHelperError("HOST_NOT_READY", "Node settings are unavailable.");
+        const owner = this.#taskControlOwner(caller, context, signal, name === "list_app_settings" || name === "get_app_settings");
+        const assertCurrent = () => { owner.assertCurrent(); this.#assertLocalControlTarget(owner.host, caller.id); };
+        return this.#appSettings.call(name, input, context, { connection: owner.connection, assertCurrent }, signal);
+      }
       case "list_machines":
       case "wake_machine":
       case "request_remote_control": {
@@ -2254,6 +2268,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         && { runtime: context.runtimeCatalog }),
       allowed: tool => {
         if (guest) return tool.category === "product";
+        if (tool.category === "settings") {
+          const host = this.#host();
+          if (!localOwner || !this.#appSettings || !context.inputQueueItem || !host?.captureOwnerInputConnection || !context.assertCurrent) return false;
+          try {
+            this.#assertLocalControlTarget(host, caller.id);
+            const origin = host.captureOwnerInputConnection(caller.id, context.inputQueueItem);
+            return tool.readOnly || !origin.planMode && !caller.planMode;
+          } catch { return false; }
+        }
         if (tool.category === "terminal") return localOwner && !!this.#terminals() && (tool.readOnly || !caller.planMode);
         if (tool.category === "github") return !!this.#githubRead();
         if (["list_machines", "request_remote_control", "wake_machine"].includes(tool.name)) {
@@ -3029,23 +3052,23 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       : change.case === "complete" ? {} : organizerHeader(change)), count: changed.length, changed };
   }
 
-  #taskControlOwner(caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+  #taskControlOwner(caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal, readOnly = false) {
     const host = this.#requireHost();
     if (!context.assertNativeRoot) throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage this task.");
     const deny = () => new SessionHelperError("PERMISSION_DENIED", "The original device's local owner task input is required.");
-    if (!context.inputQueueItem || !host.captureOwnerInputConnection || caller.planMode) throw deny();
+    if (!context.inputQueueItem || !host.captureOwnerInputConnection || caller.planMode && !readOnly) throw deny();
     const check = this.#inboxOwnerGuard(host, caller, context, signal);
     check();
     context.assertNativeRoot();
     let owner: ReturnType<SessionHost["captureOwnerInputConnection"]>;
     try { owner = host.captureOwnerInputConnection(caller.id, context.inputQueueItem); }
     catch { throw deny(); }
-    if (owner.planMode) throw deny();
+    if (owner.planMode && !readOnly) throw deny();
     const assertCurrent = () => {
       check();
       context.assertNativeRoot!();
       const current = this.#store.getSession(caller.id).descriptor;
-      if (current.planMode || current.permissionMode !== caller.permissionMode) throw deny();
+      if (current.planMode !== caller.planMode || current.permissionMode !== caller.permissionMode) throw deny();
       try { owner.assertCurrent(); }
       catch { throw deny(); }
     };

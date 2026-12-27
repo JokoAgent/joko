@@ -151,7 +151,7 @@ function nativeDomain(tool: Tool): Domain {
   if (tool.name.includes("import")) return "runtimes-and-storage";
   if (tool.name === "list_workdirs" || tool.category === "github") return "projects";
   if (tool.category === "terminal") return "tools-and-extensions";
-  if (tool.category === "product" || tool.name === "request_phone_diagnostic_logs") return "application";
+  if (tool.category === "product" || tool.category === "settings" || tool.name === "request_phone_diagnostic_logs") return "application";
   return "tasks";
 }
 
@@ -268,6 +268,9 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
     return { control: {
       key, capabilityId: control.key, domain: control.domain, kind: control.section ? "settings" : "operations",
       title: control.title, summary: control.summary, ...(control.location && { location: control.location }),
+      ...(control.section && visible.has("get_app_settings") && { settingsSchema: {
+        server, tool: "call_tool", args: { name: "get_app_settings", args: { section: control.section } }
+      } }),
       availability: availability(control, names), scope, operations,
       missingOperations: names.filter(name => !lookup(control, name)), definitionRevision: revision([control, operations]),
       recovery: "Use the operation's own receipt. Check uncertain outcomes before another request."

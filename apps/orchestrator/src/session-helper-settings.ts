@@ -1,0 +1,207 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { DEFAULT_GIT_SAFETY_SETTINGS } from "@joko/git-safety";
+import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, type ManagedProcessPriority } from "@joko/runtime-governance";
+import type { ConnectionRecord, OperationalStore } from "@joko/store";
+import { DEFAULT_GOAL_SETTINGS, type RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveManager } from "./task-archive.js";
+import type { SessionHost } from "./session-host.js";
+import type { BridgeToolCallContext } from "./mcp-router.js";
+import { SessionHelperError } from "./session-helper-error.js";
+
+const patches = {
+  "task-management": z.strictObject({ enabled: z.boolean(), days: z.int().min(1).max(365) }).partial(),
+  "git-safety": z.strictObject({ mode: z.enum(["off", "existing-git", "all-projects"]) }).partial(),
+  "agent-resources": z.strictObject({ maxConcurrentCommands: z.int().min(0).max(MAX_CONCURRENT_COMMANDS),
+    processPriority: z.enum(["normal", "low", "lowest"]), capToolchainThreads: z.boolean() }).partial(),
+  "goal-defaults": z.strictObject({ maximumTurns: z.int().positive().max(10_000).nullable(),
+    tokenBudget: z.int().positive().nullable(), noProgressTurnLimit: z.int().positive().max(1_000).nullable() }).partial()
+};
+type Section = keyof typeof patches;
+const entries = {
+  "task-management": { title: "Automatic task archive", zh: "自动归档", effect: "Idle tasks can be archived on the next scan.",
+    zhEffect: "下次扫描时可能归档闲置任务。", defaults: DEFAULT_TASK_ARCHIVE_SETTINGS },
+  "git-safety": { title: "Git safety snapshots", zh: "Git 安全快照", effect: "Applies from the next turn. All projects may initialize new Git repositories.",
+    zhEffect: "下一轮生效。“所有项目”可能新建 Git 仓库。", defaults: DEFAULT_GIT_SAFETY_SETTINGS },
+  "agent-resources": { title: "Command and process resources", zh: "运行资源", effect: "Applies to new commands. Existing processes may retain their current priority.",
+    zhEffect: "新命令将使用该设置。已有进程可能保留当前优先级。", defaults: DEFAULT_AGENT_RESOURCE_SETTINGS },
+  "goal-defaults": { title: "Goal limits", zh: "目标限制", effect: "Applies to new goals. A null value removes the corresponding limit.",
+    zhEffect: "新目标将使用该设置。空值会移除对应限制。", defaults: DEFAULT_GOAL_SETTINGS }
+};
+const section = z.enum(Object.keys(entries) as Section[]);
+const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
+const read = z.strictObject({ section });
+const reset = z.strictObject({ section, expectedRevision: revision });
+const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("task-management"), expectedRevision: revision, patch: patches["task-management"] }),
+  z.strictObject({ section: z.literal("git-safety"), expectedRevision: revision, patch: patches["git-safety"] }),
+  z.strictObject({ section: z.literal("agent-resources"), expectedRevision: revision, patch: patches["agent-resources"] }),
+  z.strictObject({ section: z.literal("goal-defaults"), expectedRevision: revision, patch: patches["goal-defaults"] })
+]);
+const search = z.strictObject({ query: z.string().trim().min(1).max(200).optional() });
+type Change = z.infer<typeof update> | (z.infer<typeof reset> & { patch?: never });
+const schema = (input: z.ZodType) => z.toJSONSchema(input, { target: "draft-7", io: "input" });
+const tool = (name: string, description: string, input: z.ZodType, readOnly: boolean) => ({
+  category: "settings" as const, name, description, inputSchema: schema(input), readOnly
+});
+
+export const HELPER_SETTINGS_TOOLS = [
+  tool("list_app_settings", "Find settings managed by this task's original node. Client preferences stay on their original device.", search, true),
+  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision.", read, true),
+  tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", update, false),
+  tool("reset_app_settings", "Reset one section only, using the expectedRevision from get_app_settings. Each reset needs approval from the original device.", reset, false)
+];
+export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
+
+interface Services {
+  store: OperationalStore;
+  governance: RuntimeGovernanceSettingsRepository;
+  archive: () => TaskArchiveManager | undefined;
+  approve: SessionHost["requestOwnerToolApproval"];
+  applyPriority: (priority: ManagedProcessPriority, assertCurrent: () => void) => Promise<void>;
+  locale: () => string;
+}
+interface Owner {
+  connection: ConnectionRecord;
+  assertCurrent: () => void;
+}
+const denied = () => new SessionHelperError("PERMISSION_DENIED", "The owner did not approve this setting change.");
+const invalid = () => new SessionHelperError("INVALID_ARGS", "Read the section first and use its exact fields and revision.");
+const changed = () => new SessionHelperError("PRECONDITION_FAILED", "Settings changed. Read the section again.");
+
+function parse<T>(shape: z.ZodType<T>, input: unknown): T {
+  const result = shape.safeParse(input);
+  if (!result.success) throw invalid();
+  return result.data;
+}
+
+function parseChange(name: string, args: unknown): Change {
+  if (name === "reset_app_settings") return parse(reset, args);
+  if (name !== "update_app_settings") throw invalid();
+  const change = parse(update, args);
+  if (!Object.keys(change.patch).length) throw invalid();
+  return change;
+}
+
+export class SessionHelperSettings {
+  readonly #pending = new Set<string>();
+
+  constructor(private readonly services: Services) {}
+
+  #describe(id: Section) {
+    const { zh, title, effect, zhEffect } = entries[id];
+    const chinese = this.services.locale() === "zh-CN";
+    return { section: id, title: chinese ? zh : title, effect: chinese ? zhEffect : effect, scope: "local_node",
+      canUpdate: true, canReset: true, requiresOwnerApproval: true };
+  }
+
+  #snapshot(id: Section) {
+    const { governance } = this.services;
+    if (id === "task-management") {
+      const current = this.services.archive()?.state();
+      if (!current?.settings) throw new SessionHelperError("HOST_NOT_READY", "The task archive is unavailable.");
+      const { enabled, days } = current.settings, value = { enabled, days };
+      return { value, overrides: Object.fromEntries(Object.entries(value).filter(([key, item]) =>
+        item !== DEFAULT_TASK_ARCHIVE_SETTINGS[key as keyof typeof value])), revision: String(current.revision) };
+    }
+    const current = id === "git-safety" ? governance.gitSafetySnapshot()
+      : id === "agent-resources" ? governance.agentResourceSnapshot() : governance.goalSnapshot();
+    return { value: current.value, overrides: current.overrides, revision: String(current.revision) };
+  }
+
+  async #read(id: Section, owner: Owner) {
+    const snapshot = this.#snapshot(id);
+    const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
+    owner.assertCurrent();
+    if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
+    return { ...this.#describe(id), ...snapshot, defaults: entries[id].defaults, patchSchema: schema(patches[id]),
+      ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
+  }
+
+  #commit(change: Change) {
+    const { governance } = this.services;
+    const expected = BigInt(change.expectedRevision);
+    switch (change.section) {
+      case "task-management": {
+        const archive = this.services.archive();
+        const previous = archive?.state().settings;
+        if (!archive || !previous) throw changed();
+        archive.commitPolicy(change.patch
+          ? { enabled: previous.enabled, days: previous.days, ...change.patch } : DEFAULT_TASK_ARCHIVE_SETTINGS, expected);
+        break;
+      }
+      case "git-safety":
+        if (change.patch) governance.updateGitSafety(change.patch, expected);
+        else governance.resetGitSafety(expected);
+        break;
+      case "goal-defaults":
+        if (change.patch) governance.updateGoal(change.patch, expected);
+        else governance.resetGoal(expected);
+        break;
+      case "agent-resources":
+        if (change.patch) governance.updateAgentResource(change.patch, expected);
+        else governance.resetAgentResource(expected);
+        break;
+    }
+  }
+
+  async call(name: string, args: Readonly<Record<string, unknown>>, context: BridgeToolCallContext, owner: Owner, signal?: AbortSignal) {
+    owner.assertCurrent();
+    if (name === "list_app_settings") {
+      const term = parse(search, args).query?.toLowerCase();
+      return { sections: section.options.filter(id => id !== "task-management" || this.services.archive())
+        .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id)) };
+    }
+    if (name === "get_app_settings") return this.#read(parse(read, args).section, owner);
+    const change = parseChange(name, args);
+    const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
+    if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
+      || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();
+    const id = "helper-settings-" + requestIdentity;
+    if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "The original setting request is still in progress.");
+    this.#pending.add(id);
+    try {
+      const { store } = this.services, { connection, assertCurrent } = owner;
+      const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
+        generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };
+      let approved = false;
+      if (!store.findOperation(id)) {
+        const before = this.#snapshot(change.section);
+        if (before.revision !== change.expectedRevision) throw changed();
+        const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
+        const next = change.patch ? { ...before.value, ...change.patch } : spec.defaults;
+        approved = await this.services.approve({
+          id: "helper-settings-permission-" + randomUUID(), queueId: input.id, connectionId: connection.id,
+          generation: context.generation, tool: name, risk: "high", assertCurrent,
+          title: change.patch ? (zh ? "修改这台电脑的设置？" : "Change settings on this computer?")
+            : (zh ? "恢复这台电脑的默认设置？" : "Restore defaults on this computer?"),
+          summary: [zh ? spec.zh : spec.title, zh ? spec.zhEffect : spec.effect,
+            (zh ? "当前值 " : "Current ") + JSON.stringify(before.value),
+            (zh ? "新值 " : "Proposed ") + JSON.stringify(next)].join("\n")
+        }, signal);
+      }
+      assertCurrent();
+      const execution = store.runAuthorizedOperation(connection.id, connection.authKeyDigest, { id, kind: name, body }, () => {
+        assertCurrent();
+        if (!approved) return { approved: false as const };
+        if (this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
+        this.#commit(change);
+        return { approved: true as const, ...this.#snapshot(change.section) };
+      });
+      const saved = execution.value;
+      if (!saved.approved) throw denied();
+      if (!execution.replayed) {
+        if (change.section === "task-management") this.services.archive()?.publishPolicyChange();
+        if (change.section === "agent-resources" && (!change.patch || change.patch.processPriority !== undefined)) {
+          const priority = change.patch?.processPriority ?? DEFAULT_AGENT_RESOURCE_SETTINGS.processPriority;
+          await this.services.applyPriority(priority, () => {
+            assertCurrent();
+            if (this.#snapshot("agent-resources").revision !== saved.revision) throw changed();
+          });
+        }
+      }
+      assertCurrent();
+      return { ...this.#describe(change.section), ...saved, operationId: id, replayed: execution.replayed };
+    } finally { this.#pending.delete(id); }
+  }
+}

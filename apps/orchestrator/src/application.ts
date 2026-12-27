@@ -70,6 +70,7 @@ import { OLLAMA_LOOPBACK_ORIGIN, OLLAMA_OPENAI_BASE_URL } from "@joko/local-mode
 import { createSocks5Dispatcher } from "@joko/outbound-network";
 import { ContactStore, NotFoundError, OperationalStore, OperationalStoreCorruptionError, PartnerStore,
   PartnerWorkbenchStore, StaleGenerationError, VoiceDictionaryPeerStore } from "@joko/store";
+import { SessionHelperSettings } from "./session-helper-settings.js";
 import { GitSafetyCoordinator, NodeGitCommandRunner, ProjectGitBootstrap } from "@joko/git-safety";
 import { AndroidAutomationRuntimeFactory } from "@joko/tool-android";
 import { BrowserProvider, type BrowserActivity } from "@joko/tool-browser";
@@ -1537,6 +1538,28 @@ export async function createOrchestratorApplication(
   let helperTaskDeletion: HelperDeletionExecutor | undefined;
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
+    appSettings: new SessionHelperSettings({
+      store, governance: runtimeGovernance, archive: () => startupTaskArchive,
+      locale: () => persistedLocale(store) ?? "en",
+      approve: async (request, signal) => {
+        const host = sessionHostForHelperTools;
+        if (!host) return false;
+        const revoked = new AbortController();
+        const detach = connections.onRevoked(request.connectionId, () => revoked.abort());
+        try {
+          return await host.requestOwnerToolApproval(request, signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal);
+        } finally { detach(); }
+      },
+      applyPriority: async (priority, assertCurrent) => {
+        const host = sessionHostForHelperTools;
+        if (!host) return;
+        const ids = new Set(backendInstances.availableAdapters().map(adapter => adapter.id));
+        await Promise.all([...ids].map(id => host.invokeBackendAdapter(id, async adapter => {
+          assertCurrent();
+          await adapter.applyProcessPriorityToActive?.(priority);
+        }).catch(() => undefined)));
+      }
+    }),
     store,
     host: () => sessionHostForHelperTools,
     messageSearch: () => messageSearchForHelperTools,

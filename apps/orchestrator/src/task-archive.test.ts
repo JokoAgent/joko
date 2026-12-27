@@ -13,6 +13,9 @@ import { ConnectionManager } from "./connection-manager.js";
 import { createConnectServices } from "./connect-services.js";
 import { SessionHost } from "./session-host.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
+import { SessionHelperSettings } from "./session-helper-settings.js";
+import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import type { BridgeToolCallContext } from "./mcp-router.js";
 import { TaskArchiveManager } from "./task-archive.js";
 import { makeTestDirectory } from "./test-paths.js";
 
@@ -68,6 +71,130 @@ async function fixture() {
   const archived = (id: string) => store.getSession(id).descriptor.archived;
   return { store, host, time, archive, activity, api, controller, options, add, start, tick, now, who, undo, change, archived };
 }
+
+async function settingsFixture() {
+  const f = await fixture();
+  f.add("origin", 0);
+  const governance = new RuntimeGovernanceSettingsRepository({ store: f.store, now: f.now });
+  const assertCurrent = vi.fn(() => {});
+  const capture = vi.spyOn(f.host, "captureOwnerInputConnection").mockReturnValue({ connection: f.who.connection, assertCurrent });
+  const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
+  const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
+  const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority, locale: () => "en" });
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings });
+  const owner = (i: number) => ({
+    sessionId: "origin", targetId: "target", generation: 1, localProductScope: true as const,
+    inputQueueItem: { id: "queue", runId: "run", attemptId: "attempt" }, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+    requestIdentity: i.toString(16).padStart(64, "0"), effectIdentity: i.toString(16).padStart(64, "a")
+  });
+  const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
+    (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call };
+}
+
+it("discovers the owner node's archive policy, previews counts privately and changes the live scan after independent approvals", async () => {
+  const f = await settingsFixture();
+  f.add("private-idle-title");
+  f.start();
+  f.activity.open(f.who.connection, [], ready);
+  const section = "task-management", args = { section };
+  expect(await f.call("list_app_settings", { query: "归档" })).toMatchObject({
+    ok: true, data: { sections: [{ section, requiresOwnerApproval: true, scope: "local_node" }] }
+  });
+  expect(await f.call("get_capabilities", { scope: "control", capabilityId: "tasks.auto-archive" })).toMatchObject({
+    ok: true, data: { control: { availability: "available", settingsSchema: {
+      server: "joko_session_helper", tool: "call_tool", args: { name: "get_app_settings", args }
+    } } }
+  });
+  const read = await f.call("get_app_settings", args);
+  expect(read).toMatchObject({ ok: true, data: { revision: "0", defaults: { enabled: true, days: 7 }, overrides: {},
+    patchSchema: { properties: { days: { minimum: 1, maximum: 365 } } }, preview: { candidateCount: 1, protectionReady: true } } });
+  expect(JSON.stringify(read)).not.toContain("private-idle-title");
+  for (const patch of [{ days: 0 }, { days: 366 }, { enabled: "yes" }, { enabled: true, apiKey: "private" }, {}]) {
+    expect(await f.call("update_app_settings", { section, expectedRevision: "0", patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(await f.call("get_app_settings", { section: "appearance" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect(f.approve).not.toHaveBeenCalled();
+  const update = { section, expectedRevision: "0", patch: { enabled: false } };
+  f.approve.mockResolvedValueOnce(false);
+  for (let i = 0; i < 2; i++) expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  expect(f.approve).toHaveBeenCalledTimes(1);
+  expect(f.archive.state()).toMatchObject({ revision: 0n, settings: { enabled: true } });
+  const saved = await f.call("update_app_settings", update, f.owner(2));
+  const changed = f.archive.state().revision;
+  expect(changed).toBeGreaterThan(0n);
+  for (const replayed of [false, true]) expect(replayed ? await f.call("update_app_settings", update, f.owner(2)) : saved).toMatchObject({
+    ok: true, data: { approved: true, revision: String(changed), value: { enabled: false, days: 7 }, replayed }
+  });
+  expect(f.approve).toHaveBeenCalledTimes(2);
+  expect(f.approve.mock.calls[1]![0]).toMatchObject({ queueId: "queue", connectionId: f.who.connection.id, risk: "high",
+    tool: "update_app_settings", summary: expect.stringContaining('Proposed {"enabled":false,"days":7}') });
+  await f.tick(90_000);
+  expect(f.archived("private-idle-title")).toBe(false);
+  expect(await f.call("reset_app_settings", { section, expectedRevision: String(changed) }, f.owner(3))).toMatchObject({
+    ok: true, data: { approved: true, revision: String(f.archive.state().revision), overrides: {}, value: { enabled: true, days: 7 } }
+  });
+  expect(f.archive.state().revision).toBeGreaterThan(changed);
+  expect(f.approve).toHaveBeenCalledTimes(3);
+  await f.tick(30_000);
+  expect(f.archived("private-idle-title")).toBe(true);
+});
+
+it("keeps settings bound to the original native owner, exact request, plan, approval lifetime and reviewed revision", async () => {
+  const f = await settingsFixture();
+  const section = "goal-defaults", expectedRevision = String(f.governance.goalSnapshot().revision);
+  const update = { section, expectedRevision, patch: { maximumTurns: 40 } };
+  const { assertNativeRoot, localProductScope, inputQueueItem, sessionId, targetId, generation, assertCurrent } = f.owner(1);
+  const base = { sessionId, targetId, generation, assertCurrent };
+  expect(await f.call("get_app_settings", { section }, { ...base, localProductScope, inputQueueItem })).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+  for (const context of [{ ...base, assertNativeRoot, localProductScope }, { ...base, assertNativeRoot, inputQueueItem },
+    { ...base, assertNativeRoot, inputQueueItem, localProductScope }]) {
+    expect(await f.call("update_app_settings", update, context)).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  }
+  f.capture.mockReturnValue({ connection: f.who.connection, assertCurrent: f.assertCurrent, planMode: true });
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true });
+  expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  f.capture.mockReturnValue({ connection: f.who.connection, assertCurrent: f.assertCurrent });
+  expect(f.approve).not.toHaveBeenCalled();
+  f.approve.mockImplementationOnce(async () => {
+    f.assertCurrent.mockImplementationOnce(() => { throw new Error("retired owner"); });
+    return true;
+  });
+  expect(await f.call("update_app_settings", update, f.owner(2))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  expect(f.governance.goalSnapshot().value.maximumTurns).toBeNull();
+  f.approve.mockImplementationOnce(async () => {
+    f.governance.updateGoal({ maximumTurns: 30 });
+    return true;
+  });
+  expect(await f.call("update_app_settings", update, f.owner(3))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(await f.call("update_app_settings", update, f.owner(4))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(f.governance.goalSnapshot().value.maximumTurns).toBe(30);
+  expect(f.approve).toHaveBeenCalledTimes(2);
+  const current = { ...update, expectedRevision: String(f.governance.goalSnapshot().revision) };
+  f.approve.mockImplementationOnce(async () => {
+    expect(await f.call("update_app_settings", current, f.owner(5))).toMatchObject({ errorCode: "REQUEST_PENDING" });
+    return true;
+  });
+  expect(await f.call("update_app_settings", current, f.owner(5))).toMatchObject({ ok: true, data: { overrides: { maximumTurns: 40 } } });
+  expect(await f.call("update_app_settings", { ...current, patch: { maximumTurns: 41 } }, f.owner(5))).toMatchObject({ ok: false });
+  expect(f.governance.goalSnapshot().value.maximumTurns).toBe(40);
+  expect(f.approve).toHaveBeenCalledTimes(3);
+});
+
+it("writes Git and command policy through the runtime repository and applies a process priority only once per receipt", async () => {
+  const f = await settingsFixture();
+  const update = { section: "agent-resources", expectedRevision: String(f.governance.agentResourceSnapshot().revision),
+    patch: { processPriority: "low", capToolchainThreads: true } };
+  for (const replayed of [false, true]) expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({
+    ok: true, data: { replayed, overrides: update.patch }
+  });
+  expect(f.applyPriority).toHaveBeenCalledExactlyOnceWith("low", expect.any(Function));
+  expect(f.governance.agentResource()).toMatchObject(update.patch);
+  expect(await f.call("update_app_settings", { section: "git-safety", expectedRevision: String(f.governance.gitSafetySnapshot().revision),
+    patch: { mode: "all-projects" } }, f.owner(2))).toMatchObject({ ok: true, data: { value: { mode: "all-projects" } } });
+  expect(f.governance.gitSafety().mode).toBe("all-projects");
+  expect(f.approve).toHaveBeenCalledTimes(2);
+});
 
 it("waits for all viewing owners and their private drafts, then archives only eligible ordinary tasks", async () => {
   const f = await fixture();

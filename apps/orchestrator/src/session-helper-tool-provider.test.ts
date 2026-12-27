@@ -42,8 +42,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(62);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(62);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(66);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(66);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
+      .toEqual(["list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(33);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
@@ -62,7 +64,8 @@ describe("SessionHelperToolBridgeProvider", () => {
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
-        { name: "terminal", tool_count: 7 }
+        { name: "terminal", tool_count: 7 },
+        { name: "settings", tool_count: 4 }
       ],
       hint: expect.stringMatching(/pin_sessions.*unpin_sessions.*snooze_sessions.*deviceId::sessionId/u)
     });

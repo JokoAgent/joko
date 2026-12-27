@@ -768,6 +768,62 @@ it("confirms every local and paired Pi task deletion on the original device and 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
+it("binds real Pi settings changes and resets to separate original device approvals, even in bypass mode", { timeout: 120_000 }, async () => {
+  type Reply = { ok: boolean; data?: { revision?: string; value?: { maximumTurns?: number | null } } };
+  const replies: Reply[] = [];
+  const section = "goal-defaults";
+  const fixture = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content) as Reply);
+      switch (replies.length) {
+        case 0: case 3: case 5: return tool("get_app_settings", { section });
+        case 1: case 2: return tool("update_app_settings", { section, expectedRevision: replies[0]?.data?.revision, patch: { maximumTurns: 44 } });
+        case 4: return tool("reset_app_settings", { section, expectedRevision: replies[3]?.data?.revision });
+        default: return { kind: "text", text: "The settings checks are complete." };
+      }
+    }
+  });
+  try {
+    const owner = authorizeDesktop(fixture, "Original device"), other = authorizeDesktop(fixture, "Another device");
+    const caller = await createTask(owner, "Review task settings");
+    const task = await owner.clients.session.getSession({ sessionId: caller });
+    const { store, runtimeGovernance } = fixture.application;
+    const initial = runtimeGovernance!.goalSnapshot();
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(caller, task.session!.nativeBinding!.runtimeGeneration, "Review the goal limit with me, then reset it.")));
+    const answered = new Set<string>();
+    for (const [index, name] of ["update_app_settings", "update_app_settings", "reset_app_settings"].entries()) {
+      const open = await waitFor(async () => store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+        request => !!request && !answered.has(request.id) || replies.length === 6, "an independent approval for " + name, 30_000);
+      expect(open, JSON.stringify(replies)).toBeDefined();
+      expect(open!.payload).toMatchObject({ kind: "permission", toolName: name, risk: "high",
+        summary: expect.stringContaining('"maximumTurns":44'), choices: ["allow_once", "deny_once"] });
+      answered.add(open!.id);
+      const answer = (device: PairedClient, value: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
+        resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open!.generation), interactionId: open!.id, decision: value }));
+      await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(store.getInteraction(open!.id).status).toBe("open");
+      if (index < 2) expect(runtimeGovernance!.goalSnapshot()).toEqual(initial);
+      else expect(runtimeGovernance!.goalSnapshot().value.maximumTurns).toBe(44);
+      expect((await answer(owner, index === 0 ? PermissionDecisionKind.DENY_ONCE : PermissionDecisionKind.ALLOW_ONCE)).state).toBe(OperationState.SUCCEEDED);
+    }
+    await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "setting readback", 30_000);
+    const current = runtimeGovernance!.goalSnapshot();
+    expect(current.value).toEqual(initial.value);
+    expect(current.revision).toBeGreaterThan(initial.revision);
+    expect(replies).toMatchObject([
+      { ok: true, data: { revision: String(initial.revision), value: initial.value } },
+      { ok: false, errorCode: "PERMISSION_DENIED" },
+      { ok: true, data: { approved: true, value: { maximumTurns: 44 }, revision: replies[3]?.data?.revision } },
+      { ok: true, data: { overrides: { maximumTurns: 44 }, value: { maximumTurns: 44 } } },
+      { ok: true, data: { approved: true, value: initial.value, revision: String(current.revision) } },
+      { ok: true, data: { value: initial.value, revision: String(current.revision), overrides: {} } }
+    ]);
+  } finally { await fixture.close(); }
+});
+
 it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {
   type Instruction = { server: string; tool: string; args: Record<string, unknown> };
   type Reply = { ok: boolean; data?: { items?: { key: string; next: Instruction }[];
@@ -821,7 +877,7 @@ it("follows a real Pi helper search to the exact operation schema without perfor
       inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }
     }] } } });
     await waitFor(async () => replies.length, count => count === 7, "the current grant's exact tool schema", 30_000);
-    expect(replies[3]).toMatchObject({ ok: true, data: { agent: "pi-stdio", capabilities: expect.arrayContaining([
+    expect(replies[3]).toMatchObject({ ok: true, data: { agent: "pi", capabilities: expect.arrayContaining([
       expect.objectContaining({ server: "joko_session_helper", source: "builtin", status: "registered" })]) } });
     expect(replies[4]).toMatchObject({ ok: true, data: { categories: expect.arrayContaining([expect.objectContaining({ name: "control" })]) } });
     expect(replies[5]).toMatchObject({ ok: true, data: { tools: [{ name: "pin_sessions" }, { name: "unpin_sessions" }], nextOffset: null } });
