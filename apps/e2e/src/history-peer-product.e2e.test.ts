@@ -821,10 +821,13 @@ it.each(["configured", "registered"])("renames a project discovered by Pi only a
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content));
       switch (replies.length) {
-        case 0: case 3: case 5: return tool("list_projects", {});
-        case 1: case 2: case 4: return tool("rename_project", {
-          working_dir: replies[0]?.data?.projects?.[0]?.working_dir, name: replies.length === 4 ? "" : name
+        case 0: case 3: case 5: case 9: case 11: return tool("list_projects", {});
+        case 1: case 2: case 10: return tool("rename_project", {
+          working_dir: replies[0]?.data?.projects?.[0]?.working_dir, name: replies.length === 10 ? "" : name
         });
+        case 4: case 7: return tool("remove_project", { working_dir: replies[0]?.data?.projects?.[0]?.working_dir });
+        case 6: return tool("list_projects", { include_hidden: false });
+        case 8: return tool("create_project", { working_dir: replies[0]?.data?.projects?.[0]?.working_dir });
         default: return { kind: "text", text: "The project is back to its folder name." };
       }
     } });
@@ -850,23 +853,24 @@ it.each(["configured", "registered"])("renames a project discovered by Pi only a
     const marker = join(target.workspaceRoot, "keep.txt");
     await writeFile(marker, "Original file");
     const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
-      sendInputMutation(caller, BigInt(original.binding.generation), "Show the project and ask me before changing its name.")));
+      sendInputMutation(caller, BigInt(original.binding.generation), "Show this project. Ask before renaming, hiding, restoring or resetting it.")));
     const decisions = new Set<string>();
-    for (const [index, before] of [target.displayName, target.displayName, name].entries()) {
+    for (const [index, toolName] of ["rename_project", "rename_project", "remove_project", "remove_project", "create_project", "rename_project"].entries()) {
       const { open } = await waitFor(async () => ({
         open: store.listInteractions({ sessionId: caller, runId, status: "open" })[0],
         state: store.getRun(runId).descriptor.state, replies
-      }), row => !!row.open && !decisions.has(row.open.id) || row.replies.length === 6
-        || ["failed", "completed", "cancelled"].includes(row.state), "a separate project rename approval " + index, 30_000);
-      expect(open, "Missing project rename approval " + index).toBeDefined();
-      expect(open!.payload).toMatchObject({ kind: "permission", toolName: "rename_project",
+      }), row => !!row.open && !decisions.has(row.open.id) || row.replies.length === 12
+        || ["failed", "completed", "cancelled"].includes(row.state), "a separate project approval " + index, 30_000);
+      expect(open, "Missing project approval " + index).toBeDefined();
+      expect(open!.payload).toMatchObject({ kind: "permission", toolName,
         summary: expect.stringContaining(target.workspaceRoot), choices: ["allow_once", "deny_once"] });
       decisions.add(open!.id);
       const answer = (device: PairedClient, decision: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
         resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open!.generation), interactionId: open!.id, decision }));
       await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
       expect(store.getInteraction(open!.id).status).toBe("open");
-      expect((await owner.clients.target.getTarget({ targetId })).target?.displayName).toBe(before);
+      expect((await owner.clients.target.getTarget({ targetId })).target?.displayName).toBe(index < 2 ? target.displayName : name);
+      expect(store.getSession(caller).descriptor).toMatchObject({ targetId, archived: false, binding: original.binding });
       expect((await answer(owner, index ? PermissionDecisionKind.ALLOW_ONCE : PermissionDecisionKind.DENY_ONCE)).state).toBe(OperationState.SUCCEEDED);
     }
     await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "project rename results", 35_000);
@@ -875,9 +879,16 @@ it.each(["configured", "registered"])("renames a project discovered by Pi only a
       { ok: false, errorCode: "PERMISSION_DENIED" },
       { ok: true, data: { alias: name, working_dir: target.workspaceRoot, replayed: false } },
       { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot, alias: name } } } },
+      { ok: true, data: { removed: true, working_dir: target.workspaceRoot } },
+      { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot, alias: name, hidden: true } } } },
+      { ok: true, data: { projects: expect.any(Array) } },
+      { ok: true, data: { removed: true, working_dir: target.workspaceRoot } },
+      { ok: true, data: { project_path: target.workspaceRoot, project_key: "local:" + target.workspaceRoot, device: "local" } },
+      { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot, alias: name, hidden: false } } } },
       { ok: true, data: { alias: null, working_dir: target.workspaceRoot, replayed: false } },
       { ok: true, data: { projects: { 0: { working_dir: target.workspaceRoot, alias: null } } } }
     ]);
+    expect(replies[6]!.data!.projects!.map(row => row.working_dir)).not.toContain(target.workspaceRoot);
     const displayName = basename(target.workspaceRoot);
     expect(store.getTarget(targetId).descriptor).toEqual({ ...target, displayName });
     expect(workspaces.listRegistrations().find(row => row.id === workspaceId)).toMatchObject({ displayName, root: target.workspaceRoot });

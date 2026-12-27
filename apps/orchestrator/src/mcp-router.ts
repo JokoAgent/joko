@@ -17,6 +17,7 @@ import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-docum
 
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 import { SESSION_HELPER_TOOL_PROVIDER_ID, type RuntimeServer, type RuntimeTool } from "./session-helper-runtime-catalog.js";
+import { projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
 import { PLUGIN_MARKET_SEARCH, PLUGIN_MARKET_SERVER, PluginMarketTools } from "./plugin-market-tools.js";
 import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS, MakerMemoryBridgeProvider } from "./maker-memory.js";
 import type { CredentialManager } from "./credential-manager.js";
@@ -333,6 +334,7 @@ export interface BridgeToolCallContext {
   readonly assertNativeRoot?: () => void;
   /** Only the reviewed local rename can advance the target for its own reply. */
   readonly acceptProjectRename?: (nextRevision: bigint, displayName: string) => void;
+  readonly acceptProjectVisibility?: (nextRevision: bigint, archivedAt: number | undefined) => void;
   /** The original input when the parent Pi RPC tied it to this native root proof. */
   readonly nativeRootQueueInput?: PiNativeRootQueueInput;
   /** The sole active Queue Attempt captured before native tool admission awaited policy. */
@@ -1751,6 +1753,23 @@ export class McpRouter {
                       || operationBodyHash({ ...originalTarget.descriptor, displayName }) !== operationBodyHash(current.descriptor)
                       || operationBodyHash(originalTarget.metadata) !== operationBodyHash(current.metadata)) {
                       throw new Error("The reviewed project changed during its rename.");
+                    }
+                    targetRevision = nextRevision;
+                    guard();
+                  }
+                } : {}),
+              ...(!input.hostedExecutor && grant.productScope && assertNativeRoot && admission?.inputQueueItem
+                && input.serverId === SESSION_HELPER_TOOL_PROVIDER_ID && input.toolName === "call_tool"
+                && (input.arguments?.["name"] === "remove_project" || input.arguments?.["name"] === "create_project") ? {
+                  acceptProjectVisibility: (nextRevision: bigint, archivedAt: number | undefined) => {
+                    const current = this.#store.getTarget(context.targetId);
+                    const expected = projectVisibilityMetadata(originalTarget, archivedAt);
+                    if (targetRevision !== originalTarget.revision || nextRevision <= targetRevision || current.revision !== nextRevision
+                      || !visibleProject(originalTarget, true) || !expected
+                      || (input.arguments?.["name"] === "remove_project") !== (archivedAt !== undefined)
+                      || operationBodyHash(originalTarget.descriptor) !== operationBodyHash(current.descriptor)
+                      || operationBodyHash(expected) !== operationBodyHash(current.metadata)) {
+                      throw new Error("The reviewed project changed during its visibility update.");
                     }
                     targetRevision = nextRevision;
                     guard();

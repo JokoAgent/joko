@@ -27,6 +27,28 @@ export function projectIdentity(row: StoredTarget) {
   return typeof key === "string" && key ? key : row.descriptor.id;
 }
 
+// Hiding a project changes navigation only. Keep the Backend variants together,
+// without bringing back a variant that had already been independently archived.
+export function projectVisibilityMetadata(row: StoredTarget, archivedAt: number | undefined) {
+  const next = { ...metadata(row) };
+  if (archivedAt !== undefined) {
+    if (hidden(row)) return undefined;
+    next.state = "archived";
+    next.archivedAt = archivedAt;
+    next.hiddenWithProject = projectIdentity(row);
+  } else {
+    if (!hidden(row)) return undefined;
+    next.state = "active";
+    delete next.archivedAt;
+    delete next.hiddenWithProject;
+  }
+  return next;
+}
+
+export function hiddenWithProject(row: StoredTarget) {
+  return metadata(row).hiddenWithProject === projectIdentity(row);
+}
+
 export function validProjectQuery(input: TaskControlPeerProjectQuery) {
   return !input.$unknown?.length && input.limit >= 1 && input.limit <= 500 && input.offset >= 0;
 }

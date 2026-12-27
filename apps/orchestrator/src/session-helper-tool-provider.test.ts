@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
-import { HelperProjectRename } from "./session-helper-project-rename.js";
+import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { peerModelPage, remoteModelDirectory, validModelPage } from "./task-control-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
@@ -51,12 +51,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(69);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(69);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(71);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(71);
     expect(SESSION_HELPER_NESTED_TOOLS.filter(tool => tool.category === "settings").map(tool => tool.name))
       .toEqual(["get_settings_link", "list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"]);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(35);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(37);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -69,7 +69,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 35 },
+        { name: "control", tool_count: 37 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -117,6 +117,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       "stop_session_turn",
       "list_projects",
       "rename_project",
+      "remove_project",
+      "create_project",
       "list_available_models",
       "get_session_runtime",
       "set_session_runtime"
@@ -1706,6 +1708,49 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.createServiceSession).toHaveBeenCalledTimes(2);
   });
 
+  it("removes a whole project from navigation only and restores just its original visible Backend targets", async () => {
+    const { store, hostState, roots } = fixture(undefined, undefined, "pi");
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const target = store.getTarget("target-a").descriptor;
+    const metadata = { workspaceId: target.id, pinned: true };
+    store.upsertTarget(target, metadata);
+    store.upsertTarget({ ...target, id: "second" }, metadata);
+    const independent = store.upsertTarget({ ...target, id: "independent" }, { ...metadata, state: "archived", archivedAt: NOW });
+    const task = store.getSession("session-a");
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: vi.fn() }) };
+    const changes = new HelperProjectChanges({ store, approve, run: (_id, task) => task(),
+      revoke: () => () => {}, publish: () => { throw new Error("unexpected rename"); }, redact: text => text });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => changes });
+    const call = (name: string, id: string, args = {}) => callNested(provider, name, { working_dir: roots.a, ...args }, {
+      ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" },
+      requestIdentity: id.repeat(64), effectIdentity: "a".repeat(64)
+    });
+    expect(errorData(await call("remove_project", "1", { working_dir: roots.a + "/sub" }))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(errorData(await call("create_project", "2", { device: "peer" }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(approve).not.toHaveBeenCalled();
+    expect(resultData(await call("remove_project", "3"))).toMatchObject({ removed: true, working_dir: roots.a, replayed: false });
+    const hidden = store.getTarget(target.id);
+    expect(hidden).toMatchObject({ descriptor: target, metadata: { ...metadata, state: "archived" } });
+    expect(store.getTarget("second").metadata).toMatchObject({ state: "archived" });
+    expect(resultData(await call("remove_project", "4"))).toMatchObject({ removed: true });
+    expect(store.getTarget(target.id)).toEqual(hidden);
+    expect(store.getSession("session-a")).toEqual(task);
+    approve.mockResolvedValueOnce(false);
+    expect(errorData(await call("create_project", "5"))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(store.getTarget(target.id)).toEqual(hidden);
+    expect(resultData(await call("create_project", "6"))).toMatchObject({ working_dir: roots.a, project_path: roots.a,
+      project_key: "local:" + roots.a, device: "local" });
+    expect(resultData(await call("remove_project", "3"))).toMatchObject({ removed: true, replayed: true });
+    expect(approve).toHaveBeenCalledTimes(4);
+    expect(store.getTarget(target.id)).toMatchObject({ descriptor: target, metadata: { ...metadata, state: "active" } });
+    expect(store.getTarget("second").metadata).toEqual({ ...metadata, state: "active" });
+    expect(store.getTarget("independent")).toEqual(independent);
+    expect(store.getSession("session-a")).toEqual(task);
+    expect(existsSync(roots.a)).toBe(true);
+  });
+
   it("renames only the reviewed local project and never moves, reveals, or retargets its tasks", async () => {
     const { store, hostState, roots } = fixture(undefined, undefined, "pi");
     const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
@@ -1717,12 +1762,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const publish = vi.fn(), detach = vi.fn(), authorize = vi.fn();
     const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: authorize }) };
     let revokeOwner: (() => void) | undefined;
-    const rename = new HelperProjectRename({ store, approve, run: (_id, task) => task(), revoke: (_id, close) => {
+    const rename = new HelperProjectChanges({ store, approve, run: (_id, task) => task(), revoke: (_id, close) => {
       revokeOwner = close;
       return detach;
     },
       publish, redact: text => text });
-    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectRename: () => rename });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, projectChanges: () => rename });
     const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
       inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, requestIdentity: "1".repeat(64), effectIdentity: "a".repeat(64) };
     const call = (args = {}, caller: BridgeToolCallContext = input) =>

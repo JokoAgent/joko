@@ -503,7 +503,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts src/connect-services.audit.test.ts -t 'admits only an authored Partner starter|authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond|keeps imported history when'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts src/paired-worker-reply-access.test.ts src/paired-worker-partner.test.ts src/paired-worker-archive-guard.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.task-activity.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker|shares the 500ms done visibility gate"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker|shares the 500ms done visibility gate|filters hidden project membership"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-home-surfaces.test.ts -t 'keeps the original unread dot|retains an unread|shows unread task attention|marks a read task unread|holds a manual unread mark|waits for the synced task body'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/home-navigation.test.ts -t "shows a Lead with a running Worker"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-worker-workspace.test.ts
@@ -749,7 +749,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileRuntimeControlsSheet.test.tsx src/mobile-client.test.ts -t 'toggles the exact row favorite|does not offer quick favorites|removes a new-task model favorite|submits a shared model favorite|group favorite'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-automation.e2e.test.ts -t 'project file|project ownership'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.catalog-node.test.tsx -t 'routes a saved automation link'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx -t 'opens a remote automation from its live task'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx -t 'opens a remote automation from its live task|keeps hidden-project tasks reachable'
       - name: Verify configured video inputs and original job receipts through Pi
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

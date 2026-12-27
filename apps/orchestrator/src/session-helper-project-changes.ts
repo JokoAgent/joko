@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
 import { containsRecognizedCredential } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { persistedLocale } from "./service-locale.js";
 import { SessionHelperError } from "./session-helper-error.js";
-import { projectIdentity, visibleProject } from "./session-helper-projects.js";
+import { hiddenWithProject, projectIdentity, projectVisibilityMetadata, visibleProject } from "./session-helper-projects.js";
 import type { SessionHost } from "./session-host.js";
 
 interface Services {
@@ -31,14 +32,29 @@ function capture(store: OperationalStore, path: string) {
   const root = rows.length === 1 ? rows[0] : rows.find(row => row.descriptor.id === projectIdentity(row));
   if (!root || root.descriptor.workspaceRoot !== path || rows.some(row => projectIdentity(row) !== projectIdentity(root))) throw changed();
   const stamp = JSON.stringify(rows.map(row => [row.descriptor.id, row.revision.toString()]).sort());
-  return { root, stamp };
+  return { root, rows, stamp };
 }
 
-export class HelperProjectRename {
+type Action = "rename_project" | "remove_project" | "create_project";
+type Receipt = { approved: false } | { approved: true; working_dir: string; project_path?: string; project_key?: string;
+  device?: "local"; alias?: string | null; removed?: true };
+
+function message(tool: Action, zh: boolean) {
+  switch (tool) {
+    case "rename_project": return zh ? ["更改项目显示名称？", "仅更改这台电脑上的显示名称，保留目录、任务和可见性。"] as const
+      : ["Change the project display name?", "Only the display name changes on this computer. Folders, tasks and visibility stay the same."] as const;
+    case "remove_project": return zh ? ["从侧栏移除项目？", "文件和名称保留，现有任务继续运行，仍可从对话中访问。"] as const
+      : ["Remove the project from the sidebar?", "Keep files and names. Existing tasks keep running and remain accessible as chats."] as const;
+    case "create_project": return zh ? ["在侧栏恢复项目？", "重新显示已登记的项目及其任务，目录和信任设置不变。"] as const
+      : ["Restore the project in the sidebar?", "Show this registered project and its tasks with the existing directory and trust settings."] as const;
+  }
+}
+
+export class HelperProjectChanges {
   readonly #pending = new Set<string>();
   constructor(private readonly services: Services) {}
 
-  async rename(path: unknown, name: unknown, context: BridgeToolCallContext,
+  async change(tool: Action, path: unknown, name: unknown, context: BridgeToolCallContext,
     owner: { connection: ConnectionRecord; assertCurrent: () => void }, signal?: AbortSignal) {
     const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
     const { connection, assertCurrent } = owner;
@@ -46,56 +62,70 @@ export class HelperProjectRename {
     assertCurrent();
     if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
       || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();
-    if (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /[\p{C}]/u.test(path)
-      || typeof name !== "string" || name.trim().length > 80 || /[\p{C}]/u.test(name)
-      || containsRecognizedCredential(name) || redact(name) !== name) {
-      throw new SessionHelperError("INVALID_ARGS", "Use an exact registered working_dir and a public name of up to 80 characters.");
+    if (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /[\p{C}]/u.test(path)) {
+      throw new SessionHelperError("INVALID_ARGS", "Use an exact registered working_dir on the task computer.");
     }
-    const displayName = name.trim() || basename(path) || path;
+    if (tool === "rename_project" && (typeof name !== "string" || name.trim().length > 80 || /[\p{C}]/u.test(name)
+      || containsRecognizedCredential(name) || redact(name) !== name)) {
+      throw new SessionHelperError("INVALID_ARGS", "Use a public name of up to 80 characters.");
+    }
+    const displayName = (typeof name === "string" && name.trim()) || basename(path) || path;
     const alias = displayName === (basename(path) || path) ? null : displayName;
-    const id = "helper-rename-project-" + requestIdentity;
-    if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "This rename is already in progress.");
+    const id = "helper-" + tool.replace("_", "-") + "-" + requestIdentity;
+    if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "This project change is already in progress.");
     this.#pending.add(id);
     const revoked = new AbortController();
     const detach = revoke(connection.id, () => revoked.abort());
     try {
       const current = signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal;
       const check = () => { current.throwIfAborted(); assertCurrent(); };
-      const operation = { id, kind: "rename_project", body: { effectIdentity, path, alias, sessionId: context.sessionId,
+      const operation = { id, kind: tool, body: { effectIdentity, path, ...(tool === "rename_project" && { alias }), sessionId: context.sessionId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId } };
-      type Receipt = { approved: false } | { approved: true; working_dir: string; alias: string | null };
       const before = capture(store, path);
       const target = before.root.descriptor;
       let approved = false;
       if (!store.findOperation(id)) {
-        const zh = persistedLocale(store) === "zh-CN";
+        const [title, detail] = message(tool, persistedLocale(store) === "zh-CN");
         approved = await approve({
           id: "helper-project-permission-" + randomUUID(), queueId: input.id, connectionId: connection.id,
-          generation: context.generation, tool: "rename_project", assertCurrent: check,
-          title: zh ? "更改项目显示名称？" : "Change the project display name?",
-          summary: [zh ? "仅更改这台电脑上的显示名称，保留目录、任务和可见性。" :
-            "Only the display name changes on this computer. Folders, tasks and visibility stay the same.",
-            redact(path), redact(target.displayName) + " → " + redact(displayName)].join("\n")
+          generation: context.generation, tool, assertCurrent: check, title,
+          summary: [detail, redact(path), redact(target.displayName) + (tool === "rename_project" ? " → " + redact(displayName) : "")].join("\n")
         }, current);
       }
       check();
       return await run(target.id, async () => {
         check();
+        if (approved && tool === "create_project") {
+          if (await realpath(path).catch(() => undefined) !== path || !(await stat(path).catch(() => undefined))?.isDirectory()) throw changed();
+          check();
+        }
         let committed: bigint | undefined;
+        const archivedAt = tool === "remove_project" ? Date.now() : undefined;
         const execution = store.runAuthorizedOperation<Receipt>(connection.id, connection.authKeyDigest, operation, () => {
           check();
           if (!approved) return { approved: false };
           if (capture(store, path).stamp !== before.stamp) throw changed();
+          if (tool !== "rename_project") {
+            for (const row of before.rows) {
+              if (tool === "create_project" && row !== before.root && !hiddenWithProject(row)) continue;
+              const next = projectVisibilityMetadata(row, archivedAt);
+              if (!next) continue;
+              const updated = store.upsertTarget(row.descriptor, next);
+              if (row.descriptor.id === context.targetId) committed = updated.revision;
+            }
+            return tool === "remove_project" ? { approved: true, working_dir: path, removed: true }
+              : { approved: true, working_dir: path, device: "local", project_path: path, project_key: "local:" + path };
+          }
           if (target.displayName !== displayName) {
             committed = store.upsertTarget({ ...target, displayName }, before.root.metadata).revision;
           }
           return { approved: true, working_dir: path, alias };
         });
         if (!execution.value.approved) throw denied();
-        if (committed !== undefined) {
+        if (committed !== undefined && tool === "rename_project") {
           publish(projectIdentity(before.root), path, displayName);
           if (target.id === context.targetId) context.acceptProjectRename?.(committed, displayName);
-        }
+        } else if (committed !== undefined) context.acceptProjectVisibility?.(committed, archivedAt);
         return { ...execution.value, operation_id: id, replayed: execution.replayed };
       });
     } finally { detach(); this.#pending.delete(id); }

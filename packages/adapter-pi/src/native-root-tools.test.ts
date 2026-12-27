@@ -7,7 +7,7 @@ describe("native root tool admission", () => {
   it("requests a parent proof only for the specified remote session actions, including serialized arguments", () => {
     const { requiresNativeRoot: _, ...shared } = tool;
     const mint = vi.fn(() => "a".repeat(43)), root = {};
-    const registry = new PiNativeRootTools([{ ...shared, nativeRootActions: ["delete_session", "rename_project"],
+    const registry = new PiNativeRootTools([{ ...shared, nativeRootActions: ["delete_session", "rename_project", "remove_project", "create_project"],
       nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models", "list_projects"] }], mint);
     const start = { type: "tool_execution_start", toolCallId: "native-1", toolName: shared.runtimeName };
     for (const args of [
@@ -37,7 +37,9 @@ describe("native root tool admission", () => {
       { name: "send_to_session", args: { target_session_id: "peer::task" } },
       { name: " set_session_runtime ", args: JSON.stringify({ session_id: "peer::task", fast: false }) },
       { name: "delete_session", args: { session_id: "local-task" } },
-      { name: "rename_project", args: { working_dir: "/projects/one", name: "Public name" } }
+      { name: "rename_project", args: { working_dir: "/projects/one", name: "Public name" } },
+      { name: "remove_project", args: { working_dir: "/projects/one" } },
+      { name: "create_project", args: { working_dir: "/projects/one" } }
     ]) {
       registry.observe({ ...start, args }, root, () => true);
       expect(registry.request(event(), {})).toMatchObject({ cancelled: true });
@@ -45,7 +47,7 @@ describe("native root tool admission", () => {
       expect(mint).toHaveBeenLastCalledWith(expect.objectContaining({ arguments: args }));
       registry.observe({ ...start, type: "tool_execution_end" }, root, () => true);
     }
-    expect(mint).toHaveBeenCalledTimes(12);
+    expect(mint).toHaveBeenCalledTimes(14);
   });
 
   it("only attributes the designated nested action to a parent ToolStart with its full original arguments", () => {

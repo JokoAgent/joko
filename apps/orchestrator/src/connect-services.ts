@@ -603,7 +603,7 @@ import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.
 import { matchesRemoteWorktreeTargetRevision, recordSshWorktreeDisplayRename } from "./ssh-worktree-rename-authority.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { PeerDeletionAuthority } from "./history-operation-authority.js";
-import { HelperProjectRename } from "./session-helper-project-rename.js";
+import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
 import {
@@ -1681,7 +1681,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
   }
   scheduleDeletionRetryDisposed.delete(application.store);
   sessionLifecycleRetryDisposed.delete(application.store);
-  application.attachHelperProjectRename?.(new HelperProjectRename({
+  application.attachHelperProjectChanges?.(new HelperProjectChanges({
     store: dependencies.store,
     run: (id, task) => dependencies.targetWorkspaceRuntime.run(id, task),
     approve: (request, signal) => dependencies.sessionHost.requestOwnerToolApproval(request, signal),
