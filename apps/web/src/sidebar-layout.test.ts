@@ -130,6 +130,19 @@ describe("owner-scoped sidebar layout", () => {
     expect(sidebarOwnerLayoutFor(restored, "second")).toEqual(DEFAULT_SIDEBAR_OWNER_LAYOUT);
   });
 
+  it("stores separate creator and derived task choices without retaining labels or malformed owners", () => {
+    const original = { profileScope: "original", partnerId: "same" }, other = { ...original, profileScope: "other" };
+    const invalid = { ...original, profileScope: "bad\nowner" };
+    const restored = normalizeSidebarOwnerLayouts({ first: { hideTaskCreated: true, creators: [original, { ...original, name: "private" }, invalid, other],
+      inboxSourceFilters: { creators: "none", hideTaskCreated: "true" } }, second: { creators: [invalid] } });
+    const layout = sidebarOwnerLayoutFor(restored, "first");
+    expect(layout.creators).toEqual([original, other]);
+    expect(layout.hideTaskCreated).toBe(true);
+    expect(layout.inboxSourceFilters?.creators).toBe("none");
+    expect(layout.inboxSourceFilters?.hideTaskCreated).toBeUndefined();
+    expect(sidebarOwnerLayoutFor(restored, "second").creators).toBeUndefined();
+  });
+
   it("rejects malformed persisted values and bounds opaque identity arrays", () => {
     const restored = normalizeSidebarOwnerLayouts({
       owner: {

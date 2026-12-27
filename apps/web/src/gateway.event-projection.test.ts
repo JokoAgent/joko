@@ -2954,6 +2954,22 @@ describe("incremental event projection", () => {
     ]);
   });
 
+  it("retires the original creator on a same-generation change and projects current group ownership", () => {
+    const task = { sessionId: "child", backendId: "backend", targetId: "target", location: serviceNodeLocation,
+      nativeBinding: { backendId: "backend", opaqueReference: "native", runtimeGeneration: 7n } };
+    const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n },
+      sessions: [{ ...task, listOrigin: { createdByTask: true, partnerId: "partner" } }] });
+    expect(mapSnapshot(raw).sessions[0]?.listOrigin).toMatchObject({ createdByTask: true, partnerId: "partner" });
+    for (const listOrigin of [{ createdByTask: true, groupAssistant: true, partnerRoutine: false }, undefined]) {
+      const event = create(EventSchema, { eventId: "change", cursor: { generation: 1n, sequence: 1n },
+        identity: { sessionId: task.sessionId, generation: 7n },
+        payload: { kind: { case: "sessionChanged", value: { session: { ...task, listOrigin } } } } });
+      const next = projectSnapshotEvent(raw, mapSnapshot(raw), event);
+      expect(next.snapshot.sessions[0]?.listOrigin).toEqual(listOrigin);
+      expect(mapSnapshot(next.rawSnapshot).sessions[0]?.listOrigin).toEqual(listOrigin);
+    }
+  });
+
   it("revokes history rewind on SessionChanged without changing the runtime generation", () => {
     const task = { sessionId: "session-1", backendId: "backend-1", targetId: "target-1", location: serviceNodeLocation,
       nativeBinding: { backendId: "backend-1", opaqueReference: "native", runtimeGeneration: 7n } };

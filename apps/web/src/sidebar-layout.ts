@@ -1,5 +1,5 @@
 import { Code } from "@connectrpc/connect";
-import { matchesTaskListStatus, taskInboxSections, type TaskInboxSection } from "@joko/contracts";
+import { matchesTaskListStatus, normalizeTaskCreatorFilter, taskInboxSections, type TaskCreatorFilter, type TaskInboxSection } from "@joko/contracts";
 import type { InteractionView, SessionView, TargetView, TimelineHistoryCursorView } from "./model.js";
 
 export type SidebarGroupBy = "project" | "flat";
@@ -51,6 +51,8 @@ export interface SidebarListSourceFilters {
   readonly taskSource?: SidebarTaskSource | undefined;
   readonly hideScheduledTasks?: boolean;
   readonly hideMessagingTasks?: boolean;
+  readonly hideTaskCreated?: boolean;
+  readonly creators?: TaskCreatorFilter | undefined;
 }
 
 /** Orders and collapse state are data-owner scoped. IDs are opaque service
@@ -310,11 +312,14 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
 
 function normalizeSidebarListSourceFilters(record: Record<string, unknown>): SidebarListSourceFilters {
   const taskSource = normalizeSidebarTaskSource(record["taskSource"]);
+  const creators = normalizeTaskCreatorFilter(record["creators"]);
   return {
     projectFilter: normalizeSidebarProjectFilter(record["projectFilter"]),
     ...(taskSource === undefined ? {} : { taskSource }),
     ...(record["hideScheduledTasks"] === true ? { hideScheduledTasks: true } : {}),
-    ...(record["hideMessagingTasks"] === true ? { hideMessagingTasks: true } : {})
+    ...(record["hideMessagingTasks"] === true ? { hideMessagingTasks: true } : {}),
+    ...(record["hideTaskCreated"] === true ? { hideTaskCreated: true } : {}),
+    ...(creators === undefined ? {} : { creators })
   };
 }
 
@@ -408,7 +413,7 @@ export function toggleSidebarProjectFilter(
 
 export function sidebarContentFilterCount(layout: Pick<
   SidebarLayout,
-  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource" | "hideScheduledTasks" | "hideMessagingTasks"
+  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource" | "hideScheduledTasks" | "hideMessagingTasks" | "hideTaskCreated" | "creators"
 >): number {
   return Number(layout.status !== "active")
     + Number(layout.backendId !== "all")
@@ -416,7 +421,9 @@ export function sidebarContentFilterCount(layout: Pick<
     + Number(layout.projectFilter !== "all")
     + Number(layout.taskSource !== undefined)
     + Number(layout.hideScheduledTasks === true)
-    + Number(layout.hideMessagingTasks === true);
+    + Number(layout.hideMessagingTasks === true)
+    + Number(layout.hideTaskCreated === true)
+    + Number(layout.creators !== undefined);
 }
 
 export function filterSidebarSessions(

@@ -1638,6 +1638,12 @@ export interface SessionView {
   /** Empty ids identify ordinary tasks; absence means the node did not disclose a source. */
   readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
   readonly messagingOrigin?: boolean;
+  readonly listOrigin?: {
+    readonly createdByTask: boolean;
+    readonly partnerId?: string;
+    readonly groupAssistant: boolean;
+    readonly partnerRoutine: boolean;
+  };
   readonly composerDraftSync?: boolean;
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
   readonly collaborationWorker?: boolean;

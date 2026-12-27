@@ -12,6 +12,7 @@ import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
 import { machineCacheFromSnapshot, remoteMachineProfileKey } from "../machine-federation.js";
 import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type SessionTitleSuggestionView, type SessionView } from "../model.js";
+import { savedConnectionProfileKey } from "../connection-owner.js";
 import { partnerSourceKey } from "../partner-sources.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
@@ -1561,6 +1562,87 @@ describe("Sidebar organizer display controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
     expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("QuartzPlugin");
     expect(view.container.querySelector(".sidebar-main-view [data-session-id='session']")).toBeNull();
+  });
+
+  it("filters creators by the original computer and excludes nested group assistants without hiding ordinary tasks", async () => {
+    const active = activeProfileMachineControl("local");
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const partner = { id: "same-partner", revision: 3n, displayName: "Ada", description: "",
+      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
+    const origin = { createdByTask: true, partnerId: partner.id, groupAssistant: false, partnerRoutine: false };
+    const tasks = [{ ...session(), id: "owned", listOrigin: origin }, { ...session(), id: "plain" },
+      { ...session(), id: "group", listOrigin: { ...origin, partnerId: undefined, groupAssistant: true } }];
+    const snapshot = { ...scheduleSnapshot(tasks), generation: 1n, revision: 1n };
+    const machineControl = { ...active, profiles: [...active.profiles, peer], caches: [machineCacheFromSnapshot(peer, snapshot)],
+      presenceByProfile: { local: "current", peer: "online" } as const, liveProjectSources: [{ profile: peer, snapshot, epoch: 1 }] };
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: active.activeProfile,
+      profiles: machineControl.profiles, route: { kind: "session" }, snapshot, partnerSources: machineControl.profiles.map(profile => ({
+        key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 1, status: "online", rows: [partner]
+      })) } } as unknown as AppController;
+    const onSidebarOwnerLayoutChange = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot, partnerController: controller, machineControl, onSidebarOwnerLayoutChange
+    });
+    const row = (id: string, remote = false) => view.container.querySelector(
+      (remote ? ".remote-machine-session-sections" : ".sidebar-main-view") + ' [data-session-id="' + id + '"]');
+    expect(row("owned")).toBeTruthy();
+    expect(row("owned", true)).toBeTruthy();
+    const organizer = await openOrganizer(view.container);
+    await act(async () => buttonWithText(organizer, "nav.filters").click());
+    const filters = required(document.querySelector<HTMLElement>('.sidebar-list-settings__submenu[aria-label="nav.filters"]'));
+    await act(async () => buttonWithText(filters, "nav.taskCreators").click());
+    const creators = required(document.querySelector<HTMLElement>('.sidebar-list-settings__submenu[aria-label="nav.taskCreators"]'));
+    await act(async () => buttonWithText(creators, "Ada · Studio").click());
+    const selected = { profileScope: savedConnectionProfileKey(peer), partnerId: partner.id };
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ creators: [selected] });
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, creators: [selected] } });
+    expect(row("owned")).toBeNull();
+    expect(row("owned", true)).toBeTruthy();
+    expect(row("plain", true)).toBeNull();
+    expect(row("group", true)).toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, liveProjectSources: [] });
+    expect(row("owned", true)).toBeNull();
+    await view.rerenderMachineControl(machineControl);
+    await act(async () => buttonWithText(creators, "nav.noTaskCreators").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ creators: "none" });
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, creators: "none" } });
+    for (const remote of [false, true]) {
+      expect(row("owned", remote)).toBeNull();
+      expect(row("group", remote)).toBeNull();
+      expect(row("plain", remote)).toBeTruthy();
+    }
+    await act(async () => buttonWithText(filters, "nav.searchFilterReset").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ projectFilter: "all", taskSource: undefined, creators: undefined });
+  });
+
+  it("keeps waiting, failed and live input requests when hiding task-created rows and filters inbox independently", async () => {
+    const origin = { createdByTask: true, groupAssistant: false, partnerRoutine: false };
+    const child = { ...session(), id: "child", generation: 2n, listOrigin: origin };
+    const tasks = [child, { ...child, id: "waiting", state: "waiting" as const },
+      { ...child, id: "error", state: "error" as const }, { ...child, id: "handoff" },
+      { ...child, id: "stale" }, { ...session(), id: "plain" },
+      { ...session(), id: "routine", listOrigin: { ...origin, partnerId: "partner", createdByTask: false, partnerRoutine: true } }];
+    const snapshot = { ...scheduleSnapshot(tasks), inputHandoffs: [
+      { sessionId: "handoff", generation: 2, requestId: "input", stepNumber: 1 },
+      { sessionId: "stale", generation: 1, requestId: "old", stepNumber: 1 }
+    ] };
+    const onSidebarOwnerLayoutChange = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, onSidebarOwnerLayoutChange });
+    const row = (id: string) => view.container.querySelector('.sidebar-main-view [data-session-id="' + id + '"]');
+    expect(row("child")).toBeTruthy();
+    const organizer = await openOrganizer(view.container);
+    await act(async () => buttonWithText(organizer, "nav.filters").click());
+    const filters = required(document.querySelector<HTMLElement>('.sidebar-list-settings__submenu[aria-label="nav.filters"]'));
+    await act(async () => buttonWithText(filters, "nav.hideTaskCreated").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ hideTaskCreated: true });
+    const layout = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, hideTaskCreated: true, hideScheduledTasks: true };
+    await view.rerenderOwnerLayouts({ owner: layout });
+    for (const id of ["child", "stale", "routine"]) expect(row(id), id).toBeNull();
+    for (const id of ["waiting", "error", "handoff", "plain"]) expect(row(id), id).toBeTruthy();
+    await view.rerender({ ...DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, listMode: "inbox" });
+    expect(buttonWithText(filters, "nav.hideTaskCreated").getAttribute("aria-checked")).toBe("false");
+    await act(async () => buttonWithText(filters, "nav.hideTaskCreated").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ inboxSourceFilters: { hideTaskCreated: true } });
   });
 
   it("scopes plugin installations to their original nodes and hides proven messaging tasks", async () => {

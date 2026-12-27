@@ -7,6 +7,9 @@ import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js"
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { savedConnectionProfileKey } from "../connection-owner.js";
+import { partnerSourceKey } from "../partner-sources.js";
+import { matchesTaskCreator, taskCreatorKey, toggleTaskCreator, type TaskCreator, type TaskCreatorFilter } from "@joko/contracts";
 import { matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
 import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
 import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-task-inbox.js";
@@ -615,6 +618,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const [remoteSnoozeKey, setRemoteSnoozeKey] = useState<{ readonly owner: string | undefined; readonly row: string }>();
   const listLayout: SidebarLayout = inboxMode ? { ...sidebarLayout, status: "active",
     backendId: "all", lastActivity: "all", projectFilter: "all", taskSource: undefined, hideEmptyProjects: false, hideScheduledTasks: false, hideMessagingTasks: false,
+    hideTaskCreated: false, creators: undefined,
     ...sidebarLayout.inboxDisplayFilters, ...sidebarLayout.inboxSourceFilters } : sidebarLayout;
   const updateListDisplayFilters = (patch: Partial<SidebarListDisplayFilters>): void => {
     props.onSidebarDisplayPreferencesChange(inboxMode ? { inboxDisplayFilters: patch } : patch);
@@ -748,7 +752,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     props.onNotice?.(message);
   }, [props.onNotice]);
   const searchSessions = useMemo(() => sessionsForSidebarStatus(snapshot.sessions, "all", "search"), [snapshot.sessions]);
-  const navigationSessions = useMemo(() => searchSessions.filter(session => !session.collaborationWorker), [searchSessions]);
+  const navigationSessions = useMemo(() => searchSessions.filter(session => matchesTaskListStatus(session, "all", "list")), [searchSessions]);
   const localSearchProjectIds = useMemo(() => typeof messageSearchProjects === "string" ? "all" as const : messageSearchProjects
     .filter((project) => project.profileKey === localSearchProfileKey).map((project) => project.projectId), [localSearchProfileKey, messageSearchProjects]);
   // Navigation membership can change independently of the execution target.
@@ -759,15 +763,23 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     .filter((session) => session.projectId !== undefined && localSearchProjectIds.includes(session.projectId))
     .map((session) => session.id).sort());
   const searchCurrentProject = pinnedSearchIds ? pinnedSearchIds.size > 0 : localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
-  const { taskSource, hideScheduledTasks, hideMessagingTasks } = sidebarLayout;
-  const sourceFilters = useMemo<SidebarSourceFilters>(() => ({ taskSource, hideScheduledTasks, hideMessagingTasks }), [taskSource, hideScheduledTasks, hideMessagingTasks]);
-  const sourceFiltered = taskSource !== undefined || hideScheduledTasks === true || hideMessagingTasks === true;
+  const awaitingSessionIds = useMemo(
+    () => liveAwaitingSessionIds(snapshot),
+    [snapshot.sessions, snapshot.interactions, snapshot.inputHandoffs]
+  );
+  const { taskSource, hideScheduledTasks, hideMessagingTasks, hideTaskCreated, creators } = sidebarLayout;
+  const sourceFilters = useMemo<SidebarSourceFilters>(() => ({ taskSource, hideScheduledTasks, hideMessagingTasks, hideTaskCreated, creators }),
+    [taskSource, hideScheduledTasks, hideMessagingTasks, hideTaskCreated, creators]);
+  const sourceFiltered = taskSource !== undefined || hideScheduledTasks === true || hideMessagingTasks === true
+    || hideTaskCreated === true || creators !== undefined;
+  const localProfile = props.machineControl?.activeProfile ?? props.partnerController?.state.activeProfile;
+  const localCreatorScope = localProfile && savedConnectionProfileKey(localProfile);
   const listSessions = useMemo(() => {
     if (!currentMachineIncluded) return [];
     const candidates = sessionsForSidebarStatus(snapshot.sessions, sidebarLayout.status);
     const profileScope = JSON.stringify(localSearchProfileKey);
-    return sourceFiltered ? candidates.filter(session => matchesListSource(session, sourceFilters, profileScope)) : candidates;
-  }, [currentMachineIncluded, localSearchProfileKey, sidebarLayout.status, snapshot.sessions, sourceFiltered, sourceFilters]);
+    return sourceFiltered ? candidates.filter(session => matchesListSource(session, sourceFilters, profileScope, localCreatorScope, awaitingSessionIds)) : candidates;
+  }, [awaitingSessionIds, currentMachineIncluded, localCreatorScope, localSearchProfileKey, sidebarLayout.status, snapshot.sessions, sourceFiltered, sourceFilters]);
   const allRemoteMachineCaches = useMemo(() => props.machineControl === undefined ? [] : selectedRemoteMachineCaches(
     props.machineControl.caches,
     props.machineControl.activeProfile.id,
@@ -899,7 +911,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const inboxGroups = new Map<TaskInboxSection, SidebarInboxEntry[]>(taskInboxSections.map(section => [section, []]));
   if (inboxMode) {
     const filteredLocal = new Set(currentMachineIncluded ? filterSidebarSessions(inboxSessions, listLayout, Date.now(), hiddenProjectIds)
-      .filter(session => matchesListSource(session, listLayout, JSON.stringify(localSearchProfileKey))).map(session => session.id) : []);
+      .filter(session => matchesListSource(session, listLayout, JSON.stringify(localSearchProfileKey), localCreatorScope, awaitingSessionIds)).map(session => session.id) : []);
     const inboxEntries: readonly SidebarInboxEntry[] = [
       ...localInboxSources.filter(source => filteredLocal.has(source.session.id)).map(source => ({ kind: "local" as const, source })),
       ...inboxRemoteEntries
@@ -935,10 +947,6 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     attentionVisibilityStateRef.current,
     snapshot.sessions,
     sidebarMonotonicNowMs()
-  );
-  const awaitingSessionIds = useMemo(
-    () => liveAwaitingSessionIds(snapshot),
-    [snapshot.sessions, snapshot.interactions, snapshot.inputHandoffs]
   );
   const priorityCaptureContext = {
     visibleDoneAttentionKeys: attentionVisibility.visibleAttentionKeys,
@@ -1189,7 +1197,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       (pinnedRank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (pinnedRank.get(right.id) ?? Number.MAX_SAFE_INTEGER));
   }, [allPinnedSessionEntries, currentMachineIncluded, hideEmptyProjects, navigationSessions, pinnedProjectTargets, pinnedRank, priorityContext, remoteMachineCaches, sidebarLayout.sortBy]);
   const partnerNavigation = useSidebarPartners(props.partnerController, props.open && props.mode === "expanded"
-    && !inboxMode && !normalizedQuery && !showArchived, navigationSessions, machineSelection);
+    && !inboxMode && !normalizedQuery && !showArchived, navigationSessions, machineSelection,
+    sourceFiltered ? (profile, source) => {
+      const pluginScope = JSON.stringify(profile.id === localProfile?.id ? localSearchProfileKey : remoteMachineProfileKey(profile));
+      const scope = savedConnectionProfileKey(profile), waiting = liveAwaitingSessionIds(source);
+      return session => matchesListSource(session, sourceFilters, pluginScope, scope, waiting);
+    } : undefined);
   const nestedPartnerIds = new Set(partnerNavigation.selected?.local ? partnerNavigation.displayed.map(({ session }) => session.id) : []);
   const remotePartnerProfile = partnerNavigation.selected?.local === false ? partnerNavigation.selected.profile : undefined;
   const remotePartnerGeneration = partnerNavigation.remoteGeneration?.toString();
@@ -2661,6 +2674,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           backends={snapshot.backends}
           sessions={navigationSessions}
           pluginInstallations={searchSources}
+          creatorChoices={sidebarCreatorChoices(props.partnerController, machineSelection)}
           activeContentFilterCount={activeContentFilterCount}
           deviceGroupingAvailable={remoteMachineCaches.length > 0}
           deviceStripAvailable={(props.machineControl?.profiles.length ?? 0) > 1}
@@ -2685,6 +2699,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           onHideEmptyProjectsChange={canHideEmptyProjects ? (hideEmptyProjects) => updateListDisplayFilters({ hideEmptyProjects }) : undefined}
           onHideScheduledTasksChange={(hideScheduledTasks) => updateListSourceFilters({ hideScheduledTasks })}
           onHideMessagingTasksChange={(hideMessagingTasks) => updateListSourceFilters({ hideMessagingTasks })}
+          onHideTaskCreatedChange={(hideTaskCreated) => updateListSourceFilters({ hideTaskCreated })}
+          onCreatorsChange={(creators) => updateListSourceFilters({ creators })}
           onBackendChange={(backendId) => updateListDisplayFilters({ backendId })}
           onLastActivityChange={(lastActivity) => updateListDisplayFilters({ lastActivity })}
           onResetContentFilters={() => {
@@ -2693,7 +2709,9 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             else props.onSidebarDisplayPreferencesChange({ status: "active", ...defaults });
             updateListSourceFilters({ projectFilter: "all", taskSource: undefined,
               ...(listLayout.hideScheduledTasks ? { hideScheduledTasks: false } : {}),
-              ...(listLayout.hideMessagingTasks ? { hideMessagingTasks: false } : {}) });
+              ...(listLayout.hideMessagingTasks ? { hideMessagingTasks: false } : {}),
+              ...(listLayout.hideTaskCreated ? { hideTaskCreated: false } : {}),
+              ...(listLayout.creators !== undefined ? { creators: undefined } : {}) });
           }}
           onLocateCurrentTask={locateCurrentTask}
           onToggleAllGroups={toggleAllVisibleGroups}
@@ -3333,11 +3351,34 @@ function sidebarRemoteSearchScopes(
   });
 }
 
-type SidebarSourceFilters = Pick<SidebarLayout, "taskSource" | "hideScheduledTasks" | "hideMessagingTasks">;
+type SidebarSourceFilters = Pick<SidebarLayout, "taskSource" | "hideScheduledTasks" | "hideMessagingTasks" | "hideTaskCreated" | "creators">;
+interface CreatorChoice { readonly creator: TaskCreator; readonly label: string }
 
-function matchesListSource(session: SessionView, filters: SidebarSourceFilters, profileScope: string): boolean {
-  if (filters.hideScheduledTasks && session.automationOrigin?.kind === "scheduler" && session.automationOrigin.scheduleId.trim() !== ""
+function sidebarCreatorChoices(controller: AppController | undefined, selection: MachineSelection = "all"): CreatorChoice[] {
+  const state = controller?.state;
+  if (!state?.activeProfile || state.connectionState !== "connected") return [];
+  const profiles = new Map((state.profiles ?? []).map(profile => [partnerSourceKey(profile), profile]));
+  profiles.set(partnerSourceKey(state.activeProfile), state.activeProfile);
+  return (state.partnerSources ?? []).flatMap(source => {
+    const profile = profiles.get(source.key);
+    if (!profile || profile.id !== source.profileId || source.status !== "online"
+      || selection !== "all" && !selection.includes(profile.id)) return [];
+    const profileScope = savedConnectionProfileKey(profile);
+    return source.rows.filter(row => row.initializationState === "ready" && (row.lifecycle === "active" || row.lifecycle === "paused"))
+      .map(row => ({ creator: { profileScope, partnerId: row.id }, label: row.displayName + " · " + profile.name }));
+  });
+}
+
+function matchesListSource(session: SessionView, filters: SidebarSourceFilters, profileScope: string,
+  creatorScope: string | undefined, awaiting: ReadonlySet<string>): boolean {
+  if (filters.hideScheduledTasks && (session.listOrigin?.partnerRoutine
+    || session.automationOrigin?.kind === "scheduler" && session.automationOrigin.scheduleId.trim() !== "")
     || filters.hideMessagingTasks && session.messagingOrigin === true) return false;
+  if (filters.hideTaskCreated && session.listOrigin?.createdByTask) {
+    const status = sidebarSessionIndicatorState(session, { awaitingSessionIds: awaiting });
+    if (status !== "error" && status !== "awaiting" && session.state !== "waiting" && session.state !== "error") return false;
+  }
+  if (!matchesTaskCreator(filters.creators, creatorScope, session.listOrigin)) return false;
   const source = filters.taskSource;
   if (typeof source !== "object") return matchesSearchTaskSource(session, source);
   const original = session.taskSource;
@@ -3353,12 +3394,14 @@ function remoteListSourceMatcher(
 ): (row: MachineSessionCacheView) => boolean {
   // A positive source selection needs proof. Hiding scheduled tasks alone
   // subtracts only a proven match, leaving unclassified/offline rows alone.
-  const keepUnknown = filters.taskSource === undefined;
+  const keepUnknown = filters.taskSource === undefined && (filters.creators === undefined || filters.creators === "none");
   if (!live || cache.profileId !== live.profile.id || cache.serverId !== live.profile.serverId || cache.origin !== live.profile.origin
     || cache.deviceId !== live.profile.deviceId || cache.cursor?.generation !== live.snapshot.generation.toString()) return () => keepUnknown;
   const projects = new Set(live.snapshot.targets.filter(target => !target.archived).map(target => target.id));
   const sessions = new Map(live.snapshot.sessions.map(session => [session.id, session] as const));
   const profileScope = JSON.stringify(remoteMachineProfileKey(live.profile));
+  const creatorScope = savedConnectionProfileKey(live.profile);
+  const awaiting = liveAwaitingSessionIds(live.snapshot);
   return row => {
     const session = sessions.get(row.id);
     if (!session || row.archived !== session.archived || row.pinned !== session.pinned
@@ -3366,7 +3409,7 @@ function remoteListSourceMatcher(
       || (row.inbox && (row.inbox.targetId !== session.targetId || row.inbox.generation !== session.generation.toString()))) return keepUnknown;
     const projectId = session.projectId !== undefined && projects.has(session.projectId) ? session.projectId : undefined;
     if (row.project !== undefined && row.project?.id !== projectId) return keepUnknown;
-    return !session.hidden && !session.derivationOrigin?.sideChat && matchesListSource(session, filters, profileScope);
+    return !session.hidden && !session.derivationOrigin?.sideChat && matchesListSource(session, filters, profileScope, creatorScope, awaiting);
   };
 }
 
@@ -4830,7 +4873,7 @@ type SidebarListMenuAnchor =
   | { readonly kind: "point"; readonly x: number; readonly y: number };
 
 type SidebarSettingsSubmenuKind = "filters" | "taskInfo";
-type SidebarSettingsFilterMenuKind = "status" | "projects" | "source" | "backend" | "lastActivity";
+type SidebarSettingsFilterMenuKind = "status" | "projects" | "source" | "creators" | "backend" | "lastActivity";
 
 interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly kind: TKind;
@@ -4839,7 +4882,7 @@ interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly y: number;
 }
 
-function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideEmptyProjectsChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onBackendChange, onLastActivityChange, onResetContentFilters, onLocateCurrentTask, onToggleAllGroups, onSessionInfoFieldToggle }: {
+function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, pluginInstallations, creatorChoices, activeContentFilterCount, deviceGroupingAvailable, deviceStripAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onListModeChange, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onShowDeviceStripChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onHideEmptyProjectsChange, onHideScheduledTasksChange, onHideMessagingTasksChange, onHideTaskCreatedChange, onCreatorsChange, onBackendChange, onLastActivityChange, onResetContentFilters, onLocateCurrentTask, onToggleAllGroups, onSessionInfoFieldToggle }: {
   readonly layout: SidebarLayout;
   readonly targets: readonly TargetView[];
   readonly hiddenProjectIds: ReadonlySet<string>;
@@ -4868,6 +4911,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly onHideEmptyProjectsChange?: (hide: boolean) => void;
   readonly onHideScheduledTasksChange: (hide: boolean) => void;
   readonly onHideMessagingTasksChange: (hide: boolean) => void;
+  readonly onHideTaskCreatedChange: (hide: boolean) => void;
+  readonly onCreatorsChange: (value: TaskCreatorFilter | undefined) => void;
+  readonly creatorChoices: readonly CreatorChoice[];
   readonly onBackendChange: (backendId: string) => void;
   readonly onLastActivityChange: (lastActivity: SidebarLayout["lastActivity"]) => void;
   readonly onResetContentFilters: () => void;
@@ -5044,6 +5090,16 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
     ? t("nav.searchProjectsAll")
     : t("nav.searchProjectsSelected", { count: layout.projectFilter.length });
   const sourceLabels = { all: t("nav.searchSourceAll"), ordinary: t("nav.searchSourceOrdinary"), plugins: t("nav.searchSourcePlugins") };
+  const selectedCreators = layout.creators === "none" ? [] : layout.creators ?? [];
+  const selectedCreatorKeys = new Set(selectedCreators.map(taskCreatorKey));
+  const availableCreators = new Map(creatorChoices.map(choice => [taskCreatorKey(choice.creator), choice]));
+  for (const creator of selectedCreators) {
+    const key = taskCreatorKey(creator);
+    if (!availableCreators.has(key)) availableCreators.set(key, { creator,
+      label: t("nav.taskCreatorUnavailable", { id: creator.partnerId.slice(0, 8) }) });
+  }
+  const creatorsSummary = layout.creators === "none" ? t("nav.noTaskCreators") : layout.creators === undefined
+    ? t("nav.allTaskCreators") : t("nav.taskCreatorsSelected", { count: selectedCreators.length });
   const selectedSource = layout.taskSource ?? "all";
   const selectedPlugins = typeof selectedSource === "string" ? [] : selectedSource;
   const selectedPluginKeys = new Set(selectedPlugins.map(pluginInstanceKey));
@@ -5237,6 +5293,14 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           }}>
             <Boxes className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.searchSource")}</span><small>{sourceSummary}</small><ChevronRight aria-hidden="true" />
           </button>
+          <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "creators"}
+            onClick={(event) => openFilterMenu("creators", event.currentTarget)} onKeyDown={(event) => {
+              if (event.key !== "ArrowRight") return;
+              event.preventDefault();
+              openFilterMenu("creators", event.currentTarget);
+            }}>
+            <Bot className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.taskCreators")}</span><small>{creatorsSummary}</small><ChevronRight aria-hidden="true" />
+          </button>
           <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "backend"} onClick={(event) => openFilterMenu("backend", event.currentTarget)} onKeyDown={(event) => {
             if (event.key !== "ArrowRight") return;
             event.preventDefault();
@@ -5260,6 +5324,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           <button type="button" role="menuitemcheckbox" aria-checked={layout.hideMessagingTasks === true} onClick={() => onHideMessagingTasksChange(!layout.hideMessagingTasks)}>
             <MessageSquare className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.hideMessagingTasks")}</span>{layout.hideMessagingTasks && <Check aria-hidden="true" />}
           </button>
+          <button type="button" role="menuitemcheckbox" aria-checked={layout.hideTaskCreated === true} onClick={() => onHideTaskCreatedChange(!layout.hideTaskCreated)}>
+            <GitBranch className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.hideTaskCreated")}</span>{layout.hideTaskCreated && <Check aria-hidden="true" />}
+          </button>
           <hr />
           <button type="button" role="menuitem" disabled={activeContentFilterCount === 0} onClick={onResetContentFilters}><span>{t("nav.searchFilterReset")}</span></button>
         </> : <>
@@ -5279,6 +5346,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
             ? "nav.searchProjects"
             : filterMenu.kind === "backend"
               ? "nav.searchAgent"
+              : filterMenu.kind === "creators" ? "nav.taskCreators"
               : filterMenu.kind === "source" ? "nav.searchSource" : "nav.searchLastActivity")}
         style={{ left: filterMenu.x, top: filterMenu.y }}
         onKeyDown={onSubmenuKeyDown}
@@ -5294,6 +5362,19 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           </button>
           {targets.map((target) => <button type="button" role="menuitemcheckbox" aria-checked={layout.projectFilter === "all" || layout.projectFilter.includes(target.id)} key={target.id} onClick={() => onProjectFilterToggle(target.id)}>
             <span>{target.name}</span><small>{sessions.filter((session) => session.projectId === target.id).length}</small>{(layout.projectFilter === "all" || layout.projectFilter.includes(target.id)) && <Check aria-hidden="true" />}
+          </button>)}
+        </>}
+        {filterMenu.kind === "creators" && <>
+          <button type="button" role="menuitemradio" aria-checked={layout.creators === undefined} onClick={() => onCreatorsChange(undefined)}>
+            <span>{t("nav.allTaskCreators")}</span>{layout.creators === undefined && <Check aria-hidden="true" />}
+          </button>
+          <button type="button" role="menuitemradio" aria-checked={layout.creators === "none"} onClick={() => onCreatorsChange("none")}>
+            <span>{t("nav.noTaskCreators")}</span>{layout.creators === "none" && <Check aria-hidden="true" />}
+          </button>
+          {availableCreators.size > 0 && <hr />}
+          {[...availableCreators].map(([key, { creator, label }]) => <button key={key} type="button" role="menuitemcheckbox"
+            aria-checked={selectedCreatorKeys.has(key)} onClick={() => onCreatorsChange(toggleTaskCreator(layout.creators, creator))}>
+            <span>{label}</span>{selectedCreatorKeys.has(key) && <Check aria-hidden="true" />}
           </button>)}
         </>}
         {filterMenu.kind === "source" && <>

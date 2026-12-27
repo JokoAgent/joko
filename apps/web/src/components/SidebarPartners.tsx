@@ -5,7 +5,7 @@ import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, r
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { MachineSelection } from "../machine-federation.js";
-import type { AppSnapshot, SessionView } from "../model.js";
+import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { webPartnerTasks } from "../task-inbox-sources.js";
 import { matchesPartnerSourceTask, partnerSourceKey } from "../partner-sources.js";
@@ -19,7 +19,8 @@ const COLLAPSED_TASKS = 4;
 const PARTNER_PREVIEW_LIMIT = 5;
 
 export function useSidebarPartners(controller: AppController | undefined, enabled: boolean, sessions: readonly SessionView[],
-  selection: MachineSelection = "all") {
+  selection: MachineSelection = "all",
+  sourceMatcher?: (profile: ConnectionProfile, snapshot: AppSnapshot) => (session: SessionView) => boolean) {
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   const foreground = usePartnerDocumentForeground();
@@ -100,15 +101,18 @@ export function useSidebarPartners(controller: AppController | undefined, enable
 
   const taskNow = useTaskSnoozeClock(key && page?.key === key ? page.remote?.sessions ?? sessions : []);
   const taskPairs = useMemo(() => {
-    if (!key || !page || page.key !== key) return [];
+    if (!key || !page || page.key !== key || !selected) return [];
     const snapshot = page.remote ?? (state?.snapshot && { ...state.snapshot, sessions });
+    if (!snapshot) return [];
+    const matchesSource = sourceMatcher?.(selected.profile, snapshot);
     const { sidebar, matched } = webPartnerTasks(page.rows, snapshot, taskNow);
     return sidebar.flatMap(row => {
       const session = matched.get(row);
-      if (!session || !matchesPartnerSourceTask(session, row)) return [];
+      if (!session || !matchesPartnerSourceTask(session, row)
+        || matchesSource && !matchesSource(session)) return [];
       return [{ row, session }];
     });
-  }, [key, page, sessions, state?.snapshot, taskNow]);
+  }, [key, sourceMatcher, page, selected?.profile, sessions, state?.snapshot, taskNow]);
   const displayed = expansion?.showAll ? taskPairs : taskPairs.slice(0, COLLAPSED_TASKS);
   const current = useRef({ key, displayed });
   current.current = { key, displayed };

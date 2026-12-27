@@ -7,6 +7,7 @@ export * from "./subscription-model-visibility.js";
 export * from "./paired-worker-options.js";
 export * from "./worker-dispatches.js";
 export * from "./worker-history.js";
+export * from "./task-list-filters.js";
 export * from "./provider-catalog-endpoint.js";
 export * from "./provider-interface-catalog.js";
 export * from "./session-context-budget.js";

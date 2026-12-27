@@ -18145,6 +18145,10 @@ function mapSession(
       extensionId: session.taskSource.extensionId, installationId: session.taskSource.installationId
     } }),
     ...(session.messagingOrigin === true ? { messagingOrigin: true } : {}),
+    ...(session.listOrigin && { listOrigin: {
+      createdByTask: session.listOrigin.createdByTask, partnerId: session.listOrigin.partnerId,
+      groupAssistant: session.listOrigin.groupAssistant, partnerRoutine: session.listOrigin.partnerRoutine
+    } }),
     ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
     ...(session.historyRewindAllowed === undefined ? {} : { historyRewindAllowed: session.historyRewindAllowed }),
     ...(session.localAppToolPolicy === LocalAppToolPolicy.NATIVE
