@@ -18,6 +18,7 @@ import { OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, nativeHandoffTaskTitle, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
+import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
@@ -66,6 +67,8 @@ const evidenceSteps = {
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
   "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "single-use-invitation-copy-and-revocation", "system-back-through-original-room-and-directory", "no-extra-run"] },
+  "read-group-html": { action: "group-attachment", assertions: ["original-paired-group-and-blobs", "inert-inline-and-paged-tails",
+    "source-toggle", "background-dismissal-and-reopen", "no-pixel-requests", "no-extra-run"] },
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger", "automatic-weekly-source", "two-computer-widget-consent"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
@@ -80,7 +83,7 @@ const evidenceSteps = {
     "private-note-original-name-and-home", "enabled-member-actions", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
-type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
+type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back" | "system-home";
 type WallpaperVisibility = 0 | 12 | 90;
 type WallpaperTheme = "light" | "dark";
 type WallpaperFrame = `wallpaper-${WallpaperTheme}-${WallpaperVisibility | "restored"}`;
@@ -102,6 +105,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
+  | "group-html-inline" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
@@ -147,6 +151,7 @@ type AndroidEvidence = {
     installedSha256?: string;
   };
   website?: { addressEntered: boolean; requestCount: number; requestsWithCredentials: number };
+  groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean };
   terminalReader?: { sha256: string; installedSha256: string; exactRow: boolean };
   steps: EvidenceStep[];
 };
@@ -1022,6 +1027,8 @@ async function runNativeScenario(): Promise<void> {
   };
 
   const deviceId = mobileDevices[0]!.id, connectionId = mobileConnections[0]!.id;
+  let photoGroups: ReturnType<typeof provisionNativeGroupPhotos> | undefined;
+  const groups = () => photoGroups ??= provisionNativeGroupPhotos(manager, profile.id);
   const proofs = [
     ["imported history", verifyImportedHistory],
     ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
@@ -1029,7 +1036,8 @@ async function runNativeScenario(): Promise<void> {
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
-    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id, connectionId)],
+    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, groups, connectionId)],
+    ["original group HTML", () => verifyAndroidGroupHtml(current, manager, groups, connectionId)],
     // Keep CONNECT-only builds isolated from direct loopback listeners.
     ...(connectionTransport === "http-connect" ? [] : [
       ["paired computer actions", () => verifyAndroidComputers(current, manager)] as const
@@ -1058,7 +1066,7 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
-        || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen")
+        || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "read-group-html")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1846,10 +1854,43 @@ async function selectAndroidFixturePhoto(): Promise<void> {
   await interaction("tap", () => tapNode(photo!));
 }
 
-async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string, connectionId: string): Promise<void> {
+type NativeGroupFixture = () => ReturnType<typeof provisionNativeGroupPhotos>;
+
+async function openAndroidLocalGroup(connectionProfileId: string, group: { id: string; name: string }): Promise<void> {
+  const m = partnerGroupMessages("en");
+  await returnToAndroidTasks();
+  // The offline creation exercise can leave a cached, disabled roster
+  // visible during reconnection. Its nested Text is still enabled on Android.
+  const original = `home.partners.group.${connectionProfileId}.${group.id}`;
+  let previousBounds: string | undefined, previousState: string | undefined;
+  const row = await waitFor(async () => {
+    const items = await nodes();
+    const matches = items.filter(entry => entry.resourceId === original);
+    const found = matches.length === 1 ? matches[0] : undefined;
+    const hasTitle = found && items.some(item => shows(item, group.name)
+      && item.bounds.x1 >= found.bounds.x1 && item.bounds.y1 >= found.bounds.y1
+      && item.bounds.x2 <= found.bounds.x2 && item.bounds.y2 <= found.bounds.y2);
+    const state = JSON.stringify({ phase: "android-home-group", rows: matches.length,
+      enabled: found?.enabled, clickable: found?.clickable, hasTitle, bounds: found?.bounds });
+    if (state !== previousState) { console.info(state); previousState = state; }
+    if (!found?.enabled || !found.clickable || !hasTitle || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {
+      previousBounds = undefined;
+      return undefined;
+    }
+    const bounds = JSON.stringify(found.bounds);
+    const stable = bounds === previousBounds;
+    previousBounds = bounds;
+    return stable ? found : undefined;
+  }, (found) => found !== undefined, `stable Home group row ${group.name}`, 35_000);
+  await interaction("tap", () => tapNode(row!));
+  await waitFor(nodes, items => items.some(item => item.enabled && item.clickable && shows(item, m.settings))
+    && items.some(item => shows(item, group.name)), "the original local group and its settings action", 25_000);
+}
+
+async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager: PairedClient, fixtureGroups: NativeGroupFixture, connectionId: string): Promise<void> {
   const { connection } = await manager.clients.connection.getConnection({ connectionId });
   if (!connection?.connectionProfileId || connection.connectionId !== connectionId) throw new Error("Missing the original phone pairing.");
-  const groups = await provisionNativeGroupPhotos(manager, backendId);
+  const groups = await fixtureGroups();
   const m = partnerGroupMessages("en");
   const runs = () => current.application.store.listRuns({}).map(run => run.descriptor.id).sort();
   const before = runs();
@@ -1859,33 +1900,7 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
     await beginStep(kind === "local" ? "update-local-group-photo" : "update-network-group-photo");
     expect(await group.summary()).toMatchObject({ name: group.name, supportsGroupAvatar: true });
     if (kind === "local") {
-      await returnToAndroidTasks();
-      // The offline creation exercise can leave a cached, disabled roster
-      // visible during reconnection. Its nested Text is still enabled on Android.
-      const original = `home.partners.group.${connection.connectionProfileId}.${group.id}`;
-      let previousBounds: string | undefined, previousState: string | undefined;
-      const row = await waitFor(async () => {
-        const items = await nodes();
-        const matches = items.filter(entry => entry.resourceId === original);
-        const found = matches.length === 1 ? matches[0] : undefined;
-        const hasTitle = found && items.some(item => shows(item, group.name)
-          && item.bounds.x1 >= found.bounds.x1 && item.bounds.y1 >= found.bounds.y1
-          && item.bounds.x2 <= found.bounds.x2 && item.bounds.y2 <= found.bounds.y2);
-        const state = JSON.stringify({ phase: "android-home-group", rows: matches.length,
-          enabled: found?.enabled, clickable: found?.clickable, hasTitle, bounds: found?.bounds });
-        if (state !== previousState) { console.info(state); previousState = state; }
-        if (!found?.enabled || !found.clickable || !hasTitle || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {
-          previousBounds = undefined;
-          return undefined;
-        }
-        const bounds = JSON.stringify(found.bounds);
-        const stable = bounds === previousBounds;
-        previousBounds = bounds;
-        return stable ? found : undefined;
-      }, (found) => found !== undefined, `stable Home group row ${group.name}`, 35_000);
-      await interaction("tap", () => tapNode(row!));
-      await waitFor(nodes, items => items.some(item => item.enabled && item.clickable && shows(item, m.settings))
-        && items.some(item => shows(item, group.name)), "the original local group and its settings action", 25_000);
+      await openAndroidLocalGroup(connection.connectionProfileId, group);
     } else {
       // The ordinary group settings return through their original group to the Partner directory.
       await tap(m.back);
@@ -1940,6 +1955,89 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
     expect(runs()).toEqual(before);
     await completeStep();
   }
+}
+
+async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: PairedClient,
+  fixtureGroups: NativeGroupFixture, connectionId: string): Promise<void> {
+  await beginStep("read-group-html");
+  const { connection } = await manager.clients.connection.getConnection({ connectionId });
+  if (!connection?.connectionProfileId || connection.connectionId !== connectionId) throw new Error("Missing the original phone pairing.");
+  const group = (await fixtureGroups()).local;
+  const runs = () => current.application.store.listRuns({}).map(run => run.descriptor.id).sort();
+  const before = runs();
+  const receipt: NonNullable<AndroidEvidence["groupHtml"]> = { files: [], pixelRequests: 0, sameProcess: false };
+  evidence!.groupHtml = receipt;
+  const pixels = createServer((_request, response) => { ++receipt.pixelRequests; response.writeHead(204).end(); });
+  await new Promise<void>((resolve, reject) => {
+    pixels.once("error", reject);
+    pixels.listen(0, "127.0.0.1", () => { pixels.removeListener("error", reject); resolve(); });
+  });
+  let pixelReverse: string | undefined;
+  try {
+    const address = pixels.address();
+    if (!address || typeof address === "string") throw new Error("Missing the local group image observer.");
+    const port = "tcp:" + address.port;
+    expect(port).not.toBe(reversedPort);
+    expect(port).not.toBe("tcp:" + new URL(current.baseUrl).port);
+    await adb("reverse", "--no-rebind", port, port);
+    pixelReverse = port;
+    expect((await adb("reverse", "--list")).split(/\r?\n/u).some(line => line.trim().endsWith(" " + port + " " + port))).toBe(true);
+    const { inline, paged, verify } = await provisionNativeGroupHtml(current.baseUrl, manager, group, address.port);
+    expect(inline.size).toBeLessThan(1024 * 1024);
+    expect(paged.size).toBeGreaterThan(2 * 1024 * 1024);
+    receipt.files = [inline, paged].map(({ name, size, sha256Hex }) => ({ name, size, sha256Hex }));
+
+    // The photo proof returns through the directory. After an independent
+    // failure the proof runner instead reopens the same saved profile on Home.
+    const back = (await nodes()).find(item => item.enabled && item.clickable && item.resourceId === "partnerDirectory.back");
+    if (back) await interaction("tap", () => tapNode(back));
+    await openAndroidLocalGroup(connection.connectionProfileId, group);
+    const open = async (name: string) => {
+      const attachment = await waitFor(async () => {
+        const items = await nodes();
+        if (!items.some(item => shows(item, group.name))) return undefined;
+        const matches = items.filter(item => shows(item, name) && item.enabled && item.clickable);
+        return matches.length === 1 ? matches[0] : undefined;
+      }, item => item !== undefined, "one readable HTML attachment in the original group", 25_000);
+      await interaction("tap", () => tapNode(attachment!));
+      await waitFor(nodes, items => items.some(item => shows(item, name)) && items.some(item => shows(item, "Rendered"))
+        && items.some(item => shows(item, "Source") && item.enabled && item.clickable), "the opened group HTML file", 25_000);
+    };
+    await open(inline.name);
+    await assertAndroidWebViewText(inline.title, "group-html-inline");
+    await tap("Close");
+    await open(paged.name);
+    await assertAndroidWebViewText(paged.title, "group-html-paged");
+    await tap("Source");
+    await waitFor(nodes, items => items.some(item => shows(item, "Wrap") && item.enabled)
+      && items.some(item => item.text?.includes("Archive source")), "the original HTML source page", 15_000);
+    await screenshot("group-html-source");
+    await tap("Rendered");
+    await assertAndroidWebViewText(paged.title, "group-html-rendered");
+
+    const pid = (await adb("shell", "pidof", packageName)).trim();
+    expect(pid).toMatch(/^\d+$/u);
+    await interaction("system-home", () => adb("shell", "input", "keyevent", "KEYCODE_HOME"));
+    await waitFor(nativeHierarchy, items => items.some(item => item.packageName?.includes("launcher"))
+      && !items.some(item => item.packageName === packageName), "the Android launcher after backgrounding the group viewer", 15_000);
+    await launch();
+    // Backgrounding retires the private group attachment transport and modal.
+    // Open the same file again from the original authenticated message.
+    await open(paged.name);
+    await assertAndroidWebViewText(paged.title, "group-html-reopened");
+    await tap("Close");
+    await waitFor(nodes, items => items.some(item => shows(item, group.name))
+      && items.some(item => shows(item, paged.name) && item.clickable && item.enabled), "the original group after closing the file", 15_000);
+    expect((await adb("shell", "pidof", packageName)).trim()).toBe(pid);
+    receipt.sameProcess = true;
+    await verify();
+    expect(runs()).toEqual(before);
+  } finally {
+    try { if (pixelReverse) await adb("reverse", "--remove", pixelReverse); }
+    finally { await new Promise<void>(resolve => pixels.close(() => resolve())); }
+  }
+  expect(receipt.pixelRequests).toBe(0);
+  await completeStep();
 }
 
 async function verifyAndroidWallpaper(title: string): Promise<void> {

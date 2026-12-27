@@ -15,4 +15,13 @@ android {
   lintOptions {
     abortOnError false
   }
+  testOptions {
+    unitTests.all {
+      testLogging {
+        events 'passed', 'failed', 'skipped'
+      }
+    }
+  }
 }
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
