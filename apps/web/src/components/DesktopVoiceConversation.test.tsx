@@ -370,6 +370,7 @@ it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 
   const root = createRoot(container);
   const statuses = () => [...document.querySelectorAll('[role="dialog"] [role="status"]')].map(el => el.textContent ?? '');
   try {
+    vi.useFakeTimers();
     await act(async () => root.render(<DesktopVoiceConversationPanel
       controller={{ state: { effectiveLocale: 'en' } } as unknown as AppController}
       session={{ id: 'owner-task', generation: 4n, name: 'Partner' } as SessionView}
@@ -387,19 +388,19 @@ it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 
     // Attempt 2 surfaces reconnecting banner; audio loss surfaces explicit warning on next poll.
     reconnectState = { reconnecting: true, attempt: 2, audioLost: true };
     serverModel = undefined;
-    await vi.waitFor(() => {
-      expect(statuses()).toContain('Reconnecting to the voice provider. Wait before speaking.');
-      expect(statuses()).toContain('Some speech could not be recovered while reconnecting. Please repeat what you just said.');
-      expect(heading().textContent).not.toContain('actual-realtime-model');
-      expect(heading().textContent).not.toContain(selection.modelId);
-    }, { timeout: 2_500 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(statuses()).toContain('Reconnecting to the voice provider. Wait before speaking.');
+    expect(statuses()).toContain('Some speech could not be recovered while reconnecting. Please repeat what you just said.');
+    expect(heading().textContent).not.toContain('actual-realtime-model');
+    expect(heading().textContent).not.toContain(selection.modelId);
     reconnectState = { reconnecting: false };
     serverModel = 'replacement-realtime-model';
-    await vi.waitFor(() => expect(heading().textContent).toContain('replacement-realtime-model'), { timeout: 2_500 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(heading().textContent).toContain('replacement-realtime-model');
   } finally {
-    releaseRead();
+    await act(async () => { releaseRead(); root.unmount(); });
+    vi.useRealTimers();
     capture.mockRestore();
-    await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
     if (before) Object.defineProperty(window, 'jokoDesktop', before); else delete (window as { jokoDesktop?: unknown }).jokoDesktop;
