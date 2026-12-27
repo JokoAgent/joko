@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { createRequire } from "node:module";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -71,6 +72,8 @@ const evidenceSteps = {
   "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-phone-viewing-task", "one-text-only-prompt",
     "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
+  "view-plugin-screen": { action: "plugin-screen", assertions: ["original-phone-and-task", "exclusive-read-only-view",
+    "native-60-fps-hd-selection", "avc-key-and-button-delta", "touch-recovers-rotated-key", "released-original-screen", "no-extra-run"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
     "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] },
   "read-account-member-note": { action: "account-sharing", assertions: ["original-member-and-generation", "retained-invitation",
@@ -100,6 +103,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
+  | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -1054,7 +1058,7 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
-        || failedStep === "read-account-member-note")
+        || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1201,6 +1205,34 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     console.info(JSON.stringify({ phase: "android-original-diagnostic-attachment", sha256: digest }));
     await completeStep();
 
+    await beginStep("view-plugin-screen");
+    const screenEntry = await waitNode(item => item.enabled && item.clickable && shows(item, "Virtual phone"),
+      "the installed screen plugin on the original task");
+    await interaction("tap", () => tapNode(screenEntry));
+    const preview = await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Control screen"))
+      && items.some(item => shows(item, "Display settings")), "the view-only plugin screen");
+    expect(preview.some(item => shows(item, "Home") || shows(item, "Type on screen") || shows(item, "Stop controlling"))).toBe(false);
+    await second.verifyScreen("occupied");
+    await observePluginScreen("plugin-screen-preview");
+    await tap("Display settings");
+    await tap("60 FPS");
+    await waitNode(item => item.enabled && shows(item, "Control screen"), "the reopened 60 FPS viewer");
+    await tap("Display settings");
+    await tap("HD", true);
+    await waitNode(item => item.enabled && shows(item, "Control screen"), "the decoded AVC stream before granting control");
+    await tap("Control screen");
+    await waitNode(item => item.enabled && shows(item, "Stop controlling"), "the explicitly controlled virtual phone");
+    await observePluginScreen("plugin-screen-key");
+    await tap("Home");
+    const delta = await observePluginScreen("plugin-screen-delta");
+    await interaction("tap", () => adb("shell", "input", "tap", String(delta.x), String(delta.y)));
+    await observePluginScreen("plugin-screen-rotated");
+    await tap("Done");
+    await waitFor(nodes, items => items.some(item => item.resourceId?.endsWith("task.header.title") && shows(item, title))
+      && !items.some(item => shows(item, "Stop controlling") || shows(item, "Display settings")), "the original task after closing the plugin screen");
+    await second.verifyScreen("released");
+    await completeStep();
+
     await beginStep("withdraw-account-invitation");
     await returnToAndroidTasks();
     const labels = await second.prepareInvitations();
@@ -1250,6 +1282,41 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     try { if (reversed) await adb("reverse", "--remove", port); }
     finally { await second.close(); }
   }
+}
+
+async function observePluginScreen(name: "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated") {
+  const sharp = createRequire(new URL("../../orchestrator/package.json", import.meta.url))("sharp");
+  const [red, green, blue] = name === "plugin-screen-delta" ? [36, 93, 173] as const : [219, 114, 48] as const;
+  const observed = await waitFor(async () => {
+    const frame = await screenshot(name);
+    const png = await readFile(join(dirname(apkPath!), "ui-evidence", frame.file));
+    const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+    const pixels: Buffer = await sharp(png, { limitInputPixels: 16_777_216 }).removeAlpha().toColourspace("srgb").raw().toBuffer();
+    if (pixels.length !== width * height * 3) throw new Error("Missing the native screenshot RGB channels.");
+    // Measure the solid device surface in the actual emulator framebuffer.
+    // UI text or an isolated icon cannot satisfy the area and rotation checks.
+    const matches = (i: number) => Math.abs(pixels[i]! - red) <= 18 && Math.abs(pixels[i + 1]! - green) <= 18
+      && Math.abs(pixels[i + 2]! - blue) <= 18;
+    let total = 0, sumX = 0, sumY = 0;
+    for (let point = 0; point < width * height; point++) {
+      if (!matches(point * 3)) continue;
+      total++;
+      sumX += point % width;
+      sumY += Math.floor(point / width);
+    }
+    if (total < width * height * 0.10) return;
+    const x = Math.round(sumX / total), y = Math.round(sumY / total);
+    if (!matches((y * width + x) * 3)) return;
+    let across = 0, down = 0;
+    for (let i = 0; i < width; i++) if (matches((y * width + i) * 3)) across++;
+    for (let i = 0; i < height; i++) if (matches((i * width + x) * 3)) down++;
+    const ratio = name === "plugin-screen-rotated" ? 24 / 32 : 32 / 24;
+    if (!down || Math.abs(across / down - ratio) > 0.05) return;
+    return { x, y, across, down, total, sha256: frame.sha256 };
+  }, value => value !== undefined, "original rendered pixels for " + name, 15_000);
+  if (!observed) throw new Error("Missing the rendered plugin screen.");
+  console.info(JSON.stringify({ phase: name, ...observed }));
+  return observed;
 }
 
 async function returnToAndroidTasks(): Promise<void> {

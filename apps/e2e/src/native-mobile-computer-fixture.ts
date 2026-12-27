@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { DeviceKind, PermissionMode, RunState, verifyMobileDiagnosticJournal } from "@joko/contracts";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import {
+  DeviceKind, EXTENSION_LIVE_SCREEN_PERMISSION, OperationMutationSchema, OperationState, PermissionMode, RunState, verifyMobileDiagnosticJournal
+} from "@joko/contracts";
 
 import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
 import { waitFor, type PairedClient } from "./fixture.js";
@@ -10,6 +14,42 @@ import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./re
 export const diagnosticsTask = "Phone recording check";
 export const diagnosticsPrompt = "Check my connection";
 export const diagnosticsPurpose = "Check the connection on this phone.";
+
+async function authorizePhoneScreen(owner: PairedClient, extensionId: string, sessionId: string, generation: bigint) {
+  const api = owner.clients.extension;
+  const get = async () => (await api.getExtension({ extensionId })).extension!;
+  const setup = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
+    const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
+    if (operation.state !== OperationState.SUCCEEDED) throw new Error("Could not authorize the original screen plugin.");
+  };
+  const list = async () => (await api.listExtensionLiveScreens({ sessionId })).screens;
+  if ((await list()).length) throw new Error("A plugin screen appeared before approval.");
+  await setup({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await get()).revision } });
+  const attempt = await get(), attemptId = attempt.setup?.attemptId;
+  if (!attemptId) throw new Error("No screen permission request for the original plugin.");
+  await setup({ case: "submitExtensionSetupInteraction", value: { extensionId, expectedRevision: attempt.revision, attemptId,
+    fieldId: EXTENSION_LIVE_SCREEN_PERMISSION, value: { case: "confirmed", value: true } } });
+  await setup({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: (await get()).revision, attemptId } });
+  const expectedRevision = (await get()).revision;
+  const screens = await waitFor(list, items => !!items.length, "the running screen on the diagnostic task", 25_000);
+  const [screen] = screens;
+  if (screens.length !== 1 || !screen || screen.extensionId !== extensionId || screen.screenId !== "phone"
+    || screen.extensionRevision?.value !== expectedRevision?.value || screen.name !== "Virtual phone") throw new Error("Unexpected screen source.");
+  const request = { sessionId, extensionId, expectedRevision, expectedSessionGeneration: generation, screenId: screen.screenId, control: false };
+  return async (expected: "occupied" | "released") => {
+    let response;
+    try { response = await api.openExtensionLiveScreen(request); }
+    catch (error) {
+      if (expected === "occupied" && error instanceof ConnectError && error.code === Code.ResourceExhausted) return;
+      throw error;
+    }
+    const lease = response.lease;
+    if (!lease || !(await api.closeExtensionLiveScreen({ leaseId: lease.leaseId })).closed
+      || lease.sessionId !== sessionId || lease.screen?.extensionId !== extensionId || lease.control || expected !== "released") {
+      throw new Error("The original screen was not exclusively held and released by the paired phone.");
+    }
+  };
+}
 
 // The first node's fake runtime context is not a usage receipt. Confirm the
 // ranking independently on both real ledgers before checking the native page.
@@ -26,10 +66,13 @@ export async function assertMobileUsageComparison(manager: PairedClient) {
 // the usage sample, and the task that can request the phone's diagnostics.
 export async function provisionMobileComputer(platform: "android" | "ios") {
   const helper = "mcp__joko_session_helper__call_tool";
+  const browser = platform === "android" ? process.env.JOKO_BROWSER_EXECUTABLE?.trim() : undefined;
+  if (platform === "android" && !browser) throw new Error("The original screen plugin requires a local Chrome executable.");
   let armed = false;
   let requested = false;
   const fixture = await RealPiSystemFixture.start({
     workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
+    ...(browser ? { externalBrowserExecutable: browser } : {}),
     providerUsage: { promptTokens: 31, completionTokens: 6 },
     providerResponder: ({ request }) => {
       const tools = request.body["tools"] as readonly { function?: { name?: string } }[] | undefined;
@@ -47,13 +90,14 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     if (!linkspanIdentity) throw new Error("Missing the second computer's public identity.");
     const owner = await fixture.pair("Mobile computer observer", DeviceKind.WEB);
     const catalogDirectory = join(fixture.rootDirectory, "catalog");
-    await writeLibraryPackageCatalog(catalogDirectory);
+    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: platform === "android" });
     const installed = await installLibraryExtension({ catalogDirectory }, owner);
     const task = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS
     })));
     const generation = BigInt(store.getSession(task).descriptor.binding.generation);
+    const screen = platform === "android" ? await authorizePhoneScreen(owner, installed.extensionId, task, generation) : undefined;
     const seed = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(task, generation, "Start a usage sample")));
     const completed = (runId: string) => waitFor(async () => (await owner.clients.run.getRun({ runId })).run?.state,
@@ -80,6 +124,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     const rows = () => store.listQueueItems({ sessionId: task });
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
+    let screenConnection: string | undefined;
     return {
       inputs,
       async pairingCode() {
@@ -132,6 +177,17 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (blob.fileName !== "joko-mobile-diagnostics.json" || blob.mimeType !== "application/json" || digest !== blob.sha256
           || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("Expected one original redacted journal.");
         return digest;
+      },
+      async verifyScreen(expected: "occupied" | "released") {
+        const current = phone();
+        if (expected === "occupied") screenConnection = current.id;
+        if (!screen || screenConnection !== current.id || !connections.taskActivity.hasConnectionTaskView(task, current)) {
+          throw new Error("The phone left the original screen task.");
+        }
+        await screen(expected);
+        if (phone().id !== current.id || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) {
+          throw new Error("Viewing a plugin screen changed the original phone or dispatched a task.");
+        }
       },
       async prepareInvitations() {
         phone();
