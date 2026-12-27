@@ -14,21 +14,29 @@ import type { RemoteWorkspaceAuthority } from "./remote-execution-router.js";
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const close of cleanup.splice(0)) await close(); });
 
-async function fixture(ssh = false) {
+async function fixture(remoteHost?: "ssh" | "peer-posix" | "peer-win32") {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "joko-deliver-")));
   const store = new OperationalStore(join(directory, "operations.db"));
   cleanup.push(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
   const root = join(directory, "project");
   await mkdir(root);
   const targetId = "target", sessionId = "task", now = Date.now();
-  const binding = { kind: "ssh" as const, hostTargetId: targetId, hostId: "ssh-original", workspaceRoot: "/project" };
+  const binding = remoteHost?.startsWith("peer-")
+    ? { kind: "device_peer" as const, controllerDeviceId: "owner", targetDeviceId: "peer",
+      workspaceRoot: remoteHost === "peer-win32" ? "D:\\project" : "/user/.joko/partner-homes/project" }
+    : { kind: "ssh" as const, hostTargetId: targetId, hostId: "ssh-original", workspaceRoot: "/project" };
   store.upsertBackend({ id: "backend", displayName: "Backend", version: "test", health: "healthy", adapterKind: "pi", instanceGeneration: 0,
     installationState: "installed", authenticationState: "not_required", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
-  store.upsertTarget({ id: targetId, backendId: "backend", displayName: "Project", workspaceRoot: ssh ? binding.workspaceRoot : root,
-    managed: false, trusted: true, ...(ssh ? { remoteWorkspace: binding } : {}) });
+  if (binding.kind === "device_peer") {
+    store.createDevice({ id: binding.controllerDeviceId, defaultName: "Owner", kind: "web", platform: "web", appVersion: "test" });
+    store.createDevice({ id: binding.targetDeviceId, defaultName: "Original", kind: "desktop",
+      platform: remoteHost === "peer-win32" ? "win32" : "linux", appVersion: "test" });
+  }
+  store.upsertTarget({ id: targetId, backendId: "backend", displayName: "Project", workspaceRoot: remoteHost ? binding.workspaceRoot : root,
+    managed: false, trusted: true, ...(remoteHost ? { remoteWorkspace: binding } : {}) });
   store.createSession({ id: sessionId, backendId: "backend", targetId, title: sessionId, binding: { opaqueRef: sessionId, generation: 1 },
     pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: now, updatedAt: now,
-    ...(ssh ? { remoteWorkspace: binding } : {}) });
+    ...(remoteHost ? { remoteWorkspace: binding } : {}) });
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), ingestRoots: [root], repository: new OperationalArtifactRepository(store) });
   await artifacts.initialize();
   const connection = store.createConnection({ id: "device", name: "Original device", authKeyDigest: "digest" });
@@ -41,9 +49,9 @@ async function fixture(ssh = false) {
   });
   store.claimNextQueueItem({ sessionId, backendInstanceGeneration: 0, traceId: "dispatch" });
   store.updateRunState({ runId: input.runId, state: "running", activeAttemptId: input.attemptId, traceId: "running" });
-  const remoteBytes = Buffer.from("From SSH");
+  const remoteBytes = Buffer.from(binding.kind === "device_peer" ? "From peer" : "From SSH");
   const stat = { kind: "file", size: remoteBytes.length, mode: 0o600, modifiedAt: 123, version: "a".repeat(64) };
-  const remote = { pathStyle: "posix", binding, assertCurrent: vi.fn(), assertFilesCurrent: vi.fn(),
+  const remote = { pathStyle: remoteHost === "peer-win32" ? "win32" : "posix", binding, assertCurrent: vi.fn(), assertFilesCurrent: vi.fn(),
     files: { realpath: vi.fn(async (path: string) => path), stat: vi.fn(async () => stat), read: vi.fn(async () => remoteBytes) } };
   const provider = new FileDelivery({ store, artifacts, captureOwner: () => ({ connection, assertCurrent() {} }),
     redact: value => value, group: () => undefined, remote: async () => remote as unknown as RemoteWorkspaceAuthority });
@@ -119,7 +127,7 @@ it("holds an exact external read approval across the whole batch and refuses pat
 });
 
 it("binds SSH delivery to the original workspace, file version and lease without a local read fallback", async () => {
-  const f = await fixture(true);
+  const f = await fixture("ssh");
   const approval = vi.fn(async () => () => {});
   for (const path of ["../report.txt", "/other/project.txt", ".env", join(f.root, "report.txt")]) {
     await expect(f.deliver([{ path }], { authorizeTaskPath: approval })).rejects.toThrow();
@@ -138,4 +146,29 @@ it("binds SSH delivery to the original workspace, file version and lease without
   expect(f.remote.files.read).toHaveBeenLastCalledWith(expect.objectContaining({ path: "/project/report.txt", expectedVersion: f.stat.version }));
   expect(f.cards()).toHaveLength(1);
   expect(Buffer.from((await f.artifacts.readBlob(f.cards()[0]!)).data).toString()).toBe("From SSH");
+});
+
+it.each(["peer-posix", "peer-win32"] as const)("delivers only a versioned file on the original authorized device (%s)", async mode => {
+  const f = await fixture(mode);
+  const path = mode === "peer-win32" ? "D:\\project\\report.txt" : "/user/.joko/partner-homes/project/report.txt";
+  const invalid = mode === "peer-win32" ? ["E:\\project\\report.txt", "D:report.txt", "CON.txt", "notes:secret", "\\\\peer\\share\\note"]
+    : ["/project/report.txt", "/user/.joko/partner-homes/project-old/report.txt", "C:\\project\\other.txt"];
+  for (const name of ["../report.txt", ...invalid]) await expect(f.deliver([{ path: name }])).rejects.toThrow();
+  f.remote.files.stat.mockResolvedValueOnce({ ...f.stat, version: "" });
+  await expect(f.deliver([{ path }])).rejects.toThrow();
+  f.remote.files.stat.mockResolvedValueOnce({ ...f.stat, size: 64 * 1024 * 1024 + 1 });
+  await expect(f.deliver([{ path }])).rejects.toThrow();
+  expect(f.remote.files.read).not.toHaveBeenCalled();
+  f.remote.files.read.mockImplementationOnce(async () => {
+    f.remote.assertCurrent.mockImplementationOnce(() => { throw new Error("Binding retired"); });
+    return Buffer.from("From peer");
+  });
+  await expect(f.deliver([{ path }])).rejects.toThrow();
+  expect(f.cards()).toEqual([]);
+  await f.deliver([{ path }, { path: "report.txt" }]);
+  expect(f.remote.files.read).toHaveBeenLastCalledWith({
+    path, maximumBytes: f.stat.size, expectedVersion: f.stat.version, allowTruncated: false, signal: expect.any(AbortSignal)
+  });
+  expect(f.cards()).toMatchObject([{ fileName: "report.txt" }]);
+  expect(Buffer.from((await f.artifacts.readBlob(f.cards()[0]!)).data).toString()).toBe("From peer");
 });

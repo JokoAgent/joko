@@ -6,7 +6,7 @@ import type { ArtifactRecord, ArtifactStore } from "./artifact-store.js";
 import { deliveryPaths, stageLocalDelivery, stageRemoteDelivery } from "./file-delivery-source.js";
 import type { BridgeToolCallContext, BridgeToolProvider, McpCallResult } from "./mcp-router.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
-import type { RemoteExecutionRouter } from "./remote-execution-router.js";
+import { remoteWorkspacePathStyle, type RemoteExecutionRouter } from "./remote-execution-router.js";
 import type { SessionHost } from "./session-host.js";
 
 export const FILE_DELIVERY_PROVIDER_ID = "joko-file-delivery";
@@ -50,7 +50,7 @@ export class FileDelivery implements BridgeToolProvider {
   includeForTarget(targetId: string) {
     try {
       const { store } = this.options, target = store.getTarget(targetId).descriptor;
-      return target.trusted && target.remoteWorkspace?.kind !== "device_peer"
+      return target.trusted
         && ["pi", "codex", "claude-agent-sdk-stdio"].includes(store.getBackend(target.backendId).descriptor.adapterKind);
     } catch { return false; }
   }
@@ -74,7 +74,7 @@ export class FileDelivery implements BridgeToolProvider {
     const signal = abort ?? new AbortController().signal;
     const target = store.getTarget(targetId), original = store.getSession(sessionId).descriptor, binding = original.remoteWorkspace;
     const root = original.worktree?.path ?? binding?.workspaceRoot ?? target.descriptor.workspaceRoot;
-    if (binding?.kind === "device_peer" || (binding !== undefined) !== (target.descriptor.remoteWorkspace !== undefined)
+    if ((binding !== undefined) !== (target.descriptor.remoteWorkspace !== undefined)
       || binding && (binding.workspaceRoot !== root || operationBodyHash(binding) !== operationBodyHash(target.descriptor.remoteWorkspace))) throw unavailable();
     const queue = store.getQueueItem(input.id), shares = new TaskShareStore(store);
     const guest = shares.getAuthorForOperation(queue.operationId);
@@ -100,7 +100,7 @@ export class FileDelivery implements BridgeToolProvider {
       }
     };
     check();
-    const paths = deliveryPaths(parsed.data.files, root, !!binding);
+    const paths = deliveryPaths(parsed.data.files, root, binding && remoteWorkspacePathStyle(binding));
     const safeText = (value: string) => this.options.redact(value) === value && redactSecrets(value) === value && !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
     if (paths.some(file => !safeText(file.path) || file.title && !safeText(file.title)
       || !file.relativeName && (!owner || !context.authorizeTaskPath))) throw unavailable();
@@ -115,7 +115,7 @@ export class FileDelivery implements BridgeToolProvider {
       check();
       const remote = binding ? await this.options.remote(binding, signal) : undefined;
       if (remote) {
-        if (operationBodyHash(binding) !== operationBodyHash(remote.binding)) throw unavailable();
+        if (operationBodyHash(binding) !== operationBodyHash(remote.binding) || remote.pathStyle !== remoteWorkspacePathStyle(remote.binding)) throw unavailable();
         checks.push(() => { remote.assertCurrent(); remote.assertFilesCurrent(); });
       }
       const expiresAt = Date.now() + 10 * 60_000;
