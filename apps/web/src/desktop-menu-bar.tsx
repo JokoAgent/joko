@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildMenubarView, capabilityNames, mapMenubarSourceLists, MENU_BAR_MESSAGES, type MenubarSourcePreferenceAlias, type MenubarSettings, type MenubarView, type MenubarSourceInput,
-  type MenubarSubscriptionInput, type MenubarTaskActivity, type MenubarTaskInput, type MenubarUsageScopeInput, type MenubarHarness } from "@joko/contracts";
+  type MenubarSubscriptionInput, type MenubarTaskActivity, type MenubarTaskInput, type MenubarUsageScopeInput, type MenubarHarness, type TaskModelGroupSource } from "@joko/contracts";
 import type { AppController, ControllerState } from "./controller.js";
 import type { AppSnapshot, ConnectionProfile, OperationApi, PartnerProfileView, ProviderRuntimeView, SessionView, UsageHistoryView, UsageReportEntryView,
   UsageHistorySummaryView, ProviderAccountUsageWindowView } from "./model.js";
+import { appendMenuProviderGroups, menuProviderKey } from "./desktop-menu-bar-routes.js";
+import type { TaskModelGroupsApi } from "./provider-group-settings.js";
 import { selectedMachineProfileIds } from "./machine-federation.js";
 import { newSessionProviderModel } from "./new-session-provider-model.js";
 import { projectNativeTaskStatusSnapshot } from "./native-task-status-bridge.js";
@@ -19,7 +21,7 @@ export interface DesktopMenuBarSource {
   readonly partners?: readonly PartnerProfileView[];
 }
 export interface DesktopMenuBarUsage { readonly history: UsageHistoryView; readonly tasks: readonly UsageReportEntryView[];
-  readonly accountRefreshFailed?: boolean; readonly pluginQuotas?: DesktopPluginQuotas }
+  readonly modelSources?: readonly TaskModelGroupSource[]; readonly accountRefreshFailed?: boolean; readonly pluginQuotas?: DesktopPluginQuotas }
 interface UsageReading { readonly value?: DesktopMenuBarUsage; readonly failed?: boolean }
 export interface DesktopMenuBarRoute { readonly source: DesktopMenuBarSource; readonly sessionId: string; readonly generation: bigint;
   readonly activity?: true; readonly partnerId?: string }
@@ -56,7 +58,8 @@ export function desktopMenuBarSources(state: ControllerState): readonly DesktopM
 }
 
 /** The caller binds one original gateway and checks its identity after every await and before every page. */
-export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageHistory" | "getUsageReport"> & Partial<Pick<OperationApi, "refreshProviderAccountUsage" | "pluginEngineAccounts">>,
+export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageHistory" | "getUsageReport"> & Partial<Pick<OperationApi, "refreshProviderAccountUsage" | "pluginEngineAccounts">>
+  & { providerGroupSettingsApi?: () => { readonly taskModels?: Pick<TaskModelGroupsApi, "list"> } | undefined },
   signal: AbortSignal, isCurrent: () => boolean, providers: readonly ProviderRuntimeView[] = [], refresh = true, remote = false): Promise<DesktopMenuBarUsage> {
   const check = (): void => { signal.throwIfAborted(); if (!isCurrent()) throw new Error("The menu bar usage owner changed."); };
   let accountRefreshFailed = false;
@@ -84,7 +87,14 @@ export async function readDesktopMenuBarUsage(api: Pick<OperationApi, "getUsageH
   } while (pageToken);
   const pluginQuotas = await readDesktopPluginQuotas(api.pluginEngineAccounts?.(), providers, refresh, remote, signal, check);
   check();
-  return { history, tasks, pluginQuotas, ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
+  let modelSources: readonly TaskModelGroupSource[] | undefined;
+  if (providers.length > 1 && !accountRefreshFailed && !pluginQuotas.unreachable.length) {
+    // Older hosts and shared tasks may expose usage without granting access to the owner's model routes.
+    try { modelSources = (await api.providerGroupSettingsApi?.()?.taskModels?.list(signal))?.sources; }
+    catch { modelSources = undefined; }
+    check();
+  }
+  return { history, tasks, pluginQuotas, ...(modelSources ? { modelSources } : {}), ...(accountRefreshFailed || pluginQuotas.unreachable.length ? { accountRefreshFailed: true } : {}) };
 }
 
 async function opaque(kind: string, parts: readonly unknown[]): Promise<string> {
@@ -178,11 +188,20 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     aliasCounts.set(preferenceId, (aliasCounts.get(preferenceId) ?? 0) + 1);
     aliasCounts.set(localId, (aliasCounts.get(localId) ?? 0) + 1);
   };
+  const directories: { snapshot: AppSnapshot; catalog: readonly TaskModelGroupSource[]; ids: Map<string, string[]> }[] = [];
   for (const source of displayed) {
-    const reading = input.readings.get(desktopMenuBarSourceKey(source))?.value;
+    const current = input.readings.get(desktopMenuBarSourceKey(source)), reading = current?.value;
+    const ids = new Map<string, string[]>();
+    if (!current?.failed && !reading?.accountRefreshFailed && reading?.modelSources?.length) {
+      directories.push({ snapshot: source.snapshot, catalog: reading.modelSources, ids });
+    }
     const codexRoutes = new Set(source.snapshot.models.filter(model => model.source?.kind === "local" && model.source.nativeAdapterKind === "codex")
       .map(model => JSON.stringify([model.backendId, model.providerId])));
     for (const provider of source.snapshot.providers.filter(provider => provider.routingEnabled !== false)) {
+      const providerIds: string[] = [];
+      if (provider.authenticationState === "authenticated" || provider.authenticationState === "notRequired") {
+        ids.set(menuProviderKey(provider.backendId, provider.id), providerIds);
+      }
       const usage = provider.accountUsage, reportedBuckets = usage?.buckets ?? [];
       const codexSubscription = provider.kind === "subscription" && codexRoutes.has(JSON.stringify([provider.backendId, provider.id]));
       const genericBucket = codexSubscription ? codexMenuBarBucket(reportedBuckets, input.now) : undefined;
@@ -210,6 +229,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           // on another Provider cannot establish the provenance of that old ID.
           const id = await opaque("source", [...profileKey(source.profile), provider.backendId, provider.id, "engine-account", account.id]);
           await aliasSource(id, [source.profile.serverId, provider.backendId, provider.id, "engine-account", account.id]);
+          providerIds.push(id);
           if (actionId) detailActions.set(id, { id: actionId, name: brand });
           sources.push({ ...account, id, kind: "subscription", family: "generic", logoSvg: MARK, providerId: actionId ?? id,
             accountPool, brand, windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
@@ -228,6 +248,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           buckets[index]?.id ?? ""]);
         const bucket = codexSubscription ? undefined : buckets[index]?.id;
         await aliasSource(id, [source.profile.serverId, provider.backendId, provider.id, ...(bucket ? ["bucket", bucket] : ["provider-default"])]);
+        providerIds.push(id);
         if (actionId) detailActions.set(id, { id: actionId, name: provider.name });
         const consuming = source.snapshot.sessions.some(session => ["running", "waiting", "retrying"].includes(session.state)
           && session.backendId === provider.backendId && session.model?.providerId === provider.id);
@@ -312,7 +333,9 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       return generated === undefined ? at : at === null ? generated : Math.min(at, generated);
     }, null), harnessLogos: { first: MARK, second: MARK, other: MARK }, uiStrings, t,
     ...(local.length === 0 ? { gate: "connection" as const } : {}) });
+  const factCounts = new Map(Object.values(view.details).map(detail => [detail.id, detail.facts.length]));
   if (!view.gate) {
+    for (const { snapshot, catalog, ids } of directories) appendMenuProviderGroups(view, locale, snapshot, catalog, ids);
     activities.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     const attention = activities.filter(entry => entry.attention);
     view.activities = [...attention.slice(0, 80), ...activities.filter(entry => !entry.attention).slice(0, 80)];
@@ -366,6 +389,11 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
     return visit(view) && JSON.stringify(view).length <= 475_000;
   };
   while (!withinBudget()) {
+    // A group reference must never survive eviction of its peer's quota cell.
+    if (directories.length && factCounts.size) {
+      for (const detail of Object.values(view.details)) detail.facts.splice(factCounts.get(detail.id)!);
+      factCounts.clear(); omitted = true; continue;
+    }
     if (view.tasks.length) { view.tasks.splice(Math.floor(view.tasks.length * 0.8)); omitted = true; continue; }
     const scope = view.usage.scopes;
     const rows = [scope.local.models["90"], scope.local.models["30"], scope.local.models["7"],

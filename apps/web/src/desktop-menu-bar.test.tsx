@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, PluginEngineAccountPoolSchema, projectMenubarSetup, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
+import { capabilityNames, DEFAULT_MENUBAR_SETTINGS, ListTaskModelGroupsResponseSchema, PluginEngineAccountPoolSchema, projectMenubarSetup, type DesktopMenubarAction, type DesktopMenubarSnapshot, type MenubarSettings } from "@joko/contracts";
 import type { AppController, ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES } from "./local-state.js";
 import { emptySnapshot, type ConnectionProfile, type PartnerProfileView, type ProviderRuntimeView, type SessionAttentionView, type SessionView,
@@ -68,6 +68,70 @@ it("reads every current task report page for the history's day and never continu
   api.getUsageHistory.mockImplementationOnce(async () => { current = false; return value.history; });
   await expect(readDesktopMenuBarUsage(api, new AbortController().signal, () => current)).rejects.toThrow("owner changed");
   expect(api.getUsageReport).toHaveBeenCalledTimes(2);
+});
+
+it("groups only live route members on the original device and never promotes a same-model candidate", async () => {
+  const base = actionableSource(), backend = base.snapshot.backends[0]!, model = base.snapshot.models[0]!;
+  const lender = { ...provider, backendId: "plugin-backend", id: "lender", name: "Other engine" };
+  const full = { sourceKey: "private-full", backendId: provider.backendId, providerId: provider.id, modelId: model.modelId };
+  const limited = { sourceKey: "private-partial", backendId: lender.backendId, providerId: lender.id, modelId: "wrapped/exact-model" };
+  const route = create(ListTaskModelGroupsResponseSchema, { sources: [
+    { source: full, available: true }, { source: limited, available: true },
+    { source: { sourceKey: "provider-family/openai", providerRouteId: "provider-family/openai", modelId: "exact-model" },
+      modelName: "Exact model", providerName: "private-identifier", available: true, routeMembers: [
+        { source: limited, sameModelsOnly: true }, { source: full }, { source: limited, sameModelsOnly: true },
+        { source: { ...limited, modelId: "unrelated" }, sameModelsOnly: true }
+      ] }
+  ] });
+  const primary = { ...base, snapshot: { ...base.snapshot, providers: [provider, lender],
+    backends: [backend, { ...backend, id: lender.backendId, name: "Engine" }],
+    models: [model, { ...model, backendId: lender.backendId, providerId: lender.id, modelId: limited.modelId }] } };
+  const value = usage();
+  let current = true;
+  const list = vi.fn(async (_signal?: AbortSignal) => route);
+  const api = { getUsageHistory: vi.fn(async () => value.history), getUsageReport: vi.fn(async () => ({ entries: [], summary: summary(), totalGroups: 0, nextPageToken: "" })),
+    providerGroupSettingsApi: () => ({ taskModels: { list } }) };
+  const read = () => readDesktopMenuBarUsage(api, new AbortController().signal, () => current, primary.snapshot.providers, false);
+  const reading = await read();
+  const project = async (node: DesktopMenuBarSource, failed = false, original = reading) => projectDesktopMenuBar({
+    sources: [node], settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now,
+    readings: new Map([[desktopMenuBarSourceKey(primary), { value: original, failed }]])
+  });
+  const { view, providerRoutes } = await project(primary);
+  const groups = (menu: typeof view) => Object.values(menu.details).flatMap(detail =>
+    detail.facts.flatMap(fact => fact.label === "Same models only" ? [{ owner: detail.title, ...fact }] : []));
+  expect(groups(view)).toEqual([{ owner: provider.name, label: "Same models only", value: lender.name, sub: model.name }]);
+  expect(JSON.stringify(view)).not.toContain("private-");
+  const action = Object.values(view.details).find(row => row.title === provider.name)?.action;
+  expect(action?.kind === "new-task" && providerRoutes.get(action.providerId)?.backendId).toBe(provider.backendId);
+  expect(groups((await project(primary, true)).view)).toEqual([]);
+  expect(groups((await project({ ...primary, connectionGeneration: 5 })).view)).toEqual([]);
+  expect(groups((await project({ ...primary, snapshot: { ...primary.snapshot, models: [model] } })).view)).toEqual([]);
+  const catalog = reading.modelSources!;
+  const routed = catalog[2]!, [partial, original] = routed.routeMembers;
+  const withMembers = (...routeMembers: typeof routed.routeMembers) =>
+    ({ ...reading, modelSources: [...catalog.slice(0, 2), { ...routed, routeMembers }] });
+  expect(groups((await project(primary, false, withMembers(partial!))).view)).toEqual([]);
+  expect(groups((await project(primary, false, { ...reading, modelSources: [{ ...catalog[0]!, paused: true }, ...catalog.slice(1)] })).view)).toEqual([]);
+  const fullPeer = (await project(primary, false, withMembers(original!, { ...partial!, sameModelsOnly: false }))).view;
+  expect(groups(fullPeer)).toEqual([]);
+  expect(Object.values(fullPeer.details).flatMap(detail => detail.facts).filter(fact => fact.label === "Provider group"))
+    .toEqual([{ label: "Provider group", value: lender.name, sub: model.name }]);
+  const hidden = await projectDesktopMenuBar({ sources: [primary], locale: "en", now,
+    settings: { ...DEFAULT_MENUBAR_SETTINGS, hidden: [view.sources.find(cell => cell.name === lender.name)!.id] },
+    readings: new Map([[desktopMenuBarSourceKey(primary), { value: reading }]]) });
+  expect(groups(hidden.view)).toEqual([]);
+  const remote = { ...source(true), snapshot: primary.snapshot };
+  const remoteMenu = await projectDesktopMenuBar({ sources: [base, remote], locale: "zh-CN", now,
+    settings: { ...DEFAULT_MENUBAR_SETTINGS, scope: "all" },
+    readings: new Map([[desktopMenuBarSourceKey(remote), { value: reading }]]) });
+  const owners = Object.values(remoteMenu.view.details).filter(detail => detail.facts.some(fact => fact.label === "仅限同款模型"));
+  expect(owners).toHaveLength(1);
+  expect(owners[0]?.action).toEqual({ kind: "open-app" });
+  list.mockRejectedValueOnce(new Error("Group access withdrawn"));
+  expect(groups((await project(primary, false, await read())).view)).toEqual([]);
+  list.mockImplementationOnce(async () => { current = false; return route; });
+  await expect(read()).rejects.toThrow("owner changed");
 });
 
 it("refreshes only authenticated advertised account-usage routes and rechecks ownership before another refresh", async () => {

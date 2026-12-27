@@ -77,6 +77,13 @@ message TaskModelGroupSource {
   bool supports_images = 6;
   bool paused = 7;
   string pause_reason = 8;
+  // Read-only expansion of the current logical Provider route. Omitted on physical sources and older hosts.
+  repeated TaskModelGroupRouteMember route_members = 9;
+}
+message TaskModelGroupRouteMember {
+  TaskModelGroupSourceRef source = 1;
+  // This member may serve this model, but cannot introduce models or represent the whole Provider.
+  bool same_models_only = 2;
 }
 message TaskModelGroupSelection {
   string group_id = 1;

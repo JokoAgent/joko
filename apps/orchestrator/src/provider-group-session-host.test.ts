@@ -624,6 +624,54 @@ it("selects a live brand route directly or as one slot in a manual group and rec
   expect(f.store.getSession(id).descriptor.backendId).toBe(f.first.id);
 });
 
+it("lends only the exact authorized ACP model to a live provider family and rechecks both owners", async () => {
+  const f = await fixture(true);
+  const physical = f.groups.sources().filter(source => source.providerId === "test");
+  const original = physical.find(source => source.backendId === f.first.id)!;
+  const engine = physical.find(source => source.backendId === f.second.id)!;
+  const model = original.models.find(item => item.modelId === "text")!;
+  const provider = { ...original, brand: "openai", providerName: "Original", models: [
+    { ...model, displayName: "Original Text", supportsImages: false }, { ...model, modelId: "other", logicalId: "other" }
+  ] };
+  const plugin = { ...engine, agentKind: "plugin-acp", providerName: "Plugin", models: [
+    { ...model, modelId: "engine/TEXT", logicalId: undefined, displayName: "Alternate name", supportsImages: true },
+    ...["unique", "default", "engine/path/text", "text-long"].map(modelId => ({ ...model, modelId, logicalId: undefined }))
+  ] };
+  const routeFor = (sources: typeof physical, disabled = "") => [...taskProviderRoutes(sources, (source, item) =>
+    source.key !== disabled && item.modelId !== disabled).values()].filter(route => route.listed);
+  expect(routeFor([plugin])).toEqual([]);
+  expect(routeFor([plugin, provider], "engine/TEXT")).toEqual([]);
+  expect(routeFor([plugin, provider], provider.key)).toEqual([]);
+  expect(routeFor([{ ...plugin, available: false }, provider])).toEqual([]);
+  expect(routeFor([{ ...plugin, kind: "share" }, provider])).toEqual([]);
+  expect(routeFor([{ ...plugin, kind: "device", remotelyEnabled: false }, provider])).toEqual([]);
+  expect(routeFor([{ ...plugin, agentKind: "pi" }, provider])).toEqual([]);
+  const paired = routeFor([{ ...plugin, kind: "device", remotelyEnabled: true }, provider]);
+  expect(paired.map(row => row.reference.modelId)).toEqual(["text", "other"]);
+  expect(paired[1]!.members).toHaveLength(1);
+  let live = [plugin, provider] as typeof physical;
+  vi.spyOn(f.groups, "sources").mockImplementation(() => live);
+  const owner = createClient(contract.ProviderGroupService, createRouterTransport(router => router.service(contract.ProviderGroupService,
+    createProviderGroupConnectService(f.groups.connectOptions(() => ({ id: "owner", management: true, trust: "owner", assertCurrent() {} }))))));
+  const listed = await owner.listTaskModelGroups({});
+  const merged = listed.sources.find(row => row.source?.providerRouteId && row.source.modelId === "text")!;
+  expect(merged).toMatchObject({ providerName: "Original", modelName: "Original Text", supportsImages: true, routeMembers: [
+    { source: { backendId: provider.backendId, modelId: "text" }, sameModelsOnly: false },
+    { source: { backendId: plugin.backendId, modelId: "engine/TEXT" }, sameModelsOnly: true }
+  ] });
+  expect(listed.sources.filter(row => !row.source?.providerRouteId).every(row => !row.routeMembers.length)).toBe(true);
+  const groupId = listed.automaticGroups.find(group => group.candidates[0]?.source?.modelId === "text")!.groupId;
+  const selection = message(contract.TaskModelGroupSelectionSchema, { groupId, hasImages: true });
+  const result = await f.groups.taskModels.resolve(selection, { signal: new AbortController().signal });
+  expect(result?.profile).toMatchObject({ backendId: plugin.backendId, modelId: "engine/TEXT" });
+  result!.assertCurrent();
+  live = [plugin];
+  expect(() => result!.assertCurrent()).toThrow();
+  expect((await owner.listTaskModelGroups({})).automaticGroups).toEqual([]);
+  live = [provider];
+  expect(() => result!.assertCurrent()).toThrow();
+});
+
 it("keeps unique paired models and unknown or shared accounts while removing a proven duplicate for the common model", async () => {
   const f = await fixture(true), base = f.groups.sources().find(source => source.backendId === f.first.id && source.providerId === "test")!;
   const model = base.models[0]!, proof = "1".repeat(64), sharedModel = { ...model, modelId: "chatgpt/common" };

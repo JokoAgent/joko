@@ -134,7 +134,8 @@ export class TaskModelGroups {
     const routes = [...this.providerRoutes(sources).values()];
     const routeRows = routes.filter(route => route.listed || saved.has(candidateKey(route.reference))).map(route =>
       create(contract.TaskModelGroupSourceSchema, { source: route.reference, modelName: route.modelName, providerName: route.name,
-        available: true, supportsImages: route.members.some(member => member.model.supportsImages) }));
+        available: true, supportsImages: route.members.some(member => member.model.supportsImages),
+        routeMembers: route.members.map(member => ({ source: member.reference, sameModelsOnly: member.sameModelsOnly === true })) }));
     const shown = new Set(routeRows.map(row => candidateKey(row.source!)));
     for (const group of config.groups) for (const { source } of group.candidates) {
       if (!source.providerRouteId || shown.has(candidateKey(source))) continue;
@@ -334,7 +335,8 @@ export class TaskModelGroups {
     const group = scheduledGroup(original, config.groups, new Date(now).getHours());
     const requestedRoutes = group.candidates.filter(candidate => !candidate.disabled).map(candidate => candidate.source).filter(ref => ref.providerRouteId);
     const routesForScope = (directory: readonly ProviderGroupDirectorySource[], filter = true) => requestedRoutes.length === 0 ? new Map<string, TaskProviderRoute>()
-      : this.providerRoutes(directory, (source, model) => requestedRoutes.some(ref => ref.providerRouteId === "provider-family/" + source.brand
+      : this.providerRoutes(directory, (source, model) => requestedRoutes.some(ref =>
+        (source.agentKind === ACP_ENGINE_KIND || ref.providerRouteId === "provider-family/" + source.brand)
         && ref.modelId === taskProviderModelKey(model)) && (!filter || options.accepts?.(source, model) !== false));
     const members = candidateMembers(group, sources, routesForScope(sources));
     const read = async ({ source, model, reference }: TaskProviderMember, candidate: Candidate): Promise<Choice | undefined> => {
