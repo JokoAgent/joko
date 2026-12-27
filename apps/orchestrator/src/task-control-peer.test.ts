@@ -8,6 +8,7 @@ import type { ConnectionRecord } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import { appliedTaskChange, createTaskControlCapture, withTaskControlPeerPort } from "./task-control-peer.js";
+import { appliedRuntime, runtimeCommand, runtimePatch, runtimePayload } from "./task-control-runtime.js";
 
 const controller = { deviceId: "owner", id: "original" } as ConnectionRecord;
 const archive = { case: "archived", value: true } as const;
@@ -84,6 +85,43 @@ it.each(["request", "task", "effect", "intent", "revoke", "lost", "trailing", "r
     });
     expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
   });
+
+it("binds runtime receipts to the requested task, generation, selection and delivery boundary", async () => {
+  const peer = route(), send = peer.open().runtime!;
+  const profile = { backendId: "pi", providerId: "source", modelId: "model", effort: "high", fastMode: "ultrafast" as const };
+  const write = runtimeCommand(4, profile);
+  const applied = appliedRuntime("task", { status: "deferred", effectiveBoundary: "next_send", generation: 5,
+    effective: { ...profile, fastMode: false }, pending: { generation: 5, source: "agent", profile } });
+  const encode = (original: TaskControlPeerRequest, runtime = applied) => toBinary(TaskControlPeerReceiptSchema,
+    create(TaskControlPeerReceiptSchema, { original, result: { case: "runtime", value: runtime } }));
+  peer.response.mockImplementation(original => encode(original));
+  const result = await send("task", write);
+  expect(runtimePayload("remote::task", result)).toMatchObject({ session_id: "remote::task", generation: 5, status: "deferred",
+    effective_boundary: "next_send", effective: { fast: false }, pending: { source: "agent", profile: { fast: "ultrafast" } } });
+  const read = { case: "readRuntime", value: true } as const;
+  await expect(send("task", read)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  for (const patch of [
+    { sessionId: "other" }, { generation: 4n, pendingGeneration: 4n }, { pendingGeneration: 3n }, { pending: undefined },
+    { pendingSource: "other" }, { pending: { ...applied.pending!, backendId: "other" } },
+    { pending: { ...applied.pending!, selection: { ...applied.pending!.selection!, fastMode: true } } },
+    { result: { case: "effectiveBoundary" as const, value: "unexpected" } }
+  ]) {
+    peer.response.mockImplementationOnce(original => encode(original, { ...applied, ...patch }));
+    await expect(send("task", write)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  }
+  const restore = runtimeCommand(5, { providerId: null, fastMode: false });
+  expect(restore.case === "setRuntime" && runtimePatch(restore.value)).toEqual({ providerId: null, fastMode: false });
+  const dispatches = peer.methods.dispatch.mock.calls.length;
+  await expect(send("task", { case: "readRuntime", value: false })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(1, {}))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(-1, { fastMode: false }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(1, { backendId: "third::pi" }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("task", runtimeCommand(1, { effort: "invented" }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(send("next::task", write)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  peer.revoke();
+  await expect(send("task", write)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+  expect(peer.methods.dispatch).toHaveBeenCalledTimes(dispatches);
+});
 
 it("binds a fork and its lookup to the original message, request, model, route and authenticated controller", async () => {
   const peer = route();

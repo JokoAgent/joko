@@ -21,6 +21,7 @@ import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
 import { PeerHistoryAuthority } from "./history-operation-authority.js";
 import { TaskControlError, type PeerTaskOrigin } from "./task-control-peer.js";
+import { runtimeCommand, type RuntimeCommand } from "./task-control-runtime.js";
 import type { HelperRewindServices } from "./session-helper-rewind.js";
 import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
 
@@ -507,6 +508,70 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(input.assertNativeRoot).toHaveBeenCalled();
       expect(authority).toHaveBeenCalled();
     } finally { await sessions.dispose(); }
+  });
+
+  it("uses only the issuing owner and the remote runtime generation for task selection and drops stale replies", async () => {
+    const here = fixture(), there = fixture();
+    there.hostState.sessionRuntimeFallbackEnabled.mockReturnValue(true);
+    const connection = here.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal };
+    let active = true;
+    const local = { ...here.hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: () => {
+      if (!active) throw new Error("owner retired");
+    } }) };
+    const remote = there.provider;
+    const current = vi.fn();
+    const read = { case: "readRuntime", value: true } as const;
+    const runtime = vi.fn(async (id: string, change: RuntimeCommand) => {
+      const result = await remote.executeRemoteTaskChange(id, change, current, origin);
+      if (result.case !== "runtime") throw new Error("unexpected receipt");
+      return result.value;
+    });
+    const taskControl = vi.fn(() => ({ apply: vi.fn(), runtime }));
+    const provider = new SessionHelperToolBridgeProvider({ store: here.store, host: () => local as unknown as SessionHost, taskControl });
+    const address = { session_id: "away::session-a" };
+    const write = { ...address, expected_generation: 0, effort: "medium", fast: false };
+    expect(errorData(await callNested(provider, "get_session_runtime", address))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    const { localProductScope: _scope, ...outside } = input;
+    expect(errorData(await callNested(provider, "set_session_runtime", write, outside)))
+      .toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(errorData(await callNested(provider, "set_session_runtime", { ...write, permission_mode: "bypassPermissions" }, input)))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await callNested(provider, "set_session_runtime", { ...write, session_id: null }, input)))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(taskControl).not.toHaveBeenCalled();
+    const state = resultData(await callNested(provider, "get_session_runtime", address, input));
+    expect(state).toMatchObject({ ...address, generation: 0, turn_generation: 7, phase: "idle", active: false, fallback_enabled: true,
+      effective: { harness: "backend-a", model: "model-a", provider_id: "provider-a", effort: "high", fast: true } });
+    expect(JSON.stringify(state)).not.toContain("Session A");
+    expect(taskControl).toHaveBeenCalledWith(connection, "away");
+    expect(there.hostState.getSessionRuntimeControl).toHaveBeenCalledWith("session-a");
+    expect(here.hostState.getSessionRuntimeControl).not.toHaveBeenCalled();
+    expect(resultData(await callNested(provider, "set_session_runtime", write, input)))
+      .toMatchObject({ ...address, generation: 1, status: "applied", effective_boundary: "immediate", effective: { effort: "medium", fast: false } });
+    expect(there.hostState.setSessionRuntimeControl).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-a",
+      expectedGeneration: 0, patch: { effort: "medium", fastMode: false }, assertAuthority: expect.any(Function) }));
+    expect(here.hostState.setSessionRuntimeControl).not.toHaveBeenCalled();
+    expect(await remote.executeRemoteTaskChange("session-a", read, current)).toEqual({ case: "failure", value: TaskControlPeerFailure.PERMISSION_DENIED });
+    expect(await remote.executeRemoteTaskChange("nested::session-a", read, current, origin)).toEqual({ case: "failure", value: TaskControlPeerFailure.INVALID_ARGS });
+    const protectedHost = { ...there.hostState, isOwnerInboxToolTask: () => false };
+    const blocked = new SessionHelperToolBridgeProvider({ store: there.store, host: () => protectedHost as unknown as SessionHost });
+    expect(await blocked.executeRemoteTaskChange("session-a", runtimeCommand(1, { fastMode: true }), current, origin))
+      .toEqual({ case: "failure", value: TaskControlPeerFailure.PERMISSION_DENIED });
+    expect(there.hostState.setSessionRuntimeControl).toHaveBeenCalledTimes(1);
+    runtime.mockImplementationOnce(async (id, change) => {
+      const response = await remote.executeRemoteTaskChange(id, change, current, origin);
+      if (response.case !== "runtime") throw new Error("missing applied receipt");
+      active = false;
+      return response.value;
+    });
+    expect(errorData(await callNested(provider, "set_session_runtime", { ...write, expected_generation: 1 }, input)))
+      .toMatchObject({ errorCode: "REMOTE_RESULT_UNKNOWN" });
+    expect(there.hostState.setSessionRuntimeControl).toHaveBeenCalledTimes(2);
+    expect(errorData(await callNested(provider, "get_session_runtime", address, input))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(runtime).toHaveBeenCalledTimes(3);
   });
 
   it("redeems the original paired checkpoint once, after local consent, without borrowing a receiving connection", async () => {

@@ -73,6 +73,8 @@ message TaskControlPeerRequest {
     bool wake = 8;
     TaskControlPeerFork fork = 9;
     TaskControlPeerRewind rewind = 10;
+    bool read_runtime = 11;
+    TaskControlPeerRuntimePatch set_runtime = 12;
   }
 }
 
@@ -84,6 +86,7 @@ message TaskControlPeerReceipt {
     TaskControlPeerForkReceipt forked = 4;
     TaskControlPeerRewindPreview rewind_preview = 5;
     TaskControlPeerRewindReceipt rewound = 6;
+    TaskControlPeerRuntime runtime = 7;
   }
 }
 
@@ -153,6 +156,57 @@ message TaskControlPeerChange {
   }
 }
 
+// Task control cannot grant an elevated permission mode or name another
+// computer. The task owner resolves the selection against its own catalog.
+message TaskControlPeerRuntimePatch {
+  optional uint64 expected_generation = 1;
+  optional string backend_id = 2;
+  oneof provider {
+    string provider_id = 3;
+    bool default_provider = 4;
+  }
+  optional string model_id = 5;
+  optional string effort = 6;
+  oneof speed {
+    bool fast_mode = 7;
+    bool ultrafast = 8;
+  }
+}
+
+message TaskControlPeerRuntimeProfile {
+  string backend_id = 1;
+  ModelSelection selection = 2;
+}
+
+message TaskControlPeerRuntime {
+  string session_id = 1;
+  optional uint64 generation = 2;
+  TaskControlPeerRuntimeProfile effective = 3;
+  TaskControlPeerRuntimeProfile pending = 4;
+  optional uint64 pending_generation = 5;
+  optional string pending_source = 6;
+  oneof result {
+    TaskControlPeerRuntimeState state = 7;
+    string effective_boundary = 8;
+  }
+}
+
+// Content-free lifecycle information. No prompt, history, file, credential
+// or pending native handoff content belongs in a task runtime receipt.
+message TaskControlPeerRuntimeState {
+  TaskControlPeerRuntimeProfile baseline = 1;
+  string phase = 2;
+  string source = 3;
+  optional string attention = 4;
+  uint64 turn_generation = 5;
+  optional uint64 started_at_ms = 6;
+  uint64 last_activity_at_ms = 7;
+  optional string active_state = 8;
+  string graceful_stop_state = 9;
+  optional string handoff_state = 10;
+  bool fallback_enabled = 11;
+}
+
 enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_UNSPECIFIED = 0;
   TASK_CONTROL_PEER_FAILURE_INVALID_ARGS = 1;
@@ -168,6 +222,8 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_TASK_BUSY = 11;
   TASK_CONTROL_PEER_FAILURE_CHECKPOINT_UNAVAILABLE = 12;
   TASK_CONTROL_PEER_FAILURE_REWIND_INCOMPLETE = 13;
+  TASK_CONTROL_PEER_FAILURE_RUNTIME_CONFLICT = 14;
+  TASK_CONTROL_PEER_FAILURE_ROUTE_UNAVAILABLE = 15;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

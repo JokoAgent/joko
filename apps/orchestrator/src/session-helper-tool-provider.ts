@@ -38,7 +38,9 @@ import { activeTurn, boundTaskPage, historySource, historyVisibility, listHistor
   taskUrl, visibleTeammates,
   type TaskHistoryContext } from "./task-history-list.js";
 import { recordSessionHandoff } from "./session-handoff-links.js";
-import type { SessionRuntimeProfile } from "./session-runtime-control.js";
+import type { SessionRuntimePatch } from "./session-runtime-control.js";
+import { appliedRuntime, readRuntime, runtimeCommand, runtimePatch, runtimePayload, validRuntimePatch,
+  type RuntimeCommand } from "./task-control-runtime.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
@@ -639,16 +641,16 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_session_runtime",
     "control",
-    "Read a content-free task lifecycle plus baseline, effective, pending, and generation-controlled runtime selection.",
-    objectSchema({ session_id: ID_SCHEMA }),
+    "Read task lifecycle, baseline, effective and pending runtime selection and generation. Use deviceId::sessionId for a task on an authorized computer.",
+    objectSchema({ session_id: { ...ID_SCHEMA, maxLength: 514 } }),
     true
   ),
   nestedTool(
     "set_session_runtime",
     "control",
-    "Change a task's provider, model, effort, or Fast selection. A complete local Backend selection takes effect at the next send, preserving the task and work target.",
+    "Change a task's provider, model, effort, or Fast selection on its own computer. Use deviceId::sessionId for an authorized remote task. Read get_session_runtime first and recheck after REMOTE_RESULT_UNKNOWN. A complete local Backend selection takes effect at the next send, preserving the task and work target.",
     objectSchema({
-      session_id: ID_SCHEMA,
+      session_id: { ...ID_SCHEMA, maxLength: 514 },
       backend_id: ID_SCHEMA,
       provider_id: { anyOf: [{ type: "string", minLength: 1, maxLength: 256 }, { type: "null" }] },
       model: { type: "string", minLength: 1, maxLength: 256 },
@@ -1672,8 +1674,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "steer_session": return this.#steerSession(input, caller);
       case "stop_session_turn": return this.#stopSessionTurn(input);
       case "list_available_models": return this.#listAvailableModels(input, caller, context, signal);
-      case "get_session_runtime": return this.#getSessionRuntime(input, caller);
-      case "set_session_runtime": return this.#setSessionRuntime(input, caller);
+      case "get_session_runtime": return this.#getSessionRuntime(input, caller, context, signal);
+      case "set_session_runtime": return this.#setSessionRuntime(input, caller, context, signal);
       case "scan_importable_sessions": return this.#scanImportableSessions(input, context, signal);
       case "import_sessions": return this.#importSessions(input, context, signal);
       case "get_session_import_status": return this.#getSessionImportStatus(input, context);
@@ -2802,6 +2804,41 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       check();
       if (!host.isOwnerInboxToolTask(this.#store.getSession(id), change.case === "complete")
         || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) return reject(PeerFailure.PERMISSION_DENIED);
+      if (change.case === "readRuntime" || change.case === "setRuntime") {
+        if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
+        if (change.case === "readRuntime") {
+          if (!change.value) return reject(PeerFailure.INVALID_ARGS);
+          const value = readRuntime(this.#store, host, id);
+          check();
+          return { case: "runtime", value };
+        }
+        if (!validRuntimePatch(change.value)) return reject(PeerFailure.INVALID_ARGS);
+        const patch = runtimePatch(change.value);
+        const task = this.#store.getSession(id).descriptor;
+        const project = this.#store.getTarget(task.targetId);
+        const assertTarget = () => {
+          check();
+          this.#assertHistoryTarget(host, id);
+          const current = this.#store.getSession(id).descriptor;
+          if (current.targetId !== task.targetId || current.createdAt !== task.createdAt
+            || current.binding.generation !== task.binding.generation || current.backendId !== task.backendId
+            || this.#store.getTarget(task.targetId).revision !== project.revision) {
+            throw new SessionHelperError("PRECONDITION_FAILED", "The original task or project changed.");
+          }
+          const runtime = host.getSessionRuntimeControl(id);
+          for (const backendId of new Set([task.backendId, patch.backendId, runtime.pending?.profile.backendId])) {
+            if (backendId && this.#store.getBackend(backendId).descriptor.capabilities.get("model.remote_execution")?.supported) {
+              throw new SessionHelperError("PERMISSION_DENIED", "Select a runtime on the task computer.");
+            }
+          }
+        };
+        assertTarget();
+        const result = await host.setSessionRuntimeControl({ sessionId: id, expectedGeneration: Number(change.value.expectedGeneration),
+          patch, assertAuthority: assertTarget });
+        try { assertTarget(); }
+        catch { return reject(PeerFailure.RESULT_UNKNOWN); }
+        return { case: "runtime", value: appliedRuntime(id, result) };
+      }
       if (change.case === "fork") {
         if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
         return await receivePeerFork(this.#store, host, this.#taskHistory, id, change.value, origin, () => {
@@ -2832,6 +2869,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     } catch (error) {
       if (error instanceof NotFoundError) return reject(PeerFailure.NOT_FOUND);
       if (error instanceof RevisionConflictError) return reject(PeerFailure.PRECONDITION_FAILED);
+      if (error instanceof Error && error.name === "SessionRuntimeControlError" && "code" in error) {
+        if (error.code === "CONFLICT") return reject(PeerFailure.RUNTIME_CONFLICT);
+        if (error.code === "ROUTE_UNAVAILABLE") return reject(PeerFailure.ROUTE_UNAVAILABLE);
+        if (error.code === "INVALID_ARGS") return reject(PeerFailure.INVALID_ARGS);
+      }
       if (error instanceof SessionHelperError) {
         switch (error.code) {
           case "REQUEST_CONFLICT": return reject(PeerFailure.REQUEST_CONFLICT);
@@ -2907,9 +2949,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       : change.case === "complete" ? {} : organizerHeader(change)), count: changed.length, changed };
   }
 
-  #historyControlOwner(caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+  #taskControlOwner(caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
     const host = this.#requireHost();
-    if (!context.assertNativeRoot) throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage task history.");
+    if (!context.assertNativeRoot) throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage this task.");
     const deny = () => new SessionHelperError("PERMISSION_DENIED", "The original device's local owner task input is required.");
     if (!context.inputQueueItem || !host.captureOwnerInputConnection || caller.planMode) throw deny();
     const check = this.#inboxOwnerGuard(host, caller, context, signal);
@@ -2943,7 +2985,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (!parsed.success) throw new SessionHelperError("INVALID_ARGS", "Choose a task and message. A handoff or result lookup also requires request_id.");
     const { ids, device } = inboxBatchIds([parsed.data.session_id], true);
     const id = ids[0]!;
-    const { host, connection, assertCurrent } = this.#historyControlOwner(caller, context, signal);
+    const { host, connection, assertCurrent } = this.#taskControlOwner(caller, context, signal);
     if (device !== "local") return forkPeerHistoryTask(this.#taskControl, device, { ...parsed.data, session_id: id },
       caller.id, connection, assertCurrent, signal);
     return forkHistoryTask(this.#store, host, this.#taskHistory, { ...parsed.data, session_id: id }, caller.id,
@@ -2955,7 +2997,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (!parsed.success) throw new SessionHelperError("INVALID_ARGS", "Choose a task, a user message and valid rewind options.");
     const { ids, device } = inboxBatchIds([parsed.data.session_id], true);
     const id = ids[0]!;
-    const { host, connection, assertCurrent } = this.#historyControlOwner(caller, context, signal);
+    const { host, connection, assertCurrent } = this.#taskControlOwner(caller, context, signal);
     if (device === "local" && caller.id === id) throw new SessionHelperError("PRECONDITION_FAILED", "Rewind a different task to keep the current approval available.");
     const services = this.#historyRewind?.();
     if (!services) throw new SessionHelperError("HOST_NOT_READY", "Rewind confirmation is unavailable.");
@@ -3271,60 +3313,39 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
-  #getSessionRuntime(
-    input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor
-  ): unknown {
-    assertKeys(input, ["session_id"]);
-    const sessionId = optionalId(input["session_id"], "session_id") ?? caller.id;
-    const stored = this.#store.getSession(sessionId);
-    const active = activeTurn(this.#store, sessionId);
-    const latest = active ?? this.#store.listRuns({ sessionId, limit: 1 })[0];
-    const phase = runtimePhase(stored.descriptor, active?.descriptor.state, latest?.descriptor.state);
-    const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
-    const lastEvent = this.#store.listEvents({ sessionId, order: "desc", limit: 1 })[0];
-    const runtime = this.#requireHost().getSessionRuntimeControl(sessionId);
-    return {
-      session_id: sessionId,
-      phase,
-      active: active !== undefined,
-      record_status: stored.descriptor.deletedAt !== undefined
-        ? "deleted"
-        : stored.descriptor.archived
-          ? "archived"
-          : "active",
-      source: latest?.descriptor.source ?? "user",
-      attention: stored.descriptor.attention?.kind ?? null,
-      workflow: "task",
-      turn_generation: stored.descriptor.binding.generation,
-      started_at: latest?.descriptor.startedAt === undefined ? null : iso(latest.descriptor.startedAt),
-      last_activity_at: lastEvent === undefined ? iso(stored.descriptor.updatedAt) : iso(lastEvent.emittedAt),
-      current_action_summary: active === undefined ? null : active.descriptor.state,
-      graceful_stop_state: active === undefined
-        ? "idle"
-        : backend.capabilities.get("turn.abort")?.supported === true
-          ? "available"
-          : "unsupported",
-      generation: runtime.generation,
-      baseline: runtime.baseline === undefined ? null : sessionRuntimeProfilePayload(runtime.baseline),
-      effective: runtime.effective === undefined ? null : sessionRuntimeProfilePayload(runtime.effective),
-      pending: runtime.pending === undefined ? null : {
-        generation: runtime.pending.generation,
-        source: runtime.pending.source,
-        profile: sessionRuntimeProfilePayload(runtime.pending.profile)
-      },
-      handoff_state: runtime.handoffState ?? null,
-      fallback_enabled: this.#requireHost().sessionRuntimeFallbackEnabled()
-    };
+  async #remoteRuntime(device: string, id: string, change: RuntimeCommand, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal) {
+    const owner = this.#taskControlOwner(caller, context, signal);
+    owner.assertCurrent();
+    const remote = this.#taskControl?.(owner.connection, device);
+    if (!remote?.runtime) throw new TaskControlError("REMOTE_UNSUPPORTED");
+    owner.assertCurrent();
+    const receipt = await remote.runtime(id, change, signal);
+    try { owner.assertCurrent(); }
+    catch {
+      signal?.throwIfAborted();
+      throw new TaskControlError(change.case === "readRuntime" ? "REMOTE_ACCESS_REVOKED" : "REMOTE_RESULT_UNKNOWN");
+    }
+    return runtimePayload(device + "::" + id, receipt);
   }
 
-  async #setSessionRuntime(
-    input: Readonly<Record<string, unknown>>,
-    caller: SessionDescriptor
-  ): Promise<unknown> {
+  #getSessionRuntime(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal): unknown {
+    assertKeys(input, ["session_id"]);
+    const { device, ids } = input["session_id"] === undefined ? { device: "local", ids: [caller.id] }
+      : inboxBatchIds([input["session_id"]], true);
+    const id = ids[0]!;
+    if (device !== "local") return this.#remoteRuntime(device, id, { case: "readRuntime", value: true }, caller, context, signal);
+    return runtimePayload(id, readRuntime(this.#store, this.#requireHost(), id));
+  }
+
+  async #setSessionRuntime(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor,
+    context: BridgeToolCallContext, signal?: AbortSignal): Promise<unknown> {
     assertKeys(input, ["session_id", "backend_id", "provider_id", "model", "effort", "fast", "expected_generation"]);
-    const sessionId = optionalId(input["session_id"], "session_id") ?? caller.id;
-    this.#requireMutableTarget(sessionId);
+    const { device, ids } = input["session_id"] === undefined ? { device: "local", ids: [caller.id] }
+      : inboxBatchIds([input["session_id"]], true);
+    const sessionId = ids[0]!;
+    if (device === "local") this.#requireMutableTarget(sessionId);
     const expectedGeneration = optionalInteger(
       input["expected_generation"],
       "expected_generation",
@@ -3345,29 +3366,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (backendId === undefined && providerId === undefined && modelId === undefined && effort === undefined && fastMode === undefined) {
       throw new SessionHelperError("INVALID_ARGS", "At least one runtime selection axis is required.");
     }
-    const result = await this.#requireHost().setSessionRuntimeControl({
-      sessionId,
-      expectedGeneration,
-      patch: {
-        ...(backendId === undefined ? {} : { backendId }),
-        ...(providerId === undefined ? {} : { providerId }),
-        ...(modelId === undefined ? {} : { modelId }),
-        ...(effort === undefined ? {} : { effort }),
-        ...(fastMode === undefined ? {} : { fastMode })
-      }
-    });
-    return {
-      session_id: sessionId,
-      status: result.status,
-      generation: result.generation,
-      effective: result.effective === undefined ? null : sessionRuntimeProfilePayload(result.effective),
-      pending: result.pending === undefined ? null : {
-        generation: result.pending.generation,
-        source: result.pending.source,
-        profile: sessionRuntimeProfilePayload(result.pending.profile)
-      },
-      effective_boundary: result.effectiveBoundary ?? (result.status === "deferred" ? "next_turn" : "immediate")
+    const patch: SessionRuntimePatch = {
+      ...(backendId === undefined ? {} : { backendId }),
+      ...(providerId === undefined ? {} : { providerId }),
+      ...(modelId === undefined ? {} : { modelId }),
+      ...(effort === undefined ? {} : { effort }),
+      ...(fastMode === undefined ? {} : { fastMode })
     };
+    if (device !== "local") return this.#remoteRuntime(device, sessionId, runtimeCommand(expectedGeneration, patch), caller, context, signal);
+    const result = await this.#requireHost().setSessionRuntimeControl({ sessionId, expectedGeneration, patch });
+    return runtimePayload(sessionId, appliedRuntime(sessionId, result));
   }
 
   #requireMutableTarget(sessionId: string): StoredSession {
@@ -4692,15 +4700,6 @@ function prompt(text: string, disposition: PromptInput["disposition"]): PromptIn
   return { text, images: [], files: [], mentions: [], disposition };
 }
 
-function sessionRuntimeProfilePayload(profile: SessionRuntimeProfile): Readonly<Record<string, unknown>> {
-  return {
-    harness: profile.backendId,
-    model: profile.modelId,
-    provider_id: profile.providerId,
-    effort: profile.effort ?? null,
-    fast: profile.fastMode
-  };
-}
 
 function iso(value: number): string {
   return new Date(value).toISOString();
@@ -4828,20 +4827,6 @@ function listSessionQueueItems(store: OperationalStore, sessionId: string): Queu
   }
 }
 
-function runtimePhase(
-  session: SessionDescriptor,
-  activeState: string | undefined,
-  latestState: string | undefined
-): string {
-  if (session.deletedAt !== undefined) return "deleted";
-  if (session.archived) return "archived";
-  if (activeState === "waiting") return "needs-interaction";
-  if (activeState !== undefined) return "running";
-  if (latestState === "failed") return "failed";
-  if (latestState === "completed" || latestState === "aborted") return "completed";
-  if (latestState === "queued") return "queued";
-  return "idle";
-}
 
 function countConversationMessages(store: OperationalStore, sessionId: string): number {
   let after: bigint | undefined;

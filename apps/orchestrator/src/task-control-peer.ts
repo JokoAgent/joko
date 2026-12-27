@@ -4,16 +4,17 @@ import {
   DevicePeerCapabilityKind, DevicePeerCommandSchema, DevicePeerEffectKind, DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod,
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
   type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
-  type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt
+  type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
 
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" }>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -27,6 +28,7 @@ export type ExecutePeerTaskChange = (sessionId: string, change: PeerTaskCommand,
   origin?: PeerTaskOrigin) => Promise<TaskChangeResult>;
 export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string) => {
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
+  runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
   rewind?: {
     assertCurrent(): void;
@@ -41,6 +43,8 @@ const errors = {
   REMOTE_DEVICE_OFFLINE: "That computer is offline.",
   REMOTE_ACCESS_REVOKED: "The original control authorization or device route changed before dispatch.",
   REMOTE_RESULT_UNKNOWN: "The task may have changed. Check its current state before deciding whether to retry.",
+  CONFLICT: "The task runtime changed. Read get_session_runtime again before retrying.",
+  ROUTE_UNAVAILABLE: "That runtime selection is unavailable on the task computer.",
   REQUEST_CONFLICT: "This UUID belongs to a different fork request.",
   FORK_FAILED: "The original fork failed.",
   MODEL_UNAVAILABLE: "The selected model is unavailable on the task computer.",
@@ -72,6 +76,8 @@ function failure(code: Failure) {
     case Failure.TASK_BUSY: return new TaskControlError("TASK_BUSY");
     case Failure.CHECKPOINT_UNAVAILABLE: return new TaskControlError("CHECKPOINT_UNAVAILABLE");
     case Failure.REWIND_INCOMPLETE: return new TaskControlError("REWIND_INCOMPLETE");
+    case Failure.RUNTIME_CONFLICT: return new TaskControlError("CONFLICT");
+    case Failure.ROUTE_UNAVAILABLE: return new TaskControlError("ROUTE_UNAVAILABLE");
     default: return new TaskControlError("REMOTE_RESULT_UNKNOWN");
   }
 }
@@ -102,12 +108,17 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
     && (change.case === "archived" || change.case === "pinned"
       || change.case === "fork" && validFork(change.value)
       || change.case === "rewind" && validRewind(change.value)
+      || change.case === "readRuntime" && change.value
+      || change.case === "setRuntime" && validRuntimePatch(change.value)
       || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
       || change.case === "snoozedUntilMs" && change.value > 0n && change.value <= 8_640_000_000_000_000n);
 }
 
 function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand }, result: TaskChangeResult): boolean {
   if (result.case === "failure") return true;
+  if (request.change.case === "readRuntime" || request.change.case === "setRuntime") {
+    return result.case === "runtime" && validRuntimeReceipt(request.sessionId, request.change, result.value);
+  }
   if (request.change.case === "fork") return result.case === "forked" && !result.value.$unknown?.length
     && localTask(result.value.sessionId) && result.value.sessionId !== request.sessionId
     && result.value.historyHandoff === !!request.change.value.target;
@@ -185,6 +196,11 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       async apply(id, change, signal) {
         const result = await send(id, change, signal);
         if (result.case !== "changed") throw failure(Failure.RESULT_UNKNOWN);
+        return result.value;
+      },
+      async runtime(id, change, signal) {
+        const result = await send(id, change, signal);
+        if (result.case !== "runtime") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
       },
       async fork(id, value, signal) {

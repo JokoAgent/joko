@@ -176,7 +176,7 @@ it("controls tasks on the original authorized service in order and never resends
   const routes = new AbortController();
   let route: Promise<void> | undefined;
   try {
-    remote = await RealPiSystemFixture.start({ workspaceTrusted: true });
+    remote = await RealPiSystemFixture.start({ workspaceTrusted: true, providerSupportsThinking: true });
     const here = authorizeDesktop(local, "Original controlling device"), there = authorizeDesktop(remote, "Task owner");
     const peer = await local.pair("Execution computer", DeviceKind.SERVICE);
     await authorizePeer(here, peer);
@@ -213,6 +213,10 @@ it("controls tasks on the original authorized service in order and never resends
       return reply;
     });
     const deadline = new Date(Date.now() + 86_400_000).toISOString();
+    const runtime = async () => (await there.clients.session.getSessionRuntimeControl({ sessionId: later })).control!;
+    const prior = await runtime();
+    const selected = prior.effective?.effort === "high" ? "medium" : "high";
+    const generation = Number(prior.generation);
     calls = [
       tool("archive_sessions", { session_ids: [untouched, q(first)] }),
       tool("archive_sessions", { session_ids: [q(first)], only_if_safe: true }),
@@ -224,8 +228,13 @@ it("controls tasks on the original authorized service in order and never resends
       tool("snooze_sessions", { session_ids: [q(later)], until: deadline }),
       tool("snooze_sessions", { session_ids: [q(later)], until: "cancel" }),
       tool("complete_sessions", { session_ids: [q(pinned), q(first), q(pinned)] }),
+      tool("get_session_runtime", { session_id: q(later) }),
+      tool("set_session_runtime", { session_id: q(later), expected_generation: generation, effort: selected }),
+      tool("set_session_runtime", { session_id: q(later), expected_generation: generation, effort: "low" }),
+      tool("get_session_runtime", { session_id: q(later) }),
       tool("complete_sessions", { session_ids: [q(unknown), q(later)] }),
-      tool("archive_sessions", { session_ids: [q(later)] })
+      tool("archive_sessions", { session_ids: [q(later)] }),
+      tool("get_session_runtime", { session_id: q(later) })
     ];
     const task = await here.clients.session.getSession({ sessionId: caller });
     expect((await submit(here.clients.operation, here.connectionId,
@@ -248,13 +257,23 @@ it("controls tasks on the original authorized service in order and never resends
       { session_id: q(pinned), mode: "handled", inbox_handled_at: new Date(store.findInboxHandling(pinned)!.handledAt).toISOString() },
       { session_id: q(first), mode: "archived" }
     ] } });
-    expect(replies[10]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: {
+    const model = { harness: "pi", model: REAL_PI_MODEL_ID, provider_id: REAL_PI_PROVIDER_ID };
+    expect(replies[10]).toMatchObject({ ok: true, data: { session_id: q(later), generation, effective: model, active: false } });
+    expect(replies[11]).toMatchObject({ ok: true, data: { session_id: q(later), status: "applied", effective_boundary: "immediate",
+      generation: generation + 1, effective: { ...model, effort: selected } } });
+    expect(replies[12]).toMatchObject({ ok: false, errorCode: "CONFLICT" });
+    expect(replies[13]).toMatchObject({ ok: true, data: { session_id: q(later), generation: generation + 1,
+      effective: { ...model, effort: selected }, pending: null } });
+    expect(await runtime()).toMatchObject({ generation: prior.generation + 1n, effective: { effort: selected } });
+    expect(store.listRuns({ sessionId: later })).toEqual([]);
+    expect(replies[14]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: {
       partial: true, changed: [], failed_session_id: q(unknown), remaining_session_ids: [q(later)]
     } });
-    expect(replies[11]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED", data: { partial: false, changed: [] } });
+    expect(replies[15]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED", data: { partial: false, changed: [] } });
+    expect(replies[16]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
     expect(JSON.stringify(replies)).not.toContain("Private late result");
-    expect(issued).toHaveLength(13);
-    expect(new Set(issued).size).toBe(13);
+    expect(issued).toHaveLength(17);
+    expect(new Set(issued).size).toBe(17);
     expect(local.application.store.getSession(untouched).descriptor.archived).toBe(false);
     for (const id of [first, unknown]) expect(store.getSession(id).descriptor.archived).toBe(true);
     for (const id of [pinned, later]) {
