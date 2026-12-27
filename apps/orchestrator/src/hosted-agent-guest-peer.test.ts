@@ -96,7 +96,7 @@ it("keeps an onward person guest over a real owner Device route and retains only
     source.setDeviceControlRelation({ controllerDeviceId: controller.deviceId, targetDeviceId: target.deviceId, inboundAllowed: false });
     settings = runtime.settings.update({ kind: "provider", backendId: "native", providerId: "provider", enabled: false }, settings.revision);
     const count = frames.length; await expect(capturedGuest.client.call(input.runId, "retired-person", { kind: "state" }, active)).rejects.toBeDefined(); expect(frames).toHaveLength(count);
-    cleanupUnknown = true; await expect(capturedGuest.close(input.runId, active)).rejects.toBeDefined(); expect(runtime.slots.summary().total).toBe(1); expect((await stat(privateRoot)).isDirectory()).toBe(true);
+    cleanupUnknown = true; await expect(capturedGuest.close(input.runId, active)).rejects.toBeDefined(); expect(runtime.slots.summary().total).toBe(1); expect(runtime.slots.ownerTotal).toBe(0); expect((await stat(privateRoot)).isDirectory()).toBe(true);
     cleanupUnknown = false; await capturedGuest.close(input.runId, active); expect(runtime.slots.summary().total).toBe(0); expect(new HostedAgentStore(modelStore).list()).toEqual([]);
     await expect(stat(privateRoot)).rejects.toMatchObject({ code: "ENOENT" });
     expect(frames.at(-1)?.payload).toMatchObject({ action: { case: "invokeHostedAgent", value: { method: contract.HostedAgentPeerMethod.GUEST_RELAY_CLOSE } } });

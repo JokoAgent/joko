@@ -23,6 +23,7 @@ function fixture(name = "测试节点") {
       ...(update.kind === "remoteControl" ? { remoteControlEnabled: update.enabled } : update.kind === "provider" ? { providers: [{ backendId: update.backendId, providerId: update.providerId, enabled: update.enabled }] }
         : update.kind === "guestHomeRetention" ? { guestHomeRetention: { enabled: update.enabled, days: update.days } }
         : update.kind === "providerIdle" ? { providerIdleMinutes: update.minutes } : update.kind === "idleRelease" ? { idleReleaseMinutes: update.minutes }
+        : update.kind === "replaceLimits" ? { limits: update.limits, limitsOverridden: true }
         : update.kind === "limits" ? { limits: { perDevice: update.perDevice, total: update.total }, limitsOverridden: true }
           : { limits: { perDevice: 16, total: 64 }, limitsOverridden: false }) };
     return settings;
@@ -53,6 +54,32 @@ it("keeps paused Provider choices, enables the exact native route and lowers lim
   await act(async () => button(container, "保存").click()); expect(f.value().limits).toEqual({ perDevice: 1, total: 2 });
   expect(container.textContent).toContain("已有 3 个运行"); expect(container.textContent).toContain("降低额度不会停止现有运行");
   await act(async () => button(container, "恢复默认额度").click()); expect(f.value().limits).toEqual({ perDevice: 16, total: 64 });
+});
+
+it("only shows owner limits on capable hosts and saves inheritance, separate usage and return to shared admission", async () => {
+  const older = await mount(fixture().controller);
+  expect(older.container.textContent).not.toContain("所有者额度");
+  const f = fixture();
+  f.set({ supportsOwnerLimits: true, usage: { total: 3, devices: 2, maximumDevice: 2, ownerTotal: 1 } });
+  const { container } = await mount(f.controller);
+  const fields = container.querySelectorAll<HTMLInputElement>("form input[type=number]");
+  const device = fields[2]!, total = fields[3]!;
+  expect(device.value).toBe(""); expect(device.placeholder).toBe("16");
+  await change(total, "1"); await change(device, "2");
+  expect(button(container, "保存").disabled).toBe(true);
+  await change(device, "");
+  await act(async () => button(container, "保存").click());
+  expect(f.updateHostedAgentSettings.mock.calls[0]?.slice(0, 2)).toEqual([
+    { kind: "replaceLimits", limits: { perDevice: 16, total: 64, ownerTotal: 1 } }, 1n]);
+  expect(container.textContent).toContain("所有者 1/1 · 访客 2/64");
+  await change(device, "1"); await change(total, "3");
+  await act(async () => button(container, "保存").click());
+  expect(f.value().limits).toEqual({ perDevice: 16, total: 64, ownerPerDevice: 1, ownerTotal: 3 });
+  await change(device, ""); await change(total, "");
+  await act(async () => button(container, "保存").click());
+  expect(f.value().limits).toEqual({ perDevice: 16, total: 64 });
+  expect(container.textContent).toContain("与访客共用");
+  expect(container.textContent).toContain("3 / 64");
 });
 
 it("rejects invalid quotas and reloads a CAS conflict without replaying the update or losing the reviewed draft", async () => {

@@ -41,6 +41,26 @@ it("uses the generated owner service with exact Provider identities, CAS and tru
   } finally { gateway.disconnect(); }
 });
 
+it("explicitly replaces the owner overrides and rejects overreported usage or invalid device limits", async () => {
+  const updates: UpdateHostedAgentSettingsRequest[] = [];
+  let ownerTotal = 2;
+  const gateway = fixture((method, input) => {
+    if (method === "updateHostedAgentSettings") updates.push(input);
+    return { settings: { ...settings, supportsOwnerLimits: true, limits: { ...settings.limits, ownerTotal: 2 },
+      usage: { ...settings.usage, ownerTotal } } };
+  });
+  await gateway.connect({ snapshotOnly: true });
+  try {
+    expect(await gateway.getHostedAgentSettings()).toMatchObject({ supportsOwnerLimits: true, limits: { ownerTotal: 2 }, usage: { ownerTotal: 2 } });
+    await gateway.updateHostedAgentSettings({ kind: "replaceLimits", limits: settings.limits }, 4n);
+    expect(updates[0]).toMatchObject({ expectedRevision: 4n, update: { case: "replaceLimits", value: settings.limits } });
+    await expect(gateway.updateHostedAgentSettings({ kind: "replaceLimits", limits: { ...settings.limits, ownerPerDevice: 65 } }, 4n)).rejects.toThrow("limits");
+    expect(updates).toHaveLength(1);
+    ownerTotal = 4;
+    await expect(gateway.getHostedAgentSettings()).rejects.toThrow("usage");
+  } finally { gateway.disconnect(); }
+});
+
 it("keeps CAS conflicts explicit and refuses malformed or foreign native catalog state", async () => {
   let foreign = true;
   const gateway = fixture(method => {

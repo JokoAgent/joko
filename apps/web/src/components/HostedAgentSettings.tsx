@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { AppController } from "../controller.js";
-import type { HostedAgentSettingsApi, HostedAgentCatalogView, HostedAgentSettingsUpdate, HostedAgentSettingsView } from "../hosted-agent-settings.js";
+import { validRunLimits, type HostedAgentSettingsApi, type HostedAgentCatalogView, type HostedAgentSettingsUpdate, type HostedAgentSettingsView } from "../hosted-agent-settings.js";
 import type { AppSnapshot } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, Pill, SwitchControl } from "./ui.js";
@@ -19,15 +19,19 @@ export function HostedAgentSettings({ controller, t }: { readonly controller: Ap
   return <HostedAgentSettingsPanel key={`${state.activeProfile.serverId}:${state.activeProfile.id}:${state.connectionGeneration ?? 0}`}
     controller={controller} nodeName={state.activeProfile.name} t={t} />;
 }
+function limitDraft(api: HostedAgentSettingsApi, limits: HostedAgentSettingsView["limits"] = { perDevice: 16, total: 64 }) {
+  return { api, perDevice: String(limits.perDevice), total: String(limits.total),
+    ownerPerDevice: String(limits.ownerPerDevice ?? ""), ownerTotal: String(limits.ownerTotal ?? "") };
+}
 function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly controller: AppController; readonly nodeName: string; readonly t: Translator }): JSX.Element | null {
   const api = useMemo<HostedAgentSettingsApi>(() => ({ getHostedAgentSettings: controller.getHostedAgentSettings,
     getHostedAgentCatalog: controller.getHostedAgentCatalog, updateHostedAgentSettings: controller.updateHostedAgentSettings }),
   [controller.getHostedAgentSettings, controller.getHostedAgentCatalog, controller.updateHostedAgentSettings]);
   const [view, setView] = useState<View>({ api, loading: true, pending: false });
-  const [draft, setDraft] = useState({ api, perDevice: "16", total: "64" });
+  const [draft, setDraft] = useState(limitDraft(api));
   const current = useRef<Owner | undefined>(undefined);
   const active = view.api === api ? view : { api, loading: true, pending: false };
-  const fields = draft.api === api ? draft : { api, perDevice: "16", total: "64" };
+  const fields = draft.api === api ? draft : limitDraft(api);
   const read = useCallback(async (duringWrite = false): Promise<boolean> => {
     const owner = current.current;
     if (!owner || owner.api !== api || owner.lifetime.signal.aborted || owner.reading || owner.writing && !duringWrite) return false;
@@ -39,7 +43,7 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
       const [settings, catalog] = await Promise.all([api.getHostedAgentSettings(owner.lifetime.signal), api.getHostedAgentCatalog(owner.lifetime.signal)]);
       if (!live()) return false;
       setView(previous => ({ ...(previous.api === api ? previous : { api }), loading: false, pending: owner.writing, settings, catalog }));
-      if (!owner.dirty) setDraft({ api, perDevice: String(settings.limits.perDevice), total: String(settings.limits.total) });
+      if (!owner.dirty) setDraft(limitDraft(api, settings.limits));
       return true;
     } catch {
       if (live()) setView(previous => ({ ...(previous.api === api ? previous : { api }), loading: false, pending: owner.writing, feedback: "loadFailed" }));
@@ -61,8 +65,8 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
     try {
       const result = await api.updateHostedAgentSettings(update, settings.revision, owner.lifetime.signal);
       if (!live()) return;
-      if (update.kind === "limits" || update.kind === "resetLimits") owner.dirty = false;
-      if (!owner.dirty) setDraft({ api, perDevice: String(result.limits.perDevice), total: String(result.limits.total) });
+      if (update.kind === "limits" || update.kind === "replaceLimits" || update.kind === "resetLimits") owner.dirty = false;
+      if (!owner.dirty) setDraft(limitDraft(api, result.limits));
       setView(previous => ({ ...previous, settings: result, pending: false, feedback: "saved" }));
     } catch (error) {
       if (!live()) return;
@@ -92,9 +96,15 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
   </div></div> : null;
   if (visibleBackends?.length === 0 && !stopCleanup && !active.feedback) return null;
   const perDevice = parseLimit(fields.perDevice), total = parseLimit(fields.total);
-  const invalid = perDevice === undefined || total === undefined;
-  const edited = settings && (perDevice !== settings.limits.perDevice || total !== settings.limits.total);
-  const updateDraft = (field: "perDevice" | "total", value: string) => {
+  const ownerPerDevice = parseLimit(fields.ownerPerDevice), ownerTotal = parseLimit(fields.ownerTotal);
+  const split = settings?.limits.ownerPerDevice !== undefined || settings?.limits.ownerTotal !== undefined;
+  const limits = perDevice === undefined || total === undefined ? undefined : { perDevice, total,
+    ...(ownerPerDevice !== undefined ? { ownerPerDevice } : {}), ...(ownerTotal !== undefined ? { ownerTotal } : {}) };
+  const invalid = !limits || !validRunLimits(limits) || (fields.ownerPerDevice !== "" && ownerPerDevice === undefined)
+    || (fields.ownerTotal !== "" && ownerTotal === undefined);
+  const edited = settings && (perDevice !== settings.limits.perDevice || total !== settings.limits.total
+    || ownerPerDevice !== settings.limits.ownerPerDevice || ownerTotal !== settings.limits.ownerTotal);
+  const updateDraft = (field: "perDevice" | "total" | "ownerPerDevice" | "ownerTotal", value: string) => {
     const owner = current.current; if (!owner || owner.api !== api) return; owner.dirty = true;
     setDraft({ ...fields, [field]: value });
   };
@@ -132,14 +142,33 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
         <div className="setting-row"><div><strong>{t("settings.hostedAgents.limits")}</strong><span>{t("settings.hostedAgents.limitsBody")}</span></div>
           <Pill>{t(settings.limitsOverridden ? "settings.hostedAgents.customLimits" : "settings.hostedAgents.defaultLimits")}</Pill></div>
         <div className="setting-row"><div><strong>{t("settings.hostedAgents.usage")}</strong><span>{settings.usage ? t("settings.hostedAgents.usageBody", settings.usage) : t("settings.hostedAgents.usageUnknown")}</span></div>
-          <Pill>{settings.usage ? `${settings.usage.total} / ${settings.limits.total}` : "—"}</Pill></div>
-        <form onSubmit={event => { event.preventDefault(); if (!invalid && edited) void change({ kind: "limits", perDevice, total }); }}>
+          <Pill>{!settings.usage ? "—" : !split ? `${settings.usage.total} / ${settings.limits.total}`
+            : settings.usage.ownerTotal === undefined ? settings.usage.total : t("settings.hostedAgents.splitUsage", {
+              owner: settings.usage.ownerTotal, ownerMax: settings.limits.ownerTotal ?? settings.limits.total,
+              guest: settings.usage.total - settings.usage.ownerTotal, guestMax: settings.limits.total })}</Pill></div>
+        <form onSubmit={event => { event.preventDefault(); if (!invalid && edited && limits) {
+          void change(settings.supportsOwnerLimits ? { kind: "replaceLimits", limits } : { kind: "limits", perDevice: limits.perDevice, total: limits.total });
+        } }}>
           <label className="setting-row"><div><strong>{t("settings.hostedAgents.perDevice")}</strong><span>{t("settings.hostedAgents.currentLimit", { count: settings.limits.perDevice })}</span></div>
             <input type="number" min={1} max={1000} step={1} inputMode="numeric" value={fields.perDevice} disabled={busy}
               aria-invalid={perDevice === undefined} onChange={event => updateDraft("perDevice", event.target.value)} /></label>
           <label className="setting-row"><div><strong>{t("settings.hostedAgents.total")}</strong><span>{t("settings.hostedAgents.currentLimit", { count: settings.limits.total })}</span></div>
             <input type="number" min={1} max={1000} step={1} inputMode="numeric" value={fields.total} disabled={busy}
               aria-invalid={total === undefined} onChange={event => updateDraft("total", event.target.value)} /></label>
+          {settings.supportsOwnerLimits && <>
+            <div className="setting-row"><div><strong>{t("settings.hostedAgents.ownerLimits")}</strong>
+              <span>{t("settings.hostedAgents.ownerLimitsBody")}</span></div></div>
+            {(["ownerPerDevice", "ownerTotal"] as const).map(field => {
+              const base = field === "ownerPerDevice" ? "perDevice" : "total";
+              return <label className="setting-row" key={field}><div><strong>{t(field === "ownerPerDevice"
+                ? "settings.hostedAgents.ownerPerDevice" : "settings.hostedAgents.ownerTotal")}</strong>
+                <span>{split ? t("settings.hostedAgents.currentLimit", { count: settings.limits[field] ?? settings.limits[base] })
+                  : t("settings.hostedAgents.sharedPool")}</span></div>
+                <input type="number" min={1} max={1000} step={1} inputMode="numeric" value={fields[field]} disabled={busy}
+                  placeholder={fields[base]} aria-invalid={fields[field] !== "" && parseLimit(fields[field]) === undefined}
+                  onChange={event => updateDraft(field, event.target.value)} /></label>;
+            })}
+          </>}
           {invalid && <p role="alert" className="hosted-agent-settings__error">{t("settings.hostedAgents.invalidLimits")}</p>}
           <div className="hosted-agent-settings__actions"><Button type="submit" disabled={busy || invalid || !edited}>{t("common.save")}</Button>
             <Button disabled={busy || !settings.limitsOverridden} onClick={() => { void change({ kind: "resetLimits" }); }}>{t("settings.hostedAgents.resetLimits")}</Button></div>

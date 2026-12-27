@@ -332,10 +332,20 @@ message HostedAgentProviderPermission {
 message HostedAgentProviderModelAccess {
   string backend_id = 1; string provider_id = 2; HostedAgentModelAccess access = 3;
 }
-message HostedAgentLimits { uint32 per_device = 1; uint32 total = 2; }
+message HostedAgentLimits {
+  uint32 per_device = 1; uint32 total = 2;
+  // Either override separates owner and guest admission. Missing values inherit
+  // the respective base limit. Without either override all runs share one pool.
+  optional uint32 owner_per_device = 3;
+  optional uint32 owner_total = 4;
+}
 // Optional on older hosts. Disabled by default (-1). Enabled days are 1..3650.
 message HostedAgentGuestHomeRetention { bool enabled = 1; sint32 days = 2; }
-message HostedAgentLimitUsage { uint32 total = 1; uint32 devices = 2; uint32 maximum_device = 3; }
+message HostedAgentLimitUsage {
+  uint32 total = 1; uint32 devices = 2; uint32 maximum_device = 3;
+  // Subset of the aggregate total, absent on older hosts.
+  optional uint32 owner_total = 4;
+}
 message HostedAgentSettings {
   uint64 revision = 1;
   bool remote_control_enabled = 2;
@@ -349,6 +359,7 @@ message HostedAgentSettings {
   // The default is 30 minutes; the allowed range is 0 through 1440.
   uint32 provider_idle_minutes = 8;
   HostedAgentGuestHomeRetention guest_home_retention = 9;
+  bool supports_owner_limits = 10;
 }
 message GetHostedAgentSettingsRequest {}
 message GetHostedAgentSettingsResponse { HostedAgentSettings settings = 1; }
@@ -365,6 +376,9 @@ message UpdateHostedAgentSettingsRequest {
     uint32 idle_release_minutes = 7;
     uint32 provider_idle_minutes = 8;
     HostedAgentGuestHomeRetention guest_home_retention = 9;
+    // Atomically set both pools, clearing omitted overrides. Legacy limits
+    // writes preserve omitted owner fields on newer hosts.
+    HostedAgentLimits replace_limits = 10;
   }
 }
 message UpdateHostedAgentSettingsResponse { HostedAgentSettings settings = 1; }

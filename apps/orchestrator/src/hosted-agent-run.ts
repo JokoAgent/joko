@@ -172,7 +172,7 @@ export class HostedAgentRun {
     this.#storageKey = options.store.find(this.id)?.storageKey ?? this.id;
     this.#persistentReadOnly = options.store.find(this.id)?.derivation?.completedSnapshot !== undefined;
     this.#navigation = new HostedAgentNavigation(options.store, this.id, this.#leaseId);
-    this.#slot = options.slots.reserve(options.source.deviceId);
+    this.#slot = options.slots.reserve(options.source.deviceId, options.trust);
     try { this.exchange = new HostedAgentExchange({ assertCurrent: () => options.assertCurrent(), onOverflow: () => { void this.close().catch(() => {}); } }); }
     catch (error) { this.#slot.release(); throw error; }
   }

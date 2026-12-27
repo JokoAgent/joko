@@ -8,7 +8,7 @@ const epoch = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const schema = z.strictObject({ format: z.literal(1), remoteControlEnabled: z.boolean(), generation: epoch,
   providers: z.array(z.strictObject({ backendId: id, providerId: id, enabled: z.boolean(), generation: epoch,
     modelIds: z.array(id).max(4096).refine(ids => new Set(ids).size === ids.length).optional() })).max(10_000),
-  limits: z.strictObject({ perDevice: z.number(), total: z.number() }).optional(),
+  limits: z.strictObject({ perDevice: z.number(), total: z.number(), ownerPerDevice: z.number().optional(), ownerTotal: z.number().optional() }).optional(),
   idleReleaseMinutes: z.number().int().min(0).max(120).optional(),
   providerIdleMinutes: z.number().int().min(0).max(1440).optional(),
   guestHomeRetention: z.strictObject({ enabled: z.boolean(), days: z.number().int().max(3650) })
@@ -19,7 +19,7 @@ export type HostedAgentSettingsUpdate =
   | { readonly kind: "remote_control"; readonly enabled: boolean }
   | { readonly kind: "provider"; readonly backendId: string; readonly providerId: string; readonly enabled: boolean }
   | { readonly kind: "model_access"; readonly backendId: string; readonly providerId: string; readonly modelIds: readonly string[] | undefined }
-  | { readonly kind: "limits"; readonly value: HostedAgentLimits }
+  | { readonly kind: "limits" | "replace_limits"; readonly value: HostedAgentLimits }
   | { readonly kind: "idle_release"; readonly minutes: number }
   | { readonly kind: "provider_idle"; readonly minutes: number }
   | { readonly kind: "guest_home_retention"; readonly enabled: boolean; readonly days: number }
@@ -96,7 +96,12 @@ export class HostedAgentSettings {
           const providers = [...value.providers]; if (index < 0) providers.push(replacement); else providers[index] = replacement;
           value = { ...value, providers }; break;
         }
-        case "limits": value = { ...value, limits: validateHostedAgentLimits(update.value) }; break;
+        case "limits": {
+          // A legacy controller only knows the common fields.
+          const { perDevice, total, ownerPerDevice = value.limits?.ownerPerDevice, ownerTotal = value.limits?.ownerTotal } = update.value;
+          value = { ...value, limits: validateHostedAgentLimits({ perDevice, total, ownerPerDevice, ownerTotal }) }; break;
+        }
+        case "replace_limits": value = { ...value, limits: validateHostedAgentLimits(update.value) }; break;
         case "idle_release": {
           if (!Number.isSafeInteger(update.minutes) || update.minutes < 0 || update.minutes > 120) throw new Error("Idle release must be whole minutes from 0 to 120.");
           value = { ...value, idleReleaseMinutes: update.minutes }; break;

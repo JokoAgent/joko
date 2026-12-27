@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { DEFAULT_HOSTED_AGENT_LIMITS, HostedAgentSessionSlots, validateHostedAgentLimits } from "./hosted-agent-limits.js";
+import { type HostedAgentLimits, DEFAULT_HOSTED_AGENT_LIMITS, HostedAgentSessionSlots, validateHostedAgentLimits } from "./hosted-agent-limits.js";
 
 it("applies the device's default to every hosted native session and enforces the global limit across devices", () => {
   expect(DEFAULT_HOSTED_AGENT_LIMITS).toEqual({ perDevice: 16, total: 64 });
@@ -29,5 +29,42 @@ it("validates the reference bounds without silently clamping an invalid persiste
   expect(validateHostedAgentLimits({ perDevice: 1, total: 1000 })).toEqual({ perDevice: 1, total: 1000 });
   for (const limits of [{ perDevice: 0, total: 64 }, { perDevice: 2, total: 1 }, { perDevice: 1, total: 1001 }, { perDevice: 1.5, total: 64 }]) {
     expect(() => validateHostedAgentLimits(limits)).toThrow();
+  }
+});
+
+it("keeps live sessions in their original trust class when separating or recombining the pools", () => {
+  let limits: HostedAgentLimits = { perDevice: 1, total: 2 };
+  const slots = new HostedAgentSessionSlots(() => limits);
+  const a = slots.reserve("same", "guest"), b = slots.reserve("second", "owner");
+  expect(() => slots.reserve("same", "owner")).toThrow(expect.objectContaining({ scope: "device" }));
+  expect(() => slots.reserve("third", "guest")).toThrow(expect.objectContaining({ scope: "total" }));
+  limits = { ...limits, ownerPerDevice: 2 };
+  const c = slots.reserve("same", "owner"), d = slots.reserve("second", "guest");
+  expect(() => slots.reserve("same", "owner")).toThrow(expect.objectContaining({ scope: "total" }));
+  expect(() => slots.reserve("same", "guest")).toThrow(expect.objectContaining({ scope: "device" }));
+  expect(() => slots.reserve("third", "guest")).toThrow(expect.objectContaining({ scope: "total" }));
+  expect(slots.summary()).toEqual({ total: 4, devices: 2, maximumDevice: 2 });
+  expect(slots.ownerTotal).toBe(2);
+  limits = { perDevice: 1, total: 2, ownerTotal: 3 };
+  expect(() => slots.reserve("second", "owner")).toThrow(expect.objectContaining({ scope: "device" }));
+  const e = slots.reserve("third", "owner");
+  limits = { perDevice: 1, total: 2 };
+  a.release(); a.release(); c.release(); b.release();
+  expect(() => slots.reserve("same", "guest")).toThrow(expect.objectContaining({ scope: "total" }));
+  e.release(); expect(slots.ownerTotal).toBe(0);
+  slots.reserve("same", "guest").release(); d.release();
+  expect(slots.summary().total).toBe(0);
+});
+
+it("checks explicit owner limits while allowing the owner total alone to cap a larger inherited device limit", () => {
+  const limits = { perDevice: 16, total: 64, ownerTotal: 1 };
+  expect(validateHostedAgentLimits(limits)).toEqual(limits);
+  const slots = new HostedAgentSessionSlots(() => limits);
+  const first = slots.reserve("a", "owner");
+  expect(() => slots.reserve("a", "owner")).toThrow(expect.objectContaining({ scope: "total" }));
+  first.release();
+  for (const overrides of [{ ownerTotal: 0 }, { ownerTotal: 1.5 }, { ownerPerDevice: -1 }, { ownerPerDevice: 65 },
+    { ownerTotal: 1001 }, { ownerPerDevice: 2, ownerTotal: 1 }]) {
+    expect(() => validateHostedAgentLimits({ perDevice: 16, total: 64, ...overrides })).toThrow();
   }
 });

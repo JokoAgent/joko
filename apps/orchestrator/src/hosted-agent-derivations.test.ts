@@ -26,7 +26,7 @@ it("retains the exact detached cleanup process and quota after a failed close, a
     sourceSessionId: "parent", sourceTargetId: "target", sourceNativeSessionId: "parent-alias", sessionId: "child", targetId: "target", nativeSessionId: "child-alias" };
   try {
     await expect(manager.manage(principal, command, new AbortController().signal)).rejects.toThrow("confirm closure");
-    expect(manager.hasPhysicalOwner(child.key)).toBe(true); expect(slots.summary().total).toBe(1); expect(deletion).toHaveBeenCalledOnce();
+    expect(manager.hasPhysicalOwner(child.key)).toBe(true); expect(slots.ownerTotal).toBe(0); expect(slots.summary().total).toBe(1); expect(deletion).toHaveBeenCalledOnce();
     await manager.manage(principal, command, new AbortController().signal);
     expect(createAdapter).toHaveBeenCalledOnce(); expect(deletion).toHaveBeenCalledOnce(); expect(dispose).toHaveBeenCalledTimes(2);
     expect(slots.summary().total).toBe(0); expect(store.find(child.key)?.derivation?.state).toBe("cleaned");

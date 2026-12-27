@@ -128,7 +128,14 @@ it("serves authenticated native hosting from the actual application with node-ow
     await expect(generated.updateHostedAgentSettings({ expectedRevision: 0n, update: { case: "limits", value: { perDevice: 1, total: 1 } } })).rejects.toMatchObject({ code: Code.Aborted });
     const opened = await client.open({ ...open, runId: "actual-native" }, signal); expect(opened.virtualRoot).toContain("hosted-agents");
     settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision, update: { case: "limits", value: { perDevice: 1, total: 1 } } })).settings!;
-    expect(settings.usage).toMatchObject({ total: 1, devices: 1, maximumDevice: 1 });
+    expect(settings.usage).toMatchObject({ total: 1, devices: 1, maximumDevice: 1, ownerTotal: 1 });
+    expect(settings.supportsOwnerLimits).toBe(true);
+    settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision,
+      update: { case: "replaceLimits", value: { perDevice: 1, total: 1, ownerTotal: 1 } } })).settings!;
+    // An older controller can increase guest capacity without granting another owner slot.
+    settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision,
+      update: { case: "limits", value: { perDevice: 2, total: 2 } } })).settings!;
+    expect(settings.limits).toMatchObject({ perDevice: 2, total: 2, ownerTotal: 1 });
     await expect(client.open({ ...open, runId: "excess-native", nativeSessionId: "another-native" }, signal)).rejects.toMatchObject({ code: Code.ResourceExhausted });
     await client.call("actual-native", "prompt", { kind: "send", durableFence: false, input: { text: "Answer briefly.", images: [], files: [], mentions: [], disposition: "prompt" } }, signal);
     let cursor = 0, done = false;
@@ -141,6 +148,9 @@ it("serves authenticated native hosting from the actual application with node-ow
     settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision,
       update: { case: "provider", value: { backendId: "pi", providerId: "host-provider", enabled: false } } })).settings!;
     expect(settings.usage?.total).toBe(0);
+    settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision,
+      update: { case: "replaceLimits", value: { perDevice: 2, total: 2 } } })).settings!;
+    expect(settings.limits?.ownerTotal).toBeUndefined();
     expect((await client.catalog(signal)).backends.find(backend => backend.backendId === "pi")?.providers.find(provider => provider.providerId === "host-provider"))
       .toMatchObject({ remoteInvocationEnabled: false, connected: true });
     await expect(client.call("actual-native", "after-revocation", { kind: "state" }, signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });

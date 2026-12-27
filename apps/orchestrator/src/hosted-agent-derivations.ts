@@ -93,7 +93,7 @@ export class HostedAgentDerivations {
     assertCurrent();
     const channel = await createHostedAgentToolChannel({ assertCurrent, execute: async () => { throw new Error("Native derivation cleanup has no Source tool authority."); } });
     let slot: HostedAgentSlot;
-    try { slot = this.options.slots.reserve(owner.deviceId); } catch (error) { await channel.close(); throw error; }
+    try { slot = this.options.slots.reserve(owner.deviceId, owner.trust); } catch (error) { await channel.close(); throw error; }
     const cleanup = { leaseId, channel, slot, nativeDeleted: false, adapter: undefined as BackendAdapter | undefined };
     this.#cleanups.set(key, cleanup);
     let adapter: BackendAdapter | undefined;

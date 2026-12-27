@@ -213,11 +213,30 @@ describe("mounted Provider configuration", () => {
         await page.locator(".hosted-agent-settings").getByRole("status").filter({ hasText: "Remote Agent settings saved." }).waitFor();
         const readRetention = async () => (await hostedAgent.getHostedAgentSettings({})).settings?.guestHomeRetention;
         await waitFor(readRetention, value => value?.enabled === true && value.days === 14, "the current computer's guest retention");
+        const ownerTotal = page.getByRole("spinbutton", { name: /Owner total limit/ });
+        const ownerPerDevice = page.getByRole("spinbutton", { name: /Owner limit per device/ });
+        const concurrency = page.locator("form").filter({ has: ownerTotal });
+        const saveConcurrency = concurrency.getByRole("button", { name: "Save", exact: true });
+        const readConcurrency = async () => (await hostedAgent.getHostedAgentSettings({})).settings?.limits;
+        await ownerTotal.fill("3");
+        await ownerPerDevice.fill("4");
+        expect(await saveConcurrency.isDisabled()).toBe(true);
+        await ownerPerDevice.fill("");
+        await saveConcurrency.click();
+        await waitFor(readConcurrency, value => value?.ownerTotal === 3 && value.ownerPerDevice === undefined
+          && value.perDevice === 16 && value.total === 64, "a separate owner quota with the original guest limits");
         await page.setViewportSize({ width: 390, height: 844 });
         await page.emulateMedia({ colorScheme: "dark" });
         await page.reload({ waitUntil: "domcontentloaded" });
         await reconnectSavedMountedNode(page, node.baseUrl);
         await page.locator(".settings-page--mobile-detail .hosted-agent-settings").waitFor();
+        expect(await ownerTotal.inputValue()).toBe("3");
+        expect(await ownerPerDevice.inputValue()).toBe("");
+        await captureSettings(concurrency, "owner-run-limits", "reloaded-390");
+        await ownerTotal.fill("");
+        await saveConcurrency.click();
+        await waitFor(readConcurrency, value => value?.total === 64 && value.ownerPerDevice === undefined
+          && value.ownerTotal === undefined, "restoring shared capacity without changing guest retention");
         await days.waitFor();
         expect(await days.inputValue()).toBe("14");
         expect(await toggle.getAttribute("aria-checked")).toBe("true");

@@ -61,7 +61,8 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
     return create(contract.HostedAgentSettingsSchema, { revision: snapshot.revision, remoteControlEnabled: snapshot.value.remoteControlEnabled,
       providers: snapshot.value.providers.map(provider => ({ backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled,
         modelAccess: contract.toRemoteModelAccess(provider.modelIds) })),
-      limits: owner.settings.limits(), limitsOverridden: snapshot.value.limits !== undefined, usage: owner.slots.summary(),
+      limits: owner.settings.limits(), limitsOverridden: snapshot.value.limits !== undefined,
+      supportsOwnerLimits: true, usage: { ...owner.slots.summary(), ownerTotal: owner.slots.ownerTotal },
       guestHomeRetention: owner.settings.guestHomeRetention(),
       idleReleaseMinutes: owner.settings.idleReleaseMinutes(), providerIdleMinutes: owner.settings.providerIdleMinutes() });
   };
@@ -84,6 +85,7 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
           if (provider.enabled) owner.assertProviderExists(provider.backendId, provider.providerId);
           update = { kind: "provider", backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled }; break;
         }
+        case "replaceLimits": update = { kind: "replace_limits", value: request.update.value }; break;
         case "limits": update = { kind: "limits", value: request.update.value }; break;
         case "idleReleaseMinutes": update = { kind: "idle_release", minutes: request.update.value }; break;
         case "providerIdleMinutes": {
