@@ -62,6 +62,7 @@ export interface AdaptedMcpAudioResult {
 export interface McpAudioResultDownloadInput {
   readonly url: string;
   readonly allowedHosts: readonly string[];
+  readonly rejectRedirects?: true;
   readonly maximumBytes: number;
   readonly signal?: AbortSignal;
   readonly guard: () => void;
@@ -156,7 +157,7 @@ export class PinnedHttpsAudioResultDownloader {
       signal.throwIfAborted();
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers["location"];
-        if (redirects === 5 || location === undefined || Buffer.byteLength(location, "utf8") > 16_384) {
+        if (input.rejectRedirects || redirects === 5 || location === undefined || Buffer.byteLength(location, "utf8") > 16_384) {
           throw invalid();
         }
         try {

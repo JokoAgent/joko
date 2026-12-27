@@ -665,6 +665,8 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-model-discovery.test.ts src/credential-manager.test.ts src/provider-connection-test.test.ts src/provider-selection-alias.test.ts src/partner-home-inference.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.features.test.ts -t 'advertises TokenHub media'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/tokenhub-media-bridge.test.ts src/mcp-audio-result-mapping.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/tokenhub-media.e2e.test.ts
       - name: Verify paired Partner calls, car and phone lifecycle, and the installed Expo entry
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

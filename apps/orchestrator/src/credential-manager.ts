@@ -1922,6 +1922,21 @@ export class ProviderCatalogManager {
     return tokenHubMediaDirectory(entry.provider.models.map(model => model.id));
   }
 
+  /** Tool snapshots and dispatch guards need no chat descriptors, native
+   * account metadata or unrelated provider credentials. */
+  listTokenHubMediaRoutes(): readonly TokenHubMediaIdentity[] {
+    this.#assertInitialized();
+    const routes: TokenHubMediaIdentity[] = [];
+    for (const { backendId, provider } of this.#entries.values()) {
+      if (backendId !== this.#nativeBackendId || provider.catalogPresetId !== "tencent-tokenhub") continue;
+      for (const model of this.tokenHubMediaModels(backendId, provider.id)) {
+        const route = this.describeTokenHubMediaRoute(backendId, provider.id, model.id, model.purpose);
+        if (route) routes.push(route);
+      }
+    }
+    return routes;
+  }
+
   describeTokenHubMediaRoute(backendId: string, providerId: string, modelId: string, purpose: TokenHubMediaPurpose): TokenHubMediaIdentity | undefined {
     const model = this.tokenHubMediaModels(backendId, providerId).find(item => item.id === modelId && item.purpose === purpose);
     if (!model || !this.#providerEnabled(backendId, providerId) || !this.#modelEnabled(backendId, providerId, modelId)) return;
