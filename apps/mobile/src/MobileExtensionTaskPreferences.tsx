@@ -30,11 +30,44 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
     } }).catch(() => { if (!signal.aborted) setState(undefined); });
     return () => abort.abort();
   }, [canReadPreferences, extension.extensionId, extension.revision, lifetime]);
+  const targetsApproved = extension.permissions.some(item => item.permissionId === "runtime-targets" && item.granted);
+  useEffect(() => {
+    if (!targetsApproved || !state || busy || disabled || !transport.reviewImPermission || !canReadPreferences) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        if (lifetime.busy) return;
+        const next = await transportRef.current.getTaskPreferences?.(extension, abort.signal);
+        if (!abort.signal.aborted && !lifetime.busy && next?.extensionId === extension.extensionId)
+          setState(current => current && current.revision?.value === next.revision?.value
+            && current.imPermissionReview?.reviewId !== next.imPermissionReview?.reviewId
+            ? { ...current, imPermissionReview: next.imPermissionReview } : current);
+      } catch { /* The original review remains fenced by its host connection. */ }
+      finally { if (!abort.signal.aborted) timer = setTimeout(() => { void poll(); }, 5000); }
+    };
+    timer = setTimeout(() => { void poll(); }, 5000);
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [busy, disabled, extension.extensionId, canReadPreferences, lifetime, state, targetsApproved, transport.reviewImPermission]);
+  const review = targetsApproved && state?.imPermissionReview?.extensionRevision?.value === extension.revision && transport.reviewImPermission
+    ? state?.imPermissionReview : undefined;
   const im = state?.im?.extensionRevision?.value === extension.revision && transport.setImBinding ? state?.im : undefined;
-  if (!state || !state.showPreferences && !state.writeRequests.length && !im?.partners.length || state.extensionId !== extension.extensionId) return null;
+  if (!state || !state.showPreferences && !state.writeRequests.length && !im?.partners.length && !review || state.extensionId !== extension.extensionId) return null;
   const zh = locale === "zh-CN", selected = state.models.find(value => value.route && model && key(value.route) === key(model));
   const approval = retry?.interaction();
   const label = (en: string, cn: string) => zh ? cn : en;
+  const modeLabel = (value: PermissionMode) => value === PermissionMode.BYPASS_PERMISSIONS ? label("Full access", "完全访问")
+    : value === PermissionMode.AUTO ? label("Automatic approval", "自动审批") : value === PermissionMode.ACCEPT_EDITS
+      ? label("Accept file edits", "允许文件编辑") : label("Ask before changes", "修改前询问");
+  const decide = (allow: boolean) => {
+    const signal = lifetime.abort.signal;
+    if (!review || signal.aborted || disabled || lifetime.busy || !transport.reviewImPermission) return;
+    lifetime.busy = true; setBusy(true); setError(false);
+    void transport.reviewImPermission(extension, state, allow, signal).then(next => {
+      if (!signal.aborted && next.extensionId === extension.extensionId)
+        setState(current => current && { ...current, imPermissionReview: next.imPermissionReview });
+    }).catch(() => { if (!signal.aborted) setError(true); }).finally(() => { lifetime.busy = false; if (!signal.aborted) setBusy(false); });
+  };
   const action = (title: string, press: () => void, active = false, keyId = title) => <Pressable key={keyId} accessibilityLabel={title} accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, selected: active }} disabled={disabled || busy}
     onPress={press} style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}><Text style={{ color: colors.ink }}>{active ? "✓ " : ""}{title}</Text></Pressable>;
   const effectiveWorkerPermission = permission === PermissionMode.BYPASS_PERMISSIONS
@@ -69,6 +102,18 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
   const needsFullAccessConfirmation = (permission === PermissionMode.BYPASS_PERMISSIONS && state.permissionMode !== PermissionMode.BYPASS_PERMISSIONS)
     || (effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS && state.workerPermissionMode !== PermissionMode.BYPASS_PERMISSIONS);
   return <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]} testID="extensions.task-preferences">
+    {review && action(label("Review messaging project access", "审核消息项目权限"), () => {
+      Alert.alert([extension.name, review.projectLabel, review.conversationLabel].join(" · "), [
+        modeLabel(review.projectPermission) + " → " + modeLabel(review.requestedPermission),
+        label("This plugin requests more access for one task in this project. The conversation label comes from the plugin.", "插件请求提高此项目中一个任务的权限。会话名称由插件提供。"),
+        review.group && label("Other people in the group could trigger actions with this access.", "群内其他成员可能使用这个权限触发操作。"),
+        review.requestedPermission === PermissionMode.BYPASS_PERMISSIONS && label("Commands, file changes, and tools will run without per-action confirmation.", "命令、文件修改与工具将在不逐项确认的情况下执行。")
+      ].filter(Boolean).join("\n\n"), [
+        { text: label("Cancel", "取消"), style: "cancel" },
+        { text: label("Deny request", "拒绝请求"), onPress: () => decide(false) },
+        { text: label("Allow for one task", "仅允许一个任务"), style: "destructive", onPress: () => decide(true) }
+      ]);
+    })}
     {state.showPreferences && <><Text style={[styles.title, { color: colors.ink }]}>{label("Model & tasks", "模型与任务")}</Text>
     {action(model ? `${selected?.name ?? model.modelId} · ${model.providerId}` : label("Follow default", "跟随默认"), () => setExpanded(value => !value))}
     {expanded && <ScrollView style={styles.choices} nestedScrollEnabled>

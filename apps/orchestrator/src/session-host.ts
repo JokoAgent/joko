@@ -22581,7 +22581,7 @@ export class SessionHost {
   }
 
   /** Holds dispatch until the approved policy is committed or the original native policy is safe to use. */
-  async applyApprovedExtensionTaskWrite(sessionId: string, mode: "acceptEdits" | "auto" | "bypassPermissions", assertCurrent: (binding?: NativeSessionBinding) => void,
+  async applyApprovedExtensionTaskWrite(sessionId: string, mode: PermissionMode, assertCurrent: (binding?: NativeSessionBinding) => void,
     commit: (store: OperationalStore, binding: NativeSessionBinding) => void): Promise<void> {
     await this.#withSessionRuntimeControlLock(sessionId, async () => {
       assertCurrent(); this.assertSessionLifecycleIdle(sessionId);

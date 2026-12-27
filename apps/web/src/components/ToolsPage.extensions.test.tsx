@@ -88,6 +88,7 @@ describe("Extension catalog interactions", () => {
     const taskApi: ExtensionTaskApi = {
       getPreferences,
       setImBinding: vi.fn(),
+      reviewImPermission: vi.fn(),
       updatePreferences: vi.fn(),
       listBackgroundTasks: async () => create(ExtensionTaskServiceListBackgroundTasksResponseSchema),
       revealTask: vi.fn(),

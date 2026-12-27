@@ -39,6 +39,18 @@ message ExtensionTaskPreferences {
   repeated ExtensionTaskWriteRequest write_requests = 10;
   optional PermissionMode worker_permission_mode = 11;
   ExtensionTaskImSettings im = 12;
+  ExtensionTaskImPermissionReview im_permission_review = 13;
+}
+// Opaque, connection-bound review. Only the authenticated host can decide.
+// The corresponding grant stays between the host and the original installation.
+message ExtensionTaskImPermissionReview {
+  string review_id = 1;
+  Revision extension_revision = 2;
+  string project_label = 3;
+  string conversation_label = 4;
+  bool group = 5;
+  PermissionMode project_permission = 6;
+  PermissionMode requested_permission = 7;
 }
 // Only the authenticated host settings service may grant or retire a
 // binding. A plugin can report candidates but cannot approve one itself.
@@ -82,7 +94,16 @@ service ExtensionTaskService {
   rpc RevealTask(ExtensionTaskServiceRevealTaskRequest) returns (ExtensionTaskServiceRevealTaskResponse);
   rpc RetryWriteAccess(ExtensionTaskServiceRetryWriteAccessRequest) returns (ExtensionTaskServiceRetryWriteAccessResponse);
   rpc SetImBinding(ExtensionTaskServiceSetImBindingRequest) returns (ExtensionTaskServiceSetImBindingResponse);
+  rpc ReviewImPermission(ExtensionTaskServiceReviewImPermissionRequest) returns (ExtensionTaskServiceReviewImPermissionResponse);
 }
+message ExtensionTaskServiceReviewImPermissionRequest {
+  string extension_id = 1;
+  string review_id = 2;
+  Revision expected_extension_revision = 3;
+  Revision expected_preferences_revision = 4;
+  optional bool allow = 5;
+}
+message ExtensionTaskServiceReviewImPermissionResponse { ExtensionTaskPreferences preferences = 1; }
 message ExtensionTaskServiceSetImBindingRequest {
   string extension_id = 1;
   string partner_id = 2;

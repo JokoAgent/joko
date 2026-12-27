@@ -4405,6 +4405,17 @@ export class MobileClient {
         const result = await api.getPreferences({ extensionId: expected.extensionId }, { signal: current }); requireCurrent(current);
         if (!result.preferences || result.preferences.extensionId !== expected.extensionId) throw new Error("Plugin preference owner changed."); return result.preferences;
       }),
+      reviewImPermission: (expected, preferences, allow, signal) => owned(signal, async current => {
+        await readExactDetail(expected, current);
+        const api = this.network.extensionTaskApi?.(context.credential), review = preferences.imPermissionReview;
+        if (!api || preferences.extensionId !== expected.extensionId || !review?.reviewId || !preferences.revision
+          || review.extensionRevision?.value !== expected.revision) throw new Error("The messaging project review changed.");
+        const result = await api.reviewImPermission({ extensionId: expected.extensionId, reviewId: review.reviewId, allow,
+          expectedExtensionRevision: review.extensionRevision, expectedPreferencesRevision: preferences.revision }, { signal: current });
+        requireCurrent(current);
+        if (result.preferences?.extensionId !== expected.extensionId) throw new Error("Plugin preference owner changed.");
+        return result.preferences;
+      }),
       setImBinding: (expected, preferences, partnerId, enabled, signal, ownerCandidateId) => owned(signal, async current => {
         await readExactDetail(expected, current);
         const api = this.network.extensionTaskApi?.(context.credential), im = preferences.im;

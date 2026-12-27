@@ -27,7 +27,7 @@ import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options: { readonly im?: boolean; readonly edits?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
+async function fixture(options: { readonly im?: boolean; readonly edits?: boolean; readonly targets?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-plugin-tasks-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   await artifacts.initialize();
@@ -42,9 +42,10 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
   await host.registerTarget({ id: "workspace", backendId: adapter.id, displayName: "Approved directory", workspaceRoot: root, trusted: true, managed: true });
   let enabled = true, installed = true, installation = "installation-one", hiddenAllowed = true;
   const extensionId = "extension_0123456789abcdef0123456789abcdef";
-  let discoveredRevision = "initial";
+  let discoveredRevision = "initial", targetsAllowed = options.targets === true;
   const descriptor = () => ({ id: extensionId, installed, enabled, revision: 1n, name: "Task workflow", owner: { kind: "resource", resourceId: "resource", discoveredRevision },
-    permissions: [], runtime: { tasks: hiddenAllowed ? { hidden: true } : {}, text: { oneshot: true } }, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
+    permissions: options.targets ? [{ id: "runtime-targets", required: false, granted: targetsAllowed }] : [],
+    runtime: { ...(options.targets && { targets: true }), tasks: hiddenAllowed ? { hidden: true } : {}, text: { oneshot: true } }, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
   const model = PI_LIKE_PROFILE.models[0]!, route = { backendId: adapter.id, providerId: model.providerId, modelId: model.modelId, fastMode: false };
   const teams = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
@@ -59,9 +60,116 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
   cleanups.push(async () => { await teams.close(); await host.dispose(); profiles?.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const request = (value: Record<string, unknown>) => tasks.request(owner, { type: "tasks-request", ...value });
   return { root, store, host, adapter, artifacts, teams, tasks, owner, extensionId, route, request, projects, descriptor, imPartners,
+    revokeTargets: () => { targetsAllowed = false; },
     changePackage: () => { discoveredRevision = "replacement"; },
     disable: () => { enabled = false; }, uninstall: () => { installed = false; }, reinstall: () => { installed = true; enabled = true; installation = tasks.installation(extensionId, "resource"); }, removeHidden: () => { hiddenAllowed = false; } };
 }
+async function imProjectFixture() {
+  const f = await fixture({ targets: true, edits: true });
+  const imProject = "shared";
+  const project = join(f.root, "shared");
+  await mkdir(project);
+  await f.host.registerTarget({ id: imProject, backendId: f.adapter.id, displayName: "Shared project", workspaceRoot: project,
+    trusted: true, managed: false });
+  const preferences = f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});
+  const confirm = { kind: "confirmImPermission", imProject, permissionMode: "acceptEdits", conversation: { kind: "group", label: "Team" } };
+  const createTask = { kind: "create", requestKey: "create-im", title: "IM review", imProject };
+  return { ...f, imProject, project, preferences, confirm, createTask };
+}
+it("lists only approved local projects and requires both original plugin permissions and a separate review for a looser IM mode", async () => {
+  const denied = await fixture();
+  await expect(denied.request({ kind: "imProjects" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const f = await imProjectFixture();
+  const { imProject, confirm, createTask } = f;
+  expect(await f.request({ kind: "imProjects" })).toEqual({ projects: [{ id: imProject, label: "Shared project", directory: f.project }] });
+  expect(await f.request({ kind: "imProjectConfig", imProject })).toMatchObject({ imProject, permissionMode: "ask", route: f.route });
+  expect(await f.request({ ...confirm, permissionMode: "ask" })).toEqual({ granted: true });
+  await expect(f.request({ ...confirm, permissionMode: "bypassPermissions" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  await expect(f.request({ ...confirm, conversation: { kind: "group", label: "Team\nmisleading" } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...createTask, route: f.route })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...createTask, imProject: "workspace" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  await expect(f.request({ ...createTask, imOverride: { permissionMode: "acceptEdits" } })).rejects.toMatchObject({ code: "CONFIRMATION_REQUIRED" });
+  f.revokeTargets();
+  await expect(f.request(createTask)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+});
+it("requires a fresh owner decision on the original connection for a single IM project task and rechecks every queued dispatch", async () => {
+  const f = await imProjectFixture(), { extensionId, confirm, createTask, imProject } = f;
+  const connections = { authenticate: (header?: string) => {
+    if (!header) throw new ConnectError("Invalid owner.", Code.Unauthenticated);
+    return { id: header };
+  }, fence: vi.fn() };
+  const api = createClient(ExtensionTaskService, createRouterTransport(router => router.service(ExtensionTaskService,
+    createExtensionTaskConnectService(f.tasks, connections as unknown as ConnectionManager, () => {}))));
+  const original = { headers: { authorization: "Bearer original" } }, other = { headers: { authorization: "Bearer other" } };
+  const decision = async () => {
+    const preferences = (await api.getPreferences({ extensionId }, original)).preferences!;
+    const review = preferences.imPermissionReview!;
+    expect(review).toMatchObject({ projectLabel: "Shared project", conversationLabel: "Team", group: true });
+    return { extensionId, reviewId: review.reviewId, expectedExtensionRevision: review.extensionRevision,
+      expectedPreferencesRevision: preferences.revision, allow: true };
+  };
+  const denied = f.request(confirm);
+  await expect(f.request(confirm)).rejects.toMatchObject({ code: "TASK_BUSY" });
+  await api.reviewImPermission({ ...await decision(), allow: false }, original);
+  expect(await denied).toEqual({ granted: false });
+  const accepted = f.request(confirm);
+  const request = await decision();
+  await expect(api.reviewImPermission(request)).rejects.toMatchObject({ code: Code.Unauthenticated });
+  await expect(api.reviewImPermission({ ...request, allow: undefined }, original)).rejects.toMatchObject({ code: Code.InvalidArgument });
+  const otherReview = (await api.getPreferences({ extensionId }, other)).preferences!.imPermissionReview!;
+  expect(otherReview.reviewId).not.toBe(request.reviewId);
+  await expect(api.reviewImPermission(request, other)).rejects.toMatchObject({ code: Code.Aborted });
+  expect((await api.reviewImPermission(request, original)).preferences?.imPermissionReview).toBeUndefined();
+  await expect(api.reviewImPermission(request, original)).rejects.toMatchObject({ code: Code.Aborted });
+  const { grant } = await accepted as { grant: string };
+  expect(grant).toBeTruthy();
+  const approved = { ...createTask, imOverride: { permissionMode: "acceptEdits", permissionGrant: grant } };
+  const task = await f.request(approved) as { taskId: string; revision: string };
+  expect(await f.request(approved)).toMatchObject({ taskId: task.taskId, permissionMode: "acceptEdits" });
+  expect(f.store.getSession(task.taskId).descriptor.targetId).toBe(imProject);
+  await expect(f.request({ ...approved, requestKey: "another" })).rejects.toMatchObject({ code: "CONFIRMATION_REQUIRED" });
+  await expect(f.request({ kind: "requestWriteAccess", taskId: task.taskId, mode: "auto" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  f.store.setQueuePaused({ sessionId: task.taskId, paused: true, reason: "Hold IM review", traceId: "test" });
+  const { runId } = await f.request({ kind: "send", taskId: task.taskId, expectedRevision: task.revision,
+    text: "Approved input", requestKey: "im-input" }) as { runId: string };
+  const item = f.store.findQueueItemByRunId(task.taskId, runId)!;
+  f.tasks.assertQueueCurrent(item);
+  f.revokeTargets();
+  expect(() => f.tasks.assertQueueCurrent(item)).toThrow();
+});
+it("follows only the original idle IM directory, pinning the project route and native permission at each change", async () => {
+  const f = await imProjectFixture(), { imProject, createTask } = f;
+  const task = await f.request(createTask) as { taskId: string; revision: string };
+  const follow = { kind: "followImProject", taskId: task.taskId, expectedRevision: task.revision, imProject };
+  expect(await f.request(follow)).toMatchObject({ status: "unchanged" });
+  await expect(f.request({ ...follow, expectedRevision: "old" })).rejects.toMatchObject({ code: "STALE_REVISION" });
+  const changed = f.store.putMessagingRoute({ ...f.route, targetId: imProject, effort: "medium", permissionMode: "acceptEdits", planMode: false });
+  await expect(f.request({ kind: "send", taskId: task.taskId, expectedRevision: task.revision, requestKey: "old-project", text: "stale" }))
+    .rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const granted = await f.request(follow) as { status: string; task: { revision: string } };
+  expect(granted).toMatchObject({ status: "applied", task: { permissionMode: "acceptEdits", resolvedConfig: { effort: "medium" } } });
+  f.store.putMessagingRoute({ ...f.route, targetId: imProject, expectedRevision: changed.revision, permissionMode: "ask", planMode: false });
+  expect(await f.request({ ...follow, expectedRevision: granted.task.revision })).toMatchObject({ task: { permissionMode: "ask" } });
+  expect(f.tasks.preferences(f.extensionId).config.permissionMode).toBe("auto");
+});
+it("expires an IM permission review on cancellation, package change, policy change and installation replacement", async () => {
+  const f = await imProjectFixture(), { extensionId, confirm, preferences } = f;
+  const abort = new AbortController();
+  const cancelled = f.tasks.request({ ...f.owner, signal: abort.signal }, confirm);
+  abort.abort();
+  expect(await cancelled).toEqual({ granted: false });
+  const reject = async (change: () => void) => {
+    const request = f.request(confirm);
+    const review = f.tasks.imProjects.pending(extensionId, "original")!;
+    expect(review).toBeDefined();
+    change();
+    expect(() => f.tasks.imProjects.decide(extensionId, "original", review.reviewId, 1n, preferences.revision, true)).toThrow();
+    expect(await request).toEqual({ granted: false });
+  };
+  await reject(f.changePackage);
+  await reject(() => f.tasks.updatePreferences(extensionId, preferences.revision, { model: f.route, permissionMode: "bypassPermissions" }, () => {}));
+  await reject(() => { f.store.transaction(store => f.tasks.uninstall(store, "resource")); f.uninstall(); f.reinstall(); });
+});
 async function imFixture() {
   const f = await fixture({ im: true }), { partners, profiles } = f.imPartners!;
   const profile = await partners.createPartner({ requestId: "create-plugin-im-partner", expectedDirectoryRevision: profiles.directoryState().revision,

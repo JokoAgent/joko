@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/extension_task.proto.
  */
 export const file_joko_v1_extension_task: GenFile = /*@__PURE__*/
-  fileDesc("Chxqb2tvL3YxL2V4dGVuc2lvbl90YXNrLnByb3RvEgdqb2tvLnYxIpoBChJFeHRlbnNpb25UYXNrUm91dGUSEgoKYmFja2VuZF9pZBgBIAEoCRITCgtwcm92aWRlcl9pZBgCIAEoCRIQCghtb2RlbF9pZBgDIAEoCRITCgZlZmZvcnQYBCABKAlIAIgBARIRCglmYXN0X21vZGUYBSABKAgSFgoOdWx0cmFmYXN0X21vZGUYBiABKAhCCQoHX2VmZm9ydCKcAQoSRXh0ZW5zaW9uVGFza01vZGVsEioKBXJvdXRlGAEgASgLMhsuam9rby52MS5FeHRlbnNpb25UYXNrUm91dGUSDAoEbmFtZRgCIAEoCRIPCgdlZmZvcnRzGAMgAygJEhoKEnN1cHBvcnRzX2Zhc3RfbW9kZRgEIAEoCBIfChdzdXBwb3J0c191bHRyYWZhc3RfbW9kZRgFIAEoCCJNChZFeHRlbnNpb25UYXNrRGlyZWN0b3J5EhEKCXRhcmdldF9pZBgBIAEoCRIMCgRuYW1lGAIgASgJEhIKCmJhY2tlbmRfaWQYAyABKAkisgQKGEV4dGVuc2lvblRhc2tQcmVmZXJlbmNlcxIUCgxleHRlbnNpb25faWQYASABKAkSIwoIcmV2aXNpb24YAiABKAsyES5qb2tvLnYxLlJldmlzaW9uEioKBW1vZGVsGAMgASgLMhsuam9rby52MS5FeHRlbnNpb25UYXNrUm91dGUSFgoJdGFyZ2V0X2lkGAQgASgJSACIAQESMAoPcGVybWlzc2lvbl9tb2RlGAUgASgOMhcuam9rby52MS5QZXJtaXNzaW9uTW9kZRIYChBzaG93X3ByZWZlcmVuY2VzGAYgASgIEhcKD3Rhc2tzX2F2YWlsYWJsZRgHIAEoCBIrCgZtb2RlbHMYCCADKAsyGy5qb2tvLnYxLkV4dGVuc2lvblRhc2tNb2RlbBI0CgtkaXJlY3RvcmllcxgJIAMoCzIfLmpva28udjEuRXh0ZW5zaW9uVGFza0RpcmVjdG9yeRI6Cg53cml0ZV9yZXF1ZXN0cxgKIAMoCzIiLmpva28udjEuRXh0ZW5zaW9uVGFza1dyaXRlUmVxdWVzdBI8ChZ3b3JrZXJfcGVybWlzc2lvbl9tb2RlGAsgASgOMhcuam9rby52MS5QZXJtaXNzaW9uTW9kZUgBiAEBEiwKAmltGAwgASgLMiAuam9rby52MS5FeHRlbnNpb25UYXNrSW1TZXR0aW5nc0IMCgpfdGFyZ2V0X2lkQhkKF193b3JrZXJfcGVybWlzc2lvbl9tb2RlIrIBChdFeHRlbnNpb25UYXNrSW1TZXR0aW5ncxItChJleHRlbnNpb25fcmV2aXNpb24YASABKAsyES5qb2tvLnYxLlJldmlzaW9uEjEKCHBhcnRuZXJzGAIgAygLMh8uam9rby52MS5FeHRlbnNpb25UYXNrSW1QYXJ0bmVyEjUKCmNhbmRpZGF0ZXMYAyADKAsyIS5qb2tvLnYxLkV4dGVuc2lvblRhc2tJbUNhbmRpZGF0ZSL9AQoWRXh0ZW5zaW9uVGFza0ltUGFydG5lchISCgpwYXJ0bmVyX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIrChBwYXJ0bmVyX3JldmlzaW9uGAMgASgLMhEuam9rby52MS5SZXZpc2lvbhIrChBiaW5kaW5nX3JldmlzaW9uGAQgASgLMhEuam9rby52MS5SZXZpc2lvbhINCgVib3VuZBgFIAEoCBIUCgxvd25lcl9wYWlyZWQYBiABKAgSDgoGc3RhdHVzGAcgASgJEhUKDXN0YXR1c19kZXRhaWwYCCABKAkSEwoLb3duZXJfbGFiZWwYCSABKAkiPwoYRXh0ZW5zaW9uVGFza0ltQ2FuZGlkYXRlEhQKDGNhbmRpZGF0ZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCSJiChlFeHRlbnNpb25UYXNrV3JpdGVSZXF1ZXN0Eg8KB3Rhc2tfaWQYASABKAkSDQoFdGl0bGUYAiABKAkSJQoEbW9kZRgDIAEoDjIXLmpva28udjEuUGVybWlzc2lvbk1vZGUijAEKF0V4dGVuc2lvbkJhY2tncm91bmRUYXNrEg8KB3Rhc2tfaWQYASABKAkSDQoFdGl0bGUYAiABKAkSEAoIYXJjaGl2ZWQYAyABKAgSDwoHcnVubmluZxgEIAEoCBIuCgp1cGRhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCLAAgonRXh0ZW5zaW9uVGFza1NlcnZpY2VTZXRJbUJpbmRpbmdSZXF1ZXN0EhQKDGV4dGVuc2lvbl9pZBgBIAEoCRISCgpwYXJ0bmVyX2lkGAIgASgJEjYKG2V4cGVjdGVkX2V4dGVuc2lvbl9yZXZpc2lvbhgDIAEoCzIRLmpva28udjEuUmV2aXNpb24SNAoZZXhwZWN0ZWRfcGFydG5lcl9yZXZpc2lvbhgEIAEoCzIRLmpva28udjEuUmV2aXNpb24SNAoZZXhwZWN0ZWRfYmluZGluZ19yZXZpc2lvbhgFIAEoCzIRLmpva28udjEuUmV2aXNpb24SDwoHZW5hYmxlZBgGIAEoCBIfChJvd25lcl9jYW5kaWRhdGVfaWQYByABKAlIAIgBAUIVChNfb3duZXJfY2FuZGlkYXRlX2lkImIKKEV4dGVuc2lvblRhc2tTZXJ2aWNlU2V0SW1CaW5kaW5nUmVzcG9uc2USNgoLcHJlZmVyZW5jZXMYASABKAsyIS5qb2tvLnYxLkV4dGVuc2lvblRhc2tQcmVmZXJlbmNlcyJBCilFeHRlbnNpb25UYXNrU2VydmljZUdldFByZWZlcmVuY2VzUmVxdWVzdBIUCgxleHRlbnNpb25faWQYASABKAkiZAoqRXh0ZW5zaW9uVGFza1NlcnZpY2VHZXRQcmVmZXJlbmNlc1Jlc3BvbnNlEjYKC3ByZWZlcmVuY2VzGAEgASgLMiEuam9rby52MS5FeHRlbnNpb25UYXNrUHJlZmVyZW5jZXMizwIKLEV4dGVuc2lvblRhc2tTZXJ2aWNlVXBkYXRlUHJlZmVyZW5jZXNSZXF1ZXN0EhQKDGV4dGVuc2lvbl9pZBgBIAEoCRIsChFleHBlY3RlZF9yZXZpc2lvbhgCIAEoCzIRLmpva28udjEuUmV2aXNpb24SKgoFbW9kZWwYAyABKAsyGy5qb2tvLnYxLkV4dGVuc2lvblRhc2tSb3V0ZRIWCgl0YXJnZXRfaWQYBCABKAlIAIgBARIwCg9wZXJtaXNzaW9uX21vZGUYBSABKA4yFy5qb2tvLnYxLlBlcm1pc3Npb25Nb2RlEjwKFndvcmtlcl9wZXJtaXNzaW9uX21vZGUYBiABKA4yFy5qb2tvLnYxLlBlcm1pc3Npb25Nb2RlSAGIAQFCDAoKX3RhcmdldF9pZEIZChdfd29ya2VyX3Blcm1pc3Npb25fbW9kZSJnCi1FeHRlbnNpb25UYXNrU2VydmljZVVwZGF0ZVByZWZlcmVuY2VzUmVzcG9uc2USNgoLcHJlZmVyZW5jZXMYASABKAsyIS5qb2tvLnYxLkV4dGVuc2lvblRhc2tQcmVmZXJlbmNlcyJGCi5FeHRlbnNpb25UYXNrU2VydmljZUxpc3RCYWNrZ3JvdW5kVGFza3NSZXF1ZXN0EhQKDGV4dGVuc2lvbl9pZBgBIAEoCSJiCi9FeHRlbnNpb25UYXNrU2VydmljZUxpc3RCYWNrZ3JvdW5kVGFza3NSZXNwb25zZRIvCgV0YXNrcxgBIAMoCzIgLmpva28udjEuRXh0ZW5zaW9uQmFja2dyb3VuZFRhc2siTgolRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXZlYWxUYXNrUmVxdWVzdBIUCgxleHRlbnNpb25faWQYASABKAkSDwoHdGFza19pZBgCIAEoCSI5CiZFeHRlbnNpb25UYXNrU2VydmljZVJldmVhbFRhc2tSZXNwb25zZRIPCgd0YXNrX2lkGAEgASgJIlQKK0V4dGVuc2lvblRhc2tTZXJ2aWNlUmV0cnlXcml0ZUFjY2Vzc1JlcXVlc3QSFAoMZXh0ZW5zaW9uX2lkGAEgASgJEg8KB3Rhc2tfaWQYAiABKAkidwosRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXRyeVdyaXRlQWNjZXNzUmVzcG9uc2USDwoHZ3JhbnRlZBgBIAEoCBI2CgtwcmVmZXJlbmNlcxgCIAEoCzIhLmpva28udjEuRXh0ZW5zaW9uVGFza1ByZWZlcmVuY2VzMoYGChRFeHRlbnNpb25UYXNrU2VydmljZRJ5Cg5HZXRQcmVmZXJlbmNlcxIyLmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VHZXRQcmVmZXJlbmNlc1JlcXVlc3QaMy5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlR2V0UHJlZmVyZW5jZXNSZXNwb25zZRKCAQoRVXBkYXRlUHJlZmVyZW5jZXMSNS5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlVXBkYXRlUHJlZmVyZW5jZXNSZXF1ZXN0GjYuam9rby52MS5FeHRlbnNpb25UYXNrU2VydmljZVVwZGF0ZVByZWZlcmVuY2VzUmVzcG9uc2USiAEKE0xpc3RCYWNrZ3JvdW5kVGFza3MSNy5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlTGlzdEJhY2tncm91bmRUYXNrc1JlcXVlc3QaOC5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlTGlzdEJhY2tncm91bmRUYXNrc1Jlc3BvbnNlEm0KClJldmVhbFRhc2sSLi5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlUmV2ZWFsVGFza1JlcXVlc3QaLy5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlUmV2ZWFsVGFza1Jlc3BvbnNlEn8KEFJldHJ5V3JpdGVBY2Nlc3MSNC5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlUmV0cnlXcml0ZUFjY2Vzc1JlcXVlc3QaNS5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlUmV0cnlXcml0ZUFjY2Vzc1Jlc3BvbnNlEnMKDFNldEltQmluZGluZxIwLmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VTZXRJbUJpbmRpbmdSZXF1ZXN0GjEuam9rby52MS5FeHRlbnNpb25UYXNrU2VydmljZVNldEltQmluZGluZ1Jlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp, file_joko_v1_capability, file_joko_v1_common]);
+  fileDesc("Chxqb2tvL3YxL2V4dGVuc2lvbl90YXNrLnByb3RvEgdqb2tvLnYxIpoBChJFeHRlbnNpb25UYXNrUm91dGUSEgoKYmFja2VuZF9pZBgBIAEoCRITCgtwcm92aWRlcl9pZBgCIAEoCRIQCghtb2RlbF9pZBgDIAEoCRITCgZlZmZvcnQYBCABKAlIAIgBARIRCglmYXN0X21vZGUYBSABKAgSFgoOdWx0cmFmYXN0X21vZGUYBiABKAhCCQoHX2VmZm9ydCKcAQoSRXh0ZW5zaW9uVGFza01vZGVsEioKBXJvdXRlGAEgASgLMhsuam9rby52MS5FeHRlbnNpb25UYXNrUm91dGUSDAoEbmFtZRgCIAEoCRIPCgdlZmZvcnRzGAMgAygJEhoKEnN1cHBvcnRzX2Zhc3RfbW9kZRgEIAEoCBIfChdzdXBwb3J0c191bHRyYWZhc3RfbW9kZRgFIAEoCCJNChZFeHRlbnNpb25UYXNrRGlyZWN0b3J5EhEKCXRhcmdldF9pZBgBIAEoCRIMCgRuYW1lGAIgASgJEhIKCmJhY2tlbmRfaWQYAyABKAki+gQKGEV4dGVuc2lvblRhc2tQcmVmZXJlbmNlcxIUCgxleHRlbnNpb25faWQYASABKAkSIwoIcmV2aXNpb24YAiABKAsyES5qb2tvLnYxLlJldmlzaW9uEioKBW1vZGVsGAMgASgLMhsuam9rby52MS5FeHRlbnNpb25UYXNrUm91dGUSFgoJdGFyZ2V0X2lkGAQgASgJSACIAQESMAoPcGVybWlzc2lvbl9tb2RlGAUgASgOMhcuam9rby52MS5QZXJtaXNzaW9uTW9kZRIYChBzaG93X3ByZWZlcmVuY2VzGAYgASgIEhcKD3Rhc2tzX2F2YWlsYWJsZRgHIAEoCBIrCgZtb2RlbHMYCCADKAsyGy5qb2tvLnYxLkV4dGVuc2lvblRhc2tNb2RlbBI0CgtkaXJlY3RvcmllcxgJIAMoCzIfLmpva28udjEuRXh0ZW5zaW9uVGFza0RpcmVjdG9yeRI6Cg53cml0ZV9yZXF1ZXN0cxgKIAMoCzIiLmpva28udjEuRXh0ZW5zaW9uVGFza1dyaXRlUmVxdWVzdBI8ChZ3b3JrZXJfcGVybWlzc2lvbl9tb2RlGAsgASgOMhcuam9rby52MS5QZXJtaXNzaW9uTW9kZUgBiAEBEiwKAmltGAwgASgLMiAuam9rby52MS5FeHRlbnNpb25UYXNrSW1TZXR0aW5ncxJGChRpbV9wZXJtaXNzaW9uX3JldmlldxgNIAEoCzIoLmpva28udjEuRXh0ZW5zaW9uVGFza0ltUGVybWlzc2lvblJldmlld0IMCgpfdGFyZ2V0X2lkQhkKF193b3JrZXJfcGVybWlzc2lvbl9tb2RlIpECCh9FeHRlbnNpb25UYXNrSW1QZXJtaXNzaW9uUmV2aWV3EhEKCXJldmlld19pZBgBIAEoCRItChJleHRlbnNpb25fcmV2aXNpb24YAiABKAsyES5qb2tvLnYxLlJldmlzaW9uEhUKDXByb2plY3RfbGFiZWwYAyABKAkSGgoSY29udmVyc2F0aW9uX2xhYmVsGAQgASgJEg0KBWdyb3VwGAUgASgIEjMKEnByb2plY3RfcGVybWlzc2lvbhgGIAEoDjIXLmpva28udjEuUGVybWlzc2lvbk1vZGUSNQoUcmVxdWVzdGVkX3Blcm1pc3Npb24YByABKA4yFy5qb2tvLnYxLlBlcm1pc3Npb25Nb2RlIrIBChdFeHRlbnNpb25UYXNrSW1TZXR0aW5ncxItChJleHRlbnNpb25fcmV2aXNpb24YASABKAsyES5qb2tvLnYxLlJldmlzaW9uEjEKCHBhcnRuZXJzGAIgAygLMh8uam9rby52MS5FeHRlbnNpb25UYXNrSW1QYXJ0bmVyEjUKCmNhbmRpZGF0ZXMYAyADKAsyIS5qb2tvLnYxLkV4dGVuc2lvblRhc2tJbUNhbmRpZGF0ZSL9AQoWRXh0ZW5zaW9uVGFza0ltUGFydG5lchISCgpwYXJ0bmVyX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIrChBwYXJ0bmVyX3JldmlzaW9uGAMgASgLMhEuam9rby52MS5SZXZpc2lvbhIrChBiaW5kaW5nX3JldmlzaW9uGAQgASgLMhEuam9rby52MS5SZXZpc2lvbhINCgVib3VuZBgFIAEoCBIUCgxvd25lcl9wYWlyZWQYBiABKAgSDgoGc3RhdHVzGAcgASgJEhUKDXN0YXR1c19kZXRhaWwYCCABKAkSEwoLb3duZXJfbGFiZWwYCSABKAkiPwoYRXh0ZW5zaW9uVGFza0ltQ2FuZGlkYXRlEhQKDGNhbmRpZGF0ZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCSJiChlFeHRlbnNpb25UYXNrV3JpdGVSZXF1ZXN0Eg8KB3Rhc2tfaWQYASABKAkSDQoFdGl0bGUYAiABKAkSJQoEbW9kZRgDIAEoDjIXLmpva28udjEuUGVybWlzc2lvbk1vZGUijAEKF0V4dGVuc2lvbkJhY2tncm91bmRUYXNrEg8KB3Rhc2tfaWQYASABKAkSDQoFdGl0bGUYAiABKAkSEAoIYXJjaGl2ZWQYAyABKAgSDwoHcnVubmluZxgEIAEoCBIuCgp1cGRhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCLoAQotRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXZpZXdJbVBlcm1pc3Npb25SZXF1ZXN0EhQKDGV4dGVuc2lvbl9pZBgBIAEoCRIRCglyZXZpZXdfaWQYAiABKAkSNgobZXhwZWN0ZWRfZXh0ZW5zaW9uX3JldmlzaW9uGAMgASgLMhEuam9rby52MS5SZXZpc2lvbhI4Ch1leHBlY3RlZF9wcmVmZXJlbmNlc19yZXZpc2lvbhgEIAEoCzIRLmpva28udjEuUmV2aXNpb24SEgoFYWxsb3cYBSABKAhIAIgBAUIICgZfYWxsb3ciaAouRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXZpZXdJbVBlcm1pc3Npb25SZXNwb25zZRI2CgtwcmVmZXJlbmNlcxgBIAEoCzIhLmpva28udjEuRXh0ZW5zaW9uVGFza1ByZWZlcmVuY2VzIsACCidFeHRlbnNpb25UYXNrU2VydmljZVNldEltQmluZGluZ1JlcXVlc3QSFAoMZXh0ZW5zaW9uX2lkGAEgASgJEhIKCnBhcnRuZXJfaWQYAiABKAkSNgobZXhwZWN0ZWRfZXh0ZW5zaW9uX3JldmlzaW9uGAMgASgLMhEuam9rby52MS5SZXZpc2lvbhI0ChlleHBlY3RlZF9wYXJ0bmVyX3JldmlzaW9uGAQgASgLMhEuam9rby52MS5SZXZpc2lvbhI0ChlleHBlY3RlZF9iaW5kaW5nX3JldmlzaW9uGAUgASgLMhEuam9rby52MS5SZXZpc2lvbhIPCgdlbmFibGVkGAYgASgIEh8KEm93bmVyX2NhbmRpZGF0ZV9pZBgHIAEoCUgAiAEBQhUKE19vd25lcl9jYW5kaWRhdGVfaWQiYgooRXh0ZW5zaW9uVGFza1NlcnZpY2VTZXRJbUJpbmRpbmdSZXNwb25zZRI2CgtwcmVmZXJlbmNlcxgBIAEoCzIhLmpva28udjEuRXh0ZW5zaW9uVGFza1ByZWZlcmVuY2VzIkEKKUV4dGVuc2lvblRhc2tTZXJ2aWNlR2V0UHJlZmVyZW5jZXNSZXF1ZXN0EhQKDGV4dGVuc2lvbl9pZBgBIAEoCSJkCipFeHRlbnNpb25UYXNrU2VydmljZUdldFByZWZlcmVuY2VzUmVzcG9uc2USNgoLcHJlZmVyZW5jZXMYASABKAsyIS5qb2tvLnYxLkV4dGVuc2lvblRhc2tQcmVmZXJlbmNlcyLPAgosRXh0ZW5zaW9uVGFza1NlcnZpY2VVcGRhdGVQcmVmZXJlbmNlc1JlcXVlc3QSFAoMZXh0ZW5zaW9uX2lkGAEgASgJEiwKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgLMhEuam9rby52MS5SZXZpc2lvbhIqCgVtb2RlbBgDIAEoCzIbLmpva28udjEuRXh0ZW5zaW9uVGFza1JvdXRlEhYKCXRhcmdldF9pZBgEIAEoCUgAiAEBEjAKD3Blcm1pc3Npb25fbW9kZRgFIAEoDjIXLmpva28udjEuUGVybWlzc2lvbk1vZGUSPAoWd29ya2VyX3Blcm1pc3Npb25fbW9kZRgGIAEoDjIXLmpva28udjEuUGVybWlzc2lvbk1vZGVIAYgBAUIMCgpfdGFyZ2V0X2lkQhkKF193b3JrZXJfcGVybWlzc2lvbl9tb2RlImcKLUV4dGVuc2lvblRhc2tTZXJ2aWNlVXBkYXRlUHJlZmVyZW5jZXNSZXNwb25zZRI2CgtwcmVmZXJlbmNlcxgBIAEoCzIhLmpva28udjEuRXh0ZW5zaW9uVGFza1ByZWZlcmVuY2VzIkYKLkV4dGVuc2lvblRhc2tTZXJ2aWNlTGlzdEJhY2tncm91bmRUYXNrc1JlcXVlc3QSFAoMZXh0ZW5zaW9uX2lkGAEgASgJImIKL0V4dGVuc2lvblRhc2tTZXJ2aWNlTGlzdEJhY2tncm91bmRUYXNrc1Jlc3BvbnNlEi8KBXRhc2tzGAEgAygLMiAuam9rby52MS5FeHRlbnNpb25CYWNrZ3JvdW5kVGFzayJOCiVFeHRlbnNpb25UYXNrU2VydmljZVJldmVhbFRhc2tSZXF1ZXN0EhQKDGV4dGVuc2lvbl9pZBgBIAEoCRIPCgd0YXNrX2lkGAIgASgJIjkKJkV4dGVuc2lvblRhc2tTZXJ2aWNlUmV2ZWFsVGFza1Jlc3BvbnNlEg8KB3Rhc2tfaWQYASABKAkiVAorRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXRyeVdyaXRlQWNjZXNzUmVxdWVzdBIUCgxleHRlbnNpb25faWQYASABKAkSDwoHdGFza19pZBgCIAEoCSJ3CixFeHRlbnNpb25UYXNrU2VydmljZVJldHJ5V3JpdGVBY2Nlc3NSZXNwb25zZRIPCgdncmFudGVkGAEgASgIEjYKC3ByZWZlcmVuY2VzGAIgASgLMiEuam9rby52MS5FeHRlbnNpb25UYXNrUHJlZmVyZW5jZXMyjgcKFEV4dGVuc2lvblRhc2tTZXJ2aWNlEnkKDkdldFByZWZlcmVuY2VzEjIuam9rby52MS5FeHRlbnNpb25UYXNrU2VydmljZUdldFByZWZlcmVuY2VzUmVxdWVzdBozLmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VHZXRQcmVmZXJlbmNlc1Jlc3BvbnNlEoIBChFVcGRhdGVQcmVmZXJlbmNlcxI1Lmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VVcGRhdGVQcmVmZXJlbmNlc1JlcXVlc3QaNi5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlVXBkYXRlUHJlZmVyZW5jZXNSZXNwb25zZRKIAQoTTGlzdEJhY2tncm91bmRUYXNrcxI3Lmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VMaXN0QmFja2dyb3VuZFRhc2tzUmVxdWVzdBo4Lmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VMaXN0QmFja2dyb3VuZFRhc2tzUmVzcG9uc2USbQoKUmV2ZWFsVGFzaxIuLmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXZlYWxUYXNrUmVxdWVzdBovLmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXZlYWxUYXNrUmVzcG9uc2USfwoQUmV0cnlXcml0ZUFjY2VzcxI0Lmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXRyeVdyaXRlQWNjZXNzUmVxdWVzdBo1Lmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXRyeVdyaXRlQWNjZXNzUmVzcG9uc2UScwoMU2V0SW1CaW5kaW5nEjAuam9rby52MS5FeHRlbnNpb25UYXNrU2VydmljZVNldEltQmluZGluZ1JlcXVlc3QaMS5qb2tvLnYxLkV4dGVuc2lvblRhc2tTZXJ2aWNlU2V0SW1CaW5kaW5nUmVzcG9uc2UShQEKElJldmlld0ltUGVybWlzc2lvbhI2Lmpva28udjEuRXh0ZW5zaW9uVGFza1NlcnZpY2VSZXZpZXdJbVBlcm1pc3Npb25SZXF1ZXN0Gjcuam9rby52MS5FeHRlbnNpb25UYXNrU2VydmljZVJldmlld0ltUGVybWlzc2lvblJlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp, file_joko_v1_capability, file_joko_v1_common]);
 
 /**
  * @generated from message joko.v1.ExtensionTaskRoute
@@ -187,6 +187,11 @@ export type ExtensionTaskPreferences = Message<"joko.v1.ExtensionTaskPreferences
    * @generated from field: joko.v1.ExtensionTaskImSettings im = 12;
    */
   im?: ExtensionTaskImSettings | undefined;
+
+  /**
+   * @generated from field: joko.v1.ExtensionTaskImPermissionReview im_permission_review = 13;
+   */
+  imPermissionReview?: ExtensionTaskImPermissionReview | undefined;
 };
 
 /**
@@ -195,6 +200,56 @@ export type ExtensionTaskPreferences = Message<"joko.v1.ExtensionTaskPreferences
  */
 export const ExtensionTaskPreferencesSchema: GenMessage<ExtensionTaskPreferences> = /*@__PURE__*/
   messageDesc(file_joko_v1_extension_task, 3);
+
+/**
+ * Opaque, connection-bound review. Only the authenticated host can decide.
+ * The corresponding grant stays between the host and the original installation.
+ *
+ * @generated from message joko.v1.ExtensionTaskImPermissionReview
+ */
+export type ExtensionTaskImPermissionReview = Message<"joko.v1.ExtensionTaskImPermissionReview"> & {
+  /**
+   * @generated from field: string review_id = 1;
+   */
+  reviewId: string;
+
+  /**
+   * @generated from field: joko.v1.Revision extension_revision = 2;
+   */
+  extensionRevision?: Revision | undefined;
+
+  /**
+   * @generated from field: string project_label = 3;
+   */
+  projectLabel: string;
+
+  /**
+   * @generated from field: string conversation_label = 4;
+   */
+  conversationLabel: string;
+
+  /**
+   * @generated from field: bool group = 5;
+   */
+  group: boolean;
+
+  /**
+   * @generated from field: joko.v1.PermissionMode project_permission = 6;
+   */
+  projectPermission: PermissionMode;
+
+  /**
+   * @generated from field: joko.v1.PermissionMode requested_permission = 7;
+   */
+  requestedPermission: PermissionMode;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionTaskImPermissionReview.
+ * Use `create(ExtensionTaskImPermissionReviewSchema)` to create a new message.
+ */
+export const ExtensionTaskImPermissionReviewSchema: GenMessage<ExtensionTaskImPermissionReview> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_task, 4);
 
 /**
  * Only the authenticated host settings service may grant or retire a
@@ -224,7 +279,7 @@ export type ExtensionTaskImSettings = Message<"joko.v1.ExtensionTaskImSettings">
  * Use `create(ExtensionTaskImSettingsSchema)` to create a new message.
  */
 export const ExtensionTaskImSettingsSchema: GenMessage<ExtensionTaskImSettings> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 4);
+  messageDesc(file_joko_v1_extension_task, 5);
 
 /**
  * @generated from message joko.v1.ExtensionTaskImPartner
@@ -281,7 +336,7 @@ export type ExtensionTaskImPartner = Message<"joko.v1.ExtensionTaskImPartner"> &
  * Use `create(ExtensionTaskImPartnerSchema)` to create a new message.
  */
 export const ExtensionTaskImPartnerSchema: GenMessage<ExtensionTaskImPartner> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 5);
+  messageDesc(file_joko_v1_extension_task, 6);
 
 /**
  * @generated from message joko.v1.ExtensionTaskImCandidate
@@ -305,7 +360,7 @@ export type ExtensionTaskImCandidate = Message<"joko.v1.ExtensionTaskImCandidate
  * Use `create(ExtensionTaskImCandidateSchema)` to create a new message.
  */
 export const ExtensionTaskImCandidateSchema: GenMessage<ExtensionTaskImCandidate> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 6);
+  messageDesc(file_joko_v1_extension_task, 7);
 
 /**
  * @generated from message joko.v1.ExtensionTaskWriteRequest
@@ -332,7 +387,7 @@ export type ExtensionTaskWriteRequest = Message<"joko.v1.ExtensionTaskWriteReque
  * Use `create(ExtensionTaskWriteRequestSchema)` to create a new message.
  */
 export const ExtensionTaskWriteRequestSchema: GenMessage<ExtensionTaskWriteRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 7);
+  messageDesc(file_joko_v1_extension_task, 8);
 
 /**
  * @generated from message joko.v1.ExtensionBackgroundTask
@@ -369,7 +424,61 @@ export type ExtensionBackgroundTask = Message<"joko.v1.ExtensionBackgroundTask">
  * Use `create(ExtensionBackgroundTaskSchema)` to create a new message.
  */
 export const ExtensionBackgroundTaskSchema: GenMessage<ExtensionBackgroundTask> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 8);
+  messageDesc(file_joko_v1_extension_task, 9);
+
+/**
+ * @generated from message joko.v1.ExtensionTaskServiceReviewImPermissionRequest
+ */
+export type ExtensionTaskServiceReviewImPermissionRequest = Message<"joko.v1.ExtensionTaskServiceReviewImPermissionRequest"> & {
+  /**
+   * @generated from field: string extension_id = 1;
+   */
+  extensionId: string;
+
+  /**
+   * @generated from field: string review_id = 2;
+   */
+  reviewId: string;
+
+  /**
+   * @generated from field: joko.v1.Revision expected_extension_revision = 3;
+   */
+  expectedExtensionRevision?: Revision | undefined;
+
+  /**
+   * @generated from field: joko.v1.Revision expected_preferences_revision = 4;
+   */
+  expectedPreferencesRevision?: Revision | undefined;
+
+  /**
+   * @generated from field: optional bool allow = 5;
+   */
+  allow?: boolean | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionTaskServiceReviewImPermissionRequest.
+ * Use `create(ExtensionTaskServiceReviewImPermissionRequestSchema)` to create a new message.
+ */
+export const ExtensionTaskServiceReviewImPermissionRequestSchema: GenMessage<ExtensionTaskServiceReviewImPermissionRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_task, 10);
+
+/**
+ * @generated from message joko.v1.ExtensionTaskServiceReviewImPermissionResponse
+ */
+export type ExtensionTaskServiceReviewImPermissionResponse = Message<"joko.v1.ExtensionTaskServiceReviewImPermissionResponse"> & {
+  /**
+   * @generated from field: joko.v1.ExtensionTaskPreferences preferences = 1;
+   */
+  preferences?: ExtensionTaskPreferences | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionTaskServiceReviewImPermissionResponse.
+ * Use `create(ExtensionTaskServiceReviewImPermissionResponseSchema)` to create a new message.
+ */
+export const ExtensionTaskServiceReviewImPermissionResponseSchema: GenMessage<ExtensionTaskServiceReviewImPermissionResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_task, 11);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceSetImBindingRequest
@@ -418,7 +527,7 @@ export type ExtensionTaskServiceSetImBindingRequest = Message<"joko.v1.Extension
  * Use `create(ExtensionTaskServiceSetImBindingRequestSchema)` to create a new message.
  */
 export const ExtensionTaskServiceSetImBindingRequestSchema: GenMessage<ExtensionTaskServiceSetImBindingRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 9);
+  messageDesc(file_joko_v1_extension_task, 12);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceSetImBindingResponse
@@ -435,7 +544,7 @@ export type ExtensionTaskServiceSetImBindingResponse = Message<"joko.v1.Extensio
  * Use `create(ExtensionTaskServiceSetImBindingResponseSchema)` to create a new message.
  */
 export const ExtensionTaskServiceSetImBindingResponseSchema: GenMessage<ExtensionTaskServiceSetImBindingResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 10);
+  messageDesc(file_joko_v1_extension_task, 13);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceGetPreferencesRequest
@@ -452,7 +561,7 @@ export type ExtensionTaskServiceGetPreferencesRequest = Message<"joko.v1.Extensi
  * Use `create(ExtensionTaskServiceGetPreferencesRequestSchema)` to create a new message.
  */
 export const ExtensionTaskServiceGetPreferencesRequestSchema: GenMessage<ExtensionTaskServiceGetPreferencesRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 11);
+  messageDesc(file_joko_v1_extension_task, 14);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceGetPreferencesResponse
@@ -469,7 +578,7 @@ export type ExtensionTaskServiceGetPreferencesResponse = Message<"joko.v1.Extens
  * Use `create(ExtensionTaskServiceGetPreferencesResponseSchema)` to create a new message.
  */
 export const ExtensionTaskServiceGetPreferencesResponseSchema: GenMessage<ExtensionTaskServiceGetPreferencesResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 12);
+  messageDesc(file_joko_v1_extension_task, 15);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceUpdatePreferencesRequest
@@ -511,7 +620,7 @@ export type ExtensionTaskServiceUpdatePreferencesRequest = Message<"joko.v1.Exte
  * Use `create(ExtensionTaskServiceUpdatePreferencesRequestSchema)` to create a new message.
  */
 export const ExtensionTaskServiceUpdatePreferencesRequestSchema: GenMessage<ExtensionTaskServiceUpdatePreferencesRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 13);
+  messageDesc(file_joko_v1_extension_task, 16);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceUpdatePreferencesResponse
@@ -528,7 +637,7 @@ export type ExtensionTaskServiceUpdatePreferencesResponse = Message<"joko.v1.Ext
  * Use `create(ExtensionTaskServiceUpdatePreferencesResponseSchema)` to create a new message.
  */
 export const ExtensionTaskServiceUpdatePreferencesResponseSchema: GenMessage<ExtensionTaskServiceUpdatePreferencesResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 14);
+  messageDesc(file_joko_v1_extension_task, 17);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceListBackgroundTasksRequest
@@ -545,7 +654,7 @@ export type ExtensionTaskServiceListBackgroundTasksRequest = Message<"joko.v1.Ex
  * Use `create(ExtensionTaskServiceListBackgroundTasksRequestSchema)` to create a new message.
  */
 export const ExtensionTaskServiceListBackgroundTasksRequestSchema: GenMessage<ExtensionTaskServiceListBackgroundTasksRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 15);
+  messageDesc(file_joko_v1_extension_task, 18);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceListBackgroundTasksResponse
@@ -562,7 +671,7 @@ export type ExtensionTaskServiceListBackgroundTasksResponse = Message<"joko.v1.E
  * Use `create(ExtensionTaskServiceListBackgroundTasksResponseSchema)` to create a new message.
  */
 export const ExtensionTaskServiceListBackgroundTasksResponseSchema: GenMessage<ExtensionTaskServiceListBackgroundTasksResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 16);
+  messageDesc(file_joko_v1_extension_task, 19);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceRevealTaskRequest
@@ -584,7 +693,7 @@ export type ExtensionTaskServiceRevealTaskRequest = Message<"joko.v1.ExtensionTa
  * Use `create(ExtensionTaskServiceRevealTaskRequestSchema)` to create a new message.
  */
 export const ExtensionTaskServiceRevealTaskRequestSchema: GenMessage<ExtensionTaskServiceRevealTaskRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 17);
+  messageDesc(file_joko_v1_extension_task, 20);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceRevealTaskResponse
@@ -601,7 +710,7 @@ export type ExtensionTaskServiceRevealTaskResponse = Message<"joko.v1.ExtensionT
  * Use `create(ExtensionTaskServiceRevealTaskResponseSchema)` to create a new message.
  */
 export const ExtensionTaskServiceRevealTaskResponseSchema: GenMessage<ExtensionTaskServiceRevealTaskResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 18);
+  messageDesc(file_joko_v1_extension_task, 21);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceRetryWriteAccessRequest
@@ -623,7 +732,7 @@ export type ExtensionTaskServiceRetryWriteAccessRequest = Message<"joko.v1.Exten
  * Use `create(ExtensionTaskServiceRetryWriteAccessRequestSchema)` to create a new message.
  */
 export const ExtensionTaskServiceRetryWriteAccessRequestSchema: GenMessage<ExtensionTaskServiceRetryWriteAccessRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 19);
+  messageDesc(file_joko_v1_extension_task, 22);
 
 /**
  * @generated from message joko.v1.ExtensionTaskServiceRetryWriteAccessResponse
@@ -645,7 +754,7 @@ export type ExtensionTaskServiceRetryWriteAccessResponse = Message<"joko.v1.Exte
  * Use `create(ExtensionTaskServiceRetryWriteAccessResponseSchema)` to create a new message.
  */
 export const ExtensionTaskServiceRetryWriteAccessResponseSchema: GenMessage<ExtensionTaskServiceRetryWriteAccessResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_task, 20);
+  messageDesc(file_joko_v1_extension_task, 23);
 
 /**
  * @generated from service joko.v1.ExtensionTaskService
@@ -698,6 +807,14 @@ export const ExtensionTaskService: GenService<{
     methodKind: "unary";
     input: typeof ExtensionTaskServiceSetImBindingRequestSchema;
     output: typeof ExtensionTaskServiceSetImBindingResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.ExtensionTaskService.ReviewImPermission
+   */
+  reviewImPermission: {
+    methodKind: "unary";
+    input: typeof ExtensionTaskServiceReviewImPermissionRequestSchema;
+    output: typeof ExtensionTaskServiceReviewImPermissionResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_extension_task, 0);

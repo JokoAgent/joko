@@ -442,6 +442,25 @@ describe("MobileExtensionsScreen", () => {
     expect(setTaskPreferences).toHaveBeenCalledExactlyOnceWith(mail, preferences, expect.objectContaining(other), PermissionMode.ACCEPT_EDITS, expect.any(AbortSignal));
   });
 
+  it("shows a separate group warning before allowing an original messaging project task on mobile", async () => {
+    native.alert.mockReset();
+    const active = { ...mail, permissions: [{ permissionId: "runtime-targets", label: "Targets", description: "", required: false, granted: true }] };
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: active.extensionId, showPreferences: false,
+      revision: { value: 2n }, imPermissionReview: { reviewId: "issued", extensionRevision: { value: active.revision },
+        projectLabel: "Directory", conversationLabel: "Team", group: true,
+        projectPermission: PermissionMode.ASK, requestedPermission: PermissionMode.AUTO } });
+    const reviewImPermission = vi.fn<NonNullable<MobileExtensionTransport["reviewImPermission"]>>(async () =>
+      create(ExtensionTaskPreferencesSchema, { extensionId: active.extensionId }));
+    await render({ ...transport("owner-a", catalog([active])), getTaskPreferences: async () => preferences, reviewImPermission });
+    await press("View Mail");
+    await press("Review messaging project access");
+    expect(reviewImPermission).not.toHaveBeenCalled();
+    expect(native.alert.mock.calls[0]?.[1]).toContain("Other people in the group");
+    const decision = (native.alert.mock.calls[0]?.[2] as Array<{ text?: string; onPress?: () => void }>)
+      .find(item => item.text === "Allow for one task");
+    await act(async () => { decision!.onPress!(); });
+    expect(reviewImPermission).toHaveBeenCalledExactlyOnceWith(active, preferences, true, expect.any(AbortSignal));
+  });
   it("requires explicit plugin IM confirmation before pairing a Partner direct chat on mobile", async () => {
     native.alert.mockReset();
     const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: mail.extensionId, showPreferences: false,

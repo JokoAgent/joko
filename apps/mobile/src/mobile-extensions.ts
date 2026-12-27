@@ -242,6 +242,7 @@ export interface MobileExtensionTransport {
     allowSourceReplacement: boolean, signal: AbortSignal): Promise<MobileExtensionCatalog>;
   removePackage?(expected: MobileExtension, signal: AbortSignal): Promise<MobileExtensionCatalog>;
   getTaskPreferences?(expected: MobileExtension, signal: AbortSignal): Promise<import("@joko/contracts").ExtensionTaskPreferences>;
+  reviewImPermission?(expected: MobileExtension, preferences: ExtensionTaskPreferences, allow: boolean, signal: AbortSignal): Promise<ExtensionTaskPreferences>;
   setImBinding?(expected: MobileExtension, preferences: ExtensionTaskPreferences, partnerId: string, enabled: boolean,
     signal: AbortSignal, ownerCandidateId?: string): Promise<ExtensionTaskPreferences>;
   retryTaskWriteAccess?(expected: MobileExtension, taskId: string, signal: AbortSignal): MobileExtensionTaskWriteRetry;

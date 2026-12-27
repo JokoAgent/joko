@@ -3926,6 +3926,23 @@ describe("mobile Extension catalog authority", () => {
     expect(network.submit).not.toHaveBeenCalled();
   });
 
+  it("binds a messaging project review to its current mobile credential and original plugin revision", async () => {
+    const network = fakeNetwork(), extension = mobileExtensionFixture();
+    network.getExtension = vi.fn(async () => extension);
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: extension.extensionId, revision: { value: 7n },
+      imPermissionReview: { reviewId: "single", extensionRevision: { value: extension.revision }, projectLabel: "Shared",
+        conversationLabel: "Team", group: true, projectPermission: PermissionMode.ASK, requestedPermission: PermissionMode.AUTO } });
+    const reviewImPermission = vi.fn(async (_input: unknown) => ({ preferences }));
+    network.extensionTaskApi = vi.fn(() => ({ reviewImPermission }) as unknown as ReturnType<NonNullable<MobileNetwork["extensionTaskApi"]>>);
+    const app = client(network, memoryStorage(credential).storage); await app.start();
+    const transport = app.extensionCatalogTransport()!, signal = new AbortController().signal;
+    await expect(transport.reviewImPermission!(extension, { ...preferences, imPermissionReview: undefined }, true, signal)).rejects.toThrow();
+    expect(reviewImPermission).not.toHaveBeenCalled();
+    await transport.reviewImPermission!(extension, preferences, false, signal);
+    expect(network.extensionTaskApi).toHaveBeenCalledWith(credential);
+    expect(reviewImPermission.mock.calls[0]?.[0]).toMatchObject({ extensionId: extension.extensionId, reviewId: "single", allow: false,
+      expectedExtensionRevision: { value: extension.revision }, expectedPreferencesRevision: { value: 7n } });
+  });
   it("forwards plugin IM binding revisions under the original credential and refuses stale candidates", async () => {
     const network = fakeNetwork(), extension = mobileExtensionFixture();
     network.getExtension = vi.fn(async () => extension);
@@ -3996,7 +4013,7 @@ describe("mobile Extension catalog authority", () => {
     let finish!: () => void;
     const retryWriteAccess = vi.fn(async () => { await new Promise<void>(resolve => { finish = resolve; }); return response; });
     network.extensionTaskApi = () => ({
-      getPreferences: vi.fn(), updatePreferences: vi.fn(), setImBinding: vi.fn(), listBackgroundTasks: vi.fn(), revealTask: vi.fn(), retryWriteAccess
+      getPreferences: vi.fn(), updatePreferences: vi.fn(), setImBinding: vi.fn(), reviewImPermission: vi.fn(), listBackgroundTasks: vi.fn(), revealTask: vi.fn(), retryWriteAccess
     });
     const app = client(network, memoryStorage(credential).storage);
     await app.start();

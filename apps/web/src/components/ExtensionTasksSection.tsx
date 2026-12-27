@@ -17,12 +17,13 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
   const [model, setModel] = useState<ExtensionTaskRoute>(), [targetId, setTargetId] = useState<string>(), [permission, setPermission] = useState(PermissionMode.ASK);
   const [workerPermission, setWorkerPermission] = useState<PermissionMode>();
   const [confirmFullAccess, setConfirmFullAccess] = useState(false);
+  const [confirmReview, setConfirmReview] = useState<string>();
   const [pairing, setPairing] = useState<{ partner: ExtensionTaskImPartner; candidate: ExtensionTaskImCandidate }>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [refresh, setRefresh] = useState(0);
   const [retry, setRetry] = useState<{ readonly taskId: string; readonly existingIds: ReadonlySet<string> }>();
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
-  const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [extension.id, extension.revision]);
+  const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [extension.id, extension.revision, controller.state.connectionGeneration]);
   useEffect(() => { if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController(); return () => lifetime.abort.abort(); }, [lifetime]);
   useEffect(() => {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, lifetime.abort.signal]), api = controllerRef.current.extensionTaskApi?.();
@@ -38,12 +39,35 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     return () => abort.abort();
   }, [extension.id, extension.revision, refresh, lifetime]);
   const selected = state?.extensionId === extension.id ? state : undefined;
+  const targetsApproved = extension.permissions.some(item => item.id === "runtime-targets" && item.granted);
+  useEffect(() => {
+    if (!targetsApproved || !selected || busy || disabled) return;
+    const api = controllerRef.current.extensionTaskApi?.();
+    if (!api) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        if (document.visibilityState === "hidden" || lifetime.busy) return;
+        const { preferences } = await api.getPreferences({ extensionId: extension.id }, { signal: abort.signal });
+        if (!abort.signal.aborted && !lifetime.busy && preferences?.extensionId === extension.id)
+          setState(current => current && current.revision?.value === preferences.revision?.value
+            && current.imPermissionReview?.reviewId !== preferences.imPermissionReview?.reviewId
+            ? { ...current, imPermissionReview: preferences.imPermissionReview } : current);
+      } catch { /* A retired connection can never decide a review. */ }
+      finally { if (!abort.signal.aborted) timer = setTimeout(() => { void poll(); }, 5000); }
+    };
+    timer = setTimeout(() => { void poll(); }, 5000);
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [busy, disabled, extension.id, lifetime, selected, targetsApproved]);
+  const review = targetsApproved && selected?.imPermissionReview?.extensionRevision?.value === extension.revision
+    ? selected?.imPermissionReview : undefined;
   const declared = extension.permissions.some(item => item.id === "runtime-hidden-tasks");
   const interaction = retry === undefined ? undefined : controller.state.snapshot.interactions.find(candidate => candidate.sessionId === retry.taskId
     && candidate.kind === "permission" && candidate.permissionSubject?.kind === "customTool"
     && candidate.permissionSubject.toolId === "plugin_managed_task" && !retry.existingIds.has(candidate.id));
   const im = selected?.im?.extensionRevision?.value === extension.revision ? selected?.im : undefined;
-  if (!selected?.showPreferences && !declared && !background.length && !selected?.writeRequests.length && !im?.partners.length) return null;
+  if (!selected?.showPreferences && !declared && !background.length && !selected?.writeRequests.length && !im?.partners.length && !review) return null;
   const chosen = selected?.models.find(item => item.route && model && routeKey(item.route) === routeKey(model));
   const run = async (work: () => Promise<void>) => {
     if (disabled || lifetime.busy) return; lifetime.busy = true; setBusy(true); setError(false);
@@ -66,6 +90,19 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
       setState(result.preferences);
     });
   };
+  const decide = (allow: boolean) => void run(async () => {
+    const api = controller.extensionTaskApi?.();
+    if (!api || !review || !selected?.revision) throw new Error("The project permission request changed.");
+    const signal = lifetime.abort.signal;
+    const result = await api.reviewImPermission({ extensionId: extension.id, reviewId: review.reviewId,
+      expectedExtensionRevision: review.extensionRevision, expectedPreferencesRevision: selected.revision, allow }, { signal });
+    signal.throwIfAborted();
+    if (result.preferences?.extensionId !== extension.id) throw new Error("The plugin changed.");
+    setConfirmReview(undefined);
+    setState(current => current && { ...current, imPermissionReview: result.preferences?.imPermissionReview });
+  });
+  const modeLabel = (value: PermissionMode) => t(value === PermissionMode.BYPASS_PERMISSIONS ? "extensions.tasks.fullAccess"
+    : value === PermissionMode.AUTO ? "extensions.tasks.auto" : value === PermissionMode.ACCEPT_EDITS ? "extensions.tasks.acceptEdits" : "extensions.tasks.ask");
   const changeBinding = (partner?: ExtensionTaskImPartner, enabled = false, candidate?: ExtensionTaskImCandidate) => void run(async () => {
     const api = controller.extensionTaskApi?.();
     if (!api || !im || partner && !im.partners.includes(partner) || candidate && !im.candidates.includes(candidate))
@@ -84,6 +121,23 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
     && ((permission === PermissionMode.BYPASS_PERMISSIONS && selected.permissionMode !== PermissionMode.BYPASS_PERMISSIONS)
       || (effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS && selected.workerPermissionMode !== PermissionMode.BYPASS_PERMISSIONS));
   return <section className="extension-network" aria-label={t("extensions.tasks.title")}>
+    {review && <section>
+      <Button disabled={busy || disabled} onClick={() => setConfirmReview(review.reviewId)}>{t("extensions.tasks.imReview")}</Button>
+      <Modal danger open={confirmReview === review.reviewId} title={t("extensions.tasks.imReview")} description={t("extensions.tasks.imReviewHelp")}
+        dialogRole="alertdialog" size="small" onClose={() => setConfirmReview(undefined)}>
+        <div className="risk-confirmation">
+          <strong>{extension.name} · {review.projectLabel} · {review.conversationLabel}</strong>
+          <p>{modeLabel(review.projectPermission)} → {modeLabel(review.requestedPermission)}</p>
+          <p>{t("extensions.tasks.imReviewHelp")}</p>
+          {review.group && <p>{t("extensions.tasks.imGroupWarning")}</p>}
+          {review.requestedPermission === PermissionMode.BYPASS_PERMISSIONS && <p>{t("permission.fullHelp")}</p>}
+          <div className="modal__actions">
+            <Button disabled={busy || disabled} onClick={() => decide(false)}>{t("extensions.tasks.imDeny")}</Button>
+            <Button tone="danger" disabled={busy || disabled} onClick={() => decide(true)}>{t("extensions.tasks.imAllow")}</Button>
+          </div>
+        </div>
+      </Modal>
+    </section>}
     {selected?.showPreferences && <form onSubmit={event => {
       event.preventDefault();
       if (needsFullAccessConfirmation) { setConfirmFullAccess(true); return; }

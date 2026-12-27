@@ -2,7 +2,7 @@
 import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionTaskPreferencesSchema, ExtensionTaskImSettingsSchema, ExtensionTaskServiceGetPreferencesResponseSchema,
+import { ExtensionTaskPreferencesSchema, ExtensionTaskImSettingsSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceReviewImPermissionResponseSchema,
   ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceSetImBindingResponseSchema, ExtensionTaskServiceListBackgroundTasksResponseSchema,
   ExtensionTaskServiceRevealTaskResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema, ExtensionTaskWriteRequestSchema, PermissionMode, RevisionSchema } from "@joko/contracts";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -19,8 +19,9 @@ const preferences = () => create(ExtensionTaskPreferencesSchema, { extensionId: 
   model: { backendId: "runtime", providerId: "provider", modelId: "answer", effort: "low", fastMode: false },
   models: [{ name: "Answer", route: { backendId: "runtime", providerId: "provider", modelId: "answer", fastMode: false }, efforts: ["low", "high"], supportsFastMode: false }],
   directories: [{ targetId: "approved-directory", name: "Approved project", backendId: "runtime" }] });
-async function render(patch: Partial<ExtensionTaskApi> = {}) {
+async function render(patch: Partial<ExtensionTaskApi> = {}, targets = false) {
   const state = preferences(), api: ExtensionTaskApi = {
+    reviewImPermission: vi.fn(),
     setImBinding: vi.fn(),
     getPreferences: vi.fn(async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, { preferences: state })),
     updatePreferences: vi.fn(async () => create(ExtensionTaskServiceUpdatePreferencesResponseSchema, { preferences: state })),
@@ -31,10 +32,31 @@ async function render(patch: Partial<ExtensionTaskApi> = {}) {
     connectionState: "connected", activeProfile: { id: "profile", serverId: "server" }, snapshot: { interactions: [] }
   } } as unknown as AppController;
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  const view: JSX.Element = <ExtensionTasksSection controller={controller} extension={{ id: "plugin", revision: 1n, permissions: [] } as unknown as ExtensionCatalogEntryView}
+  const view: JSX.Element = <ExtensionTasksSection controller={controller} extension={{ id: "plugin", revision: 1n,
+    permissions: targets ? [{ id: "runtime-targets", granted: true }] : [] } as unknown as ExtensionCatalogEntryView}
     disabled={false} t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }} />;
   await act(async () => root.render(view)); return { root, container, controller, api };
 }
+it.each([true, false])("reviews only the original messaging project without changing plugin defaults (%s)", async allow => {
+  const reviewImPermission = vi.fn<ExtensionTaskApi["reviewImPermission"]>(async () =>
+    create(ExtensionTaskServiceReviewImPermissionResponseSchema, { preferences: preferences() }));
+  const f = await render({ reviewImPermission, getPreferences: async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, {
+    preferences: { extensionId: "plugin", revision: { value: 7n }, imPermissionReview: { reviewId: "single", extensionRevision: { value: 1n },
+      projectLabel: "Original directory", conversationLabel: "Team", group: true, projectPermission: PermissionMode.ASK,
+      requestedPermission: PermissionMode.BYPASS_PERMISSIONS } } }) }, true);
+  const click = async (label: string) => act(async () => [...document.querySelectorAll("button")].find(node => node.textContent === label)!.click());
+  await click("Review messaging project access");
+  expect(reviewImPermission).not.toHaveBeenCalled();
+  const content = document.querySelector("[role='alertdialog']")?.textContent;
+  expect(content).toContain("Original directory · Team");
+  expect(content).toContain("Other people in the group");
+  expect(content).toContain("Full access");
+  await click(allow ? "Allow for one task" : "Deny request");
+  expect(reviewImPermission.mock.calls[0]?.[0]).toMatchObject({ extensionId: "plugin", reviewId: "single", allow,
+    expectedExtensionRevision: { value: 1n }, expectedPreferencesRevision: { value: 7n } });
+  expect(f.api.updatePreferences).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain("Review messaging project access");
+});
 it("binds plugin IM to the displayed Partner only after explicit private chat approval and permits disconnection", async () => {
   const partner = { partnerId: "partner", displayName: "Jane", partnerRevision: { value: 8n }, bindingRevision: { value: 3n } };
   const im = { extensionRevision: { value: 1n }, partners: [partner], candidates: [{ candidateId: "candidate", label: "Personal" }] };
