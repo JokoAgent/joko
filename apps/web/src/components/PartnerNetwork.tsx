@@ -1344,11 +1344,10 @@ function NetworkCompanionSettings({ api, room, actor, busy, locale, labels }: {
           {editor.missingProject && <option disabled value={editor.selectedProject}>{c.missingProject}</option>}
           {editor.projectOptions(c).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
-        <label>{c.model}<select aria-label={c.model} disabled={disabled} value={editor.missing ? -2 : editor.selected}
-          onChange={event => editor.setModel(Number(event.currentTarget.value))}>
+        <label>{c.model}<select aria-label={c.model} disabled={disabled} value={editor.selectedRoute}
+          onChange={event => editor.setRoute(event.currentTarget.value)}>
           {editor.missing && <option disabled value={-2}>{c.missing}</option>}
-          <option value={-1}>{c.follow}</option>
-          {editor.models.map((model, index) => <option key={index} value={index}>{model.name}</option>)}
+          {editor.modelOptions(c).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
         </select></label>
         {!!editor.choice?.efforts.length && <label>{c.effort}<select aria-label={c.effort} disabled={disabled} value={editor.selection?.effortId ?? ""}
           onChange={event => editor.setEffort(event.currentTarget.value)}>

@@ -21,6 +21,10 @@ import { CredentialVault } from "./credential-vault.js";
 import { PartnerNetworkHost, parsePartnerNetworkInvitation } from "./partner-network-host.js";
 import { PartnerNetworkHome, createPartnerNetworkRemote, partnerNetworkOrigin, type PartnerNetworkRemoteOptions } from "./partner-network-home.js";
 import { PartnerNetworkRuntime } from "./partner-network-runtime.js";
+import { TaskModelGroups } from "./task-model-groups.js";
+import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
+import type { CompanionRouting } from "./partner-network-models.js";
 import { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
@@ -537,6 +541,104 @@ describe("Built-in conversation authority and execution", () => {
     const snapshot = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
     expect(toJsonString(contract.PartnerNetworkSnapshotSchema, snapshot)).not.toContain("selected-");
   }, 25_000);
+
+  it("resolves the selected Home model group for owner and isolated chat turns without exposing it or falling back after removal", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId,
+      accessRevision: actor.accessRevision, supportsModelSources: true };
+    const model = f.store.getBackend(profile.id).descriptor.models[0]!;
+    const source = { sourceKey: "home-original", backendId: profile.id, providerId: model.providerId, modelId: model.modelId };
+    const ownerGeneration = () => "original-owner";
+    const directory = new ProviderGroupDirectory({ sources: () => [{ key: source.sourceKey, kind: "local", backendId: profile.id,
+      nativeBackendId: profile.id, providerId: model.providerId, nodeId: "home", displayName: "Work", providerName: "Work",
+      agentKind: "pi", available: true, remotelyEnabled: false, models: [model], assertCurrent: () => {} }],
+      running: () => 0, ownerGeneration, quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }) });
+    const groups = new TaskModelGroups({ store: f.store, ownerId: "home", directory, now: Date.now, modelEnabled: () => true, ownerGeneration });
+    const groupId = "review-team-models";
+    const config = groups.save(0n, [create(contract.TaskModelGroupSchema, { groupId, name: "Team reviewers",
+      strategy: contract.TaskModelGroupStrategy.ORDERED, effortId: "medium", candidates: [{ source }] })]);
+    Object.assign(f.network.options, { companionRouting: { groups } });
+    const read = await f.owner.configurePartnerNetworkCompanion(target);
+    expect(read.modelGroups).toContainEqual(expect.objectContaining({ groupId, name: "Team reviewers" }));
+    expect(read.modelGroupRevision).toBe(config.revision);
+    const update = { ...target, operationId: "choose-group", expectedRevision: read.revision, expectedModelGroupRevision: read.modelGroupRevision,
+      replacement: { taskModelGroupId: groupId, systemPrompt: "Summarize for our room." } };
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "stale-group", expectedModelGroupRevision: 0n })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "ambiguous-group", replacement: {
+      ...update.replacement, modelOverride: read.models[0]!.route } })).rejects.toThrow();
+    const saved = await f.owner.configurePartnerNetworkCompanion(update);
+    expect(saved.settings).toMatchObject(update.replacement);
+    expect(saved.settings?.modelOverride).toBeUndefined();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...target, operationId: "old-client", supportsModelSources: false,
+      expectedRevision: saved.revision, replacement: { systemPrompt: "lost group" } })).rejects.toThrow();
+    const sendOwner = async () => {
+      const source = (await f.owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId: f.room.id, text: "Summarize", mentions: [actor.id] })).message!;
+      await f.network.tick(); await finished(f);
+      return f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id);
+    };
+    expect(await sendOwner()).toMatchObject({ status: "completed" });
+    const context = f.adapter.groupContexts.at(-1)!;
+    expect(groups.binding(context.sessionId)).toMatchObject({ groupId, source, rotationCommitted: true });
+    expect(context.appendSystemPrompt).toContain("Summarize for our room.");
+    await f.foreignSend("Please answer here.");
+    await f.network.tick(); await finished(f);
+    expect(f.adapter.infer.mock.calls.at(-1)?.[0]).toMatchObject({ modelId: source.modelId, providerId: source.providerId });
+    expect(f.adapter.infer.mock.calls.at(-1)?.[0].system).not.toContain(f.partner.identitySource);
+    expect(toJsonString(contract.PartnerNetworkSnapshotSchema, await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { roomId: f.room.id, joinId: f.joined.joinId }), authority()))).not.toContain(groupId);
+    groups.save(config.revision, []);
+    expect((await f.owner.configurePartnerNetworkCompanion(target)).settings?.taskModelGroupId).toBe(groupId);
+    expect(await sendOwner()).toMatchObject({ status: "failed" });
+    expect(f.adapter.groupContexts).toHaveLength(1);
+    expect((await f.owner.configurePartnerNetworkCompanion(update)).revision).toBe(saved.revision);
+  }, 20_000);
+
+  it("binds a group engine to the original controller and computer, rejects stale receipts and never reroutes guest work", async () => {
+    const f = await fixture({ adapterKind: "hosted" }), actor = f.room.members.find(member => member.kind === "partner")!;
+    const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId,
+      accessRevision: actor.accessRevision, supportsModelSources: true };
+    const owner = f.paired.connection.deviceId;
+    let revision = 2n, granted = true;
+    const source = { controllerDeviceId: owner, targetDeviceId: "other-pc", backendId: "pi" };
+    const check = () => { if (!granted) throw new Error("withdrawn"); };
+    const routing = { hosted: { groupCatalog: () => [{ backendId: profile.id, source, name: "Office", available: granted,
+      catalog: create(contract.HostedAgentBackendCatalogSchema, { nodeId: "home-pc" }) }],
+      captureCardModelTarget: (_backend: string, _provider: string, _model: string, controller: string) => {
+        expect(controller).toBe(owner); check(); return check;
+      } }, peers: { captureBinding: (controller: string, device: string) => {
+        expect(controller).toBe(owner); expect(device).toBe(source.targetDeviceId); check();
+        return { identity: { relationId: "original", relationRevision: revision } };
+      } } } as unknown as CompanionRouting;
+    Object.assign(f.network.options, { companionRouting: routing });
+    const read = await f.owner.configurePartnerNetworkCompanion(target);
+    const computer = read.modelSources[0]!;
+    expect(computer).toMatchObject({ executionDeviceId: source.targetDeviceId, name: "Office", backendId: profile.id });
+    const replacement = { modelOverride: read.models[0]!.route, executionDeviceId: source.targetDeviceId, modelSourceKey: computer.key };
+    const update = { ...target, operationId: "remote-group", expectedRevision: read.revision, replacement };
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "different-pc",
+      replacement: { ...replacement, executionDeviceId: "same-model-elsewhere" } })).rejects.toThrow();
+    const saved = await f.owner.configurePartnerNetworkCompanion(update);
+    expect(saved.settings).toMatchObject(replacement);
+    // The guest join has its own welcome turn. Start counting explicit requests after it settles.
+    await f.network.tick(); await finished(f);
+    f.adapter.infer.mockClear();
+    const ask = async () => { await f.foreignSend("Please review."); await f.network.tick(); await finished(f); };
+    await ask();
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    expect(f.adapter.infer.mock.calls[0]![0].system).not.toContain(f.partner.identitySource);
+    revision++;
+    await ask();
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    const changed = await f.owner.configurePartnerNetworkCompanion(target);
+    expect(changed.modelSources[0]!.key).not.toBe(computer.key);
+    expect(changed.settings?.modelSourceKey).toBe(computer.key);
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "stale-source", expectedRevision: saved.revision })).rejects.toThrow();
+    granted = false;
+    await ask();
+    expect(f.adapter.infer).toHaveBeenCalledOnce();
+    expect((await f.owner.configurePartnerNetworkCompanion(target)).models).toHaveLength(0);
+    expect(f.host.storage.executions(f.room.id).filter(job => job.status === "failed")).toHaveLength(2);
+  }, 20_000);
 
   it("keeps group instructions and a chosen model without reasoning levels across a binary save and dispatch", async () => {
     const plain = { ...profile, id: "plain-model", models: [{ ...profile.models[0]!, thinkingLevels: [] }] };

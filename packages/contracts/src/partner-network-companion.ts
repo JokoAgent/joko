@@ -8,12 +8,14 @@ import { decodeModelSpeed, encodeModelSpeed, type ModelSpeedValue } from "./mode
 export function companionLabels(locale: string) {
   return locale === "zh-CN" ? {
     open: "本群专属设置", prompt: "本群指令", model: "本群模型", follow: "跟随伙伴", effort: "推理强度", speed: "速度",
+    group: "本机模型组", device: "执行设备",
     project: "本群项目", followProject: "跟随群聊", noProject: "不使用项目", missingProject: "原项目不可用",
     standard: "标准", fast: "快速", ultra: "超快速", reset: "恢复默认设置", save: "保存本群设置",
     hint: "仅影响这位伙伴在本群的后续回复。访客提问时也会使用这些指令，请勿填写秘密。",
     failed: "设置不可用或已变更。请刷新后重试。", missing: "原模型不可用", saved: "已保存本群设置"
   } : {
     open: "Settings for this group", prompt: "Group instructions", model: "Group model", follow: "Use companion default",
+    group: "Local model group", device: "Execution computer",
     effort: "Reasoning effort", speed: "Speed", standard: "Standard", fast: "Fast", ultra: "Ultrafast",
     project: "Group project", followProject: "Use group default", noProject: "No project", missingProject: "Original project unavailable",
     reset: "Restore defaults", save: "Save group settings",
@@ -39,7 +41,7 @@ export class NetworkCompanionEditor {
     options: { signal: AbortSignal }): Promise<ConfigurePartnerNetworkCompanionResponse> },
     room: PartnerNetworkRoom, actor: PartnerNetworkActor, private readonly newId: () => string, private readonly render: () => void) {
     this.target = create(ConfigurePartnerNetworkCompanionRequestSchema, { roomId: room.id, hostServerId: room.hostServerId,
-      joinId: room.joinId, actorId: actor.id, partnerId: actor.partnerId, accessRevision: actor.accessRevision });
+      joinId: room.joinId, actorId: actor.id, partnerId: actor.partnerId, accessRevision: actor.accessRevision, supportsModelSources: true });
   }
   get busy() { return !!this.flight; }
   get models() { return this.original?.models ?? []; }
@@ -62,11 +64,34 @@ export class NetworkCompanionEditor {
   }
   get selected() {
     const route = this.draft?.modelOverride;
+    const source = this.original?.modelSources.find(item => item.backendId === route?.backendId);
+    if (source?.key !== (this.draft?.modelSourceKey || undefined)
+      || source?.executionDeviceId !== (this.draft?.executionDeviceId || undefined)) return -1;
     return !route ? -1 : this.models.findIndex(({ route: item }) => item?.backendId === route.backendId
       && item?.selection?.model?.providerId === route.selection?.model?.providerId && item?.selection?.model?.modelId === route.selection?.model?.modelId);
   }
   get choice() { return this.models[this.selected]; }
-  get missing() { return !!this.draft?.modelOverride && !this.choice; }
+  get missing() {
+    if (this.draft?.taskModelGroupId) return !this.original?.modelGroups.some(item => item.groupId === this.draft?.taskModelGroupId);
+    return !!this.draft?.modelOverride && !this.choice;
+  }
+  get selectedRoute() { return this.missing ? "-2" : this.draft?.taskModelGroupId ? "group:" + this.draft.taskModelGroupId : String(this.selected); }
+  modelOptions(c: ReturnType<typeof companionLabels>) {
+    return [{ id: "-1", label: c.follow }, ...this.models.map((model, index) => {
+      const source = this.original?.modelSources.find(item => item.backendId === model.route?.backendId);
+      return { id: String(index), label: source ? c.device + " · " + source.name + " · " + model.name : model.name };
+    }), ...(this.original?.modelGroups ?? []).map(item => ({ id: "group:" + item.groupId, label: c.group + " · " + item.name }))];
+  }
+  setRoute(value: string) {
+    if (value === "-1" || /^(0|[1-9]\d*)$/u.test(value)) { this.setModel(Number(value)); return; }
+    if (!this.draft || this.busy || !this.original?.supportsModelSources) return;
+    const group = this.original.modelGroups.find(item => value === "group:" + item.groupId);
+    if (!group) return;
+    this.draft.taskModelGroupId = group.groupId;
+    this.draft.modelSourceKey = this.draft.executionDeviceId = "";
+    this.draft.modelOverride = undefined;
+    this.changed();
+  }
   get dirty() { return !!this.draft && !!this.original?.settings && !equals(PartnerNetworkCompanionSettingsSchema, this.draft, this.original.settings); }
   get selection() { return this.draft?.modelOverride?.selection; }
   get speed() { return this.selection ? decodeModelSpeed(this.selection) : false; }
@@ -79,6 +104,10 @@ export class NetworkCompanionEditor {
   setModel(index: number) {
     const route = this.models[index]?.route;
     if (!this.draft || this.busy || index !== -1 && !route) return;
+    const source = this.original?.modelSources.find(item => item.backendId === route?.backendId);
+    this.draft.taskModelGroupId = "";
+    this.draft.executionDeviceId = source?.executionDeviceId ?? "";
+    this.draft.modelSourceKey = source?.key ?? "";
     this.draft.modelOverride = route ? clone(RoutineModelSchema, route) : undefined;
     this.changed();
   }
@@ -100,6 +129,7 @@ export class NetworkCompanionEditor {
   async save() {
     if (this.busy || this.missing || this.missingProject || !this.dirty || !this.draft || !this.original) return;
     this.pending ??= create(ConfigurePartnerNetworkCompanionRequestSchema, { ...this.target, operationId: this.newId(),
+      ...(this.draft.taskModelGroupId && { expectedModelGroupRevision: this.original.modelGroupRevision }),
       expectedRevision: this.original.revision, replacement: clone(PartnerNetworkCompanionSettingsSchema, this.draft) });
     await this.run(this.pending);
   }
@@ -113,6 +143,19 @@ export class NetworkCompanionEditor {
       const current = await this.api.configurePartnerNetworkCompanion(request, { signal: flight.signal });
       if (flight.signal.aborted) return;
       if (!current.settings || request.replacement && current.revision !== request.expectedRevision + 1n) throw new Error("Missing companion settings receipt.");
+      const settings = current.settings, sources = current.modelSources, groups = current.modelGroups;
+      if ((settings.taskModelGroupId || settings.modelSourceKey || settings.executionDeviceId || sources.length || groups.length) && !current.supportsModelSources
+        || !!settings.modelSourceKey !== !!settings.executionDeviceId || settings.modelSourceKey && !settings.modelOverride
+        || settings.taskModelGroupId && settings.modelOverride || groups.length && current.modelGroupRevision === undefined
+        || new Set(sources.map(item => item.backendId)).size !== sources.length || new Set(groups.map(item => item.groupId)).size !== groups.length
+        || sources.some(item => !item.backendId || !item.key || !item.executionDeviceId || !item.name.trim())
+        || groups.some(item => !item.groupId || !item.name.trim())
+        || request.replacement && (settings.taskModelGroupId !== request.replacement.taskModelGroupId
+          || settings.executionDeviceId !== request.replacement.executionDeviceId || settings.modelSourceKey !== request.replacement.modelSourceKey
+          || !!settings.modelOverride !== !!request.replacement.modelOverride
+          || settings.modelOverride && request.replacement.modelOverride && !equals(RoutineModelSchema, settings.modelOverride, request.replacement.modelOverride))) {
+        throw new Error("The group model receipt does not match the selected source.");
+      }
       this.original = current;
       this.draft = clone(PartnerNetworkCompanionSettingsSchema, current.settings);
       this.saved = !!request.replacement;

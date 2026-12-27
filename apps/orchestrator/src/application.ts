@@ -3848,6 +3848,7 @@ export async function createOrchestratorApplication(
     assistantRoot: join(config.dataDirectory, "group-assistant"), defaultModel: () => appDefaultModels?.current(),
     firstLinkedProject: id => partnerWorkbenches.firstLocalGroupProject(id),
     companionModels: id => partners.routineModels(id), modelRouteEnabled: configuredModelRouteEnabled, memory: makerMemory,
+    companionRouting: { hosted: hostedAgentSources, peers: devicePeers, groups: providerGroups?.taskModels },
     planWorkspaces: new PartnerNetworkPlanWorkspaces(store, networkLaneStore, partnerGroupWorkspaces),
     decidePlan: async (input, signal, stillCurrent) => {
       const plan = auxiliaryText.capture(), members = new Set(input.members.map(member => member.partnerId));

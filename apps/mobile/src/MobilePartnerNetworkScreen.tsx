@@ -1334,6 +1334,7 @@ function MobileNetworkCompanion({ api, room, actor, busy, locale, colors, labels
   const editor = useMemo(() => new contract.NetworkCompanionEditor(api, room, actor, randomUUID, () => update(n => n + 1)), [api.ownerKey]);
   useEffect(() => { if (open) void editor.load(); return () => editor.close(); }, [editor, open]);
   const c = contract.companionLabels(locale), disabled = busy || editor.busy;
+  const modelOptions = editor.modelOptions(c);
   const projectOptions = editor.projectOptions(c);
   const project = projectOptions.find(row => row.id === (editor.selectedProject || "follow"));
   const action = (label: string, press: () => void, off = false, selected?: boolean) => <Pressable key={label}
@@ -1352,10 +1353,9 @@ function MobileNetworkCompanion({ api, room, actor, busy, locale, colors, labels
         {action(c.project + " · " + (project?.label ?? c.missingProject), () => setProjects(true))}
         <MobileActionSheet visible={projects && !disabled} colors={colors} locale={locale} onClose={() => setProjects(false)}
           items={projectOptions} onAction={id => editor.setProject(id)} />
-        {action(c.model + " · " + (editor.missing ? c.missing : editor.choice?.name ?? c.follow), () => setModels(true))}
+        {action(c.model + " · " + (modelOptions.find(item => item.id === editor.selectedRoute)?.label ?? c.missing), () => setModels(true))}
         <MobileActionSheet visible={models && !disabled} colors={colors} locale={locale} onClose={() => setModels(false)}
-          items={[{ id: "-1", label: c.follow }, ...editor.models.map((model, index) => ({ id: String(index), label: model.name }))]}
-          onAction={id => editor.setModel(Number(id))} />
+          items={modelOptions} onAction={id => editor.setRoute(id)} />
         {!!editor.choice?.efforts.length && <><Text style={{ color: colors.muted }}>{c.effort}</Text>
           <View style={styles.actions}>{editor.choice.efforts.map(effort => action(effort, () => editor.setEffort(effort), false, editor.selection?.effortId === effort))}</View></>}
         {editor.speeds.length > 1 && <><Text style={{ color: colors.muted }}>{c.speed}</Text>

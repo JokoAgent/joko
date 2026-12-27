@@ -7,6 +7,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { networkHash, type OperationalStore, type PartnerModelRouteRecord, type PartnerProfileRecord } from "@joko/store";
 import type { PartnerManager } from "./partner-manager.js";
+import { companionCatalog, type CompanionRouting, type CompanionSource } from "./partner-network-models.js";
 
 const scope = "partner-network-companions";
 type Models = ReturnType<PartnerManager["routineModels"]>;
@@ -15,6 +16,8 @@ export interface LocalCompanionSettings {
   readonly revision: number;
   readonly systemPrompt: string;
   readonly route?: PartnerModelRouteRecord;
+  readonly source?: CompanionSource;
+  readonly taskModelGroupId?: string;
   readonly project?: "none" | ProjectGrant;
 }
 
@@ -50,7 +53,9 @@ export function localCompanion(store: OperationalStore, key: string): LocalCompa
   const saved = store.findSetting<LocalCompanionSettings>("service", scope, key)?.value;
   if (saved === undefined) return { version: 1, revision: 0, systemPrompt: "" };
   if (saved.version !== 1 || !Number.isSafeInteger(saved.revision) || saved.revision < 1
-    || typeof saved.systemPrompt !== "string" || saved.systemPrompt.length > 8000) throw new Error("Invalid local companion settings.");
+    || typeof saved.systemPrompt !== "string" || saved.systemPrompt.length > 8000
+    || saved.source && (!saved.route || !saved.source.key || !saved.source.controllerDeviceId || !saved.source.executionDeviceId)
+    || saved.taskModelGroupId !== undefined && (!saved.taskModelGroupId || saved.route)) throw new Error("Invalid local companion settings.");
   return saved;
 }
 
@@ -65,20 +70,40 @@ export function checkCompanionRoute(route: PartnerModelRouteRecord, models: Mode
     || !contract.supportsModelSpeed(choice, route.fastMode)) throw new ConnectError("The chosen companion model or settings are unavailable.", Code.FailedPrecondition);
 }
 
-function decodeSettings(input: contract.PartnerNetworkCompanionSettings, revision: number, models: Models): LocalCompanionSettings {
+function decodeSettings(request: contract.ConfigurePartnerNetworkCompanionRequest, before: LocalCompanionSettings,
+  catalog: ReturnType<typeof companionCatalog>, controllerDeviceId: string): LocalCompanionSettings {
+  const { models, modelSources, modelGroups, modelGroupRevision } = catalog;
+  const input = request.replacement!;
+  if (!request.supportsModelSources && (input.modelSourceKey || input.executionDeviceId || input.taskModelGroupId || before.source || before.taskModelGroupId)) {
+    throw new ConnectError("Update this client to edit the original group model.", Code.FailedPrecondition);
+  }
+  if (!!input.taskModelGroupId !== (request.expectedModelGroupRevision !== undefined)
+    || !input.modelOverride && (input.modelSourceKey || input.executionDeviceId)
+    || input.taskModelGroupId && input.modelOverride) throw new ConnectError("Select one group model.", Code.InvalidArgument);
   if (input.systemPrompt.length > 8000 || input.systemPrompt.includes("\0")) throw new ConnectError("Invalid group instructions.", Code.InvalidArgument);
-  const base = { version: 1 as const, revision, systemPrompt: input.systemPrompt.trim() };
+  const base = { version: 1 as const, revision: before.revision + 1, systemPrompt: input.systemPrompt.trim() };
+  if (input.taskModelGroupId) {
+    if (modelGroupRevision !== request.expectedModelGroupRevision || !modelGroups.some(item => item.groupId === input.taskModelGroupId)) {
+      throw new ConnectError("The selected model group changed or has no available local models.", Code.Aborted);
+    }
+    return { ...base, taskModelGroupId: input.taskModelGroupId };
+  }
   if (!input.modelOverride) return base;
   const { backendId, selection } = input.modelOverride;
   if (!selection?.model || selection.fastMode && selection.ultrafastMode) throw new ConnectError("Invalid companion model.", Code.InvalidArgument);
   const route: PartnerModelRouteRecord = { backendId, providerId: selection.model.providerId, modelId: selection.model.modelId,
     ...(selection.effortId ? { effort: selection.effortId } : {}), fastMode: contract.decodeModelSpeed(selection) };
   checkCompanionRoute(route, models);
-  return { ...base, route };
+  const device = modelSources.find(source => source.backendId === backendId);
+  if ((device?.key ?? "") !== input.modelSourceKey || (device?.executionDeviceId ?? "") !== input.executionDeviceId) {
+    throw new ConnectError("The chosen group model computer changed.", Code.FailedPrecondition);
+  }
+  return { ...base, route, ...(device && { source: { key: device.key, executionDeviceId: device.executionDeviceId, controllerDeviceId } }) };
 }
 
 export async function configureLocalCompanion(store: OperationalStore, serverId: string, room: contract.PartnerNetworkRoom,
-  request: contract.ConfigurePartnerNetworkCompanionRequest, profile: PartnerProfileRecord, models: Models, assertCurrent: () => void, workspaces?: PartnerNetworkPlanWorkspaces) {
+  request: contract.ConfigurePartnerNetworkCompanionRequest, profile: PartnerProfileRecord, models: () => Models, assertCurrent: () => void,
+  controllerDeviceId: string, workspaces?: PartnerNetworkPlanWorkspaces, routing?: CompanionRouting) {
   const actor = room.members.find(member => member.id === request.actorId);
   const owner = room.members.find(member => member.id === room.selfId);
   if (!actor || actor.kind !== "partner" || actor.state !== "joined" || actor.ownerId !== room.selfId || actor.homeServerId !== serverId
@@ -118,6 +143,7 @@ export async function configureLocalCompanion(store: OperationalStore, serverId:
     assertCompanionProject(store, project);
     assertCurrent();
   }
+  const catalog = companionCatalog(store, request.supportsModelSources ? routing : undefined, controllerDeviceId, models());
   const settings = !save ? localCompanion(store, key) : store.runOperation({
     id: operationId, kind: "partner_network_companion",
     body: { key, hash: networkHash(toJson(contract.ConfigurePartnerNetworkCompanionRequestSchema, request)) }
@@ -125,13 +151,15 @@ export async function configureLocalCompanion(store: OperationalStore, serverId:
     assertCurrent();
     const before = localCompanion(storage, key);
     if (request.expectedRevision !== BigInt(before.revision)) throw new ConnectError("The companion settings changed. Refresh them first.", Code.Aborted);
-    const next = { ...decodeSettings(save, before.revision + 1, models), ...(project ? { project } : {}) };
+    const next = { ...decodeSettings(request, before, catalog, controllerDeviceId), ...(project ? { project } : {}) };
     storage.setSetting("service", scope, key, next);
     return next;
   }).value;
-  return create(contract.ConfigurePartnerNetworkCompanionResponseSchema, { revision: BigInt(settings.revision),
+  return create(contract.ConfigurePartnerNetworkCompanionResponseSchema, { revision: BigInt(settings.revision), supportsModelSources: true,
+    modelSources: catalog.modelSources, modelGroups: catalog.modelGroups, modelGroupRevision: catalog.modelGroupRevision,
     projects: projects.map(({ key, name, directory }) => ({ key, name, directory })), groupDirectory: workspaces?.project(room) ?? "",
     settings: { systemPrompt: settings.systemPrompt, projectMode: !settings.project ? "" : settings.project === "none" ? "none" : "project",
+      taskModelGroupId: settings.taskModelGroupId, modelSourceKey: settings.source?.key, executionDeviceId: settings.source?.executionDeviceId,
       projectKey: settings.project && settings.project !== "none" ? settings.project.key : "", modelOverride: settings.route ? encodeRoute(settings.route) : undefined },
-    models: models.map(model => ({ ...model, route: encodeRoute(model.route) })) });
+    models: catalog.models.map(model => ({ ...model, route: encodeRoute(model.route) })) });
 }

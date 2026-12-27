@@ -15,6 +15,7 @@ import type { PartnerGroupSession } from "./partner-group-manager.js";
 import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from "./partner-group-division.js";
 import type { PartnerNetworkAuthority } from "./partner-network-host.js";
 import { assertCompanionProject, checkCompanionRoute, companionKey, configureLocalCompanion, localCompanion, type LocalCompanionSettings } from "./partner-network-companion.js";
+import { captureCompanionModel, resolveCompanionGroup, type CompanionRouting } from "./partner-network-models.js";
 import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { toProtoInteraction } from "./proto-mapper.js";
@@ -38,6 +39,8 @@ interface ExecutionWork {
 interface Work extends ExecutionWork {
   readonly companion: LocalCompanionSettings;
   readonly partner: PartnerProfileRecord;
+  groupModel?: Awaited<ReturnType<typeof resolveCompanionGroup>>;
+  modelCurrent?: () => void;
 }
 interface AssistantWork extends ExecutionWork {
   readonly assistant: GroupAssistantSessions;
@@ -81,6 +84,7 @@ export class PartnerNetworkRuntime {
     readonly assistantRoot?: string;
     readonly defaultModel?: () => contract.AppDefaultModelRouteValue | undefined;
     readonly companionModels?: PartnerManager["routineModels"];
+    readonly companionRouting?: CompanionRouting;
     readonly modelRouteEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly artifacts: ArtifactStore; readonly planWorkspaces?: PartnerNetworkPlanWorkspaces;
     readonly decidePlan?: (input: PlanDecisionInput, signal: AbortSignal, stillCurrent: () => boolean) => Promise<PlanDecision | null> }) {
@@ -169,10 +173,11 @@ export class PartnerNetworkRuntime {
       }
     };
     return configureLocalCompanion(this.options.store, this.options.host.options.serverId, room, request,
-      profile, this.options.companionModels?.(profile.id) ?? [], assertOwner, this.options.planWorkspaces);
+      profile, () => this.options.companionModels?.(profile.id) ?? [], assertOwner, auth.deviceId, this.options.planWorkspaces, this.options.companionRouting);
   }
   usesExplicitModel(sessionId: string): boolean {
-    return this.#sessions.get(sessionId)?.companion.route !== undefined;
+    const companion = this.#sessions.get(sessionId)?.companion;
+    return !!(companion?.route || companion?.taskModelGroupId);
   }
   async configureProject(request: contract.ConfigurePartnerNetworkProjectRequest, auth: PartnerNetworkAuthority): Promise<contract.ConfigurePartnerNetworkProjectResponse> {
     auth.assertCurrent(); auth.signal.throwIfAborted();
@@ -286,6 +291,13 @@ export class PartnerNetworkRuntime {
       const current = localCompanion(this.options.store, work.project.key);
       if (current.revision !== work.companion.revision || this.#projectDirectory(work) !== work.project.directory) throw new Error("workdir-unavailable");
     }
+    if ("partner" in work && checkProject && work.modelCurrent) {
+      work.modelCurrent();
+      const room = work.snapshot.room!, actor = room.members.find(item => item.id === work.job.actorId);
+      if (!actor || localCompanion(this.options.store, companionKey(room, actor, work.joinId)).revision !== work.companion.revision) {
+        throw new Error("The group model selection changed.");
+      }
+    }
     if (work.joinId) this.options.home.assertExecution(work.joinId, work.job, work.snapshot.room!);
     else this.options.host.storage.validateExecution(work.job.roomId, work.job.id, Number(work.job.lease), work.snapshot.room!.selfId);
   }
@@ -397,8 +409,20 @@ export class PartnerNetworkRuntime {
       for (let pass = 0; !work.completed; pass++) {
         stage = "dispatch";
         this.#assert(work);
-        const { route, systemPrompt: groupPrompt } = work.companion;
-        if (route) checkCompanionRoute(route, this.options.companionModels?.(work.partner.id) ?? []);
+        const { systemPrompt: groupPrompt, taskModelGroupId } = work.companion;
+        if (taskModelGroupId) {
+          const images = this.#requestedAttachments(work);
+          const hasImages = work.snapshot.messages.some(message => message.attachments.some(item => images.has(item.id)
+            && item.mediaType.startsWith("image/")));
+          work.groupModel = await resolveCompanionGroup(this.options.companionRouting, this.options.companionModels?.(work.partner.id) ?? [],
+            taskModelGroupId, hasImages, signal);
+        }
+        const route = work.groupModel?.route ?? work.companion.route;
+        if (route) {
+          checkCompanionRoute(route, this.options.companionModels?.(work.partner.id) ?? []);
+          work.modelCurrent = work.groupModel?.check ?? captureCompanionModel(this.options.store, this.options.companionRouting, route, work.companion.source);
+          this.#assert(work);
+        }
         // Only this lane sees the local override. Task ownership and grants stay on the original profile.
         const partner = { ...work.partner, identitySource: [work.partner.identitySource, groupPrompt].filter(Boolean).join("\n\n"),
           capabilities: route ? { ...work.partner.capabilities, modelChain: [route] } : work.partner.capabilities };
@@ -436,7 +460,8 @@ export class PartnerNetworkRuntime {
               ? `\n\nSome group attachments could not be included in this turn. Respect each file's explicit delivery status and never invent missing contents.\n<attachment-delivery>${JSON.stringify(delivery.unavailable).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-delivery>`
               : "";
             const prompt = `${this.#prompt(work)}${networkPlan ? `\n\n${this.#stepPrompt(work)}` : ""}${deliveryNote}`;
-            const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted });
+            const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted,
+              onAdmitted: () => { guarded.assertCurrent(); work.groupModel?.bind(lane.sessionId); } });
             this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           }
         } else {
@@ -477,7 +502,8 @@ export class PartnerNetworkRuntime {
             ? `\n\nSome group attachments could not be included in this turn. Respect each file's explicit delivery status and never invent missing contents.\n<attachment-delivery>${JSON.stringify(delivery.unavailable).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-delivery>`
             : "";
           const prompt = `${this.#prompt(work)}${networkPlan ? `\n\n${this.#stepPrompt(work, prepared?.path, prepared?.branch)}` : ""}${deliveryNote}`;
-          const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted });
+          const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted,
+            onAdmitted: () => { guarded.assertCurrent(); work.groupModel?.bind(lane.sessionId); } });
           this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           let omittedAttachments = 0;
           stage = "delivery";
@@ -803,7 +829,8 @@ export class PartnerNetworkRuntime {
     const memory = await this.#guestMemory(work, signal);
     const system = [`Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have no tools, private memory, private skills or owner context in this conversation.`, work.companion.systemPrompt, memory].filter(Boolean).join("\n\n");
     let routeAcceptsImages = inputs.images.length === 0, lastFailure: unknown;
-    for (const route of work.companion.route ? [work.companion.route] : work.partner.capabilities.modelChain) {
+    const selected = work.groupModel?.route ?? work.companion.route;
+    for (const route of selected ? [selected] : work.partner.capabilities.modelChain) {
       this.#assert(work);
       const { backendId, providerId, modelId } = route;
       const routeEnabled = () => backendRoutingEnabled(this.options.store, backendId)
@@ -818,15 +845,15 @@ export class PartnerNetworkRuntime {
       const current = () => { signal.throwIfAborted(); this.#assert(work); if (this.options.store.getBackend(route.backendId).descriptor.instanceGeneration !== generation
         || !routeEnabled()) throw new Error("The selected model route changed."); };
       try {
-        const managed = this.options.routes.resolve(route);
+        const managed = work.companion.source ? undefined : this.options.routes.resolve(route);
         if (managed) {
           const assertManaged = () => { current(); if (this.options.routes.resolve(route)?.generationId !== managed.generationId) throw new Error("The selected model credential changed."); };
-          await admitGuestReply(); assertManaged();
+          await admitGuestReply(); assertManaged(); work.groupModel?.commitIsolated();
           const answer = await requestConversationInference({ route: managed, system, user, images: inputs.images, maxTokens: Math.min(4096, model.maxOutputTokens), modelOutputLimit: model.maxOutputTokens, timeoutMs: 90_000, signal, assertCurrent: assertManaged }); assertManaged(); return answer;
         }
         const adapter = this.options.adapters().find(value => value.id === route.backendId && value.inferNativeText);
         if (!adapter?.inferNativeText) continue;
-        await admitGuestReply(); current();
+        await admitGuestReply(); current(); work.groupModel?.commitIsolated();
         const answer = await adapter.inferNativeText({ system, user, images: inputs.images, maxTokens: Math.min(4096, model.maxOutputTokens), timeoutMs: 90_000, signal, backendInstanceGeneration: generation,
           providerId: route.providerId, modelId: route.modelId, assertCurrent: current,
           assertModelAllowed: (providerId, modelId) => { current(); if (providerId !== route.providerId || modelId !== route.modelId) throw new Error("Model billing identity changed."); } }); current(); return answer;

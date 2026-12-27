@@ -1521,10 +1521,13 @@ describe("Shared conversation UI receipts", () => {
     const configure = vi.fn(async (request: wire.ConfigurePartnerNetworkCompanionRequest) => {
       if (request.replacement && lost) { lost = false; throw new Error("ack lost"); }
       return create(wire.ConfigurePartnerNetworkCompanionResponseSchema, {
-        revision: request.replacement ? 5n : 4n, settings: request.replacement ?? { systemPrompt: "Keep it short" },
+        revision: request.replacement ? request.expectedRevision + 1n : 4n, settings: request.replacement ?? { systemPrompt: "Keep it short" },
+        supportsModelSources: true, modelGroups: [{ groupId: "team", name: "Team reviewers" }], modelGroupRevision: 11n,
+        modelSources: [{ backendId: "paired", executionDeviceId: "desktop", name: "Office", key: "original" }],
         projects: [{ key: "local-project", name: "App", directory: "/app" }],
         models: [{ name: "Team model", efforts: ["low", "high"], supportsFastMode: true,
-          route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } }] });
+          route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } },
+          { name: "Team model", route: { backendId: "paired", selection: { model: { modelId: "one", providerId: "provider" } } } }] });
     });
     Object.assign(f.api, { configurePartnerNetworkCompanion: configure });
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:joined:room" t={t} onOpenNavigation={() => {}} />);
@@ -1545,6 +1548,15 @@ describe("Shared conversation UI receipts", () => {
     expect(configure.mock.calls[1]![0]).toMatchObject({ roomId: "room", hostServerId: "authority", joinId: "joined", actorId: "partner", partnerId: "nova",
       accessRevision: 1n, expectedRevision: 4n, replacement: { systemPrompt: "Only in this room", projectMode: "project", projectKey: "local-project", modelOverride: { backendId: "local", selection: { effortId: "high", fastMode: true } } } });
     expect(configure.mock.calls[2]![0]).toEqual(configure.mock.calls[1]![0]); expect(document.body.textContent).toContain(c.saved);
+    expect(document.body.textContent).toContain(c.device + " · Office · Team model");
+    await select(c.model, "1"); await click(c.save);
+    expect(configure.mock.calls[3]![0]).toMatchObject({ supportsModelSources: true, expectedRevision: 5n,
+      replacement: { modelOverride: { backendId: "paired" }, executionDeviceId: "desktop", modelSourceKey: "original" } });
+    await select(c.model, "group:team"); await click(c.save);
+    expect(configure.mock.calls[4]![0]).toMatchObject({ expectedRevision: 6n, expectedModelGroupRevision: 11n,
+      replacement: { taskModelGroupId: "team", executionDeviceId: "", modelSourceKey: "", systemPrompt: "Only in this room" } });
+    expect(configure.mock.calls[4]![0].replacement?.modelOverride).toBeUndefined();
+    expect(document.body.textContent).toContain(c.saved);
     expect(f.api.managePartnerNetwork).not.toHaveBeenCalledWith(expect.objectContaining({ value: "Only in this room" }), expect.anything());
   });
 

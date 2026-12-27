@@ -78,6 +78,9 @@ export interface TaskModelGroupAssignment {
   readonly profile: SessionRuntimeProfile;
   assertCurrent(): void;
   bind(sessionId: string, keepRotation?: boolean): void;
+  /** Isolated chat inference has no task to bind. Account for an accepted
+   * selection once without inventing a Session or a group membership. */
+  commitIsolated(): void;
 }
 
 interface TaskModelGroupBinding {
@@ -323,17 +326,20 @@ export class TaskModelGroups {
     const binding = this.binding(sessionId);
     if (binding === undefined || binding.rotationCommitted) return;
     this.options.store.transaction(store => {
-      if (this.config.revision.toString() === binding.revision) {
-        const current = store.findSetting<Record<string, string>>("service", this.options.ownerId, ROTATION_KEY)?.value ?? {};
-        store.setSetting("service", this.options.ownerId, ROTATION_KEY, { ...current, [binding.effectiveGroupId]: candidateKey(binding.selectedSlot ?? binding.source) });
-        if (binding.weightDelta) {
-          const groups = this.weights() ?? {}, counters = { ...groups[binding.effectiveGroupId] };
-          for (const [key, delta] of Object.entries(binding.weightDelta)) counters[key] = (counters[key] ?? 0) + delta;
-          store.setSetting("service", this.options.ownerId, WEIGHTS_KEY, { ...groups, [binding.effectiveGroupId]: counters });
-        }
-      }
+      this.advance(store, binding);
       store.setSetting("session", sessionId, BINDING_KEY, { ...binding, rotationCommitted: true });
     });
+  }
+
+  private advance(store: OperationalStore, binding: TaskModelGroupBinding): void {
+    if (this.config.revision.toString() !== binding.revision) return;
+    const current = store.findSetting<Record<string, string>>("service", this.options.ownerId, ROTATION_KEY)?.value ?? {};
+    store.setSetting("service", this.options.ownerId, ROTATION_KEY, { ...current, [binding.effectiveGroupId]: candidateKey(binding.selectedSlot ?? binding.source) });
+    if (binding.weightDelta) {
+      const groups = this.weights() ?? {}, counters = { ...groups[binding.effectiveGroupId] };
+      for (const [key, delta] of Object.entries(binding.weightDelta)) counters[key] = (counters[key] ?? 0) + delta;
+      store.setSetting("service", this.options.ownerId, WEIGHTS_KEY, { ...groups, [binding.effectiveGroupId]: counters });
+    }
   }
 
   private weights() {
@@ -414,19 +420,26 @@ export class TaskModelGroups {
       if (!live || !live.available || !currentModel || !this.modelEnabled(live, currentModel) || options.accepts?.(live, currentModel) === false
         || (effort !== undefined && !currentModel.thinkingLevels.includes(effort))) throw new StoreError("The selected model group source changed.");
     };
+    const binding: TaskModelGroupBinding = {
+      groupId: original.groupId, effectiveGroupId: group.groupId, revision: config.revision.toString(),
+      source: picked.reference, ...(picked.slot.providerRouteId ? { selectedSlot: picked.slot } : {}),
+      rotationCommitted: false, ...(picked.weightDelta ? { weightDelta: picked.weightDelta } : {})
+    };
+    let isolated = false;
     return {
       source: picked.source, model: picked.model, status: picked.status, profile: {
         backendId: picked.reference.backendId, providerId: picked.reference.providerId, modelId: picked.reference.modelId,
         ...(effort === undefined ? {} : { effort }), fastMode: false
       }, groupName: original.name, effectiveGroupName: group.name,
       assertCurrent: assertChoice,
+      commitIsolated: () => {
+        if (isolated) return;
+        this.options.store.transaction(store => { assertChoice(); this.advance(store, binding); });
+        isolated = true;
+      },
       bind: (sessionId, keepRotation = false) => {
         assertChoice();
-        this.options.store.setSetting("session", sessionId, BINDING_KEY, {
-          groupId: original.groupId, effectiveGroupId: group.groupId, revision: config.revision.toString(),
-          source: picked.reference, ...(picked.slot.providerRouteId ? { selectedSlot: picked.slot } : {}),
-          rotationCommitted: keepRotation, ...(picked.weightDelta ? { weightDelta: picked.weightDelta } : {})
-        } satisfies TaskModelGroupBinding);
+        this.options.store.setSetting("session", sessionId, BINDING_KEY, { ...binding, rotationCommitted: keepRotation });
       }
     };
   }

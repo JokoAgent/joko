@@ -1851,9 +1851,12 @@ it("saves and resets only the owned companion model and group instructions on th
   const configure = vi.fn(async (request: contract.ConfigurePartnerNetworkCompanionRequest) =>
     create(contract.ConfigurePartnerNetworkCompanionResponseSchema, {
       revision: request.replacement ? request.expectedRevision + 1n : 7n, settings: request.replacement ?? { systemPrompt: "" },
+      supportsModelSources: true, modelGroups: [{ groupId: "team", name: "Team reviewers" }], modelGroupRevision: 11n,
+      modelSources: [{ backendId: "paired", executionDeviceId: "desktop", name: "Office", key: "original" }],
       projects: [{ key: "local-project", name: "App", directory: "/app" }],
       models: [{ name: "Team model", efforts: ["low", "high"], supportsUltrafastMode: true,
-        route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } }] }));
+        route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } },
+        { name: "Team model", route: { backendId: "paired", selection: { model: { modelId: "one", providerId: "provider" } } } }] }));
   Object.assign(f.api, { configurePartnerNetworkCompanion: configure });
   await mount(f); await click("Shared room"); await click("Group settings");
   expect(Array.from(document.querySelectorAll("button")).filter(node => node.textContent === c.open)).toHaveLength(1);
@@ -1866,6 +1869,15 @@ it("saves and resets only the owned companion model and group instructions on th
   expect(configure.mock.calls[2]![0].expectedRevision).toBe(8n);
   expect(configure.mock.calls[2]![0].replacement).toMatchObject({ systemPrompt: "", projectMode: "", projectKey: "" });
   expect(configure.mock.calls[2]![0].replacement?.modelOverride).toBeUndefined();
+  await click(c.model); await click(c.group + " · Team reviewers"); await click(c.save);
+  expect(configure.mock.calls[3]![0]).toMatchObject({ supportsModelSources: true, expectedRevision: 9n, expectedModelGroupRevision: 11n,
+    replacement: { taskModelGroupId: "team", modelSourceKey: "", executionDeviceId: "" } });
+  expect(configure.mock.calls[3]![0].replacement?.modelOverride).toBeUndefined();
+  await click(c.model); await click(c.device + " · Office · Team model"); await click(c.save);
+  expect(configure.mock.calls[4]![0]).toMatchObject({ expectedRevision: 10n,
+    replacement: { modelOverride: { backendId: "paired" }, executionDeviceId: "desktop", modelSourceKey: "original", taskModelGroupId: "" } });
+  expect(configure.mock.calls[4]![0].expectedModelGroupRevision).toBeUndefined();
+  expect(document.body.textContent).toContain(c.saved);
 });
 
 it("reviews the exact Home grant after confirmation on a joined phone group", async () => {
