@@ -1,3 +1,4 @@
+import { mobileDiagramReceiver } from "./mobile-paged-diagram";
 import type { MobileMarkdownInlineMark } from "./mobile-markdown";
 import { repairMobileMermaidSource } from "./mobile-mermaid-repair";
 import type { MobileWallpaperSurfaces } from "./mobile-wallpaper";
@@ -44,6 +45,7 @@ export function wrapMobileMarkdownHtmlMarks(html: string, marks: readonly Mobile
 export function buildMobileMarkdownRichHtml(input: {
   readonly instanceId: string;
   readonly kind: "math" | "mermaid";
+  readonly paged?: boolean;
   readonly source: string;
   readonly colors: MobileMarkdownColors;
   readonly zoomable?: boolean;
@@ -51,6 +53,7 @@ export function buildMobileMarkdownRichHtml(input: {
 }, runtime: MobileMarkdownRichRuntime): string {
   const { background, surface, ink, muted, accent, border, negative } = input.colors;
   if (!/^[A-Za-z0-9._:-]{1,160}$/u.test(input.instanceId) || input.source.length > 100_000
+    || input.paged && (input.source.length !== 0 || !input.zoomable || input.kind !== "mermaid")
     || [background, surface, ink, muted, accent, border, negative].some((color) => !/^#[0-9a-f]{3,8}$/iu.test(color))) {
     throw new Error("The rich Markdown surface is invalid.");
   }
@@ -63,7 +66,7 @@ export function buildMobileMarkdownRichHtml(input: {
     ? `window.katex.render(source, root, { displayMode: true, throwOnError: true, trust: false, strict: 'ignore', maxExpand: 1000 }); finish('ready');`
     : `var engine = window.jokoMermaid;
       engine.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
-        maxTextSize: 100000, theme: ${mobileMarkdownScriptValue(dark ? "dark" : "default")},
+        maxTextSize: ${input.paged ? "source.length+1" : "100000"}, theme: ${mobileMarkdownScriptValue(dark ? "dark" : "default")},
         gantt: { useWidth: 760 },
         ${fillsViewport ? "htmlLabels: false, flowchart: { htmlLabels: false }," : ""}
         themeVariables: { background: ${mobileMarkdownScriptValue(colors.surface)},
@@ -104,8 +107,12 @@ export function buildMobileMarkdownRichHtml(input: {
       report(state);document.fonts && document.fonts.ready.then(function(){report(state);});}
     ${fillsViewport ? mobileMarkdownDiagramEncoder(colors.surface) : ""}
     report('source');var timer=setTimeout(function(){finish('error');},8000);
-    try{var script=document.createElement('script');script.textContent=${mobileMarkdownScriptValue(runtimeScript)};
-      document.head.appendChild(script);${render}}catch(error){finish('error');}
+    function renderDiagram(runtimeText){
+      var script=document.createElement('script');script.textContent=runtimeText;
+      document.head.appendChild(script);${render}
+    }
+    try{${input.paged ? mobileDiagramReceiver("source=documentText;renderDiagram(runtimeText);", 8_000)
+      : `renderDiagram(${mobileMarkdownScriptValue(runtimeScript)});`}}catch(error){finish('error');}
     </script></body></html>`;
 }
 

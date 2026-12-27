@@ -15,6 +15,7 @@ import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource
 import { useMobileRichDocumentColors } from "./use-mobile-rich-document-colors";
 import richRuntime from "./rich-markdown-runtime.richjs";
 import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
+import { mobileDiagramTransfer } from "./mobile-paged-diagram";
 import { useMobileTextPage, type MobilePageCopy } from "./use-mobile-text-page";
 import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
 import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
@@ -27,6 +28,7 @@ interface Props { readonly preview: TextPreview; readonly locale: MobileSupporte
   readonly workspaceHtmlNavigation?: boolean;
   readonly actions?: { readonly busy: boolean; quote(text: string): void; copySource(): void; cancel(): void };
   readonly copyPage?: MobilePageCopy;
+  readonly groupAttachment?: boolean;
   readonly onViewChange?: (view: "rendered" | "source") => void }
 
 export function MobileFileTextPreview(props: Props) {
@@ -48,28 +50,26 @@ function WorkspaceDiagramPage(props: Props) {
   return <FileTextPage key={owner} {...props} workspaceDiagramOwner={owner} />;
 }
 
-function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyPage, workspaceHtmlNavigation, workspaceDiagramOwner }:
+function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyPage, groupAttachment, workspaceHtmlNavigation, workspaceDiagramOwner }:
   Props & { readonly workspaceDiagramOwner?: string }) {
-  const mermaid = isMobileWorkspaceMermaid(preview);
+  const mermaid = isMobileWorkspaceMermaid(preview)
+    || groupAttachment === true && !preview.workspaceEntry && /\.(?:mmd|mermaid)$/iu.test(preview.fileName ?? "");
   const drawio = !mermaid && isMobileWorkspaceDrawio(preview);
   const entry = preview.workspaceEntry;
   const name = preview.fileName ?? entry?.relativePath ?? preview.sourceLabel;
   const markdown = !mermaid && !drawio && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
   const html = !mermaid && !drawio && !(preview.pages && preview.truncated) && (isHtmlFilePath(name) || isHtmlMediaType(preview.mediaType));
+  const paged = preview.pages !== undefined && preview.pages.byteSize === preview.byteSize && preview.startByte === 0n;
+  const complete = preview.pages ? paged : !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
   const validWorkspaceDiagram = entry?.kind === FileKind.REGULAR && entry.revision?.opaqueRevision
     && entry.relativePath === preview.sourceLabel && entry.relativePath === preview.workspacePath
     && workspaceEntryRevisionKey(entry.revision) === preview.revisionKey && entry.revision.byteSize === preview.byteSize
-    && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
-  const diagramOwner = mermaid && validWorkspaceDiagram
-    && preview.text.length > 0 && preview.text.length <= 100_000 ? workspaceDiagramOwner : undefined;
-  const drawioOwner = drawio
-    && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize
-    && preview.text.length > 0 && preview.text.length <= MOBILE_DRAWIO_MAX_SOURCE_CHARS
-    ? (entry !== undefined
-        ? (validWorkspaceDiagram ? workspaceDiagramOwner : undefined)
-        : preview.revisionKey)
+    && complete;
+  const diagramOwner = (mermaid || drawio) && complete && preview.text.length > 0
+    && (paged || preview.text.length <= (mermaid ? 100_000 : MOBILE_DRAWIO_MAX_SOURCE_CHARS))
+    ? entry ? (validWorkspaceDiagram ? workspaceDiagramOwner : undefined) : preview.revisionKey
     : undefined;
-  const renderable = markdown || html || !!diagramOwner || !!drawioOwner;
+  const renderable = markdown || html || !!diagramOwner;
   const diagramColors = useMobileRichDocumentColors(colors);
   const [selectedView, setView] = useState<"rendered" | "source">(renderable && !((mermaid || drawio) && preview.focusLine) ? "rendered" : "source");
   const view = renderable ? selectedView : "source";
@@ -182,11 +182,9 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
       </View>}
     </>}
     {view === "rendered" && lines.length === 0 && <Text style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "preview.emptyFile")}</Text>}
-    {view === "rendered" && diagramOwner && client ? <FileMermaidReader key={diagramOwner} owner={diagramOwner}
-      preview={preview} colors={diagramColors} client={client} locale={locale} />
-      : view === "rendered" && drawioOwner ? <FileDrawioReader key={drawioOwner} owner={drawioOwner}
-        isWorkspace={entry !== undefined} preview={preview} colors={diagramColors} client={client} locale={locale}
-        themePreference={themePreference} />
+    {view === "rendered" && diagramOwner ? <FileDiagramReader key={diagramOwner} owner={diagramOwner}
+      mermaid={mermaid} preview={preview} colors={diagramColors} client={client} locale={locale}
+      themePreference={themePreference} showSource={() => setView("source")} />
       : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader key={page?.index} preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={page && preview.truncated ? undefined : client}
       actions={actions}
@@ -230,86 +228,67 @@ function DiagramFailure({ colors, locale, retry }: Pick<Props, "colors" | "local
   </View>;
 }
 
-function FileMermaidReader({ preview, colors, locale, client, owner }: Props & { client: ResourceClient; owner: string }) {
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const lifecycle = useMobilePreviewResourceLifecycle({ ownerKey: JSON.stringify([owner, colors, attempt]),
-    releaseRenderer: useCallback(() => undefined, []), reportFailure: useCallback(() => setFailed(true), []) });
-  const token = lifecycle.rendererToken;
-  const instanceId = "file-diagram:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
-  const current = () => lifecycle.ownsRenderer(token) && client.filesMarkdownResourceOwnerKey(preview) === owner;
-  const source = useMemo(() => ({ baseUrl: "about:blank", html: buildMobileMarkdownRichHtml({
-    instanceId, kind: "mermaid", source: preview.text.replace(/^\uFEFF/u, ""), colors, zoomable: true
-  }, richRuntime) }), [colors, instanceId, preview.text]);
-  if (failed) return <DiagramFailure colors={colors} locale={locale} retry={() => {
-    setFailed(false);
-    setAttempt(count => count + 1);
-  }} />;
-  if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
-  // Route every URL to the deny-by-default callback instead of the native Linking fallback.
-  return <WebView key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
-    javaScriptEnabled scrollEnabled nestedScrollEnabled incognito cacheEnabled={false} domStorageEnabled={false}
-    mixedContentMode="never" allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
-    sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
-    onShouldStartLoadWithRequest={(request) => current() && request.url === "about:blank"}
-    onMessage={(event) => {
-      if (!current()) return;
-      const status = parseMobileMarkdownRichStatus(event.nativeEvent.data, instanceId);
-      if (status?.state === "ready") lifecycle.onRendererReady(token);
-      else if (status?.state === "error") setFailed(true);
-    }}
-    onError={() => { if (current()) setFailed(true); }}
-    onContentProcessDidTerminate={() => { lifecycle.onRendererProcessLost(token); }}
-    onRenderProcessGone={() => { lifecycle.onRendererProcessLost(token); }} />;
-}
-
-function FileDrawioReader({ preview, colors, locale, client, owner, isWorkspace, themePreference }: Props & {
-  readonly owner: string;
-  readonly isWorkspace: boolean;
+function FileDiagramReader({ preview, colors, locale, client, owner, mermaid, themePreference, showSource }: Props & {
+  readonly owner: string; readonly mermaid: boolean; readonly showSource: () => void;
 }) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const viewer = useRef<WebView>(null);
   const lifecycle = useMobilePreviewResourceLifecycle({
     ownerKey: JSON.stringify([owner, colors, themePreference ?? "", attempt]),
     releaseRenderer: useCallback(() => undefined, []),
     reportFailure: useCallback(() => setFailed(true), [])
   });
   const token = lifecycle.rendererToken;
-  const instanceId = "file-drawio:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
+  const instanceId = (mermaid ? "file-diagram:" : "file-drawio:") + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
   const current = () => lifecycle.ownsRenderer(token)
-    && (!isWorkspace || client?.filesMarkdownResourceOwnerKey(preview) === owner);
+    && (!preview.workspaceEntry || client?.filesMarkdownResourceOwnerKey(preview) === owner);
+  const { pages } = preview;
+  const transfer = useMemo(() => pages && mobileDiagramTransfer(instanceId,
+    mermaid ? richRuntime.mermaidScript : drawioRuntime.script, pages), [instanceId, mermaid, pages]);
   const source = useMemo(() => {
     try {
-      return {
-        baseUrl: "about:blank",
-        html: buildMobileDrawioHtml({
-          instanceId,
-          xml: preview.text.replace(/^\uFEFF/u, ""),
-          colors,
-          ...(themePreference === undefined ? {} : { themePreference })
-        }, drawioRuntime)
-      };
-    } catch {
-      return undefined;
-    }
-  }, [colors, instanceId, preview.text, themePreference]);
-  if (failed || source === undefined) return <DiagramFailure colors={colors} locale={locale} retry={() => {
+      const text = pages ? "" : preview.text.replace(/^\uFEFF/u, "");
+      const options = { instanceId, colors, paged: !!pages };
+      const html = mermaid
+        ? buildMobileMarkdownRichHtml({ ...options, kind: "mermaid", zoomable: true, source: text }, richRuntime)
+        : buildMobileDrawioHtml({ ...options, xml: text, ...(themePreference === undefined ? {} : { themePreference }) }, drawioRuntime);
+      return { baseUrl: "about:blank", html };
+    } catch { return undefined; }
+  }, [colors, instanceId, mermaid, pages, preview.text, themePreference]);
+  useEffect(() => {
+    if (pages && (failed || !source)) showSource();
+  }, [pages, failed, source, showSource]);
+  if (failed || !source) return <DiagramFailure colors={colors} locale={locale} retry={() => {
     setFailed(false);
     setAttempt(count => count + 1);
   }} />;
   if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
-  return <WebView key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
+  // All URLs must reach our deny-by-default check instead of the native Linking fallback.
+  return <WebView ref={viewer} key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
     javaScriptEnabled scrollEnabled nestedScrollEnabled incognito cacheEnabled={false} domStorageEnabled={false}
     mixedContentMode="never" allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
     sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
     onShouldStartLoadWithRequest={(request) => current() && request.url === "about:blank"}
     onMessage={(event) => {
       if (!current()) return;
-      const status = parseMobileDrawioStatus(event.nativeEvent.data, instanceId);
-      if (status?.state === "ready") lifecycle.onRendererReady(token);
+      const raw = event.nativeEvent.data;
+      if (transfer) {
+        const part = transfer.answer(raw);
+        if (part !== undefined) {
+          try {
+            if (!viewer.current) throw new Error("The diagram was closed.");
+            viewer.current.injectJavaScript(part);
+          } catch { setFailed(true); }
+          return;
+        }
+      }
+      const status = mermaid ? parseMobileMarkdownRichStatus(raw, instanceId) : parseMobileDrawioStatus(raw, instanceId);
+      if (status?.state === "ready" && (!transfer || transfer.complete)) lifecycle.onRendererReady(token);
       else if (status?.state === "error") setFailed(true);
     }}
     onError={() => { if (current()) setFailed(true); }}
+    onHttpError={() => { if (current()) setFailed(true); }}
     onContentProcessDidTerminate={() => { lifecycle.onRendererProcessLost(token); }}
     onRenderProcessGone={() => { lifecycle.onRendererProcessLost(token); }} />;
 }

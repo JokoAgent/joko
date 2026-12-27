@@ -125,6 +125,18 @@ describe.each(["ios", "android"])("%s group image save after the photo permissio
   });
 });
 
+it.each([["plan.mmd", 100_001], ["layout.drawio", 2_100_000]] as const)(
+  "reads the exact group diagram through a generic Blob type: %s", async (name, length) => {
+    const bytes = new TextEncoder().encode("x".repeat(length) + "verified tail");
+    const f = await fixture({ category: wire.PartnerGroupAttachmentCategory.TEXT, name, mediaType: "application/octet-stream", bytes });
+    const signal = new AbortController().signal;
+    const preview = await f.tools.prepareMediaFile(f.group, f.message, f.attachment, signal);
+    if (preview.kind !== "text" || !preview.pages) throw new Error("Missing diagram pages");
+    expect(preview).toMatchObject({ fileName: name, revisionKey: f.blob.sha256Hex, byteSize: BigInt(bytes.length) });
+    expect(preview.pages.read(preview.pages.count - 1).text).toMatch(/verified tail$/u);
+    await f.tools.releaseMediaFile(preview);
+  });
+
 it("copies a single group text page only while the original message and preview remain readable", async () => {
   const f = await fixture({ category: wire.PartnerGroupAttachmentCategory.TEXT, name: "notes.txt", mediaType: "text/plain",
     bytes: new TextEncoder().encode("a".repeat(1_048_576) + "tail😀") });

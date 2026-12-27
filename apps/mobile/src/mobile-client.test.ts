@@ -17656,6 +17656,16 @@ describe("native current-task Files ownership", () => {
     return { app, network, drafts, identity, observed, response, preview };
   }
 
+  it("pages a verified Workspace Mermaid just over the inline renderer limit without another download", async () => {
+    const body = "flowchart LR\nA-->B\n%% ".padEnd(100_001, "x");
+    const { app, network, preview } = await textActionFixture(body, "chart.MERMAID", "text/plain");
+    expect(preview.pages?.count).toBe(2);
+    expect(preview.pages!.read(0).text + preview.pages!.read(1).text).toBe(body);
+    expect(app.filesMarkdownResourceOwnerKey(preview)).toBeTruthy();
+    expect(network.materializeWorkspaceFileBlob).not.toHaveBeenCalled();
+    expect(network.downloadBlob).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["plan.mmd", "text/plain", "flowchart LR\r\nA --> B"],
     ["plan.MERMAID", "text/plain", "flowchart LR\r\nA --> B"],

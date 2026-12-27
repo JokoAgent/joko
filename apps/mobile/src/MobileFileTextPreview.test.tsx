@@ -237,6 +237,57 @@ describe("native file reading", () => {
     } finally { await act(async () => { root.unmount(); }); }
   });
 
+  it("opens a verified group Mermaid without granting loose .mmd files the group renderer", async () => {
+    const host = document.createElement("div"); const root = createRoot(host);
+    const bytes = new TextEncoder().encode("flowchart LR\nA --> B\n%% ".padEnd(1_100_000, "x"));
+    const preview = { ...base, fileName: "plan.MMD", mediaType: "application/octet-stream", byteSize: BigInt(bytes.length),
+      ...await mobileTextDocument(bytes, new AbortController().signal) };
+    const props = { colors, preview, locale: "en" as const };
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, props)));
+      expect(host.querySelector('[aria-label="Rendered"]')).toBeNull();
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, groupAttachment: true })));
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click());
+      expect(host.querySelector("[data-document]")?.getAttribute("data-document")).toContain("joko-diagram:part:");
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it.each(["plan.mmd", "layout.drawio"])("serves only the current large %s and falls back to its original paged source", async fileName => {
+    const host = document.createElement("div"); const root = createRoot(host);
+    const text = "large-private-source".repeat(115_000);
+    const data = await mobileTextDocument(new TextEncoder().encode(text), new AbortController().signal);
+    const { props, revoke } = diagram(fileName, text);
+    const preview = { ...props.preview, ...data };
+    const open = async () => { await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click()); };
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview })));
+      const reader = native.web!;
+      const instance = reader.source.html.match(/instanceId="([^"]+)"/)?.[1];
+      expect(instance).toBeTruthy();
+      expect(reader.source.html).not.toContain("large-private-source");
+      const ask = (index: number) => reader.onMessage!({ nativeEvent: { data: "joko-diagram:part:" + instance + ":" + index } });
+      await act(async () => { ask(1); ask(0); ask(0); });
+      expect(native.inject).toHaveBeenCalledOnce();
+      await act(async () => reader.onMessage!({ nativeEvent: { data: JSON.stringify({
+        type: fileName === "plan.mmd" ? "joko-rich-markdown/status" : "joko-drawio/status",
+        instanceId: instance, state: "error", height: 36
+      }) } }));
+      expect(host.querySelector("[data-document]")).toBeNull();
+      expect(native.list!.data[0]).toContain("large-private-source");
+      expect(host.querySelector('[aria-label="Next page"]')).not.toBeNull();
+      await act(async () => ask(1));
+      expect(native.inject).toHaveBeenCalledOnce();
+      await open();
+      expect(native.web!.source.html).not.toContain('instanceId="' + instance + '"');
+      const current = native.web!;
+      await act(async () => revoke());
+      await act(async () => current.onMessage!({ nativeEvent: { data: "joko-diagram:part:" +
+        current.source.html.match(/instanceId="([^"]+)"/)?.[1] + ":0" } }));
+      expect(native.inject).toHaveBeenCalledOnce();
+      expect(host.querySelector("[data-document]")).toBeNull();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("never renders partial, over-limit, unowned or mismatched diagrams; a line target opens Source", async () => {
     const container = document.createElement("div"); const root = createRoot(container);
     const { props } = diagram("plan.mmd", "flowchart LR\nA --> B"); const { preview } = props;

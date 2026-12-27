@@ -1,6 +1,12 @@
 import { mobileFileTextLineCharacters, normalizeMobileFileText } from "./mobile-file-text-source";
 
 export const inlineMobileTextBytes = 1_048_576;
+
+// A verified Mermaid file must switch to the chunked renderer before the inline parser limit.
+export function mobileTextInlineLimit(fileName?: string) {
+  return fileName && /\.(?:mmd|mermaid)$/iu.test(fileName) ? 100_000 : inlineMobileTextBytes;
+}
+
 const stride = 65_536;
 const lookahead = 2_048;
 const maxHits = 200;
@@ -18,6 +24,7 @@ export interface MobileTextMatch {
 }
 
 export interface MobileTextPages {
+  readonly byteSize: bigint;
   readonly count: number;
   read(page: number): MobileTextPage;
   locate(line: number, column?: number): MobileTextMatch | undefined;
@@ -58,7 +65,7 @@ function yieldToPreview() {
 }
 
 /** The caller verifies the exact Blob first. Keep immutable page strings, not a row array for the whole file. */
-export async function mobileTextDocument(bytes: Uint8Array, signal: AbortSignal): Promise<{
+export async function mobileTextDocument(bytes: Uint8Array, signal: AbortSignal, fileName?: string): Promise<{
   readonly text: string; readonly totalLines: number; readonly pages?: MobileTextPages; readonly endByte: bigint; readonly truncated: boolean;
 }> {
   signal.throwIfAborted();
@@ -68,7 +75,7 @@ export async function mobileTextDocument(bytes: Uint8Array, signal: AbortSignal)
     if (text.includes("\0")) throw new Error("The text file contains binary data.");
     return text;
   };
-  if (bytes.length <= inlineMobileTextBytes) {
+  if (bytes.length <= mobileTextInlineLimit(fileName)) {
     const text = readText(bytes);
     return { text, totalLines: text === "" ? 0 : text.split(/\r\n?|\n/u).length, endByte: BigInt(bytes.length), truncated: false };
   }
@@ -86,7 +93,7 @@ export async function mobileTextDocument(bytes: Uint8Array, signal: AbortSignal)
     if (chunks.length % 8 === 0) { await yieldToPreview(); signal.throwIfAborted(); }
   }
   const pages: MobileTextPages = {
-    count: chunks.length,
+    byteSize: BigInt(bytes.length), count: chunks.length,
     read(page) {
       if (!Number.isSafeInteger(page) || !chunks[page]) throw new RangeError("Invalid text page.");
       return chunks[page]!;

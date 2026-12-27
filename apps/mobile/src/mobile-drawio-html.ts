@@ -1,3 +1,4 @@
+import { mobileDiagramReceiver } from "./mobile-paged-diagram";
 import { mobileMarkdownScriptValue, type MobileMarkdownColors } from "./mobile-markdown-rich-html";
 
 export interface MobileDrawioRuntime {
@@ -9,12 +10,13 @@ export const MOBILE_DRAWIO_MAX_SOURCE_CHARS = 2_000_000;
 export function buildMobileDrawioHtml(input: {
   readonly instanceId: string;
   readonly xml: string;
+  readonly paged?: boolean;
   readonly colors: MobileMarkdownColors;
   readonly themePreference?: "system" | "light" | "dark";
 }, runtime: MobileDrawioRuntime): string {
   const { background, surface, ink, muted, accent, border, negative } = input.colors;
   if (!/^[A-Za-z0-9._:-]{1,160}$/u.test(input.instanceId)
-    || input.xml.length === 0
+    || (input.paged ? input.xml.length !== 0 : input.xml.length === 0)
     || input.xml.length > MOBILE_DRAWIO_MAX_SOURCE_CHARS
     || [background, surface, ink, muted, accent, border, negative].some((color) => !/^#[0-9a-f]{3,8}$/iu.test(color))) {
     throw new Error("The draw.io preview surface is invalid.");
@@ -55,9 +57,9 @@ export function buildMobileDrawioHtml(input: {
     ['click','auxclick','contextmenu'].forEach(function(type){document.addEventListener(type,blockAnchor,true);});
     window.mxLoadResources=false;window.mxLoadStylesheets=false;
     var timer=setTimeout(function(){finish('error');},15000);
-    try{
+    function draw(viewerRuntime){
       var viewerScript=document.createElement('script');
-      viewerScript.textContent=${mobileMarkdownScriptValue(runtime.script)};
+      viewerScript.textContent=viewerRuntime;
       document.head.appendChild(viewerScript);
       var Graph=window.Graph,GraphViewer=window.GraphViewer,mxStencilRegistry=window.mxStencilRegistry;
       var root=new DOMParser().parseFromString(diagramXml,'application/xml').documentElement;
@@ -78,6 +80,13 @@ export function buildMobileDrawioHtml(input: {
         }
         finish('ready');
       });
+    }
+    try{
+      ${input.paged ? mobileDiagramReceiver(`
+        diagramXml=documentText;
+        var options=JSON.parse(graphOptions);options.xml=documentText;
+        graphOptions=JSON.stringify(options);
+        draw(runtimeText);`, 15_000) : `draw(${mobileMarkdownScriptValue(runtime.script)});`}
     }catch(error){finish('error');}
     </script></body></html>`;
 }

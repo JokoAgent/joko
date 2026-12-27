@@ -120,7 +120,7 @@ import {
 import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, parseMobileNativeIntent } from "./mobile-native-intent";
 import { awaitMobileMarkdownResourceRead, MobileMarkdownResourceReader, type MobileMarkdownResourceContext, type MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { normalizeMobileFileText } from "./mobile-file-text-source";
-import { inlineMobileTextBytes, mobileTextDocument } from "./mobile-text-pages";
+import { mobileTextDocument, mobileTextInlineLimit } from "./mobile-text-pages";
 import { MobileFileHtmlReader, type MobileFileHtmlContext, type MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
 import { isMobileHtmlDocumentPath, mobileFileHtmlComplete } from "./mobile-file-html";
 import { HtmlResourceBudgetError } from "./mobile-file-html-resources";
@@ -20766,7 +20766,7 @@ export class MobileClient {
       if (visibleBytes !== text.endByte - text.startByte) {
         throw new Error("The Joko node returned a text preview with a mismatched byte window.");
       }
-      if (revision.byteSize > BigInt(inlineMobileTextBytes) && revision.byteSize <= BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) {
+      if (revision.byteSize > BigInt(mobileTextInlineLimit(base.fileName)) && revision.byteSize <= BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES)) {
         let owner = entry;
         let bytes: Uint8Array;
         if (preview.truncated) {
@@ -20790,7 +20790,7 @@ export class MobileClient {
           throw new Error("The complete Workspace text bytes changed.");
         }
         return { ...base, kind: "text", workspaceEntry: owner, revisionKey: workspaceEntryRevisionKey(owner.revision),
-          languageId: text.languageId, startByte: 0n, ...await mobileTextDocument(bytes, signal) };
+          languageId: text.languageId, startByte: 0n, ...await mobileTextDocument(bytes, signal, base.fileName) };
       }
       return { ...base, kind: "text", workspaceEntry: entry, text: text.utf8Text, languageId: text.languageId,
         startByte: text.startByte, endByte: text.endByte, totalLines: text.totalLines,

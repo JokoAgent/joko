@@ -97,7 +97,7 @@ export function createMobileGroupMedia(input: {
         }
       }
       if (bytes.includes(0)) return { kind: "unsupported" };
-      const document = await mobileTextDocument(bytes, signal);
+      const document = await mobileTextDocument(bytes, signal, attachment.name);
       await revalidate(source, signal);
       const preview: MobileGroupFilePreview = { kind: "text", title: attachment.name, fileName: attachment.name, sourceLabel: group.name,
         mediaType: normalizeMediaType(blob.mediaType), byteSize: blob.byteSize, revisionKey: blob.sha256Hex,
