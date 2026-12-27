@@ -1541,18 +1541,31 @@ final class JokoConnectionUITests: XCTestCase {
         var observedHeader: XCUIElement?
         var observedActivity: XCUIElement?
         func observeSheet(timeout: TimeInterval) -> Bool {
-            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                for file in sharedFiles.allElementsBoundByIndex.reversed() {
-                    guard let frame = screenFrame(file) else { continue }
-                    let activity = activityBelow(frame)
-                    guard activity != nil || actionable(close), screenFrame(file) == frame else { continue }
-                    observedHeader = file
-                    observedActivity = activity
-                    return true
+            // These queries cross into a separate accessibility process. A
+            // predicate waiter can interrupt an in-flight remote snapshot.
+            // Poll serially, discarding any result outside the original budget.
+            let clock = ProcessInfo.processInfo
+            let deadline = clock.systemUptime + timeout
+            repeat {
+                if files.exists || close.exists {
+                    // Re-resolve the elements each time as the sheet attaches.
+                    // File names can also match rows in the underlying browser.
+                    guard clock.systemUptime < deadline else { return false }
+                    for file in sharedFiles.allElementsBoundByIndex.reversed() {
+                        guard clock.systemUptime < deadline else { return false }
+                        guard let frame = screenFrame(file) else { continue }
+                        let activity = activityBelow(frame)
+                        guard activity != nil || actionable(close), screenFrame(file) == frame else { continue }
+                        guard clock.systemUptime < deadline else { return false }
+                        observedHeader = file
+                        observedActivity = activity
+                        return true
+                    }
                 }
-                return false
-            }, object: nil)
-            return XCTWaiter.wait(for: [visible], timeout: timeout) == .completed
+                let remaining = deadline - clock.systemUptime
+                if remaining > 0 { Thread.sleep(forTimeInterval: min(0.25, remaining)) }
+            } while clock.systemUptime < deadline
+            return false
         }
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         func resolveActivities() {
