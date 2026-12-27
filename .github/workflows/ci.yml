@@ -803,7 +803,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/home-navigation.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-client-outbox.test.ts -t 'offline inbox'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-client-outbox.test.ts -t 'offline inbox|keeps source filters independent|restores multi-select filters|filters ordinary tasks by project|narrows only current Home search hits'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts src/mobile-client.test.ts -t 'restores queue retry and inbox completion|reconciles the exact known queue retry'
       - name: Verify inbox ownership across devices, reconnection and browser restart
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

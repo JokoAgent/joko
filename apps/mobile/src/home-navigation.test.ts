@@ -1,10 +1,11 @@
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { clone, create } from "@bufbuild/protobuf";
+import { InteractionState, PartnerGlanceRowSchema, ScheduleRunOutcome, SessionAttentionKind } from "@joko/contracts";
 import { NativeSessionBindingSchema, ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionPairedWorkerOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import {
-  DEFAULT_MOBILE_HOME_DISPLAY,
+  DEFAULT_MOBILE_HOME_DISPLAY, mobilePartnerTasks, type MobileHomeContentFilters,
   FULL_SWIPE_RATIO,
   WIDE_SESSION_NAV_MIN_WIDTH,
   buildMobileHomeSections,
@@ -48,6 +49,71 @@ const snapshot = create(SnapshotSchema, {
 const labels = { dialogue: "Dialogue", project: "Project", pinned: "Pinned" } as const;
 
 describe("mobile Home presentation", () => {
+  it("keeps actionable children in owner and offline content filters and drops acknowledged receipts", () => {
+    const child = (sessionId: string, state = SessionState.IDLE) => create(SessionSchema, {
+      sessionId, state, backendId: "pi", displayName: sessionId, targetId: "dialogue", listOrigin: { createdByTask: true }
+    });
+    const data = create(SnapshotSchema, {
+      sessions: [child("hidden"), child("waiting", SessionState.WAITING), child("error", SessionState.ERROR),
+        child("running", SessionState.RUNNING), child("pending"), child("failed"), child("read"), child("attention"),
+        child("group"), child("partner"), child("routine"), child("im")],
+      interactions: [{ state: InteractionState.PENDING, sessionId: "pending" }, { sessionId: "hidden" }],
+      schedules: [{ recentRuns: [
+        { sessionId: "failed", finishedAt: timestampFromMs(1000), outcome: ScheduleRunOutcome.FAILED },
+        { sessionId: "read", finishedAt: timestampFromMs(1000), outcome: ScheduleRunOutcome.FAILED, readAt: timestampFromMs(1001) }
+      ] }]
+    });
+    Object.assign(data.sessions[7]!, { attention: { unread: true, kind: SessionAttentionKind.ERROR } });
+    data.sessions[8]!.listOrigin!.groupAssistant = true;
+    data.sessions[9]!.listOrigin!.partnerId = "riley";
+    data.sessions[10]!.listOrigin!.partnerRoutine = true;
+    data.sessions[11]!.messagingOrigin = true;
+    const ids = (filters: Partial<MobileHomeContentFilters>) => buildMobileHomeSections({ snapshot: data, statusFilter: "active",
+      labels, query: "", display: { ...DEFAULT_MOBILE_HOME_DISPLAY, ...filters } })
+      .flatMap(section => section.items.map(item => item.session.sessionId)).sort();
+    expect(ids({ hideTaskCreated: true })).toEqual(["attention", "error", "failed", "pending", "waiting"]);
+    data.interactions = [];
+    data.schedules[0]!.recentRuns[0]!.readAt = timestampFromMs(1002);
+    data.sessions[7]!.attention!.unread = false;
+    expect(ids({ hideTaskCreated: true })).toEqual(["error", "waiting"]);
+    expect(ids({ creators: "none", hideScheduledTasks: true, hideMessagingTasks: true })).toEqual(
+      ["attention", "error", "failed", "hidden", "pending", "read", "running", "waiting"]);
+  });
+
+  it("binds creators and plugin instances to the pairing for ordinary, search, inbox and expanded partner tasks", () => {
+    const source = { installationId: "plugin-1", profileScope: "pair-a" };
+    const selection = { ...DEFAULT_MOBILE_HOME_DISPLAY, backendId: ["pi", "codex"], taskSource: [source],
+      creators: [{ profileScope: "pair-a", partnerId: "lee" }, { profileScope: "pair-b", partnerId: "other" }] };
+    const data = create(SnapshotSchema, {
+      backends: [{ backendId: "pi" }, { backendId: "codex" }, { backendId: "claude" }],
+      sessions: ["a", "b", "c", "d", "e", "f"].map((id, index) => ({
+        sessionId: id, displayName: "Report " + id, state: SessionState.WAITING, targetId: "workspace",
+        nativeBinding: { runtimeGeneration: 7n }, backendId: ["pi", "codex", "claude", "pi", "pi", "pi"][index]!,
+        listOrigin: { partnerId: index === 4 ? "other" : "lee" },
+        ...(index === 5 ? {} : { taskSource: { extensionId: "extension", installationId: index === 3 ? "plugin-2" : "plugin-1" } })
+      }))
+    });
+    const inboxLabels = { inbox: "Inbox", working: "Working", snoozed: "Later", archived: "Archived" };
+    for (const extra of [{ query: "" }, { query: "", inboxLabels }, { query: "Report" }]) {
+      const ids = (profileScope: string, filters: MobileHomeContentFilters = selection) => {
+        const display = { ...DEFAULT_MOBILE_HOME_DISPLAY, ...filters };
+        return buildMobileHomeSections({ snapshot: data, statusFilter: "active", labels, profileScope,
+          display, searchDisplay: display, ...extra }).flatMap(section => section.items.map(item => item.session.sessionId)).sort();
+      };
+      expect(ids("pair-a")).toEqual(["a", "b"]);
+      expect(ids("pair-b")).toEqual([]);
+      expect(ids("pair-b", { ...selection, taskSource: "plugins" })).toEqual(["e"]);
+      expect(ids("pair-a", { ...selection, taskSource: "ordinary" })).toEqual(["f"]);
+    }
+    const rows = data.sessions.map(item => create(PartnerGlanceRowSchema, {
+      sessionId: item.sessionId, targetId: item.targetId, generation: 7n, online: true
+    }));
+    expect(mobilePartnerTasks(rows, data, 5000, selection, "pair-a").sidebar.map(row => row.sessionId).sort()).toEqual(["a", "b"]);
+    expect(mobilePartnerTasks(rows, data, 5000, selection, "pair-b").sidebar).toEqual([]);
+    rows[0]!.generation = 6n;
+    expect(mobilePartnerTasks(rows, data, 5000, selection, "pair-a").sidebar.map(row => row.sessionId)).toEqual(["b"]);
+  });
+
   it("shows a Lead with a running Worker in Working and keeps its own Session idle", () => {
     const options = { snapshot, statusFilter: "active" as const, query: "", labels,
       inboxLabels: { inbox: "Inbox", working: "Working", snoozed: "Snoozed", archived: "Archived" } };

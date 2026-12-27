@@ -40,6 +40,7 @@ import {
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
+import { taskBackendIds, taskCreatorKey, toggleTaskBackend, toggleTaskCreator, toggleTaskPlugin } from "@joko/contracts";
 import { isWorkerHistory, inboxCompletionView, inboxCompletionTime, localizeWorktreeRestoreMessage, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
@@ -326,6 +327,7 @@ import { useMobileScreenshotSelection } from "./use-mobile-screenshot-selection"
 import {
   buildMobileHomeSections, buildMobileHomeNavigationLayout, createSwipeRowRegistry, mobileTaskFollowsActiveAutomation, mobileTaskInboxWakeAt, mobileTaskSnooze,
   DEFAULT_MOBILE_HOME_DISPLAY, MOBILE_HOME_ACTIVITY_FILTERS, MOBILE_HOME_PROJECT_PREVIEW_LIMIT, MOBILE_HOME_TASK_SORTS,
+  mobileHomeDisplayForMode, mobileHomeFilterCount, resetMobileHomeFilters, withMobileHomeDisplayForMode,
   hasMobileHomeDisplayFilters, matchesMobileHomeSearchName, mergeMobileHomeProjectOrder, previewMobileHomeProject,
   type MobileHomeDisplayPreferences, type MobileHomeSearchMatch, type MobileHomeSearchSort, type MobileHomeSection, type MobileHomeSessionItem, type MobileHomeStatusFilter
 } from "./home-navigation";
@@ -1610,7 +1612,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const [localViewState, setLocalViewState] = useState<MobileHomeViewState>({ search: "", statusFilter: "active" });
   const currentView = viewState ?? localViewState;
   const { search, statusFilter, searchSort = "relevance" } = currentView;
-  const display = currentView.display ?? DEFAULT_MOBILE_HOME_DISPLAY;
+  const storedDisplay = currentView.display ?? DEFAULT_MOBILE_HOME_DISPLAY;
   const setViewState: MobileHomeViewChange = onViewStateChange ?? setLocalViewState;
   const setSearch = (search: string): void => setViewState({ ...currentView, search });
   const setSearchSort = (searchSort: MobileHomeSearchSort): void => setViewState({ ...currentView, searchSort });
@@ -1658,19 +1660,22 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const handledSearchFocus = useRef(0);
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const normalizedSearch = projectView === undefined ? search.trim() : "";
+  const taskInboxShown = currentView.taskInbox === true && projectView === undefined && normalizedSearch === "";
+  const display = useMemo(() => mobileHomeDisplayForMode(storedDisplay, taskInboxShown), [storedDisplay, taskInboxShown]);
+  const displayScope = JSON.stringify([homeScopeKey, taskInboxShown]);
+  const activeDisplay = useRef<string | undefined>(undefined);
+  activeDisplay.current = foreground && !normalizedSearch && projectView === undefined ? displayScope : undefined;
   const searchScope = normalizedSearch ? homeScopeKey : undefined;
   const activeSearchScope = useRef<string | undefined>(undefined);
   activeSearchScope.current = foreground ? searchScope : undefined;
   const [searchOptions, setSearchOptions] = useState<{ source: string; display: MobileHomeDisplayPreferences; open: boolean }>();
   const searchDisplay = searchOptions && searchOptions.source === searchScope ? searchOptions.display : DEFAULT_MOBILE_HOME_DISPLAY;
-  const searchFilterCount = Number(searchDisplay.projectFilter !== "all") + Number(searchDisplay.backendId !== null)
-    + Number(searchDisplay.lastActivity !== "all");
+  const searchFilterCount = mobileHomeFilterCount(searchDisplay);
   const activityFilter = normalizedSearch ? searchDisplay.lastActivity : display.lastActivity;
   useEffect(() => {
     setSearchOptions(current => current?.source !== searchScope ? undefined
       : current?.open && !foreground ? { ...current, open: false } : current);
   }, [foreground, searchScope]);
-  const taskInboxShown = currentView.taskInbox === true && projectView === undefined && normalizedSearch === "";
   const listRef = useRef<SectionList<MobileHomeSessionItem, MobileHomeSection>>(null);
   const scrollKey = JSON.stringify(projectView === undefined ? [homeScopeKey, host, taskInboxShown ? "task-inbox" : statusFilter]
     : [homeScopeKey, host, projectView.statusFilter, projectView.projectId]);
@@ -1711,7 +1716,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const nestedPartnerTasks = foreground && onPartners && state.status === "connected" && projectView === undefined
     && !normalizedSearch && !taskInboxShown && statusFilter !== "archived" && partnerTasks?.source === homeScopeKey ? partnerTasks.rows : undefined;
   const sections = useMemo(() => buildMobileHomeSections({
-    snapshot: listSnapshot,
+    snapshot: listSnapshot, profileScope: homeScopeKey,
     statusFilter: listStatusFilter,
     query: projectView === undefined ? search : "",
     searchSort,
@@ -1727,7 +1732,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "taskInbox.processed")
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
-  }), [activeCollaborationLeadSessionIds, currentMessageMatches, display, filterNow, listSnapshot, listStatusFilter, locale,
+  }), [activeCollaborationLeadSessionIds, currentMessageMatches, display, filterNow, homeScopeKey, listSnapshot, listStatusFilter, locale,
     nestedPartnerTasks, projectView, search, searchDisplay, searchSort, taskInboxShown]);
   const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
     && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
@@ -1767,10 +1772,10 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const projectOrder = (next: readonly string[]): readonly string[] => mergeMobileHomeProjectOrder(display.manualProjectOrder,
     state.owner?.workspaces.filter(workspace => workspace.kind === WorkspaceKind.USER_PROJECT).map(workspace => `project:${workspace.targetId}`) ?? [], next);
   const applyHomeDisplay = (next: MobileHomeDisplayPreferences): void => {
-    if (homeScopeKey !== mobileHomeSourceKey(client.state)) return;
-    setViewState({ ...currentView, display: next }, false, true);
+    if (activeDisplay.current !== displayScope || homeScopeKey !== mobileHomeSourceKey(client.state)) return;
+    setViewState({ ...currentView, display: withMobileHomeDisplayForMode(storedDisplay, taskInboxShown, next) }, false, true);
   };
-  const reorderEnabled = foreground && projectView === undefined && !normalizedSearch && display.projectOrder === "manual"
+  const reorderEnabled = foreground && projectView === undefined && !taskInboxShown && !normalizedSearch && display.projectOrder === "manual"
     && (state.status === "connected" || state.status === "offline") && visibleProjectKeys.length > 1;
   const reorderProjects = useMobileHomeProjectReorder({ enabled: reorderEnabled,
     scope: JSON.stringify([scrollKey, visibleProjectKeys]), visibleKeys: visibleProjectKeys,
@@ -2081,7 +2086,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         setSearchOptions(current => current === searchOptions ? { source: homeScopeKey, display: searchDisplay, open: true } : current);
       }} />
       : <Action label={mobileMessage(locale, "home.display")} colors={colors} compact
-        onPress={() => setDisplaySource(homeScopeKey)} />}
+        onPress={() => { if (activeDisplay.current === displayScope) setDisplaySource(displayScope); }} />}
   </View>;
   return <MobileKeyboardAvoidingView style={styles.fill} keyboard={homeKeyboard} consumedBottomInset={homeBottomInset}
     enabled={searchAtBottom && foreground && projectView === undefined}>
@@ -2191,6 +2196,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       scrollEventThrottle={16}
       ListHeaderComponent={projectView === undefined && onPartners ? <MobileHomePartners roster={partnerRoster} groups={partnerGroupRoster} storage={mobilePlainStorage}
         active={foreground} visible={statusFilter !== "archived"} query={search} colors={colors} locale={locale}
+        display={normalizedSearch ? searchDisplay : display}
         snapshot={state.status === "connected" && !taskInboxShown ? state.owner : undefined} onVisibleTasks={onVisiblePartnerTasks}
         onOpenTask={state.status === "connected" && !taskInboxShown ? sessionId => navigate({ kind: "session", sessionId }) : undefined}
         canCreate={!!client.partnerCreationTransport()} onOpen={entry => navigate({ kind: "page", action: () => onPartners(entry) })} /> : undefined}
@@ -2207,7 +2213,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         </Pressable> : null}
       ListEmptyComponent={searchPending || nestedPartnerTasks?.length || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
         ? "home.empty.offline" : state.status !== "connected" ? "home.empty.reconnect" : normalizedSearch
-          ? "home.empty.search" : projectView === undefined && !taskInboxShown && hasMobileHomeDisplayFilters(display) ? "home.empty.filters"
+          ? "home.empty.search" : projectView === undefined && hasMobileHomeDisplayFilters(display) ? "home.empty.filters"
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
       renderItem={({ item, section }) => {
         const attention = mobileSessionAttention(state.owner, item.session);
@@ -2278,8 +2284,11 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     {foreground && searchOptions?.open && searchOptions.source === searchScope && <MobileHomeDisplaySheet
       search state={state} display={searchDisplay} colors={colors} locale={locale}
       onClose={() => setSearchOptions(current => current === searchOptions ? { ...searchOptions, open: false } : current)}
-      onChange={next => setSearchOptions(current => current === searchOptions ? { ...searchOptions, display: next } : current)} />}
-    {displaySource === homeScopeKey && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet
+      onChange={next => {
+        if (activeSearchScope.current !== homeScopeKey || homeScopeKey !== mobileHomeSourceKey(client.state)) return;
+        setSearchOptions(current => current === searchOptions ? { ...searchOptions, display: next } : current);
+      }} />}
+    {displaySource === displayScope && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet
       state={state} display={display} colors={colors} locale={locale}
       onClose={() => setDisplaySource(undefined)}
       onChange={next => {
@@ -2431,6 +2440,24 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
   readonly onClose: () => void;
 }) {
   const { height } = useWindowDimensions();
+  const profileScope = mobileHomeSourceKey(state);
+  const partnerShards = useSyncExternalStore(partnerRoster.subscribe, () => partnerRoster.snapshot);
+  const savedSources = new Set(state.saved.map(mobilePartnerRosterSourceKey));
+  const creators = partnerShards.flatMap(shard => {
+    const { source } = shard;
+    if (!savedSources.has(source.key)) return [];
+    return (shard.catalog?.partners ?? shard.display).flatMap(partner => partner.lifecycle === "archived" ? []
+      : [{ identity: { profileScope: source.key, partnerId: partner.partnerId },
+        name: partner.displayName, device: source.profile.displayName }]);
+  }).sort((a, b) => a.name.localeCompare(b.name) || a.device.localeCompare(b.device));
+  const selectedBackends = taskBackendIds(display.backendId);
+  const pluginNames = new Map(state.owner?.extensionCatalog?.entries.map(item => [item.extensionId, item.name] as const));
+  const plugins = new Map<string, string>();
+  for (const session of state.owner?.sessions ?? []) {
+    const original = session.taskSource;
+    if (session.hidden || session.derivationOrigin?.sideChat || !original?.installationId || !original.extensionId) continue;
+    plugins.set(original.installationId, pluginNames.get(original.extensionId) || original.extensionId);
+  }
   const targets = new Map(state.owner?.targets.map(target => [target.targetId, target] as const));
   const projects = state.owner?.workspaces.flatMap(workspace => {
     const target = targets.get(workspace.targetId);
@@ -2469,10 +2496,37 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
           {projectChoices.map(project => option(project.key, project.label,
             display.projectFilter !== "all" && display.projectFilter.includes(project.key), () => updateProject(project.key), "checkbox", project.path))}
           <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.agent")}</Text>
-          {option("all-agents", mobileMessage(locale, "home.display.allAgents"), display.backendId === null,
-            () => onChange({ ...display, backendId: null }))}
+          {option("all-agents", mobileMessage(locale, "home.display.allAgents"), !selectedBackends.length,
+            () => onChange({ ...display, backendId: null }), "checkbox")}
           {state.owner?.backends.map(backend => option(`agent:${backend.backendId}`, backend.displayName || backend.backendId,
-            display.backendId === backend.backendId, () => onChange({ ...display, backendId: backend.backendId })))}
+            selectedBackends.includes(backend.backendId),
+            () => onChange({ ...display, backendId: toggleTaskBackend(display.backendId, backend.backendId) ?? null }), "checkbox"))}
+          <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.source")}</Text>
+          {option("hide-scheduled", mobileMessage(locale, "home.display.hideScheduled"), !!display.hideScheduledTasks,
+            () => onChange({ ...display, hideScheduledTasks: !display.hideScheduledTasks }), "checkbox")}
+          {option("hide-messaging", mobileMessage(locale, "home.display.hideMessaging"), !!display.hideMessagingTasks,
+            () => onChange({ ...display, hideMessagingTasks: !display.hideMessagingTasks }), "checkbox")}
+          {option("hide-children", mobileMessage(locale, "home.display.hideChildren"), !!display.hideTaskCreated,
+            () => onChange({ ...display, hideTaskCreated: !display.hideTaskCreated }), "checkbox")}
+          <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.creators")}</Text>
+          {option("all-creators", mobileMessage(locale, "home.display.allCreators"), !display.creators,
+            () => onChange({ ...display, creators: undefined }), "checkbox")}
+          {option("no-creators", mobileMessage(locale, "home.display.noCreators"), display.creators === "none",
+            () => onChange({ ...display, creators: display.creators === "none" ? undefined : "none" }), "checkbox")}
+          {creators.map(({ identity, name, device }) => option(`creator:${taskCreatorKey(identity)}`, name,
+            typeof display.creators === "object" && display.creators.some(item => taskCreatorKey(item) === taskCreatorKey(identity)),
+            () => onChange({ ...display, creators: toggleTaskCreator(display.creators, identity) }), "checkbox", device))}
+          <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.plugins")}</Text>
+          {option("all-sources", mobileMessage(locale, "home.display.allSources"), !display.taskSource,
+            () => onChange({ ...display, taskSource: undefined }), "checkbox")}
+          {(["ordinary", "plugins"] as const).map(kind => option(`sources:${kind}`,
+            mobileMessage(locale, kind === "ordinary" ? "home.display.ordinary" : "home.display.pluginsOnly"), display.taskSource === kind,
+            () => onChange({ ...display, taskSource: display.taskSource === kind ? undefined : kind }), "checkbox"))}
+          {[...plugins].map(([installationId, name]) => option(`plugin:${installationId}`, name,
+            typeof display.taskSource === "object" && display.taskSource.some(item =>
+              item.profileScope === profileScope && item.installationId === installationId),
+            () => onChange({ ...display, taskSource: toggleTaskPlugin(display.taskSource, { profileScope, installationId }) }),
+            "checkbox", installationId.slice(0, 8)))}
           <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.lastActivity")}</Text>
           {MOBILE_HOME_ACTIVITY_FILTERS.map(range => option(`range:${range}`, mobileMessage(locale, `home.display.activity.${range}`),
             display.lastActivity === range, () => onChange({ ...display, lastActivity: range })))}
@@ -2490,7 +2544,7 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
         </ScrollView>
         <View style={styles.actionRow}>
           <Action label={mobileMessage(locale, "home.display.reset")} colors={colors} compact disabled={!hasMobileHomeDisplayFilters(display)}
-            onPress={() => onChange({ ...display, projectFilter: "all", backendId: null, lastActivity: "all" })} />
+            onPress={() => onChange(resetMobileHomeFilters(display))} />
           <Action label={mobileMessage(locale, "common.close")} colors={colors} compact onPress={onClose} />
         </View>
       </SafeAreaView>

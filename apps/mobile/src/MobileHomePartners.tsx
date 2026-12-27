@@ -12,7 +12,7 @@ import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnerRoster, MobilePartnerRosterShard, MobilePartnerTaskOwner } from "./mobile-partner-roster";
-import { mobilePartnerTasks } from "./home-navigation";
+import { mobilePartnerTasks, type MobileHomeContentFilters } from "./home-navigation";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupDisplay } from "./mobile-partner-group-roster";
 import { mobileRadius } from "./mobile-surface-style";
 
@@ -39,13 +39,14 @@ const NO_VISIBLE_TASKS: readonly PartnerGlanceRow[] = [];
 
 /** All saved sources share the home section; cached rows never grant an action. */
 export function MobileHomePartners({ roster, groups, storage, active, visible, query, colors, locale, canCreate, onOpen,
-  snapshot, onVisibleTasks, onOpenTask }: {
+  snapshot, display, onVisibleTasks, onOpenTask }: {
   readonly roster: MobilePartnerRoster; readonly groups: MobilePartnerGroupRoster;
   readonly storage: Pick<MobilePlainStorageDriver, "getItem" | "setItem">;
   readonly active: boolean; readonly visible: boolean; readonly query: string;
   readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly canCreate: boolean;
   readonly onOpen: (entry: MobileHomePartnerEntry) => void;
   readonly snapshot?: Snapshot;
+  readonly display?: MobileHomeContentFilters;
   readonly onVisibleTasks?: (tasks: readonly PartnerGlanceRow[]) => void;
   readonly onOpenTask?: (sessionId: string) => void;
 }) {
@@ -172,8 +173,8 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const [wake, setWake] = useState(0);
   const observed = useMemo(() => {
     if (!taskKey || !taskPage || taskPage.owner !== taskOwner || taskPage.key !== taskKey) return;
-    return mobilePartnerTasks(taskPage.rows, ownerSnapshot, Date.now());
-  }, [taskKey, ownerSnapshot, taskOwner, taskPage, wake]);
+    return mobilePartnerTasks(taskPage.rows, ownerSnapshot, Date.now(), display, expandedSource?.key);
+  }, [taskKey, ownerSnapshot, taskOwner, taskPage, wake, display, expandedSource?.key]);
   const nextWake = observed?.nextWake;
   useEffect(() => {
     if (nextWake === undefined || !Number.isFinite(nextWake)) return;

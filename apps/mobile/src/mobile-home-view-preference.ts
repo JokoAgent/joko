@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { normalizeTaskBackendSelection, normalizeTaskCreatorFilter, normalizeTaskPluginFilter } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
-import { DEFAULT_MOBILE_HOME_DISPLAY, MOBILE_HOME_ACTIVITY_FILTERS, MOBILE_HOME_TASK_SORTS, type MobileHomeDisplayPreferences } from "./home-navigation";
+import { DEFAULT_MOBILE_HOME_DISPLAY, MOBILE_HOME_ACTIVITY_FILTERS, MOBILE_HOME_TASK_SORTS, type MobileHomeContentFilters, type MobileHomeDisplayPreferences } from "./home-navigation";
 import type { MobileHomeViewChange, MobileHomeViewState } from "./mobile-task-home-navigation";
 
 type StatusFilter = MobileHomeViewState["statusFilter"];
@@ -56,20 +57,33 @@ function readHomeDisplay(value: string | null): MobileHomeDisplayPreferences {
   try { parsed = JSON.parse(value); } catch { return DEFAULT_MOBILE_HOME_DISPLAY; }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return DEFAULT_MOBILE_HOME_DISPLAY;
   const record = parsed as Record<string, unknown>;
-  const projectFilter = record["projectFilter"];
-  const backendId = record["backendId"];
   const manualProjectOrder = record["manualProjectOrder"];
-  const projectKeys = Array.isArray(projectFilter) ? [...new Set(projectFilter.filter(
-    (key): key is string => typeof key === "string" && (key === "dialogue" || key.startsWith("project:") && key.length > "project:".length)
-  ))] : [];
+  const inbox = record["inboxFilters"];
   return {
-    projectFilter: projectKeys.length > 0 ? projectKeys : "all",
-    backendId: typeof backendId === "string" && backendId.length > 0 ? backendId : null,
-    lastActivity: MOBILE_HOME_ACTIVITY_FILTERS.find(value => value === record["lastActivity"]) ?? "all",
+    ...readHomeFilters(record),
+    ...(inbox && typeof inbox === "object" && !Array.isArray(inbox)
+      ? { inboxFilters: readHomeFilters(inbox as Record<string, unknown>) } : {}),
     sortBy: MOBILE_HOME_TASK_SORTS.find(value => value === record["sortBy"]) ?? "activity",
     projectOrder: record["projectOrder"] === "manual" ? "manual" : "activity",
     manualProjectOrder: Array.isArray(manualProjectOrder) ? [...new Set(manualProjectOrder.filter(
       (key): key is string => typeof key === "string" && key.startsWith("project:") && key.length > "project:".length
     ))] : []
+  };
+}
+
+function readHomeFilters(record: Record<string, unknown>): MobileHomeContentFilters {
+  const projectFilter = record["projectFilter"];
+  const projectKeys = Array.isArray(projectFilter) ? [...new Set(projectFilter.filter(
+    (key): key is string => typeof key === "string" && (key === "dialogue" || key.startsWith("project:") && key.length > "project:".length)
+  ))] : [];
+  return {
+    projectFilter: projectKeys.length > 0 ? projectKeys : "all",
+    backendId: normalizeTaskBackendSelection(record["backendId"]) ?? null,
+    lastActivity: MOBILE_HOME_ACTIVITY_FILTERS.find(value => value === record["lastActivity"]) ?? "all",
+    hideScheduledTasks: record["hideScheduledTasks"] === true,
+    hideMessagingTasks: record["hideMessagingTasks"] === true,
+    hideTaskCreated: record["hideTaskCreated"] === true,
+    creators: normalizeTaskCreatorFilter(record["creators"]),
+    taskSource: normalizeTaskPluginFilter(record["taskSource"])
   };
 }

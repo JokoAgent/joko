@@ -1870,6 +1870,100 @@ describe("actual Home navigation hosts", () => {
     expect(button("Open task Beta").closest("section")?.firstElementChild?.textContent).toBe(message("home.section.dialogue"));
   });
 
+  it("restores multi-select filters from only their paired source and ignores stale or malformed selections", async () => {
+    const owner = create(SnapshotSchema, { snapshotId: "owner", generation: 1n, revision: { value: 1n },
+      targets: state.owner!.targets, connections: state.owner!.connections,
+      backends: [{ backendId: "codex" }, { backendId: "pi" }],
+      sessions: ["codex", "pi"].map((backendId, index) => ({ sessionId: backendId, backendId, displayName: backendId + " review",
+        state: SessionState.WAITING, targetId: "dialogue", listOrigin: { partnerId: index ? "pat" : "lee" },
+        taskSource: { extensionId: "review", installationId: index ? "current-install" : "previous-install" } }))
+    });
+    const paired = JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId]);
+    const local = { profileScope: paired, partnerId: "pat" }, remote = { profileScope: "other", partnerId: "lee" };
+    const storage = { getItem: async (key: string) => key === "joko.mobile.home-display.v1.pair" ? JSON.stringify({
+      backendId: ["pi", "codex", 42, "pi"], creators: [local, local, remote, { partnerId: "lee" }], hideScheduledTasks: "true",
+      taskSource: [{ profileScope: paired, installationId: "current-install" }, { profileScope: "other", installationId: "previous-install" }],
+      inboxFilters: { backendId: "codex", creators: [null, {}], taskSource: false }
+    }) : null, setItem: vi.fn(async (_key: string, _value: string) => {}) };
+    const Home = ({ source }: { source: string }) => {
+      const { view, change } = useMobileHomeViewPreference(source, storage);
+      return createElement(SessionsScreen, { ...props, state: { ...state, owner }, viewState: view, onViewStateChange: change });
+    };
+    const titles = () => Array.from(host.querySelectorAll('[data-testid="home-list"] button[aria-label^="Open task "]'))
+      .map(row => row.getAttribute("aria-label")!.slice("Open task ".length)).sort();
+    await act(async () => root.render(createElement(Home, { source: "pair" })));
+    expect(titles()).toEqual(["pi review"]);
+    await press(message("taskInbox.title"));
+    expect(titles()).toEqual(["codex review"]);
+    await press(message("home.display"));
+    await press(message("home.display.reset"));
+    await press(message("common.close"));
+    expect(titles()).toEqual(["codex review", "pi review"]);
+    const stored = JSON.parse(String(storage.setItem.mock.calls.at(-1)?.[1]));
+    expect(stored).toMatchObject({ backendId: ["pi", "codex"], creators: [local, remote], hideScheduledTasks: false,
+      inboxFilters: { backendId: null, projectFilter: "all" } });
+    await press(message("home.filter.active"));
+    expect(titles()).toEqual(["pi review"]);
+    await act(async () => root.render(createElement(Home, { source: "another" })));
+    expect(titles()).toEqual(["codex review", "pi review"]);
+  });
+
+  it("keeps source filters independent for tasks, inbox and search and never celebrates a filtered empty inbox", async () => {
+    const data = create(SnapshotSchema, { snapshotId: "owner", generation: 1n, revision: { value: 1n },
+      targets: state.owner!.targets, connections: state.owner!.connections, sessions: [
+      { sessionId: "group", displayName: "Report group", state: SessionState.WAITING, targetId: "dialogue",
+        listOrigin: { createdByTask: true, groupAssistant: true } },
+      { sessionId: "plugin", displayName: "Report plugin", state: SessionState.WAITING, targetId: "dialogue",
+        taskSource: { extensionId: "sample", installationId: "0123456789" }, listOrigin: { createdByTask: true } },
+      { sessionId: "quiet", displayName: "Report child", state: SessionState.IDLE, targetId: "dialogue", listOrigin: { createdByTask: true } },
+      { sessionId: "im", displayName: "Report chat", state: SessionState.WAITING, targetId: "dialogue", messagingOrigin: true },
+      { sessionId: "routine", displayName: "Report routine", state: SessionState.WAITING, targetId: "dialogue",
+        listOrigin: { partnerId: "partner", partnerRoutine: true } }
+    ] });
+    const titles = () => Array.from(host.querySelectorAll('[data-testid="home-list"] button[aria-label^="Open task "]'))
+      .map(row => row.getAttribute("aria-label")!.slice("Open task Report ".length)).sort();
+    await render({ state: { ...state, owner: data } });
+    expect(titles()).toEqual(["chat", "child", "group", "plugin", "routine"]);
+    await press(message("home.display"));
+    await press(message("home.display.hideScheduled"));
+    await press(message("home.display.hideMessaging"));
+    await press(message("home.display.hideChildren"));
+    expect(titles()).toEqual(["group", "plugin"]);
+    await press(message("home.display.noCreators"));
+    expect(titles()).toEqual(["plugin"]);
+    await press("sample · 01234567");
+    await press(message("common.close"));
+    expect(viewState.display?.taskSource).toMatchObject([{ installationId: "0123456789" }]);
+    await press(message("taskInbox.title"));
+    expect(titles()).toEqual(["chat", "child", "group", "plugin", "routine"]);
+    await press(message("home.display"));
+    await press(message("home.display.ordinary"));
+    await press(message("home.display.noCreators"));
+    expect(titles()).toEqual(["chat", "child"]);
+    await press(message("home.display.hideChildren"));
+    expect(titles()).toEqual(["chat"]);
+    await press(message("home.display.hideMessaging"));
+    await press(message("common.close"));
+    expect(titles()).toEqual([]);
+    expect(host.textContent).toContain(message("home.empty.filters"));
+    expect(host.textContent).not.toContain(message("taskInbox.caughtUp"));
+    expect(host.textContent).not.toContain(message("taskInbox.cleared"));
+    await type(message("home.search"), "Report");
+    expect(titles()).toEqual(["chat", "child", "group", "plugin", "routine"]);
+    await press(message("home.searchFilters"));
+    await press(message("home.display.pluginsOnly"));
+    await press(message("common.close"));
+    expect(titles()).toEqual(["plugin"]);
+    await type(message("home.search"), "");
+    expect(titles()).toEqual([]);
+    await press(message("home.display"));
+    await press(message("home.display.reset"));
+    await press(message("common.close"));
+    expect(titles()).toEqual(["chat", "child", "group", "plugin", "routine"]);
+    await press(message("home.filter.active"));
+    expect(titles()).toEqual(["plugin"]);
+  });
+
   it("filters ordinary tasks by project, Agent and activity and restores the selected order for the original pairing", async () => {
     const now = Date.UTC(2026, 10, 18, 17);
     vi.setSystemTime(now);
@@ -1922,11 +2016,14 @@ describe("actual Home navigation hosts", () => {
     expect(titles()).toEqual(["Archived east"]);
     await openDisplay();
     await press("Pi");
+    expect(titles()).toEqual(["Archived east"]);
+    await press("Codex");
     await closeDisplay();
     expect(titles()).toEqual([]);
     expect(host.querySelector('[data-testid="home-list"]')?.textContent).toBe(message("home.empty.filters"));
     await openDisplay();
     await press("Codex");
+    await press("Pi");
     await closeDisplay();
     await press(message("home.filter.active"));
 

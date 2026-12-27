@@ -1,4 +1,5 @@
-import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
+import { matchesTaskCreator, RunState, ScheduleRunOutcome, taskBackendIds, type TaskBackendSelection, type TaskCreatorFilter,
+  type TaskPluginFilter, activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, partnerGlanceTasks,
   matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
@@ -12,26 +13,62 @@ export const MOBILE_HOME_PROJECT_PREVIEW_LIMIT = 5;
 export type MobileHomeActivityFilter = typeof MOBILE_HOME_ACTIVITY_FILTERS[number];
 export type MobileHomeTaskSort = typeof MOBILE_HOME_TASK_SORTS[number];
 
-export interface MobileHomeDisplayPreferences {
+export interface MobileHomeContentFilters {
   readonly projectFilter: "all" | readonly string[];
-  readonly backendId: string | null;
+  readonly backendId: TaskBackendSelection | null;
   readonly lastActivity: MobileHomeActivityFilter;
+  readonly hideScheduledTasks?: boolean;
+  readonly hideMessagingTasks?: boolean;
+  readonly hideTaskCreated?: boolean;
+  readonly creators?: TaskCreatorFilter | undefined;
+  readonly taskSource?: TaskPluginFilter | undefined;
+}
+
+export interface MobileHomeDisplayPreferences extends MobileHomeContentFilters {
+  readonly inboxFilters?: MobileHomeContentFilters;
   readonly sortBy: MobileHomeTaskSort;
   readonly projectOrder: "activity" | "manual";
   readonly manualProjectOrder: readonly string[];
 }
 
+const DEFAULT_CONTENT: MobileHomeContentFilters = {
+  projectFilter: "all", backendId: null, lastActivity: "all"
+};
+
 export const DEFAULT_MOBILE_HOME_DISPLAY: MobileHomeDisplayPreferences = {
-  projectFilter: "all",
-  backendId: null,
-  lastActivity: "all",
+  ...DEFAULT_CONTENT,
   sortBy: "activity",
   projectOrder: "activity",
   manualProjectOrder: []
 };
 
-export function hasMobileHomeDisplayFilters(display: MobileHomeDisplayPreferences): boolean {
-  return display.projectFilter !== "all" || display.backendId !== null || display.lastActivity !== "all";
+export function mobileHomeFilterCount(display: MobileHomeContentFilters): number {
+  return Number(display.projectFilter !== "all") + Number(display.backendId !== null) + Number(display.lastActivity !== "all")
+    + Number(!!display.hideScheduledTasks) + Number(!!display.hideMessagingTasks) + Number(!!display.hideTaskCreated)
+    + Number(!!display.creators) + Number(!!display.taskSource);
+}
+
+export function hasMobileHomeDisplayFilters(display: MobileHomeContentFilters): boolean {
+  return mobileHomeFilterCount(display) > 0;
+}
+
+function ordering({ sortBy, projectOrder, manualProjectOrder }: MobileHomeDisplayPreferences) {
+  return { sortBy, projectOrder, manualProjectOrder };
+}
+
+export function mobileHomeDisplayForMode(stored: MobileHomeDisplayPreferences, inbox: boolean): MobileHomeDisplayPreferences {
+  return inbox ? { ...ordering(stored), ...(stored.inboxFilters ?? DEFAULT_CONTENT) } : stored;
+}
+
+export function resetMobileHomeFilters(display: MobileHomeDisplayPreferences): MobileHomeDisplayPreferences {
+  return { ...ordering(display), ...DEFAULT_CONTENT, ...(display.inboxFilters ? { inboxFilters: display.inboxFilters } : {}) };
+}
+
+export function withMobileHomeDisplayForMode(stored: MobileHomeDisplayPreferences, inbox: boolean,
+  next: MobileHomeDisplayPreferences): MobileHomeDisplayPreferences {
+  const { sortBy, projectOrder, manualProjectOrder, inboxFilters: _ignored, ...filters } = next;
+  return inbox ? { ...stored, sortBy, projectOrder, manualProjectOrder, inboxFilters: filters }
+    : { ...next, ...(stored.inboxFilters ? { inboxFilters: stored.inboxFilters } : {}) };
 }
 
 const MOBILE_HOME_ACTIVITY_DAYS: Readonly<Record<Exclude<MobileHomeActivityFilter, "all">, number>> = {
@@ -61,6 +98,7 @@ export interface MobileHomeSection {
 }
 
 export interface BuildMobileHomeSectionsOptions {
+  readonly profileScope?: string;
   readonly snapshot: Snapshot | undefined;
   readonly statusFilter: MobileHomeStatusFilter;
   readonly query: string;
@@ -94,6 +132,43 @@ export function matchesMobileHomeSearchName(
     || item.navigationName.toLocaleLowerCase().includes(normalized);
 }
 
+// The last owner snapshot carries the same waiting and unread facts offline.
+// Never infer either the creator or the plugin from the name of a task.
+function mobileContentPredicate(display: MobileHomeContentFilters, snapshot: Snapshot, profileScope: string | undefined,
+  now: number, search = false): (session: Session) => boolean {
+  const cutoff = display.lastActivity === "all" ? undefined : now - MOBILE_HOME_ACTIVITY_DAYS[display.lastActivity] * 86_400_000;
+  const backends = taskBackendIds(display.backendId);
+  const known = search && backends.length ? new Set(snapshot.backends.map(item => item.backendId)) : undefined;
+  const pending = new Set<string>(), failed = new Set<string>();
+  if (display.hideTaskCreated) {
+    for (const request of snapshot.interactions) {
+      if (request.state === InteractionState.PENDING) pending.add(request.sessionId);
+    }
+    for (const schedule of snapshot.schedules) for (const run of schedule.recentRuns) {
+      if (!run.readAt && run.finishedAt && (run.outcome === ScheduleRunOutcome.FAILED
+        || run.outcome === ScheduleRunOutcome.UNSPECIFIED && run.state === RunState.FAILED)) failed.add(run.sessionId);
+    }
+  }
+  return session => {
+    if (backends.length && (!backends.includes(session.backendId) || known && !known.has(session.backendId))) return false;
+    if (cutoff !== undefined && sessionActivityMillis(session) < cutoff) return false;
+    if (display.hideScheduledTasks && (session.automationOrigin?.scheduleId.trim() || session.listOrigin?.partnerRoutine)
+      || display.hideMessagingTasks && session.messagingOrigin) return false;
+    if (display.hideTaskCreated && session.listOrigin?.createdByTask
+      && session.state !== SessionState.WAITING && session.state !== SessionState.ERROR
+      && !(session.attention?.unread && (session.attention.kind === SessionAttentionKind.ERROR
+        || session.attention.kind === SessionAttentionKind.AWAITING))
+      && !pending.has(session.sessionId) && !failed.has(session.sessionId)) return false;
+    if (!matchesTaskCreator(display.creators, profileScope, session.listOrigin)) return false;
+    const source = display.taskSource;
+    if (!source) return true;
+    const original = session.taskSource;
+    if (source === "ordinary") return !original?.extensionId;
+    if (!original?.extensionId) return false;
+    return source === "plugins" || source.some(item => item.profileScope === profileScope && item.installationId === original.installationId);
+  };
+}
+
 export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions): MobileHomeSection[] {
   const snapshot = options.snapshot;
   if (!snapshot) return [];
@@ -102,10 +177,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   if (parsed.explicit && parsed.terms.length === 0) return [];
   const inboxLabels = options.projectId === undefined && !normalizedQuery ? options.inboxLabels : undefined;
   const display = (normalizedQuery ? options.searchDisplay : options.display) ?? DEFAULT_MOBILE_HOME_DISPLAY;
-  if (normalizedQuery && display.backendId !== null && (!display.backendId
-    || !snapshot.backends.some(backend => backend.backendId === display.backendId))) return [];
-  const cutoff = display.lastActivity === "all" ? undefined
-    : (options.now ?? Date.now()) - MOBILE_HOME_ACTIVITY_DAYS[display.lastActivity] * 86_400_000;
+  const keep = mobileContentPredicate(display, snapshot, options.profileScope, options.now ?? Date.now(), !!normalizedQuery);
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
   const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
   const titleScores = new Map<string, number>();
@@ -124,7 +196,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
     const project = workspace?.kind === WorkspaceKind.USER_PROJECT;
     const groupKey = project ? `project:${projectId}` : "dialogue";
     if (options.projectId !== undefined && (!project || projectId !== options.projectId)) return [];
-    if (inboxLabels === undefined && (normalizedQuery || !session.pinned)) {
+    if (inboxLabels !== undefined || normalizedQuery || !session.pinned) {
       if (display.projectFilter !== "all") {
         if (!display.projectFilter.includes(groupKey)) return [];
         // The ordinary list groups unresolved rows under Dialogue. That fallback
@@ -135,8 +207,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
             || workspaces.get(id)?.kind !== (project ? WorkspaceKind.USER_PROJECT : WorkspaceKind.MANAGED_DIALOGUE)) return [];
         }
       }
-      if (display.backendId !== null && display.backendId !== session.backendId) return [];
-      if (cutoff !== undefined && sessionActivityMillis(session) < cutoff) return [];
+      if (!keep(session)) return [];
     }
     const navigationName = target?.displayName || workspace?.displayName || (project ? options.labels.project : options.labels.dialogue);
     if (normalizedQuery) {
@@ -263,9 +334,16 @@ function sessionActivityMillis(session: Session): number {
 }
 
 export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Snapshot | undefined,
-  now: number): ReturnType<typeof partnerGlanceTasks<Session>> {
+  now: number, display?: MobileHomeContentFilters, profileScope?: string): ReturnType<typeof partnerGlanceTasks<Session>> {
+  const keep = snapshot && display && hasMobileHomeDisplayFilters(display)
+    ? mobileContentPredicate(display, snapshot, profileScope, now) : undefined;
+  const projectIds = display && display.projectFilter !== "all"
+    ? new Set(snapshot?.workspaces.filter(item => item.kind === WorkspaceKind.USER_PROJECT).map(item => item.targetId)) : undefined;
   return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || task.collaborationWorker) return;
+    if (keep && !keep(task)) return;
+    if (projectIds && display && display.projectFilter !== "all"
+      && !display.projectFilter.includes(task.projectId && projectIds.has(task.projectId) ? `project:${task.projectId}` : "dialogue")) return;
     const attention = mobileSessionAttention(snapshot, task);
     return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, activityAt: sessionActivityMillis(task), archived: task.archived, pinned: task.pinned,
       snooze: mobileTaskSnooze(task), inboxAutoRunHoldUntil: mobileAutoRunHold(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
