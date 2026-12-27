@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import type { AdapterContext, AdapterEventMetadata, DurableNativeDispatchPreparation, EventPayload,
-  InteractionPayload, NativeHistoryProjection, NativeSessionBinding, NativeSessionState, PiEventMetadata } from "@joko/core";
+  InteractionPayload, NativeHistoryProjection, NativeSessionBinding, NativeSessionState, PiEventMetadata, UsageSnapshot } from "@joko/core";
 import { pathTextContext, type ExecutorWorkspace, type PathTextContext } from "./hosted-agent-workspace.js";
 
 const URL_TEXT = /[a-z][a-z0-9+.-]*:\/\/[^\s\x60"'<>()[\]{}]+/giu;
@@ -10,6 +10,12 @@ const IDENTITY_FIELDS = new Set(["id", "blockId", "toolCallId", "toolUseId", "to
   "parentEntryId", "parentId", "leafId", "activeEntryId", "activeLeafId", "requestId", "interactionId", "modelId", "providerId",
   "toolName", "lastToolName", "identityAliases", "providerRunIds", "logicalAgentId", "projectionKind", "sha256",
   "inputFingerprint", "data", "base64", "bytes"]);
+
+// v1 uses zero for an unknown window. A missing live token count still clears
+// context after compaction, even when cumulative billing totals are present.
+function hostedContextUsage(usage: UsageSnapshot): UsageSnapshot {
+  return usage.contextTokens !== undefined && usage.contextWindow === undefined ? { ...usage, contextWindow: 0 } : usage;
+}
 
 /** Original-task projection. A native binding belongs to the Source Adapter;
  * the Provider's JSONL path is useful only inside its private native journal. */
@@ -23,7 +29,9 @@ export class HostedAgentProjection {
   binding(): NativeSessionBinding { return { ...this.#binding() }; }
   state(value: NativeSessionState): NativeSessionState {
     const projected = this.value(value);
-    return { ...projected, binding: this.binding(), ...(value.pi === undefined ? {} : { pi: this.#nativeState(value.pi) }) };
+    return { ...projected, binding: this.binding(),
+      ...(projected.usage === undefined ? {} : { usage: hostedContextUsage(projected.usage) }),
+      ...(value.pi === undefined ? {} : { pi: this.#nativeState(value.pi) }) };
   }
   event(event: EventPayload): EventPayload {
     if (event.type === "native_session_changed") {
@@ -33,6 +41,7 @@ export class HostedAgentProjection {
         ...(event.leafId === undefined ? {} : { leafId: event.leafId }) };
     }
     const projected = this.value(event);
+    if (projected.type === "usage") return { ...projected, usage: hostedContextUsage(projected.usage) };
     if (projected.type === "subagent_run") return { ...projected, run: { ...projected.run, sessionId: this.#context.sessionId } };
     return projected;
   }

@@ -18,6 +18,7 @@ import type {
   QueueItemId,
   ArtifactReferenceSnapshot,
   ProviderModel,
+  SessionDescriptor,
   SessionId,
   TargetDescriptor,
   UsageSnapshot
@@ -836,6 +837,12 @@ export interface BackendAdapter {
   ): Promise<void>;
   abort(context: AdapterContext): Promise<void>;
   setModel(providerId: string, modelId: string, context: AdapterContext): Promise<ProviderModel>;
+  /** Read only the original live thread. Never launch, resume or switch accounts for inspection. */
+  peekCodexContext?(
+    session: Pick<SessionDescriptor, "id" | "targetId" | "backendId" | "binding" | "providerId" | "modelId">,
+    backendInstanceGeneration: number,
+    desired?: { readonly window?: number; readonly threshold?: number }
+  ): { readonly contextWindowTokens: number; readonly autoCompactLimitTokens: number; readonly pendingApply: boolean } | undefined;
   /** Refresh an already attached idle runtime. Resolve only after native configuration is confirmed. */
   refreshModelWorkingContext?(context: AdapterContext): Promise<void>;
   setEffort(level: string, context: AdapterContext): Promise<void>;

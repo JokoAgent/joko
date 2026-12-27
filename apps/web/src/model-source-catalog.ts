@@ -1,5 +1,12 @@
 import { ModelSourceKind, type ModelSourceDescriptor } from "@joko/contracts";
-import type { ModelSourceView, ModelView } from "./model.js";
+import type { ModelSourceView, ModelView, SessionView } from "./model.js";
+
+/** Task context receipts belong to the executing model, including its original device. */
+export function sessionContextRouteKey(session: SessionView): string {
+  const model = session.model, source = model?.source;
+  return JSON.stringify([session.targetId, session.backendId, model?.backendId, model?.providerId, model?.modelId,
+    source?.kind, source?.nodeId, source?.nativeAdapterKind, source?.grouped, model?.contextWindow, model?.ownerWorkingContextTokens]);
+}
 
 export function projectModelSourceView(source: ModelSourceDescriptor | undefined): ModelSourceView | undefined {
   if (!source) return undefined;

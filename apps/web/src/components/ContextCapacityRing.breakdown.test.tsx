@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import {
+  ModelNativeContextInfoSchema,
   RevisionSchema,
   SessionContextBreakdownCategoryKey,
   SessionContextBreakdownCategorySchema,
@@ -186,6 +187,72 @@ describe("ContextCapacityRing breakdown inspector", () => {
     });
     expect(onCompact).toHaveBeenCalledOnce();
     expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("uses only the executing device default for missing non-Codex SDK windows and retires the device breakdown", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.push(root);
+    let resolveNext!: (view: SessionContextBudgetView) => void;
+    const read = vi.fn().mockResolvedValueOnce(makeBudgetView("sess-1", "same", "previous-device"))
+      .mockImplementationOnce(() => new Promise<SessionContextBudgetView>(resolve => { resolveNext = resolve; }))
+      .mockResolvedValue(makeBudgetView("sess-1", "same", "latest-device"));
+    const controller = makeController(read, "same");
+    const render = async (nodeId: string, nativeAdapterKind = "pi", reported = 0, grouped = false) => {
+      const session = {
+        id: "sess-1", generation: 1n, backendId: "pi", targetId: "task",
+        model: { backendId: "pi", providerId: "openai", modelId: "gpt-5", available: true, contextWindow: 80_000,
+          source: { kind: "device", nodeId, nativeAdapterKind, grouped } }
+      } as SessionView;
+      await act(async () => root.render(<ContextCapacityRing controller={controller} t={t} session={session}
+        context={{ usedTokens: 20_000, contextWindow: reported, reservedTokens: 0, utilizationRatio: 0 }} modelContextWindow={200_000} />));
+    };
+    await render("a");
+    await act(async () => host.querySelector<HTMLButtonElement>("button.context-capacity-ring")!.click());
+    expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("25");
+    expect(read.mock.calls[0]?.[3]).toMatchObject({ reportedContextTokens: 20_000, reportedContextWindow: 80_000 });
+    expect(host.textContent).toContain("previous-device");
+    await render("b");
+    expect(host.textContent).not.toContain("previous-device");
+    expect(read).toHaveBeenCalledTimes(2);
+    await render("c", "codex");
+    expect(host.querySelector('[role="progressbar"]')).toBeNull();
+    await act(async () => resolveNext(makeBudgetView("sess-1", "same", "stale-device")));
+    expect(host.textContent).not.toContain("stale-device");
+    expect(host.textContent).toContain("latest-device");
+    await render("c", "codex", 40_000);
+    expect(host.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("50");
+    await render("c", "pi", 0, true);
+    expect(host.querySelector('[role="progressbar"]')).toBeNull();
+  });
+
+  it("explains the applied Codex ceiling only for the matching native thread", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.push(root);
+    const session = { id: "sess-1", generation: 1n, backendId: "codex-node",
+      model: { providerId: "openai", modelId: "gpt-5" } } as SessionView;
+    const render = async (limit: bigint, target: string, pendingApply = false) => {
+      const view = makeBudgetView("sess-1", "account", "thread");
+      view.target!.backendId = target;
+      view.codexContext = create(ModelNativeContextInfoSchema, {
+        contextWindowTokens: 91_113n, autoCompactLimitTokens: limit, pendingApply, source: "native_configuration"
+      });
+      const controller = makeController(async () => view, String(limit) + target);
+      await act(async () => root.render(<ContextCapacityRing controller={controller} session={{ ...session }} t={t} />));
+    };
+    await render(82_001n, "codex-node", true);
+    await act(async () => host.querySelector<HTMLButtonElement>("button.context-capacity-ring")!.click());
+    expect(host.textContent).toContain(t("context.panel.codexCeiling"));
+    expect(host.textContent).toContain(t("context.panel.codexPending"));
+    await render(72_000n, "codex-node");
+    expect(host.textContent).toContain("72000");
+    expect(host.textContent).not.toContain(t("context.panel.codexCeiling"));
+    expect(host.textContent).not.toContain(t("context.panel.codexPending"));
+    await render(82_001n, "replaced");
+    expect(host.textContent).not.toContain("82001");
   });
 
   it("clears previous account breakdown immediately when provider account switches or fingerprint mismatches", async () => {

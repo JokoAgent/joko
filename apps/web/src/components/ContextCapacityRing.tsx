@@ -3,6 +3,7 @@ import { reconcileContextBreakdownForAccount, type SessionContextBreakdown } fro
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { ContextView, SessionView } from "../model.js";
+import { sessionContextRouteKey } from "../model-source-catalog.js";
 import type { Translator } from "./types.js";
 import { ContextBreakdownSection } from "./ContextBreakdownSection.js";
 import { Button, IconButton, Tip } from "./ui.js";
@@ -27,12 +28,20 @@ export function ContextCapacityRing({
   readonly onJumpToMessage?: (eventId: string) => void;
   readonly t: Translator;
 }): JSX.Element {
+  const guest = controller?.state.sessionAccess?.role === "guest";
+  const model = session?.model, source = model?.source;
+  // A grouped or borrowed route may run elsewhere. Never borrow the viewer's catalog or a Codex estimate.
+  const executionWindow = !guest && model && model.backendId === session?.backendId && model.available
+    && source?.kind === "device" && source.nodeId && !source.grouped && source.nativeAdapterKind
+    && source.nativeAdapterKind !== "codex" && model.metadata?.contextWindowSource !== "estimated"
+    && Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : undefined;
   const contextKnown = context !== undefined
     && Number.isFinite(context.usedTokens)
     && context.usedTokens >= 0
     && Number.isFinite(context.contextWindow)
-    && context.contextWindow > 0;
-  const contextWindow = resolveDisplayContextWindow(context?.contextWindow ?? 0, modelContextWindow);
+    && (context.contextWindow > 0 || (context.contextWindow === 0 && context.usedTokens > 0 && executionWindow !== undefined));
+  const contextWindow = resolveDisplayContextWindow(context?.contextWindow ?? 0,
+    source && source.kind !== "local" ? executionWindow : modelContextWindow);
   const usedTokens = contextKnown ? Math.min(context.usedTokens, contextWindow) : 0;
   const percent = contextKnown && contextWindow > 0
     ? Math.min(Math.max(Math.round((usedTokens / contextWindow) * 100), 0), 100)
@@ -47,7 +56,6 @@ export function ContextCapacityRing({
     ? t("context.capacityUsage", { used: formatTokenCount(usedTokens), total: formatTokenCount(contextWindow), percent })
     : t("context.noData");
 
-  const guest = controller?.state.sessionAccess?.role === "guest";
   const canInspect = !guest
     && controller !== undefined
     && session !== undefined
@@ -56,6 +64,7 @@ export function ContextCapacityRing({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [breakdown, setBreakdown] = useState<SessionContextBreakdown>();
+  const [codex, setCodex] = useState<{ window: bigint; limit: bigint; pending: boolean }>();
   const [observedAccountFingerprint, setObservedAccountFingerprint] = useState<string>();
   const popoverId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -66,7 +75,7 @@ export function ContextCapacityRing({
   const usedTokensRef = useRef(usedTokens);
   usedTokensRef.current = usedTokens;
   const contextWindowRef = useRef(contextWindow);
-  contextWindowRef.current = contextWindow;
+  contextWindowRef.current = contextKnown ? contextWindow : 0;
 
   const connectionKey = controller ? authenticatedConnectionKey(controller.state) : undefined;
   const providerRuntime = controller && session?.model?.providerId !== undefined
@@ -80,9 +89,8 @@ export function ContextCapacityRing({
       connectionKey ?? "",
       session.id,
       session.generation.toString(),
-      session.backendId,
-      session.model?.providerId ?? "",
-      session.model?.modelId ?? "",
+      sessionContextRouteKey(session),
+      guest,
       providerRuntime?.authenticationState ?? "",
       providerRuntime?.accountBalanceRevision ?? "",
       providerRuntime?.credentialExpiresAt ?? "",
@@ -96,6 +104,7 @@ export function ContextCapacityRing({
     requestSeqRef.current += 1;
     setBreakdown(undefined);
     setObservedAccountFingerprint(undefined);
+    setCodex(undefined);
     setLoading(false);
   }, [accountScopeKey]);
 
@@ -114,11 +123,17 @@ export function ContextCapacityRing({
       if (abort.signal.aborted || seq !== requestSeqRef.current) return;
       const matched = reconcileContextBreakdownForAccount(view.breakdown, session.id, view.accountFingerprint);
       setObservedAccountFingerprint(view.accountFingerprint || undefined);
+      const native = view.codexContext, window = native?.contextWindowTokens, limit = native?.autoCompactLimitTokens;
+      setCodex(matched && native?.source === "native_configuration" && view.target?.backendId === session.backendId
+        && view.target.providerId === session.model?.providerId && view.target.modelId === session.model?.modelId
+        && window && window > 0n && limit && limit > 0n && limit <= window
+        ? { window, limit, pending: native.pendingApply } : undefined);
       setBreakdown(matched);
       setLoading(false);
     }).catch(() => {
       if (abort.signal.aborted || seq !== requestSeqRef.current) return;
       setBreakdown(undefined);
+      setCodex(undefined);
       setLoading(false);
     });
   }, [canInspect, session, connectionKey]);
@@ -243,6 +258,13 @@ export function ContextCapacityRing({
                   })}
                 </p>
               </>
+            )}
+            {codex && (
+              <div className="context-inspector-popover__tokens">
+                <p>{t("context.panel.codexApplied", { window: String(codex.window), limit: String(codex.limit) })}</p>
+                {codex.limit === codex.window * 9n / 10n && <p>{t("context.panel.codexCeiling")}</p>}
+                {codex.pending && <p>{t("context.panel.codexPending")}</p>}
+              </div>
             )}
           </div>
 

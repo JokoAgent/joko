@@ -56,6 +56,7 @@ import {
   type ManagedProviderOperationLease,
   type ProviderRuntimeSupport,
   type NativeSessionBinding,
+  type SessionDescriptor,
   type NativeSessionDerivation,
   type NativeSessionCandidate,
   type NativeSessionCatalogEntry,
@@ -157,6 +158,7 @@ import {
 } from "./yielded-exec-cell.js";
 import {
   type CodexModelCatalog,
+  codexAutoCompactLimit,
   needsCustomCodexModelCatalog,
   prepareCodexCustomContextCatalog
 } from "./custom-model-catalog.js";
@@ -5068,6 +5070,25 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   #maybeReleaseManagedOperation(runtime: SessionRuntime): void {
     if (runtimeHasProductWork(runtime) || runtime.nativeTasks.hasActiveTasks()) return;
     this.#releaseManagedOperation(runtime);
+  }
+
+  peekCodexContext(
+    session: Pick<SessionDescriptor, "id" | "targetId" | "backendId" | "binding" | "providerId" | "modelId">,
+    backendInstanceGeneration: number,
+    desired?: { readonly window?: number; readonly threshold?: number }
+  ) {
+    const runtime = this.#sessions.get(session.id);
+    if (!runtime || runtime.routeUnknown || runtime.runtimePolicy !== "standard" || runtime.context.hostedExecution
+      || session.backendId !== this.id || runtime.targetId !== session.targetId
+      || runtime.sessionGeneration !== session.binding.generation || runtime.binding.opaqueRef !== session.binding.opaqueRef
+      || runtime.backendInstanceGeneration !== backendInstanceGeneration
+      || !session.providerId || !session.modelId || runtime.providerId !== session.providerId || runtime.modelId !== session.modelId
+      || !this.#isRuntimeCurrent(runtime, runtime.hostGeneration)) return undefined;
+    const window = runtime.workingContextWindow, limit = runtime.nativeConfiguration?.["model_auto_compact_token_limit"];
+    if (!window || !Number.isSafeInteger(window) || typeof limit !== "number" || !Number.isSafeInteger(limit)
+      || limit < 1 || limit > window) return undefined;
+    return { contextWindowTokens: window, autoCompactLimitTokens: limit,
+      pendingApply: desired !== undefined && (desired.window !== window || codexAutoCompactLimit(window, desired.threshold) !== limit) };
   }
 
   override async refreshModelWorkingContext(context: AdapterContext): Promise<void> {
@@ -10001,7 +10022,7 @@ function workingContextConfiguration(configuration: JsonObject | undefined, cont
 }
 
 function codexCompactionLimit(context: AdapterContext, providerId: string | undefined, modelId: string | undefined, tokens: number | undefined) {
-  return tokens === undefined ? undefined : Math.floor(tokens * (modelAutoCompactionThreshold(context, providerId, modelId) ?? 90) / 100);
+  return tokens === undefined ? undefined : codexAutoCompactLimit(tokens, modelAutoCompactionThreshold(context, providerId, modelId));
 }
 
 function isFastServiceTier(value: JsonValue | undefined): boolean | "ultrafast" {

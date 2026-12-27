@@ -141,7 +141,8 @@ function createFixture() {
     models,
     async () => undefined,
     () => false,
-    () => activeAccount
+    () => activeAccount,
+    () => ({ contextWindowTokens: 400_000, autoCompactLimitTokens: 360_000, pendingApply: false })
   );
 
   return {
@@ -162,6 +163,9 @@ describe("SessionContextBudgetCoordinator breakdown and account fingerprint", ()
     });
     expect(first.accountFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(first.breakdown).toBeDefined();
+    expect(first.codexContext).toEqual({ contextWindowTokens: 400_000, autoCompactLimitTokens: 360_000,
+      pendingApply: false, source: "native_configuration" });
+    expect(f.coordinator.read("session-1", 1, { includeBreakdown: false }).codexContext).toBeUndefined();
     expect(first.breakdown?.accountFingerprint).toBe(first.accountFingerprint);
     expect(first.breakdown?.totalBasisTokens).toBe(4_000);
     expect(first.breakdown?.messageCount).toBe(4);
@@ -176,6 +180,7 @@ describe("SessionContextBudgetCoordinator breakdown and account fingerprint", ()
     });
     expect(mismatched.accountFingerprint).not.toBe(first.accountFingerprint);
     expect(mismatched.breakdown).toBeUndefined();
+    expect(mismatched.codexContext).toBeUndefined();
 
     const fresh = f.coordinator.read("session-1", 1, {
       reportedContextTokens: 4_000,
@@ -196,7 +201,8 @@ describe("SessionContextBudgetCoordinator breakdown and account fingerprint", ()
       () => {
         reads += 1;
         return reads === 1 ? "account-before" : "account-after";
-      }
+      },
+      () => { throw new Error("Do not inspect a replaced account"); }
     );
 
     const result = racingCoordinator.read("session-1", 1, {

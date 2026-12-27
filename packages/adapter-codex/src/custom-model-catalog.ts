@@ -298,13 +298,18 @@ export async function prepareCodexCustomContextCatalog(params: {
   };
 }
 
+/** The supplier threshold is shared with other Backends. Apply Codex's ceiling only here. */
+export function codexAutoCompactLimit(window: number, threshold?: number): number {
+  const percent = typeof threshold === "number" && Number.isFinite(threshold) && threshold >= 1 ? Math.min(90, threshold) : 90;
+  return Math.max(1, Math.floor(window * percent / 100));
+}
+
 function withBudget(entry: CodexCatalogModelRecord, tokens?: number, threshold?: number): CodexCatalogModelRecord {
   const window = validPositiveInt(tokens) ?? (threshold === undefined ? undefined : validPositiveInt(entry["context_window"]));
   if (window === undefined) return entry;
-  const percent = typeof threshold === "number" && Number.isFinite(threshold) && threshold >= 1 && threshold <= 100 ? threshold : 90;
   return { ...entry, context_window: window,
     max_context_window: Math.max(validPositiveInt(entry["max_context_window"]) ?? 0, window),
-    auto_compact_token_limit: Math.max(1, Math.floor(window * percent / 100)) };
+    auto_compact_token_limit: codexAutoCompactLimit(window, threshold) };
 }
 
 async function persistCatalog(codexHome: string, content: string): Promise<string> {

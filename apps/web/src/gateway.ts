@@ -1105,7 +1105,7 @@ import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@j
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
 import { compareExtensionStateOrder } from "./extension-ui-presentation.js";
 import { projectSessionRuntimeRecovery } from "./runtime-recovery.js";
-import { projectModelSourceView } from "./model-source-catalog.js";
+import { projectModelSourceView, sessionContextRouteKey } from "./model-source-catalog.js";
 import { createSessionRuntimeGateway, type SessionRuntimeModelSelection } from "./session-runtime-gateway.js";
 import { currentHistoryForkTarget, historyForkSelectionMatches } from "./message-history-fork.js";
 
@@ -10571,9 +10571,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         ? undefined
         : this.#snapshot?.providers.find(runtime => runtime.backendId === session.backendId && runtime.id === session.model?.providerId);
       return JSON.stringify([
-        session.backendId,
-        session.model?.providerId,
-        session.model?.modelId,
+        sessionContextRouteKey(session),
         providerRuntime?.authenticationState,
         providerRuntime?.accountBalanceRevision,
         providerRuntime?.credentialExpiresAt,

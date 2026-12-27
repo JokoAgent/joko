@@ -3104,6 +3104,16 @@ export class SessionHost {
     return this.#active.has(sessionId) || this.#activating.has(sessionId);
   }
 
+  peekCodexContext(session: SessionDescriptor, desired: { readonly window?: number; readonly threshold?: number }) {
+    const active = this.#active.get(session.id);
+    if (!active?.adapter.peekCodexContext || active.adapter.id !== session.backendId || active.targetId !== session.targetId
+      || this.#disposed || this.#activating.has(session.id) || this.#reaping.has(session.id)
+      || this.#sessionResetLocks.has(session.id) || this.#runtimeRestartFences.has(session.id)
+      || this.#sessionLifecycleFences.has(session.id) || this.#runtimeHandoffs.read(session.id)?.pending !== undefined
+      || this.#store.getBackend(session.backendId).descriptor.instanceGeneration !== active.backendInstanceGeneration) return undefined;
+    return active.adapter.peekCodexContext(session, active.backendInstanceGeneration, desired);
+  }
+
   ownsLocalTaskRuntime(session: SessionDescriptor): boolean {
     const active = this.#active.get(session.id);
     if (!active || active.adapter.id !== session.backendId || active.targetId !== session.targetId

@@ -11866,6 +11866,13 @@ function mapSessionContextBudget(value: SessionContextBudgetView): contract.Sess
     budgetTokens: tokens(value.budgetTokens), defaultWindowTokens: tokens(value.defaultWindowTokens), maximumWindowTokens: tokens(value.maximumWindowTokens),
     modelLimitTokens: tokens(value.modelLimitTokens), effectiveWindowTokens: tokens(value.effectiveWindowTokens), revision: toProtoRevision(value.revision), sourceRevision: value.sourceRevision, canConfigure: value.canConfigure,
     accountFingerprint: value.accountFingerprint,
+    ...(value.codexContext === undefined ? {} : {
+      codexContext: create(contract.ModelNativeContextInfoSchema, {
+        contextWindowTokens: tokens(value.codexContext.contextWindowTokens),
+        autoCompactLimitTokens: tokens(value.codexContext.autoCompactLimitTokens),
+        source: value.codexContext.source, pendingApply: value.codexContext.pendingApply
+      })
+    }),
     ...(value.breakdown === undefined ? {} : {
       breakdown: create(contract.SessionContextBreakdownSchema, {
         sessionId: value.breakdown.sessionId,

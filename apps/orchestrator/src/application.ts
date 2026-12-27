@@ -2901,7 +2901,7 @@ export async function createOrchestratorApplication(
         runtime?.credentialExpiresAt ?? "",
         nativeAccount
       ]);
-    });
+    }, (session, desired) => sessionHost.peekCodexContext(session, desired));
   objectives = new ObjectiveManager({ store, sessionHost, readGoalDefaults: () => runtimeGovernance.goalSnapshot().value });
   providerAccountResets = new ProviderAccountResets({ store,
     redactText: value => credentials.redactText(value),

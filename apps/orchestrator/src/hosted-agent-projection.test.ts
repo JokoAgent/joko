@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import type { AdapterContext, AdapterEventMetadata, InteractionPayload, NativeHistoryProjection, NativeSessionState, SubagentRunDetail } from "@joko/core";
 import { expect, it } from "vitest";
+import { toProtoContextUsage } from "./proto-mapper.js";
 import { HostedAgentProjection } from "./hosted-agent-projection.js";
 import { ExecutorWorkspace } from "./hosted-agent-workspace.js";
 
@@ -12,6 +13,20 @@ const shadow = "/provider/private/workspace";
 const workspace = new ExecutorWorkspace({ workingDir: context.target.workspaceRoot, aliases: [{ from: shadow, to: context.target.workspaceRoot }] });
 workspace.setVirtualRoot(shadow);
 const projection = new HostedAgentProjection(workspace, context, () => sourceBinding);
+
+it("retains reported device tokens through v1 without substituting billing totals or guessing a window", () => {
+  const billing = { inputTokens: 9_000, outputTokens: 1_000, totalTokens: 10_000, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 };
+  const usage = { ...billing, contextTokens: 3_000 };
+  const projected = projection.state({ binding: sourceBinding, streaming: false, compacting: false, pendingMessages: 0,
+    fastMode: false, permissionMode: "ask", usage });
+  expect(toProtoContextUsage(projected.usage!, 1)).toMatchObject({ usedTokens: 3_000n, contextWindowTokens: 0n });
+  expect(projection.event({ type: "usage", usage })).toEqual({ type: "usage", usage: { ...usage, contextWindow: 0 } });
+  expect(projection.event({ type: "usage", usage: { ...usage, contextWindow: 42_000 } })).toMatchObject({ usage: { contextWindow: 42_000 } });
+  const cleared = projection.event({ type: "usage", usage: billing });
+  expect(cleared.type).toBe("usage");
+  if (cleared.type === "usage") expect(toProtoContextUsage(cleared.usage, 1)).toBeUndefined();
+  expect(usage).not.toHaveProperty("contextWindow");
+});
 
 it("keeps Provider persistence private in state, identity events, metadata and durable dispatch history", () => {
   const native = { nativeSessionId: "provider-sdk", nativeSessionName: "Task", nativeSessionFileDisplay: "/provider/private/native/session.jsonl",

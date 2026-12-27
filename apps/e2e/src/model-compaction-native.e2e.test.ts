@@ -117,6 +117,13 @@ it.skipIf(!codexExecutable)("applies the supplier threshold to the same native C
     const id = store.getSession(sessionId).descriptor.binding.nativeSessionId!;
     expect(id).toBeTruthy();
     await accepted("thread/start", 49_920, id);
+    const applied = async () => {
+      const current = fixture!;
+      const generation = BigInt(current.application.store.getSession(sessionId).descriptor.binding.generation);
+      return (await current.clients(owner.authKey).backend.getSessionContextBudget({ sessionId, generation })).budget?.codexContext;
+    };
+    expect(await applied()).toMatchObject({ contextWindowTokens: 64_000n, autoCompactLimitTokens: 49_920n,
+      source: "native_configuration", pendingApply: false });
     await set({ autoCompactionThresholdChange: { case: "autoCompactionThresholdPercent", value: 61 } });
     await fixture.close({ removeRoot: false });
     fixture = undefined;
@@ -128,6 +135,7 @@ it.skipIf(!codexExecutable)("applies the supplier threshold to the same native C
     await send("Resume the original project's native thread.");
     expect(fixture.application.store.getSession(sessionId).descriptor.binding.nativeSessionId).toBe(id);
     await accepted("thread/resume", 39_040, id);
+    expect(await applied()).toMatchObject({ contextWindowTokens: 64_000n, autoCompactLimitTokens: 39_040n, pendingApply: false });
     expect(JSON.stringify(fixture.providerRequests.at(-1)?.body)).toContain("Remember this project's threshold.");
   } finally {
     await fixture?.close({ removeRoot: false });

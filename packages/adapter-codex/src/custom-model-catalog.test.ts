@@ -260,6 +260,11 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     expect(custom["context_window"]).toBe(1_000_000);
     expect(custom["max_context_window"]).toBe(1_000_000);
     expect(custom["auto_compact_token_limit"]).toBe(800_000);
+    const limited = await prepareCodexCustomContextCatalog({
+      codexHome: home, modelId: "deepseek-v4.1-flash", contextWindow: 1_000_001, compactionPct: 95
+    });
+    const capped = JSON.parse(await readFile(limited.catalogPath, "utf8")) as typeof written;
+    expect(capped.models.find(item => item.slug === "deepseek-v4.1-flash")?.["auto_compact_token_limit"]).toBe(900_000);
     expect(custom["service_tiers"]).toEqual([
       { id: "priority", name: "Fast", description: "Fast mode" },
       { id: "ultrafast", name: "Ultrafast", description: "Ultrafast mode" }

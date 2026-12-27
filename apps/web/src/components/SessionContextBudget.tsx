@@ -3,6 +3,7 @@ import { contextBudgetOptions, formatWorkingContextPresetTokens, type SessionCon
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { SessionView } from "../model.js";
+import { sessionContextRouteKey } from "../model-source-catalog.js";
 import type { Translator } from "./types.js";
 import { formatTokenCount } from "./ContextCapacityRing.js";
 import { Button, Modal, Spinner } from "./ui.js";
@@ -11,7 +12,7 @@ export function SessionContextBudget({ controller, session, supported, t }: { re
   const [open, setOpen] = useState(false);
   if (!supported || !controller.getSessionContextBudget || !controller.setSessionContextBudget) return null;
   const connection = authenticatedConnectionKey(controller.state);
-  const owner = JSON.stringify([connection, session.id, String(session.generation), session.backendId, session.model?.providerId, session.model?.modelId]);
+  const owner = JSON.stringify([connection, session.id, String(session.generation), sessionContextRouteKey(session)]);
   return <><Button onClick={() => setOpen(true)}>{t("contextBudget.title")}</Button>
     <Modal open={open} onClose={() => setOpen(false)} title={t("contextBudget.title")} closeLabel={t("common.close")} showClose size="small">
       {open && connection !== undefined && <BudgetEditor key={owner} controller={controller} session={session} t={t} />}

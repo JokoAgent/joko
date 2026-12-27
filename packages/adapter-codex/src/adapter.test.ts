@@ -614,8 +614,14 @@ describe("CodexBackendAdapter", () => {
     const bound = { ...base, binding, operationId: "budget-first" };
     expect(setup.fake.transport!.requests.find(request => request.method === "thread/start")!.params)
       .toMatchObject({ config: { model_context_window: 10_000, model_auto_compact_token_limit: 9_000 } });
+    const source = { id: bound.sessionId, backendId: setup.target.backendId, targetId: setup.target.id, binding, providerId: "openai", modelId: "gpt-test" };
+    expect(setup.adapter.peekCodexContext(source, 7)).toEqual({ contextWindowTokens: 10_000, autoCompactLimitTokens: 9_000, pendingApply: false });
+    expect(setup.adapter.peekCodexContext({ ...source, binding: { ...binding, generation: 2 } }, 7)).toBeUndefined();
+    expect(setup.adapter.peekCodexContext({ ...source, modelId: "other" }, 7)).toBeUndefined();
+    expect(setup.adapter.peekCodexContext(source, 8)).toBeUndefined();
     await setup.adapter.send(prompt("first"), bound);
     budget = 100_000_000; pct = 78;
+    expect(setup.adapter.peekCodexContext(source, 7, { window: budget, threshold: pct })).toMatchObject({ autoCompactLimitTokens: 9_000, pendingApply: true });
     await expect(setup.adapter.refreshModelWorkingContext(bound)).rejects.toMatchObject({ publicError: { code: "CODEX_WORKING_CONTEXT_BUSY" } });
     await setup.adapter.send({ ...prompt("steer"), disposition: "steer" }, { ...bound, operationId: "budget-steer" });
     expect(setup.fake.transport!.requests.filter(request => request.method === "thread/resume")).toHaveLength(0);
@@ -629,7 +635,14 @@ describe("CodexBackendAdapter", () => {
     pct = 61; await setup.adapter.refreshModelWorkingContext(bound);
     expect(requests.findLast(request => request.method === "thread/resume")?.params).toMatchObject({ threadId: binding.nativeSessionId,
       config: { model_context_window: 100_000_000, model_auto_compact_token_limit: 61_000_000 } });
+    expect(setup.adapter.peekCodexContext(source, 7)?.autoCompactLimitTokens).toBe(61_000_000);
+    pct = 95; budget = 91_113; await setup.adapter.refreshModelWorkingContext(bound);
+    expect(requests.findLast(request => request.method === "thread/resume")?.params).toMatchObject({
+      config: { model_context_window: 91_113, model_auto_compact_token_limit: 82_001 }
+    });
+    expect(setup.adapter.peekCodexContext(source, 7)).toEqual({ contextWindowTokens: 91_113, autoCompactLimitTokens: 82_001, pendingApply: false });
     budget = undefined; await setup.adapter.refreshModelWorkingContext(bound);
+    expect(setup.adapter.peekCodexContext(source, 7)).toBeUndefined();
     const reset = requests.findLast(request => request.method === "thread/resume")!.params as JsonObject;
     expect((reset["config"] as JsonObject)["model_context_window"]).toBeUndefined();
     expect((reset["config"] as JsonObject)["model_auto_compact_token_limit"]).toBeUndefined();

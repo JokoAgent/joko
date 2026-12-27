@@ -339,6 +339,8 @@ message SessionContextBudgetView {
   bool can_configure = 11;
   string account_fingerprint = 12;
   optional SessionContextBreakdown breakdown = 13;
+  // Applied native thread configuration, independent of the last usable SDK window.
+  ModelNativeContextInfo codex_context = 14;
 }
 
 enum ModelInputModality {

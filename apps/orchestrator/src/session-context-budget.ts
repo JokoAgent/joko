@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { SessionDescriptor } from "@joko/core";
 import type { OperationalStore, PersistedEvent } from "@joko/store";
 import { computeSessionContextBreakdown, type SessionContextBreakdown } from "./context-breakdown.js";
-import type { ModelRouteTarget, ModelWorkingContextCoordinator } from "./model-working-context.js";
+import type { ModelNativeContextInfo, ModelRouteTarget, ModelWorkingContextCoordinator } from "./model-working-context.js";
 
 const KEY = "settings.context_budget";
 const MAX_BREAKDOWN_EVENTS = 4_000;
@@ -20,6 +20,7 @@ export interface SessionContextBudgetView {
   readonly effectiveWindowTokens?: number; readonly revision: bigint; readonly sourceRevision: string; readonly canConfigure: boolean;
   readonly accountFingerprint: string;
   readonly breakdown?: SessionContextBreakdown;
+  readonly codexContext?: ModelNativeContextInfo;
 }
 export interface SessionContextBudgetEdit {
   readonly sessionId: string; readonly generation: number; readonly tokens?: number;
@@ -32,7 +33,8 @@ export class SessionContextBudgetError extends Error {
 export class SessionContextBudgetCoordinator {
   constructor(readonly store: OperationalStore, readonly models: ModelWorkingContextCoordinator,
     readonly refresh: (sessionId: string, target: ModelRouteTarget, check: () => void) => Promise<void>, readonly isReadOnly: (sessionId: string) => boolean,
-    readonly readAccountFingerprint?: (session: SessionDescriptor, target: ModelRouteTarget | undefined) => string | undefined) {}
+    readonly readAccountFingerprint?: (session: SessionDescriptor, target: ModelRouteTarget | undefined) => string | undefined,
+    readonly peekCodexContext?: (session: SessionDescriptor, desired: { readonly window?: number; readonly threshold?: number }) => Omit<ModelNativeContextInfo, "source"> | undefined) {}
   private value(sessionId: string): Value | undefined {
     const value = this.store.findSetting<unknown>("session", sessionId, KEY)?.value;
     if (value === undefined) return undefined;
@@ -51,6 +53,9 @@ export class SessionContextBudgetCoordinator {
       owner.generation,
       target?.backendId ?? session.backendId,
       target?.providerId ?? session.providerId ?? "",
+      target?.modelId ?? session.modelId ?? "",
+      session.targetId,
+      route?.instanceGeneration ?? 0,
       route?.providerRevision?.toString() ?? "",
       providerAccount
     ])).digest("hex");
@@ -110,6 +115,7 @@ export class SessionContextBudgetCoordinator {
       modelSource?.model.contextWindowSource, modelLimitTokens])).digest("hex");
 
     let breakdown: SessionContextBreakdown | undefined;
+    let codexContext: ModelNativeContextInfo | undefined;
     let finalFingerprint = beforeFingerprint;
     if (options?.includeBreakdown !== false && beforeFingerprint) {
       const expected = options?.expectedAccountFingerprint?.trim();
@@ -126,6 +132,12 @@ export class SessionContextBudgetCoordinator {
         const sameAccount = beforeFingerprint === afterFingerprint
           && (expected === undefined || expected === "" || expected === afterFingerprint);
         if (stillSameSession && sameOwner && sameAccount) {
+          if (target && !latestSession.archived && !this.isReadOnly(sessionId)) {
+            const native = this.peekCodexContext?.(latestSession, {
+              window: effectiveWindowTokens, threshold: this.models.configuredAutoCompactionThreshold(target)
+            });
+            if (native) codexContext = { ...native, source: "native_configuration" };
+          }
           const reportedContextTokens = typeof options?.reportedContextTokens === "number"
             && Number.isFinite(options.reportedContextTokens) && options.reportedContextTokens > 0
             ? Math.floor(options.reportedContextTokens)
@@ -149,6 +161,7 @@ export class SessionContextBudgetCoordinator {
       effectiveWindowTokens, revision: record?.revision ?? 0n, sourceRevision,
       canConfigure: !!owner && !!target && route?.supported === true && route.available && !session.archived && !this.isReadOnly(sessionId),
       accountFingerprint: finalFingerprint,
+      ...(codexContext === undefined ? {} : { codexContext }),
       ...(breakdown === undefined ? {} : { breakdown }) };
   }
   async set(edit: SessionContextBudgetEdit, assertAuthority: () => void): Promise<void> {

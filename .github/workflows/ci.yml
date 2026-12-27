@@ -309,7 +309,8 @@ jobs:
         shell: bash
         run: |
           test -x "$JOKO_CODEX_HOSTED_TEST_BINARY"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/model-working-context.test.ts src/model-working-context-system.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/model-working-context.test.ts src/model-working-context-system.test.ts src/session-context-budget.test.ts src/hosted-agent-projection.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ContextCapacityRing.breakdown.test.tsx src/components/ContextCapacityRing.render.test.tsx src/components/SessionContextBudget.test.tsx
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses a process-private working context|hot-applies a new threshold|evaluates a lowered threshold immediately|retires a runtime when model-switch acknowledgement is lost'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context only at a safe turn'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context to same UUID Query replacements'
