@@ -11,6 +11,7 @@ import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
+import { SCHEDULER_TOOL_PROVIDER_ID, SCHEDULER_TOOLS } from "./scheduler-tool-provider.js";
 import {
   SESSION_HELPER_NESTED_TOOL_NAMES,
   SESSION_HELPER_NESTED_TOOLS,
@@ -433,6 +434,50 @@ describe("SessionHelperToolBridgeProvider", () => {
       [{ key: "tasks.history", operation: "archive_sessions" }, "UNKNOWN_OPERATION"],
       [{ key: "tasks.inbox", cursor: "1" }, "INVALID_ARGS"]
     ] as const) expect(errorData(await read(args))).toMatchObject({ errorCode: code });
+  });
+
+  it("finds independent settings and offers only actually granted product operations, never an MCP namesake", async () => {
+    const { provider, store } = fixture();
+    const schedule = SCHEDULER_TOOLS.find(tool => tool.name === "schedule_list")!;
+    const runtimeCatalog = vi.fn<NonNullable<BridgeToolCallContext["runtimeCatalog"]>>(() => [{
+      server: SCHEDULER_TOOL_PROVIDER_ID, source: "builtin", status: "registered", tools: [schedule]
+    }]);
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: vi.fn(), runtimeCatalog };
+    const list = (query: string) => provider.callTool("list_tools", { query }, undefined, owner);
+    const read = (input: Record<string, unknown>, caller: BridgeToolCallContext = owner) =>
+      callNested(provider, "get_capabilities", { scope: "control", ...input }, caller);
+    expect(resultData(await read({}))).toMatchObject({ domains: expect.arrayContaining([
+      "appearance", "automations", "media-and-input", "accounts-and-mobile"
+    ].map(id => expect.objectContaining({ id }))) });
+    for (const [query, capabilityId] of [["语音", "input.voice"], ["手机设置", "mobile.preferences"],
+      ["壁纸", "appearance.wallpaper"], ["进程优先级", "runtimes.resources"], ["定时任务", "automations.schedule"]]) {
+      expect(resultData(await list(query!)), query).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ capabilityId })]) });
+    }
+    expect(resultData(await read({ capabilityId: "mobile.preferences" }))).toMatchObject({
+      control: { availability: "not_exposed", operations: [], location: "Mobile > Settings" } });
+    const scope = { capabilityId: "automations.schedule" };
+    const call = { server: SCHEDULER_TOOL_PROVIDER_ID, tool: "schedule_list", args: {} };
+    expect(resultData(await read(scope))).toMatchObject({ control: { availability: "available", operations: [{
+      name: schedule.name, call, describe: { args: { name: "get_capabilities", args: { ...scope, operation: schedule.name } } }
+    }], missingOperations: expect.arrayContaining(["schedule_delete"]) } });
+    const exact = { ...scope, operation: schedule.name };
+    expect(resultData(await read(exact))).toMatchObject({ control: { operations: [{
+      call, schemaComplete: true, inputSchema: schedule.inputSchema, requiresPermission: schedule.requiresPermission
+    }] } });
+    expect(resultData(await read({ ...scope, operation: "schedule_delete" }))).toMatchObject({
+      control: { availability: "unavailable_in_context", operations: [] } });
+    expect(resultData(await read(exact, context()))).toMatchObject({ control: { availability: "runtime_discovery_unavailable", operations: [] } });
+    expect((resultData(await read({})) as { domains: unknown[] }).domains).toHaveLength(13);
+    const page = (resultData(await read({ cursor: undefined, toolQuery: "settings" })) as { nextCursor: string });
+    expect(page.nextCursor).toBeTruthy();
+    runtimeCatalog.mockReturnValueOnce([]);
+    expect(errorData(await read({ cursor: page.nextCursor, toolQuery: "settings" }))).toMatchObject({ errorCode: "INVALID_CURSOR" });
+    runtimeCatalog.mockReturnValueOnce([{ server: SCHEDULER_TOOL_PROVIDER_ID, source: "custom", status: "registered", tools: [schedule] }]);
+    expect(resultData(await read(exact))).toMatchObject({ control: { availability: "unavailable_in_context", operations: [] } });
+    runtimeCatalog.mockClear();
+    vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(true);
+    expect(resultData(await read(exact))).toMatchObject({ control: { operations: [] } });
+    expect(runtimeCatalog).not.toHaveBeenCalled();
   });
 
   it("binds five-result pages to the caller, filters and current authority without leaking denied schemas", async () => {

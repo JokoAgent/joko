@@ -1,4 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
+import type { RuntimeServer, RuntimeTool } from "./session-helper-runtime-catalog.js";
+import { INDEPENDENT_CONTROLS } from "./session-helper-control-entries.js";
 
 type Tool = {
   readonly name: string;
@@ -10,24 +12,31 @@ type Tool = {
 
 const DOMAINS = {
   application: "Application and diagnostics",
+  appearance: "Appearance and fonts",
   models: "Models and providers",
   teammates: "Teammates",
+  automations: "Schedules and routines",
   projects: "Projects and workspaces",
   tasks: "Tasks, inbox and history",
   "groups-and-sharing": "Groups and shared tasks",
   devices: "Authorized computers and remote control",
   "tools-and-extensions": "Tools and terminals",
-  "runtimes-and-storage": "Runtimes, imports and storage"
+  "media-and-input": "Voice and input",
+  "runtimes-and-storage": "Runtimes, imports and storage",
+  "accounts-and-mobile": "Connections and mobile preferences"
 } as const;
 
 type Domain = keyof typeof DOMAINS;
-interface Control {
+export interface Control {
   key: string;
   domain: Domain;
   title: string;
   summary: string;
   names: readonly string[];
   terms: string;
+  provider?: string;
+  location?: string;
+  section?: string;
 }
 
 const GROUPS: readonly Control[] = [
@@ -147,14 +156,14 @@ function nativeDomain(tool: Tool): Domain {
 }
 
 function catalogFor(tools: readonly Tool[]): readonly Control[] {
-  const grouped = new Set(GROUPS.flatMap(group => group.names));
+  const grouped = new Set([...GROUPS, ...INDEPENDENT_CONTROLS].filter(row => !row.provider).flatMap(group => group.names));
   const native = tools.filter(tool => !grouped.has(tool.name)).map(tool => ({
     key: `native.${tool.name}`, domain: nativeDomain(tool), title: tool.name,
     summary: tool.description.slice(0, 180), names: [tool.name],
     terms: [KEYWORDS[tool.name], tool.category === "terminal" ? "终端" : "",
       tool.name.includes("tag") ? "标签" : "", tool.name.includes("import") ? "导入" : ""].join(" ")
   }));
-  return [...GROUPS, ...native];
+  return [...GROUPS, ...INDEPENDENT_CONTROLS, ...native];
 }
 
 const tokens = (s: string) => s.toLowerCase().match(/[\p{Script=Han}]+|[a-z0-9]+/gu) ?? [];
@@ -200,6 +209,7 @@ interface Discovery {
   readonly scope: readonly unknown[];
   readonly secret: Uint8Array;
   readonly taskOptions: () => object;
+  readonly runtime?: () => readonly RuntimeServer[];
 }
 
 function fail(code: string, message: string): never {
@@ -219,6 +229,21 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
   const { server, tools, allowed } = discovery;
   const visible = new Map(tools.filter(allowed).map(tool => [tool.name, tool]));
   const controls = catalogFor(tools).filter(row => (!category || category === row.domain));
+  // Match a built-in service and its tool together. An external MCP server
+  // may have the same operation name without owning the product setting.
+  const direct = new Map<string, Map<string, RuntimeTool>>();
+  if ((key || term || category || cursor) && controls.some(row => row.provider && (!key || row.key === key))) {
+    for (const entry of discovery.runtime?.() ?? []) {
+      if (entry.source === "builtin" && entry.status === "registered" && controls.some(row => row.provider === entry.server)) {
+        direct.set(entry.server, new Map(entry.tools.filter(tool => tool.inputSchema).map(tool => [tool.name, tool])));
+      }
+    }
+  }
+  const lookup = (row: Control, name: string): RuntimeTool | undefined =>
+    row.provider ? direct.get(row.provider)?.get(name) : visible.get(name);
+  const availability = (row: Control, names: readonly string[]) =>
+    names.some(name => lookup(row, name)) ? "available" : !names.length ? "not_exposed"
+      : row.provider && !discovery.runtime ? "runtime_discovery_unavailable" : "unavailable_in_context";
   const scope = "This task's tool access. Each call checks its original target, permissions and current state.";
   if (key) {
     const control = controls.find(row => row.key === key);
@@ -226,21 +251,25 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
     if (operation && !control.names.includes(operation)) fail("UNKNOWN_OPERATION", "Choose an operation listed under this control.");
     const names = operation ? [operation] : control.names;
     const operations = names.flatMap(name => {
-      const tool = visible.get(name);
+      const tool = lookup(control, name);
       if (!tool) return [];
       return [{
         name, description: operation ? tool.description : tool.description.slice(0, 180),
         ...(name === "send_to_session" ? discovery.taskOptions() : {}),
-        call: { server, tool: "call_tool", args: { name } },
-        ...(operation ? { inputSchema: tool.inputSchema, schemaComplete: true, read_only: tool.readOnly } : {
+        call: control.provider ? { server: control.provider, tool: name, args: {} }
+          : { server, tool: "call_tool", args: { name, ...(control.section && { args: { section: control.section } }) } },
+        ...(operation ? { inputSchema: tool.inputSchema, schemaComplete: true,
+          ...(tool.readOnly !== undefined && { read_only: tool.readOnly }),
+          ...(tool.requiresPermission !== undefined && { requiresPermission: tool.requiresPermission }) } : {
           describe: { server, tool: "call_tool", args: { name: "get_capabilities", args: { scope: "control", capabilityId: control.key, operation: name } } }
         })
       }];
     });
     return { control: {
-      key, capabilityId: control.key, domain: control.domain, kind: "operations", title: control.title, summary: control.summary,
-      availability: operations.length ? "available" : "unavailable_in_context", scope, operations,
-      missingOperations: names.filter(name => !visible.has(name)), definitionRevision: revision([control, operations]),
+      key, capabilityId: control.key, domain: control.domain, kind: control.section ? "settings" : "operations",
+      title: control.title, summary: control.summary, ...(control.location && { location: control.location }),
+      availability: availability(control, names), scope, operations,
+      missingOperations: names.filter(name => !lookup(control, name)), definitionRevision: revision([control, operations]),
       recovery: "Use the operation's own receipt. Check uncertain outcomes before another request."
     } };
   }
@@ -249,7 +278,8 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
       .map(([id, title]) => ({ id, title })), next: "Pass scope=control and a category ID or toolQuery to get_capabilities." };
   }
   const matches = term ? rank(controls, term) : controls.sort((a, b) => a.key.localeCompare(b.key));
-  const fingerprint = revision([discovery.scope, category, term, controls, [...visible.values()]]);
+  const fingerprint = revision([discovery.scope, category, term, controls, [...visible.values()],
+    controls.filter(row => row.provider).map(row => row.names.map(name => lookup(row, name)))]);
   const token = (offset: number) => `${offset}.${createHmac("sha256", discovery.secret)
     .update(`controls.${fingerprint}.${offset}`).digest("base64url")}`;
   const start = cursor ? Number(cursor.split(".", 1)[0]) : 0;
@@ -259,7 +289,7 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
   const items = matches.slice(start, start + 5).map(row => ({
     key: row.key, capabilityId: row.key, title: row.title, summary: row.summary,
     ...(row.names.includes("send_to_session") && visible.has("send_to_session") ? discovery.taskOptions() : {}),
-    availability: row.names.some(name => visible.has(name)) ? "available" : "unavailable_in_context",
+    availability: availability(row, row.names), ...(row.location && { location: row.location }),
     next: { server, tool: "list_tools", args: { capabilityId: row.key } }
   }));
   const end = start + items.length;
