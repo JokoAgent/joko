@@ -39,7 +39,7 @@ function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enf
       set.add(listener);
       return () => { set?.delete(listener); };
     },
-    now: () => now,
+    now: () => now, monotonicNow: () => now,
     getSystemIdleTime: () => idleSeconds,
     startSampling(listener) {
       sampler = listener;
@@ -76,6 +76,28 @@ function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enf
 }
 
 describe("sleep-aware tracker", () => {
+  it("counts a real suspend once without deducting a clock jump, stabilization or continuous fallback", () => {
+    const h = createHarness("darwin", undefined, () => true);
+    h.controller.noteClockJump(250_000);
+    h.step(5_000);
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 0 });
+    h.emit("suspend");
+    h.step(251_000);
+    h.emit("suspend");
+    h.step();
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 252_000 });
+    h.emit("resume");
+    for (let i = 0; i < 21; ++i) h.step();
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 252_000 });
+    h.emit("suspend");
+    h.setIdleSeconds(Number.POSITIVE_INFINITY);
+    h.step(105_000);
+    for (let i = 0; i < SLEEP_CLOCK_FALLBACK_MS; i += 1000) h.step();
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 357_000 });
+    h.controller.dispose();
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 0 });
+  });
+
   it("stays off on non-darwin platforms by default without subscribing or logging decisions", () => {
     const h = createHarness("win32");
     expect(h.controller.mode).toBe("off");
@@ -200,6 +222,7 @@ describe("sleep-aware tracker", () => {
     h.step(4_000);
     expect(h.controller.getState()).toBe("asleep");
     expect(h.published).toEqual(["asleep", "awake", "asleep"]);
+    expect(h.controller.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 36_000 });
     expect(h.logs).toContainEqual({ message: "false wake reverted", fields: { reason: "user-input", durationMs: 4_000 } });
 
     h.step();

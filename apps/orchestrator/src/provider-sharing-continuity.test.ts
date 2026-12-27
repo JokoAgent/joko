@@ -11,6 +11,26 @@ describe("ProviderShareAuthorityContinuity", () => {
     vi.useRealTimers();
   });
 
+  it("deducts actual suspension once across a slow confirmation and never restores exhausted authority", () => {
+    let wall = 10_000, mono = 100, suspended = 0;
+    const time = new ProviderShareAuthorityContinuity(vi.fn(), { wall: () => wall, mono: () => mono, suspendedMs: () => suspended });
+    try {
+      time.confirm("original", time.now());
+      wall += 20_000; mono += 20_000;
+      const start = time.now();
+      wall += 600_000; mono += 600_000; suspended += 590_000;
+      expect(time.confirm("second", start)).toBe(110_000);
+      expect(time.remainingMs("original")).toBe(90_000);
+      wall -= 200_000; mono += 90_000;
+      expect(time.remainingMs("original")).toBe(0);
+      expect(time.remainingMs("second")).toBe(20_000);
+      suspended += 90_000;
+      expect(time.remainingMs("original")).toBe(0);
+      wall += 999_000;
+      expect(time.remainingMs("second")).toBe(0);
+    } finally { time.stop(); }
+  });
+
   it("tracks bounded grace using both wall and monotonic clocks without double-deducting or resurrecting on clock rollback", () => {
     let wall = 1_000_000;
     let mono = 10_000;

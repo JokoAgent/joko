@@ -2420,6 +2420,8 @@ export async function createOrchestratorApplication(
         fetch: claudeCodeOAuthFetch, ...(config.claudeCodeExecutable === undefined ? {} : { pathToExecutable: config.claudeCodeExecutable }) })
     }] });
   providerSharing = await createProviderSharingRuntime({ store, directory: join(config.dataDirectory, "provider-sharing"), serverId,
+    ...(process.platform === "darwin" && { clock: { wall: Date.now, mono: () => performance.now(),
+      suspendedMs: () => nativeInputHandoff?.desktopSuspendedMs() ?? 0 } }),
     origin: advertisedOrigin, endpointPublicKey: linkspanIdentity.publicKey, vault: credentialVault, native: hostedAgents, connections,
     closeNative: (digest, runId) => hostedAgents.endpoint.closeProviderGrant(digest, runId),
     readQuota: async (backendId, providerId, signal) => {

@@ -56,6 +56,42 @@ it("uses ordered power observations only from the current authenticated macOS ho
   expect(sleep.getState()).toBe("awake");
 });
 
+it("counts only ordered current host power suspension and never credits earlier or replacement process uptime", async () => {
+  const f = fixture();
+  let time = 10_000;
+  const mono = vi.spyOn(performance, "now").mockImplementation(() => time);
+  try {
+    const register = async (hostInstanceId: string) => {
+      const { hostGeneration } = await f.client.registerNativeInputHandoffHost({ ...f.registration, hostInstanceId }, { headers: f.headers });
+      return (sequence: bigint, suspendedMs: bigint, suspended: boolean, awake = false) => f.client.reportNativeDesktopSleepState({
+        hostInstanceId, hostGeneration, sequence, powerSleep: { suspendedMs, suspended },
+        state: awake || !suspended ? contract.NativeDesktopSleepState.AWAKE : contract.NativeDesktopSleepState.ASLEEP,
+        ...(suspended && { recovery: { suspendedAtMs: 1_000n, remoteHeld: true } })
+      }, { headers: f.headers });
+    };
+    const report = await register(f.registration.hostInstanceId);
+    await report(1n, 60_000n, false);
+    await expect(report(2n, 60_000n, true, true)).rejects.toThrow();
+    await expect(report(2n, 2n ** 55n, true)).rejects.toThrow();
+    expect(f.host.desktopSuspendedMs()).toBe(0);
+    time += 5_000;
+    await report(2n, 60_000n, true);
+    time += 100_000;
+    expect(f.host.desktopSuspendedMs()).toBe(100_000);
+    await report(4n, 158_000n, false);
+    expect((await report(3n, 158_000n, true)).accepted).toBe(false);
+    time += 10_000;
+    expect(f.host.desktopSuspendedMs()).toBe(98_000);
+    const next = await register(randomUUID());
+    await expect(report(5n, 158_000n, true)).rejects.toThrow();
+    await next(1n, 2_000_000n, false);
+    expect(f.host.desktopSuspendedMs()).toBe(98_000);
+    time += 500;
+    await next(2n, 3_000_000n, false);
+    expect(f.host.desktopSuspendedMs()).toBe(98_500);
+  } finally { mono.mockRestore(); }
+});
+
 it("accepts independent timer and remote wake gates only on the current authenticated host generation", async () => {
   const f = fixture();
   const first = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });

@@ -55,6 +55,8 @@ interface Host {
  * after an uncertain poll/completion; old host cleanup cannot name a new one. */
 export class NativeInputHandoffHost implements InputHandoffNativePort {
   #host: Host | undefined; #generation = 0n; #closed = false;
+  #power: { at: number; count: number; suspended: boolean } | undefined;
+  #suspendedMs = 0;
   #live: NativeInputHandoffLivePort | undefined;
   readonly #input = new NativeHandoffInputOwnership();
   readonly #sweep: ReturnType<typeof setInterval>;
@@ -124,6 +126,26 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
       throw new Error("Secure field inspection failed.");
     }
     return raw;
+  }
+
+  /** A service-local counter, independent of the lifetime of an input grant.
+   * Never import a new Desktop process's past sleeps into a live grace window. */
+  desktopSuspendedMs(): number {
+    return this.#suspendedMs + (this.#power?.suspended ? Math.max(0, performance.now() - this.#power.at) : 0);
+  }
+
+  #observePower(power: contract.NativeDesktopPowerSleep | undefined): void {
+    if (!power) {
+      this.#suspendedMs = this.desktopSuspendedMs();
+      this.#power = undefined;
+      return;
+    }
+    const at = performance.now(), count = Number(power.suspendedMs);
+    if (this.#power) {
+      const elapsed = Math.max(0, at - this.#power.at);
+      this.#suspendedMs += Math.max(0, Math.min(elapsed, count - this.#power.count));
+    }
+    this.#power = { at, count, suspended: power.suspended };
   }
 
   desktopSleepState(): SleepState | undefined {
@@ -209,6 +231,11 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
             }
             recovery = { hostGeneration: host.generation, suspendedAt, confirmedAt, remoteHeld, networkReady };
           }
+          const power = request.powerSleep;
+          if (power && (!Number.isSafeInteger(Number(power.suspendedMs)) || power.suspended && (state !== "asleep" || !recovery?.remoteHeld))) {
+            throw new ConnectError("Invalid Desktop suspension.", Code.InvalidArgument);
+          }
+          this.#observePower(power);
           host.sleep = { sequence: request.sequence, state, recovery };
         }
         return create(contract.ReportNativeDesktopSleepStateResponseSchema, { accepted });
@@ -343,7 +370,8 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
   #retire(host: Host): void {
     this.#input.retireHost(host);
-    if (this.#host === host) this.#host = undefined; host.unlisten(); host.poll?.();
+    if (this.#host === host) { this.#observePower(undefined); this.#host = undefined; }
+    host.unlisten(); host.poll?.();
     for (const command of host.pending.values()) this.#fail(host, command); host.receipts.clear();
   }
 }

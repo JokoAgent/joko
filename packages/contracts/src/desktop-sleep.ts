@@ -40,6 +40,7 @@ export interface SleepAwareDeps {
   readonly mode?: SleepAwareMode;
   subscribe?(event: SleepEvent, listener: () => void): () => void;
   now(): number;
+  monotonicNow?(): number;
   getSystemIdleTime?(): number;
   onStateChange?(state: SleepState): void;
   onPowerChange?(state: SleepState, recovery: DesktopWakeRecovery | undefined): void;
@@ -52,6 +53,7 @@ export interface SleepAwareController {
   readonly mode: SleepAwareMode;
   getState(): SleepState;
   getRecovery(): DesktopWakeRecovery | undefined;
+  powerSleepTime(): { readonly suspended: boolean; readonly suspendedMs: number };
   noteClockJump(gapMs: number): void;
   readonly observe: ObserveSleepDecision;
   dispose(): void;
@@ -65,6 +67,16 @@ export function resolveSleepAwareMode(platform: string, requested?: string): Sle
 export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
   const mode = resolveSleepAwareMode(deps.platform, deps.mode);
   let state: SleepState = "awake";
+  const monotonic = deps.monotonicNow ?? (() => performance.now());
+  let powerStart: number | undefined, suspendedMs = 0;
+  let tentative: { start: number; duration: number } | undefined;
+  const finishPower = (awakeMs = 0) => {
+    if (powerStart === undefined) return;
+    const start = powerStart, duration = Math.max(0, monotonic() - start - awakeMs);
+    suspendedMs += duration;
+    powerStart = undefined;
+    return { start, duration };
+  };
   let lastSampleAt = 0;
   let continuousSince = 0;
   let resumedAt = 0;
@@ -180,6 +192,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     recentInputSince = undefined;
     unconfirmedWakeUntil = undefined;
     if (next === "awake") {
+      const closed = finishPower(reason === "clock-fallback" ? SLEEP_CLOCK_FALLBACK_MS : 0);
+      tentative = previous === "asleep" ? closed : undefined;
       previousWake = { at, reason };
       if (previous === "asleep") unconfirmedWakeUntil = at + SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS;
     }
@@ -203,10 +217,16 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     if (unconfirmedWakeUntil === undefined) return;
     if (gap < 0 || gap > CLOCK_GAP_MS) {
       log("false wake reverted", { reason: previousWake?.reason ?? "clock-fallback", durationMs: Math.abs(gap) });
+      if (tentative && powerStart === undefined) {
+        suspendedMs = Math.max(0, suspendedMs - tentative.duration);
+        powerStart = tentative.start;
+      }
+      tentative = undefined;
       observedSleepGap = true;
       if (recovery) beginWait(now, true);
       transition("asleep", "false-wake-reverted");
     } else if (now >= unconfirmedWakeUntil) {
+      tentative = undefined;
       unconfirmedWakeUntil = undefined;
       updateSampling();
     } else {
@@ -259,6 +279,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
 
   const stopEvents = mode === "off" || deps.subscribe === undefined ? [] : [
     deps.subscribe("suspend", () => {
+      powerStart ??= monotonic();
+      tentative = undefined;
       if (state === "asleep") resetSampleWindow(deps.now());
       observedSleepGap = false;
       beginWait(deps.now(), false);
@@ -266,6 +288,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
       publish();
     }),
     deps.subscribe("resume", () => {
+      finishPower();
+      tentative = undefined;
       if (pending && !pending.resumed) beginWait(deps.now(), true);
       if (state === "asleep") {
         resumedAt = deps.now();
@@ -290,6 +314,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     mode,
     getState: () => state,
     getRecovery: () => recovery,
+    powerSleepTime: () => ({ suspended: powerStart !== undefined,
+      suspendedMs: suspendedMs + (powerStart === undefined ? 0 : Math.max(0, monotonic() - powerStart)) }),
     noteClockJump(gapMs) {
       if (mode === "off" || !Number.isFinite(gapMs) || gapMs <= CLOCK_GAP_MS) return;
       if (state === "awake") {
@@ -314,6 +340,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
       for (const stop of stopEvents) stop();
       state = "awake";
       pending = recovery = undefined;
+      powerStart = tentative = undefined;
+      suspendedMs = 0;
       nextNetworkCheck = undefined;
       unconfirmedWakeUntil = undefined;
       updateSampling();

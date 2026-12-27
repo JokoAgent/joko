@@ -18,7 +18,7 @@ vi.mock("@joko/connection-transport/node", async original => ({
 
 it("reports independent wake decisions through the registered host and re-registers the live snapshot", async () => {
   const events = new Map<SleepEvent, () => void>();
-  let now = 10_000, generation = 0n, sample: (() => void) | undefined;
+  let now = 10_000, mono = 1_000, generation = 0n, sample: (() => void) | undefined;
   const reports: contract.ReportNativeDesktopSleepStateRequest[] = [];
   wakeTransport = createRouterTransport(router => {
     router.service(contract.ConnectionService, { getServerInfo: () => ({ server: { serverId: "local" } }) });
@@ -32,7 +32,7 @@ it("reports independent wake decisions through the registered host and re-regist
   });
   const host = new DesktopInputHandoffHost({ platform: "darwin", readAuthKey: async () => "connection",
     readHostKey: async () => "host", isAuthorityCurrent: () => true });
-  const stop = installSleepAware({ platform: "darwin", now: () => now, log: () => {}, isOnline: () => true,
+  const stop = installSleepAware({ platform: "darwin", now: () => now, monotonicNow: () => mono, log: () => {}, isOnline: () => true,
     onPowerChange: state => host.reportSleepState(state),
     subscribe: (event, listener) => { events.set(event, listener); return () => { events.delete(event); }; },
     startSampling: listener => { sample = listener; return () => { sample = undefined; }; } });
@@ -42,9 +42,12 @@ it("reports independent wake decisions through the registered host and re-regist
     await vi.waitFor(() => expect(reports).toHaveLength(1));
     expect(reports[0]?.recovery).toBeUndefined();
     events.get("suspend")!();
+    mono += 8_000;
     events.get("resume")!();
     for (let i = 0; i < 20; ++i) { now += 1_000; sample?.(); }
     await vi.waitFor(() => expect(reports).toHaveLength(4));
+    expect(reports.map(row => [row.powerSleep?.suspendedMs, row.powerSleep?.suspended]))
+      .toEqual([[0n, false], [0n, true], [8_000n, false], [8_000n, false]]);
     expect(reports[3]).toMatchObject({ hostGeneration: 1n, sequence: 4n, state: contract.NativeDesktopSleepState.AWAKE,
       recovery: { suspendedAtMs: 10_000n, remoteHeld: false, networkReady: false } });
     expect(reports[3]?.recovery?.confirmedAtMs).toBeUndefined();
@@ -52,7 +55,7 @@ it("reports independent wake decisions through the registered host and re-regist
     events.get("unlock-screen")!();
     host.setConnection(connection);
     await vi.waitFor(() => expect(reports).toHaveLength(5));
-    expect(reports[4]).toMatchObject({ hostGeneration: 2n, sequence: 5n,
+    expect(reports[4]).toMatchObject({ powerSleep: { suspendedMs: 8_000n, suspended: false }, hostGeneration: 2n, sequence: 5n,
       recovery: { suspendedAtMs: 10_000n, confirmedAtMs: 30_000n, networkReady: true } });
   } finally { host.close(); stop(); }
 });

@@ -924,6 +924,31 @@ it("runs the published native SDK through an approved received Provider and read
   } finally { await adapter?.dispose(); await poller?.close(); await f.close(); modelServer.closeAllConnections(); await new Promise<void>(closed => modelServer.close(() => closed())); }
 });
 
+it("keeps a received account across actual Mac sleep for only the remaining awake grace and always honors revocation", async () => {
+  let wall = 100_000, mono = 1_000, suspended = 0;
+  const f = await fixture({ clock: { wall: () => wall, mono: () => mono, suspendedMs: () => suspended } });
+  try {
+    const request = await f.apply(f.issue().link);
+    const share = await f.approve(request.request!.requestId);
+    f.afterRead(async () => { throw new ConnectError("Still offline", Code.Unavailable); });
+    wall += 720_000; mono += 720_000; suspended += 600_001;
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]?.state).toBe("active");
+    expect(() => f.home().assertReceived(share)).not.toThrow();
+    mono++;
+    expect(f.home().listReceived()[0]?.state).toBe("unavailable");
+    expect(() => f.home().assertReceived(share)).toThrow();
+    f.afterRead(undefined);
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]?.state).toBe("active");
+    wall += 180_000; mono += 180_000; suspended += 180_000;
+    f.afterRead(async () => { throw new ConnectError("Revoked during sleep", Code.PermissionDenied); });
+    await f.home().refresh(f.authority);
+    expect(f.home().listReceived()[0]?.state).toBe("removed");
+    expect(() => f.home().assertReceived(share)).toThrow();
+  } finally { await f.close(); }
+});
+
 it("keeps an online-confirmed share usable during transient failures within bounded grace, enforces zero grace on cold start or auth denial, and recovers after mid-flight expiry", async () => {
   let wall = 10_000_000;
   let mono = 100_000;

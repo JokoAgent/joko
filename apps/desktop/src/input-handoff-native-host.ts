@@ -8,7 +8,7 @@ import { PlasmaIdleReader, usesPlasmaWayland } from "./plasma-idle.js";
 import type { RemoteDesktopHandoffWindow } from "@joko/device-peer";
 import type { RemoteDesktopInput } from "@joko/device-peer";
 import type { DesktopRemoteDesktopInputOwnership } from "./remote-desktop-host.js";
-import { getDesktopWakeRecovery, getSleepAwareState, type SleepState } from "./sleep-aware.js";
+import { getDesktopPowerSleep, getDesktopWakeRecovery, getSleepAwareState, type SleepState } from "./sleep-aware.js";
 import { ConnectionService, DesktopInputHandoffHostService, NativeDesktopSleepState, NativeInputHandoffMethod as Method, type HandoffDriver,
   type NativeActRequest, type NativeInputHandoffCommand, type NativeWindowRef, type PointerRequest } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
@@ -83,7 +83,7 @@ export class DesktopInputHandoffHost {
     const value = state === "asleep" ? NativeDesktopSleepState.ASLEEP
       : state === "waking" ? NativeDesktopSleepState.WAKING : NativeDesktopSleepState.AWAKE;
     const recovery = getDesktopWakeRecovery();
-    void owner.client.reportNativeDesktopSleepState({ ...owner.scope, sequence, state: value,
+    void owner.client.reportNativeDesktopSleepState({ ...owner.scope, sequence, state: value, powerSleep: getDesktopPowerSleep(),
       ...(recovery && { recovery: { suspendedAtMs: BigInt(recovery.suspendedAt), remoteHeld: recovery.remoteHeld, networkReady: recovery.networkReady,
         ...(recovery.confirmedAt === undefined ? {} : { confirmedAtMs: BigInt(recovery.confirmedAt) }) } })
     }, {

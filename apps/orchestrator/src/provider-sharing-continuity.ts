@@ -5,11 +5,20 @@ export const PROVIDER_SHARE_AUTHORITY_GRACE_MS = 120_000;
 export interface ProviderShareClock {
   readonly wall: () => number;
   readonly mono: () => number;
+  readonly suspendedMs?: () => number;
 }
 
 export interface ProviderShareConfirmedAt {
   readonly wall: number;
   readonly mono: number;
+  readonly suspendedMs?: number;
+}
+
+function elapsedTime(start: ProviderShareConfirmedAt, end: ProviderShareConfirmedAt): number {
+  const mono = end.mono - start.mono;
+  const suspended = end.suspendedMs !== undefined && start.suspendedMs !== undefined
+    ? Math.max(0, Math.min(mono, end.suspendedMs - start.suspendedMs)) : 0;
+  return Math.max(0, end.wall - start.wall - suspended, mono - suspended);
 }
 
 const DEFAULT_CLOCK: ProviderShareClock = {
@@ -82,8 +91,8 @@ export function isTransientProviderShareRefreshError(error: unknown, depth = 0):
  * Tracks bounded authority grace windows for online-confirmed received provider
  * shares using both wall-clock and monotonic time.
  *
- * - Elapsed time uses `max(0, wallDelta, monoDelta)` so backward clock jumps
- *   cannot extend grace and forward jumps cannot under-count elapsed time.
+ * - Use the larger of wall and monotonic elapsed time. Only actual power
+ *   suspension on the trusted local Mac stops both clocks for these shares.
  * - Expired entries are latched to `0` so a subsequent clock rollback never
  *   revives an expired share without a fresh online confirmation.
  * - Slow confirmation requests deduct their own duration once via `confirmedAt`
@@ -95,8 +104,7 @@ export class ProviderShareAuthorityContinuity {
   readonly #onExpired: () => void;
   readonly #clock: ProviderShareClock;
   readonly #graceMs: number;
-  #wall = 0;
-  #mono = 0;
+  #start: ProviderShareConfirmedAt | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
@@ -110,19 +118,18 @@ export class ProviderShareAuthorityContinuity {
   }
 
   now(): ProviderShareConfirmedAt {
-    return { wall: this.#clock.wall(), mono: this.#clock.mono() };
+    const suspendedMs = this.#clock.suspendedMs?.();
+    return { wall: this.#clock.wall(), mono: this.#clock.mono(),
+      ...(suspendedMs !== undefined && Number.isFinite(suspendedMs) && suspendedMs >= 0 ? { suspendedMs } : {}) };
   }
 
   confirm(id: string, confirmedAt: ProviderShareConfirmedAt): number {
-    const elapsed = this.#latchExpired();
-    const wall = this.#clock.wall();
-    const mono = this.#clock.mono();
+    const now = this.now(), elapsed = this.#latchExpired(now);
     for (const [key, budget] of this.#budgets) {
       this.#budgets.set(key, Math.max(0, budget - elapsed));
     }
-    this.#wall = wall;
-    this.#mono = mono;
-    const requestElapsed = Math.max(0, wall - confirmedAt.wall, mono - confirmedAt.mono);
+    this.#start = now;
+    const requestElapsed = elapsedTime(confirmedAt, now);
     const remaining = Math.max(0, this.#graceMs - requestElapsed);
     this.#budgets.set(id, remaining);
     this.#schedule();
@@ -156,13 +163,8 @@ export class ProviderShareAuthorityContinuity {
     }
   }
 
-  #elapsed(): number {
-    if (this.#budgets.size === 0) return 0;
-    return Math.max(0, this.#clock.wall() - this.#wall, this.#clock.mono() - this.#mono);
-  }
-
-  #latchExpired(): number {
-    const elapsed = this.#elapsed();
+  #latchExpired(now = this.now()): number {
+    const elapsed = this.#start === undefined ? 0 : elapsedTime(this.#start, now);
     for (const [id, budget] of this.#budgets) {
       if (budget > 0 && budget <= elapsed) this.#budgets.set(id, 0);
     }

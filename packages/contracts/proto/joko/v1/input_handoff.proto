@@ -237,6 +237,13 @@ message ReportNativeDesktopSleepStateRequest {
   NativeDesktopSleepState state = 4;
   // Absent for older clients or when no suspend has occurred.
   NativeDesktopWakeRecovery recovery = 5;
+  // Only from the committed macOS host. Clock gaps and wake stabilization do
+  // not increment this counter. The scope is the original Desktop process.
+  NativeDesktopPowerSleep power_sleep = 6;
+}
+message NativeDesktopPowerSleep {
+  uint64 suspended_ms = 1;
+  bool suspended = 2;
 }
 message NativeDesktopWakeRecovery {
   int64 suspended_at_ms = 1;

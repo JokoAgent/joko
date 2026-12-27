@@ -35,6 +35,11 @@ export function getSleepAwareState(): SleepState {
   return activeSleepAware?.getState() ?? "awake";
 }
 
+export function getDesktopPowerSleep() {
+  const snapshot = activeSleepAware?.powerSleepTime();
+  return snapshot && { suspended: snapshot.suspended, suspendedMs: BigInt(Math.floor(snapshot.suspendedMs)) };
+}
+
 export function getDesktopWakeRecovery(): DesktopWakeRecovery | undefined {
   return activeSleepAware?.getRecovery();
 }
