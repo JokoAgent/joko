@@ -43,6 +43,7 @@ import { firstPortablePreview } from "./setup-first-preview.js";
 import { installSetupAppearanceHost } from "./setup-appearance-host.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
+import { RendererSettingsApprovals, serveRendererSettings } from "./renderer-settings-bridge.js";
 import type { SessionAccess, TaskSource } from "./task-sharing.js";
 import type { TaskSharingApi } from "@joko/contracts";
 import type { ProviderSharingApi, GetHostedAgentCatalogResponse } from "@joko/contracts";
@@ -391,6 +392,7 @@ export interface AppController extends OperationApi {
   readonly providerGroups?: ProviderGroupSettingsApi;
   readonly readProviderSharingCatalog?: (signal: AbortSignal) => Promise<GetHostedAgentCatalogResponse>;
   readonly appDefaultModelUi?: AppDefaultModelUiPort;
+  readonly startRendererSettings?: (signal: AbortSignal) => void;
   readonly state: ControllerState;
   /** True only when the Desktop-managed local Orchestrator reports shutdown-blocking work. */
   probeRuntimeActivity(): Promise<boolean>;
@@ -1251,6 +1253,38 @@ export function useAppController(): AppController {
     (composerSendShortcut) => updatePreferences({ composerSendShortcut }),
     [updatePreferences]
   );
+  const rendererOwner = useRef<{ gateway: OrchestratorGateway; approvals: RendererSettingsApprovals } | undefined>(undefined);
+  const startRendererSettings = useCallback((signal: AbortSignal) => {
+    const current = gatewayRef.current, local = localRef.current, profile = activeProfileRef.current;
+    if (!current || !local || !profile || signal.aborted || connectionStateRef.current !== "connected") return;
+    const client = current.rendererSettingsClient?.();
+    if (!client) return;
+    const generation = gatewayGenerationRef.current;
+    const owner = { gateway: current, approvals: new RendererSettingsApprovals() };
+    rendererOwner.current = owner;
+    const release = () => {
+      owner.approvals.clear();
+      if (rendererOwner.current === owner) rendererOwner.current = undefined;
+    };
+    signal.addEventListener("abort", release, { once: true });
+    void serveRendererSettings(client, {
+      signal, local, approvals: owner.approvals,
+      check() {
+        if (rendererOwner.current !== owner || connectionStateRef.current !== "connected"
+          || gatewayRef.current !== current || gatewayGenerationRef.current !== generation || localRef.current !== local
+          || activeProfileRef.current?.id !== profile.id || activeProfileRef.current.serverId !== profile.serverId) {
+          throw new Error("The current application connection changed.");
+        }
+      },
+      mutate: (themeChanged, apply) => themeChanged && window.jokoDesktop?.window?.mirrorTheme
+        ? withDesktopWindowThemeLock(() => enqueuePreferenceOperation(apply)) : enqueuePreferenceOperation(apply),
+      async publish(settings, themeChanged) {
+        preferencesRef.current = settings;
+        setState(previous => withControllerPreferences(previous, settings, systemLocale));
+        if (themeChanged) await window.jokoDesktop?.window?.mirrorTheme?.(settings.theme).catch(() => undefined);
+      }
+    }).catch(() => undefined).finally(() => { signal.removeEventListener("abort", release); release(); });
+  }, [enqueuePreferenceOperation, systemLocale]);
   const setUiFamily = useCallback<AppController["setUiFamily"]>(
     (uiFamily) => updatePreferences({ uiFamily: normalizeFontFamily(uiFamily) }),
     [updatePreferences]
@@ -5586,6 +5620,7 @@ export function useAppController(): AppController {
     },
     ...ownerServices,
     ...(artifactGateway === undefined || state.connectionState !== "connected" ? {} : { taskSharing: artifactGateway.taskSharingApi() }),
+    startRendererSettings,
     appDefaultModelUi: {
       watchAppDefaultModel: (id, signal) => gateway().watchAppDefaultModel(id, signal),
       syncAppDefaultModel: (id, mirror, signal) => gateway().syncAppDefaultModel(id, mirror, signal),
@@ -5941,7 +5976,11 @@ export function useAppController(): AppController {
     forkSession: async (sessionId, entryId, name, sourceMessage) =>
       (sourceMessage?.expectedGeneration === undefined ? gateway() : taskGateway()).forkSession(sessionId, entryId, name, sourceMessage),
     cloneSession: (sessionId, name, sourceMessage) => gateway().cloneSession(sessionId, name, sourceMessage),
-    resolveInteraction: (interaction, value) => gateway().resolveInteraction(interaction, value),
+    resolveInteraction: (interaction, value) => {
+      const current = gateway(), owner = rendererOwner.current;
+      const submit = () => current.resolveInteraction(interaction, value);
+      return owner?.gateway === current ? owner.approvals.resolve(interaction, value, submit) : submit();
+    },
     dismissInteraction: (interaction) => gateway().dismissInteraction(interaction),
     runSchedule: async (scheduleId, operationId) => taskGateway().runSchedule(scheduleId, operationId),
     setScheduleEnabled: async (scheduleId, enabled) => taskGateway().setScheduleEnabled(scheduleId, enabled),

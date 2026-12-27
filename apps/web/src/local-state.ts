@@ -2,6 +2,7 @@ import type { AttachmentDraft, BrowserCommentDraftItem, ComposerDraft, ComposerM
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
+import { rendererValue, type RendererSection, type RendererValue, type RendererSnapshot } from "@joko/contracts";
 import type { DraftCheckpoint } from "@joko/connection-transport";
 import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft, PairedNewDraftClear, PendingPairedNewDraftClear } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix, scheduleRunViewProfilePrefix, viewedPartnerConversationProfilePrefix,
@@ -560,6 +561,28 @@ function publishCommittedPreferences(current: UiPreferences, next: UiPreferences
   if (!sameSessionNotificationPreference(current, next)) publishSessionNotificationPreferenceChange();
   if (!sameLocalePreference(current, next)) publishLocalePreferenceChange();
   if (!sameConversationPreferences(current, next)) publishConversationPreferencesChange();
+}
+
+const rendererRevisionKey = (section: RendererSection) => "helper-settings-revision:" + section;
+interface RendererReview {
+  section: RendererSection;
+  expected: RendererSnapshot;
+  check(): void;
+}
+
+function rendererSelection(section: RendererSection, prefs: UiPreferences) {
+  return rendererValue(section, section === "appearance"
+    ? Object.fromEntries(desktopAppearanceFields.map(key => [key, prefs[key]]))
+    : { theme: prefs.theme, language: prefs.locale, notifications: prefs.sessionNotificationsEnabled,
+      sendShortcut: prefs.composerSendShortcut, followUpBehavior: prefs.composerFollowUpBehavior,
+      webLinks: prefs.webLinkOpenPreference, localLinks: prefs.localLinkOpenPreference,
+      streamFade: prefs.streamFadeEnabled ? "on" : "off", messageNavigation: prefs.messageNavRailEnabled });
+}
+
+function rendererSnapshot(section: RendererSection, current: UiPreferences, storedRevision: unknown): RendererSnapshot {
+  if (storedRevision !== undefined && !isDesktopAppearanceStoreId(storedRevision)) throw new Error("Unreadable settings revision.");
+  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current),
+    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES) };
 }
 
 function canonicalUiPreferencesCandidate(value: UiPreferences): UiPreferences {
@@ -2341,17 +2364,44 @@ export class LocalState {
     await this.mutatePreferences(() => value);
   }
 
+  async readRendererSettings(section: RendererSection, check: () => void): Promise<RendererSnapshot> {
+    check();
+    const store = this.#database.transaction(PREFERENCE_STORE).objectStore(PREFERENCE_STORE);
+    const [stored, revision] = await Promise.all([requestResult(store.get("ui")), requestResult(store.get(rendererRevisionKey(section)))]);
+    check();
+    return rendererSnapshot(section, readableSetupPreferences(stored), revision);
+  }
+
+  async commitRendererSettings(review: RendererReview, requested: RendererValue): Promise<UiPreferences> {
+    const value = rendererValue(review.section, requested);
+    const changes: Partial<UiPreferences> = "theme" in value
+      ? { theme: value.theme, locale: value.language, sessionNotificationsEnabled: value.notifications,
+        composerSendShortcut: value.sendShortcut, composerFollowUpBehavior: value.followUpBehavior,
+        webLinkOpenPreference: value.webLinks, localLinkOpenPreference: value.localLinks,
+        streamFadeEnabled: value.streamFade === "on", messageNavRailEnabled: value.messageNavigation }
+      : value;
+    return this.mutatePreferences(current => ({ ...current, ...changes }), [], review);
+  }
+
   /**
    * A preference mutation is one IndexedDB readwrite transaction. Every
    * renderer therefore applies its bounded patch to the latest durable value
    * instead of replacing changes committed by another application window from
    * a stale in-memory snapshot.
    */
-  async mutatePreferences(mutation: UiPreferencesMutation, touched: readonly string[] = []): Promise<UiPreferences> {
+  async mutatePreferences(mutation: UiPreferencesMutation, touched: readonly string[] = [], review?: RendererReview): Promise<UiPreferences> {
+    review?.check();
     const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite");
     const store = transaction.objectStore(PREFERENCE_STORE);
     const stored = await requestResult<unknown>(store.get("ui"));
-    const current = stored === undefined ? DEFAULT_UI_PREFERENCES : normalizeUiPreferences(stored);
+    const current = review ? readableSetupPreferences(stored) : stored === undefined ? DEFAULT_UI_PREFERENCES : normalizeUiPreferences(stored);
+    if (review) {
+      const revision = await requestResult(store.get(rendererRevisionKey(review.section)));
+      review.check();
+      if (!samePersistedValue(review.expected, rendererSnapshot(review.section, current, revision))) {
+        throw new Error("The current application settings have changed.");
+      }
+    }
     const candidate = canonicalUiPreferencesCandidate(mutation(current));
     const next = normalizeUiPreferences(candidate);
     if (!samePersistedValue(candidate, next)) throw new Error("The UI preference mutation produced an invalid current shape.");
@@ -2379,7 +2429,20 @@ export class LocalState {
         if (saved === undefined || rendererEdits.length) store.put([...defaults], setupRendererDefaults);
       }
     }
-    store.put(persistedUiPreferences(next), "ui");
+    // Revision and values share the transaction, including ordinary edits that
+    // change a preference and later restore its original value during review.
+    try {
+      if (changed.length || review?.section === "appearance") store.put(randomUuid(), rendererRevisionKey("appearance"));
+      if (rendererEdits.length || next.localLinkOpenPreference !== current.localLinkOpenPreference || review?.section === "preferences") {
+        store.put(randomUuid(), rendererRevisionKey("preferences"));
+      }
+      review?.check();
+      store.put(persistedUiPreferences(next), "ui");
+      if (review) transaction.commit();
+    } catch (error) {
+      transaction.abort();
+      throw error;
+    }
     await transactionDone(transaction);
     publishCommittedPreferences(current, next);
     return next;
@@ -2469,7 +2532,10 @@ export class LocalState {
       }
       const counts = { appliedFields, retainedFields: count - appliedFields };
       check();
-      if (appliedFields) { store.put(persistedUiPreferences(next), "ui"); store.put([...defaults], setupRendererDefaults); }
+      if (appliedFields) {
+        store.put(randomUuid(), rendererRevisionKey("preferences"));
+        store.put(persistedUiPreferences(next), "ui"); store.put([...defaults], setupRendererDefaults);
+      }
       store.put({ bodyHash: request.bodyHash, ...counts }, receiptKey);
       transaction.commit();
       await done;
@@ -2516,6 +2582,7 @@ export class LocalState {
       if (appliedFields) {
         if (await requestResult(store.get(setupRendererDefaults)) === undefined) store.put([...rendererDefaults(undefined, stored)], setupRendererDefaults);
         check();
+        store.put(randomUuid(), rendererRevisionKey("appearance"));
         store.put(persistedUiPreferences(next), "ui");
         store.put([...defaults], setupAppearanceDefaults);
       }

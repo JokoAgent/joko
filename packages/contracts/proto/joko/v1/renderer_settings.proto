@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package joko.v1;
+
+// Each active application document serves only its own authenticated caller.
+// A watch carries no values. A single-use claim binds the live request.
+service RendererSettingsService {
+  rpc WatchRendererSettings(WatchRendererSettingsRequest) returns (stream WatchRendererSettingsResponse);
+  rpc ClaimRendererSettings(ClaimRendererSettingsRequest) returns (ClaimRendererSettingsResponse);
+  rpc ReplyRendererSettings(ReplyRendererSettingsRequest) returns (ReplyRendererSettingsResponse);
+}
+
+message WatchRendererSettingsRequest { string document_id = 1; }
+message WatchRendererSettingsResponse { string request_id = 1; }
+
+message ClaimRendererSettingsRequest {
+  string document_id = 1;
+  string request_id = 2;
+}
+
+enum RendererSettingsSection {
+  RENDERER_SETTINGS_SECTION_UNSPECIFIED = 0;
+  RENDERER_SETTINGS_SECTION_PREFERENCES = 1;
+  RENDERER_SETTINGS_SECTION_APPEARANCE = 2;
+}
+
+message RendererPreferenceSettings {
+  string theme = 1;
+  string language = 2;
+  optional bool notifications = 3;
+  string send_shortcut = 4;
+  string follow_up_behavior = 5;
+  string web_links = 6;
+  string local_links = 7;
+  string stream_fade = 8;
+  optional bool message_navigation = 9;
+}
+
+message RendererAppearanceSettings {
+  optional string ui_family = 1;
+  optional string code_family = 2;
+  optional string terminal_family = 3;
+  uint32 ui_size = 4;
+  uint32 code_size = 5;
+  // Absence follows the code font size.
+  optional uint32 terminal_size = 6;
+  double window_zoom = 7;
+}
+
+message RendererSettingsValue {
+  oneof section {
+    RendererPreferenceSettings preferences = 1;
+    RendererAppearanceSettings appearance = 2;
+  }
+}
+
+message RendererSettingsState {
+  // Revision of the destination's durable preferences, independent of server state.
+  string revision = 1;
+  RendererSettingsValue current = 2;
+  RendererSettingsValue defaults = 3;
+}
+
+message RendererSettingsWrite {
+  string interaction_id = 1;
+  RendererSettingsState expected = 2;
+  RendererSettingsValue requested = 3;
+  bool reset = 4;
+}
+
+message ClaimRendererSettingsResponse {
+  uint32 remaining_ms = 1;
+  string session_id = 2;
+  RendererSettingsSection section = 3;
+  // Absent for a read. The document requires a matching local approval to write.
+  RendererSettingsWrite write = 4;
+}
+
+message ReplyRendererSettingsRequest {
+  string document_id = 1;
+  string request_id = 2;
+  oneof result {
+    RendererSettingsState state = 3;
+    bool conflict = 4;
+  }
+}
+
+message ReplyRendererSettingsResponse { bool accepted = 1; }

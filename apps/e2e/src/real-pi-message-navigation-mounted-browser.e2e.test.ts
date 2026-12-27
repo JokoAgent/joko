@@ -13,6 +13,82 @@ import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./re
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
 
+mountedIt("applies real Pi preferences only after each approval in the original Web document and reads them back after reload", { timeout: 150_000 }, async () => {
+  const replies: { ok: boolean; data?: { revision?: string }; errorCode?: string }[] = [];
+  const answer = "Your display changes have been checked.";
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!, providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      const tool = (name: string, args: Record<string, unknown>) => ({ kind: "tool" as const, name: "mcp__joko_session_helper__call_tool",
+        arguments: { name, args }, callId: "application-" + replies.length });
+      switch (replies.length) {
+        case 0: case 3: return tool("get_app_settings", { section: "preferences" });
+        case 1: case 2: return tool("update_app_settings", { section: "preferences", patch: { theme: "light", messageNavigation: false },
+          expectedRevision: replies[0]?.data?.revision });
+        case 4: case 6: return tool("get_app_settings", { section: "appearance" });
+        case 5: return tool("update_app_settings", { section: "appearance", patch: { uiSize: 16 },
+          expectedRevision: replies[4]?.data?.revision });
+        default: return { kind: "text", text: answer };
+      }
+    } });
+  let browser: Browser | undefined;
+  try {
+    const manager = await fixture.pair("Preferences setup");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: "Original client settings", permissionMode: PermissionMode.BYPASS_PERMISSIONS,
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
+    })));
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
+    await routeFixtureDiscovery(context, fixture.baseUrl);
+    const page = await context.newPage();
+    const bridge: string[] = [];
+    page.on("request", request => {
+      if (request.url().includes("RendererSettingsService")) bridge.push("sent " + request.url().split("/").at(-1));
+    });
+    page.on("response", response => {
+      if (response.url().includes("RendererSettingsService")) bridge.push(String(response.status()) + " " + response.url().split("/").at(-1));
+    });
+    const connected = page.waitForResponse(response => response.url() === fixture.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
+      && response.request().method() === "POST");
+    await page.goto(fixture.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
+    await pairMountedNode(page, fixture, "Original client settings");
+    const original = fromBinary(CompletePairingResponseSchema, await (await connected).body()).result!.connection!.connectionId;
+    await expect.poll(() => fixture.application.rendererSettings?.available(original) || bridge.join(", "), { timeout: 15_000 }).toBe(true);
+    expect(fixture.application.rendererSettings?.available(manager.connectionId)).toBe(false);
+    const display = () => page.evaluate(() => [document.documentElement.dataset.theme,
+      getComputedStyle(document.documentElement).getPropertyValue("--app-ui-font-size").trim()]);
+    await expect.poll(display).toEqual(["dark", "14px"]);
+    await page.locator(".composer-rich-editor__content[contenteditable=true]").fill("Review theme and navigation, then increase the font.");
+    await page.locator(".composer__send").getByRole("button", { name: "Send", exact: true }).click();
+    for (const [index, choice] of ["Deny", "Allow once", "Allow once"].entries()) {
+      const expected = [1, 2, 5][index]!;
+      await expect.poll(() => replies.length === expected || JSON.stringify([bridge, replies.map(r => r.errorCode ?? r.ok)]), { timeout: 25_000 }).toBe(true);
+      const options = page.locator(".decision-options .decision-option").filter({ hasText: choice });
+      await options.waitFor({ timeout: 15_000 });
+      expect(await display()).toEqual([index < 2 ? "dark" : "light", "14px"]);
+      await options.click();
+    }
+    await page.getByText(answer, { exact: true }).first().waitFor({ timeout: 25_000 });
+    expect(replies, JSON.stringify([bridge, replies.map(r => r.errorCode ?? r.ok),
+      fixture.application.rendererSettings?.available(original)])).toMatchObject([
+      { ok: true, data: { scope: "original_client", canReset: false, value: { theme: "dark" } } },
+      { ok: false, errorCode: "PERMISSION_DENIED" },
+      { ok: true, data: { approved: true, revision: replies[3]?.data?.revision } },
+      { ok: true, data: { value: { theme: "light", messageNavigation: false } } },
+      { ok: true, data: { value: { uiSize: 14 } } },
+      { ok: true, data: { approved: true, revision: replies[6]?.data?.revision } },
+      { ok: true, data: { value: { uiSize: 16 } } }
+    ]);
+    await expect.poll(display).toEqual(["light", "16px"]);
+    await page.reload();
+    await reconnectSavedMountedNode(page, fixture.baseUrl);
+    await expect.poll(display).toEqual(["light", "16px"]);
+    expect(replies).toHaveLength(7);
+  } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
+});
+
 mountedIt("opens the right same-title memory from the final Pi reply and rechecks its receipt after reload", { timeout: 150_000 }, async () => {
   const reads: { scope: string; entry_id: string }[] = [];
   const answer = "Finished checking the two release notes.";

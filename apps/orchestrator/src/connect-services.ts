@@ -1357,6 +1357,8 @@ const RUNTIME_GENERATION = BigInt(Date.now());
 /** Register all public v1 services. Every descriptor method receives a concrete handler. */
 export function registerConnectServices(router: ConnectRouter, application: OrchestratorApplication, projectionShutdownSignal?: AbortSignal): void {
   const services = createConnectServices(application, projectionShutdownSignal);
+  if (application.rendererSettings) router.service(contract.RendererSettingsService, withConnectErrors(application.rendererSettings.service()),
+    { readMaxBytes: 16_384, writeMaxBytes: 16_384 });
   if (application.phoneDiagnostics) router.service(contract.PhoneDiagnosticsService, withConnectErrors(application.phoneDiagnostics.service()),
     { readMaxBytes: contract.MOBILE_DIAGNOSTIC_STORAGE_BYTES + 8_192 });
   router.service(contract.DesktopVoiceConversationService, withConnectErrors(createDesktopVoiceConversationService(

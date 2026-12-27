@@ -2426,7 +2426,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         context.providerGeneration, localOwner, guest],
       secret: this.#confirmationSecret,
       taskOptions: () => this.#taskOptions(caller, context),
-      hasSettingsSection: section => this.#appSettings?.available(section) === true,
+      hasSettingsSection: section => {
+        if (section !== "preferences" && section !== "appearance") return this.#appSettings?.available(section) === true;
+        try { return this.#appSettings?.available(section, this.#taskControlOwner(caller, context, undefined, true).connection.id) === true; }
+        catch { return false; }
+      },
       ...(context.localProductScope && context.runtimeCatalog && context.assertCurrent && !guest && !caller.remoteWorkspace
         && !this.#store.getTarget(caller.targetId).descriptor.remoteWorkspace && !isActiveIncomingPairedWorker(this.#store, caller.id)
         && { runtime: context.runtimeCatalog }),

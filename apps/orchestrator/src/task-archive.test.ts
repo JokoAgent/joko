@@ -1,4 +1,7 @@
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { RendererSettingsService, rendererStateFromWire, rendererStateWire, rendererValueFromWire, type RendererSnapshot } from "@joko/contracts";
+import { RendererSettingsCoordinator } from "./renderer-settings.js";
 import { tmpdir } from "node:os";
 import { create } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
@@ -102,7 +105,9 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const memoryTarget = { memory, native: {} as MemorySettingsProjection["native"], hold: vi.fn(),
     refresh: vi.fn(async (_id: string) => false) };
   const subagents = { current: undefined as HelperSubagents | undefined };
+  const rendererSettings = new RendererSettingsCoordinator(f.application.connections);
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
+    rendererSettings,
     subagents: () => subagents.current,
     memory: () => memoryTarget,
     locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies,
@@ -115,8 +120,81 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project, subagents };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project, subagents, rendererSettings };
 }
+
+it("fences application settings by connection, document, single approval and committed readback, including loss after dispatch", async () => {
+  const f = await settingsFixture();
+  const connections = f.application.connections;
+  const challenge = connections.issuePairing("other", { id: "other", defaultName: "Other", kind: "web" });
+  const other = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Other" });
+  const foreign = { headers: { authorization: "Bearer " + other.authKey } };
+  const client = createClient(RendererSettingsService, createRouterTransport(router =>
+    router.service(RendererSettingsService, f.rendererSettings.service())));
+  const section = "appearance", documentId = randomUUID();
+  const read = () => f.call("get_app_settings", { section });
+  expect(await read()).toMatchObject({ errorCode: "HOST_NOT_READY" });
+  const stream = client.watchRendererSettings({ documentId }, f.options)[Symbol.asyncIterator]();
+  expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
+  expect(f.rendererSettings.available(other.connection.id)).toBe(false);
+  const defaults = { uiSize: 14, codeSize: 14, terminalSize: null, windowZoom: 1, codeFamily: "", uiFamily: "", terminalFamily: "" };
+  let state: RendererSnapshot = { revision: "initial", defaults, value: defaults };
+  const claim = async () => {
+    const requestId = (await stream.next()).value!.requestId;
+    const request = { documentId, requestId };
+    await expect(client.claimRendererSettings(request, foreign)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.claimRendererSettings({ ...request, documentId: randomUUID() }, f.options)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const result = await client.claimRendererSettings(request, f.options);
+    await expect(client.claimRendererSettings(request, f.options)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(result.sessionId).toBe("origin");
+    const reply = (data: RendererSnapshot) => client.replyRendererSettings({ ...request,
+      result: { case: "state", value: rendererStateWire(section, data) } }, f.options);
+    return { reply, write: result.write };
+  };
+  const sendRead = async () => {
+    const { reply, write } = await claim();
+    expect(write).toBeUndefined();
+    expect((await reply(state)).accepted).toBe(true);
+    await expect(reply(state)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  };
+  const initial = read();
+  await sendRead();
+  const result = await initial;
+  expect(result).toMatchObject({ data: { scope: "original_client", canReset: true, revision: expect.stringMatching(/^[a-f0-9]{64}$/u) } });
+  const expectedRevision = (result?.data as { revision: string }).revision;
+  for (const patch of [{ wallpaper: "private" }, { uiFamily: "url(file:///path)" }, { uiSize: 11 }, { windowZoom: 1.15 }]) {
+    const next = f.call("update_app_settings", { section, expectedRevision, patch }, f.owner(1));
+    if ("uiFamily" in patch) await sendRead();
+    expect(await next).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(await f.call("reset_app_settings", { section: "preferences", expectedRevision }, f.owner(1))).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect(f.approve).not.toHaveBeenCalled();
+  const args = { section, expectedRevision, patch: { uiSize: 18 } };
+  const allowed = f.call("update_app_settings", args, f.owner(2));
+  await sendRead();
+  const { write, reply } = await claim();
+  expect(write?.interactionId).toBe(f.approve.mock.calls[0]![0].id);
+  expect(rendererStateFromWire(section, write?.expected)).toEqual(state);
+  state = { ...state, revision: randomUUID(), value: rendererValueFromWire(section, write?.requested) };
+  expect((await reply(state)).accepted).toBe(true);
+  const saved = await allowed;
+  expect(saved).toMatchObject({ data: { approved: true, overrides: { uiSize: 18 }, replayed: false } });
+  expect(await f.call("update_app_settings", args, f.owner(2))).toMatchObject({ data: { replayed: true } });
+  expect(f.approve).toHaveBeenCalledTimes(1);
+  const reset = { section, expectedRevision: (saved?.data as { revision: string }).revision };
+  const interrupted = f.call("reset_app_settings", reset, f.owner(3));
+  await sendRead();
+  const pending = await claim();
+  expect(pending.write?.reset).toBe(true);
+  expect(rendererValueFromWire(section, pending.write?.requested)).toEqual(defaults);
+  await expect(pending.reply(state)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  expect(await interrupted).toMatchObject({ errorCode: "DELIVERY_UNKNOWN" });
+  expect(await f.call("reset_app_settings", reset, f.owner(3))).toMatchObject({ ok: false });
+  expect(f.approve).toHaveBeenCalledTimes(2);
+  connections.revoke(f.who.connection.id);
+  expect(f.rendererSettings.available(f.who.connection.id)).toBe(false);
+  await stream.return?.();
+});
 
 it("reviews local Claude subagent sources and Codex routing together and fences the original catalog before committing either", async () => {
   const f = await settingsFixture(), section = "subagent-models";
@@ -506,7 +584,8 @@ it("discovers the owner node's archive policy, previews counts privately and cha
   for (const patch of [{ days: 0 }, { days: 366 }, { enabled: "yes" }, { enabled: true, apiKey: "private" }, {}]) {
     expect(await f.call("update_app_settings", { section, expectedRevision: "0", patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
   }
-  expect(await f.call("get_app_settings", { section: "appearance" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect(await f.call("get_app_settings", { section: "appearance" })).toMatchObject({ errorCode: "HOST_NOT_READY" });
+  expect(await f.call("get_app_settings", { section: "appearance.private" })).toMatchObject({ errorCode: "INVALID_ARGS" });
   expect(f.approve).not.toHaveBeenCalled();
   const update = { section, expectedRevision: "0", patch: { enabled: false } };
   f.approve.mockResolvedValueOnce(false);

@@ -37,7 +37,7 @@ import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from
 import type { McpAppApi } from "./model.js";
 import type { ExtensionProjectView, ExtensionProjectStateView } from "./model.js";
 import type { ExtensionProject as ProtoExtensionProject } from "@joko/contracts";
-import { AppDefaultModelService } from "@joko/contracts";
+import { AppDefaultModelService, RendererSettingsService } from "@joko/contracts";
 import { HostedAgentService } from "@joko/contracts";
 import { ProviderSharingService, createProviderSharingApi, type ProviderSharingApi, type GetHostedAgentCatalogResponse, type DevicePeerRouteIdentity } from "@joko/contracts";
 import { createPartnerNetworkApi, type PartnerNetworkApi } from "./partner-network-api.js";
@@ -1209,6 +1209,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
     "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
   piReleaseApi?(): PiReleaseApi;
+  rendererSettingsClient?(): Client<typeof RendererSettingsService> | undefined;
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
   submitMessageFork(record: import("./model.js").PendingMessageFork, assertCurrent: () => void): Promise<import("./model.js").SideChatOperationView>;
   readMessageFork(record: import("./model.js").PendingMessageFork): Promise<import("./model.js").SideChatOperationView>;
@@ -1792,6 +1793,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const transport = this.requireTransport(), lifetime = this.#abort;
     if (!lifetime) throw new GatewayError("The Home connection is unavailable.");
     return this.#sharingApi ??= createWebTaskSharingApi(transport, lifetime.signal, () => this.#transport === transport && this.#abort === lifetime);
+  }
+
+  rendererSettingsClient() {
+    if (this.#taskSharing) return undefined;
+    return createClient(RendererSettingsService, this.requireTransport());
   }
 
   async *watchAppDefaultModel(uiOwnerId: string, signal: AbortSignal) {

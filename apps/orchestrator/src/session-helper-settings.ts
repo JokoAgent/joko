@@ -23,9 +23,12 @@ import { hasSubagentSettings, planSubagentChange, readSubagentPreferences, subag
 import { auxiliaryOptions, auxiliaryPatch, planAuxiliaryChange, readAuxiliaryPreferences, testAndCommitAuxiliary } from "./session-helper-auxiliary.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import { partnerModelOptions, partnerModelPatch, planPartnerModel, readPartnerModel, type HelperPartnerModels } from "./session-helper-partner-model.js";
+import { changeRenderer, isRendererSetting, readRenderer, rendererPatches } from "./session-helper-renderer.js";
+import type { RendererSettingsCoordinator } from "./renderer-settings.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  ...rendererPatches,
   "teammate-default-model": partnerModelPatch,
   "auxiliary-models": auxiliaryPatch,
   "subagent-models": subagentPatch,
@@ -48,6 +51,12 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  preferences: { title: "Application preferences", zh: "应用偏好",
+    effect: "Change the original application client's language, theme, task notifications, composer, link and reading preferences. This section cannot be reset.",
+    zhEffect: "更改原客户端的语言、主题、任务通知、消息输入、链接与阅读偏好。此项不支持整体重置。", defaults: undefined },
+  appearance: { title: "Fonts and zoom", zh: "字体与缩放",
+    effect: "Set fonts and window zoom on the original client. Empty names use the default fonts. A null terminal size follows the code size. Wallpaper stays unchanged.",
+    zhEffect: "更改原客户端的字体与窗口缩放。留空使用默认字体，终端字号设为 null 时跟随代码字号。保留现有壁纸。", defaults: undefined },
   "teammate-default-model": { title: "Partner default model", zh: "伙伴默认模型",
     effect: "Replace the model chain for Partners following the default with one local option. Groups use their saved tuning. Reset follows the application model. Permissions, plan mode and customized Partners stay unchanged.",
     zhEffect: "为所有跟随默认值的伙伴选择一个本机选项，替换原模型链。模型组沿用已保存的参数。恢复默认后跟随应用模型。权限、计划模式和单独设置模型的伙伴保持不变。", defaults: undefined },
@@ -103,12 +112,14 @@ const read = z.discriminatedUnion("section", [
   z.strictObject({ section: section.exclude(withOptions) }),
   z.strictObject({ section: z.enum(withOptions), cursor: z.string().regex(/^[a-f0-9]{64}\.\d{1,8}$/u).optional() })
 ]);
-const reviewedSections = ["builtinTools", "memory", "subagent-models", ...withOptions] as const;
+const reviewedSections = ["preferences", "appearance", "builtinTools", "memory", "subagent-models", ...withOptions] as const;
 const reset = z.discriminatedUnion("section", [
   z.strictObject({ section: section.exclude(reviewedSections), expectedRevision: revision }),
-  z.strictObject({ section: z.enum(reviewedSections), expectedRevision: policyRevision })
+  z.strictObject({ section: z.enum(reviewedSections).exclude(["preferences"]), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("preferences"), expectedRevision: policyRevision, patch: patches.preferences }),
+  z.strictObject({ section: z.literal("appearance"), expectedRevision: policyRevision, patch: patches.appearance }),
   z.strictObject({ section: z.literal("teammate-default-model"), expectedRevision: policyRevision, patch: partnerModelPatch }),
   z.strictObject({ section: z.literal("auxiliary-models"), expectedRevision: policyRevision, patch: auxiliaryPatch }),
   z.strictObject({ section: z.literal("subagent-models"), expectedRevision: policyRevision, patch: subagentPatch }),
@@ -136,7 +147,7 @@ const tool = (name: string, description: string, input: z.ZodType, readOnly: boo
 
 export const HELPER_SETTINGS_TOOLS = [
   tool("get_settings_link", "Omit page to list settings pages. Provide one page and an optional public search query. Show the returned Markdown unchanged. The link opens settings only after a click. It cannot change settings, authorize access or complete a sign-in.", navigate, true),
-  tool("list_app_settings", "Find settings managed by this task's original node. Client preferences stay on their original device.", search, true),
+  tool("list_app_settings", "Find settings managed by this task's original node or connected application window. Client preferences stay on their original device.", search, true),
   tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision. Continue with nextCursor as cursor to read additional options.", read, true),
   tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", update, false),
   tool("reset_app_settings", "Reset one section only, using the expectedRevision from get_app_settings. Each reset needs approval from the original device.", reset, false)
@@ -144,6 +155,7 @@ export const HELPER_SETTINGS_TOOLS = [
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  rendererSettings?: RendererSettingsCoordinator;
   partnerModels?: () => HelperPartnerModels | undefined;
   auxiliary?: () => AuxiliaryTextRouting | undefined;
   subagents?: () => HelperSubagents | undefined;
@@ -186,7 +198,8 @@ export class SessionHelperSettings {
 
   constructor(private readonly services: Services) {}
 
-  available(id: string): boolean {
+  available(id: string, connectionId?: string): boolean {
+    if (isRendererSetting(id)) return !!this.services.rendererSettings?.available(connectionId);
     if (id === "teammate-default-model") return !!this.services.partnerModels?.();
     if (id === "auxiliary-models") return !!this.services.auxiliary?.();
     if (id === "subagent-models") return hasSubagentSettings(this.services.subagents?.());
@@ -215,8 +228,9 @@ export class SessionHelperSettings {
   #describe(id: Section, canUpdate: boolean) {
     const { zh, title, effect, zhEffect } = entries[id];
     const chinese = this.services.locale() === "zh-CN";
-    return { section: id, title: chinese ? zh : title, effect: chinese ? zhEffect : effect, scope: "local_node",
-      canUpdate, canReset: canUpdate, requiresOwnerApproval: true };
+    return { section: id, title: chinese ? zh : title, effect: chinese ? zhEffect : effect,
+      scope: isRendererSetting(id) ? "original_client" : "local_node",
+      canUpdate, canReset: canUpdate && id !== "preferences", requiresOwnerApproval: true };
   }
 
   #memory() {
@@ -226,6 +240,7 @@ export class SessionHelperSettings {
   }
 
   #snapshot(id: Section) {
+    if (isRendererSetting(id)) throw changed();
     const { governance } = this.services;
     if (id === "teammate-default-model") return readPartnerModel(this.services.partnerModels?.());
     if (id === "auxiliary-models") return readAuxiliaryPreferences(this.services.auxiliary?.());
@@ -264,8 +279,13 @@ export class SessionHelperSettings {
     return { value: current.value, overrides: current.overrides, revision: String(current.revision) };
   }
 
-  async #read(input: z.infer<typeof read>, owner: Owner) {
+  async #read(input: z.infer<typeof read>, owner: Owner, sessionId: string, signal?: AbortSignal) {
     const id = input.section;
+    if (isRendererSetting(id)) {
+      const { snapshot } = await readRenderer(this.services, owner, sessionId, id, signal);
+      owner.assertCurrent();
+      return { ...this.#describe(id, owner.canUpdate), ...snapshot, patchSchema: schema(patches[id]) };
+    }
     const snapshot = this.#snapshot(id);
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
@@ -366,10 +386,10 @@ export class SessionHelperSettings {
     }
     if (name === "list_app_settings") {
       const term = parse(search, args).query?.toLowerCase();
-      return { sections: section.options.filter(id => this.available(id))
+      return { sections: section.options.filter(id => this.available(id, owner.connection.id))
         .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id, owner.canUpdate)) };
     }
-    if (name === "get_app_settings") return this.#read(parse(read, args), owner);
+    if (name === "get_app_settings") return this.#read(parse(read, args), owner, context.sessionId, signal);
     if (!owner.canUpdate) throw denied();
     const change = parseChange(name, args);
     const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
@@ -382,6 +402,12 @@ export class SessionHelperSettings {
       const { store } = this.services, { connection, assertCurrent } = owner;
       const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };
+      if (isRendererSetting(change.section)) {
+        const result = await changeRenderer(this.services, owner, { id, kind: name, body }, change.section, signal);
+        assertCurrent();
+        if (!result.value.approved) throw denied();
+        return { ...this.#describe(change.section, true), ...result.value, operationId: id, replayed: result.replayed };
+      }
       let approved = false;
       let project: ReturnType<typeof commitHelperMemory> | undefined;
       let approvedSubagentModel: ReturnType<typeof planSubagentChange>["next"] | undefined;

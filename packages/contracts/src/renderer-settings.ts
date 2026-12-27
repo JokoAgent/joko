@@ -1,0 +1,106 @@
+import { create } from "@bufbuild/protobuf";
+import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue } from "./desktop-appearance.js";
+import { RendererSettingsSection, RendererSettingsStateSchema, RendererSettingsValueSchema,
+  type RendererSettingsState, type RendererSettingsValue } from "./gen/joko/v1/renderer_settings_pb.js";
+
+export type RendererSection = "appearance" | "preferences";
+export interface RendererPreferences {
+  theme: "system" | "light" | "dark";
+  language: "system" | "en" | "zh-CN";
+  notifications: boolean;
+  sendShortcut: "enter" | "modifier-enter";
+  followUpBehavior: "queue" | "steer";
+  webLinks: "external" | "sidebar";
+  localLinks: "external" | "sidebar";
+  streamFade: "on" | "off";
+  messageNavigation: boolean;
+}
+export interface RendererAppearance {
+  uiFamily: string;
+  codeFamily: string;
+  terminalFamily: string;
+  uiSize: number;
+  codeSize: number;
+  terminalSize: number | null;
+  windowZoom: number;
+}
+export type RendererValue = RendererAppearance | RendererPreferences;
+export interface RendererSnapshot {
+  readonly revision: string;
+  readonly value: RendererValue;
+  readonly defaults: RendererValue;
+}
+
+const invalid = () => new TypeError("Invalid application setting.");
+const preferences = {
+  theme: ["system", "light", "dark"], language: ["system", "en", "zh-CN"], notifications: [true, false],
+  sendShortcut: ["enter", "modifier-enter"], followUpBehavior: ["queue", "steer"], webLinks: ["external", "sidebar"],
+  localLinks: ["external", "sidebar"], streamFade: ["on", "off"], messageNavigation: [true, false]
+} satisfies Record<keyof RendererPreferences, readonly unknown[]>;
+
+export function rendererSectionWire(section: RendererSection) {
+  return section === "preferences" ? RendererSettingsSection.PREFERENCES : RendererSettingsSection.APPEARANCE;
+}
+export function rendererSectionName(section: RendererSettingsSection): RendererSection {
+  if (section === RendererSettingsSection.PREFERENCES) return "preferences";
+  if (section === RendererSettingsSection.APPEARANCE) return "appearance";
+  throw invalid();
+}
+
+/** Accept only complete public fields. The same canonical order is used for
+ * the approval shown to the user and its one-use check in the owning window. */
+export function rendererValue(section: RendererSection, raw: unknown): RendererValue {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
+  const values = raw as Record<string, unknown>, fields = section === "appearance" ? desktopAppearanceFields : Object.keys(preferences);
+  if (Object.keys(values).length !== fields.length) throw invalid();
+  const result = {};
+  for (const key of fields) {
+    if (!Object.hasOwn(values, key)) throw invalid();
+    const value = values[key];
+    if (section === "preferences") {
+      const allowed: readonly unknown[] = preferences[key as keyof RendererPreferences];
+      if (!allowed.includes(value)) throw invalid();
+    } else if (key !== "terminalSize" || value !== null) {
+      if (!isDesktopAppearanceValue(key as keyof RendererAppearance, value)
+        || typeof value === "string" && /[\p{C}\u2028\u2029<>@;{}]/u.test(value)) throw invalid();
+    }
+    Object.assign(result, { [key]: value });
+  }
+  return result as RendererValue;
+}
+
+export function rendererValueWire(section: RendererSection, values: RendererValue): RendererSettingsValue {
+  const clean = rendererValue(section, values);
+  if ("theme" in clean) return create(RendererSettingsValueSchema, { section: { case: "preferences", value: clean } });
+  const { terminalSize, ...rest } = clean;
+  return create(RendererSettingsValueSchema, { section: { case: "appearance",
+    value: { ...rest, ...(terminalSize !== null && { terminalSize }) } } });
+}
+
+export function rendererValueFromWire(section: RendererSection, input?: RendererSettingsValue): RendererValue {
+  if (!input || input.section.case !== section) throw invalid();
+  const raw = input.section.value as unknown as Record<string, unknown>;
+  const fields = section === "appearance" ? desktopAppearanceFields : Object.keys(preferences);
+  return rendererValue(section, Object.fromEntries(fields.map(field =>
+    [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])));
+}
+
+export function rendererStateWire(section: RendererSection, snapshot: RendererSnapshot): RendererSettingsState {
+  return create(RendererSettingsStateSchema, { revision: snapshot.revision,
+    current: rendererValueWire(section, snapshot.value), defaults: rendererValueWire(section, snapshot.defaults) });
+}
+export function rendererStateFromWire(section: RendererSection, input?: RendererSettingsState): RendererSnapshot {
+  if (!input || input.revision !== "initial" && !isDesktopAppearanceStoreId(input.revision)) throw invalid();
+  return { revision: input.revision, value: rendererValueFromWire(section, input.current),
+    defaults: rendererValueFromWire(section, input.defaults) };
+}
+
+export function rendererSettingsReview(section: RendererSection, current: RendererValue, requested: RendererValue, reset: boolean, zh: boolean) {
+  const title = zh ? reset ? "恢复此窗口的外观默认值？" : "修改此窗口的设置？"
+    : reset ? "Restore this window’s appearance defaults?" : "Change settings in this window?";
+  const subject = section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
+  const summary = [subject, zh ? "仅更改这台设备的客户端设置。" : "This change applies to the app on this device.",
+    (zh ? "当前值 " : "Current ") + JSON.stringify(rendererValue(section, current)),
+    (zh ? "新值 " : "Proposed ") + JSON.stringify(rendererValue(section, requested))].join("\n");
+  return { title, summary };
+}

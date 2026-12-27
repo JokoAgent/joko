@@ -421,6 +421,7 @@ import {
   SessionHelperToolBridgeProvider
 } from "./session-helper-tool-provider.js";
 import { PhoneDiagnosticRequests } from "./phone-diagnostic-requests.js";
+import { RendererSettingsCoordinator } from "./renderer-settings.js";
 import { ExternalSessionImportManager } from "./external-session-import.js";
 import { createDevicePeerHistoryRemote, type HistoryQueryTool } from "./history-peer.js";
 import { createTaskControlCapture, type ExecutePeerTaskChange } from "./task-control-peer.js";
@@ -544,6 +545,7 @@ export interface OrchestratorApplication {
   readonly store: OperationalStore;
   readonly connections: ConnectionManager;
   readonly phoneDiagnostics?: PhoneDiagnosticRequests;
+  readonly rendererSettings?: RendererSettingsCoordinator;
   readonly piReleases?: PiReleaseManager;
   /** Stable, public node identity used by ServerInfo and LAN discovery deduplication. */
   readonly serverId: string;
@@ -1010,6 +1012,7 @@ export async function createOrchestratorApplication(
     ? privateHomeTarget(context.sessionId, context.target.id) : runtimeResourceTarget(context.sessionId, context.target.id, context.target.backendId);
   const advertisedOrigin = () => advertisedLinkspanOrigin(store, config.publicOrigin);
   const connections = new ConnectionManager(store);
+  const rendererSettings = new RendererSettingsCoordinator(connections);
   nativeInputHandoff = new NativeInputHandoffHost(connections);
   let lastLanDiscoveryDiagnosticAt = 0;
   const lanDiscovery = new LanDiscoveryService({
@@ -1576,6 +1579,7 @@ export async function createOrchestratorApplication(
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
+      rendererSettings,
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       toolPolicies: () => toolPolicies,
@@ -4934,6 +4938,7 @@ export async function createOrchestratorApplication(
     store,
     connections,
     phoneDiagnostics,
+    rendererSettings,
     serverId,
     linkspanIdentity,
     serverAccess,
