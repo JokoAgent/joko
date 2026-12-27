@@ -114,7 +114,7 @@ async function fixture(options: {
   const connections = new ConnectionManager(store), challenge = connections.issuePairing("Room owner"), paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Room owner" });
   const config = { publicOrigin: host.options.origin, allowInsecureLoopback: true, allowInsecureLan: false, corsOrigins: [], webDirectory: join(root, "no-web"), dataDirectory: root };
   f.server = await createPublicServer({ serverId, config, store, connections, artifacts, blobTransfers: {}, artifactRepository: {}, workspaces,
-    workspaceChanges: {}, scheduler: {}, adapters: [adapter], browserActivity: [], sessionHost: sessions, partners, partnerNetwork: f.network } as unknown as OrchestratorApplication);
+    workspaceChanges: {}, scheduler: {}, adapters: [adapter], browserActivity: [], sessionHost: sessions, partners, partnerStore: profiles, partnerNetwork: f.network } as unknown as OrchestratorApplication);
   f.server.log.level = "silent";
   const baseUrl = await f.server.listen({ host: "127.0.0.1", port: 0 }); host.options.origin = baseUrl; config.publicOrigin = baseUrl;
   const retireTransport = attachTestLinkspanTransport(f.server.server, baseUrl, endpointIdentity);
@@ -263,9 +263,22 @@ describe("Built-in conversation authority and execution", () => {
     expect(visible).toHaveLength(5);
     expect(visible).toEqual(expect.arrayContaining([child, second, third]));
     expect(visible).not.toContain(fourth);
+    const transport = createConnectTransport({ baseUrl: f.baseUrl, httpVersion: "1.1", interceptors: [next => request => {
+      request.header.set("authorization", `Bearer ${f.paired.authKey}`); return next(request);
+    }] });
+    const sessions = createClient(contract.SessionService, transport);
+    const origin = async (sessionId: string) => (await sessions.getSession({ sessionId })).session?.listOrigin;
+    expect(await origin(parent.sessionId)).toMatchObject({ groupAssistant: true, createdByTask: false });
+    for (const id of [child, second, third]) {
+      expect(await origin(id)).toMatchObject({ groupAssistant: true, createdByTask: true });
+    }
+    expect(await origin(fourth)).toMatchObject({ groupAssistant: false, createdByTask: true });
+    const snapshot = (await createClient(contract.EventService, transport).getSnapshot({})).snapshot!;
+    expect(snapshot.sessions.find(task => task.sessionId === third)?.listOrigin).toEqual(await origin(third));
     expect(f.network.nativeToolAuthorization(second)).toBeUndefined();
     f.store.updateSession(second, { hidden: true });
     expect(await related()).toHaveLength(3);
+    expect(await origin(third)).toMatchObject({ groupAssistant: false, createdByTask: true });
     f.store.updateSession(second, { hidden: false });
     expect(await related()).toHaveLength(5);
     f.store.updateSession(child, { deletedAt: Date.now() });

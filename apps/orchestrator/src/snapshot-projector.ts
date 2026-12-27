@@ -114,6 +114,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveLocalAppToolPolicy?: (session: StoredSession) => SessionMappingContext["localAppToolPolicy"];
   readonly resolveSideChatSourceAllowed?: (sessionId: string) => boolean;
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
+  readonly resolveListOrigin?: (session: StoredSession) => SessionMappingContext["listOrigin"];
   readonly resolvePartnerSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
   readonly resolveOrdinaryViewedAttention?: (session: StoredSession) => boolean | undefined;
@@ -151,6 +152,7 @@ export interface SnapshotProjectorOptions {
 }
 
 export interface SessionProjectionContextOptions {
+  readonly listOrigin?: SessionMappingContext["listOrigin"];
   readonly historyForkSourceAllowed?: boolean;
   readonly historyRewindAllowed?: boolean;
   readonly localAppToolPolicy?: SessionMappingContext["localAppToolPolicy"];
@@ -216,6 +218,7 @@ export function sessionProjectionContext(
     historyRewindAllowed: options.historyRewindAllowed,
     ...(options.localAppToolPolicy === undefined ? {} : { localAppToolPolicy: options.localAppToolPolicy }),
     taskSource: readSessionTaskSource(store, session.descriptor.id),
+    listOrigin: options.listOrigin,
     ...(messagingOrigin ? { messagingOrigin: true } : {}),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     ...(isCollaborationWorkerSession(store, session.descriptor.id) ? { collaborationWorker: true } : {}),
@@ -708,6 +711,7 @@ export class SnapshotProjector {
         historyRewindAllowed: this.options.resolveHistoryRewindAllowed?.(session),
         localAppToolPolicy: this.options.resolveLocalAppToolPolicy?.(session),
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
+        listOrigin: this.options.resolveListOrigin?.(session),
         partnerSnoozeAllowed: this.options.resolvePartnerSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         ordinaryViewedAttention: this.options.resolveOrdinaryViewedAttention?.(session),

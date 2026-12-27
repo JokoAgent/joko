@@ -119,7 +119,7 @@ import {
 import { parseCurrentResourceUsageEventPayload } from "./resource-usage-shape.js";
 import { parseCurrentTaskTagEventPayload } from "./task-tag-shape.js";
 import { learningIdentity, learningReceipt, learningReceipts, learningSource, mergeLearningReceipts, type PartnerLearningTurnRecord } from "./partner-learning-shape.js";
-import { acquireOperationalWriterLease, configureDatabase, initializeDatabase, SCHEMA_VERSION, SESSION_CREATION_RECEIPTS } from "./schema.js";
+import { acquireOperationalWriterLease, configureDatabase, initializeDatabase, SCHEMA_VERSION, SESSION_CREATION_RECEIPTS, TASK_LIST_CREATION_RECEIPTS } from "./schema.js";
 import {
   projectResourceUsageStream,
   readResourceUsageReport,
@@ -8978,6 +8978,30 @@ export class OperationalStore {
     return row === undefined ? undefined : row["kind"] === "create_partner_session" ? "partner"
       : row["kind"] === "create_collaboration_worker_session" || row["kind"] === "import_portable_session"
         ? "collaboration" : row["kind"] === "create_messaging_session" ? "messaging" : "learning";
+  }
+
+  /** Owner list facts come from the service creation, never a later message
+   * to an existing task. The first accepted input can identify the sender. */
+  taskListCreation(sessionId: string): { readonly groupAssistant: boolean; readonly parent?: string; readonly partnerId?: string } | undefined {
+    this.assertOpen();
+    const id = nonBlank(sessionId, "Session ID");
+    const created = this.database.prepare(`SELECT kind FROM operations
+      WHERE json_extract(response_json, '$.sessionId') = ? AND ${TASK_LIST_CREATION_RECEIPTS}
+      ORDER BY created_at, id LIMIT 1`).get(id) as Row | undefined;
+    if (created === undefined) return undefined;
+    if (created["kind"] === "create_group_assistant_session") return { groupAssistant: true };
+    const source = this.database.prepare(`
+      SELECT json_extract(op.body_json, '$.originSessionId') AS parent,
+             json_extract(op.body_json, '$.taskMessageOrigin.senderPartnerId') AS partner_id
+      FROM queue_items item JOIN operations op ON op.id = item.operation_id
+      WHERE item.session_id = ? AND item.rowid = (SELECT MIN(rowid) FROM queue_items WHERE session_id = ?)
+        AND op.kind = 'service_send_input' AND op.status = 'completed' AND op.connection_id IS NULL
+        AND json_extract(op.body_json, '$.taskMessageOrigin.senderSessionId') = json_extract(op.body_json, '$.originSessionId')
+    `).get(id, id) as Row | undefined;
+    const parent = source?.["parent"], partnerId = source?.["partner_id"];
+    return typeof parent === "string" && parent && parent !== id
+      ? { groupAssistant: false, parent, ...(typeof partnerId === "string" && partnerId ? { partnerId } : {}) }
+      : { groupAssistant: false };
   }
 
   /** Keyset scan. A read-only archive preview never expires or loads a draft body. */

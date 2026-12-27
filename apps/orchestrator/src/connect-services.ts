@@ -298,6 +298,7 @@ import {
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
 import { isCollaborationWorkerSession, sessionPairedWorkerOrigin } from "./paired-worker-binding.js";
+import { taskListOrigin } from "./task-list-origin.js";
 import { incomingPairedWorker, isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import {
   PROVIDER_ACCOUNT_USAGE_CAPABILITY,
@@ -627,6 +628,7 @@ import {
 import type { LocalCodexRuntime, LocalBackendRuntimeSnapshot } from "./local-codex-runtime.js";
 
 export interface ConnectServiceDependencies {
+  readonly resolveListOrigin?: (session: StoredSession) => ReturnType<typeof taskListOrigin>;
   readonly extensionCards?: OrchestratorApplication["extensionCards"];
   readonly hostedAgentSources?: OrchestratorApplication["hostedAgentSources"];
   readonly taskShares?: TaskShareStore;
@@ -1502,6 +1504,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     application.registerServiceCleanup?.(() => remoteDesktopCoordinator.close());
   }
   const dependencies: ConnectServiceDependencies = {
+    resolveListOrigin: session => taskListOrigin(application.store, application.partnerStore, application.partnerSessionTasks, session),
     extensionCards: application.extensionCards,
     ...(application.taskSharingHome === undefined ? {} : { taskShares: new TaskShareStore(application.store) }),
     connections: application.connections,
@@ -2219,6 +2222,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveHistoryRewindAllowed: session => dependencies.sessionHost.historyRewindAllowed?.(session) === true,
         resolveLocalAppToolPolicy: session => dependencies.sessionHost.localAppToolPolicy?.(session.descriptor.id),
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
+        resolveListOrigin: dependencies.resolveListOrigin,
         resolvePartnerSnoozeAllowed: session => dependencies.sessionHost.canSnoozePartnerConversation?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveOrdinaryViewedAttention: session => dependencies.sessionHost.canReplayViewedTaskAttention?.(session),
@@ -9645,6 +9649,7 @@ function eventContext(
     : undefined;
   const sessionContext = item.payload.type === "session_changed" && session !== undefined
     ? sessionProjectionContext(store, session, {
+        listOrigin: sharedTask ? undefined : dependencies.resolveListOrigin?.(session),
         sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
         historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         historyRewindAllowed: sharedTask ? undefined : dependencies.sessionHost.historyRewindAllowed?.(session) === true,
@@ -9827,11 +9832,12 @@ function placementPlanOrThrow(input: {
 }
 
 export function mapSession(
-  dependencies: Pick<ConnectServiceDependencies, "store" | "sessionHost" | "resolveSessionContextDefaults">,
+  dependencies: Pick<ConnectServiceDependencies, "store" | "sessionHost" | "resolveSessionContextDefaults" | "resolveListOrigin">,
   session: StoredSession
 ): contract.Session {
   const sessionActiveRun = activeRun(dependencies.store, session.descriptor.id);
   return toProtoSession(session, sessionProjectionContext(dependencies.store, session, {
+    listOrigin: dependencies.resolveListOrigin?.(session),
     sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
     historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
     historyRewindAllowed: dependencies.sessionHost.historyRewindAllowed?.(session) === true,

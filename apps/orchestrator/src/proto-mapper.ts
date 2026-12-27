@@ -391,6 +391,7 @@ export interface RunMappingContext {
 }
 
 export interface SessionMappingContext {
+  readonly listOrigin?: import("./task-list-origin.js").TaskListOrigin;
   readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
   readonly messagingOrigin?: boolean;
   readonly pairedWorkerOrigin?: { readonly source?: import("./paired-worker-binding.js").WorkerSourceLabels; readonly released: boolean };
@@ -721,7 +722,13 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
   );
   return message<ProtoSession>("joko.v1.Session", {
     taskSource: context.taskSource && message<contract.SessionTaskSource>("joko.v1.SessionTaskSource", context.taskSource),
-    messagingOrigin: context.messagingOrigin,
+    messagingOrigin: context.messagingOrigin || context.listOrigin?.partnerChannel || undefined,
+    listOrigin: context.listOrigin && message<contract.SessionListOrigin>("joko.v1.SessionListOrigin", {
+      createdByTask: context.listOrigin.createdByTask,
+      partnerId: context.listOrigin.partnerId,
+      groupAssistant: context.listOrigin.groupAssistant,
+      partnerRoutine: context.listOrigin.partnerRoutine
+    }),
     sideChatSourceAllowed: context.sideChatSourceAllowed,
     historyForkSourceAllowed: context.historyForkSourceAllowed,
     historyRewindAllowed: context.historyRewindAllowed,

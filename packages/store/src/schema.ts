@@ -3275,7 +3275,16 @@ CREATE TABLE session_worktree_reservations (
   activation_operation_id TEXT UNIQUE REFERENCES operations(id)
 ) STRICT;
 `;
-export const BASELINE_SCHEMA = schemaBeforeReservations + worktreeReservationSchema;
+const schemaBeforeTaskListOrigins = schemaBeforeReservations + worktreeReservationSchema;
+export const TASK_LIST_CREATION_RECEIPTS = `status = 'completed' AND connection_id IS NULL
+  AND ((kind = 'create_session_handoff' AND json_extract(body_json, '$.serviceKind') = 'session_handoff')
+    OR (kind = 'create_group_assistant_session' AND json_extract(body_json, '$.serviceKind') = 'group_assistant'))`;
+const taskListOriginSchema = `
+CREATE INDEX operations_task_list_creation_idx
+  ON operations(json_extract(response_json, '$.sessionId'), created_at, id)
+  WHERE ${TASK_LIST_CREATION_RECEIPTS};
+`;
+export const BASELINE_SCHEMA = schemaBeforeTaskListOrigins + taskListOriginSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3289,7 +3298,8 @@ export const additiveSchemaBaselines = Object.freeze({
   beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins),
   beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup),
   beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles),
-  beforeWorktreeReservations: baselineId(schemaBeforeReservations)
+  beforeWorktreeReservations: baselineId(schemaBeforeReservations),
+  beforeTaskListOrigins: baselineId(schemaBeforeTaskListOrigins)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3417,7 +3427,8 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
     const previous = row?.["baseline_id"];
-    const hasProfiles = previous === additiveSchemaBaselines.beforeWorktreeReservations;
+    const hasReservations = previous === additiveSchemaBaselines.beforeTaskListOrigins;
+    const hasProfiles = hasReservations || previous === additiveSchemaBaselines.beforeWorktreeReservations;
     const hasSessionLookup = hasProfiles || previous === additiveSchemaBaselines.beforeSparseProfiles;
     const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts
       ? composerDraftSchema + memoryRepositorySchema + newComposerSchema + messagingNotificationOriginsSchema
@@ -3432,7 +3443,7 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
       database.exec("BEGIN IMMEDIATE");
       try {
         database.exec(upgrade + (hasSessionLookup ? "" : sessionCreationLookupSchema)
-          + (hasProfiles ? "" : worktreeSparseProfilesSchema) + worktreeReservationSchema);
+          + (hasProfiles ? "" : worktreeSparseProfilesSchema) + (hasReservations ? "" : worktreeReservationSchema) + taskListOriginSchema);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");

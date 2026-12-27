@@ -72,13 +72,39 @@ describe("OperationalStore", () => {
   });
 
   it.each([
+    ["service-created child", "create_session_handoff", "session_handoff", "parent", { groupAssistant: false, parent: "parent", partnerId: "creator" }],
+    ["unrelated later message", "create_session", "", "parent", undefined],
+    ["plugin-created task", "create_session_handoff", "extension", "parent", undefined],
+    ["mismatched author", "create_session_handoff", "session_handoff", "another", { groupAssistant: false }],
+    ["assistant conversation", "create_group_assistant_session", "group_assistant", "parent", { groupAssistant: true }]
+  ] as const)("reads the task list origin for a %s from the original service receipts after restart",
+    (_scenario, kind, serviceKind, senderSessionId, expected) => {
+      const fixture = createFixture(), { store } = fixture;
+      store.runOperation({ id: "created", kind, body: { serviceKind } }, () => ({ sessionId: "session-1" }));
+      store.createAttempt({ id: "initial-attempt", runId: "run-1", ordinal: 1, generation: 0, startedAt: 3 });
+      store.runOperation({ id: "admitted", kind: "service_send_input", body: { originSessionId: "parent",
+        taskMessageOrigin: { senderSessionId, senderPartnerId: "creator" } } }, owner => {
+        owner.enqueueQueueItem({ id: "first", sessionId: "session-1", runId: "run-1", attemptId: "initial-attempt",
+          operationId: "admitted", disposition: "prompt", body: fixture.prompt });
+        return {};
+      });
+      expect(store.taskListCreation("session-1")).toEqual(expected);
+      expect(store.taskListCreation("other")).toBeUndefined();
+      const file = store.filePath;
+      store.close();
+      fixture.replaceStore(new OperationalStore(file));
+      expect(fixture.store.taskListCreation("session-1")).toEqual(expected);
+    });
+
+  it.each([
     ["before composer drafts", additiveSchemaBaselines.beforeComposerDrafts, false, false, false, false],
     ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false, false, false],
     ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true, false, false],
     ["with new composer drafts", additiveSchemaBaselines.beforeMessagingNotificationOrigins, true, true, true, false],
     ["with messaging receipts", additiveSchemaBaselines.beforeSessionCreationLookup, true, true, true, true],
     ["with task lookup", additiveSchemaBaselines.beforeSparseProfiles, true, true, true, true],
-    ["with sparse profiles", additiveSchemaBaselines.beforeWorktreeReservations, true, true, true, true]
+    ["with sparse profiles", additiveSchemaBaselines.beforeWorktreeReservations, true, true, true, true],
+    ["with worktree reservations", additiveSchemaBaselines.beforeTaskListOrigins, true, true, true, true]
   ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer, hasMessagingReceipts) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
@@ -87,8 +113,9 @@ describe("OperationalStore", () => {
     const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
     f.store.close();
     const old = new DatabaseSync(file);
-    old.exec("DROP TABLE session_worktree_reservations");
-    if (baseline !== additiveSchemaBaselines.beforeWorktreeReservations) {
+    old.exec("DROP INDEX operations_task_list_creation_idx");
+    if (baseline !== additiveSchemaBaselines.beforeTaskListOrigins) old.exec("DROP TABLE session_worktree_reservations");
+    if (baseline !== additiveSchemaBaselines.beforeTaskListOrigins && baseline !== additiveSchemaBaselines.beforeWorktreeReservations) {
       old.exec("DROP TABLE session_worktree_sparse_profiles");
       if (baseline !== additiveSchemaBaselines.beforeSparseProfiles) old.exec("DROP INDEX operations_session_creation_idx");
     }

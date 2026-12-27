@@ -462,6 +462,17 @@ message Session {
   // Owner-only deadline for grouping this task with its imminent timed follow-up.
   // Expiry only changes the presentation. It does not mark a run read or schedule a turn.
   google.protobuf.Timestamp inbox_auto_run_hold_until = 50;
+  // List filters only. Not a grant, workspace link, or participant identity.
+  SessionListOrigin list_origin = 51;
+}
+
+// Owner-only creation facts. Older services may omit them. No parent task,
+// group, private conversation, message or workspace identifiers are included.
+message SessionListOrigin {
+  bool created_by_task = 1;
+  optional string partner_id = 2;
+  bool group_assistant = 3;
+  bool partner_routine = 4;
 }
 
 message SessionInboxCompletion {

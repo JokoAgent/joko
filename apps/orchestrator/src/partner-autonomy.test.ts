@@ -1,3 +1,4 @@
+import { taskListOrigin } from "./task-list-origin.js";
 import { incomingScope, sessionBindingKey } from "./paired-worker-binding.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -101,6 +102,30 @@ describe("Partner task observation", () => {
     const task = f.store.getSession("review-51");
     f.store.updateSession("review-51", { title: "Replaced title" }, task.revision);
     expect(() => f.autonomy.glance(f.partner.id, first.snapshotToken, first.nextOffset)).toThrow("expired");
+  });
+
+  it("projects the original Partner home, explicit task creator, routine and channel independently of display names", async () => {
+    const f = await fixture();
+    const id = f.task("independent").id;
+    const session = f.store.getSession(id);
+    const origin = () => taskListOrigin(f.store, f.profiles, f.autonomy.options.tasks, session);
+    expect(origin()).toEqual({ partnerId: f.partner.id, createdByTask: false, groupAssistant: false,
+      partnerChannel: false, partnerRoutine: false });
+    expect(taskListOrigin(f.store, f.profiles, undefined, f.store.getSession(f.session.id))).toMatchObject({
+      partnerId: f.partner.id, createdByTask: false });
+    const creator = vi.spyOn(f.autonomy.options.tasks, "creatorForSession").mockReturnValueOnce("original");
+    expect(origin()).toMatchObject({ partnerId: "original", createdByTask: true });
+    creator.mockRestore();
+    const link = f.profiles.getSessionLink(f.session.id)!;
+    const scoped = vi.spyOn(f.profiles, "getSessionLink");
+    scoped.mockReturnValueOnce({ ...link, sessionId: id, role: "routine" });
+    expect(origin()).toMatchObject({ partnerId: f.partner.id, partnerRoutine: true, partnerChannel: false });
+    scoped.mockReturnValueOnce({ ...link, sessionId: id, role: "channel" });
+    expect(origin()).toMatchObject({ partnerId: f.partner.id, partnerRoutine: false, partnerChannel: true });
+    scoped.mockRestore();
+    f.store.setSetting("service", id, sessionBindingKey, id);
+    f.store.setSetting("service", incomingScope, id, { sessionId: id, state: "released" });
+    expect(origin()).toBeUndefined();
   });
 
   it("drops active and released paired Workers from the Partner home and invalidates their older observation", async () => {

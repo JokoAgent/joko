@@ -325,9 +325,13 @@ it("omits the execution computer's private Lead origin and owner dialogue rewind
   f.store.setSetting("service", "session", "paired-worker-execution-v1", "worker");
   f.store.setSetting("service", "paired-worker-executions-v1", "worker", { sessionId: "session", state: "ready",
     open: { workerId: "worker" }, source: { deviceName: "Original computer", leadTitle: "Private Lead task" } });
-  const deps = { store: f.store, connections: { pairingEnabled: false }, sessionHost: { sideChatSourceAllowed: () => false,
+  const deps = { store: f.store, connections: { pairingEnabled: false },
+    resolveListOrigin: () => ({ createdByTask: true, partnerId: "private-creator", groupAssistant: false,
+      partnerRoutine: false, partnerChannel: false }),
+    sessionHost: { sideChatSourceAllowed: () => false,
     historyRewindAllowed: () => true, sharedTaskModelOptions: () => [], getSessionRuntimeControl: () => ({}) } } as unknown as ConnectServiceDependencies;
   expect(mapSession(deps, f.store.getSession("session")).historyRewindAllowed).toBe(true);
+  expect(mapSession(deps, f.store.getSession("session")).listOrigin?.partnerId).toBe("private-creator");
   expect(mapSession(deps, f.store.getSession("session")).pairedWorkerOrigin?.source?.leadTitle).toBe("Private Lead task");
   const reads = new TaskSharingReads(deps, () => 3n);
   const event = f.store.appendEvent({ id: "worker-origin", sessionId: "session", targetId: "target", backendId: "backend",
@@ -338,6 +342,7 @@ it("omits the execution computer's private Lead origin and owner dialogue rewind
     expect(projected.value.session?.sessionId).toBe("session");
     expect(projected.value.session?.pairedWorkerOrigin).toBeUndefined();
     expect(projected.value.session?.historyRewindAllowed).toBeUndefined();
+    expect(projected.value.session?.listOrigin).toBeUndefined();
   }
   const raw = await reads.read(lease, contract.TaskShareMethod.GET_SESSION, toBinary(contract.GetSessionRequestSchema,
     create(contract.GetSessionRequestSchema, { sessionId: "session" })), signal());
@@ -345,11 +350,16 @@ it("omits the execution computer's private Lead origin and owner dialogue rewind
   expect(shared?.sessionId).toBe("session");
   expect(shared?.pairedWorkerOrigin).toBeUndefined();
   expect(shared?.historyRewindAllowed).toBeUndefined();
+  expect(shared?.listOrigin).toBeUndefined();
   const snapshot = await reads.snapshot(lease, signal());
   expect(snapshot.sessions[0]?.historyRewindAllowed).toBeUndefined();
+  expect(snapshot.sessions[0]?.listOrigin).toBeUndefined();
   for (const event of snapshot.timeline) {
     const kind = event.payload?.kind;
-    if (kind?.case === "sessionChanged") expect(kind.value.session?.historyRewindAllowed).toBeUndefined();
+    if (kind?.case === "sessionChanged") {
+      expect(kind.value.session?.historyRewindAllowed).toBeUndefined();
+      expect(kind.value.session?.listOrigin).toBeUndefined();
+    }
   }
 });
 it("replays only an exact durable member receipt and denies it immediately after removal", async () => {
