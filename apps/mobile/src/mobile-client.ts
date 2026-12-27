@@ -14551,6 +14551,62 @@ export class MobileClient {
       && item.version?.revision !== undefined && item.version.generation === session.nativeBinding?.runtimeGeneration);
   }
 
+  taskPluginContinuationTransport() {
+    const read = this.network.getTaskPluginContinuation, credential = this.#credential, task = this.#taskAuthorityKey();
+    const { owner, detail } = this.#state, session = this.#selectedSession(), generation = session?.nativeBinding?.runtimeGeneration;
+    if (!read || this.#joinedTask || !credential || !task || !detail || !owner?.settings?.taskModelGroupsAvailable
+      || !session || session.archived || ![SessionState.IDLE, SessionState.ERROR].includes(session.state) || !generation) return undefined;
+    const model = owner.models.find(row => row.backendId === session.backendId && row.key?.providerId === session.model?.model?.providerId
+      && row.key?.modelId === session.model?.model?.modelId);
+    if (!model?.key || model.source?.nativeAdapterKind !== "plugin-acp" || model.source.kind === ModelSourceKind.SHARE) return undefined;
+    const queue = detail.queueItems.filter(item => item.sessionId === session.sessionId);
+    if (queue.some(item => [QueueItemState.ACCEPTED, QueueItemState.DISPATCHING,
+      QueueItemState.BACKEND_ACCEPTED, QueueItemState.DISPATCH_UNKNOWN].includes(item.state))) return undefined;
+    // Queue positions can change when an owner reorders unsent inputs.
+    // Only the most recently accepted input can own a continuation.
+    const last = queue.reduce<QueueItem | undefined>((latest, item) => {
+      if (!latest) return item;
+      const difference = (item.acceptedAt ? timestampMs(item.acceptedAt) : 0) - (latest.acceptedAt ? timestampMs(latest.acceptedAt) : 0);
+      return difference > 0 || !difference && item.ordinal > latest.ordinal ? item : latest;
+    }, undefined);
+    if (!last?.runId || last.state !== QueueItemState.FAILED || last.sourceKind !== QueueSourceKind.UI || last.sharedTaskAuthor
+      || last.deliveryMode !== QueueDeliveryMode.PROMPT || last.backendId !== session.backendId || last.targetId !== session.targetId
+      || last.version?.generation !== generation || !last.version.revision) return undefined;
+    const run = detail.runs.find(row => row.runId === last.runId && row.sessionId === session.sessionId
+      && row.state === RunState.FAILED && row.sourceQueueItemId === last.queueItemId && row.version?.generation === generation);
+    if (!run) return undefined;
+    const ownerKey = JSON.stringify([task, last.queueItemId, last.runId, entityVersionKey(last.version), entityVersionKey(run.version)]);
+    return { ownerKey, read: async (signal: AbortSignal) => {
+      const current = () => !signal.aborted && this.#credential === credential && this.taskPluginContinuationTransport()?.ownerKey === ownerKey;
+      if (!current()) return undefined;
+      const offer = await read(credential, session.sessionId, generation, run.runId, signal);
+      const selected = offer?.selected, destination = selected?.source;
+      if (!current() || !offer?.pluginFromMemberKey || offer.sessionId !== session.sessionId || offer.sessionGeneration !== generation
+        || offer.failedRunId !== run.runId || !selected?.available || !destination?.sourceKey || !destination.backendId || !destination.providerId
+        || destination.modelId !== model.key!.modelId || destination.sourceKey === offer.pluginFromMemberKey) return undefined;
+      const label = [selected.modelName, selected.providerName, selected.computerName].filter(Boolean).join(" · ");
+      if (!label) return undefined;
+      let submitted = false;
+      return { label, confirm: async () => {
+        if (submitted || !current()) return false;
+        this.#assertNoPendingRuntimeControl(session.sessionId);
+        const action = this.#claimMutation();
+        submitted = true;
+        try {
+          // The server owns the continuation. This operation must never be
+          // followed by a local Retry or a second copy of the user's draft.
+          const result = await this.#submitTerminal(create(OperationMutationSchema, {
+            preconditions: [this.#sessionRuntimePrecondition(session)],
+            payload: { case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, {
+              sessionId: session.sessionId, expectedRuntimeGeneration: offer.expectedRuntimeGeneration, taskModelGroupSwitch: offer
+            }) }
+          }), { kind: "session-model", sessionId: session.sessionId });
+          return result.accepted && result.definitive;
+        } finally { this.#releaseMutation(action); }
+      } };
+    } };
+  }
+
   /** Stable page-local owner occurrence; excludes normal entity revision advancement. */
   taskPresentationOwnerKey(allowOffline = false): string | undefined {
     if (this.#joinedTask) return this.#taskAuthorityKey();

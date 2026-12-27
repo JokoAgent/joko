@@ -257,6 +257,8 @@ export interface MobileNetwork {
   providerAccountResets?(credential: PairedCredential, ownerKey: string, newId: () => string, assertCurrent: (backendId: string, providerId: string) => void): import("@joko/contracts").ProviderAccountResetApi;
   getTaskProviderGroupRebalance?(credential: PairedCredential, sessionId: string, generation: bigint,
     signal: AbortSignal): Promise<ProviderGroupRebalanceSuggestion | undefined>;
+  getTaskPluginContinuation?(credential: PairedCredential, sessionId: string, generation: bigint, failedRunId: string,
+    signal: AbortSignal): Promise<import("@joko/contracts").TaskModelGroupSwitch | undefined>;
   objectiveRpc?(credential: PairedCredential, sessionId: string, generation: bigint,
     assertCurrent: (signal: AbortSignal) => void): MobileObjectiveRpc;
   getServiceOperation?(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation | undefined>;
@@ -1966,6 +1968,13 @@ export const mobileNetwork: MobileNetwork = {
   async getTaskProviderGroupRebalance(credential, sessionId, generation, signal) {
     const result = await createClient(ProviderGroupService, credentialTransport(credential)).getTaskProviderGroupRebalance({ sessionId, generation }, options(signal));
     signal.throwIfAborted(); return result.suggestion;
+  },
+  async getTaskPluginContinuation(credential, sessionId, sessionGeneration, failedRunId, signal) {
+    signal.throwIfAborted();
+    const result = await createClient(ProviderGroupService, credentialTransport(credential)).getTaskModelGroupSwitch({
+      sessionId, sessionGeneration, failedRunId, supportsPluginContinuation: true
+    }, options(signal));
+    signal.throwIfAborted(); return result.offer;
   },
   async getProviderUsage(credential, backendId, providerId, signal) {
     signal?.throwIfAborted();

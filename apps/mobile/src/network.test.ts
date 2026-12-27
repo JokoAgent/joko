@@ -1,4 +1,5 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { GetTaskModelGroupSwitchRequestSchema, GetTaskModelGroupSwitchResponseSchema } from "@joko/contracts";
 import { ProbeTargetWorktreeRequestSchema, ProbeTargetWorktreeResponseSchema, WorktreeEligibility } from "@joko/contracts";
 import { ListTaskModelGroupsResponseSchema, PreviewTaskModelGroupRequestSchema, PreviewTaskModelGroupResponseSchema } from "@joko/contracts";
 import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
@@ -222,6 +223,29 @@ describe("Mobile account usage network", () => {
       expect(calls).toEqual([1, 7]);
     } finally { fetcher.mockRestore(); }
   });
+  it("opts into plugin group continuation only for the authenticated task generation and failed run", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server", deviceId: "phone", connectionId: "connection",
+      origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("https://node.example/joko.v1.ProviderGroupService/GetTaskModelGroupSwitch");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-only");
+      expect(fromBinary(GetTaskModelGroupSwitchRequestSchema, new Uint8Array(init?.body as Uint8Array))).toMatchObject({
+        sessionId: "task", sessionGeneration: 8n, failedRunId: "failed", supportsPluginContinuation: true
+      });
+      return new Response(toBinary(GetTaskModelGroupSwitchResponseSchema, create(GetTaskModelGroupSwitchResponseSchema, {
+        offer: { pluginFromMemberKey: "from", selected: { source: { sourceKey: "to" } } }
+      })), { headers: { "content-type": "application/proto" } });
+    });
+    try {
+      const request = new AbortController();
+      await expect(mobileNetwork.getTaskPluginContinuation!(credential, "task", 8n, "failed", request.signal))
+        .resolves.toMatchObject({ pluginFromMemberKey: "from", selected: { source: { sourceKey: "to" } } });
+      request.abort();
+      await expect(mobileNetwork.getTaskPluginContinuation!(credential, "task", 8n, "failed", request.signal)).rejects.toThrow();
+      expect(fetcher).toHaveBeenCalledOnce();
+    } finally { fetcher.mockRestore(); }
+  });
+
   it("reads the exact generated Backend Provider route and rejects foreign account snapshots", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server", deviceId: "phone", connectionId: "connection",
       origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };

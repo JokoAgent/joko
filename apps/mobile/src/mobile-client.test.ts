@@ -1,4 +1,5 @@
 import { clone, create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { TaskModelGroupSwitchSchema } from "@joko/contracts";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -15627,6 +15628,47 @@ describe("native current-task runtime controls", () => {
     app.setForeground(false);
     await expect(favorite.save(group, false)).rejects.toThrow("changed");
     expect(network.submit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["confirm", "stale", "owner-left", "new-input", "reordered"] as const)("keeps plugin group continuation on the exact stopped owner task (%s)", async mode => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const base = runtimeControlProjection();
+    const owner = create(SnapshotSchema, { ...base, settings: { ...base.settings!, taskModelGroupsAvailable: true },
+      models: [{ ...runtimeModels[0]!, source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nativeAdapterKind: "plugin-acp", displayName: "Work" }) }] });
+    const stopped = create(QueueItemSchema, { ...queueTwo, runId: "failed", state: QueueItemState.FAILED, acceptedAt: create(TimestampSchema, { seconds: 4n }),
+      version: create(EntityVersionSchema, { generation: 8n, revision: { value: 34n } }) });
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    network.readSession = vi.fn(async () => create(SnapshotSchema, { ...runtimeControlProjection(runtimeSession, true),
+      queueItems: [stopped, ...(mode === "new-input" ? [queueOne] : []), ...(mode === "reordered"
+        ? [{ ...queueOne, state: QueueItemState.COMPLETED, acceptedAt: create(TimestampSchema, { seconds: 5n }) }] : [])],
+      runs: [create(RunSchema, { sessionId: "session", runId: "failed",
+        sourceQueueItemId: stopped.queueItemId, state: RunState.FAILED, version: { generation: 8n, revision: { value: 35n } } })] }));
+    const offer = create(TaskModelGroupSwitchSchema, { sessionId: "session", sessionGeneration: 8n,
+      failedRunId: mode === "stale" ? "older" : "failed", expectedRuntimeGeneration: 27n, configRevision: 4n,
+      pluginFromMemberKey: "from", selected: { available: true, modelName: "Model", providerName: "Engine", computerName: "Studio",
+        source: { sourceKey: "to", backendId: "another-backend", providerId: "alpha", modelId: "a" } } });
+    network.getTaskPluginContinuation = vi.fn(async () => offer);
+    const app = client(network, saved.storage); await app.start();
+    const transport = app.taskPluginContinuationTransport();
+    if (mode === "new-input" || mode === "reordered") {
+      expect(transport).toBeUndefined(); expect(network.getTaskPluginContinuation).not.toHaveBeenCalled(); return;
+    }
+    expect(transport).toBeDefined();
+    const choice = await transport!.read(new AbortController().signal);
+    expect(network.submit).not.toHaveBeenCalled();
+    if (mode === "stale") { expect(choice).toBeUndefined(); return; }
+    expect(choice?.label).toBe("Model · Engine · Studio");
+    if (mode === "owner-left") {
+      app.setForeground(false);
+      expect(await choice!.confirm()).toBe(false); expect(network.submit).not.toHaveBeenCalled(); return;
+    }
+    await expect(choice!.confirm()).resolves.toBe(true);
+    expect(saved.storage.savePending).toHaveBeenCalledBefore(network.submit as ReturnType<typeof vi.fn>);
+    expect(vi.mocked(network.submit).mock.calls[0]?.[2]).toMatchObject({
+      preconditions: [{ entity: { id: "session" }, expectedGeneration: 8n }],
+      payload: { case: "setSessionRuntime", value: { expectedRuntimeGeneration: 27n, taskModelGroupSwitch: offer } }
+    });
+    expect(await choice!.confirm()).toBe(false); expect(network.submit).toHaveBeenCalledOnce();
   });
 
   it("changes an exact remote model source using runtime-control generation rather than the native Session generation", async () => {

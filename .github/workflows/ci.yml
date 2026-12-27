@@ -506,6 +506,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-sharing-service.test.ts src/provider-sharing-transport.test.ts src/service-lifecycle.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts src/extension-engine-accounts.test.ts -t 'plugin group continuation|source through native admission'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskModelGroupSwitchAction.test.tsx src/components/ErrorTailBanner.usage-limit.test.tsx src/components/error-tail-behavior.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/network.test.ts src/MobilePluginGroupContinuation.test.tsx -t 'plugin group continuation|changes an exact remote model source'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts src/task-sharing-home.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskSharingSession.test.tsx src/gateway.task-sharing.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/QueueStrip.test.tsx src/components/Timeline.viewport.test.tsx -t 'the Host participant'

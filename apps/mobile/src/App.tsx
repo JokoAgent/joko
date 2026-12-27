@@ -291,6 +291,7 @@ import { MobileInputHandoffTasks } from "./MobileInputHandoffTasks";
 import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
+import { MobilePluginGroupContinuation } from "./MobilePluginGroupContinuation";
 import { MobileNewTaskWorktree } from "./MobileNewTaskWorktree";
 import type { MobileNativeSessionBrowser } from "./mobile-native-attach";
 import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
@@ -5890,6 +5891,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const queueItems = client.taskQueueItems();
   const queueSteerRunId = client.taskQueueSteerRunId();
   const retryableQueueItems = workerReadOnly ? [] : client.taskRetryableQueueItems();
+  const pluginContinuation = workerReadOnly ? undefined : client.taskPluginContinuationTransport?.();
   const sharedQueueResume = state.taskSource?.kind === "joined" ? client.taskSharedQueueResumeControl() : undefined;
   const composerAvailable = state.status === "connected" || client.canQueueTaskInput?.() === true;
   const advertisedQueueCapabilities = client.taskQueueCapabilities();
@@ -9322,6 +9324,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         </View>)}
       </ScrollView>
     </View>}
+    {pluginContinuation && <MobilePluginGroupContinuation key={pluginContinuation.ownerKey} transport={pluginContinuation}
+      disabled={state.busy || voice.busy || queueMutationPending || interactions.length > 0 || queueEdit !== undefined}
+      colors={colors} locale={locale} />}
     {(queueItems.length > 0 || retryableQueueItems.length > 0 || sharedQueueResume !== undefined) && <View ref={queueViewportRef} collapsable={false} style={styles.queueRegion}
       onLayout={() => setImageViewportPulse(value => value + 1)}>
       <View style={sharedQueueResume === undefined ? undefined : styles.actionRow}>

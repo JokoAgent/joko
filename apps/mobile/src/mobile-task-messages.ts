@@ -11,6 +11,8 @@ type MobileTaskMessageRow = readonly [
 
 const mobileTaskMessageRows = [
   ["models.group", "Model group", "模型组", "模型組", "モデルグループ", "모델 그룹"],
+  ["models.pluginContinue", "Switch to {member} and continue", "切换到 {member} 并继续", "切換到 {member} 並繼續", "{member} に切り替えて続ける", "{member}(으)로 전환하여 계속"],
+  ["models.pluginContinueError", "Could not continue on this member. Check the task and available quota.", "无法在这个成员上继续，请检查任务和可用额度。", "無法在這個成員上繼續，請檢查任務和可用額度。", "このメンバーで続行できません。タスクと残りの利用枠を確認してください。", "이 멤버에서 계속할 수 없습니다. 작업과 남은 할당량을 확인하세요."],
   ["models.exact", "Use a specific model", "使用具体模型", "使用指定模型", "個別のモデルを使用", "특정 모델 사용"],
   ["settings.wallpaper", "Wallpaper", "壁纸", "桌布", "壁紙", "배경 화면"],
   ["settings.wallpaperPick", "Choose photo or video", "选择照片或视频", "選擇照片或影片", "写真または動画を選択", "사진 또는 동영상 선택"],
