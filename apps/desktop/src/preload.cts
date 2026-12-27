@@ -389,6 +389,8 @@ if (nativeTaskStatusSupported) {
 const preferredSystemLocale = readPreferredSystemLocale();
 const sessionHistorySupported = mainDocumentOccurrence !== undefined
   && (process.platform === "win32" || process.platform === "linux");
+const awayGuardSupported = mainDocumentOccurrence !== undefined && (process.platform === "darwin"
+  || (process.platform === "linux" && process.argv.includes("--joko-linux-away-guard")));
 const sessionSwipeSupported = mainDocumentOccurrence !== undefined && process.platform === "darwin";
 const attentionBadgeSupported = process.platform === "darwin" || process.platform === "win32"
   || process.platform === "linux";
@@ -425,7 +427,7 @@ const desktopCapabilities = Object.freeze([
   ...(nativeTaskStatusSupported ? ["native.taskStatus" as const] : []),
   ...(process.platform === "darwin" ? ["native.menuBar" as const] : []),
   "power.keepAwake",
-  ...(mainDocumentOccurrence !== undefined && process.platform === "darwin" ? ["away.guard" as const] : []),
+  ...(awayGuardSupported ? ["away.guard" as const] : []),
   ...((process.platform === "win32" || process.platform === "darwin") ? ["window.loginItem" as const] : []),
   "selection.quote.contextMenu",
   "runtime.desktopProcessUsage",
@@ -486,7 +488,7 @@ const desktopApi = Object.freeze({
       return () => { ipcRenderer.removeListener("joko:region-capture:attachment", receive); };
     }
   }) } : {}),
-  ...(mainDocumentOccurrence !== undefined && process.platform === "darwin" ? { awayGuard: Object.freeze({
+  ...(awayGuardSupported ? { awayGuard: Object.freeze({
     get: (): Promise<{
       readonly available: boolean;
       readonly enabled: boolean;
@@ -497,12 +499,14 @@ const desktopApi = Object.freeze({
       readonly backgroundFailure?: "permission" | "unavailable";
     }> => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardGet),
     setEnabled: (enabled: boolean) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetEnabled, enabled),
-    setAppearance: (appearance: "default" | "black") => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetAppearance, appearance),
     setDelay: (delaySeconds: 30 | 60 | 120 | 300 | null) => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetDelay, delaySeconds),
-    preview: (): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }> =>
-      ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardPreview),
-    configureShortcut: (accelerator: string | null): Promise<boolean> =>
-      ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardShortcutConfigure, mainDocumentOccurrence, accelerator).then(parseDesktopBoolean),
+    ...(process.platform === "darwin" ? {
+      setAppearance: (appearance: "default" | "black") => ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardSetAppearance, appearance),
+      preview: (): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }> =>
+        ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardPreview),
+      configureShortcut: (accelerator: string | null): Promise<boolean> =>
+        ipcRenderer.invoke(DESKTOP_CHANNELS.awayGuardShortcutConfigure, mainDocumentOccurrence, accelerator).then(parseDesktopBoolean),
+    } : {}),
     onChanged: (listener: (state: {
       readonly available: boolean;
       readonly enabled: boolean;

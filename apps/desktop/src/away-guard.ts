@@ -24,6 +24,31 @@ export interface AwayGuardState {
   readonly backgroundFailure?: AwayGuardFailure;
 }
 
+export interface AwayGuardStoredSettings {
+  readonly appearance?: AwayGuardAppearance;
+  readonly enabled: boolean;
+  readonly delaySeconds: AwayGuardDelaySeconds | null;
+}
+
+export function parseAwayGuardSettings(raw: unknown): AwayGuardStoredSettings {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { enabled: false, delaySeconds: null };
+  }
+  const record = raw as Record<string, unknown>;
+  if (typeof record["enabled"] === "boolean") {
+    const delay = isAwayGuardDelaySeconds(record["delaySeconds"]) ? record["delaySeconds"] : null;
+    const appearance = record["appearance"];
+    return { enabled: record["enabled"], delaySeconds: delay, ...(isAwayGuardAppearance(appearance) ? { appearance } : {}) };
+  }
+  // Backward compatibility with legacy mac-screen-guard `{ idleDelay }` records
+  if ("idleDelay" in record) {
+    const legacy = record["idleDelay"];
+    if (legacy === "system") return { enabled: true, delaySeconds: null };
+    if (isAwayGuardDelaySeconds(legacy)) return { enabled: true, delaySeconds: legacy };
+  }
+  return { enabled: false, delaySeconds: null };
+}
+
 export type AwayGuardPreviewResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: AwayGuardFailure | "checkFailed" };

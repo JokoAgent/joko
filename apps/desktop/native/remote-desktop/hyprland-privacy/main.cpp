@@ -1,9 +1,11 @@
 #include "gate.hpp"
 #include "privacy-artwork.hpp"
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <dlfcn.h>
 #include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/managers/SessionLockManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/pointer/PointerManager.hpp>
@@ -13,6 +15,8 @@
 #include <hyprland/src/state/MonitorState.hpp>
 #include <json-c/json.h>
 #include <linux/input-event-codes.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace Render;
@@ -28,9 +32,29 @@ static std::string stringValue(json_object *value) {
 }
 static HANDLE owner;
 static PrivacyGate gate;
+static pid_t locker = -1;
+static PrivacyGate::Clock::time_point retryLockAt;
+static void reapLocker() {
+  if (locker <= 0) return;
+  const auto status = waitpid(locker, nullptr, WNOHANG);
+  if (status > 0 || (status < 0 && errno == ECHILD)) locker = -1;
+}
+static void requestSessionLock() {
+  reapLocker();
+  auto now = PrivacyGate::Clock::now();
+  if (locker > 0 || now < retryLockAt || g_pSessionLockManager->isSessionLocked()) return;
+  retryLockAt = now + std::chrono::seconds(2);
+  const bool omarchy = access("/usr/bin/omarchy-shell", X_OK) == 0;
+  const char *path = omarchy ? "/usr/bin/omarchy-shell" : "/usr/bin/loginctl";
+  const char *arguments[] = {path, omarchy ? "lock" : "lock-session", omarchy ? "lock" : nullptr, nullptr};
+  pid_t child;
+  if (posix_spawn(&child, path, nullptr, nullptr, const_cast<char **>(arguments), environ) == 0)
+    locker = child;
+}
 static bool retired = false;
 static bool loading = true;
 static std::string token;
+static std::string lockedToken;
 static std::chrono::steady_clock::time_point heartbeat;
 static wl_event_source *watchdog = nullptr;
 static SP<SHyprCtlCommand> command;
@@ -223,6 +247,7 @@ static void stop() {
 static bool consume(bool physical, unsigned key, bool down, bool trigger) {
   auto old = gate.phase;
   bool result = gate.consume(physical, key, down, trigger);
+  if (gate.needsLock(false)) requestSessionLock();
   if (old != gate.phase)
     damage();
   return result;
@@ -251,6 +276,7 @@ static void clickDialog(PHLMONITOR monitor, Vector2D point) {
   }
 }
 static void touchDown(ITouch::SDownEvent event, Event::SCallbackInfo &info) {
+  gate.observe(event.device && !event.device->isVirtual());
   if (!active()) return;
   info.cancelled = true;
   if (!event.device || event.device->isVirtual()) return;
@@ -304,7 +330,7 @@ static void keyboard(CInputManager *self, const IKeyboard::SKeyEvent &event,
 static void modifiers(CInputManager *self, SP<IKeyboard> keyboard) {
   if (active() &&
       (!keyboard->isVirtual() || (gate.phase != PrivacyGate::Active &&
-                                  gate.phase != PrivacyGate::Pending)))
+                                  (gate.away || gate.phase != PrivacyGate::Pending))))
     return;
   reinterpret_cast<void (*)(CInputManager *, SP<IKeyboard>)>(
       modHook->m_original)(self, keyboard);
@@ -385,6 +411,7 @@ static void axis(CInputManager *self, IPointer::SAxisEvent event,
                                                                  pointer);
 }
 static void motion(CInputManager *self, IPointer::SMotionEvent event) {
+  gate.observe(!event.device || !event.device->isVirtual());
   if (active()) {
     if (!event.device || !event.device->isVirtual()) {
       if (gate.phase == PrivacyGate::Confirming) {
@@ -403,6 +430,7 @@ static void motion(CInputManager *self, IPointer::SMotionEvent event) {
 }
 static void warp(CInputManager *self, IPointer::SMotionAbsoluteEvent event) {
   auto pointer = dynamicPointerCast<IPointer>(event.device);
+  gate.observe(!pointer || !pointer->isVirtual());
   if (active()) {
     if (!pointer || !pointer->isVirtual()) {
       if (gate.phase == PrivacyGate::Confirming && event.device)
@@ -505,8 +533,9 @@ static bool copy(CHyprOpenGLImpl *self, const CBox &box) {
       self->renderTexture(iconTexture, CBox{markX * scale, (copyY + (markHeight - iconSize) / 2) * scale, iconSize * scale, iconSize * scale}, {});
     if (titleTexture)
       self->renderTexture(titleTexture, CBox{(markX + iconSize + 16) * scale, (copyY + (markHeight - titleTexture->m_size.y) / 2) * scale, titleTexture->m_size.x * scale, titleTexture->m_size.y * scale}, {});
-    text(0, portrait ? w / 2 : copyX, copyY + markHeight + 32, portrait);
-    text(1, portrait ? w / 2 : copyX, copyY + markHeight + 100, portrait);
+    const size_t status = gate.away ? 6 : 0;
+    text(status, portrait ? w / 2 : copyX, copyY + markHeight + 32, portrait);
+    text(status + 1, portrait ? w / 2 : copyX, copyY + markHeight + 100, portrait);
   } else {
     text(2, left + 24, top + 30);
     text(3, left + 24, top + 78);
@@ -549,6 +578,7 @@ static CFunctionHook *hook(const std::string &name, void *replacement) {
   return h;
 }
 static std::string state() {
+  if (gate.needsLock(false)) return "locking";
   if (gate.phase == PrivacyGate::Active)
     for (const auto &monitor : State::monitorState()->allMonitors())
       if (monitor->enabled() && physicalOutput(monitor) &&
@@ -559,9 +589,17 @@ static std::string state() {
   return names[gate.phase];
 }
 static int tick(void *) {
-  if (active() &&
-      std::chrono::steady_clock::now() - heartbeat > std::chrono::seconds(6))
+  reapLocker();
+  const bool expired = PrivacyGate::Clock::now() - heartbeat > std::chrono::seconds(6);
+  if (gate.away && g_pSessionLockManager->isSessionLocked()) {
+    lockedToken = token;
+    gate.observe(true);
     stop();
+  } else if (gate.needsLock(expired)) {
+    requestSessionLock();
+  } else if (active() && expired) {
+    stop();
+  }
   wl_event_source_timer_update(watchdog, 500);
   return 0;
 }
@@ -682,17 +720,31 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
            }
            if (retired || loading)
              throw std::runtime_error("retired");
+           if (op == "idle" && !active() && !g_pSessionLockManager->isSessionLocked())
+             return std::to_string(gate.idleMs());
            auto key = stringValue(json_object_object_get(raw, "token"));
            if (key.size() != 32 ||
                key.find_first_not_of("0123456789abcdef") != std::string::npos)
              throw std::runtime_error("token");
-           if (op == "start" && !active()) {
+           if (key == lockedToken && (op == "ping" || op == "lock"))
+             return std::string("locked");
+           if ((op == "start" || op == "start-away") && !active()) {
+             if (g_pSessionLockManager->isSessionLocked() || key == lockedToken)
+               throw std::runtime_error("locked");
+             if (op == "start-away") {
+               auto idle = json_object_object_get(raw, "idleMs");
+               if (!idle || !json_object_is_type(idle, json_type_int) || json_object_get_int64(idle) < 0)
+                 throw std::runtime_error("idle");
+               // Close the race between Main reading the timer and committing this cover.
+               if (gate.idleMs() < json_object_get_int64(idle))
+                 return std::string("busy");
+             }
              auto items = json_object_object_get(raw, "labels");
              if (!items || !json_object_is_type(items, json_type_array) ||
-                 json_object_array_length(items) != 6)
+                 json_object_array_length(items) != 8)
                throw std::runtime_error("labels");
              std::vector<std::string> next;
-             for (size_t i = 0; i < 6; i++)
+             for (size_t i = 0; i < 8; i++)
                next.push_back(stringValue(json_object_array_get_idx(items, i)));
              for (auto &label : next)
                if (label.size() > 1024)
@@ -709,8 +761,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
              texts.clear();
              covered.clear();
              gate.phase = PrivacyGate::Active;
+             gate.away = op == "start-away";
              damage();
-           }
+           } else if (op == "start" || op == "start-away")
+             throw std::runtime_error("owned");
            // An unknown stop receipt retains cleanup responsibility in Main.
            // A retry can prove the compositor is actually off; a live mask
            // owned by any other token still fails the owner check below.
@@ -718,18 +772,26 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
              return std::string("off");
            if (key != token)
              throw std::runtime_error("owner");
-           heartbeat = std::chrono::steady_clock::now();
-           if (op == "stop")
+           if (op == "stop") {
+             if (!gate.canStop(g_pSessionLockManager->isSessionLocked()))
+               throw std::runtime_error("session lock required");
              stop();
-           else if (op == "confirm" && gate.phase == PrivacyGate::Pending) {
+           } else if (op == "away" && gate.phase == PrivacyGate::Active) {
+             gate.away = true;
+             damage();
+           } else if (op == "lock" && gate.away) {
+             gate.phase = PrivacyGate::Pending;
+             requestSessionLock();
+           } else if (op == "confirm" && !gate.away && gate.phase == PrivacyGate::Pending) {
              gate.phase = PrivacyGate::Confirming;
              selectedDisconnect = false;
              damage();
-           } else if (op == "resume" && gate.phase == PrivacyGate::Resume) {
+           } else if (op == "resume" && !gate.away && gate.phase == PrivacyGate::Resume) {
              gate.phase = PrivacyGate::Active;
              damage();
-           } else if (op != "start" && op != "ping")
+           } else if (op != "start" && op != "start-away" && op != "ping")
              throw std::runtime_error("operation");
+           heartbeat = PrivacyGate::Clock::now();
            return state();
          } catch (...) {
            return std::string("unavailable");
@@ -739,6 +801,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
           "Joko", "1"};
 }
 APICALL EXPORT void PLUGIN_EXIT() {
+  if (gate.away) requestSessionLock();
   stop();
   listeners.clear();
   texts.clear();

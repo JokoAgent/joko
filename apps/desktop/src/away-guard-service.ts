@@ -19,7 +19,8 @@ import {
   awayGuardFailure,
   consoleSessionLocked,
   isAwayGuardAppearance,
-  isAwayGuardDelaySeconds,
+  parseAwayGuardSettings,
+  type AwayGuardStoredSettings,
   type AwayGuardAppearance,
   isAwayGuardSupportedPlatform,
   type AwayGuardDelaySeconds,
@@ -46,12 +47,6 @@ const DISPLAY_SLEEP_REFRESH_MS = 60_000;
 const SCHEDULE_LEAD_MS = 3 * 60_000;
 const WORK_READ_TIMEOUT_MS = 5_000;
 const LOCK_SCREEN_SETTLE_MS = 1_500;
-
-export interface AwayGuardStoredSettings {
-  readonly appearance?: AwayGuardAppearance;
-  readonly enabled: boolean;
-  readonly delaySeconds: AwayGuardDelaySeconds | null;
-}
 
 export interface DesktopAwayGuardServiceOptions {
   readonly lockKeyRuntime?: AwayLockKeyRuntime;
@@ -84,25 +79,6 @@ export interface DesktopAwayGuardService {
   readonly dispose: () => void;
 }
 
-function parseStoredSettings(raw: unknown): AwayGuardStoredSettings {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { enabled: false, delaySeconds: null };
-  }
-  const record = raw as Record<string, unknown>;
-  if (typeof record["enabled"] === "boolean") {
-    const delay = isAwayGuardDelaySeconds(record["delaySeconds"]) ? record["delaySeconds"] : null;
-    const appearance = record["appearance"];
-    return { enabled: record["enabled"], delaySeconds: delay, ...(isAwayGuardAppearance(appearance) ? { appearance } : {}) };
-  }
-  // Backward compatibility with legacy mac-screen-guard `{ idleDelay }` records
-  if ("idleDelay" in record) {
-    const legacy = record["idleDelay"];
-    if (legacy === "system") return { enabled: true, delaySeconds: null };
-    if (isAwayGuardDelaySeconds(legacy)) return { enabled: true, delaySeconds: legacy };
-  }
-  return { enabled: false, delaySeconds: null };
-}
-
 function macPermissionAppPath(platform: string, execPath: string): string | undefined {
   if (platform !== "darwin") return undefined;
   const marker = ".app/";
@@ -116,7 +92,7 @@ export async function createDesktopAwayGuardService(
   const supported = isAwayGuardSupportedPlatform(process.platform, osRelease());
   const saved = await readDesktopSettingsJson(options.settingsPath).catch(() => undefined);
   let settings: AwayGuardStoredSettings = supported
-    ? parseStoredSettings(saved)
+    ? parseAwayGuardSettings(saved)
     : { enabled: false, delaySeconds: null };
   let stopped = false;
   let screenLocked = false;

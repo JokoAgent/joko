@@ -107,6 +107,63 @@ int main() {
   }
 });
 
+test('a lost heartbeat leaves an unattended mask in place until the compositor owns authentication', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'joko-privacy-handoff-'));
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  try {
+    const main = fs.readFileSync(path.join(root, 'main.cpp'), 'utf8');
+    const tick = fragment(main, 'static int tick(void *)', 'APICALL EXPORT std::string PLUGIN_API_VERSION()');
+    const source = path.join(directory, 'test.cpp');
+    fs.writeFileSync(source, `
+#include "gate.hpp"
+#include <cassert>
+#include <string>
+PrivacyGate gate;
+std::string token, lockedToken;
+auto heartbeat = PrivacyGate::Clock::now();
+unsigned locks = 0, updates = 0;
+struct Session {
+  bool confirmed = false;
+  bool isSessionLocked() { return confirmed; }
+} session;
+Session *g_pSessionLockManager = &session;
+bool active() { return gate.phase != PrivacyGate::Off; }
+void reapLocker() {}
+void requestSessionLock() { ++locks; }
+void stop() { gate.stop(); token.clear(); }
+int watchdog = 0;
+void wl_event_source_timer_update(int, int delay) { assert(delay == 500); ++updates; }
+${tick}
+int main() {
+  gate.phase = PrivacyGate::Active;
+  heartbeat -= std::chrono::seconds(7);
+  tick(nullptr);
+  assert(!active() && locks == 0);
+  gate.phase = PrivacyGate::Active;
+  gate.away = true;
+  token = "first";
+  tick(nullptr);
+  assert(active() && locks == 1 && lockedToken.empty());
+  heartbeat = PrivacyGate::Clock::now();
+  tick(nullptr);
+  assert(active() && locks == 2 && lockedToken.empty());
+  session.confirmed = true;
+  tick(nullptr);
+  assert(!active() && token.empty() && locks == 2 && lockedToken == "first");
+  session.confirmed = false;
+  token = "second";
+  gate.phase = PrivacyGate::Active;
+  gate.away = true;
+  tick(nullptr);
+  assert(active() && lockedToken != token && locks == 2 && updates == 5);
+}
+`);
+    compileAndRun(source, directory, [root]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('physical triggers and held edges never reach the remote application or confirm themselves', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'joko-privacy-gate-'));
   const root = path.dirname(fileURLToPath(import.meta.url));
@@ -144,6 +201,28 @@ int main() {
   assert(gate.consume(false, 30, true, true));
   gate.stop();
   assert(gate.held.empty() && !gate.consume(true, 30, true, true));
+
+  const auto start = PrivacyGate::Clock::now();
+  gate.observe(true, start);
+  gate.observe(false, start + std::chrono::seconds(29));
+  assert(gate.idleMs(start + std::chrono::seconds(30)) == 30000);
+  gate.observe(true, start + std::chrono::milliseconds(29999));
+  assert(gate.idleMs(start + std::chrono::seconds(30)) == 1);
+  gate.phase = PrivacyGate::Active;
+  assert(!gate.needsLock(true) && gate.canStop(false));
+  gate.away = true;
+  assert(!gate.consume(false, 20, true, true));
+  assert(gate.phase == PrivacyGate::Active && !gate.needsLock(false));
+  assert(gate.consume(true, 20, true, true));
+  assert(gate.needsLock(false) && !gate.canStop(false));
+  assert(gate.consume(false, 20, false, false));
+  assert(gate.canStop(true));
+  gate.stop();
+  assert(!gate.away && gate.held.empty());
+  gate.phase = PrivacyGate::Active;
+  gate.away = true;
+  assert(gate.needsLock(true) && gate.phase == PrivacyGate::Pending);
+  assert(gate.needsLock(false) && !gate.canStop(false));
 }
 `,
     );
@@ -235,9 +314,15 @@ int main() {
   auto remote = std::make_shared<IPointer>(IPointer{true});
   motion(nullptr, {{10, -5}, mouse});
   assert(forwarded == 1);
+  const auto physicalAt = gate.lastInput;
   gate.phase = PrivacyGate::Active;
-  motion(nullptr, {{10, -5}, mouse});
   motion(nullptr, {{10, -5}, remote});
+  assert(gate.lastInput == physicalAt);
+  motion(nullptr, {{10, -5}, mouse});
+  gate.away = true;
+  gate.phase = PrivacyGate::Pending;
+  motion(nullptr, {{10, -5}, remote});
+  gate.away = false;
   assert(forwarded == 2 && Pointer::manager->cursor.x == 100);
   gate.phase = PrivacyGate::Confirming;
   motion(nullptr, {{10, -5}, mouse});

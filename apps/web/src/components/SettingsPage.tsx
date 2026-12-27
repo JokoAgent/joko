@@ -308,10 +308,11 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
     { id: "about", label: t("settings.about"), icon: <Info /> }
   ];
   const desktopCapabilityKey = (typeof window === "undefined" ? [] : window.jokoDesktop?.capabilities ?? []).join("\n");
+  const awayAppearanceAvailable = typeof window !== "undefined" && window.jokoDesktop?.awayGuard?.setAppearance !== undefined;
   const searchDocuments = useMemo(() => buildSettingsSearchDocuments(t, {
     visibleSections: SETTINGS_NAV_SECTION_IDS.filter((id) => id !== "taskStatus" || nativeTaskStatusVisible),
-    desktopCapabilities: desktopCapabilityKey.split("\n")
-  }), [t, nativeTaskStatusVisible, desktopCapabilityKey]);
+    desktopCapabilities: desktopCapabilityKey.split("\n"), awayAppearanceAvailable
+  }), [t, nativeTaskStatusVisible, desktopCapabilityKey, awayAppearanceAvailable]);
   const searchEntry = settingsSearchEntryFromHash(navigationHash, section, subsection, searchDocuments);
   const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1249,7 +1250,7 @@ function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, availab
 
   const startPreview = async () => {
     const owner = ownerRef.current;
-    if (!owner || owner.previewing) return;
+    if (!owner || owner.previewing || !owner.api.preview) return;
     owner.previewing = true;
     setPreview("starting");
     try {
@@ -1572,7 +1573,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
           <div className="setting-row">
             <div>
               <strong id="away-guard-setting"><Shield aria-hidden="true" />{t("settings.awayGuard.title")}</strong>
-              <span>{t("settings.awayGuard.body")}</span>
+              <span>{t(desktop?.platform === "linux" ? "settings.awayGuard.linuxBody" : "settings.awayGuard.body")}</span>
               {awayGuard.saveFailed && <span role="alert">{t("settings.awayGuard.saveFailed")}</span>}
               {(awayGuard.preview === "permission" || (awayGuard.preview === "idle" && !awayGuard.readFailed && awayGuardActive && awayGuard.state?.permission === "missing")) && (
                 <div className="setting-row-actions" role="alert">
@@ -1596,7 +1597,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
               {(awayGuard.preview === "unavailable" || (awayGuard.preview === "idle" && awayGuard.state?.backgroundFailure !== undefined)) && (
                 <span role="alert">{t("settings.awayGuard.unavailable")}</span>
               )}
-              <div className="setting-row-actions" aria-live="polite">
+              {desktop?.awayGuard?.preview && <div className="setting-row-actions" aria-live="polite">
                 <Button
                   type="button"
                   tone="ghost"
@@ -1606,7 +1607,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
                   {t("settings.awayGuard.preview")}
                 </Button>
                 {awayGuard.preview === "starting" && <span>{t("settings.awayGuard.previewStarting")}</span>}
-              </div>
+              </div>}
             </div>
             <SwitchControl
               checked={awayGuardActive}
@@ -1634,7 +1635,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
                   );
                 }}
               >
-                <option value="system">{t("settings.awayGuard.delaySystem")}</option>
+                <option value="system">{t(desktop?.platform === "linux" ? "settings.awayGuard.delayLinux" : "settings.awayGuard.delaySystem")}</option>
                 <option value="30">{t("settings.awayGuard.delay30")}</option>
                 <option value="60">{t("settings.awayGuard.delay60")}</option>
                 <option value="120">{t("settings.awayGuard.delay120")}</option>

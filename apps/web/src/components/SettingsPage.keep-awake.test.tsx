@@ -191,6 +191,23 @@ function awayToggle(container: ParentNode): HTMLButtonElement {
   return toggle;
 }
 
+it("offers the Hyprland delay and switch without Mac appearance, preview or permission controls", async () => {
+  const { api } = installAwayGuard(Promise.resolve({ ...awayOn, delaySeconds: null }));
+  const { get, setDelay, setEnabled, onChanged } = api;
+  Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+    ...window.jokoDesktop, platform: "linux", awayGuard: { get, setDelay, setEnabled, onChanged }
+  } });
+  const { root, container } = await mount(general());
+  expect(container.textContent).toContain("Hyprland");
+  expect(container.textContent).toContain("10 minutes");
+  expect(container.textContent).not.toContain("this Mac");
+  expect(container.querySelector("#away-guard-appearance")).toBeNull();
+  expect(container.querySelector("#away-guard-setting")?.parentElement?.querySelector("button")).toBeNull();
+  await act(async () => awayToggle(container).click());
+  expect(setEnabled).toHaveBeenCalledWith(false);
+  await act(async () => root.unmount());
+});
+
 it("keeps newer Away Guard broadcasts across late reads, confirmations and desktop replacement", async () => {
   const initial = deferred<AwayState>(), pending = deferred<AwayState>();
   const first = installAwayGuard(initial.promise);

@@ -26,6 +26,7 @@ export interface SettingsSearchDocument {
 export interface SettingsSearchContext {
   readonly visibleSections: readonly SettingsSection[];
   readonly desktopCapabilities: readonly string[];
+  readonly awayAppearanceAvailable?: boolean;
 }
 
 const CATEGORY_KEYS: Readonly<Record<SettingsSection, MessageKey>> = {
@@ -75,7 +76,12 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.gitSafety.title", "settings.gitSafety.autoSnapshotTitle", "settings.languageTools.title"
   ], { aliases: ["notification", "awake", "concurrency", "worker", "git", "lsp", "通知", "休眠", "并发"] }),
   ...group("general", "settings.applicationBehavior", ["settings.activationClick"], { capability: "window.activationClick" }),
-  ...group("general", "settings.applicationBehavior", ["settings.awayGuard.title", "settings.awayGuard.delay"], { capability: "away.guard", aliases: ["away", "privacy", "lock", "离座", "隐私屏", "锁屏"] }),
+  { id: "general.settings.awayGuard.title", section: "general", sectionKey: "settings.applicationBehavior",
+    titleKey: "settings.awayGuard.title", targetId: "away-guard-setting",
+    capability: "away.guard", aliases: ["away", "privacy", "lock", "离座", "隐私屏", "锁屏"] },
+  { id: "general.settings.awayGuard.delay", section: "general", sectionKey: "settings.applicationBehavior",
+    titleKey: "settings.awayGuard.delay", fallbackTargetId: "away-guard-setting",
+    capability: "away.guard", aliases: ["privacy delay", "离座延时"] },
   { id: "general.settings.awayGuard.appearance", section: "general", sectionKey: "settings.applicationBehavior",
     titleKey: "settings.awayGuard.appearance", targetId: "away-guard-appearance", fallbackTargetId: "away-guard-setting",
     capability: "away.guard", aliases: ["black screen", "纯黑屏幕", "黑屏"] },
@@ -150,6 +156,7 @@ export function normalizeSettingsSearchText(value: string): string {
 export function buildSettingsSearchDocuments(t: Translator, context: SettingsSearchContext): SettingsSearchDocument[] {
   const visible = new Set(context.visibleSections);
   return SETTINGS_SEARCH_ENTRIES.filter((entry) => visible.has(entry.section)
+    && (entry.titleKey !== "settings.awayGuard.appearance" || context.awayAppearanceAvailable !== false)
     && (entry.capability === undefined || context.desktopCapabilities.includes(entry.capability))).map((entry) => {
     const title = t(entry.titleKey);
     const section = t(entry.sectionKey);

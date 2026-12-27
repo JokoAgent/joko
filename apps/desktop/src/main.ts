@@ -429,6 +429,7 @@ import {
   createDesktopRemoteDesktopSettingsStore,
   type DesktopRemoteDesktopSettingsStore
 } from "./remote-desktop-settings.js";
+import { createLinuxAwayGuard, type LinuxAwayGuard } from "./linux-away-guard.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
 import { resolveDesktopRemoteDesktopInputBinary } from "./remote-desktop-input.js";
 import { installSleepAware } from "./sleep-aware.js";
@@ -1032,6 +1033,7 @@ let desktopDevicePeerAgentLifecycle: DesktopDevicePeerAgentLifecycle | undefined
 let desktopRemoteDesktopSettings: DesktopRemoteDesktopSettingsStore | undefined;
 let macScreenGuardMenu: (() => Electron.MenuItemConstructorOptions) | undefined;
 let desktopAwayGuard: DesktopAwayGuardService | undefined;
+let linuxAwayGuard: LinuxAwayGuard | undefined;
 let desktopRemoteDesktopHost: DesktopRemoteDesktopHost | undefined;
 const capturedDesktopRemoteDesktopHosts = new Set<DesktopRemoteDesktopHost>();
 let managedDocumentWatch: { abort: AbortController; current: () => boolean; notices: DesktopSetupCredentialNotices } | undefined;
@@ -1403,6 +1405,16 @@ if (!app.requestSingleInstanceLock()) {
       join(app.getPath("userData"), "remote-desktop-settings.json")
     );
     await desktopRemoteDesktopSettings.initialize();
+    const notifyAwayGuard = (state: AwayGuardState) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
+        try { window.webContents.send(DESKTOP_CHANNELS.awayGuardChanged, state); } catch { /* ignore */ }
+      }
+    };
+    const privacyChanged = (enabled: boolean) => {
+      if (enabled) managedDocumentWatch?.notices.hide();
+      desktopKeepAwakeController?.setPrivacyScreen(enabled);
+    };
     if (process.platform === "darwin" && Number(operatingSystemRelease().split(".")[0]) >= 23) {
       desktopAwayGuard = await createDesktopAwayGuardService({
         settingsPath: join(app.getPath("userData"), "away-guard.json"),
@@ -1429,19 +1441,27 @@ if (!app.requestSingleInstanceLock()) {
           installDesktopApplicationMenu();
           refreshTrayContextMenu();
         },
-        onStateChanged: (state: AwayGuardState) => {
-          for (const window of BrowserWindow.getAllWindows()) {
-            if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
-            try { window.webContents.send(DESKTOP_CHANNELS.awayGuardChanged, state); } catch { /* ignore */ }
-          }
-        },
-        setPrivacyKeepAwake: (enabled: boolean) => {
-          if (enabled) managedDocumentWatch?.notices.hide();
-          desktopKeepAwakeController?.setPrivacyScreen(enabled);
-        }
+        onStateChanged: notifyAwayGuard,
+        setPrivacyKeepAwake: privacyChanged
       });
       macScreenGuardMenu = desktopAwayGuard.menuItem;
       app.once("will-quit", () => { desktopAwayGuard?.dispose(); });
+    } else if (process.platform === "linux") {
+      let displayBlocker: number | undefined;
+      linuxAwayGuard = await createLinuxAwayGuard({
+        settingsPath: join(app.getPath("userData"), "away-guard.json"),
+        onStateChanged: notifyAwayGuard,
+        privacyChanged,
+        remoteActive: () => [...capturedDesktopRemoteDesktopHosts].some(host => host.state !== undefined || host.privacyRequested),
+        keepDisplayAwake: enabled => {
+          if (enabled && displayBlocker === undefined) displayBlocker = powerSaveBlocker.start("prevent-display-sleep");
+          if (!enabled && displayBlocker !== undefined) {
+            powerSaveBlocker.stop(displayBlocker);
+            displayBlocker = undefined;
+          }
+        }
+      });
+      app.once("will-quit", () => { linuxAwayGuard?.dispose(); });
     }
     await desktopRemoteDesktopViewerPreferences.initialize();
     registerIpc();
@@ -1513,8 +1533,10 @@ if (!app.requestSingleInstanceLock()) {
 
 function ordinaryWindowStartupAppearance(): { readonly backgroundColor: string; readonly additionalArguments?: string[] } {
   const theme = desktopWindowAppearance?.theme();
-  if (theme === undefined) return { backgroundColor: "#f2f2f2" };
-  return { backgroundColor: desktopWindowBackground(theme, nativeTheme.shouldUseDarkColors), additionalArguments: [`--joko-window-theme=${theme}`] };
+  const additionalArguments = linuxAwayGuard ? ["--joko-linux-away-guard"] : [];
+  if (theme === undefined) return { backgroundColor: "#f2f2f2", additionalArguments };
+  additionalArguments.push(`--joko-window-theme=${theme}`);
+  return { backgroundColor: desktopWindowBackground(theme, nativeTheme.shouldUseDarkColors), additionalArguments };
 }
 
 function loadInspectorWindowState(): windowStateKeeper.State {
@@ -10553,30 +10575,33 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.awayGuardGet, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Away Guard get does not accept parameters.");
-    if (desktopAwayGuard === undefined) {
+    const guard = desktopAwayGuard ?? linuxAwayGuard;
+    if (guard === undefined) {
       return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
-    return desktopAwayGuard.getState();
+    return guard.getState();
   });
   ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetEnabled, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 1 || typeof parameters[0] !== "boolean") {
       throw new TypeError("Away Guard set-enabled requires one boolean.");
     }
-    if (desktopAwayGuard === undefined) {
+    const guard = desktopAwayGuard ?? linuxAwayGuard;
+    if (guard === undefined) {
       return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
-    return desktopAwayGuard.setEnabled(parameters[0]);
+    return guard.setEnabled(parameters[0]);
   });
   ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetDelay, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 1 || (parameters[0] !== null && !isAwayGuardDelaySeconds(parameters[0]))) {
       throw new TypeError("Away Guard set-delay requires a valid delay or null.");
     }
-    if (desktopAwayGuard === undefined) {
+    const guard = desktopAwayGuard ?? linuxAwayGuard;
+    if (guard === undefined) {
       return { available: false, enabled: false, delaySeconds: null, appearance: "default" as const, permission: "unknown" as const };
     }
-    return desktopAwayGuard.setDelay(parameters[0]);
+    return guard.setDelay(parameters[0]);
   });
   ipcMain.handle(DESKTOP_CHANNELS.awayGuardSetAppearance, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

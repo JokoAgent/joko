@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { DesktopRemoteDesktopSessionState } from "./remote-desktop-input.js";
-import { readDesktopRemoteDesktopLinuxSessionState, supportsDesktopRemoteDesktopLinuxCapture } from "./remote-desktop-linux.js";
+import { isDesktopRemoteDesktopWayland, readDesktopRemoteDesktopLinuxSessionState, supportsDesktopRemoteDesktopLinuxCapture } from "./remote-desktop-linux.js";
 import { verifyPackagedDesktopRemoteDesktopPrivacy } from "./remote-desktop-native-manifest.js";
 
 const execute = promisify(execFile);
@@ -43,6 +43,12 @@ const runtime: DesktopRemoteDesktopLinuxPrivacyRuntime = {
   plugin: async (operation, path) => { await run(["plugin", operation, path]); },
   labels: () => privacyLabels(app.getLocale()),
   dark: () => nativeTheme.shouldUseDarkColors
+};
+
+/** A local cover does not capture pixels or require a capture executable. */
+export const linuxAwayPrivacyRuntime: DesktopRemoteDesktopLinuxPrivacyRuntime = {
+  ...runtime,
+  nativeRoute: () => isDesktopRemoteDesktopWayland() && Boolean(process.env["HYPRLAND_INSTANCE_SIGNATURE"])
 };
 
 function authorized(current: () => boolean, signal: AbortSignal): boolean {
@@ -311,7 +317,9 @@ export class DesktopRemoteDesktopLinuxPrivacyScreen {
 function privacyLabels(locale: string): readonly string[] {
   return locale.toLowerCase().startsWith("zh")
     ? ["此屏幕已隐藏，远程查看仍在继续。", "按键或点击以断开远程查看。", "断开远程查看？",
-      "断开后此屏幕将恢复显示。若已启用退出锁屏，系统也将锁定。", "取消", "断开"]
+      "断开后此屏幕将恢复显示。若已启用退出锁屏，系统也将锁定。", "取消", "断开",
+      "离座保护已隐藏此屏幕。", "按键或点击以进入系统锁屏。"]
     : ["This screen is hidden while remote viewing continues.", "Press a key or click to disconnect remote viewing.",
-      "Disconnect remote viewing?", "Disconnecting restores this screen. The system also locks if lock on exit is enabled.", "Cancel", "Disconnect"];
+      "Disconnect remote viewing?", "Disconnecting restores this screen. The system also locks if lock on exit is enabled.", "Cancel", "Disconnect",
+      "Away protection has hidden this screen.", "Press a key or click to open the system lock screen."];
 }

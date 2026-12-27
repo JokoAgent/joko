@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({ app: {}, nativeTheme: {} }));
+vi.mock("../src/desktop-setup-files.js", () => ({ readDesktopSettingsJson: vi.fn(), writeDesktopSettingsJson: vi.fn() }));
+import { readDesktopSettingsJson, writeDesktopSettingsJson } from "../src/desktop-setup-files.js";
+import { createLinuxAwayGuard } from "../src/linux-away-guard.js";
 vi.mock("../src/remote-desktop-native-manifest.js", () => ({ verifyPackagedDesktopRemoteDesktopPrivacy: vi.fn() }));
 import {
   DesktopRemoteDesktopLinuxPrivacyScreen, prepareDesktopRemoteDesktopLinuxPrivacy,
@@ -15,7 +18,7 @@ function deferred<Value>() {
   return { promise, resolve, reject };
 }
 function fixture() {
-  const state = { phase: "active", ready: `ready:${source}`, current: true, supported: true,
+  const state = { phase: "active", idle: "0", ready: `ready:${source}`, current: true, supported: true,
     session: "unlocked" as "unlocked" | "unsupported", version: { version: "0.56.2", commit, dirty: false },
     metadata: { version: "0.56.2", hash: commit, source } };
   const order: string[] = [];
@@ -26,6 +29,7 @@ function fixture() {
     call: vi.fn(async (request: Record<string, unknown>): Promise<string> => {
       const op = String(request["op"]); order.push(op);
       if (op === "probe") return state.ready;
+      if (op === "idle") return state.idle;
       if (op === "retire") return "/old/joko-hyprland-privacy.so";
       if (op === "stop") return "off";
       if (op === "confirm") return "confirming";
@@ -33,7 +37,7 @@ function fixture() {
       return state.phase;
     }),
     plugin: vi.fn(async (operation: "load" | "unload", _path: string) => { order.push(operation); state.ready = `ready:${source}`; }),
-    labels: () => ["status", "hint", "title", "detail", "cancel", "disconnect"], dark: () => true
+    labels: () => ["status", "hint", "title", "detail", "cancel", "disconnect", "away", "lock"], dark: () => true
   } satisfies DesktopRemoteDesktopLinuxPrivacyRuntime;
   const resume = vi.fn(async () => { order.push("input-resume"); });
   const dependencies = {
@@ -50,6 +54,128 @@ function fixture() {
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+describe("Hyprland unattended cover", () => {
+  function local(enabled = true, delaySeconds: number | null = 30) {
+    const value = fixture();
+    const options = { settingsPath: "settings.json", remoteActive: vi.fn(() => false),
+      keepDisplayAwake: vi.fn(), privacyChanged: vi.fn(), onStateChanged: vi.fn() };
+    vi.mocked(readDesktopSettingsJson).mockReset().mockResolvedValue({ enabled, delaySeconds });
+    vi.mocked(writeDesktopSettingsJson).mockReset().mockResolvedValue(undefined);
+    async function start() {
+      const guard = await createLinuxAwayGuard(options, value.native);
+      if (!guard) throw new Error("Missing guard");
+      await vi.advanceTimersByTimeAsync(0);
+      return guard;
+    }
+    return { ...value, options, start };
+  }
+
+  it("only exposes a supported clean compositor and never loads before consent", async () => {
+    const value = local(false);
+    value.state.version.dirty = true;
+    expect(await createLinuxAwayGuard(value.options, value.native)).toBeUndefined();
+    value.state.version.dirty = false;
+    value.state.ready = "";
+    const guard = await value.start();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(value.order).toEqual([]);
+    await Promise.all([guard.setEnabled(true), guard.setDelay(120)]);
+    expect(writeDesktopSettingsJson).toHaveBeenLastCalledWith("settings.json",
+      { enabled: true, delaySeconds: 120 }, expect.any(Function));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(value.order).toContain("load");
+    expect(value.options.keepDisplayAwake).toHaveBeenCalledWith(true);
+    vi.mocked(writeDesktopSettingsJson).mockRejectedValueOnce(new Error("storage"));
+    await expect(guard.setEnabled(false)).rejects.toThrow("storage");
+    expect(guard.isEnabled()).toBe(true);
+    guard.dispose();
+    expect(value.options.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+  });
+
+  it("observes only local idle time and retains the same cover through physical input until lock", async () => {
+    const value = local(true, null);
+    value.state.idle = "599999";
+    const guard = await value.start();
+    expect(guard.isCoverUp()).toBe(false);
+    value.state.idle = "600000";
+    value.state.phase = "starting";
+    await vi.advanceTimersByTimeAsync(2_000);
+    const request = value.native.call.mock.calls.find(([r]) => r["op"] === "start-away")![0];
+    expect(request).toMatchObject({ idleMs: 600_000, labels: value.native.labels(), token: expect.stringMatching(/^[a-f0-9]{32}$/u) });
+    value.state.phase = "active";
+    await vi.advanceTimersByTimeAsync(25);
+    expect(guard.isCoverUp()).toBe(true);
+    value.state.phase = "locking";
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(value.native.call).toHaveBeenLastCalledWith({ op: "lock", token: request["token"] });
+    expect(guard.isCoverUp()).toBe(true);
+    value.state.phase = "locked";
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(guard.isCoverUp()).toBe(false);
+    expect(value.options.privacyChanged.mock.calls).toEqual([[true], [false]]);
+    expect(value.order).not.toContain("stop");
+    guard.dispose();
+  });
+
+  it("retires a late idle sample on disable or remote takeover and respects the compositor recheck", async () => {
+    for (const reason of ["disable", "remote", "busy", "dispose"]) {
+      const value = local();
+      const guard = await value.start();
+      const idle = deferred<string>();
+      value.native.call.mockReturnValueOnce(idle.promise);
+      await vi.advanceTimersByTimeAsync(2_000);
+      if (reason === "disable") await guard.setEnabled(false);
+      if (reason === "remote") value.options.remoteActive.mockReturnValue(true);
+      if (reason === "dispose") guard.dispose();
+      if (reason === "busy") value.state.phase = "busy";
+      idle.resolve("30000");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(value.order.includes("start-away")).toBe(reason === "busy");
+      expect(guard.isCoverUp()).toBe(false);
+      expect(value.options.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+      guard.dispose();
+    }
+  });
+
+  it("suspends on ambiguous sessions and malformed idle, revalidating the plugin after a minute", async () => {
+    const value = local();
+    const guard = await value.start();
+    value.state.session = "unsupported";
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(value.options.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+    value.state.session = "unlocked";
+    value.state.idle = "90000ms";
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await guard.getState()).backgroundFailure).toBe("unavailable");
+    value.state.idle = "30000";
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(value.order).not.toContain("start-away");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(value.order.at(-1)).toBe("start-away");
+    expect((await guard.getState()).backgroundFailure).toBeUndefined();
+    guard.dispose();
+  });
+
+  it("hands an uncertain mask to the system lock on disable, missed heartbeat and quit", async () => {
+    for (const reason of ["disable", "heartbeat", "dispose"]) {
+      const value = local();
+      value.state.idle = "30000";
+      const guard = await value.start();
+      expect(guard.isCoverUp()).toBe(true);
+      value.state.phase = "locking";
+      if (reason === "heartbeat") {
+        value.native.call.mockRejectedValueOnce(new Error("lost"));
+        await vi.advanceTimersByTimeAsync(2_000);
+      } else if (reason === "disable") await guard.setEnabled(false);
+      else guard.dispose();
+      expect(value.order.at(-1)).toBe("lock");
+      expect(value.order).not.toContain("stop");
+      expect(guard.isCoverUp()).toBe(true);
+      guard.dispose();
+    }
+  });
+});
 
 describe("Linux native privacy ownership", () => {
   it("requires the owned native route and matching clean fixed compositor metadata without loading a plugin", async () => {
@@ -105,7 +231,7 @@ describe("Linux native privacy ownership", () => {
       .rejects.toThrow(/^REMOTE_DESKTOP_PRIVACY_EXPIRED$/);
   });
 
-  it("acknowledges only the first complete physical mask, carrying a captured theme and six native labels", async () => {
+  it("acknowledges only the first complete physical mask, carrying a captured theme and remote and away labels", async () => {
     const value = fixture(); value.state.phase = "starting";
     let settled = false;
     const setting = value.set().then(() => { settled = true; });

@@ -83,7 +83,7 @@ export function ShortcutComboKeycaps({
 
 export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
   if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
-  if (id === "away-guard") return window.jokoDesktop?.awayGuard !== undefined;
+  if (id === "away-guard") return window.jokoDesktop?.awayGuard?.configureShortcut !== undefined;
   if (id === "open-task-new-window" || id === "copy-session-link" || id === "rename-task" || id === "focus-composer") {
     const desktop = window.jokoDesktop;
     if (!desktop || isSessionApplicationWindow(window.location) || isExtensionApplicationWindow(window.location)
@@ -145,11 +145,11 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   const awayGuardCombo = awayGuardCombos[0];
   const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, platform);
   useEffect(() => {
-    if (!awayGuard || recordingId !== null) return;
+    if (!awayGuard?.configureShortcut || recordingId !== null) return;
     let revision = 0;
     const configure = () => {
       const current = ++revision;
-      void awayGuard.configureShortcut(awayGuardAccelerator).catch(() => false).then(ok => {
+      void awayGuard.configureShortcut?.(awayGuardAccelerator).catch(() => false).then(ok => {
         if (revision === current) setAwayGuardRegistrationFailed(awayGuardAccelerator !== null && !ok);
       });
     };

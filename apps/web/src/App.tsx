@@ -2099,7 +2099,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const awayGuardAccelerator = awayGuardCombo === undefined ? null : comboToElectronAccelerator(awayGuardCombo, regionCapturePlatform);
   useEffect(() => {
     const awayGuard = window.jokoDesktop?.awayGuard;
-    if (!awayGuard || !state.ready || auxiliaryApplicationWindow) return;
+    if (!awayGuard?.configureShortcut || !state.ready || auxiliaryApplicationWindow) return;
     void awayGuard.configureShortcut(awayGuardAccelerator).catch(() => undefined);
   }, [state.ready, auxiliaryApplicationWindow, awayGuardAccelerator]);
 

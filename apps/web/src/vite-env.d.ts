@@ -606,8 +606,8 @@ interface JokoDesktopApi {
     setEnabled(enabled: boolean): Promise<JokoDesktopAwayGuardState>;
     setDelay(delaySeconds: 30 | 60 | 120 | 300 | null): Promise<JokoDesktopAwayGuardState>;
     setAppearance?(appearance: "default" | "black"): Promise<JokoDesktopAwayGuardState>;
-    preview(): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }>;
-    configureShortcut(accelerator: string | null): Promise<boolean>;
+    preview?(): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: "permission" | "unavailable" | "checkFailed" }>;
+    configureShortcut?(accelerator: string | null): Promise<boolean>;
     onChanged(listener: (state: JokoDesktopAwayGuardState) => void): () => void;
   };
   readonly wallpaper?: {

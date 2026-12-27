@@ -49,6 +49,9 @@ describe("settings search", () => {
 
   it("takes black screen searches to the privacy switch until the appearance setting becomes visible", () => {
     const native = buildSettingsSearchDocuments(t, { ...context, desktopCapabilities: ["away.guard"] });
+    const linux = buildSettingsSearchDocuments(t, { ...context, desktopCapabilities: ["away.guard"], awayAppearanceAvailable: false });
+    expect(searchSettings(linux, "黑屏")).toEqual([]);
+    expect(searchSettings(linux, "privacy").some(hit => hit.entry.titleKey === "settings.awayGuard.delay")).toBe(true);
     expect(searchSettings(buildSettingsSearchDocuments(t, context), "black screen")).toEqual([]);
     const documentHit = required(searchSettings(native, "黑屏")[0]);
     expect(searchSettings(native, "black screen")[0]?.entry).toBe(documentHit.entry);
