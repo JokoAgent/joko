@@ -16,9 +16,11 @@ export function MobileQuoteSelectionSheet({
   busy,
   onClose,
   onAdd,
+  clipOverflow = false,
   onAskSideChat
 }: {
-  readonly lease?: MobileQuoteSelectionLease;
+  readonly lease?: Pick<MobileQuoteSelectionLease, "text">;
+  readonly clipOverflow?: boolean;
   readonly colors: MobileInteractionSheetColors;
   readonly locale: MobileSupportedLocale;
   readonly busy: boolean;
@@ -38,7 +40,7 @@ export function MobileQuoteSelectionSheet({
 
   if (!lease) return null;
   const selectedCharacters = Math.abs(selection.end - selection.start);
-  const canAdd = selectedCharacters > 0 && selectedCharacters <= mobileSelectionQuoteMaximumCharacters && !busy;
+  const canAdd = selectedCharacters > 0 && (clipOverflow || selectedCharacters <= mobileSelectionQuoteMaximumCharacters) && !busy;
 
   return <Modal visible transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
     <View style={styles.root}>
@@ -66,8 +68,10 @@ export function MobileQuoteSelectionSheet({
             style={[styles.text, { color: colors.ink, backgroundColor: colors.background, borderColor: colors.border }]} />
         </ScrollView>
         <Text accessibilityLiveRegion="polite" style={[styles.count, {
-          color: selectedCharacters > mobileSelectionQuoteMaximumCharacters ? colors.negative : colors.muted
-        }]}>{mobileMessage(locale, "quote.selected", { count: selectedCharacters.toLocaleString(locale) })}</Text>
+          color: !clipOverflow && selectedCharacters > mobileSelectionQuoteMaximumCharacters ? colors.negative : colors.muted
+        }]}>{clipOverflow && selectedCharacters > mobileSelectionQuoteMaximumCharacters
+            ? locale === "zh-CN" ? "仅引用前 4000 个字符" : "Only the first 4,000 characters will be quoted"
+            : mobileMessage(locale, "quote.selected", { count: selectedCharacters.toLocaleString(locale) })}</Text>
         <View style={styles.actions}>
           {onAskSideChat !== undefined && <Pressable accessibilityRole="button" disabled={!canAdd}
             onPress={() => onAskSideChat(selection)} style={[styles.button, { borderColor: colors.border }, !canAdd && styles.disabled]}>

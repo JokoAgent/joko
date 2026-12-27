@@ -638,7 +638,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'releases new-task draft replay|queues the offline first message|rechecks a closed draft at the node upgrade deadline' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/interaction-draft-store.test.ts src/MobileInteractionSheet.test.tsx
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/App.runtime-resource-command.test.tsx -t 'unavailable group service|denied group read|group access recovery|group behind settings|retired group viewport|group draft through settings|follows the group tail|hands an accepted ordinary send|holds the measured long reply|preserves older reading until|follows the measured ordinary tail|releases an unmeasured reply anchor'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDirectoryScreen.test.tsx src/App.runtime-resource-command.test.tsx -t 'unavailable group service|denied group read|group access recovery|group behind settings|retired group viewport|group draft through settings|quotes a local group selection|follows the group tail|hands an accepted ordinary send|holds the measured long reply|preserves older reading until|follows the measured ordinary tail|releases an unmeasured reply anchor'
       - name: Verify remote Pi mirror limits and local publication
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -692,7 +692,7 @@ jobs:
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/public-provider.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-script-github.test.ts
           pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/feishu/api.test.ts src/feishu/transport.test.ts src/feishu/task-card.test.ts src/feishu/stream.test.ts src/feishu/normalize.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/partner-group-manager.test.ts -t 'claims a Feishu owner|Schedule to the approved Feishu topic|live Feishu Schedule creator|active group speaker|delivers the admitted run once|scheduled Feishu task card'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/messaging-manager.test.ts src/partner-group-manager.test.ts -t 'claims a Feishu owner|Schedule to the approved Feishu topic|live Feishu Schedule creator|active group speaker|delivers the admitted run once|scheduled Feishu task card|keeps group selections'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileAutomationsScreen.test.tsx src/mobile-client.test.ts -t 'pending project file|project and personal ownership|approves project content|typed operations for project promotion|Android Back|retains a dirty edit|retires the original Automation|opens only the run|confirms in-flight pause|original unsent catalog receipt|captured script, code'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-action-feedback.test.ts src/SwipeableSessionRow.test.tsx src/mobile-session-archive.test.ts src/mobile-client.test.ts -t 'task feedback|swipe actions|Mobile archive confirmation|exact committed archive|confirmed list actions|every task action|confirms retained Inbox completion'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileAutomationsScreen.test.tsx src/keyboard-layout.test.ts -t 'original read-only Automations|bottom search placement|iOS docked keyboard|read-only list before the opening effect'
@@ -740,7 +740,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-network-presentation.test.ts src/partner-network-mentions.test.ts
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-network-presentation.test.ts src/partner-network-mentions.test.ts src/partner-group-quotes.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerGroupPins.test.ts src/components/PartnerGroups.test.tsx src/components/PartnerNetwork.test.tsx src/components/PartnerDelegationInlineCard.test.tsx src/provider-presets.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-inbox-clear.test.ts src/mobile-partner-working.test.ts src/mobile-task-header-state.test.ts src/MobilePartnerNetworkScreen.test.tsx src/App.home-navigation.test.tsx src/mobile-incoming-share.test.ts src/mobile-incoming-share-destinations.test.ts src/native-incoming-share-boundary.test.mjs src/native-android-incoming-share-boundary.test.mjs src/use-mobile-voice-input.test.tsx
       - name: Verify paired subscription choices and the first model group request

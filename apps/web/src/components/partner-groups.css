@@ -39,6 +39,12 @@
 .partner-group-message.is-user { justify-content: flex-end; }
 .partner-group-user-stack { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 72%; min-width: 0; }
 .partner-group-user-bubble { padding: 10px 14px; border: 1px solid var(--msg-user-border); border-radius: var(--radius-sm); background: var(--msg-user-bg); color: var(--msg-user-text); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-14); line-height: 1.6; }
+.group-excerpts { min-width: 0; max-width: 100%; max-height: 28vh; overflow: auto; display: grid; gap: 6px; }
+.group-excerpts > div { min-width: 0; display: flex; align-items: flex-start; gap: 8px; border-left: 2px solid var(--accent); background: var(--surface-hover); padding: 6px 10px; }
+.group-excerpts details { min-width: 0; flex: 1; }
+.group-excerpts summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-13); }
+.group-excerpts blockquote { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.group-quote-selection { justify-self: start; align-self: flex-start; }
 .partner-group-mention { padding-inline: 6px; border-radius: var(--radius-sm); background: var(--surface-hover); font-weight: 500; }
 .partner-group-organizer { display: inline-flex; align-items: center; min-height: 18px; border-radius: var(--radius-none); padding: 1px 6px; background: var(--surface-hover); color: var(--text-soft); font-size: var(--text-11); font-weight: 500; line-height: 16px; }
 .partner-group-divider { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--text-faint); font-size: var(--text-12); line-height: 1.5; }

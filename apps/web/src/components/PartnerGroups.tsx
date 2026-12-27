@@ -13,6 +13,7 @@ import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model
 import type { Translator } from "./types.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
+import { GroupDraftQuotes, GroupQuotes } from "./GroupQuotes.js";
 import { StreamingMarkdown, TimelineImageLightbox } from "./Timeline.js";
 import { useTimelineArtifactUrlCache } from "./timeline-artifact-url-cache.js";
 import type { TimelineGalleryImage } from "./timeline-image-gallery.js";
@@ -202,7 +203,7 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
       </div></div>
       {state.detail?.interactions.flatMap(context => context.interactions).map(interaction => <GroupDecision key={`${interaction.interactionId}:${interaction.generation}`} interaction={interaction} view={view} groupId={groupId} controller={controller} t={t} />)}
     </>}
-    {composerGroup && <GroupComposer key={`${scope}:${groupId}`} view={view} group={composerGroup} partners={partners} controller={controller} m={m} t={t} dropFiles={dropFiles}
+    {composerGroup && <GroupComposer timeline={timeline} key={`${scope}:${groupId}`} view={view} group={composerGroup} partners={partners} controller={controller} m={m} t={t} dropFiles={dropFiles}
       running={detail?.roundRunning ?? false}
       onSent={() => { following.current = true; const host = timeline.current; if (host) host.scrollTop = host.scrollHeight; }} />}
     {settings && group && <GroupSettings key={group.id} group={group} partners={partners} view={view} controller={controller} m={m} onClose={() => setSettings(false)} ownerDocument={root.current?.ownerDocument} />}
@@ -214,13 +215,15 @@ function GroupMessage({ message, plans, group, partners, view, controller, m, t 
   const partner = partners.find(item => item.id === (isPlan ? plan?.organizerPartnerId : message.authorPartnerId));
   const notice = ["", m.memberFailed, m.memberTimeout, m.memberUnavailable, m.planFailed, m.planStopped, m.workdirUnavailable][message.noticeCode];
   if (!isPlan && message.authorKind === groupWire.PartnerGroupAuthorKind.SYSTEM) return <div className="partner-group-divider" role="status"><span>{message.kind === groupWire.PartnerGroupMessageKind.ROUND_END ? m.roundEnd : message.kind === groupWire.PartnerGroupMessageKind.PLAN_END ? m.planEnd : `${message.authorName} ${notice || message.content}`}</span></div>;
+  const { quotes, body } = groupWire.parseGroupQuotes(message.content);
   if (message.authorKind === groupWire.PartnerGroupAuthorKind.USER) return <article className="partner-group-message is-user"><div className="partner-group-user-stack">
     {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
-    {message.content && <div className="partner-group-user-bubble">{groupWire.splitPartnerGroupMentionSegments(message.content, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <span key={index} className="partner-group-mention">{segment.text}</span> : segment.text)}</div>}
+    <GroupQuotes quotes={quotes} />
+    {body && <div className="partner-group-user-bubble" data-group-quote-author={message.authorName || groupWire.groupQuoteCopy(controller.state.effectiveLocale).me}>{groupWire.splitPartnerGroupMentionSegments(body, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <span key={index} className="partner-group-mention">{segment.text}</span> : segment.text)}</div>}
   </div></article>;
   return <article className="partner-group-message is-partner">
     <PartnerAvatar closeUp preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
-      {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <StreamingMarkdown text={message.content} streaming={false} t={t} />}
+      {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <div data-group-quote-author={message.authorName}><StreamingMarkdown text={message.content} streaming={false} t={t} /></div>}
       {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
       {message.files.length > 0 && <div className="partner-group-handoffs" aria-label={m.handoff}>{message.files.map(path => <ArtifactDownloadButton key={path} ownerKey={`${view.api.ownerKey}:${message.id}:${path}`} connectionOwner={controller.state.activeProfile} label={path} errorLabel={m.unavailable}
         action={async context => { const blob = await view.api.file(group.id, message.id, path, context.signal); const result = await controller.openArtifactFile(blob.blobId, blob.fileName, Number(blob.byteSize), context);
@@ -299,8 +302,10 @@ function GroupPlanFollowUp({ plan, group, partners, view, m }: { plan: groupWire
     <span className="partner-group-follow-up-actions"><Button disabled={state.busy || state.status !== "ready"} onClick={() => act(failed ? groupWire.PartnerGroupPlanAction.RETRY : groupWire.PartnerGroupPlanAction.CONTINUE)}>{failed ? m.retry : m.next}</Button><Button tone="ghost" disabled={state.busy || state.status !== "ready"} onClick={() => act(groupWire.PartnerGroupPlanAction.DISMISS)}>{m.stop}</Button></span>
   </div>;
 }
-function GroupComposer({ view, group, partners, controller, m, t, running, dropFiles, onSent }: { view: View; group: groupWire.PartnerGroupSummary; partners: readonly PartnerProfileView[]; controller: AppController; m: Copy; t: Translator; running: boolean; dropFiles: { current: ((files: readonly File[]) => void) | undefined }; onSent(): void }) {
+function GroupComposer({ timeline, view, group, partners, controller, m, t, running, dropFiles, onSent }: { view: View; group: groupWire.PartnerGroupSummary; partners: readonly PartnerProfileView[]; controller: AppController; m: Copy; t: Translator; running: boolean; timeline: { current: HTMLDivElement | null }; dropFiles: { current: ((files: readonly File[]) => void) | undefined }; onSent(): void }) {
   const state = useSyncExternalStore(view.subscribe, () => view.state), [text, setText] = useState(""), [files, setFiles] = useState<readonly AttachmentDraft[]>([]), [query, setQuery] = useState<{ start: number; query: string; end: number } | null>(null);
+  const [quotes, setQuotes] = useState<readonly groupWire.GroupQuote[]>([]);
+  const outgoing = groupWire.formatGroupQuotes(quotes, text);
   const [division, setDivision] = useState(false), [menu, setMenu] = useState<GroupMenu>(), [highlight, setHighlight] = useState(0);
   const editor = useRef<HTMLTextAreaElement>(null), fileInput = useRef<HTMLInputElement>(null), pending = useRef<{ id: string; signature: string } | undefined>(undefined);
   const uploads = useRef(new Map<string, { readonly blob: groupWire.BlobRef; readonly name: string }>());
@@ -322,12 +327,12 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
     const { mentions, ambiguousLabels } = groupWire.inspectPartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
     const ambiguous = ambiguousLabels[0];
     if (ambiguous) throw new Error(m.ambiguousMention.replace("{name}", () => ambiguous));
-    const signature = JSON.stringify([text, division, files.map(item => [item.id, item.annotationStrokes]), mentions]);
+    const signature = JSON.stringify([outgoing, division, files.map(item => [item.id, item.annotationStrokes]), mentions]);
     if (pending.current?.signature !== signature) pending.current = { id: view.api.newRequestId(), signature };
     const id = pending.current.id, attachments = [];
     for (const item of files) { let uploaded = uploads.current.get(item.id); if (!uploaded) { const file = await materializeImageAttachment(item, signal); uploaded = { blob: await controller.uploadPartnerGroupFile(file, signal), name: file.name }; uploads.current.set(item.id, uploaded); } const { blob, name } = uploaded; attachments.push({ id: item.id, name, blob,
       category: blob.mediaType.startsWith("image/") ? groupWire.PartnerGroupAttachmentCategory.IMAGE : blob.mediaType === "application/pdf" ? groupWire.PartnerGroupAttachmentCategory.PDF : blob.mediaType.startsWith("text/") ? groupWire.PartnerGroupAttachmentCategory.TEXT : groupWire.PartnerGroupAttachmentCategory.FILE, annotated: (item.annotationStrokes?.length ?? 0) > 0 }); }
-    const result = await view.api.send(view.group() ?? group, { text, attachments, division, mentions }, id, signal); pending.current = undefined; uploads.current.clear(); tracked.current = []; setText(""); setFiles([]); setDivision(false); setQuery(null); onSent(); return result;
+    const result = await view.api.send(view.group() ?? group, { text: outgoing, attachments, division, mentions }, id, signal); setQuotes([]); pending.current = undefined; uploads.current.clear(); tracked.current = []; setText(""); setFiles([]); setDivision(false); setQuery(null); onSent(); return result;
   }); };
   const mention = (name: string, partnerId?: string) => {
     if (!query) return;
@@ -338,7 +343,7 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
     queueMicrotask(() => { editor.current?.focus(); editor.current?.setSelectionRange(inserted.caret, inserted.caret); });
   };
   const disabled = state.busy || state.status !== "ready" || !hasDetail || group.deleting;
-  const divisionBlocked = !!group.openPlan && group.openPlan.status !== groupWire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !text.trim() && !files.length;
+  const divisionBlocked = !!group.openPlan && group.openPlan.status !== groupWire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !outgoing.trim() && !files.length;
   const candidates = query ? [
     ...("all".startsWith(query.query.toLowerCase()) || "所有人".startsWith(query.query) ? [{ name: "all", partnerId: undefined }] : []),
     ...searchMembers(query.query).map(member => ({ name: member.name, partnerId: member.partnerId }))
@@ -349,6 +354,9 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
   useLayoutEffect(() => { dropFiles.current = disabled ? undefined : addFiles; return () => { dropFiles.current = undefined; }; });
   if (hidden.current) return null;
   return <div className="partner-group-composer"><div className="partner-group-composer-frame">
+    <GroupDraftQuotes timeline={timeline} quotes={quotes} locale={controller.state.effectiveLocale} disabled={disabled}
+      onChange={next => { pending.current = undefined; setQuotes(next); }} focus={() => editor.current?.focus()} />
+    {outgoing.length > 8000 && <p role="alert">{groupWire.groupQuoteCopy(controller.state.effectiveLocale).limit}</p>}
     {division && <span className="partner-group-division-tag"><Users aria-hidden="true" />{m.divisionTag}<IconButton label={m.removeDivision} disabled={disabled} onClick={() => { setDivision(false); pending.current = undefined; editor.current?.focus(); }}><X /></IconButton></span>}
     <ComposerAttachmentTray ownerKey={view.api.ownerKey} attachments={previews} removeDisabled={disabled} t={t} onRemove={item => { pending.current = undefined; uploads.current.delete(item.id); setFiles(current => current.filter(file => file.id !== item.id)); }}
       onSaveImageAnnotations={(item, strokes) => { if (disabled) throw new Error(m.unavailable); const next = editImageAttachment(filesRef.current, item, strokes); if (next === filesRef.current) return; pending.current = undefined; uploads.current.delete(item.id); filesRef.current = next; setFiles(next); }} />
@@ -371,13 +379,13 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
         if (query && candidates.length) { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setHighlight((activeIndex + (event.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length); return; }
           if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); const member = candidates[activeIndex]!; mention(member.name, member.partnerId); return; }
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setQuery(null); return; } }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!disabled && (text.trim() || files.length)) send(); }
+        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!disabled && !(division && divisionBlocked) && outgoing.length <= 8000 && (outgoing.trim() || files.length)) send(); }
         if (event.key === "Backspace" && division && !text) { event.preventDefault(); setDivision(false); pending.current = undefined; }
       }} />
     {fileError && <p role="alert">{fileError}</p>}
     <footer><input ref={fileInput} type="file" multiple hidden disabled={disabled} onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
       <div className="partner-group-composer-tools"><IconButton label={m.more} aria-haspopup="menu" aria-expanded={!!menu} disabled={disabled} onClick={event => setMenu(menuAt(event.currentTarget, true))}><Plus /></IconButton><span>{group.replyMode === groupWire.PartnerGroupReplyMode.MENTIONED ? m.mentioned : m.all}</span></div>
-      <Button tone="primary" className="partner-group-send" aria-label={showStop ? m.stop : m.send} disabled={disabled || !showStop && (!text.trim() && !files.length || division && divisionBlocked)} onClick={() => showStop ? void view.action(signal => view.api.stop(group.id, signal)) : send()}>{showStop ? <Square aria-hidden="true" /> : <Send aria-hidden="true" />}</Button>
+      <Button tone="primary" className="partner-group-send" aria-label={showStop ? m.stop : m.send} disabled={disabled || !showStop && (outgoing.length > 8000 || !outgoing.trim() && !files.length || division && divisionBlocked)} onClick={() => showStop ? void view.action(signal => view.api.stop(group.id, signal)) : send()}>{showStop ? <Square aria-hidden="true" /> : <Send aria-hidden="true" />}</Button>
     </footer>
     {menu && state.status === "ready" && <TimelineLinkMenu trigger={menu.trigger} position={menu.position} label={m.more} onClose={restore => closeMenu(menu, restore, () => setMenu(undefined))}>
       <button type="button" role="menuitem" disabled={disabled || files.length >= 20} onClick={() => { setMenu(undefined); fileInput.current?.click(); editor.current?.focus(); }}><Paperclip aria-hidden="true" />{m.attach}</button>

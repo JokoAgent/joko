@@ -204,10 +204,10 @@ export class PartnerNetworkHost {
       const replies = messages.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined"), last = replies.at(-1);
       if (!last) return [];
       const reader = this.storage.reader(roomId, actorId, root.id), unread = newest.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined" && message.authorId !== actorId && message.sequence > reader.readSequence);
-      return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: root.text.slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
+      return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: contract.groupOwnWords(root.text).slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
         replyCount: BigInt(replies.length), readSequence: BigInt(reader.readSequence), unreadCount: BigInt(unread.length), latestUnreadSequence: BigInt(unread.at(-1)?.sequence ?? 0),
         mentioned: unread.some(message => message.mentions.includes(actorId)), following: reader.following, authorName: last.authorName,
-        text: last.text.slice(0, 160) || last.attachments.map(file => file.name).join(", ").slice(0, 160), updatedAtMs: BigInt(last.createdAt) })];
+        text: contract.groupOwnWords(last.text).slice(0, 160) || last.attachments.map(file => file.name).join(", ").slice(0, 160), updatedAtMs: BigInt(last.createdAt) })];
     }).sort((a, b) => Number(b.unreadCount > 0n) - Number(a.unreadCount > 0n) || Number(b.updatedAtMs - a.updatedAtMs)).slice(0, 50);
   }
   failures(request: contract.ReadPartnerNetworkFailuresRequest, actorId: string): contract.ReadPartnerNetworkFailuresResponse {
@@ -218,7 +218,7 @@ export class PartnerNetworkHost {
     return messages.map(message => {
       const value = networkMessage(message, readerId), replies = available.filter(reply => !reply.deleted && reply.threadRootId === message.id);
       if (!message.threadRootId && replies.length) { const latest = replies.at(-1)!; value.threadPreview = create(contract.PartnerNetworkThreadPreviewSchema,
-        { rootId: message.id, replyCount: BigInt(replies.length), latestReplyId: latest.id, authorName: latest.authorName, text: latest.text.slice(0, 160) || latest.task?.title || "" }); }
+        { rootId: message.id, replyCount: BigInt(replies.length), latestReplyId: latest.id, authorName: latest.authorName, text: contract.groupOwnWords(latest.text).slice(0, 160) || latest.task?.title || "" }); }
       if (message.kind === "thread-share" && message.threadShareId) {
         const source = byId.get(message.threadShareId), root = source?.threadRootId ? byId.get(source.threadRootId) : undefined;
         if (source && !source.deleted && root && !root.deleted) value.sharedReply = networkMessage(source, readerId);

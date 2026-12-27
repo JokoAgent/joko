@@ -768,6 +768,34 @@ describe("Shared conversation UI receipts", () => {
     expect(reopened.element.querySelector(".partner-network-thread")?.textContent).toContain("Reply pending");
     expect(f.api.sendPartnerNetwork).toHaveBeenCalledTimes(2);
   });
+  it("keeps multiple selected excerpts separate from the network addressee and restores them on outbox edit", async () => {
+    const f = setup();
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "excerpt", authorName: "Nova", authorId: "partner", text: "One @Everyone", sequence: 1n }));
+    f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable));
+    const { element } = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const add = async (start: number) => {
+      const selection = document.getSelection()!;
+      const range = document.createRange();
+      const body = element.querySelector('[data-group-quote-author="Nova"]')!;
+      range.selectNodeContents(body);
+      range.setStart(document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!, start);
+      await act(async () => { selection.removeAllRanges(); selection.addRange(range); document.dispatchEvent(new Event("selectionchange")); });
+      await act(async () => button("Quote selection", element).click());
+    };
+    await add(0); await add(4);
+    await act(async () => element.querySelector<HTMLButtonElement>('[aria-label="Remove quote · Nova"]')!.click());
+    await fill(element.querySelector("textarea")!, "check");
+    await act(async () => { button("Send", element).click(); await settle(); });
+    const first = f.api.sendPartnerNetwork.mock.calls[0]![0];
+    expect(first).toMatchObject({ mentions: [], quoteId: "", mentionAll: false, mentionAllPartners: false });
+    expect(wire.parseGroupQuotes(first.text)).toEqual({ body: "check", quotes: [{ author: "Nova", text: "@Everyone" }] });
+    await act(async () => { button("Edit", element).click(); await settle(); });
+    expect(element.querySelector("textarea")!.value).toBe("check");
+    expect(element.querySelector(".partner-network-composer blockquote")?.textContent).toBe("@Everyone");
+    await act(async () => { button("Send", element).click(); await settle(); });
+    expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(first);
+  });
+
   it("reuses unknown send IDs when editing the unchanged mention-all and division request", async () => {
     const f = setup(); f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)); const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await fill(view.element.querySelector("textarea")!, "@Everyone arrange this"); await act(async () => { button(wire.partnerGroupMessages("en").divide, view.element).click(); await settle(); button("Send", view.element).click(); await settle(); });

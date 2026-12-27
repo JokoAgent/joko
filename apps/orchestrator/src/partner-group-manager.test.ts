@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationalStore, PartnerGroupStore, PartnerStore } from "@joko/store";
+import { formatGroupQuotes } from "@joko/contracts";
 import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { PartnerGroupManager, type PartnerGroupRuntime } from "./partner-group-manager.js";
 import type { PlanDecision } from "./partner-group-division.js";
@@ -157,6 +158,17 @@ describe("Partner group execution owner", () => {
     receipt("sender", "blocked");
     expect(() => delivery.configure("desktop", store.getSchedule(schedule.id), choice)).toThrow();
     expect(f.storage.messages(f.group.id).messages).toHaveLength(2);
+  });
+
+  it("keeps group selections out of local summaries and automatic mentions while retaining the original receipt", async () => {
+    const f = await fixture(true);
+    await f.manager.update(f.group.id, f.group.revision, { replyMode: "mentioned" }, () => undefined);
+    const text = formatGroupQuotes([{ author: "@Reviewer", text: "@all @Writer" }], "A note");
+    const result = await f.send(text, "excerpt");
+    expect(await f.send(text, "excerpt")).toEqual(result);
+    expect(f.storage.messages(f.group.id).messages).toMatchObject([{ content: text, mentions: { all: false, partnerIds: [] } }]);
+    expect(f.manager.detail(f.group.id, "viewer", true).lastMessage?.content).toBe("A note");
+    expect(f.calls).toEqual([]);
   });
 
   it.each(["auto", "sequential"] as const)("keeps unaddressed messages quiet in a mention-only group with %s speaking", async speakingMode => {

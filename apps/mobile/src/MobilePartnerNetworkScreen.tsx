@@ -31,13 +31,28 @@ import { MobilePartnerNetworkInvite, MobilePartnerNetworkInviteSettings } from "
 import { inspectMobileImageGalleryBytes, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
 import type { MobileComposerImageEditorSession } from "./mobile-composer-image-editor";
+import { MobileGroupQuoteAction, MobileGroupQuotes } from "./MobileGroupQuotes";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import type { MobilePartnerDirectoryProfile, MobilePartnerDirectoryTransport } from "./mobile-partner-directory";
 import { useMobilePartnerNetworkFailures } from "./use-mobile-partner-network-failures";
 import { mobileMessage } from "./mobile-messages";
 import { federatedPartnerNetworkPinId, orderMobilePinnedGroups, setMobileGroupPinned, useMobileGroupPins } from "./mobile-partner-group-pins";
 import { mobileRadius } from "./mobile-surface-style";
-type MobileNetworkDraft = { alsoShare?: boolean; files: MobileNetworkFile[]; topicTitle?: string; text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
+function NetworkText({ message, human, colors, locale, onQuote, ...props }: {
+  message: contract.PartnerNetworkMessage; human: boolean; colors: MobilePartnersColors; locale: MobileSupportedLocale;
+  ownerKey: string; messageId: string; answerStateKey: string; resolveGroupAttachment(href: string): (() => void) | undefined;
+  onQuote?: (quote: contract.GroupQuote) => void;
+}) {
+  const text = contract.partnerNetworkMessageBody(message, locale);
+  const { quotes, body } = human ? contract.parseGroupQuotes(text) : { quotes: [], body: text };
+  return <>
+    <MobileGroupQuotes quotes={quotes} colors={colors} locale={locale} />
+    {!!body && <MobileMarkdownMessage text={body} colors={colors} locale={locale} {...props} />}
+    {onQuote && <MobileGroupQuoteAction text={body} author={message.authorName} colors={colors} locale={locale} onQuote={onQuote} />}
+  </>;
+}
+
+type MobileNetworkDraft = { quotes?: readonly contract.GroupQuote[]; alsoShare?: boolean; files: MobileNetworkFile[]; topicTitle?: string; text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
 
 function parkMobileNetworkDraft(key: string, draft: MobileNetworkDraft) {
@@ -234,9 +249,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   if (recentScope) owner.current = recentScope;
   const draftKey = selected && owner.current ? JSON.stringify([owner.current, selected.hostServerId, selected.id, selected.joinId, selected.selfId, thread]) : undefined;
   const [files, setFiles] = useState<MobileNetworkFile[]>([]);
+  const [quotes, setQuotes] = useState<readonly contract.GroupQuote[]>([]);
+  const outgoing = contract.formatGroupQuotes(quotes, draft);
   const activeDraftKey = useRef<string | undefined>(undefined);
   const activeDraft = useRef<MobileNetworkDraft>({ files: [], text: "", quoteId: "", mentions: [], tracked: [] });
-  activeDraft.current = { alsoShare, topicTitle, files, text: draft, quoteId, mentions, tracked: trackedMentions.current };
+  activeDraft.current = { quotes, alsoShare, topicTitle, files, text: draft, quoteId, mentions, tracked: trackedMentions.current };
   useLayoutEffect(() => {
     if (activeDraftKey.current === draftKey) return;
     const restored = draftKey ? mobileNetworkDrafts.get(draftKey) : undefined;
@@ -245,6 +262,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     activeDraftKey.current = draftKey;
     const end = restored?.text.length ?? 0;
     setSelection({ start: end, end }); setCaret(undefined); setComposerHeight(44);
+    setQuotes(restored?.quotes ?? []);
     setAlsoShare(restored?.alsoShare ?? false);
     setTopicTitle(restored?.topicTitle ?? ""); setDraft(restored?.text ?? ""); setQuoteId(restored?.quoteId ?? "");
     setMentions(restored?.mentions ?? []); setFiles(restored?.files ?? []);
@@ -431,6 +449,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, [initialShareId, rooms, foreground, picker?.profileId, selected]);
   const [chooseSource, setChooseSource] = useState(false), [photos, setPhotos] = useState(false);
   const [picking, setPicking] = useState(false);
+  const addQuote = draftKey && foreground && canSend && !topic.blocked && !busy && !picking ? (quote: contract.GroupQuote) => {
+    if (activeDraftKey.current !== draftKey || roomSignal.aborted || !reactionOwner.current.canSend) return;
+    draftVersion.current++;
+    setQuotes(current => [...current, quote]);
+  } : undefined;
   const [editing, setEditing] = useState<{ file: MobileNetworkFile; session: MobileComposerImageEditorSession }>();
   const { burnIn, host: burnHost } = useMobileAnnotationBurn();
   const pickLifetime = useMemo(() => new AbortController(), [visit, draftKey]);
@@ -534,14 +557,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       return;
     }
     if (!api || !foreground || !target || !canSend || !journal || !journalReady || busy || picking || paste.current || pendingPick.current
-      || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (draft.length > 8000 || topic.blocked || sendDelay > 0 || !draft.trim() && !files.length)) return;
+      || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (outgoing.length > 8000 || topic.blocked || sendDelay > 0 || !outgoing.trim() && !files.length)) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
     const assistant = room ? contract.networkAssistantRequest(room, { mentions: resolved.actorIds, quoteId, threadRootId: thread,
       forcePlan: false, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners }, messages) : {};
-    const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId, files.map(file => file.operationId), assistant]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
+    const body = JSON.stringify([target, thread, outgoing, title, topic.post, resolved, quoteId, files.map(file => file.operationId), assistant]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
     const version = draftVersion.current;
     const matchesDraft = (input: contract.SendPartnerNetworkRequest) => input.roomId === target.roomId && input.joinId === target.joinId
-      && input.topicTitle === title && (input.topicPost ?? false) === topic.post && input.threadRootId === thread && input.quoteId === quoteId && input.text === draft && input.mentionAll === resolved.all && input.mentionAllPartners === resolved.allPartners
+      && input.topicTitle === title && (input.topicPost ?? false) === topic.post && input.threadRootId === thread && input.quoteId === quoteId && input.text === outgoing && input.mentionAll === resolved.all && input.mentionAllPartners === resolved.allPartners
       && JSON.stringify(input.mentions) === JSON.stringify(resolved.actorIds)
       && input.attachments.length === files.length && files.every((file, index) => file.uploaded?.id === input.attachments[index]?.id);
     const retainedEntry = previous ?? retained.find(entry => !entry.messageId && matchesDraft(entry.request));
@@ -561,7 +584,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         const attachments: contract.PartnerNetworkAttachment[] = [];
         for (const file of files) attachments.push(await file.upload(api, target, burnIn, roomSignal));
         roomSignal.throwIfAborted();
-        input = create(contract.SendPartnerNetworkRequestSchema, { ...target, ...assistant, threadRootId: thread, quoteId, operationId, text: draft, attachments,
+        input = create(contract.SendPartnerNetworkRequestSchema, { ...target, ...assistant, threadRootId: thread, quoteId, operationId, text: outgoing, attachments,
           ...(room?.chatMode ? { topicTitle: title, topicPost: topic.post } : {}),
           mentions: resolved.actorIds, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners });
       }
@@ -574,7 +597,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (request.current?.id === input.operationId) request.current = undefined;
       if (matchesDraft(input)) {
         files.forEach(file => file.release()); setFiles([]);
-        if (draftVersion.current === version) { setAlsoShare(false); setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; position({ start: 0, end: 0 }); }
+        if (draftVersion.current === version) { setQuotes([]); setAlsoShare(false); setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; position({ start: 0, end: 0 }); }
       }
       if (share) await postShare(input.operationId, result.message.id);
       if (!roomSignal.aborted) await load();
@@ -836,7 +859,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       : <>{thread ? snapshot?.readerStateSupported && button(snapshot.threadFollowing ? m.following : m.follow, () => { void followThread(); }, !canSend || busy)
           : !!snapshot?.threads.length && button(m.threadList, () => setThreadList(value => !value))}
         {threadList && !thread && <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 220 }}>{snapshot?.threads.map(topic => <View key={topic.rootId}>
-          {button([topic.rootText || m.replies, topic.mentioned ? m.mentionedYou : "", topic.unreadCount ? m.newReplies.replace("{count}", String(topic.unreadCount)) : ""].filter(Boolean).join(" · "),
+          {button([contract.groupOwnWords(topic.rootText) || m.replies, topic.mentioned ? m.mentionedYou : "", topic.unreadCount ? m.newReplies.replace("{count}", String(topic.unreadCount)) : ""].filter(Boolean).join(" · "),
             () => selectRoom(room, topic.rootId))}</View>)}</ScrollView>}
         {alerts.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
           {button(failureLabel.locate, () => { if (singleFailure) jumpFailure(singleFailure); else setFailureList(true); })}
@@ -870,7 +893,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId
           && entry.request.threadRootId === thread && (!entry.messageId || entry.shareToMain)).map(entry =>
           <View key={entry.request.operationId} style={[styles.row, readingSurface]}>
-            {!!entry.request.text && <Text style={{ color: colors.ink }}>{entry.request.text}</Text>}
+            <MobileGroupQuotes quotes={contract.parseGroupQuotes(entry.request.text).quotes} colors={colors} locale={locale} />
+            {!!entry.request.text && <Text style={{ color: colors.ink }}>{contract.parseGroupQuotes(entry.request.text).body}</Text>}
             {entry.request.attachments.map(item => <Text key={item.id} style={{ color: colors.ink }}>{item.name}</Text>)}
             <Text style={{ color: colors.negative }}>{entry.messageId ? m.sharePending : m.failed}</Text>
             {entry.messageId ? <View style={styles.actions}>
@@ -896,7 +920,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               && item.sharedReply.id === item.threadShareId && item.sharedReply.threadRootId
               ? <View>
                 <Text style={{ color: colors.muted }}>{item.sharedReply.authorName}</Text>
-                <MobileMarkdownMessage text={contract.partnerNetworkMessageBody(item.sharedReply, locale)} resolveGroupAttachment={href => {
+                <NetworkText key={JSON.stringify([draftKey, item.id, item.sharedReply.id])} message={item.sharedReply} onQuote={addQuote}
+                  human={!!room?.members.some(actor => actor.id === item.sharedReply!.authorId && actor.kind === "human")} resolveGroupAttachment={href => {
                   const attachment = contract.partnerNetworkInlineAttachment(item.sharedReply!, href);
                   return attachment && canSend ? () => { void media(attachment); } : undefined;
                 }} colors={colors} locale={locale} ownerKey={JSON.stringify([api?.ownerKey, room?.id, item.id, item.sharedReply.id])}
@@ -904,18 +929,19 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 {item.sharedReply.attachments.map(file => <View key={file.id}>{button(file.name, () => { void media(file); }, busy || !canSend)}</View>)}
                 {button(m.replies, () => selectRoom(room, item.sharedReply!.threadRootId, undefined, item.sharedReply!.id))}
               </View> : <Text style={{ color: colors.muted }}>{m.sourceUnavailable}</Text>
-            : <MobileMarkdownMessage text={contract.partnerNetworkMessageBody(item, locale)} resolveGroupAttachment={href => {
+            : <NetworkText key={JSON.stringify([draftKey, item.id])} message={item} onQuote={addQuote}
+              human={!!room?.members.some(actor => actor.id === item.authorId && actor.kind === "human")} resolveGroupAttachment={href => {
               const attachment = contract.partnerNetworkInlineAttachment(item, href);
               return attachment && canSend ? () => { void media(attachment); } : undefined;
             }} colors={colors} locale={locale} ownerKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} messageId={item.id} answerStateKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} />}
           {item.task && <View><Text style={{ color: colors.ink }}>{item.task.title}</Text><Text style={{ color: colors.muted }}>{contract.partnerNetworkTaskStatus(item.task.status, locale)}</Text>{!!item.task.question && <Text style={{ color: colors.muted }}>{item.task.question}</Text>}</View>}
-          {item.quoteId && <Text style={{ color: colors.muted }}>{messages.find(message => message.id === item.quoteId && !message.deleted)?.text.slice(0, 240) ?? m.sourceUnavailable}</Text>}
+          {item.quoteId && <Text style={{ color: colors.muted }}>{contract.groupOwnWords(messages.find(message => message.id === item.quoteId && !message.deleted)?.text ?? "").slice(0, 240) || m.sourceUnavailable}</Text>}
           {item.attachments.map(attachment => <View key={attachment.id}>{button(attachment.name, () => { void media(attachment); }, busy)}</View>)}
           {shareEnabled && canSend && !item.deleted && item.threadRootId === thread && (!item.kind || item.kind === "message")
             && !retained.some(entry => entry.shareToMain && entry.messageId === item.id && entry.request.roomId === room?.id && entry.request.joinId === room?.joinId)
             && button(m.shareToMain, () => { void shareReply(item.id); }, busy || !journalReady || sendDelay > 0)}
           {!thread && !item.deleted && (!item.kind || item.kind === "message") && button(item.threadPreview
-            ? `${item.threadPreview.replyCount} ${m.replies} · ${item.threadPreview.text}` : m.thread, () => selectRoom(room, item.id))}
+            ? `${item.threadPreview.replyCount} ${m.replies} · ${contract.groupOwnWords(item.threadPreview.text)}` : m.thread, () => selectRoom(room, item.id))}
           {!item.deleted && item.kind !== "member-joined" && item.kind !== "capability-notice" && <View>
             <View style={styles.actions}>{reactions.view(item).map(row => <Pressable key={row.emoji} accessibilityRole="button"
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
@@ -939,9 +965,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             <Text style={{ color: alsoShare ? colors.accent : colors.ink }}>{alsoShare ? "☑" : "☐"} {m.alsoShare}</Text>
           </Pressable>}
           {shareNotice && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{shareNotice}</Text>}
-          {draft.length > 8000 && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{draft.length} / 8000</Text>}
+          <MobileGroupQuotes quotes={quotes} colors={colors} locale={locale} disabled={!addQuote} remove={index => {
+            draftVersion.current++;
+            setQuotes(current => current.filter((_, i) => i !== index));
+          }} />
+          {outgoing.length > 8000 && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{outgoing.length} / 8000</Text>}
           {sendDelay > 0 && <Text style={{ color: colors.muted }}>{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</Text>}
-          {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
+          {!!quoteId && <View><Text style={{ color: colors.muted }}>{contract.groupOwnWords(messages.find(row => row.id === quoteId && !row.deleted)?.text ?? "").slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
           {files.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled">
             {files.map(file => <View key={file.source.attachmentId} style={styles.actions}>
@@ -996,7 +1026,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 setError(mobileMessage(locale, "composer.rich.imagePasteFailed")); return;
               }
               void pick({ images: request.images });
-            }} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || draft.length > 8000 || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !draft.trim() && !files.length)}</View></View></>}
+            }} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || outgoing.length > 8000 || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !outgoing.trim() && !files.length)}</View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>

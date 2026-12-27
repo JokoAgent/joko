@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
+import { groupOwnWords } from "@joko/contracts";
 import {
   PARTNER_GROUP_ATTACHMENTS_MAX, PARTNER_GROUP_MESSAGE_MAX_CHARS, PARTNER_GROUP_REPLY_MAX_CHARS,
   PARTNER_GROUP_TURN_ATTACHMENTS_MAX, isPartnerGroupNoReplyText,
@@ -233,7 +234,7 @@ export class PartnerGroupManager {
       ...(group.avatarSha256 ? { avatarSha256: group.avatarSha256 } : {}),
       speakingMode: group.speakingMode, organizerPartnerId: this.#organizer(group)?.partnerId ?? null,
       projectDir: controller ? null : group.projectDir, projectDirName: group.projectDir === null ? null : basename(group.projectDir), members,
-      lastMessage: last ? { authorKind: last.authorKind, authorName: last.authorName, content: clampGroupText(last.content, 80), createdAt: last.createdAt } : null,
+      lastMessage: last ? { authorKind: last.authorKind, authorName: last.authorName, content: clampGroupText(last.authorKind === "user" ? groupOwnWords(last.content) : last.content, 80), createdAt: last.createdAt } : null,
       lastReplyAt, unread: lastReplySequence > readThrough,
       planningPartnerId: this.#states.get(group.id)?.planning?.partnerId ?? null, speakers: this.#speakers(group.id),
       openPlan: openPlan ? this.#planView(openPlan, controller) : null, createdAt: group.createdAt, updatedAt: group.updatedAt };

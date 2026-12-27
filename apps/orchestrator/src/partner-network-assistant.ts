@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
-import { appDefaultModelRouteId, isJoinedPartnerNetworkGroup, PartnerNetworkLocalTaskSchema,
+import { appDefaultModelRouteId, groupOwnWords, isJoinedPartnerNetworkGroup, PartnerNetworkLocalTaskSchema,
   type AppDefaultModelRouteValue, type PartnerNetworkRoom, type PartnerNetworkExecution, type PartnerNetworkMessage } from "@joko/contracts";
 import { NETWORK_ASSISTANT_ID, networkHash, networkReplyThread, type OperationalStore } from "@joko/store";
 import type { NativeToolAuthorization } from "@joko/core";
@@ -133,7 +133,7 @@ export class GroupAssistantSessions {
       const fast = match && preferred ? preferred.fastMode : false;
       const fastMode = fast === "ultrafast" ? route.supportsUltrafastMode ? fast : false : fast && route.supportsFastMode;
       const effort = match && preferred && route.efforts.includes(preferred.effort) ? preferred.effort : route.effort;
-      const title = ["Joko", room.name, source.topicTitle || (thread ? source.text : "")].filter(Boolean).join(" · ").replace(/\s+/gu, " ").slice(0, 120);
+      const title = ["Joko", room.name, source.topicTitle || (thread ? groupOwnWords(source.text) : "")].filter(Boolean).join(" · ").replace(/\s+/gu, " ").slice(0, 120);
       const targetKey = networkHash([group, key, request, route.backendId]);
       const targetId = targets.find(row => row.descriptor.backendId === route.backendId)?.descriptor.id ?? "group-assistant-" + targetKey;
       let directory = project;

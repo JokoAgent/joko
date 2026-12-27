@@ -98,6 +98,7 @@ vi.mock("react-native", async () => {
       React.useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToIndex: native.scrollToIndex }));
       return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
+import { mobileMessage } from "./mobile-messages";
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); native.alert.mockClear(); });
@@ -1059,6 +1060,27 @@ it("restores an unknown native send after reconnect and explicitly retries its o
   await act(async () => first.root.unmount()); roots.splice(roots.indexOf(first.root), 1); first.container.remove();
   await mount(f, { ...f.api, ownerKey: "authority:browser:2" }); await click("Shared room"); expect(f.send).toHaveBeenCalledTimes(1); expect(document.body.textContent).toContain("Keep the same send");
   await click("Retry"); expect(f.send).toHaveBeenCalledTimes(2); expect(f.send.mock.calls[1]![0]).toEqual(original); expect(f.rows).toHaveLength(1);
+});
+
+it("selects a native group excerpt without pinging the author or quoted broadcast, removes it and retries only the original send", async () => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "source", authorId: "partner", authorName: "Nova", text: "One @Everyone", sequence: 1n }));
+  f.send.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable));
+  await mount(f); await click("Shared room");
+  const add = async (start: number) => {
+    await click("Quote selection");
+    const field = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+    expect(field.value).toBe("One @Everyone");
+    await act(async () => { field.setSelectionRange(start, 13); field.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+    await click(mobileMessage("en", "quote.addLabel"));
+  };
+  await add(0); await add(4); await click("Remove quote · Nova");
+  await fill("answer"); await click("Send");
+  const first = f.send.mock.calls[0]![0];
+  expect(first).toMatchObject({ mentions: [], quoteId: "", mentionAll: false, mentionAllPartners: false });
+  expect(contract.parseGroupQuotes(first.text)).toEqual({ quotes: [{ author: "Nova", text: "@Everyone" }], body: "answer" });
+  await click("Retry");
+  expect(f.send.mock.calls[1]![0]).toEqual(first);
 });
 
 it("keeps a quote and its exact addressee on the original native outbox request", async () => {

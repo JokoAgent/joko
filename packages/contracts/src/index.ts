@@ -188,6 +188,7 @@ export * from "./partner-groups.js";
 export * from "./partner-group-view.js";
 export * from "./partner-group-messages.js";
 export * from "./partner-group-mentions.js";
+export * from "./partner-group-quotes.js";
 export * from "./partner-member-search.js";
 export * from "./partner-group-presentation.js";
 export * from "./partner-import.js";

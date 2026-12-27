@@ -166,7 +166,12 @@ describe("Built-in conversation authority and execution", () => {
     await ask("Later in main");
     expect(send.mock.calls[1]![1].sessionId).toBe(main.sessionId);
     expect(send.mock.calls[1]![0].text).not.toContain("First request");
-    await ask("Separate thread", first.id);
+    const question = contract.formatGroupQuotes([{ author: "Bob", text: "Earlier passage" }], "Separate thread");
+    await ask(question, first.id);
+    const threadTask = (await get()).localTasks.find(row => row.threadRootId === first.id)!;
+    expect(threadTask.title).toContain("Separate thread");
+    expect(threadTask.title).not.toContain("Earlier passage");
+    expect(send.mock.calls[2]![0].text).toContain("Earlier passage");
     expect(send.mock.calls[2]![1].sessionId).not.toBe(main.sessionId);
     expect(send.mock.calls[2]![0].text).toContain("First request");
     expect(send.mock.calls[2]![0].text).not.toContain("Later in main");
@@ -1907,6 +1912,19 @@ describe("Built-in conversation authority and execution", () => {
     await f.network.tick(); expect(f.adapter.infer).toHaveBeenCalledOnce();
     await expect(f.manage("continue")).rejects.toMatchObject({ code: Code.NotFound });
   });
+  it("projects live thread previews from the reply body while retaining the quoted thread history", async () => {
+    const f = await fixture();
+    const text = contract.formatGroupQuotes([{ author: "@Ann", text: "@all one" }], "New topic");
+    const root = await f.foreignSend(text);
+    const content = contract.formatGroupQuotes([{ author: "Bob", text: "@all two" }], "New reply");
+    const reply = await f.foreign.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: "excerpt-reply", roomId: f.room.id,
+      joinId: f.joined.joinId, text: content, threadRootId: root.id }), authority());
+    const read = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
+    expect(read.threads.find(item => item.rootId === root.id)).toMatchObject({ rootText: "New topic", text: "New reply" });
+    expect(read.messages.find(item => item.id === root.id)).toMatchObject({ text, threadPreview: { text: "New reply" } });
+    expect(f.host.storage.message(f.room.id, reply.id)).toMatchObject({ text: content, mentions: [] });
+  });
+
   it("projects live thread previews and shared replies from the same authority without waking another round", async () => {
     const f = await fixture(), root = await f.foreignSend("Start a topic");
     const reply = await f.foreign.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: "thread-reply", roomId: f.room.id, joinId: f.joined.joinId, text: "The original reply", threadRootId: root.id }), authority());

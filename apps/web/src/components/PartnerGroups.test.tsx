@@ -239,6 +239,31 @@ it.each(["Alex", "all", "小满"])("sends only the newly picked %s after erasing
   });
 });
 
+it("selects just the visible slices across two authors and retains a quote-only send through a lost local receipt", async () => {
+  const f = fixture();
+  f.setMessages(["skip @all", "keep end"].map((content, i) => create(wire.PartnerGroupMessageSchema, {
+    id: "excerpt-" + i, sequence: BigInt(i + 4), content, authorKind: wire.PartnerGroupAuthorKind.PARTNER,
+    authorName: i ? "Bo" : "Ann", kind: wire.PartnerGroupMessageKind.MESSAGE
+  })));
+  await act(async () => { root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />); await settle(); });
+  const selected = document.getSelection()!;
+  const text = (author: string) => document.createTreeWalker(host.querySelector('[data-group-quote-author="' + author + '"]')!, NodeFilter.SHOW_TEXT).nextNode()!;
+  const range = document.createRange();
+  range.setStart(text("Ann"), 5); range.setEnd(text("Bo"), 4);
+  await act(async () => { selected.removeAllRanges(); selected.addRange(range); document.dispatchEvent(new Event("selectionchange")); });
+  await act(async () => button("Quote selection").click());
+  const quotes = () => [...host.querySelectorAll(".partner-group-composer .group-excerpts blockquote")].map(el => el.textContent);
+  expect(quotes()).toEqual(["@all", "keep"]);
+  await act(async () => { button(m.send).click(); await settle(); });
+  expect(quotes()).toEqual(["@all", "keep"]);
+  await act(async () => { button(m.send).click(); await settle(); });
+  const calls = vi.mocked(f.api.send).mock.calls;
+  expect(calls).toHaveLength(2); expect(calls[0]![2]).toBe(calls[1]![2]);
+  expect(calls[1]![1].mentions).toEqual({ all: false, partnerIds: [] });
+  expect(wire.parseGroupQuotes(calls[1]![1].text!)).toEqual({ body: "", quotes: [{ author: "Ann", text: "@all" }, { author: "Bo", text: "keep" }] });
+  expect(quotes()).toEqual([]);
+});
+
 it("preserves the picked member and uploaded attachment across a lost send response without duplicate intent", async () => {
   const f = fixture(); await act(async () => { root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />); await settle(); });
   const editor = host.querySelector("textarea")!; await input(editor, "@"); const choices = host.querySelectorAll<HTMLButtonElement>(".partner-group-mention-picker button");

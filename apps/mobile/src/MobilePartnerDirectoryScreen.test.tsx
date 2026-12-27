@@ -97,13 +97,16 @@ vi.mock("./MobilePartnerCreateSheet", async () => {
 vi.mock("react-native", async () => {
   const React = await import("react");
   const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState,
-    accessibilityHint: _accessibilityHint, accessible: _accessible, onPress, disabled, numberOfLines: _numberOfLines, testID, ...props }: Record<string, unknown> & {
+    accessibilityHint: _accessibilityHint, accessible: _accessible, onPress, disabled,
+    keyboardShouldPersistTaps: _keyboard, contentContainerStyle: _container, nestedScrollEnabled: _nested, horizontal: _horizontal,
+    accessibilityLiveRegion: _live, accessibilityActions: _actions, onLongPress, onAccessibilityAction: _action, hitSlop: _hitSlop, numberOfLines: _numberOfLines, testID, ...props }: Record<string, unknown> & {
       children?: React.ReactNode;
       accessibilityLabel?: string;
       accessibilityRole?: string;
       accessibilityHint?: string;
       accessibilityState?: { checked?: boolean; disabled?: boolean };
       onPress?: () => void;
+      onLongPress?: () => void;
       disabled?: boolean;
       numberOfLines?: number;
       testID?: string;
@@ -114,6 +117,7 @@ vi.mock("react-native", async () => {
       ...(accessibilityState?.checked === undefined ? {} : { "aria-checked": accessibilityState.checked }),
       ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
       ...(onPress ? { onClick: onPress } : {}),
+      ...(onLongPress ? { onContextMenu: onLongPress } : {}),
       ...(disabled ? { disabled: true } : {}),
       ...(testID ? { "data-testid": testID } : {}),
       "data-native-background": Object.assign({}, ...[props.style].flat()).backgroundColor,
@@ -157,7 +161,10 @@ vi.mock("react-native", async () => {
     StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 },
     Text: element("span"),
     TextInput: ({ accessibilityLabel, onChangeText, value, testID, autoCorrect: _autoCorrect,
-      clearButtonMode: _clearButtonMode, placeholderTextColor: _placeholderTextColor, ...props }: {
+      clearButtonMode: _clearButtonMode, placeholderTextColor: _placeholderTextColor, multiline: _multi, editable,
+      showSoftInputOnFocus: _softInput, onSelectionChange, ...props }: {
+      multiline?: boolean; editable?: boolean; showSoftInputOnFocus?: boolean;
+      onSelectionChange?(event: { nativeEvent: { selection: { start: number; end: number } } }): void;
       accessibilityLabel?: string;
       onChangeText?: (value: string) => void;
       value?: string;
@@ -165,7 +172,10 @@ vi.mock("react-native", async () => {
       autoCorrect?: boolean;
       clearButtonMode?: string;
       placeholderTextColor?: string;
-    }) => React.createElement("input", { ...props, value, "aria-label": accessibilityLabel,
+    }) => React.createElement("input", { ...props, value, "aria-label": accessibilityLabel, disabled: editable === false,
+      onMouseUp: (event: React.MouseEvent<HTMLInputElement>) => onSelectionChange?.({ nativeEvent: {
+        selection: { start: event.currentTarget.selectionStart!, end: event.currentTarget.selectionEnd! }
+      } }),
       "data-testid": testID, onChange: () => undefined,
       onInput: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.target.value),
       style: undefined }),
@@ -868,6 +878,29 @@ it("rejects a retired group viewport even if the new connection has the same mes
   expect(next.markRead).not.toHaveBeenCalled();
   await act(async () => report(visible));
   expect(next.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
+});
+
+it("quotes a local group selection without waking a partner and restores it through settings and a lost receipt", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  Object.assign(f.message, { kind: groupWire.PartnerGroupMessageKind.MESSAGE, authorKind: groupWire.PartnerGroupAuthorKind.PARTNER,
+    authorName: "Ada", authorPartnerId: "ada", planId: "", content: "@all @Ada" });
+  vi.mocked(f.api.send).mockRejectedValueOnce(new Error("Send response lost"));
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(f.group.name + " · " + m.groups + " · " + m.unread);
+  await press("Quote selection");
+  await press(mobileMessage("en", "quote.selectAllLabel"));
+  await press(mobileMessage("en", "quote.addLabel"));
+  await press(m.settings);
+  const backs = container.querySelectorAll<HTMLButtonElement>('button[aria-label="' + m.back + '"]');
+  await act(async () => backs[backs.length - 1]!.click());
+  await press(m.send);
+  expect(container.querySelector('[aria-label="Remove quote · Ada"]')).toBeTruthy();
+  await press(m.send);
+  const calls = vi.mocked(f.api.send).mock.calls;
+  expect(calls).toHaveLength(2); expect(calls[1]!.slice(1, 3)).toEqual(calls[0]!.slice(1, 3));
+  expect(calls[1]![1].mentions).toEqual({ all: false, partnerIds: [] });
+  expect(groupWire.parseGroupQuotes(calls[1]![1].text!)).toEqual({ quotes: [{ author: "Ada", text: "@all @Ada" }], body: "" });
+  expect(container.querySelector('[aria-label="Remove quote · Ada"]')).toBeNull();
 });
 
 it("keeps the group draft through settings and reconnection while binding visible reads and failed-step actions to the current owner", async () => {
