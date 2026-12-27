@@ -24,7 +24,14 @@ export function usesHostedModel(command: HostedAgentCall): boolean {
     || command.kind === "navigate" && command.summarize === true || command.kind === "control_subagent" && command.input.action === "resume";
 }
 
+export interface LocalApplicationInput {
+  accept(): void;
+  release(): void;
+}
+
 export interface HostedAgentRunOptions {
+  readonly localApplicationInput?: (runId: string, operationId: string, input: PromptInput,
+    read: (blob: BlobRef) => Promise<Uint8Array>, assertCurrent: () => void) => Promise<LocalApplicationInput | undefined>;
   readonly localApplication?: true;
   readonly applicationEfforts?: () => readonly string[];
   readonly localApplicationMessage?: (runId: string, event: Extract<EventPayload, { type: "message_complete" }>, operationId?: string) => void;
@@ -71,6 +78,7 @@ interface HostedInputBlobs {
   readonly operationId: string;
   readonly generation: number;
   readonly images: readonly BlobRef[];
+  readonly originals: Map<BlobRef, Uint8Array>;
   active: boolean;
 }
 const READ_ONLY_HOSTED_CALLS = new Set<HostedAgentCall["kind"]>([
@@ -121,6 +129,7 @@ export class HostedAgentRun {
   #pendingInstructions?: { readonly value?: string };
   #shellOperationId?: string;
   readonly #inputBlobs = new AsyncLocalStorage<HostedInputBlobs>();
+  readonly #visibleInputs = new Map<string, LocalApplicationInput>();
   readonly #pendingFollowUps = new Set<string>();
   #activeProvider?: string;
   #usageTurn?: HostedTurnUsage;
@@ -405,7 +414,10 @@ export class HostedAgentRun {
       if (scopeId !== undefined && event.run.providerRunIds[0] === scopeId) this.#retireBackgroundTools(scopeId);
     }
     this.exchange.emit(event, metadata, owner);
-    if (event.type === "message_complete") this.#options.localApplicationMessage?.(this.#options.runId, event, owner);
+    if (event.type === "message_complete") {
+      if (owner) this.#visibleInputs.get(owner)?.accept();
+      this.#options.localApplicationMessage?.(this.#options.runId, event, owner);
+    }
     if (terminal && usageOwner !== undefined) {
       this.#pendingFollowUps.delete(usageOwner);
       this.#usageFollowUps.delete(usageOwner);
@@ -522,10 +534,13 @@ export class HostedAgentRun {
       if (!input.active || this.#context?.generation !== input.generation) throw new Error("The original native image dispatch expired.");
     };
     assertInputCurrent();
+    return input.originals.get(expected) ?? this.#fetchInputBlob(input, expected, assertInputCurrent);
+  }
+  async #fetchInputBlob(input: HostedInputBlobs, blob: BlobRef, assertInputCurrent: () => void): Promise<Uint8Array> {
     const parts: Buffer[] = []; let received = 0;
     while (received < blob.byteLength) {
       const maximum = Math.min(1024 * 1024, blob.byteLength - received);
-      const result = await this.exchange.tool({ operation: "input.blob", blob: expected, offset: received, maximum }, this.#lifetime.signal, input.operationId);
+      const result = await this.exchange.tool({ operation: "input.blob", blob, offset: received, maximum }, this.#lifetime.signal, input.operationId);
       assertInputCurrent();
       if (!result || typeof result.data !== "string" || result.data.length > Math.ceil(maximum / 3) * 4) throw new Error("The Source input image is invalid.");
       const bytes = Buffer.from(result.data, "base64");
@@ -843,13 +858,46 @@ export class HostedAgentRun {
       if (this.#options.usage) this.#usageFollowUps.set(id, selection.modelId);
     }
     const blobs: HostedInputBlobs = { operationId: id, generation: context.generation, active: true,
-      images: command.input.images.map(image => ({ ...image.blob })) };
+      images: command.input.images.map(image => ({ ...image.blob })), originals: new Map() };
     try {
+      // Only a new, admitted local call can request a visible copy. Replays
+      // return the original receipt without re-reading files or creating events.
+      if (this.#options.localApplicationInput) {
+        const assertCurrent = () => {
+          this.#assertCurrent();
+          if (!blobs.active || this.#context?.generation !== context.generation || this.#navigating) {
+            throw new Error("The original application dispatch expired.");
+          }
+        };
+        let remaining = this.#options.artifactCapacityBytes;
+        const staged = await this.#options.localApplicationInput(this.#options.runId, id, command.input, async blob => {
+          assertCurrent();
+          if (blob.byteLength > remaining) throw new Error("Local input exceeds the artifact limit.");
+          remaining -= blob.byteLength;
+          const bytes = await this.#fetchInputBlob(blobs, blob, assertCurrent);
+          // Keep the adapter's read port image-only and serve the same verified
+          // bytes, even if the application has since changed the source.
+          const index = command.input.images.findIndex(image => image.blob === blob);
+          if (index >= 0) blobs.originals.set(blobs.images[index]!, bytes);
+          return bytes;
+        }, assertCurrent);
+        if (staged) {
+          this.#visibleInputs.set(id, staged);
+          assertCurrent();
+          if (disposition === "prompt" && this.#inputOperationId !== id
+            || disposition === "steer" && (!this.#inputOperationId || !this.#activeProvider)) {
+            throw new Error("The original application turn ended.");
+          }
+          this.#options.assertModelAllowed(selection.providerId, selection.modelId);
+          this.#options.assertBudget?.(selection.modelId);
+        }
+      }
       await this.#inputBlobs.run(blobs, async () => {
         if (command.durableFence) await adapter.sendWithDurableNativeDispatchFence!(prompt, context,
           preparation => this.exchange.nativeDispatch(id, preparation, this.#lifetime.signal));
         else await adapter.send(prompt, context);
       });
+      this.#visibleInputs.get(id)?.accept();
     } catch (error) {
       if (!(error instanceof JokoError) || !error.publicError.stateMayHaveChanged) {
         this.#pendingFollowUps.delete(id);
@@ -864,7 +912,13 @@ export class HostedAgentRun {
         }
       }
       throw error;
-    } finally { blobs.active = false; }
+    } finally {
+      blobs.active = false;
+      blobs.originals.clear();
+      const staged = this.#visibleInputs.get(id);
+      this.#visibleInputs.delete(id);
+      staged?.release();
+    }
     return null;
   }
 

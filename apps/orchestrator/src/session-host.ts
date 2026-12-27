@@ -3238,9 +3238,75 @@ export class SessionHost {
     return created;
   }
 
+  async prepareLocalAgentVisibleInput(
+    sessionId: string, input: PromptInput, traceId: string,
+    read: (blob: BlobRef) => Promise<Uint8Array>, assertCurrent: () => void
+  ): Promise<import("./hosted-agent-run.js").LocalApplicationInput> {
+    const owner = this.#localAgentVisibleRuntimes.get(sessionId);
+    const session = this.#store.getSession(sessionId).descriptor;
+    const guard = () => {
+      assertCurrent();
+      const current = this.#store.getSession(sessionId).descriptor;
+      if (this.#disposed || !owner || this.#localAgentVisibleRuntimes.get(sessionId) !== owner
+        || current.binding.generation !== session.binding.generation || current.archived || current.deletedAt !== undefined) {
+        throw new Error("The visible application task is unavailable.");
+      }
+    };
+    const staged: BlobRef[] = [];
+    let accepted = false;
+    const release = () => {
+      if (!accepted && staged.length) this.#store.releaseArtifactStaging(staged.map(blob => blob.id));
+    };
+    const stage = async (source: BlobRef) => {
+      guard();
+      if (source.byteLength > this.#artifactStore.maximumBlobBytes || /[\r\n\0]/u.test(source.mimeType)) {
+        throw new Error("Invalid application attachment.");
+      }
+      const bytes = await read(source);
+      const record = await this.#artifactStore.ingestBytes(bytes, {
+        ...(source.fileName === undefined ? {} : { fileName: source.fileName }),
+        mimeType: source.mimeType, expiresAt: Date.now() + 10 * 60_000, assertCurrent: guard
+      });
+      const blob = this.#store.getArtifact(record.id).blob;
+      staged.push(blob);
+      if (blob.sha256 !== source.sha256 || blob.byteLength !== source.byteLength) throw new Error("The application attachment changed.");
+      return blob;
+    };
+    try {
+      guard();
+      // The app controls its paths and Blob IDs. Only fresh task-owned
+      // snapshots can be published, never a reference supplied by the app.
+      const blocks: MessageBlock[] = input.text ? [{ kind: "text", text: input.text }] : [];
+      for (const image of input.images) {
+        if (!image.blob.byteLength || !/^image\/(png|jpeg|webp|gif)$/u.test(image.blob.mimeType)) throw new Error("Invalid application image.");
+        blocks.push({ kind: "image", blob: await stage(image.blob), ...(image.alt === undefined ? {} : { alt: image.alt }) });
+      }
+      for (const file of input.files) {
+        const blob = await stage(file.blob);
+        blocks.push({ kind: "artifact", blob, label: blob.fileName ?? "file" });
+      }
+      guard();
+      return { release, accept: () => {
+        if (accepted || !blocks.length) return;
+        this.#store.transaction(store => {
+          guard();
+          for (const blob of staged) store.adoptSessionArtifact({ sessionId, blob });
+          store.appendEvent({
+            sessionId, targetId: session.targetId, backendId: session.backendId, generation: session.binding.generation,
+            emittedAt: Date.now(), traceId, payload: { type: "message_complete", role: "user", blocks }
+          });
+        });
+        accepted = true;
+      } };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   appendLocalAgentVisibleMessage(
     sessionId: string,
-    role: "user" | "assistant",
+    role: "assistant",
     text: string,
     traceId: string
   ): void {

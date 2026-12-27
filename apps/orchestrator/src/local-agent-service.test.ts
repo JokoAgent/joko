@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -304,15 +304,16 @@ it("keeps independently approved same-name applications isolated through a nativ
   }
 });
 
-it("creates visible sessions when enabled, locks manual permission changes, and releases policy on user takeover", async () => {
+it("creates visible sessions when enabled, keeps accepted original attachments once, locks permissions and cancels in-flight input on takeover", async () => {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, "joko-local-agent-visible-"));
   const database = join(root, "node.db");
   const artifactsRoot = join(root, "artifacts");
   const hostKey = "v".repeat(43);
+  const original = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
   const model: ProviderModel = {
     providerId: "provider", modelId: "model", displayName: "Model", api: "openai-completions",
-    contextWindow: 32768, maxOutputTokens: 1024, supportsImages: false, thinkingLevels: ["low", "high"],
+    contextWindow: 32768, maxOutputTokens: 1024, supportsImages: true, thinkingLevels: ["low", "high"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   };
   let permissionApplied = "ask";
@@ -352,21 +353,25 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
         closeSession: async () => {},
         dispose: async () => {}
       } as unknown as BackendAdapter;
-      const sessionHost = new SessionHost(store, new ArtifactStore({ rootDirectory: artifactsRoot, repository: new OperationalArtifactRepository(store), ingestRoots: [root] }), [adapter]);
+      const artifacts = new ArtifactStore({ rootDirectory: artifactsRoot, repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
+      await artifacts.initialize();
+      const sessionHost = new SessionHost(store, artifacts, [adapter]);
       let runs = 0;
       const applied: (string | undefined)[] = [];
       const runtime = new HostedAgentRuntime({
         store, root, connections, artifactCapacityBytes: 1_024,
         factories: [{
           backendId: "native", isolatedGuests: () => true, models: () => [model], providerIds: () => ["provider"],
-          create: () => ({
+          create: ({ readBlob }) => ({
             id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
             createSession: async () => ({ opaqueRef: `hosted-${++runs}`, nativeSessionId: `hosted-${runs}`, generation: 1 }),
             resumeSession: async (binding: NativeSessionBinding) => ({
               binding, streaming: false, providerId: "provider", modelId: "model", fastMode: false, permissionMode: "ask"
             }),
             inspectSession: async (binding: unknown) => ({ binding }),
-            send: async (_input: unknown, context: AdapterContext) => {
+            send: async (input: import("@joko/core").PromptInput, context: AdapterContext) => {
+              if (input.images[0]) expect(await readBlob(input.images[0].blob)).toEqual(original);
+              if (input.text === "decline") throw new Error("Declined before acceptance");
               applied.push(context.hostedExecution?.workspace.personalInstructions);
               await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Report " }, { kind: "text", text: "ready" }] });
               await context.emit({ type: "done", outcome: "completed" });
@@ -382,7 +387,7 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
       const origin = await server.listen({ host: "127.0.0.1", port: 0 });
       const transport = createConnectTransport({ baseUrl: origin, httpVersion: "1.1", useBinaryFormat: true });
       return {
-        store, connections, runtime, sessionHost,
+        store, connections, runtime, sessionHost, artifacts,
         applied, application: createClient(contract.LocalAgentService, transport),
         desktop: createClient(contract.DesktopLocalAgentService, transport),
         close: async () => { await server.close(); await runtime.close(); await sessionHost.dispose(); store.close(); }
@@ -401,6 +406,7 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
     });
     const headers = { authorization: `Bearer ${owner.authKey}`, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${hostKey}` };
     host.connections.confirmTrustedDesktopConnection(owner.connection.id, owner.authKey);
+    expect((await host.application.getLocalAgentCapabilities({})).visibleInputBlobs).toBe(true);
     const req = await host.application.requestLocalAgentAccess({ application: { clientId: "visible.app", displayName: "Visible App" } });
     await host.desktop.decideDesktopLocalAgentAccess({ requestId: req.requestId, allow: true }, { headers });
     const approved = await host.application.readLocalAgentAccess({ requestId: req.requestId, claim: req.claim });
@@ -466,13 +472,76 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
     expect(host.applied).toEqual(["Use short sentences", undefined]);
     expect(closeHostedRun).toHaveBeenCalledTimes(2);
 
+    // The LocalAgent owns its Blob IDs. Only verified bytes from this exact
+    // call can become permanent artifacts of the visible task.
+    const blob = (id: string, bytes: Buffer, mimeType: string, fileName: string) => ({
+      id, sha256: createHash("sha256").update(bytes).digest("hex"), byteLength: bytes.length, mimeType, fileName
+    });
+    const image = blob("source-photo", original, "image/png", "photo.png");
+    const note = Buffer.from("notes");
+    const document = blob("source-document", note, "text/plain", "notes.txt");
+    let cursor = 0n;
+    const withAttachments = async (callId: string, text = "", corrupt = false) => {
+      const request = { call: { ...prompt.call, callId, commandJson: encodeHostedAgentValue({
+        kind: "send", durableFence: false, input: { text, disposition: "prompt", mentions: [],
+          images: [{ blob: image, alt: "Portrait" }], files: [{ blob: document }] }
+      }) } };
+      const pending = host!.application.callLocalAgent(request, appHeaders).then(() => true, () => false);
+      for (const [expected, bytes] of [[image, original], [document, corrupt ? Buffer.from("other") : note]] as const) {
+        let frame;
+        do {
+          const { result } = await host!.application.pollLocalAgents({ poll: { format: 1, cursors: [{ runId: "vis-run-1", after: cursor }] } },
+            { ...appHeaders, timeoutMs: 3_000 });
+          const run = result!.runs[0]!;
+          cursor = run.cursor;
+          frame = JSON.parse(new TextDecoder().decode(run.framesJson)).find((item: { payload: { kind: string } }) => item.payload.kind === "request");
+          if (!frame && await Promise.race([pending, Promise.resolve("pending")]) !== "pending") throw new Error("Missing attachment request");
+        } while (!frame);
+        expect(frame.payload.request.input).toMatchObject({ operation: "input.blob", blob: expected, offset: 0, maximum: bytes.length });
+        const reply = { reply: { format: 1, runId: "vis-run-1", requestId: frame.payload.id,
+          resultJson: encodeHostedAgentValue({ ok: true, value: { data: bytes.toString("base64") } }) } };
+        if (callId === "takeover" && expected === document) {
+          await host!.sessionHost.takeOverLocalAgentVisibleSession(sessionId);
+          // A cancelled exchange still acknowledges delivery. The original
+          // send must fail and the late bytes must never reach the adapter.
+          expect(await pending).toBe(false);
+          expect((await host!.application.replyLocalAgent(reply, appHeaders)).result?.format).toBe(1);
+          expect(host!.applied).toEqual(["Use short sentences", undefined, undefined]);
+          return;
+        }
+        await host!.application.replyLocalAgent(reply, appHeaders);
+      }
+      expect(await pending).toBe(!corrupt && text !== "decline");
+      if (!corrupt && !text) await host!.application.callLocalAgent(request, appHeaders);
+    };
+    const messages = () => host!.store.listEvents({ sessionId }).flatMap(e => e.payload.type === "message_complete" ? [e.payload] : []);
+    await withAttachments("corrupt", "", true);
+    await withAttachments("declined", "decline");
+    expect(messages()).toHaveLength(4);
+    expect(host.store.listArtifacts({ sessionId })).toHaveLength(0);
+    await withAttachments("accepted");
+    expect(host.applied).toEqual(["Use short sentences", undefined, undefined]);
+    expect(messages()).toHaveLength(6);
+    expect(messages().slice(-2)).toMatchObject([{ role: "user", blocks: [
+      { kind: "image", alt: "Portrait", blob: { sha256: image.sha256 } },
+      { kind: "artifact", label: "notes.txt", blob: { sha256: document.sha256 } }
+    ] }, { role: "assistant" }]);
+    const records = host.store.listArtifacts({ sessionId });
+    expect(records).toHaveLength(2);
+    for (const record of records) {
+      expect([image.id, document.id]).not.toContain(record.blob.id);
+      expect((await host.artifacts.readBlob(record.blob)).data).toEqual(record.blob.sha256 === image.sha256 ? original : note);
+    }
+
     // Manual permission mode edits are rejected while local app owns the session.
     await expect(host.sessionHost.applySessionSettings(sessionId, { permissionMode: "auto" }))
       .rejects.toThrow(/local application controls permissions/iu);
     expect(permissionApplied).toBe("ask");
 
     // User takeover closes the local-app run, releases the lock, and restores permission edits.
-    await host.sessionHost.takeOverLocalAgentVisibleSession(sessionId);
+    await withAttachments("takeover");
+    expect(messages()).toHaveLength(6);
+    expect(host.store.listArtifacts({ sessionId })).toHaveLength(2);
     expect(host.sessionHost.hasLocalAgentVisibleRuntime(sessionId)).toBe(false);
     expect(mapSession(deps, host.store.getSession(sessionId)).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.UNSPECIFIED);
     await host.sessionHost.applySessionSettings(sessionId, { permissionMode: "auto" });

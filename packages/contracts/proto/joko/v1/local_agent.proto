@@ -48,6 +48,10 @@ message GetLocalAgentCapabilitiesResponse {
   repeated LocalAppToolPolicy tool_policies = 7;
   bool native_read_only = 8;
   bool session_instructions = 9;
+  // A visible send requests the original images and files over the existing
+  // input.blob poll/reply exchange. Serve only the named call's declared
+  // bytes. The node verifies length and digest and assigns new task Blob IDs.
+  bool visible_input_blobs = 10;
 }
 
 enum LocalAgentAccessState {
