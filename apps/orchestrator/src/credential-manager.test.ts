@@ -1528,6 +1528,83 @@ describe("ProviderCatalogManager", () => {
     } finally { reopenedStore.close(); }
   });
 
+  it("binds the TokenHub media directory to the exact Pi preset, original API key, enabled model and purpose", async () => {
+    const { credentials, store, root } = await fixture();
+    let enabled = true, modelEnabled = true, images: boolean | undefined;
+    const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi", providerEnabled: () => enabled,
+      modelEnabled: () => modelEnabled, modelImageInputOverride: () => images });
+    providers.initialize();
+    const save = async (kind: "api_key" | "header_secret") => {
+      const ticket = credentials.createUploadTicket({ kind });
+      credentials.upload(ticket.credentialUploadTicketId, "private-" + kind);
+      return (await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, displayName: "Key", kind })).credentialReferenceId;
+    };
+    try {
+      const origin = "https://tokenhub.tencentmaas.com";
+      const key = await save("api_key"), header = await save("header_secret");
+      const entry = {
+        backendId: "pi", credentialOrigin: origin, provider: { id: "personal", catalogPresetId: "tencent-tokenhub",
+          baseUrl: origin + "/v1/", api: "openai-completions" as const, apiKeyEnv: "TOKEN_KEY", authHeader: true,
+          headers: { "X-Private": { env: "CHAT_HEADER" } }, models: [{ id: "hy4-flash" }, { id: "deepseek-v4.1-flash" }] },
+        credentialBindings: { TOKEN_KEY: key, CHAT_HEADER: header }, enabled: true, displayName: "Personal",
+        kind: "custom_endpoint" as const, supportsLogin: false, supportsLogout: true, supportsRefresh: false
+      };
+      await providers.upsert(entry);
+      const resolve = vi.spyOn(credentials, "resolve");
+      const directory = () => providers.tokenHubMediaModels("pi", "personal");
+      expect(directory().map(item => item.purpose)).toEqual([...Array(5).fill("image_generation"), ...Array(6).fill("video_generation"), "audio_speech"]);
+      expect(directory().filter(item => item.supportsImages)).toHaveLength(8);
+      const descriptor = providers.get("pi", "personal");
+      expect(descriptor.capabilities?.has("provider.tokenhub_media")).toBe(true);
+      expect(descriptor.provider.models.map(item => item.id)).toEqual(["hy4-flash", "deepseek-v4.1-flash"]);
+      for (const media of directory()) {
+        expect(providers.describeTokenHubMediaRoute("pi", "personal", media.id, media.purpose)?.model).toEqual(media);
+        expect(providers.hasInferenceModel("pi", "personal", media.id)).toBe(false);
+        expect(providers.resolveInferenceRoute("pi", "personal", media.id)).toBeUndefined();
+        expect(providers.resolveSessionModel("pi", "personal", media.id)).toBeUndefined();
+        expect(providers.describeTokenHubMediaRoute("pi", "personal", media.id, media.purpose === "audio_speech" ? "image_generation" : "audio_speech")).toBeUndefined();
+      }
+      const capture = () => providers.describeTokenHubMediaRoute("pi", "personal", "seedream-image-v5.5", "image_generation");
+      const original = capture()!;
+      expect(resolve).not.toHaveBeenCalled();
+      expect(providers.resolveTokenHubMediaAuthorization(original)).toBe("Bearer private-api_key");
+      expect(resolve.mock.calls).toEqual([[key]]);
+      resolve.mockRestore();
+      const pi = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(root, "tokenhub") });
+      const saved = await readFile(join(pi.agentHome, "models.json"), "utf8");
+      expect(saved).toContain("hy4-flash");
+      for (const media of directory()) expect(saved).not.toContain(media.id);
+      enabled = false;
+      expect(providers.resolveTokenHubMediaAuthorization(original)).toBeUndefined();
+      enabled = true; modelEnabled = false;
+      expect(capture()).toBeUndefined();
+      expect(directory()).toHaveLength(12);
+      modelEnabled = true; images = false;
+      expect(capture()?.model.supportsImages).toBe(false);
+      expect(providers.resolveTokenHubMediaAuthorization(original)).toBeUndefined();
+      images = true;
+      expect(providers.describeTokenHubMediaRoute("pi", "personal", "custom-model-gn-v4", "image_generation")?.model.supportsImages).toBe(false);
+      await credentials.replaceSecret(key, "replacement");
+      expect(providers.resolveTokenHubMediaAuthorization(original)).toBeUndefined();
+      expect(providers.resolveTokenHubMediaAuthorization(capture()!)).toBe("Bearer replacement");
+      await providers.upsert({ ...entry, provider: { ...entry.provider, models: [...entry.provider.models, { id: "seedream-image-v5.5" }] } });
+      expect(directory()).toHaveLength(11);
+      expect(capture()).toBeUndefined();
+      for (const changed of [{ provider: { ...entry.provider, catalogPresetId: undefined } },
+        { provider: { ...entry.provider, api: "openai-responses" as const } },
+        { provider: { ...entry.provider, baseUrl: origin + "/v2" } }, { requestPath: "/custom/completions" }]) {
+        await providers.upsert({ ...entry, ...changed });
+        expect(directory()).toEqual([]);
+      }
+      const cn = "https://tokenhub.tencentmaas.cn";
+      await providers.upsert({ ...entry, credentialOrigin: cn, credentialBindings: { TOKEN_KEY: await save("api_key"), CHAT_HEADER: await save("header_secret") },
+        provider: { ...entry.provider, baseUrl: cn + "/v1" } });
+      expect(directory()).toEqual([]);
+      await providers.upsert({ ...entry, backendId: "codex" });
+      expect(providers.tokenHubMediaModels("codex", "personal")).toEqual([]);
+    } finally { store.close(); }
+  });
+
   it("applies model access policy to every direct inference route and Pi generation", async () => {
     const { root, credentials, store } = await fixture();
     let providerAllowed = true;

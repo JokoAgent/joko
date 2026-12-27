@@ -14,7 +14,8 @@ import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.j
 import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
 import { importJobIdFromHash, importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { capabilityNames, isPluginAcpBackend, type ProviderModelWithdrawalReview } from "@joko/contracts";
+import { capabilityNames, isPluginAcpBackend, type ProviderModelWithdrawalReview, TOKENHUB_MEDIA_CAPABILITY,
+  tokenHubMediaDirectory, type TokenHubMediaPurpose } from "@joko/contracts";
 import {
   ArrowLeft,
   Bell,
@@ -4641,7 +4642,8 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     relatedProviderRouteKeys.has(providerPreferenceKey(model.backendId, model.providerId)));
   const credentialSurfaceModels = providerRuntime === undefined ? [] : providerCredentialSurfaceModels(snapshot, providerRuntime);
   const listedRoutes = providerModelRoutes.filter(model => !restrictedEngineDefault(snapshot, model));
-  const providerModels = uniqueModelsByRoute([...listedRoutes, ...credentialSurfaceModels]);
+  const providerModels = uniqueModelsByRoute([...listedRoutes, ...credentialSurfaceModels,
+    ...providerTokenHubModels(snapshot, selectedProviderEntry, controller.state.effectiveLocale)]);
   // An open editor must follow the full catalog, not search results or a copy of withdrawn routes.
   const logicalModels = providerLogicalModels(providerModels, pickerPreferences);
   const currentAdvancedModel = advancedModel !== undefined && advancedModel.ownerKey === advancedOwnerKey
@@ -5169,6 +5171,34 @@ function providerSettingsModelRoutes(snapshot: AppSnapshot, entry: ProviderSetti
     && !restrictedEngineDefault(snapshot, model));
 }
 
+type ProviderDirectoryModel = ModelView & { readonly tokenHubPurpose?: TokenHubMediaPurpose };
+
+// Keep supplemental routes in Settings. They have no chat context, prices,
+// picker visibility or editable model configuration.
+function providerTokenHubModels(snapshot: AppSnapshot, entry: ProviderSettingsEntry | undefined, locale?: string): ProviderDirectoryModel[] {
+  const selected = entry?.runtime;
+  if (!selected?.ownerManaged) return [];
+  return snapshot.providers.flatMap(runtime => {
+    if (!providerRuntimesRelated(selected, runtime) || !runtime.capabilities.has(TOKENHUB_MEDIA_CAPABILITY)) return [];
+    const config = snapshot.settings.providers.find(provider => provider.id === runtime.id)
+      ?.runtimes.find(item => item.backendId === runtime.backendId);
+    if (config?.catalogPresetId !== "tencent-tokenhub") return [];
+    const access = snapshot.settings.backendSettings.find(item => item.backendId === runtime.backendId)?.modelAccess;
+    const disabled = new Set(access?.disabledModels.filter(item => item.providerId === runtime.id).map(item => item.modelId));
+    return tokenHubMediaDirectory(config.models.map(item => item.modelId)).map((model): ProviderDirectoryModel => ({
+      backendId: runtime.backendId, providerId: runtime.id, providerName: runtime.name, providerAccessKind: runtime.kind,
+      modelId: model.id, logicalId: "tokenhub-media:" + model.id,
+      name: locale === "zh-CN" ? model.nameZh ?? model.name : model.name,
+      available: runtime.authenticationState === "authenticated" && runtime.routingEnabled !== false,
+      routingEnabled: !disabled.has(model.id), defaultVisible: false, tokenHubPurpose: model.purpose,
+      supportsImages: model.supportsImages, inputModalities: model.supportsImages ? ["text", "image"] : ["text"],
+      outputModalities: model.purpose === "image_generation" ? ["image"] : model.purpose === "audio_speech" ? ["audio"] : [],
+      supportsFast: false, efforts: [], contextWindow: 0, maximumOutputTokens: 0, pricingKnown: false,
+      inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, currencyCode: "USD"
+    }));
+  });
+}
+
 function providerCredentialSurfaceModels(snapshot: AppSnapshot, runtime: ProviderRuntimeView): ModelView[] {
   const access = snapshot.settings.backendSettings
     .find((settings) => settings.backendId === runtime.backendId)?.modelAccess;
@@ -5213,7 +5243,8 @@ function providerSettingsModelCount(
   if (entry.runtime === undefined) return new Set(entry.provider.runtimes.flatMap((runtime) => runtime.models.map((model) => model.modelId))).size;
   return providerLogicalModels(uniqueModelsByRoute([
     ...providerSettingsModelRoutes(snapshot, entry),
-    ...providerCredentialSurfaceModels(snapshot, entry.runtime)
+    ...providerCredentialSurfaceModels(snapshot, entry.runtime),
+    ...providerTokenHubModels(snapshot, entry)
   ]), preferences).length;
 }
 
@@ -5331,8 +5362,8 @@ interface ProviderLogicalModel {
   readonly id: string;
   readonly aliasIds?: readonly string[];
   readonly name: string;
-  readonly routes: readonly ModelView[];
-  readonly capability: "chat" | "image" | "audio";
+  readonly routes: readonly ProviderDirectoryModel[];
+  readonly capability: ProviderModelGroupId;
 }
 
 interface ProviderModelRouteReference {
@@ -5341,9 +5372,9 @@ interface ProviderModelRouteReference {
   readonly modelId: string;
 }
 
-type ProviderModelGroupId = "chat" | "image" | "audio";
+type ProviderModelGroupId = "chat" | "image" | "video" | "audio";
 const PROVIDER_MODEL_GROUP_COLLAPSE_STORAGE_KEY = "joko:provider-model-groups:v1";
-const DEFAULT_COLLAPSED_PROVIDER_MODEL_GROUPS = new Set<ProviderModelGroupId>(["image", "audio"]);
+const DEFAULT_COLLAPSED_PROVIDER_MODEL_GROUPS = new Set<ProviderModelGroupId>(["image", "video", "audio"]);
 
 function ProviderModelCatalog({ models, filteredModels, disabledAccessRoutes, runtimes, backends, query, onQueryChange, pickerOwnerId, pickerPreferences, refreshing, refreshActive, onRefresh, onAdvanced, onSetModelEnabled, t }: {
   readonly models: readonly ModelView[];
@@ -5383,6 +5414,7 @@ function ProviderModelCatalog({ models, filteredModels, disabledAccessRoutes, ru
     : new Set(disabledDialogueAccessRoutes.map((route) => route.modelId)).size;
   const chatModels = enabledModels;
   const imageModels = filteredLogicalModels.filter((model) => model.capability === "image");
+  const videoModels = filteredLogicalModels.filter((model) => model.capability === "video");
   const audioModels = filteredLogicalModels.filter((model) => model.capability === "audio");
   const backendNames = new Map(backends.map((backend) => [backend.id, backend.name] as const));
   const backendIds = [...new Set([
@@ -5398,6 +5430,7 @@ function ProviderModelCatalog({ models, filteredModels, disabledAccessRoutes, ru
   const modelGroups = [
     ...(chatModels.length > 0 ? [{ id: "chat" as const, title: groupName, models: chatModels, capability: false }] : []),
     ...(imageModels.length > 0 ? [{ id: "image" as const, title: t("settings.imageModels"), models: imageModels, capability: true }] : []),
+    ...(videoModels.length > 0 ? [{ id: "video" as const, title: t("settings.videoModels"), models: videoModels, capability: true }] : []),
     ...(audioModels.length > 0 ? [{ id: "audio" as const, title: t("settings.audioModels"), models: audioModels, capability: true }] : [])
   ];
   const showGroupHeaders = modelGroups.length > 1 || modelGroups.some((group) => group.capability);
@@ -5448,7 +5481,7 @@ function readCollapsedProviderModelGroups(): ReadonlySet<ProviderModelGroupId> {
   try {
     const stored = JSON.parse(window.localStorage.getItem(PROVIDER_MODEL_GROUP_COLLAPSE_STORAGE_KEY) ?? "null") as unknown;
     if (!Array.isArray(stored)) return new Set(DEFAULT_COLLAPSED_PROVIDER_MODEL_GROUPS);
-    return new Set(stored.filter((value): value is ProviderModelGroupId => value === "chat" || value === "image" || value === "audio"));
+    return new Set(stored.filter((value): value is ProviderModelGroupId => value === "chat" || value === "image" || value === "video" || value === "audio"));
   } catch {
     return new Set(DEFAULT_COLLAPSED_PROVIDER_MODEL_GROUPS);
   }
@@ -5527,6 +5560,14 @@ function ProviderUnifiedModelRow({ model, capability = false, pickerOwnerId, pic
     .filter((backendId) => !model.routes.some((route) => route.backendId === backendId && route.available))
     .map((backendId) => backendNames?.get(backendId) ?? backendId);
   const enabled = model.routes.every((route) => route.routingEnabled !== false);
+  if (model.routes[0]?.tokenHubPurpose) {
+    const action = enabled ? t("settings.disableModel") : t("settings.enableModel");
+    return <article className={cx("provider-model-row", !enabled && "is-disabled")}>
+      <span className="provider-model-row__name"><strong>{model.name}</strong><small>{model.routes[0].modelId}</small></span>
+      <button type="button" className="provider-model-row__enable" aria-label={action + " " + model.name}
+        onClick={() => onSetModelEnabled(model.routes, !enabled)}>{action}</button>
+    </article>;
+  }
   return <article className={cx("provider-model-row", !visible && !capability && "is-picker-hidden", capability && !enabled && "is-disabled", differs && "has-divergence")}>
     <span className="provider-model-row__name"><strong>{model.name}</strong>{!capability && unsupportedRuntimeNames.length > 0 && <small>{t("settings.modelUnsupportedBy", { agents: unsupportedRuntimeNames.join(" / ") })}</small>}</span>
     {differs && onAdjustSeparately !== undefined && <button type="button" className="provider-model-row__divergence" title={divergenceLabel} onClick={onAdjustSeparately}>{divergenceLabel}</button>}
@@ -5585,18 +5626,18 @@ function ProviderSplitModelRow({ model, backendIds, backendNames, pickerOwnerId,
   </article>;
 }
 
-function providerLogicalModels(models: readonly ModelView[], prefs: ReturnType<typeof useModelPickerOwnerPreferences>): ProviderLogicalModel[] {
+function providerLogicalModels(models: readonly ProviderDirectoryModel[], prefs: ReturnType<typeof useModelPickerOwnerPreferences>): ProviderLogicalModel[] {
   const aliases = modelSelectionAliases(models, prefs);
-  const groups = new Map<string, ModelView[]>();
+  const groups = new Map<string, ProviderDirectoryModel[]>();
   for (const model of models) {
-    const key = aliases.get(model)?.key ?? providerModelLogicalId(model);
+    const key = model.tokenHubPurpose ? providerModelLogicalId(model) : aliases.get(model)?.key ?? providerModelLogicalId(model);
     const current = groups.get(key) ?? [];
     current.push(model);
     groups.set(key, current);
   }
   return [...groups.entries()].map(([id, routes]) => {
     const outputModalities = new Set(routes.flatMap((route) => route.outputModalities));
-    const capability: ProviderLogicalModel["capability"] = outputModalities.has("text")
+    const capability: ProviderLogicalModel["capability"] = routes[0]?.tokenHubPurpose === "video_generation" ? "video" : outputModalities.has("text")
       ? "chat"
       : outputModalities.has("image") ? "image"
         : outputModalities.has("audio") ? "audio" : "chat";

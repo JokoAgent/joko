@@ -11,6 +11,7 @@ export * from "./worker-history.js";
 export * from "./task-list-filters.js";
 export * from "./provider-catalog-endpoint.js";
 export * from "./provider-interface-catalog.js";
+export * from "./tokenhub-media.js";
 export * from "./session-context-budget.js";
 export * from "./background-workflow.js";
 export * from "./extension-settings-bridge.js";

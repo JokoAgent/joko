@@ -18,7 +18,8 @@ import {
   type PiManagedSettings
 } from "@joko/adapter-pi";
 import { isGeminiChatEndpoint, isProviderLoopbackHost, preferredPublicProviderInterface, publicProviderCatalogId,
-  publicProviderInterfaces, resolveProviderCatalogEndpoint, type PublicProviderInterface } from "@joko/contracts";
+  publicProviderInterfaces, resolveProviderCatalogEndpoint, type PublicProviderInterface, TOKENHUB_MEDIA_CAPABILITY,
+  TOKENHUB_MEDIA_ORIGIN, tokenHubMediaDirectory, type TokenHubMediaModel, type TokenHubMediaPurpose } from "@joko/contracts";
 import { isSameOriginModelEndpoint, type BackendDescriptor, type ProviderRuntimeProtocol } from "@joko/core";
 import { operationBodyHash, SESSION_MODEL_INTERFACES_SETTING_KEY, type OperationalStore } from "@joko/store";
 
@@ -1280,6 +1281,13 @@ export interface ProviderInferenceIdentity {
   readonly generationId: string;
 }
 
+/** Service-only. In particular a media credential is never a chat inference route. */
+export interface TokenHubMediaIdentity extends ProviderInferenceIdentity {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly model: TokenHubMediaModel;
+}
+
 interface StoredSessionModelInterfacePin {
   readonly backendId: string;
   readonly providerId: string;
@@ -1898,6 +1906,46 @@ export class ProviderCatalogManager {
       });
     }
     return eligible.length === 1 ? eligible[0] : undefined;
+  }
+
+  /** Includes disabled models for access settings. Do not merge this directory
+   * into the saved Provider, the Pi chat registry or the general speech list. */
+  tokenHubMediaModels(backendId: string, providerId: string): readonly TokenHubMediaModel[] {
+    this.#assertInitialized();
+    const entry = this.#entries.get(managedProviderKey(backendId, providerId));
+    if (!entry || backendId !== this.#nativeBackendId || this.#nativeEntries.has(providerId)
+      || (entry.kind !== "api_key" && entry.kind !== "custom_endpoint") || entry.nativeCredentialReferenceId
+      || entry.provider.catalogPresetId !== "tencent-tokenhub" || entry.provider.api !== "openai-completions"
+      || entry.provider.baseUrl?.replace(/\/+$/u, "") !== TOKENHUB_MEDIA_ORIGIN + "/v1"
+      || entry.requestPath || entry.credentialOrigin !== TOKENHUB_MEDIA_ORIGIN || entry.provider.keyless
+      || !entry.provider.apiKeyEnv || !entry.credentialBindings[entry.provider.apiKeyEnv]) return [];
+    return tokenHubMediaDirectory(entry.provider.models.map(model => model.id));
+  }
+
+  describeTokenHubMediaRoute(backendId: string, providerId: string, modelId: string, purpose: TokenHubMediaPurpose): TokenHubMediaIdentity | undefined {
+    const model = this.tokenHubMediaModels(backendId, providerId).find(item => item.id === modelId && item.purpose === purpose);
+    if (!model || !this.#providerEnabled(backendId, providerId) || !this.#modelEnabled(backendId, providerId, modelId)) return;
+    const entry = this.#entries.get(managedProviderKey(backendId, providerId))!;
+    if (!entry.enabled || entry.error) return;
+    const credential = this.#credentials.find(entry.credentialBindings[entry.provider.apiKeyEnv!]!);
+    if (!credential?.configured || credential.kind !== "api_key") return;
+    const supportsImages = model.supportsImages && this.#modelImageInputOverride?.(backendId, providerId, modelId) !== false;
+    const generationId = createHash("sha256").update(JSON.stringify([
+      TOKENHUB_MEDIA_CAPABILITY, backendId, providerId, modelId, purpose, entry.version.toString(), credential.generation, supportsImages
+    ])).digest("hex");
+    return { backendId, providerId, model: { ...model, supportsImages }, generationId };
+  }
+
+  /** Resolve only the original API key at dispatch. Never forward chat headers,
+   * model-specific endpoints or native account credentials to media requests. */
+  resolveTokenHubMediaAuthorization(route: TokenHubMediaIdentity): string | undefined {
+    const { backendId, providerId, model, generationId } = route;
+    const current = this.describeTokenHubMediaRoute(backendId, providerId, model.id, model.purpose);
+    if (!current || current.generationId !== generationId) return;
+    const entry = this.#entries.get(managedProviderKey(backendId, providerId))!;
+    try {
+      return "Bearer " + this.#credentials.resolve(entry.credentialBindings[entry.provider.apiKeyEnv!]!);
+    } catch { return; }
   }
 
   /** Resolve one exact, catalogued inference route. Unlike embedding routing,
@@ -3335,6 +3383,7 @@ export class ProviderCatalogManager {
         ? native?.loginMethods ?? nativeProviderLoginMethods(undefined, entry.kind)
         : [],
       capabilities: new Set([
+        ...(this.tokenHubMediaModels(entry.backendId, entry.provider.id).length > 0 ? [TOKENHUB_MEDIA_CAPABILITY] : []),
         ...(native?.accountUsageAvailable === true && native.kind === "subscription" ? [PROVIDER_ACCOUNT_USAGE_CAPABILITY] : []),
         ...((native?.kind ?? entry.kind) === "api_key" || !native && entry.kind === "custom_endpoint"
           ? !entry.provider.keyless && accountBalanceIntegration(entry.provider.baseUrl) ? [PROVIDER_ACCOUNT_BALANCE_CAPABILITY] : [] : [])

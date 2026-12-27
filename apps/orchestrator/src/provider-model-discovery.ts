@@ -1,5 +1,5 @@
 import { copilotClientHeaders, copilotModelsUrl, type PiModelDiscoveryMetadata } from "@joko/adapter-pi";
-import { isProviderLoopbackHost, resolveProviderCatalogEndpoint } from "@joko/contracts";
+import { isProviderLoopbackHost, resolveProviderCatalogEndpoint, TOKENHUB_MEDIA_MODELS } from "@joko/contracts";
 import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./voice-conversation/realtime-protocol.js";
 
 export interface DiscoveredProviderModel {
@@ -91,8 +91,9 @@ function tokenHubDirectory(sourceUrl: string | undefined): boolean {
 }
 
 // Unavailable and media-only rows cannot keep a stale chat model alive during sync.
-function activeTokenHubModel(item: unknown): boolean {
-  if (!isRecord(item) || (item["status"] !== undefined && item["status"] !== "online")) return false;
+function activeTokenHubModel(item: unknown, id: string): boolean {
+  if (!isRecord(item) || (item["status"] !== undefined && item["status"] !== "online")
+    || TOKENHUB_MEDIA_MODELS.some(model => model.id === id)) return false;
   const output = item["max_output_tokens"];
   return typeof output === "number" && Number.isFinite(output) && output > 0;
 }
@@ -117,7 +118,7 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
     const google = typeof record?.["name"] === "string" && record["name"].startsWith("models/")
       && Array.isArray(record["supportedGenerationMethods"]) && record["supportedGenerationMethods"].includes("generateContent") ? record : undefined;
     const id = modelIdentity(item, google !== undefined);
-    if (!validIdentity(id) || seen.has(id) || (tokenHub && !activeTokenHubModel(item))) continue;
+    if (!validIdentity(id) || seen.has(id) || (tokenHub && !activeTokenHubModel(item, id))) continue;
     seen.add(id);
     const info = isRecord(record?.["model_info"]) ? record["model_info"] : {};
     const architecture = isRecord(record?.["architecture"]) ? record["architecture"] : {};
@@ -474,7 +475,7 @@ export async function fetchProviderModelCatalog(
         && item["name"].startsWith("models/") && Array.isArray(item["supportedGenerationMethods"]);
       const id = modelIdentity(item, isGoogleProtocol || isGoogleResource);
       if (!validIdentity(id)) { validListing = false; continue; }
-      if (tokenHub && !activeTokenHubModel(item)) continue;
+      if (tokenHub && !activeTokenHubModel(item, id)) continue;
       // Check every occurrence before aliases and repeated pages are merged.
       if (!isRecord(item) || !isMagpieRecord(item)) magpieIds.delete(id);
       else if (!listedIds.has(id) && !pageIds.has(id)) magpieIds.add(id);

@@ -1775,6 +1775,51 @@ describe("ProviderSettings model visibility", () => {
     expect(updateBackendSettings).toHaveBeenCalledWith("backend-b", { modelAccessUpdate: { providerId: "shared-provider", modelId: "shared-model", enabled: true } });
   });
 
+  it("keeps the enabled TokenHub media groups and settings actions separate from conversation models", async () => {
+    const base = emptySnapshot(), backendId = "pi", providerId = "personal", video = "wand-vega-video-1.0-rtc";
+    const config = provider(providerId, "Personal", { runtimes: [runtimeConfiguration({ backendId, keyless: false, credentialId: "saved",
+      compatibility: "openaiCompletions", endpoint: "https://tokenhub.tencentmaas.com/v1", catalogPresetId: "tencent-tokenhub",
+      models: [configuredModel("hy4-flash", "Chat")] })] });
+    const runtime = providerRuntime(config, { backendId, compatibility: "openaiCompletions", authenticationState: "authenticated",
+      endpoint: config.runtimes[0]!.endpoint, capabilities: new Set(["provider.tokenhub_media"]) });
+    const snapshot = { ...base, providers: [runtime], backends: [{ ...managedBackend(), id: backendId }],
+      models: [{ ...catalogModel(providerId, "hy4-flash", "Chat"), backendId }],
+      settings: { ...base.settings, providers: [config], backendSettings: [{ backendId, enabled: true, permissionMode: "ask" as const, planMode: false,
+        modelAccess: { disabledProviderIds: [], disabledModels: [{ providerId, modelId: video }] } }] } };
+    const updateBackendSettings = vi.fn(async () => undefined);
+    const controller = { refreshProviderModels: vi.fn(async () => undefined), updateBackendSettings, state: {
+      activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
+      preferences: { locale: "en" }, effectiveLocale: "en", snapshot
+    } } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const render = async (item: ProviderRuntimeView) => act(async () => root.render(<ProviderSettings controller={controller}
+      snapshot={{ ...snapshot, providers: [item] }} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+    await render(runtime);
+    const groups = [...container.querySelectorAll<HTMLElement>(".provider-model-group--capability")];
+    expect(groups).toHaveLength(3);
+    for (const [index, title] of ["Image generation", "Video generation", "Audio generation"].entries()) {
+      const heading = required(groups[index]!.querySelector<HTMLButtonElement>(".provider-model-group__heading"));
+      expect(heading.textContent).toContain(title);
+      await act(async () => heading.click());
+      expect(groups[index]!.querySelectorAll(".provider-model-row")).toHaveLength([5, 6, 1][index]!);
+    }
+    expect(container.querySelectorAll(".provider-model-group--capability [role=switch]")).toHaveLength(0);
+    expect(container.querySelectorAll(".provider-model-group--disabled .provider-model-row")).toHaveLength(0);
+    expect(container.querySelectorAll(".provider-model-row [role=switch]")).toHaveLength(1);
+    await act(async () => {
+      required(container.querySelector<HTMLButtonElement>('[aria-label="Enable This Model WAND-Vega-Video-1.0-RTC"]')).click();
+      required(container.querySelector<HTMLButtonElement>('[aria-label="Disable model MiniMax-Speech-2.8-HD"]')).click();
+    });
+    expect(updateBackendSettings).toHaveBeenCalledWith(backendId, { modelAccessUpdate: { providerId, modelId: video, enabled: true } });
+    expect(updateBackendSettings).toHaveBeenCalledWith(backendId, { modelAccessUpdate: { providerId, modelId: "minimax-speech-2.8-hd", enabled: false } });
+    expect(config.runtimes[0]?.models.map(item => item.modelId)).toEqual(["hy4-flash"]);
+    await render({ ...runtime, capabilities: new Set() });
+    expect(container.querySelectorAll(".provider-model-group--capability")).toHaveLength(0);
+    expect(container.textContent).not.toContain("Seedream");
+  });
+
   it("separates capability-only and disabled models from picker visibility", async () => {
     const base = emptySnapshot();
     const configuration = provider("provider", "Provider", { runtimes: [runtimeConfiguration({ keyless: false })] });

@@ -22,6 +22,7 @@ import { BrowserSettingsController } from "./browser-settings.js";
 import { createConnectServices, registerConnectServices } from "./connect-services.js";
 import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { CredentialManager, ProviderAuthUnsupportedError, ProviderCatalogManager } from "./credential-manager.js";
+import { modelRoutingEnabled } from "./backend-model-access.js";
 import { CredentialVault } from "./credential-vault.js";
 import { McpRouter, type McpClientFactoryInput } from "./mcp-router.js";
 import { nativeStateObservation, SESSION_NATIVE_STATE_OBSERVATION_SETTING_KEY } from "./native-state-observation.js";
@@ -6037,6 +6038,51 @@ describe("Connect typed feature boundaries", () => {
       "settings.model_access.backend-settings",
       expect.objectContaining({ disabledModels: [expect.objectContaining({ providerId: "provider", modelId: "model" })] })
     );
+  });
+
+  it("advertises TokenHub media outside chat and routes access changes through the owning backend", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-tokenhub-catalog-")); cleanupPaths.push(root);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")), storagePath: join(root, "credentials.json") });
+    await credentials.initialize();
+    const store = new OperationalStore(":memory:");
+    try {
+      store.upsertBackend({ id: "pi", adapterKind: "pi", instanceGeneration: 1, displayName: "Pi", version: "1", health: "healthy",
+        installationState: "installed", authenticationState: "not_required", models: [], tools: [], diagnostics: [],
+        capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
+        providerRuntimeSupport: { protocols: ["openai-completions"], fields: ["auth_header"] } });
+      const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi",
+        modelEnabled: (backend, provider, model) => modelRoutingEnabled(store, backend, provider, model) });
+      providers.initialize();
+      const upload = credentials.createUploadTicket({ kind: "api_key" });
+      credentials.upload(upload.credentialUploadTicketId, "fixture-tokenhub-secret");
+      const key = await credentials.commitUpload({ credentialUploadTicketId: upload.credentialUploadTicketId, displayName: "Key", kind: "api_key" });
+      await providers.upsertConfiguration({ providerId: "managed", displayName: "Media", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "pi", credentialOrigin: "https://tokenhub.tencentmaas.com", credentialBindings: { MEDIA_KEY: key.credentialReferenceId },
+          provider: { id: "managed", baseUrl: "https://tokenhub.tencentmaas.com/v1", api: "openai-completions", apiKeyEnv: "MEDIA_KEY",
+            catalogPresetId: "tencent-tokenhub", authHeader: true, models: [{ id: "hy4-flash" }] } }] });
+      const refreshPiGeneration = vi.fn(async () => undefined);
+      const services = createConnectServices(stubApplication({ store, credentials, providers, refreshPiGeneration, sessionHost: immediateHost(store) }));
+      const advertised = await invoke<contract.ListProvidersResponse>(services.backend.listProviders, { backendId: "pi", page: create(contract.PageRequestSchema) });
+      expect(advertised.providers[0]?.capabilities?.capabilities).toContainEqual(expect.objectContaining({ name: "provider.tokenhub_media", support: contract.CapabilitySupport.SUPPORTED }));
+      const listed = await invoke<contract.ListModelsResponse>(services.backend.listModels, { backendId: "pi", providerId: "managed", page: create(contract.PageRequestSchema) });
+      expect(listed.models.map(item => item.key?.modelId)).toEqual(["hy4-flash"]);
+      const update = (modelId: string, enabled: boolean) => invoke<contract.SubmitOperationResponse>(services.operation.submitOperation, {
+        operationId: "tokenhub-access-" + modelId + "-" + String(enabled), connectionId: connection.id,
+        mutation: create(contract.OperationMutationSchema, { payload: { case: "updateBackendSettings", value: { patch: {
+          backendId: "pi", modelAccessUpdate: { providerId: "managed", modelId, enabled } } } } })
+      });
+      await expect(update("unknown-video", false)).rejects.toMatchObject({ code: Code.NotFound });
+      const id = "wand-vega-video-1.0-rtc";
+      const route = () => providers.describeTokenHubMediaRoute("pi", "managed", id, "video_generation");
+      expect(route()).toBeDefined();
+      expect((await update(id, false)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(route()).toBeUndefined();
+      expect(providers.describeTokenHubMediaRoute("pi", "managed", "minimax-speech-2.8-hd", "audio_speech")).toBeDefined();
+      expect((await update(id, true)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(route()).toBeDefined();
+      expect(refreshPiGeneration).toHaveBeenCalledTimes(2);
+      expect(providers.get("pi", "managed").provider.models).toHaveLength(1);
+    } finally { store.close(); }
   });
 
   it("keeps disabled managed catalog models visible and eligible for re-enabling", async () => {

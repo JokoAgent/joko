@@ -13308,7 +13308,10 @@ function backendProviderCredentialSurfaceAdvertised(
   });
 }
 
-function assertModelAccessRoute(backend: BackendDescriptor, catalog: readonly ProviderModel[], providerId: string, modelId: string | undefined) {
+function assertModelAccessRoute(dependencies: ConnectServiceDependencies, backend: BackendDescriptor, catalog: readonly ProviderModel[], providerId: string, modelId: string | undefined) {
+  if (modelId !== undefined && contract.TOKENHUB_MEDIA_MODELS.some(model => model.id === modelId)
+    && managedProviderCatalogApplies(dependencies, backend.id)
+    && dependencies.providers.tokenHubMediaModels(backend.id, providerId).some(model => model.id === modelId)) return;
   if (!backend.providers?.some(provider => provider.providerId === providerId) && !catalog.some(model => model.providerId === providerId)) {
     throw new ConnectError("The selected Provider is not advertised by this Backend instance.", Code.NotFound);
   }
@@ -17913,7 +17916,7 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
         if (!backend) throw new ConnectError("The receiving Backend is unavailable.", Code.FailedPrecondition);
         const models = catalogs.get(backendId) ?? backendCatalogModels(dependencies, backend);
         catalogs.set(backendId, models);
-        assertModelAccessRoute(backend, models, providerId, modelId);
+        assertModelAccessRoute(dependencies, backend, models, providerId, modelId);
         return managedProviderCatalogApplies(dependencies, backendId) || backendProviderCredentialSurfaceAdvertised(backend, providerId, modelId);
       });
     }
@@ -23727,7 +23730,7 @@ async function dispatchMutation(
           ? currentAccess.disabledProviderIds.includes(providerId)
           : currentAccess.disabledModels.some((model) =>
             model.providerId === providerId && model.modelId === modelId);
-        if (!modelAccessUpdate.enabled || !storedDisabled) assertModelAccessRoute(backend, catalogModels, providerId, modelId);
+        if (!modelAccessUpdate.enabled || !storedDisabled) assertModelAccessRoute(dependencies, backend, catalogModels, providerId, modelId);
         const execution = await host.mutate({
           operationId,
           connection,

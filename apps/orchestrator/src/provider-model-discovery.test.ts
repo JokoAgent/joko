@@ -67,6 +67,9 @@ describe("Provider model discovery", () => {
       { id: "inactive", status: "offline", max_output_tokens: 100 }, { id: "missing" }, "bare",
       { id: "bad", max_output_tokens: "512" }, { id: "zero", max_output_tokens: 0 },
       { id: "live", status: "paused", max_output_tokens: 50 }, { id: "live", status: "online", max_output_tokens: 64_000 },
+      { id: "minimax-speech-2.8-hd", status: "online", max_output_tokens: 128 },
+      { id: "seedream-image-v5.5", status: "online", max_output_tokens: 128 },
+      { id: "wand-vega-video-1.0-rtc", status: "online", max_output_tokens: 128 },
       { id: "implicit", max_output_tokens: 348_000 }
     ] };
     const catalog = await fetchProviderModelCatalog({ baseUrl, api: "openai-completions", apiKey: "fixture" },
@@ -77,7 +80,8 @@ describe("Provider model discovery", () => {
     expect(parseProviderModels(body, baseUrl + "/models/?page=1")).toEqual(catalog.models);
     for (const other of [baseUrl + "/custom/models", baseUrl.replace("/v1", ".example/v1") + "/models",
       baseUrl.replace("/v1", ":9443/v1") + "/models", baseUrl.replace("https:", "http:") + "/models"]) {
-      expect(parseProviderModels(body, other).map(row => row.id)).toEqual(["inactive", "missing", "bare", "bad", "zero", "live", "implicit"]);
+      expect(parseProviderModels(body, other).map(row => row.id)).toEqual(["inactive", "missing", "bare", "bad", "zero", "live",
+        "minimax-speech-2.8-hd", "seedream-image-v5.5", "wand-vega-video-1.0-rtc", "implicit"]);
     }
   });
 
