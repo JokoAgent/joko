@@ -102,7 +102,9 @@ describe("ProviderSettings model visibility", () => {
   it.each([
     ["OpenRouter", "openrouter", "oauthBrowser"],
     ["GitHub Copilot", "github-copilot", "subscription"],
-    ["Kimi Code (coding plan)", "kimi-coding", "subscription"]
+    ["Kimi Code (coding plan)", "kimi-coding", "subscription"],
+    ["MiniMax (China)", "minimax-cn-plan", "deviceCode"],
+    ["MiniMax (Global)", "minimax-plan", "deviceCode"]
   ] as const)("offers the advertised Pi sign-in from the %s preset and keeps API keys separate", async (name, id, method) => {
     const base = emptySnapshot();
     const template = provider(id, "Native account", {

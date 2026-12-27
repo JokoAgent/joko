@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { knownModelTokenPrices, type ProviderModel } from "@joko/core";
-import { createPiModelCatalogAdditions, defaultWorkingContextForPiModel, type PiSupportedApi } from "@joko/adapter-pi";
+import { createPiDeviceAccounts, createPiModelCatalogAdditions, defaultWorkingContextForPiModel, type PiSupportedApi } from "@joko/adapter-pi";
 
 import {
   ProviderAuthUnsupportedError,
@@ -14,6 +14,8 @@ import {
   type ProviderNativeAuthSupervisor
 } from "./credential-manager.js";
 import { clearProviderRateLimit } from "./provider-rate-limit.js";
+
+const deviceAccounts = createPiDeviceAccounts();
 
 export interface PiOAuthCredential {
   readonly type: "oauth";
@@ -379,6 +381,9 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
     const nativeProvider = runtime.getProvider(providerId);
     const oauth = nativeProvider?.auth.oauth;
     const apiKey = nativeProvider?.auth.apiKey;
+    if (deviceAccounts.byId(providerId) && method !== "device_code") {
+      throw new ProviderAuthUnsupportedError("This Pi account requires device authorization.");
+    }
     if (method === "api_key" && apiKey === undefined) {
       throw new ProviderAuthUnsupportedError("Pi does not expose native API-key authentication for this Provider.");
     }
@@ -499,6 +504,10 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
     readonly expectedAccountId?: string;
   }): Promise<NativePiAuthPersistResult> {
     this.#assertDataPlaneOpen();
+    if (deviceAccounts.byId(input.providerId)) {
+      const current = this.#providers.readNativeCredential(input.providerId);
+      deviceAccounts.assertRefresh(input.providerId, current && parseCredential(current.serializedCredential), input.credential);
+    }
     const result = await this.#providers.persistNativeAuth(input);
     clearProviderRateLimit(this.#store, this.#backendId, input.providerId);
     if (!this.#shuttingDown) await this.#refreshGenerationSafely(input.providerId);
@@ -867,6 +876,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
   async #refreshGenerationSafely(providerId: string): Promise<void> {
     if (this.#shuttingDown) return;
     try {
+      if (deviceAccounts.byId(providerId)) this.#nativeModels = nativeModelCatalog(this.#requireRuntime());
       await this.#refreshPiGeneration();
     } catch (error) {
       this.#providers.setNativeAuthenticationState(providerId, "error", "Provider credential changed, but Pi generation refresh failed.");
@@ -1069,6 +1079,17 @@ async function createNativePiRuntime(credentials: PiCredentialStore, providers: 
     const extended = additions.extendProvider(provider);
     if (extended !== provider) runtime.registerNativeProvider(extended);
   }
+  for (const route of deviceAccounts.routes) {
+    if (runtime.getProvider(route.id) || providers.hasManagedProvider(providers.nativeAuthenticationBackendId, route.id)) continue;
+    const native = deviceAccounts.provider(route.id, runtime.getProvider(route.provider), { owner: {
+      clientId: process.env[route.clientSetting],
+      credential: () => {
+        const stored = providers.readNativeCredential(route.id);
+        return stored && parseCredential(stored.serializedCredential);
+      }
+    } });
+    if (native) runtime.registerNativeProvider(native);
+  }
   const legacyId = additions.legacyAzureResponsesId;
   // Keep the original vault record and saved selection of existing Azure Responses tasks.
   if (providers.hasPersistedNativeAuthProvider(legacyId)
@@ -1083,7 +1104,8 @@ async function createNativePiRuntime(credentials: PiCredentialStore, providers: 
 function nativeProviderRegistrations(runtime: PiProviderAuthRuntime): readonly NativeProviderAuthRegistration[] {
   return runtime.getProviders().map((provider) => {
     const oauth = provider.auth.oauth;
-    const api = commonNativeProviderApi(provider.getModels());
+    const device = deviceAccounts.byId(provider.id);
+    const api = device ? "anthropic-messages" as const : commonNativeProviderApi(provider.getModels());
     return {
       // This is descriptor metadata only. Built-in models are projected from
       // listNativeModels() and must never be copied into managed models.json.
@@ -1101,7 +1123,7 @@ function nativeProviderRegistrations(runtime: PiProviderAuthRuntime): readonly N
         ...(provider.auth.apiKey === undefined ? [] : ["api_key" as const]),
         ...(oauth === undefined
           ? []
-          : oauth.isSubscription === true
+          : device ? ["device_code" as const] : oauth.isSubscription === true
             ? ["subscription" as const]
             : ["oauth_browser" as const, "device_code" as const])
       ],
@@ -1173,6 +1195,7 @@ function nativeModelCatalog(runtime: PiProviderAuthRuntime): readonly ProviderMo
         ...(defaultWorkingContextTokens === undefined ? {} : { defaultWorkingContextTokens }),
         maxOutputTokens,
         supportsImages: input.includes("image"),
+        ...metadata?.declared,
         // This is authoritative installed Pi registry metadata, not an
         // endpoint heuristic. Pi's openai-codex-responses implementation
         // exposes serviceTier and maps it to the Provider request payload.

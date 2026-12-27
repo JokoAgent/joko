@@ -6,6 +6,7 @@ import { catalogModelReferencePricing, claudeDefaultWorkingContext, type Provide
 type NativeProvider = ReturnType<ModelRuntime["getProviders"]>[number];
 type NativeModel = ReturnType<NativeProvider["getModels"]>[number];
 type CatalogMetadata = Readonly<{
+  declared?: Pick<ProviderModel, "contextWindowMax" | "declaredInputModalities" | "declaredOutputModalities" | "supportsTools">;
   cost?: ProviderModel["cost"];
   pricing?: ProviderModel["pricing"];
   defaultVisible?: boolean;
@@ -474,11 +475,23 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
   }
 
   function referenceCatalogMetadata(
-    model: { readonly id: string; readonly api?: string; readonly provider?: string; readonly baseUrl?: string; readonly reasoning?: boolean }
+    model: { readonly id: string; readonly api?: string; readonly provider?: string; readonly baseUrl?: string; readonly reasoning?: boolean;
+      readonly contextWindow?: number; readonly maxTokens?: number }
   ): CatalogMetadata | undefined {
     const provider = model.provider ?? "";
     const route = routes[provider as keyof typeof routes];
     const endpoint = exactBaseUrl(model.baseUrl, provider);
+    if (model.api === "anthropic-messages" && (
+      provider === "minimax-cn-plan" && endpoint === routes["minimax-cn"].baseUrl
+      || provider === "minimax-plan" && endpoint === routes.minimax.baseUrl)) {
+      if (provider === "minimax-cn-plan" && (model.id === "MiniMax-M2.7" || model.id === "MiniMax-M2.7-highspeed")
+        && model.contextWindow === 1_000_000 && model.maxTokens === 524_288) {
+        // The plan declares video. The installed Pi transport only accepts text and images.
+        return { cost: {}, declared: { contextWindowMax: 1_000_000, supportsTools: true,
+          declaredInputModalities: ["text", "image", "video"], declaredOutputModalities: ["text"] } };
+      }
+      return { cost: {}, ...(model.id === "MiniMax-M4" ? { defaultEffort: "max" } : {}) };
+    }
     if (provider === "opencode-go" && model.id === "hy4-preview" && model.reasoning === true && model.api === "openai-completions"
       && (endpoint === routes["opencode-go"].baseUrl || endpoint === "https://opencode.ai/inference/go/openai/v1")) {
       return { defaultEffort: "high", displayThinkingLevels: ["high"] };

@@ -816,8 +816,16 @@ function extensionPaths() {
   return { bridge: bridge, subagent: subagent, silentEncryptedRetry: silentEncryptedRetry, autoReview: autoReview, modelCatalog: modelCatalog, hostedExecutor: hostedExecutor, shellPolicy: shellPolicy, runner: runner };
 }
 
-function childEnvironment(childHome, providerId) {
+function inheritDeviceModels(environment, providerId, modelId) {
+  const models = JSON.parse(process.env.JOKO_PI_DEVICE_MODEL_IDS || "{}")[providerId];
+  if (Array.isArray(models) && models.includes(modelId) && nativeAuthRequired(providerId)) {
+    environment.JOKO_PI_DEVICE_MODEL_IDS = JSON.stringify({ [providerId]: [modelId] });
+  }
+}
+
+function childEnvironment(childHome, providerId, modelId) {
   const environment = {};
+  inheritDeviceModels(environment, providerId, modelId);
   const credentials = inheritedCredentialsForProvider(providerId);
   for (const name of SAFE_ENV_NAMES) {
     if (typeof process.env[name] === "string") environment[name] = process.env[name];
@@ -837,8 +845,9 @@ function childEnvironment(childHome, providerId) {
   return environment;
 }
 
-function durableRunnerEnvironment(providerId) {
+function durableRunnerEnvironment(providerId, modelId) {
   const environment = {};
+  inheritDeviceModels(environment, providerId, modelId);
   const credentials = inheritedCredentialsForProvider(providerId);
   for (const name of SAFE_ENV_NAMES) {
     if (typeof process.env[name] === "string") environment[name] = process.env[name];
@@ -1542,7 +1551,7 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
     }
     const runner = spawn(nodeExecutable, [runnerScript, join(runDirectory, "config.json")], {
       cwd: runDirectory,
-      env: durableRunnerEnvironment(job.route.provider),
+      env: durableRunnerEnvironment(job.route.provider, job.route.model),
       shell: false,
       windowsHide: true,
       detached: true,
@@ -2412,7 +2421,7 @@ async function startController(job, onProgress, ctx) {
     if (argvUnits > SPAWN_ARGV_BUDGET) throw new Error("Subagent command line exceeds the platform spawn budget (" + argvUnits + " > " + SPAWN_ARGV_BUDGET + ").");
     child = spawn(launch.command, launch.args, {
       cwd: process.cwd(),
-      env: childEnvironment(prepared.childHome, job.route.provider),
+      env: childEnvironment(prepared.childHome, job.route.provider, job.route.model),
       shell: false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"]

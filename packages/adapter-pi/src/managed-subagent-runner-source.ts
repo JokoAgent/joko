@@ -792,6 +792,12 @@ async function main() {
   childEnv["JOKO_PI_SILENT_ENCRYPTED_RETRY_CONTROL_FILE"] = config.retryControlPath;
   childEnv["JOKO_PI_WORKSPACE_ROOT"] = config.workspaceRoot;
   childEnv["JOKO_PI_GENERATION"] = String(config.productGeneration);
+  if (config.nativeAuthRequired) {
+    const models = JSON.parse(process.env.JOKO_PI_DEVICE_MODEL_IDS || "{}")[config.route.provider];
+    if (Array.isArray(models) && models.includes(config.route.model)) {
+      childEnv["JOKO_PI_DEVICE_MODEL_IDS"] = JSON.stringify({ [config.route.provider]: [config.route.model] });
+    }
+  }
   if (config.hostedExecutionPath !== undefined) childEnv["JOKO_PI_HOSTED_EXECUTION_FILE"] = config.hostedExecutionPath;
   childEnv[DEPTH_ENV] = "1";
   childEnv[PARENT_PID_ENV] = String(process.pid);

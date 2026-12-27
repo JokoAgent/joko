@@ -148,6 +148,7 @@ import {
 } from "./durable-subagent-runs.js";
 import { handleExtensionUiRequest } from "./interactions.js";
 import { createPiModelCatalogAdditions, defaultWorkingContextForPiModel } from "./model-catalog-additions.js";
+import { createPiDeviceAccounts } from "./device-account-provider.js";
 import {
   assertManagedSubagentControlTarget,
   ManagedSubagentObserver,
@@ -4378,6 +4379,12 @@ export class PiBackendAdapter implements
       const auth = new InMemoryCredentialStore(); await auth.modify(providerId, async () => credentials[providerId]); current();
       const runtime = await ModelRuntime.create({ credentials: auth, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false, signal }); current();
       const additions = createPiModelCatalogAdditions();
+      const accounts = createPiDeviceAccounts(), account = accounts.byId(providerId);
+      if (account && runtime.getProvider(providerId) === undefined) {
+        const base = runtime.getProvider(account.provider);
+        const native = accounts.provider(providerId, base && additions.extendProvider(base), { modelIds: [modelId] });
+        if (native) runtime.registerNativeProvider(native);
+      }
       if (providerId === additions.legacyAzureResponsesId && runtime.getProvider(providerId) === undefined) {
         const legacy = additions.legacyAzureResponsesProvider(runtime.getProvider("azure"));
         if (legacy !== undefined) runtime.registerNativeProvider(legacy);
@@ -5761,6 +5768,12 @@ export class PiBackendAdapter implements
       JOKO_PI_ARTIFACT_CAPACITY_BYTES: String(requireArtifactCapacity(context)),
       JOKO_PI_SECRET_ENV_NAMES: JSON.stringify([...secretNames].sort()),
       JOKO_PI_NATIVE_AUTH_PROVIDER_IDS: JSON.stringify((options.nativeAuthProviderIds ?? []).filter(id => hosted?.trust !== "guest" || id === hosted.providerId)),
+      JOKO_PI_DEVICE_MODEL_IDS: JSON.stringify(Object.fromEntries(createPiDeviceAccounts().routes.flatMap(({ id }) => {
+        if (!options.nativeAuthProviderIds?.includes(id) || hosted?.trust === "guest" && id !== hosted.providerId) return [];
+        const models = (options.nativeModels ?? []).filter(model => model.providerId === id
+          && (hosted?.trust !== "guest" || hosted.modelIds.includes(model.modelId))).map(model => model.modelId);
+        return models.length ? [[id, models]] : [];
+      }))),
       ...(managedSubagentToolsEnabled ? {
         [MANAGED_SUBAGENT_PRODUCT_SESSION_ENV]: context.sessionId,
         [MANAGED_SUBAGENT_RUN_ROOT_ENV]: managedSubagentRunRoot(this.#sessionStore.root),
@@ -8308,6 +8321,7 @@ interface PiModelProjection {
 function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] | undefined, supportsFastMode: boolean,
   contextWindowMax: number | undefined, nativeCatalogPrices: boolean): PiModelProjection {
   const metadata = createPiModelCatalogAdditions().referenceCatalogMetadata({ id: model.id, provider: model.provider, api: model.api, reasoning: model.reasoning,
+    contextWindow: model.contextWindow, maxTokens: model.maxTokens,
     ...(typeof model["baseUrl"] === "string" ? { baseUrl: model["baseUrl"] } : {}) });
   const thinkingLevelMap = isRecord(model.thinkingLevelMap)
     ? model.thinkingLevelMap as Readonly<Record<string, string | null>>
@@ -8330,6 +8344,7 @@ function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] 
     api: model.api ?? "unknown",
     ...(model.api === undefined ? {} : { referenceApi: model.api, protocolMode: "matching" as const }),
     ...(Array.isArray(model.input) ? { declaredInputModalities: [...model.input], declaredSupportsImages: model.input.includes("image") } : {}),
+    ...priceMetadata?.declared,
     ...(thinkingLevels.includes(metadata?.defaultEffort ?? "medium") ? { defaultEffort: metadata?.defaultEffort ?? "medium" } : {}),
     ...(metadata?.displayThinkingLevels === undefined ? {} : { displayThinkingLevels: metadata.displayThinkingLevels.filter(level => thinkingLevels.includes(level)) }),
     contextWindow,

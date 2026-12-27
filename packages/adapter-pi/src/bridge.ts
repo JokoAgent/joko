@@ -57,7 +57,7 @@ import * as piSdk from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel, type ImageContent, type UserMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { createPiAutoReviewer } from "./joko-managed-auto-review.mjs";
-import { createPiModelCatalogAdditions } from "./joko-managed-model-catalog.mjs";
+import { createPiDeviceAccounts, createPiModelCatalogAdditions } from "./joko-managed-model-catalog.mjs";
 import { createPiHostedExecutor } from "./joko-managed-hosted-executor.mjs";
 import { createPiShellPolicy } from "./joko-managed-shell-policy.mjs";
 
@@ -904,6 +904,15 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     if (extended !== provider) pi.registerProvider(extended);
   }
   const nativeAuthProviderIds: unknown = JSON.parse(process.env.JOKO_PI_NATIVE_AUTH_PROVIDER_IDS ?? "[]");
+  const accounts = createPiDeviceAccounts();
+  const deviceModels = JSON.parse(process.env.JOKO_PI_DEVICE_MODEL_IDS ?? "{}");
+  for (const route of accounts.routes) {
+    const modelIds = deviceModels[route.id];
+    if (!Array.isArray(modelIds) || !modelIds.length || nativeModels.getProvider(route.id)) continue;
+    const base = nativeModels.getProvider(route.provider);
+    const account = accounts.provider(route.id, base && modelCatalog.extendProvider(base), { modelIds });
+    if (account) pi.registerProvider(account);
+  }
   if (Array.isArray(nativeAuthProviderIds) && nativeAuthProviderIds.includes(modelCatalog.legacyAzureResponsesId)
     && nativeModels.getProvider(modelCatalog.legacyAzureResponsesId) === undefined) {
     const legacy = modelCatalog.legacyAzureResponsesProvider(nativeModels.getProvider("azure"));

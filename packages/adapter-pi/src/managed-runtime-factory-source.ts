@@ -1,4 +1,4 @@
-type ManagedRuntimeFactoryName = "createPiAutoReviewer" | "createPiModelCatalogAdditions" | "isUnsupportedCacheOptionError" | "createPiHostedExecutor" | "createPiShellPolicy" | "requiresNativeRootCall";
+type ManagedRuntimeFactoryName = "createPiAutoReviewer" | "createPiModelCatalogAdditions" | "createPiDeviceAccounts" | "isUnsupportedCacheOptionError" | "createPiHostedExecutor" | "createPiShellPolicy" | "requiresNativeRootCall";
 
 const FUNCTION_NAME_HELPER_SOURCE =
   'const __name = (target, value) => Object.defineProperty(target, "name", { value, configurable: true });';
@@ -12,7 +12,9 @@ const FUNCTION_NAME_HELPER_SOURCE =
  */
 export function managedRuntimeFactorySource(
   exportName: ManagedRuntimeFactoryName,
-  factory: { toString(): string }
+  factory: { toString(): string },
+  companions: readonly [ManagedRuntimeFactoryName, { toString(): string }][] = []
 ): string {
-  return `${FUNCTION_NAME_HELPER_SOURCE}\nexport const ${exportName} = ${factory.toString()};\n`;
+  return FUNCTION_NAME_HELPER_SOURCE + "\n" + [[exportName, factory] as const, ...companions]
+    .map(([name, value]) => `export const ${name} = ${value.toString()};\n`).join("");
 }

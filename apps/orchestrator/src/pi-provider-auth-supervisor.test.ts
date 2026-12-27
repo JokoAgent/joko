@@ -367,6 +367,87 @@ describe("PiProviderAuthSupervisor", () => {
     store.close();
   });
 
+  it("binds MiniMax Plan discovery to the encrypted device grant across restart, refresh and logout", async () => {
+    const { store, root, credentials, providers } = await fixture("unused", false, true, Date.now);
+    const id = "minimax-cn-plan";
+    const clientId = "registered-owner-public-client";
+    vi.stubEnv("JOKO_MINIMAX_CN_OAUTH_CLIENT_ID", clientId);
+    vi.stubEnv("JOKO_MINIMAX_OAUTH_CLIENT_ID", undefined);
+    const requests: { url: string; fields: URLSearchParams }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      expect(init.redirect).toBe("error");
+      const fields = new URLSearchParams(init.body as string);
+      requests.push({ url, fields });
+      if (url === "https://api.minimaxi.com/oauth/code") return Response.json({
+        state: fields.get("state"), user_code: "CODE-FOR-OWNER", verification_uri: "https://platform.minimaxi.com/verify",
+        expired_in: 300, interval: 2000
+      });
+      if (url !== "https://api.minimaxi.com/oauth/token") throw new Error("Unexpected request");
+      return Response.json({ status: "success", access_token: "account-token-" + requests.length,
+        ...(fields.has("refresh_token") ? {} : { refresh_token: "private-refresh-value" }), expired_in: Date.now() + 3_600_000 });
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+    const create = (catalog: ProviderCatalogManager) => PiProviderAuthSupervisor.create({
+      store, backendId: "managed-runtime", providers: catalog, refreshPiGeneration: async () => undefined
+    });
+    const supervisor = await create(providers);
+    onTestFinished(() => supervisor.close());
+    expect(providers.get("managed-runtime", id)).toMatchObject({ kind: "oauth", authenticationState: "signed_out", loginMethods: ["device_code"] });
+    await expect(supervisor.beginLogin(id, "oauth_browser")).rejects.toBeInstanceOf(ProviderAuthUnsupportedError);
+    await expect(supervisor.beginLogin(id, "api_key")).rejects.toBeInstanceOf(ProviderAuthUnsupportedError);
+    const plan = (runtime: PiProviderAuthSupervisor) => runtime.listNativeModels().filter(m => m.providerId === id);
+    expect(plan(supervisor)).toEqual([]);
+    expect(supervisor.listNativeModels().find(m => m.providerId === "minimax-cn" && m.modelId === "MiniMax-M2.7"))
+      .toMatchObject({ contextWindow: 204_800, supportsImages: false });
+    const cancelled = await providers.beginLogin("minimax-plan", "device_code");
+    const prompt = await expectFlowPrompt(supervisor, cancelled.opaqueFlowId, "text");
+    expect(prompt.message).toContain("registered public OAuth client ID");
+    supervisor.cancel(cancelled.opaqueFlowId);
+    expect(requests).toEqual([]);
+    const flow = await providers.beginLogin(id, "device_code");
+    await vi.waitFor(() => expect(supervisor.getFlow(flow.opaqueFlowId)).toMatchObject({
+      state: "pending", userCode: "CODE-FOR-OWNER", verificationUri: "https://platform.minimaxi.com/verify"
+    }));
+    expect(plan(supervisor)).toEqual([]);
+    await vi.waitFor(() => expect(supervisor.getFlow(flow.opaqueFlowId)?.state).toBe("completed"), { timeout: 8000 });
+    expect(requests.map(request => request.fields.get("client_id"))).toEqual([clientId, clientId]);
+    expect(requests[1]!.fields.get("user_code")).toBe("CODE-FOR-OWNER");
+    for (const modelId of ["MiniMax-M2.7", "MiniMax-M2.7-highspeed"]) expect(plan(supervisor).find(m => m.modelId === modelId))
+      .toMatchObject({ contextWindow: 1_000_000, contextWindowMax: 1_000_000, maxOutputTokens: 524_288, supportsImages: true,
+        declaredInputModalities: ["text", "image", "video"], declaredOutputModalities: ["text"], supportsTools: true,
+        supportsFastMode: false, cost: {} });
+    expect(supervisor.listNativeModels().some(m => m.providerId === "minimax-plan")).toBe(false);
+    const generation = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(root, "plan-generations") });
+    expect(generation.nativeAuthenticatedProviderIds).toContain(id);
+    const current = supervisor.loadNativeAuth({ providerIds: [id], expectedCatalogGeneration: generation.catalogGeneration }).credentials[id]!;
+    expect(current).toMatchObject({ type: "oauth", deviceSource: { providerId: id, clientId, tokenUrl: "https://api.minimaxi.com/oauth/token" } });
+    for (const value of ["account-token-", "private-refresh-value", clientId, requests[1]!.fields.get("code_verifier")!]) {
+      expect(value.length).toBeGreaterThan(0);
+      expect(stringify([store.listSettings(), generation, supervisor.listNativeModels()])).not.toContain(value);
+      expect(await readFile(join(root, "credential-records.json"), "utf8")).not.toContain(value);
+    }
+    await expect(supervisor.persistNativeAuth({ providerId: id, expectedCatalogGeneration: providers.generation,
+      credential: { ...current, deviceSource: { ...(current as PiOAuthCredential).deviceSource as object,
+        tokenUrl: "https://api.minimax.io/oauth/token" } } })).rejects.toThrow(/leased device authorization/u);
+    await supervisor.close();
+    const reloaded = new ProviderCatalogManager({ store, credentials, nativeBackendId: "managed-runtime" });
+    reloaded.initialize();
+    const next = await create(reloaded);
+    onTestFinished(() => next.close());
+    expect(plan(next).find(m => m.modelId === "MiniMax-M2.7")?.contextWindow).toBe(1_000_000);
+    await reloaded.refreshCredential(id);
+    expect(requests.at(-1)?.fields.get("refresh_token")).toBe("private-refresh-value");
+    expect(next.loadNativeAuth({ providerIds: [id], expectedCatalogGeneration: reloaded.generation }).credentials[id])
+      .toMatchObject({ access: "account-token-3", refresh: "private-refresh-value", deviceSource: (current as PiOAuthCredential).deviceSource });
+    await expect(next.persistNativeAuth({ providerId: id, credential: current, expectedCatalogGeneration: generation.catalogGeneration }))
+      .rejects.toBeInstanceOf(ProviderAuthGenerationConflictError);
+    await reloaded.logout(id);
+    expect(plan(next)).toEqual([]);
+    await expect(next.persistNativeAuth({ providerId: id, credential: current, expectedCatalogGeneration: reloaded.generation }))
+      .rejects.toThrow(/leased device authorization/u);
+    expect(reloaded.readNativeCredential(id)).toBeUndefined();
+  }, 30_000);
+
   it("seeds the authoritative installed Pi authentication registry without turning builtins into managed endpoints", async () => {
     const { root, store, providers } = await fixture("unused", false);
     const supervisor = await PiProviderAuthSupervisor.create({

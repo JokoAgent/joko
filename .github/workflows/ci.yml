@@ -664,7 +664,8 @@ jobs:
         run: |
           pnpm --filter @joko/core exec vitest run src/runtime-skills.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'does not adopt a Pi HTML export'
-          pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/config.test.ts src/model-catalog-additions.test.ts src/device-account-provider.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/pi-provider-auth-supervisor.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-model-discovery.test.ts src/credential-manager.test.ts src/provider-connection-test.test.ts src/provider-selection-alias.test.ts src/partner-home-inference.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.features.test.ts -t 'advertises TokenHub media'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/tokenhub-media-bridge.test.ts src/mcp-audio-result-mapping.test.ts

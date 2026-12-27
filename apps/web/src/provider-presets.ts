@@ -58,6 +58,8 @@ export function providerPresetLogin(preset: ProviderPreset): {
     case "openrouter": return { providerId: "openrouter", method: "oauthBrowser" };
     case "github-copilot": return { providerId: "github-copilot", method: "subscription" };
     case "moonshot-kimi-code": return { providerId: "kimi-coding", method: "subscription" };
+    case "minimax-cn": return { providerId: "minimax-cn-plan", method: "deviceCode" };
+    case "minimax-global": return { providerId: "minimax-plan", method: "deviceCode" };
     default: return undefined;
   }
 }
