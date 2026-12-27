@@ -91,6 +91,9 @@ message RemoteDesktopCapabilities {
   optional bool privacy_on_exit = 35;
   // Only hosts advertising this bit accept CapsLock and right-side modifier codes.
   optional bool extended_keys = 36;
+  // Present only when this host can open the settings of its own local node.
+  // This public node identity never grants a lease or input control.
+  optional string settings_node_id = 37;
 }
 
 enum RemoteDesktopSystemActionKind {
@@ -98,6 +101,7 @@ enum RemoteDesktopSystemActionKind {
   REMOTE_DESKTOP_SYSTEM_ACTION_KIND_WORKSPACE_LEFT = 1;
   REMOTE_DESKTOP_SYSTEM_ACTION_KIND_WORKSPACE_RIGHT = 2;
   REMOTE_DESKTOP_SYSTEM_ACTION_KIND_SYSTEM_MENU = 3;
+  REMOTE_DESKTOP_SYSTEM_ACTION_KIND_OPEN_SETTINGS = 4;
 }
 
 // A bounded system effect belongs to the exact current viewer control. The
@@ -106,10 +110,15 @@ message RemoteDesktopSystemActionRequest {
   string lease_id = 1;
   uint64 control_generation = 2;
   RemoteDesktopSystemActionKind action = 3;
+  // Required only for OPEN_SETTINGS. A canonical in-product settings link,
+  // with no client credentials, profile switching or setting mutations.
+  optional string settings_link = 4;
 }
 
 message RemoteDesktopSystemActionResult {
   RemoteDesktopSystemActionKind action = 1;
+  // Echo the exact link only after the target confirms the mounted page.
+  optional string settings_link = 2;
 }
 
 enum RemoteDesktopLockState {

@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Bell, CircleAlert, CirclePlus, In
 import { localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
+import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
 import { useWallpaperSettings } from "./wallpaper-settings.js";
 import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
@@ -384,6 +385,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     && state.activeProfile.managedLocal !== true
     && state.profiles?.some(profile => profile.managedLocal === true) === true;
   useAppDefaultModelBridge(controller, !auxiliaryApplicationWindow && !remoteControlledProfile);
+  useRemoteSettingsNavigation(controller, !auxiliaryApplicationWindow);
   useDesktopMenuBar(controller, !auxiliaryApplicationWindow);
   const dedicatedHardwareBridge = typeof window !== "undefined"
     && window.jokoDesktop?.capabilities.includes("hardware.dedicatedInput") === true

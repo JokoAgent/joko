@@ -422,6 +422,7 @@ import {
 import { createDesktopRemoteDesktopControllerDirectory } from "./remote-desktop-controller-directory.js";
 import { RemoteDesktopConsentStatus } from "@joko/contracts";
 import { RemoteDesktopConsentPromptOwner } from "./remote-desktop-consent-prompt.js";
+import { RemoteSettingsNavigation } from "./remote-settings-navigation.js";
 import { LocalAgentReviewOwner } from "./local-agent-review.js";
 import { desktopRemoteDesktopWindowsHost, verifyPackagedWindowsUpdatePublisher, type DesktopRemoteDesktopWindowsSupport } from "./remote-desktop-windows-host.js";
 import type { DesktopRemoteDesktopHost } from "./remote-desktop-host.js";
@@ -8704,6 +8705,7 @@ function requireDesktopRemoteDesktopSettings(): DesktopRemoteDesktopSettingsStor
 }
 
 const remoteDesktopConsentPrompt = new RemoteDesktopConsentPromptOwner();
+const remoteSettingsNavigation = new RemoteSettingsNavigation();
 const localAgentReview = new LocalAgentReviewOwner();
 
 async function askDesktopRemoteDesktopConsent(request: { readonly controllerDeviceId: string; readonly purpose: string; readonly signal: AbortSignal },
@@ -8861,6 +8863,25 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         controllerDirectory: directory,
         requestConsent: request => askDesktopRemoteDesktopConsent(request, () => directory.name(request.controllerDeviceId),
           () => desktopRemoteDesktopHost === remoteDesktop && !desktopRemoteDesktopWindowsSetupBusy && isDesktopDevicePeerAgentAuthorityCurrent(connection)),
+        settingsNavigation: {
+          nodeId: connection.serverId,
+          open: async (link, controlled, signal) => {
+            const window = mainWindow, document = currentMainWindowDocumentOccurrence(), contents = getLiveWebContents(window);
+            if (!window || !document || !contents) return false;
+            const current = () => controlled() && desktopRemoteDesktopHost === remoteDesktop && mainWindow === window
+              && !window.isDestroyed() && mainWindowDocuments.isCurrent(contents, document) && !desktopRemoteDesktopWindowsSetupBusy
+              && isDesktopDevicePeerAgentAuthorityCurrent(connection) && powerMonitor.getSystemIdleState(1) !== "locked";
+            return remoteSettingsNavigation.open({ document, link, signal, current, publish: (id, value) => {
+              if (!mainWindowDocuments.isCurrent(contents, document)) throw new Error("The original settings window retired.");
+              if (value) {
+                if (!current()) throw new Error("Settings navigation expired.");
+                if (window.isMinimized()) window.restore();
+                window.show();
+              }
+              contents.send("joko:remote-settings:offer", document, id, value);
+            } });
+          }
+        },
         getMainWindow: () => mainWindow,
         changed: () => {
           if (desktopRemoteDesktopHost === remoteDesktop) {
@@ -11149,6 +11170,16 @@ function registerIpc(): void {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Managed Orchestrator logout completion does not accept parameters.");
     return completeCurrentManagedOrchestratorLogout();
+  });
+  ipcMain.handle("joko:remote-settings:claim", (event, ...parameters: unknown[]) => {
+    if (parameters.length !== 2 || typeof parameters[1] !== "string") throw new TypeError("Invalid settings navigation claim.");
+    return remoteSettingsNavigation.claim(assertCurrentMainApplicationDocumentSender(event, parameters[0]), parameters[1]);
+  });
+  ipcMain.handle("joko:remote-settings:finish", (event, ...parameters: unknown[]) => {
+    if (parameters.length !== 3 || typeof parameters[1] !== "string" || typeof parameters[2] !== "boolean") {
+      throw new TypeError("Invalid settings navigation receipt.");
+    }
+    return remoteSettingsNavigation.finish(assertCurrentMainApplicationDocumentSender(event, parameters[0]), parameters[1], parameters[2]);
   });
   ipcMain.handle(DESKTOP_CHANNELS.remoteDesktopSetAppearance, (event, ...parameters: unknown[]) => {
     if (parameters.length !== 2 || typeof parameters[1] !== "boolean") throw new TypeError("Remote Desktop appearance requires one Document occurrence and one boolean.");

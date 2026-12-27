@@ -416,7 +416,40 @@ describe("RemoteDesktopCoordinator", () => {
       .rejects.toMatchObject({ detail: { reason: contract.RemoteDesktopFailureReason.VIEW_ONLY } });
   });
 
-  it.each([0, -1, 4, Number.NaN])("rejects invalid system action %s before any target effect", async action => {
+  it("requires the controlled desktop's original settings node and matches its exact mounted-page receipt", async () => {
+    const fake = new FakeDevicePeerOwner(), coordinator = fakeCoordinator(fake).coordinator, lease = await start(coordinator);
+    const action = contract.RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    const settingsLink = contract.buildTaskSettingsLink({ page: "providers", deviceId: "node" });
+    const request = create(contract.RemoteDesktopSystemActionRequestSchema, {
+      leaseId: lease.leaseId, controlGeneration: lease.controlGeneration, action, settingsLink
+    });
+    let node: string | undefined, reply: string | undefined;
+    fake.dispatchHandler = async (_authority, input) => {
+      if (input.action === "getRemoteDesktopCapabilities") return completed(result("remoteDesktopCapabilities",
+        create(contract.RemoteDesktopCapabilitiesSchema, { protocolVersion: 1, platform: "win32", settingsNodeId: node,
+          enabled: true, canControl: true, permissions: {
+            screenRecording: contract.RemoteDesktopPermissionStatus.GRANTED, accessibility: contract.RemoteDesktopPermissionStatus.GRANTED
+          } })));
+      if (input.action === "performRemoteDesktopSystemAction") return completed(result("remoteDesktopSystemAction",
+        create(contract.RemoteDesktopSystemActionResultSchema, { action, settingsLink: reply })));
+      return defaultResponse(input);
+    };
+    const open = () => coordinator.performSystemAction(connection, identity, request, signal);
+    for (node of [undefined, "another"]) await expect(open()).rejects.toMatchObject({
+      detail: { reason: contract.RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE }
+    });
+    expect(fake.actions()).not.toContain("performRemoteDesktopSystemAction");
+    node = "node";
+    await expect(open()).rejects.toMatchObject({ code: "internal" });
+    reply = settingsLink;
+    await expect(open()).resolves.toMatchObject({ action, settingsLink });
+    expect(fake.calls.at(-1)?.input.payload).toMatchObject({ action: { case: "performRemoteDesktopSystemAction", value: request } });
+    await coordinator.setControl(connection, identity, { leaseId: lease.leaseId, enabled: false }, signal);
+    await expect(open()).rejects.toMatchObject({ detail: { reason: contract.RemoteDesktopFailureReason.VIEW_ONLY } });
+    expect(fake.actions().filter(value => value === "performRemoteDesktopSystemAction")).toHaveLength(2);
+  });
+
+  it.each([0, -1, 4, 5, Number.NaN])("rejects invalid system action %s before any target effect", async action => {
     const fake = new FakeDevicePeerOwner(), coordinator = fakeCoordinator(fake).coordinator;
     await expect(coordinator.performSystemAction(connection, identity, create(contract.RemoteDesktopSystemActionRequestSchema,
       { leaseId: "lease-1", controlGeneration: 1n, action }), signal)).rejects.toMatchObject({ code: "invalid_argument" });

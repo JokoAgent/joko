@@ -35,6 +35,31 @@ describe("Desktop Remote Desktop host", () => {
   afterEach(async () => {
     await Promise.all(hosts.splice(0).map((host) => host.retire()));
   });
+  it("routes a settings link only to its own node and discards a late page receipt after control retirement", async () => {
+    const open = vi.fn<NonNullable<DesktopRemoteDesktopHostDependencies["settingsNavigation"]>["open"]>(async () => true);
+    const value = fixture({ enabled: true, platform: "darwin", settingsNavigation: { nodeId: "node", open } });
+    hosts.push(value.host);
+    expect((await value.host.getCapabilities(REQUEST)).settingsNodeId).toBe("node");
+    const request = await controlledRequest(value);
+    const action = RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    const link = "joko://settings-link/providers?device=node";
+    const navigate = (settingsLink: string) => value.host.performSystemAction({ ...request, action, settingsLink });
+    await expect(navigate(link + "-other")).rejects.toMatchObject({ reason: RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE });
+    await expect(navigate(link + "&action=reset")).rejects.toMatchObject({ reason: RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE });
+    expect(open).not.toHaveBeenCalled();
+    await expect(navigate(link)).resolves.toMatchObject({ action, settingsLink: link });
+    open.mockResolvedValueOnce(false);
+    await expect(navigate(link)).rejects.toMatchObject({ reason: RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE });
+    open.mockImplementationOnce(async (_link, current) => {
+      expect(current()).toBe(true);
+      value.host.releaseControl(true);
+      expect(current()).toBe(false);
+      return true;
+    });
+    await expect(navigate(link)).rejects.toMatchObject({ reason: RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED });
+    expect(open).toHaveBeenCalledTimes(3);
+  });
+
   it("system actions expose only the current Linux adapter and generated enum receipt", async () => {
     const value = fixture({ enabled: true, platform: "linux", workspace: true,
       linuxCapabilities: { canControl: true, cursorOverlay: false, workspaceNavigation: true, systemMenu: true } });
@@ -1623,6 +1648,7 @@ function fixture(options: {
   readonly workspace?: boolean;
   readonly prepare?: DesktopRemoteDesktopHostDependencies["prepare"];
   readonly handoff?: DesktopRemoteDesktopHostDependencies["handoff"];
+  readonly settingsNavigation?: DesktopRemoteDesktopHostDependencies["settingsNavigation"];
   readonly linuxCapabilities?: { readonly canControl: boolean; readonly cursorOverlay: boolean; readonly displayModes?: boolean; readonly viewerDisplay?: boolean; readonly lockOnExit?: boolean; readonly privacyScreen?: boolean;
     readonly workspaceNavigation?: boolean; readonly systemMenu?: boolean };
   readonly windowsCapabilities?: DesktopRemoteDesktopHostDependencies["windowsCapabilities"];
@@ -1759,6 +1785,7 @@ function fixture(options: {
   const host = new DesktopRemoteDesktopHost({
     platform: options.platform,
     handoff: options.handoff,
+    settingsNavigation: options.settingsNavigation,
     systemAudio: options.platform === "win32" || options.linuxAudio === true,
     enabled: () => options.enabled,
     sessionState: sessionProbe,

@@ -28,6 +28,13 @@ export interface DesktopRemoteDesktopSnapshot {
 }
 
 export interface DesktopRemoteDesktopApi {
+  /** One live offer on the exact Main Document. No session or input
+   * credential crosses the bridge. An omitted link retires that offer. */
+  readonly settingsNavigation?: {
+    subscribe(callback: (id: string, link?: string) => void): () => void;
+    claim(id: string): Promise<boolean>;
+    finish(id: string, mounted: boolean): Promise<boolean>;
+  };
   readonly consent?: {
     read(): Promise<DesktopRemoteDesktopConsentPrompt | undefined>;
     subscribe(callback: (prompt: DesktopRemoteDesktopConsentPrompt | undefined) => void): () => void;

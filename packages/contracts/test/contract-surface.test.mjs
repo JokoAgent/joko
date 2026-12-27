@@ -584,7 +584,17 @@ test("Remote Desktop keeps public controller identity implicit and target comman
   const systemAction = { leaseId: "lease-1", controlGeneration: 7n, action: contract.RemoteDesktopSystemActionKind.WORKSPACE_RIGHT };
   assert.deepEqual(roundTrip(contract.RemoteDesktopSystemActionRequestSchema, systemAction),
     create(contract.RemoteDesktopSystemActionRequestSchema, systemAction));
-  assert.deepEqual([...fieldNames(contract.RemoteDesktopSystemActionRequestSchema)], ["lease_id", "control_generation", "action"]);
+  assert.deepEqual([...fieldNames(contract.RemoteDesktopSystemActionRequestSchema)], ["lease_id", "control_generation", "action", "settings_link"]);
+  assert.deepEqual([...fieldNames(contract.RemoteDesktopSystemActionResultSchema)], ["action", "settings_link"]);
+  assert.equal(field(contract.RemoteDesktopCapabilitiesSchema, "settings_node_id").number, 37);
+  assert.equal(contract.RemoteDesktopSystemActionKind.OPEN_SETTINGS, 4);
+  assert.equal(field(contract.RemoteDesktopSystemActionRequestSchema, "settings_link").number, 4);
+  assert.equal(field(contract.RemoteDesktopSystemActionResultSchema, "settings_link").number, 2);
+  const openSettings = { action: contract.RemoteDesktopSystemActionKind.OPEN_SETTINGS, settingsLink: "joko://settings-link/providers?device=node-1" };
+  assert.deepEqual(roundTrip(contract.RemoteDesktopSystemActionRequestSchema, { ...systemAction, ...openSettings }),
+    create(contract.RemoteDesktopSystemActionRequestSchema, { ...systemAction, ...openSettings }));
+  assert.deepEqual(roundTrip(contract.RemoteDesktopSystemActionResultSchema, openSettings),
+    create(contract.RemoteDesktopSystemActionResultSchema, openSettings));
   assert.equal(field(contract.DevicePeerCommandSchema, "perform_remote_desktop_system_action").number, 76);
   assert.equal(field(contract.DevicePeerAgentResultSchema, "remote_desktop_system_action").number, 59);
   assert.deepEqual([...fieldNames(contract.PerformRemoteDesktopSystemActionRequestSchema)], ["peer", "request"]);

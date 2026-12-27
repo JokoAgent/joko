@@ -89,6 +89,7 @@ export interface DesktopRemoteDesktopMainOptions {
   readonly settings: DesktopRemoteDesktopSettingsStore;
   readonly connectionsAllowed?: () => boolean;
   readonly requestConsent?: DesktopRemoteDesktopHostDependencies["requestConsent"];
+  readonly settingsNavigation?: DesktopRemoteDesktopHostDependencies["settingsNavigation"];
   readonly credentialsOwner?: DesktopRemoteCredentialsNativeOwner;
   readonly systemAudioMute: SystemAudioMuteGuard<number | object>;
   readonly getMainWindow: () => BrowserWindow | undefined;
@@ -335,6 +336,7 @@ export function createDesktopRemoteDesktopMainHost(
       }
     }),
     requestConsent: options.requestConsent,
+    settingsNavigation: options.settingsNavigation,
     sessionState: desktopSessionState,
     displays: process.platform === "linux" ? readLinuxDisplays : desktopDisplays,
     ...(process.platform === "win32" ? { windowsCapabilities: async (signal: AbortSignal) => {

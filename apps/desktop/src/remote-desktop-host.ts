@@ -33,6 +33,7 @@ import {
   RemoteDesktopStartMode,
   RemoteDesktopSystemActionKind,
   RemoteDesktopSystemActionResultSchema,
+  parseTaskSettingsLink,
   RemoteDesktopVideoQuality,
   type RemoteDesktopClipboardContent,
   type RemoteDesktopInputEvent,
@@ -165,6 +166,10 @@ export interface DesktopRemoteDesktopHostDependencies {
   readonly systemAudio: boolean;
   enabled(): boolean;
   readonly requestConsent?: (request: DevicePeerRemoteDesktopHostRequest & { readonly purpose: string }) => Promise<RemoteDesktopConsentStatus>;
+  readonly settingsNavigation?: {
+    readonly nodeId: string;
+    open(link: string, current: () => boolean, signal: AbortSignal): Promise<boolean>;
+  };
   sessionState(signal: AbortSignal): Promise<DesktopRemoteDesktopSessionState>;
   lockSessionState?(signal: AbortSignal): Promise<DesktopRemoteDesktopSessionState>;
   displays(signal: AbortSignal): readonly RemoteDesktopDisplay[] | Promise<readonly RemoteDesktopDisplay[]>;
@@ -720,6 +725,9 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       protocolVersion: value.version,
       enabled: value.enabled,
       consentAvailable: this.#dependencies.requestConsent !== undefined,
+      ...(value.enabled && value.canControl && this.#sessionState === "unlocked" && this.#dependencies.settingsNavigation && {
+        settingsNodeId: this.#dependencies.settingsNavigation.nodeId
+      }),
       canControl: value.canControl,
       autoControl: value.autoControl === true,
       handoffWindow: value.handoffWindow === true,
@@ -883,11 +891,30 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
   }
 
   async performSystemAction(request: DevicePeerRemoteDesktopLeaseRequest & {
-    readonly controlGeneration: bigint; readonly action: RemoteDesktopSystemActionKind;
+    readonly controlGeneration: bigint; readonly action: RemoteDesktopSystemActionKind; readonly settingsLink?: string;
   }) {
     if (!exactGeneration(request.controlGeneration)) {
       throw failure(RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED, false);
     }
+    if (request.action === RemoteDesktopSystemActionKind.OPEN_SETTINGS) {
+      const { action, settingsLink, signal } = request;
+      const navigation = this.#dependencies.settingsNavigation;
+      if (!navigation || !settingsLink || parseTaskSettingsLink(settingsLink)?.deviceId !== navigation.nodeId) {
+        throw failure(RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE, false);
+      }
+      const current = () => this.#dependencies.enabled() && this.#sessionState === "unlocked" && this.isControlCurrent(request)
+        && !this.#controller.handoffWindow(request.leaseId);
+      return this.#signals.run(signal, async () => {
+        await this.#refreshSessionState();
+        if (!current()) throw failure(RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED, false);
+        const mounted = await navigation.open(settingsLink, current, signal);
+        await this.#refreshSessionState();
+        if (!current()) throw failure(RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED, false);
+        if (!mounted) throw failure(RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE, false);
+        return create(RemoteDesktopSystemActionResultSchema, { action, settingsLink });
+      });
+    }
+    if (request.settingsLink !== undefined) throw failure(RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE, false);
     const action = request.action === RemoteDesktopSystemActionKind.WORKSPACE_LEFT ? "workspaceLeft"
       : request.action === RemoteDesktopSystemActionKind.WORKSPACE_RIGHT ? "workspaceRight"
       : request.action === RemoteDesktopSystemActionKind.SYSTEM_MENU ? "systemMenu" : undefined;

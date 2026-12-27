@@ -1584,6 +1584,22 @@ const desktopApi = Object.freeze({
       ipcRenderer.invoke(DESKTOP_CHANNELS.managedOrchestratorCompleteLogout)
   }),
   remoteDesktop: Object.freeze({
+    ...(mainDocumentOccurrence === undefined ? {} : { settingsNavigation: Object.freeze({
+      subscribe: (callback: (id: string, link?: string) => void): (() => void) => {
+        const observed = (_event: IpcRendererEvent, document: unknown, id: unknown, link: unknown) => {
+          if (document !== mainDocumentOccurrence || !isDesktopDeepLinkOccurrence(id)
+            || link !== undefined && (typeof link !== "string" || link.length > 2048 || !link.startsWith("joko://settings-link/"))) return;
+          callback(id, link);
+        };
+        ipcRenderer.on("joko:remote-settings:offer", observed);
+        return () => { ipcRenderer.removeListener("joko:remote-settings:offer", observed); };
+      },
+      claim: (id: string): Promise<boolean> => !isDesktopDeepLinkOccurrence(id) ? Promise.resolve(false)
+        : ipcRenderer.invoke("joko:remote-settings:claim", mainDocumentOccurrence, id).then(parseDesktopBoolean),
+      finish: (id: string, mounted: boolean): Promise<boolean> =>
+        !isDesktopDeepLinkOccurrence(id) || typeof mounted !== "boolean" ? Promise.resolve(false)
+          : ipcRenderer.invoke("joko:remote-settings:finish", mainDocumentOccurrence, id, mounted).then(parseDesktopBoolean)
+    }) }),
     ...(mainDocumentOccurrence === undefined ? {} : { consent: Object.freeze({
       read: (): Promise<import("@joko/contracts").DesktopRemoteDesktopConsentPrompt | undefined> =>
         ipcRenderer.invoke("joko:remote-desktop-consent:read", mainDocumentOccurrence),

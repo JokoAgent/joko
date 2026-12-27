@@ -1060,10 +1060,8 @@ export class RemoteDesktopCoordinator {
     input: contract.RemoteDesktopSystemActionRequest,
     signal: AbortSignal
   ): Promise<contract.RemoteDesktopSystemActionResult> {
-    const { leaseId, controlGeneration, action } = input;
-    if (action !== contract.RemoteDesktopSystemActionKind.WORKSPACE_LEFT
-      && action !== contract.RemoteDesktopSystemActionKind.WORKSPACE_RIGHT
-      && action !== contract.RemoteDesktopSystemActionKind.SYSTEM_MENU) {
+    const { leaseId, controlGeneration, action, settingsLink } = input;
+    if (!contract.validRemoteDesktopSystemAction(action, settingsLink)) {
       throw invalidArgument("Remote Desktop system action is required.");
     }
     const state = this.#requireControlLease(connection, identity, leaseId, controlGeneration,
@@ -1075,16 +1073,23 @@ export class RemoteDesktopCoordinator {
       }
     };
     try {
+      if (settingsLink !== undefined) {
+        const capabilities = await this.#runControlBound(state, connection, identity, authority, controlGeneration,
+          () => this.#readCapabilities(authority, signal), contract.RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED);
+        if (!capabilities.settingsNodeId || capabilities.settingsNodeId !== contract.parseTaskSettingsLink(settingsLink)?.deviceId) {
+          throw leaseFailure(contract.RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE);
+        }
+      }
       const value = await this.#runControlBound(
         state, connection, identity, authority, controlGeneration,
         () => this.#dispatch<contract.RemoteDesktopSystemActionResult>(authority, remoteDesktopCommand(
           "performRemoteDesktopSystemAction",
-          create(contract.RemoteDesktopSystemActionRequestSchema, { leaseId, controlGeneration, action }),
+          create(contract.RemoteDesktopSystemActionRequestSchema, { leaseId, controlGeneration, action, settingsLink }),
           "side_effect"
         ), signal, "remoteDesktopSystemAction", "joko.v1.RemoteDesktopSystemActionResult"),
         contract.RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED
       );
-      if (value.action !== action) throw invalidTargetResponse();
+      if (value.action !== action || value.settingsLink !== settingsLink) throw invalidTargetResponse();
       return value;
     } catch (error) {
       assertCurrent();
@@ -1838,6 +1843,7 @@ function validateCapabilities(value: contract.RemoteDesktopCapabilities): void {
     || typeof value.lockOnExit !== "boolean" || typeof value.clipboardSync !== "boolean"
     || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
     || (value.extendedKeys && !value.canControl)
+    || !contract.validRemoteSettingsCapability(value)
     || typeof value.privacyScreen !== "boolean" || typeof value.nativeCredentials !== "boolean"
     || typeof value.resolutionRestore !== "boolean"
     || typeof value.viewerDisplay !== "boolean" || typeof value.viewerDisplayRestore !== "boolean"

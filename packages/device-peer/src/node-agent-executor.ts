@@ -102,7 +102,8 @@ import {
   type RemoteDesktopFrameResult,
   RemoteDesktopFrameResultSchema,
   RemoteDesktopHostMuteResultSchema,
-  RemoteDesktopSystemActionKind,
+  validRemoteDesktopSystemAction,
+  validRemoteSettingsCapability,
   RemoteDesktopSystemActionResultSchema,
   type RemoteDesktopIceCandidate,
   RemoteDesktopIceCandidateSchema,
@@ -791,7 +792,8 @@ export class NodeDevicePeerAgentExecutor {
           throw new DevicePeerRemoteDesktopHostError(RemoteDesktopFailureReason.SYSTEM_ACTION_EXPIRED, false);
         }
         const value = await this.#requireRemoteDesktop().performSystemAction(request);
-        if (!validRemoteDesktopSystemAction(value.action) || value.action !== request.action) {
+        if (!validRemoteDesktopSystemAction(value.action, value.settingsLink) || value.action !== request.action
+          || value.settingsLink !== request.settingsLink) {
           throw new DevicePeerRemoteDesktopHostError(RemoteDesktopFailureReason.SYSTEM_ACTION_UNAVAILABLE, false, true);
         }
         return { case: "remoteDesktopSystemAction", value: clone(RemoteDesktopSystemActionResultSchema, value) };
@@ -2326,7 +2328,9 @@ function validateCommandInput(command: DevicePeerCommand): void {
       remoteDesktopControllerId(command.controllerDeviceId);
       remoteDesktopLeaseId(command.action.value.leaseId);
       remoteDesktopControlGeneration(command.action.value.controlGeneration);
-      if (!validRemoteDesktopSystemAction(command.action.value.action)) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      if (!validRemoteDesktopSystemAction(command.action.value.action, command.action.value.settingsLink)) {
+        throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      }
       return;
     case "setRemoteDesktopHostMute":
       remoteDesktopControllerId(command.controllerDeviceId);
@@ -2654,6 +2658,7 @@ function validateRemoteDesktopCapabilities(value: RemoteDesktopCapabilities): vo
     || typeof value.lockOnExit !== "boolean"
     || (value.hostIdle && !value.lockOnExit) || (value.privacyOnExit && !value.hostIdle)
     || (value.extendedKeys && !value.canControl)
+    || !validRemoteSettingsCapability(value)
     || typeof value.clipboardSync !== "boolean" || typeof value.clipboardInline !== "boolean"
     || typeof value.privacyScreen !== "boolean"
     || typeof value.nativeCredentials !== "boolean"
@@ -2686,11 +2691,6 @@ function validateRemoteDesktopCapabilities(value: RemoteDesktopCapabilities): vo
     if (displayIds.has(display.displayId)) throw invalidRemoteDesktopHostResult();
     displayIds.add(display.displayId);
   }
-}
-
-function validRemoteDesktopSystemAction(value: unknown): value is RemoteDesktopSystemActionKind {
-  return value === RemoteDesktopSystemActionKind.WORKSPACE_LEFT || value === RemoteDesktopSystemActionKind.WORKSPACE_RIGHT
-    || value === RemoteDesktopSystemActionKind.SYSTEM_MENU;
 }
 
 function validateRemoteDesktopPermissions(value: RemoteDesktopPermissions): void {

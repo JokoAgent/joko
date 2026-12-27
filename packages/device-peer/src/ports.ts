@@ -210,6 +210,7 @@ export interface DevicePeerRemoteDesktopHostPort {
   performSystemAction(request: DevicePeerRemoteDesktopLeaseRequest & {
     readonly controlGeneration: bigint;
     readonly action: import("@joko/contracts").RemoteDesktopSystemActionKind;
+    readonly settingsLink?: string;
   }): Promise<import("@joko/contracts").RemoteDesktopSystemActionResult>;
   setPresentation(request: DevicePeerRemoteDesktopLeaseRequest & {
     readonly enabled: boolean;

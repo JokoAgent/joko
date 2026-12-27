@@ -657,6 +657,28 @@ describe("Node Device peer Remote Desktop host ownership", () => {
     await executor.retire();
   });
 
+  it("keeps a settings link on the exact authorized action and rejects an unconfirmed target page without replay", async () => {
+    const root = await testRoot();
+    const settingsLink = "joko://settings-link/providers?device=node";
+    const action = RemoteDesktopSystemActionKind.OPEN_SETTINGS;
+    const performSystemAction = vi.fn(async () => create(RemoteDesktopSystemActionResultSchema, { action, settingsLink }));
+    const fixture = remoteDesktopHost({ performSystemAction });
+    const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "settings-action.json"), remoteDesktop: fixture.port });
+    const command = (kind: RemoteDesktopSystemActionKind, link?: string) => remoteDesktopCommand({ case: "performRemoteDesktopSystemAction",
+      value: create(RemoteDesktopSystemActionRequestSchema, { leaseId: "lease-1", controlGeneration: 1n, action: kind, settingsLink: link })
+    }, DevicePeerEffectKind.SIDE_EFFECT);
+    await expect(execute(executor, command(action))).rejects.toBeDefined();
+    await expect(execute(executor, command(action, settingsLink + "&modify=1"))).rejects.toBeDefined();
+    await expect(execute(executor, command(RemoteDesktopSystemActionKind.SYSTEM_MENU, settingsLink))).rejects.toBeDefined();
+    expect(performSystemAction).not.toHaveBeenCalled();
+    expect((await execute(executor, command(action, settingsLink))).at(-1)?.payload)
+      .toMatchObject({ case: "remoteDesktopSystemAction", value: { action, settingsLink } });
+    performSystemAction.mockResolvedValueOnce(create(RemoteDesktopSystemActionResultSchema, { action }));
+    expect((await execute(executor, command(action, settingsLink))).at(-1)?.phase).toBe(DevicePeerResponsePhase.OUTCOME_UNKNOWN);
+    expect(performSystemAction).toHaveBeenCalledTimes(2);
+    await executor.retire();
+  });
+
   it("rejects malformed or retired system actions before dispatch and never replays a wrong receipt", async () => {
     const root = await testRoot(); const fixture = remoteDesktopHost({ performSystemAction: vi.fn(async () =>
       create(RemoteDesktopSystemActionResultSchema, { action: RemoteDesktopSystemActionKind.WORKSPACE_RIGHT })) });
