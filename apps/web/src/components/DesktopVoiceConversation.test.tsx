@@ -300,6 +300,7 @@ it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 
   const preference = create(DesktopVoiceConversationPreferenceSchema, { realtime: selection, revision: 1n });
   let callId = '';
   let reconnectState: { reconnecting: boolean; attempt?: number; audioLost?: boolean } = { reconnecting: true, attempt: 1 };
+  let serverModel: string | undefined = 'actual-realtime-model';
   let releaseRead = () => {};
   Object.defineProperty(window, 'jokoDesktop', {
     configurable: true,
@@ -321,6 +322,7 @@ it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 
             sampleRate: 24_000,
             accepted: true,
             ...(callId ? {
+              realtimeServerModel: serverModel,
               realtimeReconnecting: reconnectState.reconnecting,
               ...(reconnectState.attempt !== undefined ? { realtimeReconnectAttempt: reconnectState.attempt } : {}),
               ...(reconnectState.audioLost ? { realtimeReconnectAudioLost: true } : {})
@@ -341,7 +343,10 @@ it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 
       session={{ id: 'owner-task', generation: 4n, name: 'Partner' } as SessionView}
       serverId="node" onClose={() => {}} />));
     const startBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Start call')!;
+    const heading = () => document.querySelector('[role="dialog"] header')!;
+    expect(heading().textContent).not.toContain('actual-realtime-model');
     await act(async () => startBtn.click());
+    expect(heading().querySelector('[title="actual-realtime-model"]')?.textContent).toBe('actual-realtime-model');
 
     // Attempt 1 keeps Listening status without warning banner.
     expect(statuses()).toContain('Listening');
@@ -349,10 +354,16 @@ it('keeps listening quiet on reconnect attempt 1, shows reconnecting on attempt 
 
     // Attempt 2 surfaces reconnecting banner; audio loss surfaces explicit warning on next poll.
     reconnectState = { reconnecting: true, attempt: 2, audioLost: true };
+    serverModel = undefined;
     await vi.waitFor(() => {
       expect(statuses()).toContain('Reconnecting to the voice provider. Wait before speaking.');
       expect(statuses()).toContain('Some speech could not be recovered while reconnecting. Please repeat what you just said.');
+      expect(heading().textContent).not.toContain('actual-realtime-model');
+      expect(heading().textContent).not.toContain(selection.modelId);
     }, { timeout: 2_500 });
+    reconnectState = { reconnecting: false };
+    serverModel = 'replacement-realtime-model';
+    await vi.waitFor(() => expect(heading().textContent).toContain('replacement-realtime-model'), { timeout: 2_500 });
   } finally {
     releaseRead();
     capture.mockRestore();

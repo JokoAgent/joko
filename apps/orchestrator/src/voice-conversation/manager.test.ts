@@ -268,7 +268,7 @@ it('carries paired mobile audio over the host WebSocket and retires the original
       peer.on('close', () => { closed = true; });
       peer.on('message', raw => {
         const event = JSON.parse(raw.toString());
-        if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+        if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated', session: { model: 'private-provider-model' } }));
         if (event.type === 'input_audio_buffer.append') {
           frames++;
           peer.send(JSON.stringify({ type: 'response.created', response: { id: 'reply' } }));
@@ -287,11 +287,14 @@ it('carries paired mobile audio over the host WebSocket and retires the original
     await expect(control(phone.authKey, A.SAVE_PREFERENCE, { operationId: 'stale-mobile', preference: { realtime, revision: 3n } })).rejects.toMatchObject({ code: Code.Aborted });
     const started = await control(phone.authKey, A.START, { operationId: 'start-mobile-duplex', selection: realtime });
     expect(started.state?.call?.callId).toBe(callId); expect(credential).toBe('Bearer private-speech-key');
+    expect(started.state?.realtimeServerModel).toBeUndefined();
+    expect((await control(phone.authKey, A.SNAPSHOT)).state?.realtimeServerModel).toBeUndefined();
     const input = { audioSequence: 1n, microphonePcm: new Uint8Array(3200) };
     await expect(control(other.authKey, A.REALTIME_INPUT, input)).rejects.toBeDefined();
     await expect(control(f.desktop.authKey, A.REALTIME_INPUT, input)).rejects.toMatchObject({ code: Code.PermissionDenied });
     await control(phone.authKey, A.REALTIME_INPUT, input); await control(phone.authKey, A.REALTIME_INPUT, input);
     const output = (await control(phone.authKey, A.REALTIME_READ, { audioSequence: 1n })).state;
+    expect(output?.realtimeServerModel).toBeUndefined();
     expect(frames).toBe(1); expect(output?.sampleRate).toBe(24_000);
     expect(output?.pcm).toEqual(Uint8Array.of(1, 0, 2, 0));
     const emit = (event: object) => socket!.send(JSON.stringify(event));
@@ -318,6 +321,44 @@ it('carries paired mobile audio over the host WebSocket and retires the original
     const ended = (await control(other.authKey, A.SNAPSHOT)).state?.call;
     expect(ended?.endedAtMs).toBeDefined(); expect(ended?.turns).toMatchObject([{ id: assistantId, complete: true }]);
   } finally { await f.close(); partners.close(); }
+});
+
+it.each(['openai-realtime', 'qwen-audio-realtime'])('reports only the latest acknowledged %s model to the owning live Desktop', async protocol => {
+  const f = await localRealtimeCall([10, 10, 10]), A = contract.DesktopVoiceConversationAction;
+  const peers: WebSocket[] = [];
+  const reported = ['  provider/model-1.0  ', 'provider/model-2.0', 'unsafe?token=private'];
+  f.server.on('connection', peer => {
+    const model = reported[peers.length];
+    peers.push(peer);
+    peer.on('message', raw => {
+      if (JSON.parse(raw.toString()).type !== 'session.update') return;
+      peer.send(JSON.stringify({ type: 'session.updated', session: { model } }));
+      // Muting can send session updates unrelated to the original handshake.
+      peer.send(JSON.stringify({ type: 'session.updated', session: { model: 'later-event' } }));
+    });
+  });
+  const callId = 'server-model', request = { callId, operationId: 'start-server-model', selection: { ...f.speech, protocol } };
+  try {
+    expect((await f.control(A.START, request)).realtimeServerModel).toBe('provider/model-1.0');
+    expect((await f.control(A.SNAPSHOT, { callId, windowId: 'another-window' })).realtimeServerModel).toBeUndefined();
+    expect((await f.control(A.SNAPSHOT, { callId })).realtimeServerModel).toBe('provider/model-1.0');
+    peers[0]!.close(1001);
+    await vi.waitFor(async () => expect((await f.control(A.SNAPSHOT, { callId })).realtimeServerModel).toBe('provider/model-2.0'));
+    expect((await f.control(A.START, request)).realtimeServerModel).toBe('provider/model-2.0');
+    peers[1]!.close(1001);
+    await vi.waitFor(async () => {
+      expect(peers).toHaveLength(3);
+      const state = await f.control(A.SNAPSHOT, { callId });
+      expect(state.realtimeReconnecting).toBe(false);
+      expect(state.realtimeServerModel).toBeUndefined();
+      expect(state.call?.callId).toBe(callId);
+    });
+    await f.control(A.END, { callId });
+    const ended = await f.control(A.SNAPSHOT, { callId });
+    expect(ended.call?.endedAtMs).toBeDefined();
+    expect(ended.realtimeServerModel).toBeUndefined();
+    expect(JSON.stringify(f.store.listSettings().map(row => row.value))).not.toMatch(/provider\/model-|unsafe\?token|later-event/);
+  } finally { await f.close(); }
 });
 
 it('resumes the original realtime call with its history and handoffs, dropping unconfirmed PCM and tool calls', async () => {
@@ -375,13 +416,14 @@ it.each(['unmute', 'muted task result', 'dictation task result'])('parks a suspe
     peers.push(peer);
     peer.on('message', raw => {
       const event = JSON.parse(raw.toString());
-      if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+      if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated', session: { model: 'provider-' + peers.length } }));
       if (event.item?.role === 'system') results.push(JSON.parse(event.item.content[0].text).taskResult);
     });
   });
   const callId = 'standby', state = scenario === 'dictation task result' ? capture.DICTATION : capture.MUTED;
   try {
-    await f.control(A.START, { callId, operationId: 'start-standby', selection: { ...f.speech, protocol: 'openai-realtime' } });
+    const start = await f.control(A.START, { callId, operationId: 'start-standby', selection: { ...f.speech, protocol: 'openai-realtime' } });
+    expect(start.realtimeServerModel).toBe('provider-1');
     peers[0]!.send(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'mine' }));
     peers[0]!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'mine', transcript: 'My task.' }));
     await f.control(A.REALTIME_READ, { callId, audioSequence: 1n, realtimeCaptureState: state });
@@ -391,6 +433,7 @@ it.each(['unmute', 'muted task result', 'dictation task result'])('parks a suspe
     expect(peers).toHaveLength(1);
     const snapshot = await f.control(A.SNAPSHOT);
     expect(snapshot.call?.callId).toBe(callId); expect(snapshot.call?.endedAtMs).toBeUndefined();
+    expect(snapshot.realtimeServerModel).toBeUndefined();
     if (scenario === 'unmute') {
       await f.control(A.REALTIME_READ, { callId, audioSequence: 4n, realtimeCaptureState: capture.LISTENING });
       await vi.waitFor(() => expect(peers).toHaveLength(2));
@@ -410,6 +453,7 @@ it.each(['unmute', 'muted task result', 'dictation task result'])('parks a suspe
       expect(peers).toHaveLength(2);
       expect(f.store.listQueueItems({ sessionId: f.base.sessionId })).toHaveLength(1);
     }
+    await vi.waitFor(async () => expect((await f.control(A.SNAPSHOT)).realtimeServerModel).toBe('provider-2'));
   } finally { await f.close(); }
 });
 

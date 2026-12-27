@@ -731,6 +731,7 @@ export class RealtimeVoiceSession {
   #preview = false;
   #socket?: RealtimeSocket;
   #ready = false;
+  #serverModel?: string;
   #pingTimer?: ReturnType<typeof setInterval>;
   #pongTimer?: ReturnType<typeof setTimeout>;
   #lastDataAt = 0;
@@ -1042,6 +1043,7 @@ export class RealtimeVoiceSession {
                 }
                 this.#connectedAt = Date.now();
                 this.#inputAudioMs = 0;
+                this.#serverModel = safeDiagToken(item.session?.model);
               }
               this.#ready = true;
               if (becameReady) {
@@ -1120,6 +1122,7 @@ export class RealtimeVoiceSession {
     } finally { clearTimeout(timeout); if (!this.#ready) wire.abort(); }
   }
 
+  get serverModel(): string | undefined { return this.#serverModel; }
   get reconnecting(): boolean { return this.#reconnecting && !this.#standby && !this.#ready; }
   get reconnectAttempt(): number { return this.reconnecting ? this.#reconnectAttempt : 0; }
   get reconnectAudioLost(): boolean { return this.#reconnectAudioLost; }
@@ -1267,6 +1270,11 @@ export class RealtimeVoiceSession {
   #canPark(): boolean {
     return (this.#captureState === CaptureState.DICTATION || this.#captureState === CaptureState.MUTED) && !this.#pendingResults.size && !this.#pendingText;
   }
+  #park(): void {
+    this.#reconnectAudio = null;
+    this.#serverModel = undefined;
+    this.#standby = true;
+  }
   #wakeStandby(): void {
     if (!this.#standby || this.#captureState === CaptureState.DICTATION || this.#canPark()) return;
     this.#standby = false; this.#reconnect(true);
@@ -1307,7 +1315,7 @@ export class RealtimeVoiceSession {
     this.#interruptThrough = undefined;
     this.#dropAudio(this.#responseGeneration);
     this.#interrupted = true; this.#wake?.();
-    if (this.#canPark()) { this.#reconnectAudio = null; this.#standby = true; return; }
+    if (this.#canPark()) return this.#park();
     this.#reconnect(false);
   }
   #reconnect(immediate: boolean): void {
@@ -1323,7 +1331,7 @@ export class RealtimeVoiceSession {
           const waitMs = immediate ? 0 : Math.max(delays[this.#retryIndex]!, nextAttemptMinDelayMs);
           nextAttemptMinDelayMs = 0;
           if (waitMs > 0) await delay(waitMs, undefined, { signal: this.#lifetime.signal });
-          if (this.#canPark()) { this.#reconnectAudio = null; this.#standby = true; return; }
+          if (this.#canPark()) return this.#park();
           if (!immediate) this.#retryIndex++;
           immediate = false;
           this.assertCurrent();
@@ -2007,6 +2015,7 @@ export class RealtimeVoiceSession {
     this.#muteKeepaliveEvents.clear();
     this.#drafts.clear(); this.#captionInput = undefined;
     this.#reconnecting = this.#standby = false;
+    this.#serverModel = undefined;
     this.#reconnectAttempt = 0;
     this.#reconnectAudioLost = false;
     this.#preRollAudio = createReconnectAudioBuffer();

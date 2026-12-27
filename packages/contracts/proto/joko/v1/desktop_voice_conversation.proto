@@ -172,4 +172,7 @@ message ControlDesktopVoiceConversationResponse {
   // Set when speech buffered across a reconnect overflowed or could not be replayed.
   optional bool realtime_reconnect_audio_lost = 20;
   DesktopVoiceTaskNavigation task_navigation = 21;
+  // Last model acknowledged on the owning Desktop's live call. Absent when
+  // unknown or parked. Never copied into call history or paired responses.
+  optional string realtime_server_model = 22;
 }

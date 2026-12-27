@@ -27,6 +27,8 @@ interface TaskNavigation {
 }
 export interface DesktopVoiceAuthority {
   readonly connection: ConnectionRecord; readonly assertCurrent: () => void; readonly realtimePreferenceOnly?: boolean;
+  /** Granted only by the private Desktop host route after proof verification. */
+  readonly desktopHost?: true;
   readonly submitTaskOperation?: SubmitVoiceTaskOperation;
   /** Trusted paired service only. Voice preference and conversation have separate owners. */
   readonly carPlayVoiceSessionId?: string;
@@ -425,6 +427,7 @@ export class DesktopVoiceConversationManager {
       playback: reconcile(preference.playback), realtime, revision: BigInt(preference.revision) },
       models, realtimeModels, ...(call?.realtime ? {
         taskNavigation: this.#navigationOffer(call),
+        realtimeServerModel: call.authority.desktopHost ? call.realtime.serverModel : undefined,
         realtimeReconnecting: call.realtime.reconnecting,
         ...(call.realtime.reconnecting ? { realtimeReconnectAttempt: call.realtime.reconnectAttempt } : {}),
         ...(call.realtime.reconnectAudioLost ? { realtimeReconnectAudioLost: true } : {})

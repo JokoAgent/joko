@@ -18,7 +18,7 @@ export function createDesktopVoiceConversationService(manager: DesktopVoiceConve
     if (!manager) throw new ConnectError('Desktop voice conversation is unavailable.', Code.Unavailable);
     try {
       const authority: Parameters<typeof manager.control>[1] = {
-        connection, assertCurrent: assertAuthority, submitTaskOperation: submitOperation && (async (operationId, mutation) => {
+        connection, assertCurrent: assertAuthority, desktopHost: true, submitTaskOperation: submitOperation && (async (operationId, mutation) => {
           assertAuthority();
           const operationContext = createHandlerContext({ service: contract.OperationService, method: contract.OperationService.method.submitOperation,
             protocolName: "connect", requestMethod: "POST", url: context.url,

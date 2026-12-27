@@ -492,7 +492,12 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
   });
   return createPortal(<div ref={surface} role="dialog" tabIndex={-1} aria-label={text.title} className="desktop-voice-conversation"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.repeat && !event.nativeEvent.isComposing) { event.stopPropagation(); void stop(); onClose(); } }}>
-    <header className="desktop-voice-conversation__heading"><div><strong>{text.title}</strong><p>{session.name} · {text.body}</p></div><Button aria-label={text.close} onClick={() => { void stop(); onClose(); }}>{text.close}</Button></header>
+    <header className="desktop-voice-conversation__heading">
+      <div><strong>{text.title}</strong><p>{session.name} · {text.body}
+        {active && call?.kind === 'realtime' && value?.realtimeServerModel && <> · <span title={value.realtimeServerModel}>{value.realtimeServerModel}</span></>}
+      </p></div>
+      <Button aria-label={text.close} onClick={() => { void stop(); onClose(); }}>{text.close}</Button>
+    </header>
     <div className="desktop-voice-conversation__actions">
       <Button disabled={busy || active || blocked} tone="primary" onClick={() => void action(() => start(false, realtime ?? conversation))}>{text.start}</Button>
       {active && <><Button disabled={busy} onClick={() => { void stop().then(read); }}>{text.end}</Button>
