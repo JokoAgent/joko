@@ -36,12 +36,12 @@ describe("Messaging gateway", () => {
     const original = (await fixture.gateway.getMessagingSettings()).chats![0]!;
     expect(original).toMatchObject({ kind: "group", revision: 12n, channelGeneration: 3n,
       membersPaused: true, overrides: { fastMode: "ultrafast", memberLimit: 10 } });
-    const draft = { original, expectedRouteRevision: 15n, resumeMembers: true,
+    const draft = { original, expectedRouteRevision: 15n, resumeMembers: true, confirmedUnlimitedMembers: true,
       overrides: { fastMode: false, members: true, memberLimit: 0, permissionMode: "ask" as const, planMode: false } };
     const saved = await fixture.gateway.putMessagingChatSettings(draft);
     expect(saved).toMatchObject({ ...original, revision: 16n, membersPaused: false, overrides: draft.overrides });
     expect(fixture.requests.at(-1)?.input).toMatchObject({ connectionId: "telegram-one", conversationId: "root-one",
-      expectedGeneration: 3n, expectedRevision: { value: 12n }, expectedRouteRevision: { value: 15n }, resumeMembers: true,
+      expectedGeneration: 3n, expectedRevision: { value: 12n }, expectedRouteRevision: { value: 15n }, resumeMembers: true, confirmedUnlimitedMembers: true,
       overrides: { permissionMode: PermissionMode.ASK, planMode: false, members: true, memberLimit: 0 } });
     fixture.wrongChat = true;
     await expect(fixture.gateway.putMessagingChatSettings(draft)).rejects.toThrow(/receipt/);

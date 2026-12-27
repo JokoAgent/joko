@@ -11304,7 +11304,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(draft.expectedRouteRevision === undefined ? {} : { expectedRouteRevision: { value: draft.expectedRouteRevision } }),
       overrides: { ...o, ...encodeModelSpeed(o.fastMode),
         permissionMode: o.permissionMode === undefined ? undefined : protoPermission(o.permissionMode) },
-      resumeMembers: draft.resumeMembers
+      resumeMembers: draft.resumeMembers,
+      confirmedPermissionMode: draft.confirmedPermissionMode === undefined ? undefined : protoPermission(draft.confirmedPermissionMode),
+      confirmedUnlimitedMembers: draft.confirmedUnlimitedMembers
     }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     const saved = mapMessagingChat(response.chat);

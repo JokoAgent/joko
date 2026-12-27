@@ -7750,6 +7750,9 @@ const en = {
   ,"messaging.chatResume": "Resume member requests on save"
   ,"messaging.chatReset": "Restore inherited settings"
   ,"messaging.chatChanged": "This chat or its route changed. Reopen chat settings before saving."
+  ,"messaging.chatConfirm": "Review chat access"
+  ,"messaging.chatConfirmPermission": "New tasks in this chat will allow more actions without asking. This applies to every topic."
+  ,"messaging.chatConfirmUnlimited": "Member requests will continue without an automatic pause, even when the owner is away."
   ,"messaging.routeBody": "Choose the workspace, model, and execution policy used only when a new conversation creates its task."
   ,"messaging.routeNewOnly": "Route changes affect new conversations only; existing Messaging tasks keep their original execution binding."
   ,"messaging.setRoute": "Set route"
@@ -13579,6 +13582,9 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.chatResume": "保存时恢复成员发言",
     "messaging.chatReset": "恢复继承设置",
     "messaging.chatChanged": "会话或路由已变化，请重新打开会话设置再保存。",
+    "messaging.chatConfirm": "确认会话权限变更",
+    "messaging.chatConfirmPermission": "此会话的新任务会允许更多免确认操作，所有话题均生效。",
+    "messaging.chatConfirmUnlimited": "成员请求不再自动暂停，即使所有者离开，也可持续发起请求。",
     "messaging.routeBody": "选择新会话创建任务时使用的工作区、模型和执行策略。",
     "messaging.routeNewOnly": "路由修改只影响新会话；现有消息任务保留原来的执行绑定。",
     "messaging.setRoute": "设置路由",

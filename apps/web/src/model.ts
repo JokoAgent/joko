@@ -5644,6 +5644,8 @@ export interface MessagingChatView {
 }
 
 export interface MessagingChatDraftView {
+  readonly confirmedPermissionMode?: PermissionMode;
+  readonly confirmedUnlimitedMembers?: boolean;
   readonly original: MessagingChatView;
   readonly expectedRouteRevision?: bigint;
   readonly overrides: MessagingChatOverridesView;

@@ -78,7 +78,7 @@ import {
   type IMessageBatch, type IMessageConfiguration, type IMessageEcho, type IMessageTransportOptions
 } from "@joko/messaging/imessage";
 import { JokoError, redactSecrets, type BlobRef, type InteractionQuestionField, type MessageBlock, type PromptInput, type PublicError, type TurnExecutionOverrides } from "@joko/core";
-import { richAnswerText, splitRichAnswer } from "@joko/contracts";
+import { messagingChatConsent, richAnswerText, splitRichAnswer } from "@joko/contracts";
 import {
   messagingConversationContextAad,
   operationBodyHash,
@@ -1151,9 +1151,25 @@ export class MessagingManager {
     return chats;
   }
 
-  putChatSettings(input: PutMessagingChatSettingsInput): MessagingChatSettingsRecord {
+  putChatSettings(input: PutMessagingChatSettingsInput & {
+    readonly confirmedPermissionMode?: MessagingRouteRecord["permissionMode"];
+    readonly confirmedUnlimitedMembers?: boolean;
+  }): MessagingChatSettingsRecord {
     this.#assertReady();
     if (this.#partnerRuntime?.binding(input.connectionId).partnerId) throw invalid("This connection belongs to a Partner.");
+    const connection = this.#store.getMessagingConnection(input.connectionId);
+    const conversation = this.#store.getMessagingConversation(input.conversationId);
+    if (conversation.connectionId !== connection.id || conversation.channelGeneration !== input.expectedGeneration
+      || connection.generation !== input.expectedGeneration || conversation.status === "retired") throw invalid("The selected chat changed.");
+    const inherited = conversation.conversationKind !== "direct" && (connection.channel === "feishu" || connection.channel === "lark")
+      ? decodeFeishuConnection(connection).groupPermissionMode
+      : (this.#store.findMessagingRoute(`connection:${connection.id}`) ?? this.#store.findMessagingRoute("global"))?.permissionMode ?? "ask";
+    const before = this.#store.getMessagingChatSettings(conversation);
+    const reviewed = messagingChatConsent(before.overrides, input.overrides, inherited);
+    if (reviewed.permissionMode !== undefined && reviewed.permissionMode !== input.confirmedPermissionMode
+      || reviewed.unlimited && input.confirmedUnlimitedMembers !== true) {
+      throw invalid("Confirm the wider chat permission or unlimited member requests before saving.");
+    }
     return this.#store.putMessagingChatSettings(input);
   }
 

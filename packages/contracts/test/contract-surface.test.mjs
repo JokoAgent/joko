@@ -803,7 +803,7 @@ test("chat policy preserves inheritance and fences the original connection and r
   assert.equal(field(contract.GetMessagingSettingsResponseSchema, "chats").number, 5);
   assert.deepEqual([...fieldNames(contract.PutMessagingChatSettingsRequestSchema)], [
     "connection_id", "conversation_id", "expected_generation", "expected_revision", "overrides",
-    "resume_members", "expected_route_revision"
+    "resume_members", "expected_route_revision", "confirmed_permission_mode", "confirmed_unlimited_members"
   ]);
   const inherited = roundTrip(contract.MessagingChatOverridesSchema, {});
   assert.equal(inherited.members, undefined);
@@ -820,6 +820,8 @@ test("chat policy preserves inheritance and fences the original connection and r
   assert.equal(draft.overrides.members, false);
   assert.equal(draft.overrides.memberLimit, 0);
   assert.equal(draft.overrides.planMode, false);
+  assert.equal(draft.confirmedPermissionMode, undefined);
+  assert.equal(draft.confirmedUnlimitedMembers, false);
 });
 
 test("Slack messaging exposes one non-secret channel configuration and fenced update", () => {

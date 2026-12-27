@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type JSX } from "react";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
+import { messagingChatConsent } from "@joko/contracts";
 import { PartnerMessagingPanel } from './PartnerMessagingPanel.js';
 import { channelLabel } from "../messaging-channel-label.js";
 import { resolveModelSpeed } from "../model-speed.js";
@@ -1709,6 +1710,7 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
   readonly onSubmit: (draft: MessagingChatDraftView) => void;
 }): JSX.Element {
   const [original, setOriginal] = useState(dialog.chats[0]!);
+  const [confirming, setConfirming] = useState(false);
   const [draft, setDraft] = useState(original.overrides);
   const [resume, setResume] = useState(false);
   const update = (patch: Partial<MessagingChatOverridesView>) => setDraft(value => ({ ...value, ...patch }));
@@ -1727,6 +1729,30 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
   const unavailable = (!!draft.targetId && !target) || (!!draft.modelId && !model)
     || (!!draft.effort && !model?.efforts.includes(draft.effort)) || draft.permissionMode === "acceptEdits" && !edits;
   const inherited = t("messaging.inherited");
+  const groupMode = original.kind !== "direct"
+    ? settings.connections.find(c => c.id === original.connectionId)?.feishuConfiguration?.groupPermissionMode : undefined;
+  const inheritedPermission = groupMode ?? dialog.route?.permissionMode ?? "ask";
+  const consent = messagingChatConsent(original.overrides, draft, inheritedPermission);
+  const submit = (confirmed: boolean) => {
+    if (busy || stale || unavailable) return;
+    if (!confirmed && (consent.permissionMode || consent.unlimited)) { setConfirming(true); return; }
+    setConfirming(false);
+    onSubmit({ original, expectedRouteRevision: dialog.route?.revision, overrides: draft, resumeMembers: resume,
+      ...(consent.permissionMode ? { confirmedPermissionMode: consent.permissionMode } : {}),
+      ...(consent.unlimited ? { confirmedUnlimitedMembers: true } : {}) });
+  };
+  if (confirming) return <Modal danger open dialogRole="alertdialog" title={t("messaging.chatConfirm")}
+    description={original.providerConversationId} closeLabel={t("common.close")} onClose={() => setConfirming(false)}>
+    {consent.permissionMode && <p>{t("messaging.chatConfirmPermission")}{" "}
+      <strong>{permissionLabel(original.overrides.permissionMode ?? inheritedPermission, t)} → {permissionLabel(consent.permissionMode, t)}</strong>
+    </p>}
+    {consent.unlimited && <p>{t("messaging.chatConfirmUnlimited")}</p>}
+    {stale && <p role="alert">{t("messaging.chatChanged")}</p>}
+    <div className="modal__actions">
+      <Button onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
+      <Button disabled={busy || stale || unavailable} tone="danger" onClick={() => submit(true)}>{t("common.confirm")}</Button>
+    </div>
+  </Modal>;
   const defaultModel = { modelId: undefined, providerId: undefined, effort: undefined, fastMode: false } as const;
   const booleanOptions = <>
     <option value="">{inherited}</option>
@@ -1737,8 +1763,7 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
     closeLabel={t("common.close")} onClose={onClose} showClose>
     <form className="messaging-form messaging-form--grid" onSubmit={event => {
       event.preventDefault();
-      if (busy || stale || unavailable) return;
-      onSubmit({ original, expectedRouteRevision: dialog.route?.revision, overrides: draft, resumeMembers: resume });
+      submit(false);
     }}>
       <label className="messaging-form__wide"><span>{t("messaging.chatScope")}</span>
         <SelectControl value={original.conversationId} disabled={busy} onChange={event => {
@@ -1778,7 +1803,7 @@ function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClo
       <label><span>{t("messaging.permission")}</span>
         <SelectControl value={draft.permissionMode ?? ""} disabled={busy}
           onChange={event => update({ permissionMode: (event.target.value || undefined) as PermissionMode | undefined })}>
-          <option value="">{inherited}</option>
+          <option value="">{inherited} · {permissionLabel(inheritedPermission, t)}</option>
           <option value="ask">{t("messaging.permissionAsk")}</option>
           {(edits || draft.permissionMode === "acceptEdits") && <option value="acceptEdits" disabled={!edits}>{t("permission.edits")}</option>}
           <option value="auto">{t("messaging.permissionAuto")}</option>

@@ -43,6 +43,8 @@ describe("MessagingService", () => {
       overrides: { modelId: "m", providerId: "p", ultrafastMode: true,
         planMode: false, permissionMode: contract.PermissionMode.ASK, members: false, memberLimit: 0 }
     });
+    await expect(service.putMessagingChatSettings(request, context)).rejects.toThrow(/Confirm/);
+    request.confirmedUnlimitedMembers = true;
     const { chat: saved } = await service.putMessagingChatSettings(request, context);
     expect(saved?.overrides).toMatchObject({ modelId: "m", providerId: "p", ultrafastMode: true,
       planMode: false, permissionMode: contract.PermissionMode.ASK, members: false, memberLimit: 0 });
@@ -54,6 +56,15 @@ describe("MessagingService", () => {
     }), context);
     expect(cleared.chat?.overrides?.modelId).toBeUndefined();
     expect(cleared.chat?.overrides?.members).toBeUndefined();
+    const wider = create(contract.PutMessagingChatSettingsRequestSchema, {
+      connectionId: request.connectionId, conversationId: request.conversationId, expectedGeneration: request.expectedGeneration,
+      expectedRevision: cleared.chat!.revision, overrides: { permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS },
+      confirmedPermissionMode: contract.PermissionMode.AUTO
+    });
+    await expect(service.putMessagingChatSettings(wider, context)).rejects.toThrow(/Confirm/);
+    wider.confirmedPermissionMode = contract.PermissionMode.BYPASS_PERMISSIONS;
+    expect((await service.putMessagingChatSettings(wider, context)).chat?.overrides?.permissionMode)
+      .toBe(contract.PermissionMode.BYPASS_PERMISSIONS);
   });
 
   it("binds credential upload to the authenticated client and projects safe Telegram and Discord settings", async () => {

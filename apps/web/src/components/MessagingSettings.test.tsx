@@ -50,7 +50,7 @@ describe("Messaging settings", () => {
       .mockRejectedValueOnce(new Error("Chat save failed"));
     const container = await renderSettings(controllerFixture(settings, { putMessagingChatSettings: put }), snapshot());
     await act(async () => button(container, "Chat settings").click());
-    const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    let dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
     const selectOption = (value: string) => required(Array.from(dialog.querySelectorAll("option")).find(option => option.value === value)?.closest("select"));
     await change(selectOption("dm-one"), "dm-one");
     expect(dialog.textContent).not.toContain("Member requests");
@@ -61,11 +61,23 @@ describe("Messaging settings", () => {
     await change(selectOption("30"), "30");
     await act(async () => required(dialog.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="Resume member requests on save"]')).click());
     await act(async () => button(dialog, "Save").click());
+    const confirmation = () => required(document.querySelector<HTMLElement>('[role="alertdialog"]'));
+    expect(put).not.toHaveBeenCalled();
+    expect(confirmation().textContent).toContain("-100");
+    await act(async () => button(confirmation(), "Cancel").click());
+    dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(put).not.toHaveBeenCalled();
+    await change(selectOption("0"), "0");
+    await act(async () => button(dialog, "Save").click());
+    expect(confirmation().textContent).toContain("without an automatic pause");
+    await act(async () => button(confirmation(), "Confirm").click());
+    dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
     expect(put).toHaveBeenCalledWith(expect.objectContaining({ original, expectedRouteRevision: 1n, resumeMembers: true,
+      confirmedPermissionMode: "auto", confirmedUnlimitedMembers: true,
       overrides: expect.objectContaining({ targetId: "target-one", providerId: "provider-one", modelId: "model-one",
-        permissionMode: "auto", members: true, memberLimit: 30 }) }));
+        permissionMode: "auto", members: true, memberLimit: 0 }) }));
     expect(dialog.textContent).toContain("Chat save failed");
-    expect(selectOption("30").value).toBe("30");
+    expect(selectOption("0").value).toBe("0");
     await act(async () => button(dialog, "Restore inherited settings").click());
     await act(async () => button(dialog, "Save").click());
     expect(put.mock.calls[1]?.[0]).toEqual({ original, expectedRouteRevision: 1n, overrides: { fastMode: false }, resumeMembers: false });

@@ -591,7 +591,9 @@ export function createMessagingConnectService(
           permissionMode: o.permissionMode === undefined ? undefined : fromProtoPermissionMode(o.permissionMode),
           planMode: o.planMode, members: o.members, memberLimit: o.memberLimit
         },
-        resumeMembers: request.resumeMembers
+        resumeMembers: request.resumeMembers,
+        confirmedPermissionMode: request.confirmedPermissionMode === undefined ? undefined : fromProtoPermissionMode(request.confirmedPermissionMode),
+        confirmedUnlimitedMembers: request.confirmedUnlimitedMembers
       });
       return create(contract.PutMessagingChatSettingsResponseSchema, { chat: toProtoChatSettings(chat) });
     }),

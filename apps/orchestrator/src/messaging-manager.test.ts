@@ -1014,6 +1014,7 @@ describe("MessagingManager", () => {
       providerConversationId: String(chat.id), conversationKind: "group", observedAt: Date.now() });
     fixture.manager.putChatSettings({ connectionId: connection.id, conversationId: observed.id, expectedGeneration: connection.generation,
       expectedRouteRevision: fixture.store.getMessagingRoute("global").revision,
+      confirmedPermissionMode: "bypassPermissions",
       overrides: { fastMode: false, permissionMode: "bypassPermissions", members, memberLimit: 10 } });
     release();
     await vi.waitFor(() => {

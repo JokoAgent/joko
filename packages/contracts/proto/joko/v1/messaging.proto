@@ -330,6 +330,9 @@ message PutMessagingChatSettingsRequest {
   MessagingChatOverrides overrides = 5;
   bool resume_members = 6;
   optional Revision expected_route_revision = 7;
+  // Confirmation is bound to the reviewed effective mode and the revisions above.
+  optional PermissionMode confirmed_permission_mode = 8;
+  bool confirmed_unlimited_members = 9;
 }
 
 message PutMessagingChatSettingsResponse {

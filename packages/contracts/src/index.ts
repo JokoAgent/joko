@@ -92,6 +92,7 @@ export * from "./extension-listing.js";
 export * from "./extra-directory-access.js";
 export * from "./gen/joko/v1/managed_model_runtime_pb.js";
 export * from "./gen/joko/v1/messaging_pb.js";
+export * from "./messaging-chat-consent.js";
 export * from "./gen/joko/v1/mobile_push_pb.js";
 export * from "./gen/joko/v1/model_pb.js";
 export * from "./gen/joko/v1/mcp_app_pb.js";
