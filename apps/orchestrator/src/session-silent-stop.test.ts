@@ -22,6 +22,33 @@ it("charges at most two continuations per input and six before a visible reply",
   expect(await decide()).toEqual({ action: "exhausted", cause: "interval", alreadyReported: false });
 });
 
+it("keeps a local sleep interruption pending without charging the input or session after wake", async () => {
+  let release!: () => void, held = false;
+  const guard = new SessionSilentStop(() => true, () => 10_000, () => new Promise(resolve => { release = resolve; }));
+  const decide = () => guard.decide("original", "source", () => true, () => held);
+  guard.userInput("original");
+  const interrupted = decide();
+  held = true;
+  release(); await Promise.resolve();
+  expect(guard.isPending("original", "source")).toBe(true);
+  expect(await decide()).toEqual({ action: "skip" });
+  held = false;
+  release();
+  expect(await interrupted).toEqual({ action: "resume", sleepInterrupted: true, attempt: 0, total: 0 });
+  const ordinary = decide(); release();
+  expect(await ordinary).toEqual({ action: "resume", attempt: 1, total: 1 });
+  held = true;
+  const duringInterval = decide();
+  held = false; release();
+  expect(await duringInterval).toEqual({ action: "resume", sleepInterrupted: true, attempt: 1, total: 1 });
+  held = true;
+  const cancelled = decide();
+  release(); await Promise.resolve();
+  guard.userInput("original");
+  held = false; release();
+  expect(await cancelled).toEqual({ action: "skip" });
+});
+
 it("lets newer input, cancellation and a changed owner supersede the delayed decision", async () => {
   let release!: () => void, enabled = true, current = true;
   const guard = new SessionSilentStop(() => enabled, () => 10_000, () => new Promise(resolve => { release = resolve; }));

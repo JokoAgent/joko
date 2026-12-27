@@ -3844,6 +3844,36 @@ describe("SessionHost", () => {
       .map((event) => event.payload.type === "runtime_recovery" ? event.payload.recoveryId : undefined)));
   });
 
+  it("preserves the original silent-stop owner and budget through repeated local sleep interruptions", async () => {
+    class EmptyReplyAdapter extends FakeBackendAdapter {
+      readonly prompts: PromptInput[] = [];
+      override async describe() { return { ...await super.describe(), adapterKind: "pi" }; }
+      override async send(input: PromptInput, context: AdapterContext) {
+        this.prompts.push(input);
+        const nativeReply = this.prompts.length <= 4 ? "empty" : "visible";
+        await context.emit({ type: "done", outcome: "completed" }, { namespace: "pi", fields: { nativeReply } });
+      }
+    }
+    const adapter = new EmptyReplyAdapter(PI_LIKE_PROFILE);
+    const interrupted = new Set<number>();
+    const sleepWorkHeld = vi.fn((_sessionId: string, _operationId?: string) => {
+      if (adapter.prompts.length > 3 || interrupted.has(adapter.prompts.length)) return false;
+      interrupted.add(adapter.prompts.length);
+      return true;
+    });
+    const fixture = await createFixture(adapter, { sleepWorkHeld });
+    const sessionId = (await fixture.host.createSession({
+      operationId: "create-sleep-silent", connection: fixture.connection, targetId: "target-one", title: "Native empty reply",
+      fastMode: false, permissionMode: "ask", planMode: false
+    })).value.sessionId;
+    fixture.host.enqueueInput({ operationId: "original-silent", connection: fixture.connection, sessionId,
+      prompt: { text: "original", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await vi.waitFor(() => expect(adapter.prompts).toHaveLength(5), { timeout: 12_000 });
+    expect(sleepWorkHeld.mock.calls).toEqual(Array(8).fill([sessionId, "original-silent"]));
+    expect(adapter.prompts.slice(1).map(item => item.automaticContinuation?.attempt)).toEqual([0, 0, 0, 1]);
+    expect(adapter.prompts.slice(1).map(item => item.automaticContinuation?.sessionTotal)).toEqual([0, 0, 0, 1]);
+  }, 15_000);
+
   it.each(["awake", "superseded"] as const)("holds automatic model recovery through local sleep and rechecks ownership when %s", async outcome => {
     vi.useFakeTimers();
     try {

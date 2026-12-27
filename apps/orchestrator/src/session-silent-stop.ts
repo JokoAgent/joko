@@ -6,7 +6,7 @@ const SESSION_LIMIT = 6;
 const MINIMUM_INTERVAL_MS = 5_000;
 const DECISION_DELAY_MS = 1_500;
 
-type Decision = { action: "skip" } | { action: "resume"; attempt: number; total: number }
+type Decision = { action: "skip" } | { action: "resume"; attempt: number; total: number; sleepInterrupted?: true }
   | { action: "exhausted"; cause: "budget" | "interval" | "session"; alreadyReported: boolean };
 interface SessionBudget {
   remaining: number;
@@ -78,14 +78,22 @@ export class SessionSilentStop {
     this.#sessions.clear();
   }
 
-  async decide(sessionId: string, runId: string, current: () => boolean): Promise<Decision> {
+  async decide(sessionId: string, runId: string, current: () => boolean, held?: () => boolean): Promise<Decision> {
     const state = this.#sessions.get(sessionId);
     if (!state || state.pending || !this.enabled() || !current()) return { action: "skip" };
     const pending = new AbortController();
     state.pending = { runId, abort: pending };
     try {
-      await this.wait(pending.signal);
-      if (pending.signal.aborted || !this.enabled() || !current()) return { action: "skip" };
+      let interrupted = held?.() === true;
+      for (;;) {
+        await this.wait(pending.signal);
+        if (pending.signal.aborted || !this.enabled() || !current()) return { action: "skip" };
+        if (!held?.()) break;
+        interrupted = true;
+      }
+      if (interrupted) {
+        return { action: "resume", sleepInterrupted: true, attempt: SILENT_STOP_ATTEMPTS - state.remaining, total: state.count };
+      }
       if (state.count >= SESSION_LIMIT) {
         const alreadyReported = state.warned;
         state.warned = true;

@@ -1051,7 +1051,10 @@ export interface EnqueueServiceInput {
   readonly overrides?: TurnExecutionOverrides;
   /** The service owner will wake dispatch after its enclosing transaction commits. */
   readonly deferDispatch?: true;
-  readonly silentStopAuthority?: { readonly rootRunId: string; readonly backendId: string; readonly targetId: string; readonly bindingFingerprint: string };
+  readonly silentStopAuthority?: {
+    readonly rootRunId: string; readonly backendId: string; readonly targetId: string; readonly bindingFingerprint: string;
+    readonly sleepInterrupted?: true;
+  };
   /** Runs inside the same Store transaction after Queue admission and before
    * dispatch can start. Trusted service owners use this to bind their durable
    * projection to the exact Queue identity. */
@@ -22698,9 +22701,18 @@ export class SessionHost {
     const source = this.#store.findQueueItemByRunId(sessionId, runId);
     if (!source || source.attemptId !== attemptId) return;
     let root = source;
-    for (let depth = 0; root.body.automaticContinuation; depth++) {
+    const seen = new Set<string>();
+    let charged = 0;
+    while (root.body.automaticContinuation) {
       const parent = root.body.automaticContinuation.sourceRunId;
-      if (depth >= SILENT_STOP_ATTEMPTS || root.operationId !== stableId("silent-stop", parent)) return;
+      if (seen.has(parent) || root.operationId !== stableId("silent-stop", parent)) return;
+      seen.add(parent);
+      // Only a service-owned admission can attest to an uncharged sleep interruption.
+      const operation = this.#store.getOperation(root.operationId);
+      const authority = isRecord(operation.body) && operation.body["silentStopAuthority"];
+      const interrupted = operation.kind === "service_send_input" && !operation.connectionId
+        && isRecord(authority) && authority["sleepInterrupted"] === true;
+      if (!interrupted && ++charged > SILENT_STOP_ATTEMPTS) return;
       const previous = this.#store.findQueueItemByRunId(sessionId, parent, { includeCleared: true });
       if (!previous || this.#store.getRun(root.runId).descriptor.parentRunId !== parent) return;
       root = previous;
@@ -22720,7 +22732,7 @@ export class SessionHost {
       return this.#store.getQueueItem(source.id).state === "backend_accepted"
         && !listAllRuns(this.#store, { sessionId, activeOnly: true }).some(row => row.descriptor.id !== runId);
     };
-    const decision = await this.#silentStop.decide(sessionId, runId, current);
+    const decision = await this.#silentStop.decide(sessionId, runId, current, () => this.#sleepWorkHeld?.(sessionId, root.operationId) === true);
     if (decision.action === "skip" || !current()) return;
     if (decision.action === "exhausted") {
       const cause = { budget: "This input used both automatic continuations.", interval: "The next empty reply arrived within five seconds.",
@@ -22732,7 +22744,8 @@ export class SessionHost {
       const operationId = stableId("silent-stop", runId);
       this.enqueueServiceInput({ sessionId, operationId, source: "system", parentRunId: runId, deferDispatch: true,
         silentStopAuthority: { rootRunId: root.runId, backendId: original.backendId, targetId: original.targetId,
-          bindingFingerprint: nativeBindingFingerprint(original.binding.opaqueRef) },
+          bindingFingerprint: nativeBindingFingerprint(original.binding.opaqueRef),
+          ...(decision.sleepInterrupted && { sleepInterrupted: true }) },
         ...(source.executionOverrides === undefined ? {} : { overrides: source.executionOverrides }),
         prompt: { text: "继续", disposition: "prompt", images: [], files: [], mentions: [],
           ...(message ? { messagingOrigin: root.body.messagingOrigin } : {}),
