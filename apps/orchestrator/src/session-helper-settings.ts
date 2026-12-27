@@ -17,9 +17,11 @@ import { SessionHelperError } from "./session-helper-error.js";
 import { commitPiSettings, readPiCompaction, reconcilePiSettings, type PiSettingsProjection } from "./pi-runtime-settings.js";
 import { captureNodeToggle, commitNodeToggle, isNodeToggle, NODE_TOGGLE_DEFAULTS, readNodeToggle,
   type NodeToggleServices } from "./node-toggle-settings.js";
+import type { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  builtinTools: z.strictObject({ docs: z.boolean(), ssh: z.boolean(), collab: z.boolean() }).partial(),
   lsp: toggle,
   chatEmbedding: toggle,
   silentEncryptedRetry: toggle,
@@ -36,6 +38,9 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  builtinTools: { title: "Built-in tool defaults", zh: "内置工具默认值",
+    effect: "New tasks can use the enabled document, SSH and collaboration tools where permitted. Project overrides and existing task permissions stay unchanged.",
+    zhEffect: "新任务可在许可范围内使用已开启的文档、SSH 和协作工具。项目覆盖和已有任务权限保持不变。", defaults: undefined },
   lsp: { title: "Language tools", zh: "语言工具",
     effect: "New agents may use language tools in supported trusted local projects. Existing tool grants stay unchanged.",
     zhEffect: "新启动的智能体可在支持且受信任的本机项目使用语言工具。已授予的工具权限保持不变。", defaults: NODE_TOGGLE_DEFAULTS.lsp },
@@ -66,9 +71,14 @@ const entries = {
 };
 const section = z.enum(Object.keys(entries) as Section[]);
 const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
+const policyRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const read = z.strictObject({ section });
-const reset = z.strictObject({ section, expectedRevision: revision });
+const reset = z.discriminatedUnion("section", [
+  z.strictObject({ section: section.exclude(["builtinTools"]), expectedRevision: revision }),
+  z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision })
+]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision, patch: patches.builtinTools }),
   z.strictObject({ section: z.literal("lsp"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("chatEmbedding"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("silentEncryptedRetry"), expectedRevision: revision, patch: toggle }),
@@ -98,6 +108,7 @@ export const HELPER_SETTINGS_TOOLS = [
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  toolPolicies?: () => ToolPolicySettingsRepository;
   governance: RuntimeGovernanceSettingsRepository;
   archive: () => TaskArchiveManager | undefined;
   pi?: () => (PiSettingsProjection & { backendId: string; isCurrent: () => boolean }) | undefined;
@@ -135,6 +146,7 @@ export class SessionHelperSettings {
   constructor(private readonly services: Services) {}
 
   available(id: string): boolean {
+    if (id === "builtinTools") return !!Object.keys(this.services.toolPolicies?.().builtinDefaults().defaults ?? {}).length;
     if (isNodeToggle(id)) return !!captureNodeToggle(this.services, id);
     if (id === "task-management") return !!this.services.archive();
     if (id === "piCompaction") return !!this.services.pi?.();
@@ -148,6 +160,7 @@ export class SessionHelperSettings {
   }
 
   #defaults(id: Section) {
+    if (id === "builtinTools") return this.services.toolPolicies?.().builtinDefaults().defaults;
     return id === "piCompaction" ? { piAutoCompactPct: this.#pi().defaultThreshold } : entries[id].defaults;
   }
 
@@ -160,6 +173,11 @@ export class SessionHelperSettings {
 
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (id === "builtinTools") {
+      const current = this.services.toolPolicies?.().builtinDefaults();
+      if (!current || !Object.keys(current.defaults).length) throw new SessionHelperError("HOST_NOT_READY", "Built-in tool defaults are unavailable.");
+      return current;
+    }
     if (isNodeToggle(id)) {
       if (!this.available(id)) throw new SessionHelperError("HOST_NOT_READY", "The requested setting is unavailable.");
       return readNodeToggle(this.services.store, id);
@@ -193,12 +211,19 @@ export class SessionHelperSettings {
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
     if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
-    return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(patches[id]),
+    const shape = id === "builtinTools" ? z.strictObject(Object.fromEntries(Object.keys(snapshot.value).map(key => [key, z.boolean().optional()]))) : patches[id];
+    return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(shape),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
   #commit(change: Change, piPatch?: PiSettingsPatch) {
     const { governance } = this.services;
+    if (change.section === "builtinTools") {
+      const policies = this.services.toolPolicies?.();
+      if (!policies) throw changed();
+      policies.applyBuiltinDefaults(change.patch);
+      return;
+    }
     const expected = BigInt(change.expectedRevision);
     switch (change.section) {
       case "lsp":
@@ -284,6 +309,7 @@ export class SessionHelperSettings {
         if (isNodeToggle(change.section) && !target) throw new SessionHelperError("HOST_NOT_READY", "The requested setting is unavailable.");
         const before = this.#snapshot(change.section);
         if (before.revision !== change.expectedRevision) throw changed();
+        if (change.section === "builtinTools" && change.patch && Object.keys(change.patch).some(key => !Object.hasOwn(before.value, key))) throw invalid();
         const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
         const next = change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section);
         if (change.section === "collaboration" && change.patch) {

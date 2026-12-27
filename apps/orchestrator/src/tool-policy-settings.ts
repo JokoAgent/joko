@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import type { OperationalStore, SettingRecord } from "@joko/store";
@@ -10,10 +11,16 @@ const USER_SCOPE_ID = "orchestrator";
 const POLICY_SETTING_PREFIX = "settings.tool_policy.";
 const SESSION_SNAPSHOT_KEY = "runtime.tool_policy.snapshot";
 
+const builtinPolicies = {
+  docs: "joko-document-tools-policy", ssh: "joko-remote-host-policy", collab: "joko-collaboration-tools"
+} as const;
+type BuiltinTool = keyof typeof builtinPolicies;
+type BuiltinPreferences = Partial<Record<BuiltinTool, boolean>>;
+const resetMarker = (key: string) => "preference-reset." + key;
 const setupToolPolicies = new Map<contract.SetupBuiltinTool, string>([
-  [contract.SetupBuiltinTool.DOCUMENTS, "joko-document-tools-policy"],
-  [contract.SetupBuiltinTool.SSH, "joko-remote-host-policy"],
-  [contract.SetupBuiltinTool.COLLABORATION, "joko-collaboration-tools"]
+  [contract.SetupBuiltinTool.DOCUMENTS, builtinPolicies.docs],
+  [contract.SetupBuiltinTool.SSH, builtinPolicies.ssh],
+  [contract.SetupBuiltinTool.COLLABORATION, builtinPolicies.collab]
 ]);
 
 interface StoredPolicyOverride {
@@ -103,7 +110,11 @@ export class ToolPolicySettingsRepository {
     }
     const key = policySettingKey(declaration.id);
     if (input.targetId === undefined) {
-      if (input.reset) this.#store.deleteSetting("service", USER_SCOPE_ID, key);
+      if (input.reset) this.#store.transaction(() => {
+        if (this.#store.deleteSetting("service", USER_SCOPE_ID, key)) {
+          this.#store.setSetting("service", USER_SCOPE_ID, resetMarker(key), true, this.#now());
+        }
+      });
       else this.#store.setSetting<StoredPolicyOverride>("service", USER_SCOPE_ID, key, encodeOverride(input.enabled!), this.#now());
       return;
     }
@@ -119,6 +130,35 @@ export class ToolPolicySettingsRepository {
       return;
     }
     this.#store.setSetting<StoredPolicyOverride>("target", input.targetId, key, encodeOverride(input.enabled!), this.#now());
+  }
+
+  /** Expose only ordinary, registered built-ins. Workspace overrides and frozen
+   * session grants are deliberately outside the owner-defaults review. */
+  builtinDefaults() {
+    const declarations = new Map(this.#declarations().map(row => [row.id, row]));
+    const defaults: BuiltinPreferences = {}, overrides: BuiltinPreferences = {};
+    const revisions: string[] = [];
+    for (const name of Object.keys(builtinPolicies) as BuiltinTool[]) {
+      const declaration = declarations.get(builtinPolicies[name]);
+      if (!declaration) continue;
+      defaults[name] = declaration.productDefaultEnabled;
+      const key = policySettingKey(declaration.id);
+      const current = this.#store.findSetting("service", USER_SCOPE_ID, key);
+      if (current) overrides[name] = decodeOverride(current.value).enabled;
+      revisions.push(String(current?.revision ?? this.#store.findSetting("service", USER_SCOPE_ID, resetMarker(key))?.revision ?? 0n));
+    }
+    const revision = createHash("sha256").update(JSON.stringify([defaults, overrides, revisions])).digest("hex");
+    return { value: { ...defaults, ...overrides }, defaults, overrides, revision };
+  }
+
+  applyBuiltinDefaults(patch?: BuiltinPreferences) {
+    this.#store.transaction(() => {
+      const { defaults, overrides } = this.builtinDefaults();
+      for (const name of Object.keys(patch ?? overrides) as BuiltinTool[]) {
+        if (!Object.hasOwn(defaults, name)) throw new Error("The requested built-in tool is unavailable.");
+        this.apply({ toolProviderId: builtinPolicies[name], enabled: patch?.[name], reset: !patch });
+      }
+    });
   }
 
   portable(includeDefaults: boolean): contract.SetupBuiltinToolSettings {

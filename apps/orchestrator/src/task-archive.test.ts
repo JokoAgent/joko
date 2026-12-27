@@ -19,6 +19,7 @@ import { commitNodeToggle, readNodeToggle } from "./node-toggle-settings.js";
 import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
 import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-bridge.js";
 import { configuredSilentEncryptedRetry } from "./silent-encrypted-retry.js";
+import { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { TaskArchiveManager } from "./task-archive.js";
@@ -86,8 +87,11 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
   const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
   const search = { current: undefined as MessageSearchEmbeddingCoordinator | undefined };
+  const declarations = ["joko-document-tools-policy", "joko-remote-host-policy", "joko-collaboration-tools", "joko-contacts-tools"]
+    .map(id => ({ id, displayName: "tool", description: "tool settings", productDefaultEnabled: id !== "joko-remote-host-policy" }));
+  const policies = new ToolPolicySettingsRepository({ store: f.store, catalog: () => declarations });
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
-    locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current });
+    locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies });
   const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings, taskHistory: { serverId: "node:abc-3" } });
   const owner = (i: number) => ({
     sessionId: "origin", targetId: "target", generation: 1, localProductScope: true as const,
@@ -96,8 +100,56 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations };
 }
+
+it("reviews only registered built-in defaults and preserves project overrides and frozen task grants", async () => {
+  const { call, policies, declarations, approve, owner } = await settingsFixture();
+  const docs = "joko-document-tools-policy", ssh = "joko-remote-host-policy", collab = "joko-collaboration-tools";
+  const section = "builtinTools";
+  const update = () => ({ section, expectedRevision: policies.builtinDefaults().revision, patch: { docs: false, ssh: true } });
+  const policy = (toolProviderId: string, enabled?: boolean, targetId?: string) =>
+    policies.apply({ toolProviderId, targetId, enabled, reset: enabled === undefined });
+  policy("joko-contacts-tools", false);
+  policy(collab, false);
+  policy(collab, true, "target");
+  const before = policies.freezeSession("origin", "target");
+  expect(before).toMatchObject({ [docs]: true, [ssh]: false, [collab]: true });
+  const read = await call("get_app_settings", { section });
+  expect(read).toMatchObject({ ok: true, data: { revision: update().expectedRevision, overrides: { collab: false },
+    defaults: { collab: true, docs: true, ssh: false }, value: { collab: false, docs: true, ssh: false } } });
+  expect(JSON.stringify(read)).not.toMatch(/target|contacts|workspaceRoot/u);
+  for (const patch of [{ targetId: "target", docs: true }, { contacts: true }, { browser: true }, { collab: "true" }]) {
+    expect(await call("update_app_settings", { ...update(), patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  const removed = declarations.splice(1, 1)[0]!;
+  const partial = await call("get_app_settings", { section });
+  expect(partial).toMatchObject({ data: { patchSchema: { properties: { docs: { type: "boolean" } } } } });
+  expect(partial).not.toHaveProperty("data.patchSchema.properties.ssh");
+  expect(await call("update_app_settings", update())).toMatchObject({ errorCode: "INVALID_ARGS" });
+  expect(approve).not.toHaveBeenCalled();
+  declarations.push(removed);
+  approve.mockImplementationOnce(async () => { policy(docs, false); policy(docs); return true; });
+  expect(await call("update_app_settings", update(), owner(1))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(policies.builtinDefaults().overrides).toEqual({ collab: false });
+  approve.mockImplementationOnce(async () => { declarations.pop(); return true; });
+  expect(await call("update_app_settings", update(), owner(2))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  declarations.push(removed);
+  const request = update();
+  for (const replayed of [false, true]) expect(await call("update_app_settings", request, owner(3))).toMatchObject({
+    ok: true, data: { replayed, overrides: { docs: false, ssh: true, collab: false } }
+  });
+  expect(policies.freezeSession("origin", "target")).toEqual(before);
+  expect(policies.freezeSession("new", "target")).toMatchObject({ [docs]: false, [ssh]: true, [collab]: true });
+  expect(await call("reset_app_settings", { section, expectedRevision: update().expectedRevision }, owner(4))).toMatchObject({
+    ok: true, data: { value: { docs: true, ssh: false, collab: true }, overrides: {} }
+  });
+  expect(policies.snapshot().find(row => row.toolProviderId === collab)?.targetSettings[0]?.projectOverride?.enabled).toBe(true);
+  expect(policies.snapshot().find(row => row.toolProviderId === "joko-contacts-tools")?.userOverride?.enabled).toBe(false);
+  expect(policies.enabledForSession("new", "target", docs)).toBe(false);
+  expect(policies.enabledForSession("reset", "target", docs)).toBe(true);
+  expect(approve).toHaveBeenCalledTimes(4);
+});
 
 it("reviews language tools on the original node without mutating existing agents or accepting target overrides", async () => {
   const f = await settingsFixture();
