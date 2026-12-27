@@ -5253,6 +5253,36 @@ describe("OperationalStore", () => {
     expect(renamed.name).toBe("Renamed workstation");
   });
 
+  it("distinguishes a target's explicit controller grant from pairing, outbound selection and other devices", () => {
+    const store = createStore();
+    const pair = (id: string) => store.createConnection({ id: "connection-" + id, deviceId: id, name: id,
+      device: { defaultName: id, kind: "desktop" }, authKeyDigest: "digest-" + id });
+    const peer = pair("peer"), owner = pair("owner"), other = pair("other");
+    const granted = () => store.hasExplicitDeviceControllerGrant(peer.deviceId, owner.deviceId);
+    const decide = (id: string, actor: typeof owner, allowed: boolean) => {
+      const kind = "setDeviceControllerAllowed", controllerDeviceId = peer.deviceId;
+      store.runAuthorizedOperation(actor.id, actor.authKeyDigest, { id, kind,
+        body: { payload: { case: kind, value: { controllerDeviceId, allowed } } } }, () => {
+          store.setDeviceControlRelation({ controllerDeviceId, targetDeviceId: actor.deviceId, inboundAllowed: allowed });
+          return { accepted: true };
+        });
+    };
+    expect(granted()).toBe(false);
+    store.setDeviceRemoteControlEnabled(owner.deviceId, true);
+    store.setDeviceControlRelation({ controllerDeviceId: peer.deviceId, targetDeviceId: owner.deviceId, outboundEnabled: true });
+    expect(store.getDeviceControlRelation(peer.deviceId, owner.deviceId).revision).toBeGreaterThan(0n);
+    expect(granted()).toBe(false);
+    decide("allow-other", other, true);
+    expect(granted()).toBe(false);
+    decide("allow-here", owner, true);
+    expect(granted()).toBe(true);
+    expect(store.hasExplicitDeviceControllerGrant(owner.deviceId, peer.deviceId)).toBe(false);
+    decide("deny-here", owner, false);
+    expect(granted()).toBe(false);
+    decide("grant-again", owner, true);
+    expect(granted()).toBe(true);
+  });
+
   it("tracks authorized activity without advancing mutation authority", () => {
     const store = createStore();
     const connection = store.createConnection({

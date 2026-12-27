@@ -3,11 +3,14 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
   TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema,
+  ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
 import { expect, it, vi } from "vitest";
-import type { DevicePeerOwner } from "./device-peer-owner.js";
+import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.js";
+import { historyScopeDigest } from "./history-operation-authority.js";
+import { forwardTaskReply, issueTaskReply } from "./task-reply.js";
 import { appliedTaskChange, createTaskControlCapture, withTaskControlPeerPort } from "./task-control-peer.js";
 import { appliedRuntime, runtimeCommand, runtimePatch, runtimePayload } from "./task-control-runtime.js";
 
@@ -85,6 +88,49 @@ it("keeps the task control envelope bounded and verifies the target before retur
   })));
   await expect(send("Deliver once")).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("accepts exactly one prepared reply from the original authenticated agent, task, queue and route", async () => {
+  const actor = { id: "agent-connection", deviceId: "peer" } as ConnectionRecord;
+  const current = vi.fn();
+  const owner = { hasActiveRelation: () => true, hasExplicitInboundGrant: () => true, localDesktopRouteConnectionId: () => controller.id,
+    captureBinding: () => ({ identity: { relationRevision: 1n }, assertCurrent: current }) } as unknown as DevicePeerOwner;
+  const authority = { controllerDeviceId: controller.deviceId, controllerConnectionId: controller.id,
+    identity: { targetDeviceId: actor.deviceId, routeGeneration: 4 }, assertCurrent: current } as unknown as DevicePeerAuthority;
+  const accept = vi.fn(async () => create(TaskControlPeerMessageReceiptSchema, {
+    sessionId: "original", queueItemId: "new-queue", backendId: "pi"
+  }));
+  const ticket = issueTaskReply(owner, authority, "review", "original", current, accept)!;
+  const message = "A single result.";
+  const request = create(ForwardTaskReplyRequestSchema, {
+    requestId: randomUUID(), routeGeneration: 4n, senderSessionId: "review", senderQueueItemId: "source-queue",
+    targetSessionId: "original", replyToken: ticket.token,
+    action: { case: "messageDigest", value: historyScopeDigest(["task-reply.v1", message]) }
+  });
+  await expect(forwardTaskReply(owner, actor, request, current)).rejects.toThrow();
+  ticket.acknowledge("source-queue");
+  for (const extra of [{ senderQueueItemId: "different" }, { senderSessionId: "different" }, { targetSessionId: "different" },
+    { routeGeneration: 5n }, { replyToken: randomUUID() }]) {
+    await expect(forwardTaskReply(owner, actor, { ...request, ...extra }, current)).rejects.toThrow();
+  }
+  await expect(forwardTaskReply(owner, { ...actor, deviceId: "changed" }, request, current)).rejects.toThrow();
+  const prepared = await forwardTaskReply(owner, actor, request, current);
+  if (prepared.result.case !== "messageToken") throw new Error("Missing challenge.");
+  await expect(forwardTaskReply(owner, actor, request, current)).rejects.toThrow();
+  const response = create(ForwardTaskReplyRequestSchema, { ...request, requestId: randomUUID(),
+    action: { case: "deliver", value: { $typeName: "joko.v1.TaskControlPeerMessageBody", message, token: prepared.result.value } } });
+  await expect(forwardTaskReply(owner, { ...actor, id: "new-connection" }, response, current)).rejects.toThrow();
+  expect(accept).not.toHaveBeenCalled();
+  const first = forwardTaskReply(owner, actor, response, current);
+  await expect(forwardTaskReply(owner, actor, response, current)).rejects.toThrow();
+  expect((await first).result).toMatchObject({ case: "queuedMessage", value: { sessionId: "original", replyAvailable: false } });
+  expect(accept).toHaveBeenCalledExactlyOnceWith(message, expect.stringMatching(/^peer-message-/u), expect.any(Function));
+  expect(issueTaskReply({ ...owner, hasActiveRelation: () => false } as unknown as DevicePeerOwner,
+    authority, "review", "original", current, accept)).toBeUndefined();
+  expect(issueTaskReply({ ...owner, hasExplicitInboundGrant: () => false } as unknown as DevicePeerOwner,
+    authority, "review", "original", current, accept)).toBeUndefined();
+  expect(issueTaskReply({ ...owner, captureBinding: () => ({ identity: { relationRevision: 0n } }) } as unknown as DevicePeerOwner,
+    authority, "review", "original", current, accept)).toBeUndefined();
 });
 
 it("requires a live remote control route, independent of history, generic agent and local desktop rights", () => {

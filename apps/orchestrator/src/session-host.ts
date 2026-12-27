@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { readTaskMessageSource } from "@joko/contracts";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
+import { taskReplyAddress } from "./task-reply.js";
 import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { ProjectCheckoutTurn, supportsProjectCheckout, type ProjectReadTools } from "./session-project-checkout.js";
@@ -20238,7 +20239,11 @@ export class SessionHost {
       const source = this.taskServiceInputOrigin(sessionId, item.operationId);
       if (source?.senderDeviceId) {
         const zh = persistedLocale(this.#store) === "zh-CN";
-        const note = source.groupReplyUnavailable
+        const address = !source.replyUnavailable && taskReplyAddress(this.#store, item.id);
+        const note = address
+          ? zh ? `消息来自另一台电脑。仅在需要回复时，使用 send_to_session 向 target_session_id=${JSON.stringify(address)} 回复一次。不要只回复收到，也不要自动重试。`
+            : `This task on another computer allows one reply with send_to_session to target_session_id=${JSON.stringify(address)}. Reply only when needed. Do not send acknowledgements or automatically retry.`
+          : source.groupReplyUnavailable
           ? zh ? "消息来自另一台电脑上的群内部任务。无法直接回复原群，请将结果留在当前任务中。"
             : "This message came from a group task on another computer. You cannot reply directly to that group. Leave the result in this task."
           : zh ? "消息来自另一台电脑上的任务。该消息未授予回复权限，请将结果留在当前任务中，供对方读取。"

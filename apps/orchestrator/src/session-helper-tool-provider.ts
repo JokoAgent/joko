@@ -52,6 +52,7 @@ import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
+import { taskReplyAddress, tryTaskReply } from "./task-reply.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
@@ -1367,6 +1368,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     try {
       const caller = this.#requireCaller(context);
       if (isExtensionTaskControlled(this.#store, caller.id)) throw new SessionHelperError("PERMISSION_DENIED", "Plugin-managed tasks cannot use account-wide task helpers.");
+      // Check the durable admission even after the one-time channel is consumed,
+      // retired or lost on a restart. A peer input is never an owner request.
+      const input = context.inputQueueItem;
+      if (input && this.#store.findQueueItemByRunId(caller.id, input.runId, { includeCleared: true })?.operationId.startsWith("peer-message-")) {
+        const address = taskReplyAddress(this.#store, input.id);
+        const args = coerceRecord(arguments_["args"]);
+        if (!address || name !== CALL_TOOL_NAME || arguments_["name"] !== "send_to_session" || args?.["target_session_id"] !== address) {
+          throw new SessionHelperError("PERMISSION_DENIED", "A paired message can only use its authorized reply. Leave any other result in this task.");
+        }
+      }
       if (name === LIST_TOOLS_NAME) return this.#listTools(arguments_, caller, context);
       if (name === ASK_USER_QUESTION_ASYNC_TOOL_NAME) return this.#askUserQuestionAsync(arguments_, caller, context);
       if (name === MANAGE_USER_QUESTIONS_TOOL_NAME) return this.#manageUserQuestions(arguments_, caller, context);
@@ -3010,6 +3021,21 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
+  #replyTarget(host: HelperHost, task: SessionDescriptor) {
+    const { id, backendId, createdAt, targetId, binding: { generation }, permissionMode } = task;
+    const project = this.#store.getTarget(targetId).revision;
+    return () => {
+      const current = this.#requireMutableTarget(id).descriptor;
+      this.#assertLocalControlTarget(host, id);
+      if (host !== this.#host() || current.backendId !== backendId || current.createdAt !== createdAt
+        || current.targetId !== targetId || current.binding.generation !== generation
+        || current.permissionMode !== permissionMode || current.planMode || current.worktree?.state === "preserved"
+        || this.#store.getTarget(current.targetId).revision !== project) {
+        throw new SessionHelperError("PERMISSION_DENIED", "The task that requested a reply changed.");
+      }
+    };
+  }
+
   #deleteSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
     assertKeys(input, ["session_id"]);
     const { ids, device } = inboxBatchIds([input["session_id"]], true);
@@ -4285,13 +4311,28 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       assertKeys(input, ["target_session_id", "message"]);
       if (!this.#taskControl) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE",
         "This task cannot send a reply to another computer. No message was sent. Leave the result in the current task.");
-      const { connection, assertCurrent } = this.#taskControlOwner(caller, context, signal);
+      if (context.inputQueueItem) {
+        const host = this.#requireHost();
+        const guard = this.#inboxOwnerGuard(host, caller, context, signal);
+        const result = tryTaskReply(this.#store, context.inputQueueItem, caller.id, targetAddress.device + "::" + targetSessionId,
+          message, () => {
+            guard();
+            this.#assertLocalControlTarget(host, caller.id);
+            if (!context.assertNativeRoot || caller.planMode || !this.#canSendTaskMessage(caller, undefined)
+              || this.#store.getSession(caller.id).descriptor.permissionMode !== caller.permissionMode) {
+              throw new SessionHelperError("PERMISSION_DENIED", "Only the original receiving task may send this reply.");
+            }
+            context.assertNativeRoot();
+          }, signal);
+        if (result) return result;
+      }
+      const { connection, assertCurrent, host } = this.#taskControlOwner(caller, context, signal);
       return sendPeerMessage(this.#store, this.#taskControl, targetAddress.device, targetSessionId!, caller.id, message, connection, () => {
         assertCurrent();
         if (!this.#canSendTaskMessage(caller, undefined)) {
           throw new SessionHelperError("NEEDS_OWNER_REQUEST", "An owner request is required before sending to another computer.");
         }
-      }, signal);
+      }, host, this.#replyTarget(host, caller), signal);
     }
     if (!this.#canSendTaskMessage(caller, targetSessionId)) {
       throw new SessionHelperError("NEEDS_OWNER_REQUEST", "This automatic follow-up cannot send a message to that task without an Owner request.");

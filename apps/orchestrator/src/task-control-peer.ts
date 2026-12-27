@@ -10,6 +10,7 @@ import {
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
 import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
 
 const required = ["task_control"] as const;
@@ -33,7 +34,8 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
   message?: {
     assertCurrent(): void;
-    prepare(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<string>;
+    issueReply?(sender: string, target: string, guard: () => void, accept: AcceptTaskReply): ReturnType<typeof issueTaskReply>;
+    prepare(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<{ token: string; replySupported: boolean }>;
     deliver(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<TaskControlPeerMessageReceipt>;
   };
   deletion?: {
@@ -117,8 +119,10 @@ function validMessage(input: TaskControlPeerMessage) {
   const { action } = input;
   return !input.$unknown?.length && /^[a-f0-9]{64}$/u.test(input.ownerScope) && /^[a-f0-9]{64}$/u.test(input.messageDigest)
     && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(input.senderSessionId) && localTask(input.senderSessionId)
+    && !(input.requestReply && input.groupReplyUnavailable)
     && (action.case === "prepare" && action.value || action.case === "deliver" && !action.value.$unknown?.length
       && uuid.test(action.value.token) && action.value.message.length <= requestLimit
+      && (action.value.replyToken === undefined || input.requestReply && uuid.test(action.value.replyToken))
       && !!action.value.message.trim() && !action.value.message.includes("\0"));
 }
 
@@ -153,11 +157,10 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
       : result.case === "deletedSessionId" && result.value === request.sessionId;
   }
   if (request.change.case === "sendMessage") {
-    if (request.change.value.action.case === "prepare") return result.case === "messageToken" && uuid.test(result.value);
-    return result.case === "queuedMessage" && !result.value.$unknown?.length && result.value.sessionId === request.sessionId
-      && identifier(result.value.queueItemId, 512) && identifier(result.value.backendId, 256)
-      && result.value.title.length <= 8192 && !result.value.title.includes("\0")
-      && (result.value.lastUserSendAtMs === undefined || result.value.lastUserSendAtMs <= 8_640_000_000_000_000n);
+    if (request.change.value.action.case === "prepare") return (result.case === "messageToken"
+      || result.case === "messageReplyToken" && request.change.value.requestReply) && uuid.test(result.value);
+    return result.case === "queuedMessage" && validTaskMessageReceipt(result.value, request.sessionId,
+      request.change.value.action.case === "deliver" && !!request.change.value.action.value.replyToken);
   }
   if (request.change.case === "rewind") {
     const action = request.change.value;
@@ -252,11 +255,12 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       },
       message: {
         assertCurrent,
+        issueReply(sender, target, guard, accept) { return issueTaskReply(peers, authority, sender, target, guard, accept); },
         async prepare(id, value, signal) {
           if (value.action.case !== "prepare") throw new TaskControlError("INVALID_ARGS");
           const result = await send(id, { case: "sendMessage", value }, signal);
-          if (result.case !== "messageToken") throw failure(Failure.RESULT_UNKNOWN);
-          return result.value;
+          if (result.case !== "messageToken" && result.case !== "messageReplyToken") throw failure(Failure.RESULT_UNKNOWN);
+          return { token: result.value, replySupported: result.case === "messageReplyToken" };
         },
         async deliver(id, value, signal) {
           if (value.action.case !== "deliver") throw new TaskControlError("INVALID_ARGS");

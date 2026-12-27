@@ -9,6 +9,8 @@ import {
   CollaborationService,
   type ForwardPairedWorkerToolRequest,
   type ForwardPairedWorkerToolResponse,
+  type ForwardTaskReplyRequest,
+  type ForwardTaskReplyResponse,
   ConnectionState,
   DevicePeerAgentRouteAttachmentSchema,
   DevicePeerAgentHeartbeatSchema,
@@ -85,6 +87,7 @@ type NodeDevicePeerAgentTransport = Pick<NodeDevicePeerAgentConnection, "transpo
 
 export interface NodeDevicePeerAgentRouteOptions {
   readonly bindWorkerBridge?: (forward: PairedWorkerToolForwarder) => () => void;
+  readonly bindTaskReply?: (forward: TaskReplyForwarder) => () => void;
   readonly connection: NodeDevicePeerAgentConnection;
   readonly executor: Pick<NodeDevicePeerAgentExecutor, "capabilities" | "execute" | "retire">;
   readonly signal: AbortSignal;
@@ -108,11 +111,13 @@ export interface NodeDevicePeerAgentRouteOptions {
  * persists, or exposes the credential or command payloads to a UI process.
  */
 export type PairedWorkerToolForwarder = (request: ForwardPairedWorkerToolRequest, signal: AbortSignal) => Promise<ForwardPairedWorkerToolResponse>;
+export type TaskReplyForwarder = (request: ForwardTaskReplyRequest, signal: AbortSignal) => Promise<ForwardTaskReplyResponse>;
 
 export async function runNodeDevicePeerAgentRoute(
   options: NodeDevicePeerAgentRouteOptions
 ): Promise<void> {
   let releaseBridge: (() => void) | undefined;
+  let releaseReply: (() => void) | undefined;
   const origin = canonicalOrigin(options.connection.origin);
   const endpoint: NodeDevicePeerAgentTransport | undefined = options.connection.transportKind === undefined && options.connection.endpointTransport === undefined ? undefined : {
     ...(options.connection.transportKind === undefined ? {} : { transportKind: options.connection.transportKind }),
@@ -219,6 +224,15 @@ export async function runNodeDevicePeerAgentRoute(
     if (first.done || first.value.payload.case !== "accepted") throw routeFailure();
     const negotiatedCapabilities = first.value.payload.value.capabilities;
     const generation = await acceptRoute(options, first.value, helloRequestId, routeController.signal);
+    if (options.bindTaskReply && negotiatedCapabilities.includes(DevicePeerCapabilityKind.TASK_CONTROL)) {
+      const owner = createClient(DevicePeerService, createDevicePeerAgentTransport(origin, undefined, routeAuthorization, endpointPublicKey, endpoint));
+      releaseReply = options.bindTaskReply(async (request, signal) => {
+        const active = AbortSignal.any([signal, routeController.signal]);
+        await assertAuthority(options, active);
+        try { return await owner.forwardTaskReply({ ...request, routeGeneration: generation }, { signal: active }); }
+        finally { await assertAuthority(options, active); }
+      });
+    }
     if (options.bindWorkerBridge) {
       const owner = createClient(CollaborationService, createDevicePeerAgentTransport(origin, undefined, routeAuthorization, endpointPublicKey, endpoint));
       releaseBridge = options.bindWorkerBridge(async (request, signal) => {
@@ -299,6 +313,7 @@ export async function runNodeDevicePeerAgentRoute(
         && (error.code === Code.Unauthenticated || error.code === Code.PermissionDenied)) terminalFailure = error;
     }
   } finally {
+    releaseReply?.();
     releaseBridge?.();
     options.signal.removeEventListener("abort", abortRoute);
     routeController.abort();

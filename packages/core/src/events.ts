@@ -162,7 +162,7 @@ export interface TaskMessageOrigin {
   readonly senderPartnerName?: string;
   /** Authenticated sending device. Never navigate this source as a local task. */
   readonly senderDeviceId?: string;
-  readonly replyUnavailable?: true;
+  readonly replyUnavailable?: boolean;
   readonly groupReplyUnavailable?: true;
 }
 

@@ -543,6 +543,91 @@ it.each(["local", "paired"])("requires the original device every time before a r
   } finally { await Promise.all([fixture.close(), remote?.close()]); }
 });
 
+it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to the original task and both original grants (%s)", { timeout: 150_000 }, async mode => {
+  const outbound: HistoryResult[] = [], inbound: HistoryResult[] = [];
+  let destination = "", address = "", unrelated = "", revoke: (() => Promise<void>) | undefined;
+  const returned = "There are three changes in the draft.";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") outbound.push(JSON.parse(last.content));
+      if (!outbound.length) return tool("send_to_session", { target_session_id: destination, message: "Review the draft and reply once." });
+      return { kind: "text", text: "Ready." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  const prompts: string[] = [];
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: async ({ request }) => {
+        const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+        if (last?.role === "tool") inbound.push(JSON.parse(last.content));
+        if (!inbound.length) {
+          prompts.push(JSON.stringify(request.body["messages"]));
+          await waitFor(async () => outbound.length, count => count === 1, "the admitted task receipt");
+          await revoke?.();
+        }
+        if (!inbound.length) return tool("send_to_session", { target_session_id: unrelated, message: "Local copy" });
+        if (inbound.length < 3) return tool("send_to_session", { target_session_id: address, message: returned });
+        if (inbound.length === 3) return tool("archive_sessions", { session_ids: [unrelated] });
+        return { kind: "text", text: "Finished the review." };
+      } });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      if (mode === "outbound-only") {
+        await setPeerAccess(peer, create(OperationMutationSchema, {
+          payload: { case: "setDeviceControlTargetEnabled", value: { enabled: true, targetDeviceId: owner.deviceId } }
+        }));
+        await setPeerAccess(owner, create(OperationMutationSchema, {
+          payload: { case: "setDeviceRemoteControlEnabled", value: { enabled: true } }
+        }));
+        expect(local.application.store.getDeviceControlRelation(peer.deviceId, owner.deviceId).revision).toBeGreaterThan(0n);
+      } else await authorizePeer(peer, owner);
+      const caller = await createTask(owner, "Original sender"), recipient = await createTask(writer, "Reviewer");
+      unrelated = await createTask(writer, "No local authority");
+      destination = peer.deviceId + "::" + recipient;
+      address = owner.deviceId + "::" + caller;
+      if (mode === "regranted") revoke = async () => {
+        for (const allowed of [false, true]) await setPeerAccess(owner, create(OperationMutationSchema, {
+          payload: { case: "setDeviceControllerAllowed", value: { controllerDeviceId: peer.deviceId, allowed } }
+        }));
+      };
+      await runHistoryPrompt(owner, caller, "Request a reply from my other computer.");
+      if (mode === "outbound-only") {
+        expect(outbound).toMatchObject([{ ok: true, data: { reply_access_note: expect.stringContaining("get_chat_history") } }]);
+        expect(outbound[0]?.data).not.toHaveProperty("reply_access");
+      } else expect(outbound).toMatchObject([{ ok: true, data: { reply_access: "one_reply" } }]);
+      await waitFor(async () => inbound.length, count => count === 4, "a bounded reply and denied owner actions", 45_000);
+      if (mode === "outbound-only") {
+        expect(prompts[0]).not.toContain(address);
+        expect(prompts[0]).toContain("Leave the result in this task");
+      } else {
+        expect(prompts[0]).toContain(address);
+        expect(prompts[0]).toContain("one reply");
+      }
+      for (const index of [0, 2, 3]) expect(inbound[index]).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+      expect(target.application.store.getSession(unrelated).descriptor.archived).toBe(false);
+      expect(target.application.store.listQueueItems({ sessionId: unrelated })).toHaveLength(0);
+      const store = local.application.store;
+      if (mode !== "allowed") {
+        expect(inbound[1]).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+        expect(store.listQueueItems({ sessionId: caller })).toHaveLength(1);
+      } else {
+        expect(inbound[1]).toMatchObject({ ok: true, data: { target_session_id: address } });
+        const items = store.listQueueItems({ sessionId: caller });
+        expect(items).toHaveLength(2);
+        const reply = items.find(row => row.body.text === returned)!;
+        const receipt = store.getOperation(reply.operationId);
+        expect(receipt.connectionId).toBeUndefined();
+        expect(receipt.body).toMatchObject({ source: "system", taskMessageOrigin: {
+          senderDeviceId: peer.deviceId, senderSessionId: recipient, replyUnavailable: true
+        } });
+        await waitFor(async () => store.getRun(reply.runId), row => row.descriptor.state === "completed", "the returned result", 30_000);
+      }
+      expect(target.application.store.listQueueItems({ sessionId: recipient })).toHaveLength(1);
+      expect(JSON.stringify([...outbound, ...inbound])).not.toMatch(/replyToken|reply_token|authKey/u);
+    });
+  } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
 it("sends a bounded ordinary Pi handoff to another computer with its original source and no return grant", { timeout: 150_000 }, async () => {
   const replies: HistoryResult[] = [];
   const targets: string[] = [];

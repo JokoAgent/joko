@@ -293,6 +293,10 @@ export class DevicePeerOwner {
     return hasEffectiveDeviceControlRelation(this.#store, controllerDeviceId, targetDeviceId);
   }
 
+  hasExplicitInboundGrant(controllerDeviceId: string, targetDeviceId: string): boolean {
+    return this.#store.hasExplicitDeviceControllerGrant(controllerDeviceId, targetDeviceId);
+  }
+
   captureBinding(
     controllerDeviceId: string,
     targetDeviceId: string,

@@ -3423,6 +3423,22 @@ export class OperationalStore {
     } : deviceControlRelationFromRow(row);
   }
 
+  /** Outbound selection can materialize a relation with default inbound consent.
+   * Only a completed decision from the target proves an explicit inbound grant. */
+  hasExplicitDeviceControllerGrant(controllerDeviceId: string, targetDeviceId: string): boolean {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT json_type(op.body_json, '$.payload.value.allowed') AS decision
+      FROM operations AS op JOIN connections AS actor ON actor.id = op.connection_id
+      WHERE actor.device_id = ? AND op.kind = 'setDeviceControllerAllowed' AND op.status = 'completed'
+        AND json_extract(op.body_json, '$.payload.case') = 'setDeviceControllerAllowed'
+        AND trim(json_extract(op.body_json, '$.payload.value.controllerDeviceId')) = ?
+        AND json_extract(op.response_json, '$.accepted') = 1
+      ORDER BY op.revision DESC, op.rowid DESC LIMIT 1
+    `).get(targetDeviceId, controllerDeviceId) as Row | undefined;
+    return row?.["decision"] === "true";
+  }
+
   listDeviceControlRelations(deviceId?: string): DeviceControlRelationRecord[] {
     this.assertOpen();
     const rows = deviceId === undefined

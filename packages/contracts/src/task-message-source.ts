@@ -6,7 +6,7 @@ export interface TaskMessageSource {
   readonly senderPartnerId?: string;
   readonly senderPartnerName?: string;
   readonly senderDeviceId?: string;
-  readonly replyUnavailable?: true;
+  readonly replyUnavailable?: boolean;
   readonly groupReplyUnavailable?: true;
 }
 
@@ -22,8 +22,8 @@ export function readTaskMessageSource(input: unknown): TaskMessageSource | undef
   if (senderDeviceId !== undefined || replyUnavailable !== undefined || groupReplyUnavailable !== undefined) {
     if (!id(senderDeviceId) || senderDeviceId === "local" || senderDeviceId.includes("::") || senderSessionId.includes("::")
       || senderPartnerId !== undefined || senderPartnerName !== undefined || senderSessionTitle !== undefined
-      || replyUnavailable !== true || groupReplyUnavailable !== undefined && groupReplyUnavailable !== true) return;
-    return { senderSessionId, senderDeviceId, replyUnavailable: true,
+      || typeof replyUnavailable !== "boolean" || groupReplyUnavailable !== undefined && (!replyUnavailable || groupReplyUnavailable !== true)) return;
+    return { senderSessionId, senderDeviceId, replyUnavailable,
       ...(groupReplyUnavailable === true && { groupReplyUnavailable: true as const }) };
   }
   if (senderSessionTitle !== undefined && !label(senderSessionTitle)
@@ -35,6 +35,7 @@ export function readTaskMessageSource(input: unknown): TaskMessageSource | undef
 
 export function pairedTaskMessageLabel(source: TaskMessageSource, zh: boolean): string | undefined {
   if (!source.senderDeviceId) return;
+  if (!source.replyUnavailable) return zh ? "来自另一台电脑的任务" : "Task on another computer";
   if (source.groupReplyUnavailable) return zh ? "来自另一台电脑的群任务，无法回复原群" : "Group task on another computer · Replies to the group unavailable";
   return zh ? "来自另一台电脑的任务，未授权回传" : "Task on another computer · Reply access unavailable";
 }

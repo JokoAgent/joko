@@ -223,6 +223,9 @@ describe("proto mapper", () => {
     expect(fromProtoEvent(proto).payload).toMatchObject({ taskMessageOrigin, acceptedInput: { text: "Literal user body" } });
     if (proto.payload?.kind.case !== "messageStarted") throw new Error("Missing sender.");
     const source = proto.payload.kind.value.taskMessageOrigin!;
+    const permitted = { senderSessionId: "source", senderDeviceId: "paired", replyUnavailable: false };
+    proto.payload.kind.value.taskMessageOrigin = { ...source, ...permitted, groupReplyUnavailable: undefined };
+    expect(fromProtoEvent(fromBinary(EventSchema, toBinary(EventSchema, proto))).payload).toMatchObject({ taskMessageOrigin: permitted });
     for (const extra of [{ senderDeviceId: "local" }, { senderDeviceId: "peer::other" }, { senderSessionId: "other::task" },
       { senderPartnerId: "partner", senderPartnerName: "Local partner" }, { senderSessionTitle: "Local task" }, { replyUnavailable: false }]) {
       proto.payload.kind.value.taskMessageOrigin = { ...source, ...extra };

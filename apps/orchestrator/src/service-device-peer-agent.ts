@@ -11,6 +11,7 @@ import {
   NodeDevicePeerAgentLifecycle,
   runNodeDevicePeerAgentRoute,
   type PairedWorkerToolForwarder,
+  type TaskReplyForwarder,
   type DevicePeerTerminalHandle,
   type DevicePeerTerminalStartRequest,
   type DevicePeerTerminalTransportPort,
@@ -34,6 +35,7 @@ import { withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js"
 import { withProviderGroupPeerPort } from "./provider-group-peer.js";
 import { withHistoryReadPeerPort } from "./history-peer.js";
 import { withTaskControlPeerPort } from "./task-control-peer.js";
+import { bindTaskReply } from "./task-reply.js";
 
 type ServiceDevicePeerAgentConfig = NonNullable<OrchestratorConfig["devicePeerAgent"]>;
 
@@ -43,6 +45,7 @@ export async function startServiceDevicePeerAgent(application: OrchestratorAppli
     config,
     readRunningTasks: () => application.store.countLocalRunningTasks(),
     ...(pairedWorkerExecution && { bindWorkerBridge: forward => pairedWorkerExecution.bindBridge(forward) }),
+    ...(application.executeRemoteTaskChange && { bindTaskReply: forward => bindTaskReply(application.store, config.controllerServerId, forward) }),
     ...(hostedAgents && {
       createNativeAgentPort: () => {
         const native = withCollaborationWorkerCatalog(createHostedAgentPeerPort(hostedAgents, config.controllerServerId),
@@ -80,6 +83,7 @@ export interface ServiceDevicePeerAgentOptions {
   readonly runtimeExecutables?: NodeDevicePeerRuntimeExecutableMap;
   readonly createNativeAgentPort?: () => DevicePeerNativeAgentPort;
   readonly bindWorkerBridge?: (forward: PairedWorkerToolForwarder) => () => void;
+  readonly bindTaskReply?: (forward: TaskReplyForwarder) => () => void;
 }
 
 /**
@@ -131,7 +135,8 @@ export class ServiceDevicePeerAgent {
         : Promise.resolve(undefined),
       isAuthorityCurrent: (candidate) => this.#started && !this.#closed
         && sameConnection(candidate, this.#connection),
-      runRoute: route => (options.runRoute ?? runNodeDevicePeerAgentRoute)({ ...route, bindWorkerBridge: options.bindWorkerBridge }),
+      runRoute: route => (options.runRoute ?? runNodeDevicePeerAgentRoute)({ ...route,
+        bindWorkerBridge: options.bindWorkerBridge, bindTaskReply: options.bindTaskReply }),
       ...(options.wait === undefined ? {} : { wait: options.wait }),
       ...(options.retryBaseDelayMs === undefined ? {} : { retryBaseDelayMs: options.retryBaseDelayMs }),
       ...(options.retryMaximumDelayMs === undefined

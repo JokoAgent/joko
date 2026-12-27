@@ -93,6 +93,9 @@ message TaskControlPeerReceipt {
     string deleted_session_id = 9;
     string message_token = 10;
     TaskControlPeerMessageReceipt queued_message = 11;
+    // The target has a live private return channel. Only returned when
+    // the sender explicitly requested a reply-capable handoff.
+    string message_reply_token = 12;
   }
 }
 
@@ -178,11 +181,14 @@ message TaskControlPeerMessage {
     bool prepare = 5;
     TaskControlPeerMessageBody deliver = 6;
   }
+  bool request_reply = 7;
 }
 
 message TaskControlPeerMessageBody {
   string token = 1;
   string message = 2;
+  // Private to the authenticated task hosts. Never exposed to a model.
+  optional string reply_token = 3;
 }
 
 message TaskControlPeerMessageReceipt {
@@ -193,6 +199,7 @@ message TaskControlPeerMessageReceipt {
   optional uint64 last_user_send_at_ms = 5;
   bool queued = 6;
   bool was_active = 7;
+  bool reply_available = 8;
 }
 
 message TaskControlPeerChange {

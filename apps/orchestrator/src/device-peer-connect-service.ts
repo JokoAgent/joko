@@ -33,6 +33,7 @@ import {
 } from "./device-peer-owner.js";
 import { toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
 import type { DevicePeerWake } from "./device-peer-wake.js";
+import { forwardTaskReply } from "./task-reply.js";
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAXIMUM_PAGE_SIZE = 100;
@@ -88,6 +89,15 @@ export function createDevicePeerConnectService(
   );
   const splitRoutes = new Map<string, SplitDevicePeerRoute>();
   return {
+    forwardTaskReply: (request, context) => peerRpc(async () => {
+      const actor = authenticateAgentRoute(dependencies.connections, context);
+      const guard = () => { context.signal.throwIfAborted(); dependencies.connections.fence(actor); };
+      guard();
+      const response = await forwardTaskReply(dependencies.owner, actor, request, guard);
+      guard();
+      return response;
+    }),
+
     listDevicePeers: async (request, context) => peerRpc(async () => {
       const connection = authenticate(dependencies.connections, context);
       const peers = dependencies.owner.list(connection);

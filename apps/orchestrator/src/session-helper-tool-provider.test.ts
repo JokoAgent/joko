@@ -1214,7 +1214,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     const prepare = vi.fn(async (id: string, value: TaskControlPeerMessage) => {
       const result = await receive(id, value);
       if (result.case !== "messageToken") throw new TaskControlError("PRECONDITION_FAILED");
-      return result.value;
+      return { token: result.value, replySupported: false };
     });
     const deliver = vi.fn(async (id: string, value: TaskControlPeerMessage) => {
       const result = await receive(id, value);
@@ -1222,7 +1222,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       return result.value;
     });
     const check = vi.fn();
-    const taskControl = vi.fn(() => ({ apply: vi.fn(), message: { assertCurrent: check, prepare, deliver } }));
+    const issueReply = vi.fn();
+    const taskControl = vi.fn(() => ({ apply: vi.fn(), message: { assertCurrent: check, prepare, deliver, issueReply } }));
     const provider = new SessionHelperToolBridgeProvider({ store: here.store, host: () => host as unknown as SessionHost, taskControl });
     const args = { target_session_id: "away::session-a", message: "Only disclose this after approval" };
     const send = (extra = {}, owner: BridgeToolCallContext = input) => callNested(provider, "send_to_session", { ...args, ...extra }, owner);
@@ -1234,7 +1235,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(errorData(await send())).toMatchObject({ errorCode: "REMOTE_UNSUPPORTED" });
     prepare.mockImplementationOnce(async () => {
       check.mockImplementationOnce(() => { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); });
-      return "revoked";
+      return { token: "revoked", replySupported: false };
     });
     expect(errorData(await send())).toMatchObject({ errorCode: "REMOTE_ACCESS_REVOKED" });
     expect(deliver).not.toHaveBeenCalled();
@@ -1250,7 +1251,9 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(errorData(await send())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
     expect(there.hostState.enqueueServiceInput).not.toHaveBeenCalled();
     const result = resultData(await send());
-    expect(result).toMatchObject({ target_session_id: "away::session-a", reply_access_note: expect.stringContaining("get_chat_history") });
+    expect(result).toMatchObject({ target_session_id: "away::session-a", group_reply_unavailable: true,
+      reply_access_note: expect.stringMatching(/original group.*get_chat_history/u) });
+    expect(issueReply).not.toHaveBeenCalled();
     expect(JSON.stringify(prepare.mock.calls)).not.toContain(args.message);
     const [id, request] = deliver.mock.calls.at(-1)!;
     expect(await receive(id, request)).toEqual(rejected);
@@ -1268,6 +1271,13 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(() => sessions.enqueueServiceInput({ ...entry, originSessionId: "session-b" })).toThrow(/original system handoff/u);
     } finally { await sessions.dispose(); }
     expect(here.hostState.enqueueServiceInput).not.toHaveBeenCalled();
+    here.store.createConnection({ id: "other", deviceId: "away", name: "Away", authKeyDigest: "other", pairedAt: NOW });
+    here.store.setDeviceRemoteControlEnabled("desktop", true);
+    here.store.setDeviceControlRelation({ controllerDeviceId: "away", targetDeviceId: "desktop", inboundAllowed: false });
+    createSession(here.store, { ...here.store.getSession("session-b").descriptor, id: "ordinary" });
+    const ordinary = { ...input, sessionId: "ordinary" };
+    expect(resultData(await send({}, ordinary))).toMatchObject({ reply_access: "controller_revoked",
+      reply_access_note: expect.stringMatching(/has not allowed.*get_chat_history/u) });
   });
 
   it("keeps unavailable remote task replies here without resolving a qualified address in the local store", async () => {

@@ -29,6 +29,31 @@ service DevicePeerService {
   // HTTP/2 clients.
   rpc OpenDevicePeerAgentCommandRoute(OpenDevicePeerAgentCommandRouteRequest) returns (stream OpenDevicePeerAgentCommandRouteResponse);
   rpc PublishDevicePeerAgentRoute(stream PublishDevicePeerAgentRouteRequest) returns (PublishDevicePeerAgentRouteResponse);
+  // The target agent may return one reply to the task that initiated the
+  // matching handoff. Both directions must still be authorized.
+  rpc ForwardTaskReply(ForwardTaskReplyRequest) returns (ForwardTaskReplyResponse);
+}
+
+message ForwardTaskReplyRequest {
+  string request_id = 1;
+  uint64 route_generation = 2;
+  string reply_token = 3;
+  string sender_session_id = 4;
+  string sender_queue_item_id = 5;
+  string target_session_id = 6;
+  oneof action {
+    string message_digest = 7;
+    TaskControlPeerMessageBody deliver = 8;
+  }
+}
+
+message ForwardTaskReplyResponse {
+  string request_id = 1;
+  oneof result {
+    string message_token = 2;
+    TaskControlPeerMessageReceipt queued_message = 3;
+    TaskControlPeerFailure failure = 4;
+  }
 }
 
 enum DevicePeerCapabilityKind {
