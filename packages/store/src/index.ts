@@ -96,6 +96,7 @@ export {
   ResourceUsageReportCapacityError
 } from "./resource-usage-report.js";
 export * from "./provider-sharing-store.js";
+export { localProviderOwnerTokens, ownerUsageTokens } from "./provider-owner-usage.js";
 export * from "./provider-group-store.js";
 export * from "./provider-group-usage-store.js";
 export * from "./partner-network-store.js";

@@ -8,6 +8,7 @@ import { Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
 import type { ConnectionManager } from "./connection-manager.js";
 import { HostedAgentHost, HostedAgentHostError, type HostedAgentHostOptions, type HostedAgentPrincipal, type HostedAgentOpen } from "./hosted-agent-host.js";
 import { HostedAgentSessionSlots } from "./hosted-agent-limits.js";
+import { ProviderOwnerTokenLimits } from "./provider-owner-token-limit.js";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { HostedGuestRetention } from "./hosted-agent-guest-retention.js";
 import type { HostedAgentConnectOptions, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
@@ -71,6 +72,7 @@ export interface HostedAgentRuntimeOptions {
  * remote permissions. Factory credentials and networking stay on this node. */
 export class HostedAgentRuntime {
   readonly settings: HostedAgentSettings;
+  readonly ownerLimits: ProviderOwnerTokenLimits;
   readonly slots: HostedAgentSessionSlots;
   readonly host: HostedAgentHost;
   readonly #factories: Map<string, HostedAgentBackendFactory>;
@@ -100,6 +102,7 @@ export class HostedAgentRuntime {
     if (this.#endpoint && this.#endpoint !== endpoint) throw new Error("The native endpoint owner is already installed."); this.#endpoint = endpoint;
   }
   constructor(options: HostedAgentRuntimeOptions) {
+    this.ownerLimits = new ProviderOwnerTokenLimits(options.store, options.nodeId ?? "node");
     this.#options = options; this.settings = new HostedAgentSettings(options.store); this.slots = new HostedAgentSessionSlots(() => this.settings.limits());
     this.#factories = new Map(options.factories.map(factory => [factory.backendId, factory]));
     if (this.#factories.size !== options.factories.length) throw new Error("Hosted Agent Backend factories conflict.");
@@ -305,6 +308,18 @@ export class HostedAgentRuntime {
     assertCurrent();
     return { models, catalog, assertCurrent };
   }
+  assertOwnerAccount(account: contract.ProviderSharingOwnerAccount): void {
+    const { backendId, providerId, backendInstanceGeneration } = account;
+    const factory = this.#factories.get(backendId);
+    this.settings.captureComputer()();
+    this.settings.captureProvider(backendId, providerId)();
+    if (!factory || factory.ordinaryTasksOnly || !factory.providerIds().includes(providerId)
+      || BigInt(this.#options.store.getBackend(backendId).descriptor.instanceGeneration) !== backendInstanceGeneration
+      || !(this.#sharedGroup(backendId, providerId)?.models ?? factory.models()).some(model =>
+        model.providerId === providerId && this.settings.allowsModel(backendId, providerId, model.modelId))) {
+      throw new ConnectError("Refresh the Provider directory.", Code.FailedPrecondition);
+    }
+  }
   sharedModelAccess(backendId: string, providerId: string) {
     // The owner edits the group's range before the Provider and member
     // restrictions apply. An empty group must not expose the anchor's models.
@@ -404,7 +419,8 @@ export class HostedAgentRuntime {
       assertCurrent();
     };
     assertCurrent();
-    if (!principal.providerGrant?.groupMember) principal.providerGrant?.assertBudget?.(request.modelId);
+    if (principal.trust === "owner" && !principal.meteredByGroup) this.ownerLimits.assertAllowed(request);
+    else if (!principal.providerGrant?.groupMember) principal.providerGrant?.assertBudget?.(request.modelId);
     const timer = setInterval(() => { try { assertCurrent(); } catch (error) { owner.abort(error); } }, 100); timer.unref();
     try {
       const result = await infer(request.backendId, { system: request.system, user: request.user, providerId: request.providerId, modelId: request.modelId,
@@ -440,7 +456,10 @@ export class HostedAgentRuntime {
       if (!factory.models().some(model => model.providerId === providerId && model.modelId === modelId)) throw new HostedAgentHostError("UNAVAILABLE");
     };
     assertModelAllowed(input.providerId, input.modelId);
-    const assertBudget = principal.providerGrant?.groupMember ? undefined : principal.providerGrant?.assertBudget;
+    const owner = principal.trust === "owner" && !principal.meteredByGroup && !factory.ordinaryTasksOnly;
+    const assertBudget = owner
+      ? (_model: string, providerId = input.providerId) => this.ownerLimits.assertAllowed({ backendId: input.backendId, providerId })
+      : principal.providerGrant?.groupMember ? undefined : principal.providerGrant?.assertBudget;
     assertBudget?.(input.modelId);
     const applicationEfforts = () => factory.models().find(model => model.providerId === input.providerId && model.modelId === input.modelId)?.thinkingLevels ?? [];
     if (input.localApplicationTools && input.effort && !applicationEfforts().includes(input.effort)) throw new HostedAgentHostError("ACCESS_DENIED");
@@ -452,7 +471,12 @@ export class HostedAgentRuntime {
       ? new ProviderGroupUsageStore(this.#options.store, `provider-sharing:${this.#options.nodeId ?? "node"}`) : undefined;
     const turnId = (callId: string) => createHash("sha256").update(JSON.stringify([principal.id, input.runId, callId])).digest("hex");
     return { root: this.#options.root, store: new HostedAgentStore(this.#options.store), slots: this.slots, artifactCapacityBytes: this.#options.artifactCapacityBytes,
-      ...(ledger && recipient ? { usage: {
+      ...(owner ? { usage: {
+        begin: (callId: string, modelId: string, baseline: import("@joko/core").UsageSnapshot | undefined, providerId: string) =>
+          this.ownerLimits.begin(turnId(callId), { backendId: input.backendId, providerId }, modelId, baseline),
+        finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) =>
+          this.ownerLimits.finish(turnId(callId), observation, Date.now())
+      } } : ledger && recipient ? { usage: {
         begin: (callId: string, modelId: string, baseline: import("@joko/core").UsageSnapshot | undefined) => ledger.captureNative(turnId(callId), [{
           group: { backendId: input.backendId, providerId: input.providerId }, memberKey: recipient.shareId,
           nodeId: this.#options.nodeId ?? "node", nodeName: "Provider", partyId: recipient.memberId, partyName: recipient.name,

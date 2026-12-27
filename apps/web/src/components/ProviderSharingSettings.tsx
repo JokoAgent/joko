@@ -3,7 +3,7 @@ import { equals, toJsonString } from "@bufbuild/protobuf";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type JSX } from "react";
 import { parseProviderSharingLink, readRemoteModelAccess, toRemoteModelAccess, ProviderSharingMemberSchema, ProviderSharingRequestSchema, ProviderSharingReshareSchema,
   type ProviderSharingApi, type GetHostedAgentCatalogResponse, type ListProviderSharesResponse, type ProviderSharingPreview, type ProviderSharingRequest, type ProviderSharingReshare,
-  type ProviderSharingOwned, type ProviderSharingMember, type ProviderSharingInvitation } from "@joko/contracts";
+  type ProviderSharingOwned, type ProviderSharingOwnerTokenLimit, type ProviderSharingMember, type ProviderSharingInvitation } from "@joko/contracts";
 import { Button, Pill } from "./ui.js";
 import { providerSharingText } from "../provider-sharing-text.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
@@ -34,9 +34,14 @@ function availableProviders(catalog?: GetHostedAgentCatalogResponse) {
       const key = JSON.stringify([backend.backendId, provider.providerId]);
       const displayName = `${backend.displayName} · ${provider.displayName}`;
       const instance = JSON.stringify([key, backend.nodeId, backend.instanceGeneration.toString(), displayName]);
-      return { key, instance, displayName, backendId: backend.backendId, providerId: provider.providerId };
+      return { key, instance, displayName, backendId: backend.backendId, providerId: provider.providerId,
+        backendInstanceGeneration: backend.instanceGeneration, metered: backend.nativeAdapterKind !== "plugin-acp" };
     }));
   return rows.filter(row => rows.filter(other => other.key === row.key).length === 1);
+}
+function matchesAccount(status: ProviderSharingOwnerTokenLimit, expected: { backendId: string; providerId: string; backendInstanceGeneration: bigint }) {
+  return status.account?.backendId === expected.backendId && status.account.providerId === expected.providerId
+    && status.account.backendInstanceGeneration === expected.backendInstanceGeneration;
 }
 function providerInstance(providers: ReturnType<typeof availableProviders>, share: ProviderSharingOwned) {
   return providers.find(row => row.backendId === share.backendId && row.providerId === share.providerId)?.instance;
@@ -83,6 +88,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
   const [compared, setCompared] = useState<ReadonlySet<string>>(new Set());
   const providers = availableProviders(catalog);
   const selected = providers.find(provider => provider.key === providerKey) ?? providers[0];
+  const [ownerStatus, setOwnerStatus] = useState<{ api: ProviderSharingApi; instance: string; value?: ProviderSharingOwnerTokenLimit }>();
   const grants = useRef<AbortController | undefined>(undefined);
   const grantScope = JSON.stringify(value?.owned.map(share => [share.shareId, share.generation.toString(), providerInstance(providers, share),
     share.requests.map(request => toJsonString(ProviderSharingRequestSchema, request))]));
@@ -140,10 +146,26 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
     catch { if (live(owner)) setError(true); }
     finally { owner.writing = false; if (live(owner)) { setBusy(false); void read(true); } }
   };
-  const withProvider = (work: (signal: AbortSignal, provider: typeof providers[number]) => Promise<void>) => {
+  const ownerInstance = tab === "owned" && !error && !catalogFailed && value?.supportsOwnerTokenLimits && selected?.metered
+    && selected.backendInstanceGeneration > 0n && readCatalog ? selected.instance : undefined;
+  const ownerLimit = ownerStatus?.api === api && ownerInstance === ownerStatus.instance ? ownerStatus : undefined;
+  const policyRead = useRef(0);
+  useEffect(() => {
+    if (!selected || !ownerInstance || busy) return;
+    const controller = new AbortController(), id = ++policyRead.current;
+    const { backendId, providerId, backendInstanceGeneration } = selected;
+    const account = { backendId, providerId, backendInstanceGeneration };
+    const publish = (next?: ProviderSharingOwnerTokenLimit) => {
+      if (controller.signal.aborted || policyRead.current !== id) return;
+      setOwnerStatus({ api, instance: ownerInstance, ...(next && matchesAccount(next, account) ? { value: next } : {}) });
+    };
+    void api.ownerTokenLimit({ account }, controller.signal).then(publish, () => publish());
+    return () => controller.abort();
+  }, [api, ownerInstance, value, busy]);
+  const withProvider = async (work: (signal: AbortSignal, provider: typeof providers[number]) => Promise<void>) => {
     const active = selection.current;
     if (!active || active.signal.aborted || !selected || !readCatalog) return;
-    void action(async lifetime => {
+    await action(async lifetime => {
       const signal = AbortSignal.any([lifetime, active.signal]);
       setNotice(undefined);
       try {
@@ -154,10 +176,27 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
       } catch (reason) { if (!signal.aborted) throw reason; }
     });
   };
+  const saveOwnerLimit = async (limit?: bigint) => {
+    const original = ownerLimit?.value;
+    if (!original?.account) return false;
+    let confirmed = false;
+    policyRead.current++;
+    await withProvider(async (signal, provider) => {
+      if (!matchesAccount(original, provider)) return;
+      const { backendId, providerId, backendInstanceGeneration } = provider;
+      const saved = await api.setOwnerTokenLimit({ operationId: randomUuid(), account: { backendId, providerId, backendInstanceGeneration },
+        expectedRevision: original.revision, change: limit === undefined ? { case: "clear", value: true } : { case: "maxTokens", value: limit }
+      }, signal);
+      if (signal.aborted || !matchesAccount(saved, provider) || saved.revision <= original.revision || saved.limitTokens !== limit) return;
+      setOwnerStatus({ api, instance: provider.instance, value: saved });
+      confirmed = true;
+    });
+    return confirmed;
+  };
   const createLink = (event: FormEvent) => {
     event.preventDefault();
     if (!name.trim()) return;
-    withProvider(async (signal, provider) => {
+    void withProvider(async (signal, provider) => {
       setIssued(undefined);
       const { backendId, providerId, displayName } = provider;
       const result = await api.createLink({ operationId: randomUuid(), backendId, providerId, providerName: displayName, owner: { name: name.trim() } }, signal);
@@ -279,6 +318,14 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
           <Button disabled={disabled} onClick={() => copy(issued)}>{text.copy}</Button></div>}
         {notice && (issued || notice === "changed" || notice === "expired") && <p role={notice === "copied" ? "status" : "alert"}>{text[notice]}</p>}
       </form>
+      {ownerLimit && selected && <div className="settings-card" key={ownerLimit.instance}>
+        <h4>{selected.displayName}</h4>
+        {ownerLimit.value ? <>
+          <TokenLimitSummary status={ownerLimit.value} zh={!!language?.startsWith("zh")} />
+          <ProviderMemberTokenLimit status={ownerLimit.value} name={selected.displayName} language={language}
+            disabled={disabled} generation={ownerLimit.value.revision} onSave={saveOwnerLimit} />
+        </> : <p role="status">{language?.startsWith("zh") ? "暂时无法读取本人用量上限，请刷新。" : "Your token limit is unavailable. Refresh to try again."}</p>}
+      </div>}
       {value?.owned.map(share => <article className="settings-card" key={share.shareId}>
         <h4>{share.providerName}</h4>
         {share.invitations.some(row => row.expiresAtMs > BigInt(now)) && <div>

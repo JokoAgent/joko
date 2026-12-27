@@ -58,9 +58,9 @@ export interface HostedAgentRunOptions {
   readonly slots: HostedAgentSessionSlots;
   readonly assertCurrent: () => void;
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
-  readonly assertBudget?: (modelId: string) => void;
+  readonly assertBudget?: (modelId: string, providerId?: string) => void;
   readonly usage?: {
-    begin(callId: string, modelId: string, baseline: UsageSnapshot | undefined): void;
+    begin(callId: string, modelId: string, baseline: UsageSnapshot | undefined, providerId: string): void;
     finish(callId: string, observation: UsageSnapshot | undefined): void;
   };
   /** Internal startup owner, before SDK initialization can call Source tools. */
@@ -134,7 +134,7 @@ export class HostedAgentRun {
   #activeProvider?: string;
   #usageTurn?: HostedTurnUsage;
   #lastUsage?: UsageSnapshot;
-  readonly #usageFollowUps = new Map<string, string>();
+  readonly #usageFollowUps = new Map<string, { providerId: string; modelId: string }>();
   #usageObserved = false;
   readonly #toolOwners = new Map<string, { readonly operationId: string; readonly origin: string; readonly backgroundScope?: string }>();
   readonly #backgroundOwners = new Map<string, { readonly operationId: string; readonly scope: PiHostedBackgroundScope; readonly generation: number }>();
@@ -363,9 +363,9 @@ export class HostedAgentRun {
     const usageOwner = operationId === this.#options.runId ? this.#inputOperationId ?? operationId : operationId;
     const terminal = event.type === "done" || event.type === "run_state" && ["completed", "aborted", "failed"].includes(event.state);
     if (this.#options.usage && !this.#usageTurn && event.type === "run_state" && event.state === "running" && usageOwner) {
-      const modelId = this.#usageFollowUps.get(usageOwner);
-      if (modelId) {
-        this.#options.usage.begin(usageOwner, modelId, this.#lastUsage); this.#usageTurn = new HostedTurnUsage(usageOwner);
+      const selected = this.#usageFollowUps.get(usageOwner);
+      if (selected) {
+        this.#options.usage.begin(usageOwner, selected.modelId, this.#lastUsage, selected.providerId); this.#usageTurn = new HostedTurnUsage(usageOwner);
         this.#usageObserved = false; this.#usageFollowUps.delete(usageOwner);
       }
     }
@@ -600,7 +600,11 @@ export class HostedAgentRun {
     if (this.#navigating) throw new Error("Native history navigation is in progress.");
     const adapter = this.#adapter!, observation = READ_ONLY_HOSTED_CALLS.has(command.kind) || command.kind === "dispatch_during_compaction";
     const context = this.#operationContext(observation ? this.#options.runId : id);
-    if (usesHostedModel(command)) this.#options.assertBudget?.(command.kind === "set_model" ? command.modelId : context.modelSelection!.modelId);
+    if (usesHostedModel(command)) {
+      const selected = command.kind === "set_model" ? command : context.modelSelection!;
+      if (command.kind === "set_model") this.#options.assertModelAllowed(selected.providerId, selected.modelId);
+      this.#options.assertBudget?.(selected.modelId, selected.providerId);
+    }
     switch (command.kind) {
       case "derive": return this.#derive(id, command, context);
       case "derivation_lifecycle": throw new Error("Native derivation lifecycle requires the authenticated service owner.");
@@ -629,7 +633,6 @@ export class HostedAgentRun {
       case "abort": await adapter.abort(context); return null;
       case "delete": await adapter.deleteSession(this.#binding!, context); return null;
       case "set_model": {
-        this.#options.assertModelAllowed(command.providerId, command.modelId);
         const model = await adapter.setModel(command.providerId, command.modelId, context); this.#assertCurrent();
         this.#context = { ...this.#context!, modelSelection: { providerId: command.providerId, modelId: command.modelId } }; return model;
       }
@@ -835,7 +838,7 @@ export class HostedAgentRun {
       if (this.#context?.generation !== context.generation || this.#navigating) throw new Error("The original native input owner changed.");
       if (disposition === "prompt" && (this.#inputOperationId || this.#activeProvider)) throw new Error("A native input is still active.");
       this.#options.assertModelAllowed(selection.providerId, selection.modelId);
-      this.#options.assertBudget?.(selection.modelId);
+      this.#options.assertBudget?.(selection.modelId, selection.providerId);
     };
     if (command.durableFence && !adapter.sendWithDurableNativeDispatchFence) throw new Error("Hosted native dispatch fencing is unsupported.");
     assertDispatchCurrent();
@@ -845,7 +848,7 @@ export class HostedAgentRun {
       if (!state.streaming && !state.compacting && state.pendingMessages === 0) {
         this.#lastUsage = state.usage;
         this.#usageObserved = false;
-        this.#options.usage.begin(id, selection.modelId, state.usage);
+        this.#options.usage.begin(id, selection.modelId, state.usage, selection.providerId);
         this.#usageTurn = new HostedTurnUsage(id);
       }
     }
@@ -855,7 +858,7 @@ export class HostedAgentRun {
     } else if (disposition === "follow_up") {
       if (this.#pendingFollowUps.size >= 256) throw new Error("Hosted queued input capacity is exhausted.");
       this.#pendingFollowUps.add(id);
-      if (this.#options.usage) this.#usageFollowUps.set(id, selection.modelId);
+      if (this.#options.usage) this.#usageFollowUps.set(id, { providerId: selection.providerId, modelId: selection.modelId });
     }
     const blobs: HostedInputBlobs = { operationId: id, generation: context.generation, active: true,
       images: command.input.images.map(image => ({ ...image.blob })), originals: new Map() };
@@ -889,7 +892,7 @@ export class HostedAgentRun {
             throw new Error("The original application turn ended.");
           }
           this.#options.assertModelAllowed(selection.providerId, selection.modelId);
-          this.#options.assertBudget?.(selection.modelId);
+          this.#options.assertBudget?.(selection.modelId, selection.providerId);
         }
       }
       await this.#inputBlobs.run(blobs, async () => {

@@ -126,6 +126,7 @@ import {
   type ResourceUsageReport,
   type ResourceUsageReportQuery
 } from "./resource-usage-report.js";
+import { retainLocalUsageSplit } from "./provider-owner-usage.js";
 import { readUsageReport, type UsageReportQuery, type UsageReportPage } from "./usage-report.js";
 import {
   assertSafeSettingKey,
@@ -22755,6 +22756,16 @@ export class OperationalStore {
       );
 
       if (changed) {
+        const midnight = new Date(measuredAt); midnight.setHours(0, 0, 0, 0);
+        const tomorrow = new Date(midnight); tomorrow.setDate(midnight.getDate() + 1);
+        const prior = midnight.getTimezoneOffset() === 0 && tomorrow.getTimezoneOffset() === 0 ? undefined : this.database.prepare(`
+          SELECT * FROM usage_daily_ledger
+          WHERE owner_id = ? AND session_id = ? AND generation = ? AND backend_id = ?
+            AND provider_id = ? AND model_id = ? AND day = ? AND currency_code = ?
+            AND (first_measured_at < ? OR last_measured_at >= ?)
+        `).get(ownerId, sessionId, generation, backendId, providerId, modelId, day, currencyCode,
+          midnight.getTime(), tomorrow.getTime()) as Row | undefined;
+        if (prior) retainLocalUsageSplit(this, usageLedgerDailyFromRow(prior), measuredAt, delta);
         this.database.prepare(`
           INSERT INTO usage_daily_ledger(
             owner_id, session_id, generation, backend_id, provider_id, model_id, day,

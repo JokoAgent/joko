@@ -635,7 +635,7 @@ export class HostedAgentSources {
           try {
             // A paired Source continues to enforce its own v1 per-request deadline.
             const timeoutMs = input.purpose === "memory_tidy" ? Math.min(input.timeoutMs, NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS) : input.timeoutMs;
-            const client = entry.record.received ? sharedModelSource(captured.client) : captured.client;
+            const client = sharedModelSource(captured.client);
             const result = await client.infer({ requestId, backendId: entry.record.source.backendId,
               backendInstanceGeneration: nativeGeneration, providerId: providerId!, modelId: modelId!, system: input.system, user: input.user, timeoutMs,
               ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
@@ -784,7 +784,7 @@ export class HostedAgentSources {
               }
             } : {})
           };
-          return { client: received ? sharedModelSource(pool.client) : pool.client, assertCurrent: pool.assertCurrent, close: captured.close,
+          return { client: sharedModelSource(pool.client), assertCurrent: pool.assertCurrent, close: captured.close,
             createController: input => createHostedAgentSourceController({ ...input, poller: pool.poller, temporaryRoot: this.#options.temporaryRoot,
               allowClaudeBackgroundCommand: entry.catalog.nativeAdapterKind === "claude-agent-sdk-stdio",
               // Ordinary inputs and resources can append aliases between turns.

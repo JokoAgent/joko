@@ -8750,6 +8750,9 @@ export function remoteDeviceFailureNotice(
 ): string | undefined {
   if (!error) return undefined;
   const commands = options.channel === "slack" ? "!model or !new" : "/model or /new";
+  if (error.code === "HOSTED_AGENT_OWNER_TOKEN_LIMIT_PAUSED") {
+    return "Your 30-day token limit has paused device use of this Provider. Check your usage and owner limit in Account sharing.";
+  }
   if (error.code === "HOSTED_AGENT_MEMBER_TOKEN_LIMIT_PAUSED") {
     return "The owner's 30-day token limit has paused this shared account. Check your usage in Account sharing or contact the owner.";
   }

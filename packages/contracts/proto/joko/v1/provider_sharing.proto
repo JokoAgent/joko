@@ -24,6 +24,8 @@ service ProviderSharingService {
   rpc SetReceivedProviderShareTrust(SetReceivedProviderShareTrustRequest) returns (SetReceivedProviderShareTrustResponse);
   rpc SetProviderShareMemberNote(SetProviderShareMemberNoteRequest) returns (SetProviderShareMemberNoteResponse);
   rpc SetProviderShareMemberTokenLimit(SetProviderShareMemberTokenLimitRequest) returns (SetProviderShareMemberTokenLimitResponse);
+  rpc GetProviderShareOwnerTokenLimit(GetProviderShareOwnerTokenLimitRequest) returns (ProviderSharingOwnerTokenLimit);
+  rpc SetProviderShareOwnerTokenLimit(SetProviderShareOwnerTokenLimitRequest) returns (ProviderSharingOwnerTokenLimit);
   // Requires the managed desktop's additional host proof. These labels belong
   // to the recipient, never to the issuing Home or an ordinary paired client.
   rpc ManageReceivedProviderShareNotes(ManageReceivedProviderShareNotesRequest) returns (ManageReceivedProviderShareNotesResponse);
@@ -161,6 +163,7 @@ message ListProviderSharesRequest {}
 message ListProviderSharesResponse {
   repeated ProviderSharingOwned owned = 1; repeated ProviderSharingReceived received = 2;
   repeated ProviderSharingIntent intents = 3;
+  optional bool supports_owner_token_limits = 4;
 }
 message CreateProviderShareLinkRequest {
   string operation_id = 1; string backend_id = 2; string provider_id = 3;
@@ -190,6 +193,29 @@ message SetProviderShareMemberTokenLimitRequest {
   }
 }
 message SetProviderShareMemberTokenLimitResponse { ProviderSharingOwned share = 1; }
+// An owner can set this policy before the first invitation. The selected host
+// checks the original Backend instance and its current Provider permission.
+message GetProviderShareOwnerTokenLimitRequest { ProviderSharingOwnerAccount account = 1; }
+message ProviderSharingOwnerAccount {
+  string backend_id = 1; string provider_id = 2; uint64 backend_instance_generation = 3;
+}
+message SetProviderShareOwnerTokenLimitRequest {
+  string operation_id = 1;
+  ProviderSharingOwnerAccount account = 2;
+  uint64 expected_revision = 3;
+  oneof change { uint64 max_tokens = 4; bool clear = 5; }
+}
+message ProviderSharingOwnerTokenLimit {
+  ProviderSharingOwnerAccount account = 1;
+  uint64 revision = 2;
+  string state = 3; // recorded, empty, unavailable
+  string window_start = 4; string window_end = 5; uint64 next_window_at_ms = 6;
+  // Owner's local and device usage includes cache reads and writes. No member,
+  // onward relay or other Provider's consumption contributes to this number.
+  optional uint64 used_tokens = 7;
+  optional uint64 limit_tokens = 8;
+  bool blocked = 9;
+}
 message ReceivedProviderShareNote {
   string join_id = 1;
   string share_id = 2;
@@ -224,6 +250,7 @@ message RefreshProviderSharingRequest {}
 message RefreshProviderSharingResponse {
   repeated ProviderSharingOwned owned = 1; repeated ProviderSharingReceived received = 2;
   repeated ProviderSharingIntent intents = 3;
+  optional bool supports_owner_token_limits = 4;
 }
 message WithdrawProviderShareRequest { string operation_id = 1; string application_id = 2; }
 message WithdrawProviderShareResponse { ProviderSharingIntent intent = 1; }

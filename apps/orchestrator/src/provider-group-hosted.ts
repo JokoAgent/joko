@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { JokoError, type NativeSessionState, type UsageSnapshot } from "@joko/core";
 import type { ProviderGroupHostedBinding, ProviderGroupMember } from "@joko/store";
 import type { HostedAgentEndpointPort, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
+import { ProviderOwnerTokenLimits } from "./provider-owner-token-limit.js";
 import { HostedTurnUsage } from "./hosted-turn-usage.js";
 import { HostedAgentHostError, type HostedAgentOpen, type HostedAgentPrincipal, type HostedAgentPollCursor, type HostedAgentPollRun } from "./hosted-agent-host.js";
 import { usesHostedModel, type HostedAgentCall } from "./hosted-agent-run.js";
@@ -66,8 +67,14 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   readonly #inferences = new Map<string, InferenceEntry>();
   readonly #timer: ReturnType<typeof setInterval>;
   #closed = false;
+  readonly #ownerLimits: ProviderOwnerTokenLimits;
   constructor(readonly options: ProviderGroupHostedOptions) {
+    this.#ownerLimits = new ProviderOwnerTokenLimits(options.runtime.store.store, options.runtime.store.ownerKey);
     this.#timer = setInterval(() => { void this.sweep().catch(() => {}); }, 5000); this.#timer.unref();
+  }
+  #assertBudget(principal: HostedAgentPrincipal, account: { backendId: string; providerId: string }, modelId: string): void {
+    if (principal.trust === "owner") this.#ownerLimits.assertAllowed(account, this.#now());
+    else principal.providerGrant?.assertBudget?.(modelId);
   }
   async infer(principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest, signal: AbortSignal): Promise<string> {
     this.#assert(principal); signal.throwIfAborted();
@@ -86,7 +93,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     const journal = runtime.store.store, old = journal.findSetting<{ format: number; digest: string }>("service", "native-group-inference.v1", key)?.value;
     if (old) throw new HostedAgentHostError(old.format !== 1 || old.digest !== digest ? "CONFLICT" : "UNAVAILABLE");
     const selection = this.options.assertSelection(principal, request), abort = new AbortController();
-    principal.providerGrant?.assertBudget?.(request.modelId);
+    this.#assertBudget(principal, group, request.modelId);
     const active = AbortSignal.any([signal, abort.signal, AbortSignal.timeout(request.timeoutMs)]);
     const assertCurrent = () => { this.#assert(principal); active.throwIfAborted(); if (typeof selection === "function") selection(); };
     assertCurrent(); journal.setSetting("service", "native-group-inference.v1", key, { format: 1, digest, state: "started" });
@@ -114,12 +121,13 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const source = runtime.directory.sources().find(source => source.key === member.key);
         const nativeGeneration = source?.nativeBackendInstanceGeneration;
         if (!Number.isSafeInteger(nativeGeneration) || nativeGeneration! < 1) throw new ProviderGroupUnavailableError();
+        this.#assertBudget(principal, group, request.modelId);
         const forwarded = { ...snapshot, backendId: member.nativeBackendId, backendInstanceGeneration: nativeGeneration!, providerId: member.providerId, modelId: selected.profile.modelId };
         runtime.leases.started({ sessionId, memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
         let result: string;
         if (member.kind === "local") {
           const base = this.options.base; if (!base.infer) throw new HostedAgentHostError("UNAVAILABLE");
-          const localPrincipal: HostedAgentPrincipal = { ...principal, assertCurrent: () => entry.assertCurrent(),
+          const localPrincipal: HostedAgentPrincipal = { ...principal, meteredByGroup: true, assertCurrent: () => entry.assertCurrent(),
             ...(principal.providerGrant ? { providerGrant: { ...principal.providerGrant, groupMember: true,
               backendId: member.nativeBackendId, providerId: member.providerId, modelIds: [selected.profile.modelId], assertCurrent: () => entry.assertCurrent() } } : {}) };
           result = await base.infer(localPrincipal, forwarded, active);
@@ -167,7 +175,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       const grant = principal.providerGrant;
       if (!grant || grant.backendId !== input.backendId || grant.providerId !== input.providerId || !grant.modelIds.includes(input.modelId)) throw new HostedAgentHostError("ACCESS_DENIED");
       grant.assertBudget?.(input.modelId);
-    }
+    } else if (principal.trust === "owner") this.#ownerLimits.assertAllowed(input, this.#now());
     // The handle is available before SDK startup; reverse startup tools may
     // already need C's controller while the first state call awaits readiness.
     const lifetime = new AbortController(), virtualRoot = join(this.options.root, "groups", hash([scope, principal.id, input.runId]), "workspace");
@@ -193,7 +201,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       await entry.opening; this.#assertEntry(entry, principal); entry.touched = this.#now();
       if (entry.modelChanging && (command.kind === "send" || command.kind === "set_model" || command.kind === "derive")) throw new HostedAgentHostError("CONFLICT");
       let dispatchedTurn: string | undefined;
-      if (usesHostedModel(command)) entry.principal.providerGrant?.assertBudget?.(command.kind === "set_model" ? command.modelId : entry.binding!.outerModelId);
+      if (usesHostedModel(command)) this.#assertBudget(entry.principal, entry.input, command.kind === "set_model" ? command.modelId : entry.binding!.outerModelId);
       if (command.kind === "send" && command.input.disposition === "steer" && entry.input.localApplicationTools) {
         if (!entry.turn || entry.acceptedTurn !== entry.turn) throw new HostedAgentHostError("CONFLICT");
         this.#liveMember(entry);
@@ -208,9 +216,13 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         this.#assertEntry(entry); this.#liveMember(entry);
         if (entry.turn) throw new HostedAgentHostError("CONFLICT");
         entry.lastUsage = undefined;
-        entry.principal.providerGrant?.assertBudget?.(entry.binding!.outerModelId);
+        this.#assertBudget(entry.principal, entry.input, entry.binding!.outerModelId);
         dispatchedTurn = entry.turn = entry.input.localApplicationTools ? hash([principal.id, entry.input.runId, callId]) : hash([entry.input.runId, callId]);
-        this.options.runtime.usage.usage.captureNative(entry.turn, [attribution], state.usage, entry.principal.trust === "guest" || entry.binding!.member.kind === "share");
+        const turn = entry.turn;
+        this.options.runtime.store.store.transaction(() => {
+          this.options.runtime.usage.usage.captureNative(turn, [attribution], state.usage, entry.principal.trust === "guest" || entry.binding!.member.kind === "share");
+          if (entry.principal.trust === "owner") this.#ownerLimits.begin(turn, entry.input, entry.binding!.outerModelId, state.usage);
+        });
         entry.turnUsage = new HostedTurnUsage(callId);
         const member = entry.binding!.member;
         this.options.runtime.leases.started({ sessionId: this.#session(entry), memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
@@ -459,7 +471,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
           outerModelId: entry.input.modelId, phase: "opening" };
       }
       const binding = entry.binding!; const member = binding.member;
-      entry.principal.providerGrant?.assertBudget?.(binding.outerModelId);
+      this.#assertBudget(entry.principal, entry.input, binding.outerModelId);
       const assertCurrent = () => { this.#assertEntry(entry); entry.principal.providerGrant?.assertCurrent(); };
       let staged = false, opening = false;
       try {
@@ -520,7 +532,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       ? `${original.id}:member:${hash(member.key)}` : "group-native:" + hash([original.id, member.key]);
     // The outer exchange observes each visible message once after forwarding.
     const { localApplicationMessage: _observe, ...identity } = original;
-    const principal: HostedAgentPrincipal = { ...identity, id, assertCurrent,
+    const principal: HostedAgentPrincipal = { ...identity, id, assertCurrent, meteredByGroup: true,
       ...(original.providerGrant ? { providerGrant: { ...original.providerGrant, groupMember: true, backendId: member.nativeBackendId, providerId: member.providerId, modelIds: models, assertCurrent } } : {}) };
     const base = this.options.base;
     const pollingPrincipal: HostedAgentPrincipal = { id, deviceId: original.deviceId, trust: original.trust,
@@ -608,6 +620,13 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     entry.offered = true; const value = randomBytes(32).toString("hex"); this.#offers.set(value, { principal: entry.principal.id, device: entry.principal.deviceId, session: entry.input.sessionId, target: entry.input.targetId,
       backend: entry.input.backendId, provider: entry.input.providerId, model: binding.outerModelId, at: this.#now() }); entry.exchange.forward({ kind: "group_switch", offer: value });
   }
+  #settleUsage(entry: Entry, turn: string, snapshot: UsageSnapshot | undefined): void {
+    const at = this.#now();
+    this.options.runtime.store.store.transaction(() => {
+      this.options.runtime.usage.usage.finishNative(turn, snapshot, at);
+      if (entry.principal.trust === "owner") this.#ownerLimits.finish(turn, snapshot, at);
+    });
+  }
   async #finishTurn(entry: Entry, settled: boolean): Promise<void> {
     const turn = entry.turn; if (!turn) return;
     const usage = entry.turnUsage;
@@ -617,7 +636,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       if (state?.usage) last = state.usage;
     } catch { /* Keep the last actual SDK observation and its completeness flags. */ }
     if (entry.turn !== turn) return;
-    this.options.runtime.usage.usage.finishNative(turn, usage?.result(last, settled) ?? last, this.#now());
+    this.#settleUsage(entry, turn, usage?.result(last, settled) ?? last);
     entry.turn = undefined; entry.acceptedTurn = undefined; entry.turnUsage = undefined;
     this.options.runtime.leases.ended(this.#session(entry));
   }
@@ -644,7 +663,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       const binding = this.options.runtime.store.hostedBinding(entry.scope);
       if (entry.capture && binding && binding.phase !== "admission_rejected") this.options.runtime.store.settleHostedBinding(entry.scope, "closed");
       if (entry.turn) {
-        this.options.runtime.usage.usage.finishNative(entry.turn, entry.turnUsage?.result(entry.lastUsage, false) ?? entry.lastUsage, this.#now());
+        this.#settleUsage(entry, entry.turn, entry.turnUsage?.result(entry.lastUsage, false) ?? entry.lastUsage);
         entry.turn = undefined; entry.acceptedTurn = undefined; entry.turnUsage = undefined;
       }
       this.options.runtime.leases.ended(this.#session(entry)); entry.closed = this.#now(); this.#notify();

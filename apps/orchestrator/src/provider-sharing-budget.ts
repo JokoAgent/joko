@@ -113,6 +113,11 @@ export function sharedModelSource(client: ModelCommands): ModelCommands {
   const denied = (phase: "session_start" | "dispatch") => (error: unknown): never => {
     if (!(error instanceof ConnectError) || error.code !== Code.PermissionDenied) throw error;
     const basis = error.metadata.get("x-joko-share-limit");
+    if (basis === "owner-30d") {
+      throw new JokoError({ code: "HOSTED_AGENT_OWNER_TOKEN_LIMIT_PAUSED", phase, retryable: false, stateMayHaveChanged: false,
+        message: "Your token limit has paused device use of this Provider.",
+        recovery: "Check your 30-day usage and owner limit in Account sharing." }, { cause: error });
+    }
     if (basis === "member-input-output-30d") {
       throw new JokoError({ code: "HOSTED_AGENT_MEMBER_TOKEN_LIMIT_PAUSED", phase, retryable: false, stateMayHaveChanged: false,
         message: "The owner's 30-day token limit has paused this shared account.",

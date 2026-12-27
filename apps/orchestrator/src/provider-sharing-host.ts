@@ -102,6 +102,20 @@ export class ProviderSharingHost {
       this.records.setMemberNote(body.shareId, body.memberId, body.generation, body.revision, body.note).id);
     return this.owned(this.records.get(result.value));
   }
+  #ownerAccount(account: contract.ProviderSharingOwnerAccount | undefined) {
+    this.#assertOpen();
+    if (!account || !account.backendId || !account.providerId || account.backendInstanceGeneration < 1n) throw invalid();
+    this.options.native.assertOwnerAccount(account);
+    return account;
+  }
+  ownerTokenLimit(input: contract.GetProviderShareOwnerTokenLimitRequest) {
+    return this.options.native.ownerLimits.status(this.#ownerAccount(input.account), this.now());
+  }
+  setOwnerTokenLimit(input: contract.SetProviderShareOwnerTokenLimitRequest) {
+    const account = this.#ownerAccount(input.account), limits = this.options.native.ownerLimits;
+    limits.set(account, id(input.operationId), input.expectedRevision, input.change);
+    return limits.status(account, this.now());
+  }
   setMemberTokenLimit(input: contract.SetProviderShareMemberTokenLimitRequest): contract.ProviderSharingOwned {
     this.#assertOpen();
     const { change } = input;

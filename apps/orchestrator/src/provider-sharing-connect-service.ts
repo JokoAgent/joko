@@ -28,7 +28,7 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
     } catch (error) { if (context.signal.aborted) throw new ConnectError("Provider sharing request was cancelled.", Code.Canceled); return providerSharingPublicError(error); }
     finally { stop?.(); }
   };
-  const list = () => ({ owned: [...options.host.list()], received: [...options.home.received()], intents: [...options.home.intents()] });
+  const list = () => ({ supportsOwnerTokenLimits: true, owned: [...options.host.list()], received: [...options.home.received()], intents: [...options.home.intents()] });
   return {
     listProviderShares: (_request, context) => owner(context, list),
     createProviderShareLink: (request, context) => owner(context, () => options.host.issue(request)),
@@ -36,6 +36,8 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
     decideProviderShareRequest: (request, context) => owner(context, () => create(contract.DecideProviderShareRequestResponseSchema, { share: options.host.decide(request) })),
     setProviderShareMember: (request, context) => owner(context, () => create(contract.SetProviderShareMemberResponseSchema, { share: options.host.member(request) })),
     setProviderShareMemberNote: (request, context) => owner(context, () => create(contract.SetProviderShareMemberNoteResponseSchema, { share: options.host.setMemberNote(request) })),
+    getProviderShareOwnerTokenLimit: (request, context) => owner(context, () => options.host.ownerTokenLimit(request)),
+    setProviderShareOwnerTokenLimit: (request, context) => owner(context, () => options.host.setOwnerTokenLimit(request)),
     setProviderShareMemberTokenLimit: (request, context) => owner(context, () => create(contract.SetProviderShareMemberTokenLimitResponseSchema, { share: options.host.setMemberTokenLimit(request) })),
     manageReceivedProviderShareNotes: (request, context) => owner(context, authority => options.home.manageReceivedNotes(request, authority), true),
     setProviderShareModelAccess: (request, context) => owner(context, () => create(contract.SetProviderShareModelAccessResponseSchema, { share: options.host.setModelAccess(request) })),

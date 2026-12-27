@@ -1293,7 +1293,7 @@ jobs:
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/gh-cli-token-source.test.ts src/coordinator.test.ts
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/provider-sharing-insights.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
-          TZ=America/New_York pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-budget.test.ts
+          TZ=America/New_York pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-budget.test.ts src/usage-ledger.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/provider-share-roster.test.ts
       - name: Verify the original hosted tool scope is released after cancellation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

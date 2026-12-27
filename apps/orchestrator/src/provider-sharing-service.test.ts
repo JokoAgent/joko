@@ -371,6 +371,115 @@ it("releases a 30-day total at local midnight without borrowing cache tokens or 
   } finally { db.close(); }
 });
 
+it("counts the owner's local and device caches before a share exists, rejects stale writes and never charges a guest", async () => {
+  const f = await fixture();
+  try {
+    const account = { backendId: "native", providerId: "provider", backendInstanceGeneration: 1n };
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const status = () => rpc.getProviderShareOwnerTokenLimit({ account });
+    const request = { account, operationId: "cap-owner", expectedRevision: 0n, change: { case: "maxTokens", value: 32n } } as const;
+    expect(await rpc.listProviderShares({})).toMatchObject({ supportsOwnerTokenLimits: true, owned: [] });
+    expect(await status()).toMatchObject({ account, revision: 0n, state: "empty", usedTokens: 0n, blocked: false });
+    const guestRpc = ownerClient(f, "ProviderShareGuest foreign");
+    await expect(guestRpc.getProviderShareOwnerTokenLimit({ account })).rejects.toBeDefined();
+    await expect(guestRpc.setProviderShareOwnerTokenLimit(request)).rejects.toBeDefined();
+    await expect(rpc.setProviderShareOwnerTokenLimit({ ...request, account: { ...account, backendInstanceGeneration: 2n } }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    for (const change of [undefined, { case: "clear", value: false }, { case: "maxTokens", value: 0n },
+      { case: "maxTokens", value: 1_000_000_000_001n }] as const) {
+      await expect(rpc.setProviderShareOwnerTokenLimit({ ...request, change })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    const saved = await rpc.setProviderShareOwnerTokenLimit(request);
+    expect(saved).toMatchObject({ account, limitTokens: 32n, blocked: false });
+    expect(saved.revision).toBeGreaterThan(0n);
+    expect(await rpc.setProviderShareOwnerTokenLimit(request)).toEqual(saved);
+    const clear = { case: "clear", value: true } as const;
+    await expect(rpc.setProviderShareOwnerTokenLimit({ ...request, change: clear })).rejects.toBeDefined();
+    await expect(rpc.setProviderShareOwnerTokenLimit({ ...request, change: clear, operationId: "stale-owner" }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+
+    f.database.upsertTarget({ id: "local", backendId: "native", displayName: "Local", workspaceRoot: f.root, trusted: true, managed: false });
+    f.database.createSession({ id: "original", backendId: "native", targetId: "local", title: "Task",
+      binding: { opaqueRef: "original", generation: 0 }, pinned: false, archived: false, permissionMode: "ask", planMode: false,
+      providerId: "provider", modelId: "model", fastMode: false, createdAt: 1, updatedAt: 1 });
+    const local = (measuredAt: number, count: number) => f.database.recordUsageObservation({ ownerId: "node", sessionId: "original",
+      sourceId: "local", generation: 0, backendId: "native", providerId: "provider", modelId: "model", measuredAt,
+      inputTokens: count, outputTokens: count, cacheReadTokens: count, cacheWriteTokens: count, totalTokens: 4 * count });
+    const day = 86_400_000, now = Date.now();
+    local(now - 31 * day, 2);
+    local(now - 30 * day, 5);
+    expect(await status()).toMatchObject({ state: "recorded", usedTokens: 12n, blocked: false });
+
+    const raw = f.connect({ origin: "http://127.0.0.1:43210", endpointPublicKey: `ed25519:${"a".repeat(64)}`,
+      authorization: () => "Bearer private-owner-key", assertCurrent: () => {} });
+    const source = sharedModelSource(new HostedAgentConnectClient(raw.native, () => {}));
+    const input = { kind: "send", durableFence: false, input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+    const complete = async () => {
+      await f.captured()!.emit({ type: "usage", usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 10, cacheWriteTokens: 7,
+        totalTokens: 20, cost: 0, nativeAccounting: { sourceId: "one", tokensComplete: true, costComplete: false, costEstimated: true } } });
+      await f.captured()!.emit({ type: "done", outcome: "completed" });
+    };
+    await source.open(f.open("owner"), signal());
+    await source.call("owner", "first", input, signal());
+    await complete();
+    expect(await status()).toMatchObject({ usedTokens: 32n, blocked: true });
+    const denial = { publicError: { code: "HOSTED_AGENT_OWNER_TOKEN_LIMIT_PAUSED", retryable: false, stateMayHaveChanged: false } };
+    await expect(source.call("owner", "blocked", input, signal())).rejects.toMatchObject(denial);
+    await expect(source.open({ ...f.open("denied"), groupMember: true }, signal())).rejects.toMatchObject(denial);
+    expect(await source.call("owner", "read", { kind: "state" }, signal())).toMatchObject({ streaming: false });
+    await source.call("owner", "change", { kind: "set_model", providerId: "foreign-provider", modelId: "foreign-model" }, signal());
+    await source.call("owner", "foreign", input, signal());
+    await complete();
+    expect((await rpc.getProviderShareOwnerTokenLimit({ account: { ...account, providerId: "foreign-provider" } })).usedTokens).toBe(20n);
+    await expect(source.call("owner", "back", { kind: "set_model", providerId: "provider", modelId: "model" }, signal())).rejects.toMatchObject(denial);
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const guest = f.home().captureNative(received, f.home().localSourceDeviceId);
+    await guest.client.open(f.open("member"), signal());
+    await guest.client.call("member", "member", input, signal());
+    await complete();
+    expect((await f.home().insights(received.joinId, false, f.authority)).memberTokenLimit).toBeUndefined();
+    expect((await rpc.listProviderShares({})).owned[0]!.memberTokenLimits).toMatchObject([
+      { memberId: received.memberId, status: { usedTokens: 3n, blocked: false } }
+    ]);
+    expect((await status()).usedTokens).toBe(32n);
+    local(now, 6);
+    expect((await status()).usedTokens).toBe(36n);
+    const restored = await rpc.setProviderShareOwnerTokenLimit({ account, operationId: "reset-owner", expectedRevision: saved.revision, change: clear });
+    expect(restored).toMatchObject({ blocked: false, usedTokens: 36n });
+    expect(restored.limitTokens).toBeUndefined();
+    expect((await rpc.setProviderShareOwnerTokenLimit(request)).revision).toBe(restored.revision);
+    await source.call("owner", "restored", { kind: "set_model", providerId: "provider", modelId: "model" }, signal());
+    await source.call("owner", "resume", input, signal());
+    await complete();
+    expect((await status()).usedTokens).toBe(56n);
+  } finally { await f.close(); }
+});
+
+it("keeps unavailable usage distinct from zero and clears a paused owner without affecting the Provider grant", async () => {
+  const f = await fixture();
+  try {
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const account = { backendId: "native", providerId: "provider", backendInstanceGeneration: 1n };
+    const limits = f.native.ownerLimits;
+    limits.begin("no-receipt", account, "model", undefined);
+    limits.finish("no-receipt", undefined, Date.now());
+    const unavailable = await rpc.getProviderShareOwnerTokenLimit({ account });
+    expect(unavailable).toMatchObject({ state: "unavailable", blocked: false });
+    expect(unavailable.usedTokens).toBeUndefined();
+    const saved = await rpc.setProviderShareOwnerTokenLimit({ account, operationId: "cap", change: { case: "maxTokens", value: 100n } });
+    expect(saved).toMatchObject({ state: "unavailable", blocked: true });
+    expect(() => limits.assertAllowed(account)).toThrow(/paused/u);
+    expect(() => limits.assertAllowed(account, Date.now() + 32 * 86_400_000)).not.toThrow();
+    expect(f.native.settings.providerEnabled("native", "provider")).toBe(true);
+    const clear = { expectedRevision: saved.revision, account, operationId: "clear", change: { case: "clear", value: true } } as const;
+    expect((await rpc.setProviderShareOwnerTokenLimit(clear)).blocked).toBe(false);
+    expect(() => limits.assertAllowed(account)).not.toThrow();
+    f.native.settings.update({ kind: "provider", backendId: "native", providerId: "provider", enabled: false }, f.native.settings.snapshot().revision);
+    await expect(rpc.getProviderShareOwnerTokenLimit({ account })).rejects.toBeDefined();
+    await expect(rpc.setProviderShareOwnerTokenLimit(clear)).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
+
 it("enforces the owner's 30-day total before model limits and allows only the current owner to clear it", async () => {
   const f = await fixture();
   try {

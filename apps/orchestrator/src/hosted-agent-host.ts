@@ -16,6 +16,8 @@ export interface HostedAgentPrincipal {
   readonly assertCurrent: () => void;
   /** From the authenticated service-peer channel, independent of any client-supplied scope. */
   readonly pairedControllerNodeId?: string;
+  /** In-process group member. The authenticated outer run meters the owner once. */
+  readonly meteredByGroup?: true;
   /** Issued only by the loopback application grant registry. */
   readonly localApplication?: true;
   /** Issued by Desktop only after the expanded model scope was reviewed. */

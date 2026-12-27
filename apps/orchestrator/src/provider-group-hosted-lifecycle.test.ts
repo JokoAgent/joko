@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
-import { HostedAgentService, ProviderGroupService as ProviderGroupRpc } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { ProviderOwnerTokenLimits } from "./provider-owner-token-limit.js";
+import { HostedAgentService, ProviderSharingOwnerAccountSchema, ProviderGroupService as ProviderGroupRpc } from "@joko/contracts";
 import type { NativeSessionState, ProviderModel } from "@joko/core";
 import { OperationalStore, ProviderGroupStore, ProviderGroupUsageStore, type ProviderGroupMember } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
@@ -130,6 +132,14 @@ function application(id: string, assertCurrent = () => {}): HostedAgentPrincipal
 }
 const tools = { policy: "client-only", tools: [] } as const;
 
+const receipt = (operationId: string, inputTokens: number): HostedAgentFrame["payload"] => ({
+  kind: "event", operationId, event: { type: "message_complete", role: "assistant", blocks: [],
+    usage: { inputTokens, outputTokens: 2, cacheReadTokens: 20, cacheWriteTokens: 1, totalTokens: inputTokens + 23, cost: 0 } },
+  metadata: { namespace: "pi", fields: { usageTokensComplete: true }, pi: { rpcEventType: "message_end",
+    payload: { case: "messageLifecycle", value: { kind: "message_end", role: "assistant", nativeMessageId: "",
+      nativeEntryId: "", parentEntryId: "", contentIndex: 0 } } } }
+});
+
 it("settles the shared selection and the actual group model against one native turn", async () => {
   const f = fixture();
   const remote = f.sources[1]!;
@@ -141,13 +151,6 @@ it("settles the shared selection and the actual group model against one native t
   expect(f.opened.mock.calls[0]?.[0]).toMatchObject({ modelId: "native-id" });
   await f.endpoint.call(principal, f.input.runId, "allowed", { kind: "send", durableFence: false,
     input: { text: "Group message", images: [], files: [], mentions: [], disposition: "prompt" } });
-  const receipt = (operationId: string, inputTokens: number): HostedAgentFrame["payload"] => ({
-    kind: "event", operationId, event: { type: "message_complete", role: "assistant", blocks: [],
-      usage: { inputTokens, outputTokens: 2, cacheReadTokens: 20, cacheWriteTokens: 1, totalTokens: inputTokens + 23, cost: 0 } },
-    metadata: { namespace: "pi", fields: { usageTokensComplete: true }, pi: { rpcEventType: "message_end",
-      payload: { case: "messageLifecycle", value: { kind: "message_end", role: "assistant", nativeMessageId: "",
-        nativeEntryId: "", parentEntryId: "", contentIndex: 0 } } } }
-  });
   f.completePoll(undefined, [receipt("allowed", 7), receipt("old-call", 900),
     { kind: "event", operationId: "old-call", event: { type: "done", outcome: "completed" } }, receipt("allowed", 3)]);
   const query = { group: { backendId: "anchor", providerId: "provider" }, partyId: "original-person" };
@@ -155,6 +158,26 @@ it("settles the shared selection and the actual group model against one native t
     totalTokens: 56, tokensComplete: true, costComplete: false };
   await vi.waitFor(() => expect(f.usage.rows(query)).toMatchObject([{ modelId: "native-id", ...usage }]));
   expect(f.usage.rows({ ...query, sharedModels: true })).toMatchObject([{ modelId: "model", ...usage }]);
+});
+
+it("charges the paired owner exactly once on the selected group and checks the limit before another member opens", async () => {
+  const f = fixture();
+  const owner: HostedAgentPrincipal = { id: "paired-owner", deviceId: "source-device", trust: "owner", assertCurrent: f.principal.assertCurrent };
+  const limits = new ProviderOwnerTokenLimits(f.groups.store, "local-node");
+  const account = create(ProviderSharingOwnerAccountSchema, { backendId: "anchor", providerId: "provider", backendInstanceGeneration: 1n });
+  limits.set(account, "cap", 0n, { case: "maxTokens", value: 30n });
+  await f.endpoint.begin(owner, f.input);
+  await f.endpoint.call(owner, f.input.runId, "ready", { kind: "state" });
+  const send = { kind: "send", durableFence: false, input: { text: "Owner message", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+  await f.endpoint.call(owner, f.input.runId, "allowed", send);
+  f.completePoll(undefined, [receipt("allowed", 7), receipt("old-call", 900)]);
+  const status = () => limits.status(account, Date.now());
+  await vi.waitFor(() => expect(status()).toMatchObject({ usedTokens: 30n, blocked: true }));
+  expect(f.usage.rows({ group: account, partyId: "local-node" })).toMatchObject([{ turns: 1, totalTokens: 30 }]);
+  await expect(f.endpoint.begin(owner, { ...f.input, runId: "next", sessionId: "next-task" })).rejects.toThrow(/paused/u);
+  expect(f.opened).toHaveBeenCalledTimes(1);
+  limits.set(account, "clear", status().revision, { case: "clear", value: true });
+  expect(status()).toMatchObject({ usedTokens: 30n, blocked: false });
 });
 
 it("rechecks the original guest's model limit before the selected group member receives a new turn", async () => {

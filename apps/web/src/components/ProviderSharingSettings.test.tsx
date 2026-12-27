@@ -615,6 +615,67 @@ it("binds a total limit to the displayed member, previews the exact threshold an
   expect(container.textContent).not.toContain("10 / 10 tokens");
 });
 
+it("keeps the owner's limit on its original Provider before any invitation and rejects a replaced instance", async () => {
+  const f = fixture();
+  f.value.supportsOwnerTokenLimits = true;
+  f.value.owned = [];
+  const account = { backendId: "native", providerId: "provider", backendInstanceGeneration: 3n };
+  let reply = create(contract.ProviderSharingOwnerTokenLimitSchema, { account, state: "recorded", usedTokens: 10n,
+    windowStart: "2026-03-01", windowEnd: "2026-03-31", revision: 5n });
+  const read = vi.fn(async () => reply);
+  const write = vi.fn<contract.ProviderSharingApi["setOwnerTokenLimit"]>(async input => {
+    const limit = input.change?.case === "maxTokens" ? BigInt(input.change.value) : undefined;
+    reply = create(contract.ProviderSharingOwnerTokenLimitSchema, {
+      ...reply, revision: reply.revision + 3n, limitTokens: limit, blocked: limit !== undefined && limit <= 10n
+    });
+    return reply;
+  });
+  Object.assign(f.api, { ownerTokenLimit: read, setOwnerTokenLimit: write });
+  const { container, render } = await mount(f);
+  expect(read).toHaveBeenCalledWith({ account }, expect.any(AbortSignal));
+  const open = async () => act(async () => button(container, "My 30-day token limit").click());
+  const toggle = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+  const save = () => button(document.body, "Save limit");
+  await open();
+  expect(document.body.textContent).toContain("cache reads and writes");
+  expect(document.body.textContent).not.toContain("excludes cached tokens");
+  await act(async () => toggle().click());
+  const amount = document.querySelector<HTMLInputElement>('[role="dialog"] input[inputmode="decimal"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(amount, "0.000010");
+    amount.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain("immediately pause your access");
+  await act(async () => save().click());
+  expect(write).toHaveBeenCalledWith(expect.objectContaining({ account, expectedRevision: 5n,
+    change: { case: "maxTokens", value: 10n } }), expect.any(AbortSignal));
+  expect(container.textContent).toContain("10 / 10 tokens");
+  expect(container.textContent).toContain("from other devices is paused");
+  await open();
+  await act(async () => toggle().click());
+  const replaced = create(contract.GetHostedAgentCatalogResponseSchema, { ...f.catalog,
+    backends: [{ ...f.catalog.backends[0]!, instanceGeneration: 4n }] });
+  f.readCatalog.mockResolvedValueOnce(replaced);
+  await act(async () => save().click());
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("Could not confirm the limit");
+  write.mockResolvedValueOnce(create(contract.ProviderSharingOwnerTokenLimitSchema, {
+    account: { ...account, providerId: "other" }, revision: 9n
+  }));
+  await act(async () => save().click());
+  expect(container.textContent).toContain("10 / 10 tokens");
+  await act(async () => save().click());
+  expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ account, expectedRevision: 8n,
+    change: { case: "clear", value: true } }), expect.any(AbortSignal));
+  expect(container.textContent).not.toContain("10 / 10 tokens");
+  await open();
+  f.catalog.backends[0]!.instanceGeneration = 4n;
+  await render();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(container.textContent).not.toContain("My 30-day token limit");
+  expect(f.createLink).not.toHaveBeenCalled();
+});
+
 it("previews the member's seven-day model limits and saves only the current member's draft with access", async () => {
   const f = fixture(), share = f.value.owned[0]!;
   const modelAccess = vi.fn<contract.ProviderSharingApi["modelAccess"]>(async () => create(contract.SetProviderShareModelAccessResponseSchema));

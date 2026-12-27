@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureModelPriceReference, modelPricesWithOverride } from "@joko/core";
 
-import { OperationalStore, StaleGenerationError, StoreError, UsageReportCapacityError, UsageReportQueryError } from "./index.js";
+import { localProviderOwnerTokens, OperationalStore, StaleGenerationError, StoreError, UsageReportCapacityError, UsageReportQueryError } from "./index.js";
 
 const cleanups: Array<() => void> = [];
 
@@ -14,6 +14,32 @@ afterEach(() => {
 });
 
 describe("durable usage ledger", () => {
+  it("allocates cached owner tokens once across local midnight and fails closed on legacy mixed buckets", () => {
+    const f = createFixture();
+    const account = { ownerId: "owner-a", backendId: "backend-a", providerId: "provider-a" };
+    const midnight = new Date(2026, 2, 8).getTime(), previous = "2026-03-07", current = "2026-03-08";
+    const record = (at: number, count: number) => f.store.recordUsageObservation(observation({
+      measuredAt: at, inputTokens: count, outputTokens: count, cacheReadTokens: 2 * count, cacheWriteTokens: 3 * count, totalTokens: 7 * count
+    }));
+    record(midnight - 1, 4);
+    record(midnight, 6);
+    record(midnight + 1, 8);
+    record(midnight + 1, 8);
+    f.reopen();
+    expect(localProviderOwnerTokens(f.store, account, previous, previous)).toBe(28);
+    expect(localProviderOwnerTokens(f.store, account, current, current)).toBe(28);
+    expect(localProviderOwnerTokens(f.store, account, previous, current)).toBe(56);
+    for (const other of [{ providerId: "other" }, { backendId: "other" }, { ownerId: "other" }]) {
+      expect(localProviderOwnerTokens(f.store, { ...account, ...other }, previous, current)).toBe(0);
+    }
+    const rows = f.store.listSettings("service", "usage.local-split.v1");
+    if (new Date(midnight).getTimezoneOffset() === 0) { expect(rows).toHaveLength(0); return; }
+    expect(rows).toHaveLength(1);
+    f.store.deleteSetting("service", "usage.local-split.v1", rows[0]!.key);
+    expect(() => localProviderOwnerTokens(f.store, account, current, current)).toThrow(/midnight/u);
+    expect(localProviderOwnerTokens(f.store, account, previous, current)).toBe(56);
+  });
+
   it("counts the first derived amount after an empty cursor and then only its increment", () => {
     const fixture = createFixture();
     const measuredAt = Date.UTC(2026, 7, 23);

@@ -89,12 +89,12 @@ it("preserves the original sharing usage turn through steer and queued follow-up
       input: { text: id, images: [], files: [], mentions: [], disposition } });
     await send("original-turn", "prompt"); await contexts.get("original-turn")!.emit({ type: "usage", usage: usage(20) });
     await send("steering-input", "steer"); await send("queued-follow-up", "follow_up");
-    expect(ledger.begin).toHaveBeenCalledExactlyOnceWith("original-turn", "model", usage(10));
+    expect(ledger.begin).toHaveBeenCalledExactlyOnceWith("original-turn", "model", usage(10), "provider");
     await contexts.get("original-turn")!.emit({ type: "run_state", state: "completed" });
     await contexts.get("original-turn")!.emit({ type: "done", outcome: "completed" });
     expect(ledger.finish).toHaveBeenCalledExactlyOnceWith("original-turn", usage(20));
     await contexts.get("queued-follow-up")!.emit({ type: "run_state", state: "running" });
-    expect(ledger.begin).toHaveBeenLastCalledWith("queued-follow-up", "model", usage(20));
+    expect(ledger.begin).toHaveBeenLastCalledWith("queued-follow-up", "model", usage(20), "provider");
     await contexts.get("queued-follow-up")!.emit({ type: "run_state", state: "completed" });
     expect(ledger.finish).toHaveBeenLastCalledWith("queued-follow-up", undefined);
     expect(ledger.finish).toHaveBeenCalledTimes(2);
