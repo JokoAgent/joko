@@ -322,6 +322,11 @@ function savedBoundTaskDefault(schedule: MobileAutomationSchedule | undefined): 
     && !schedule.useWorktree && schedule.preRunHook === undefined && schedule.extraDirectoryIds.length === 0;
 }
 
+export function mobileAutomationSystemTimeZone(): string {
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return isValidMobileScheduleTimeZone(local) ? local : "UTC";
+}
+
 export function createMobileAutomationDraft(
   owner: Snapshot | undefined,
   schedule?: MobileAutomationSchedule,
@@ -336,8 +341,7 @@ export function createMobileAutomationDraft(
   const defaultPermission = backendSettings.length === 1
     ? permissionFromProto(backendSettings[0]!.defaultPermissionMode) : undefined;
   const permissions = mobileAutomationPermissionOptions(owner, backendId);
-  const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const timeZone = schedule?.timeZone ?? (isValidMobileScheduleTimeZone(localTimeZone) ? localTimeZone : "UTC");
+  const timeZone = schedule?.timeZone ?? mobileAutomationSystemTimeZone();
   if (schedule && schedule.executionMode === "agent" && schedule.editableInputText === undefined) {
     throw new Error("This Automation uses structured scheduled input that the mobile text editor cannot rewrite safely.");
   }

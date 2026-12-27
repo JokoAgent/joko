@@ -48,7 +48,9 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
     createElement("div", { "data-keyboard-behavior": behavior }, children)
 }));
 
-const native = vi.hoisted(() => ({ width: 390, platform: "android", version: "36", alert: vi.fn(), back: new Set<() => boolean>() }));
+const native = vi.hoisted(() => ({
+  pan: undefined as import("react-native").PanResponderCallbacks | undefined,
+  width: 390, platform: "android", version: "36", alert: vi.fn(), back: new Set<() => boolean>() }));
 
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -81,6 +83,9 @@ vi.mock("react-native", async () => {
       return { remove() { native.back.delete(handler); } };
     } },
     Platform: { get OS() { return native.platform; }, get Version() { return native.version; } },
+    PanResponder: { create: (handlers: import("react-native").PanResponderCallbacks) => {
+      native.pan = handlers; return { panHandlers: { "data-automation-dismiss": "true" } };
+    } },
     Pressable: element("button"),
     ScrollView: element("div"),
     StyleSheet: { create: <T,>(value: T) => value },
@@ -347,6 +352,7 @@ afterEach(() => {
   native.width = 390;
   native.platform = "android";
   native.version = "36";
+  native.pan = undefined;
   native.alert.mockReset();
 });
 
@@ -727,6 +733,76 @@ describe("MobileAutomationsScreen", () => {
     act(() => discard());
     expect(input(mounted.container, "Automation name").value).toBe(projectSchedule.displayName);
     expect(client.saveAutomation).not.toHaveBeenCalled();
+  });
+
+  it("binds each discard request to one dirty editor confirmation, including the header swipe", () => {
+    native.width = 900;
+    native.platform = "ios";
+    const { container } = mount(mobileState({}, { owner: authoringOwner() }));
+    act(() => button(container, "Edit").click());
+    const name = () => input(container, "Automation name");
+    act(() => changeInput(name(), "Stay here"));
+    act(() => button(container, "Close editor").click());
+    const first = native.alert.mock.calls[0]![2];
+    act(() => first[0].onPress());
+    act(() => button(container, "Close editor").click());
+    act(() => { first[1].onPress(); first[0].onPress(); });
+    expect(name().value).toBe("Stay here");
+    act(() => native.alert.mock.calls[1]![2][0].onPress());
+    expect(button(container, "Close editor").closest("[data-automation-dismiss]")).not.toBeNull();
+    const drag = (dx: number, dy: number, touches = 1) => {
+      const current = native.pan!;
+      const event = {} as import("react-native").GestureResponderEvent;
+      const gesture = { dx, dy, numberActiveTouches: touches } as import("react-native").PanResponderGestureState;
+      if (current.onMoveShouldSetPanResponderCapture!(event, gesture)) {
+        current.onPanResponderRelease!(event, { ...gesture, numberActiveTouches: 0 });
+      }
+    };
+    act(() => { drag(60, 10); drag(0, 20); drag(0, 190, 2); });
+    expect(native.alert).toHaveBeenCalledTimes(2);
+    act(() => { drag(0, 190); drag(0, 190); });
+    expect(native.alert).toHaveBeenCalledTimes(3);
+    act(() => native.alert.mock.calls[2]![2][0].onPress());
+    expect(name().value).toBe("Stay here");
+    act(() => drag(0, 190));
+    act(() => native.alert.mock.calls[3]![2][1].onPress());
+    expect(button(container, "Edit")).toBeTruthy();
+  });
+
+  it("keeps a missing Automation project explicit until reselected, includes template edits and resolves a blank time zone", async () => {
+    const client = mobileClient(), owner = authoringOwner();
+    const state = { schedules: [], selectedScheduleId: undefined, detail: undefined, history: [], historyTotalSize: 0 };
+    const { container, rerender } = mount(mobileState(state, { owner }), client);
+    act(() => button(container, "New").click());
+    const parameter = input(container, "Template parameter");
+    act(() => changeInput(parameter, "example"));
+    act(() => button(container, "Close editor").click());
+    expect(native.alert).toHaveBeenCalledOnce();
+    act(() => native.alert.mock.calls[0]![2][0].onPress());
+    const replacement = authoringOwner();
+    replacement.targets[0]!.targetId = "other";
+    replacement.targets[0]!.displayName = "Other project";
+    replacement.workspaces[0]!.targetId = "other";
+    rerender(mobileState(state, { owner: replacement }));
+    expect(parameter.value).toBe("example");
+    expect(container.textContent).toContain("Unavailable");
+    expect(button(container, "Create Automation").disabled).toBe(true);
+    expect(button(container, "Save").disabled).toBe(true);
+    act(() => button(container, "Create Automation").click());
+    expect(client.saveAutomation).not.toHaveBeenCalled();
+    act(() => button(container, "Other project").click());
+    expect(button(container, "Create Automation").disabled).toBe(false);
+    const zone = input(container, "IANA time zone");
+    const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    act(() => changeInput(zone, "Asia/Kathmandu"));
+    act(() => button(container, "IANA time zone · Asia/Kathmandu").click());
+    expect(button(container, "Asia/Kathmandu").getAttribute("aria-selected")).toBe("true");
+    act(() => button(container, "Europe/Berlin").click());
+    expect(zone.value).toBe("Europe/Berlin");
+    act(() => changeInput(zone, ""));
+    expect(button(container, "IANA time zone · " + local)).toBeTruthy();
+    await act(async () => button(container, "Create Automation").click());
+    expect(client.saveAutomation).toHaveBeenCalledWith(expect.objectContaining({ targetId: "other", timeZone: local }), undefined);
   });
 
   it("consumes Android Back while saving and keeps the editor after an uncertain result", async () => {

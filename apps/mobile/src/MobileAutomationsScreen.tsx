@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -30,6 +31,7 @@ import {
   applyMobileAutomationTemplate,
   createMobileAutomationDraft,
   mobileAutomationDraftKey,
+  mobileAutomationSystemTimeZone,
   mobileAutomationExtraDirectoryOptions,
   mobileAutomationModelOptions,
   mobileAutomationPermissionOptions,
@@ -69,7 +71,7 @@ import {
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
-import { mobileScheduleLocalDateTimeFromEpoch } from "./mobile-schedule-time";
+import { isValidMobileScheduleTimeZone, mobileScheduleLocalDateTimeFromEpoch } from "./mobile-schedule-time";
 import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileAutomationsColors {
@@ -533,6 +535,9 @@ function AutomationDetail({ colors, state, schedule, client, online, localError,
   </ScrollView>;
 }
 
+const automationZones = ["Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Tokyo", "Asia/Seoul",
+  "Asia/Singapore", "UTC", "Europe/London", "Europe/Berlin", "America/New_York", "America/Los_Angeles"];
+
 function AutomationEditor({ colors, state, client, schedule, initialDraft, locale, onClose }: {
   readonly colors: MobileAutomationsColors;
   readonly state: MobileState;
@@ -559,7 +564,11 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   ].includes(pending.kind) && (schedule !== undefined && pending.scheduleId === schedule.scheduleId
     || pending.targetId !== undefined && pending.targetId === draft.targetId));
   const editable = online && !state.busy && !saving && !authoringPending;
-  const dirty = mobileAutomationDraftKey(draft) !== mobileAutomationDraftKey(initialDraft);
+  const dirty = templateParameter !== "" || mobileAutomationDraftKey(draft) !== mobileAutomationDraftKey(initialDraft);
+  const [choosingZone, setChoosingZone] = useState(false);
+  const activeZone = draft.timeZone.trim() || mobileAutomationSystemTimeZone();
+  const zones = useMemo(() => automationZones.includes(activeZone) || !isValidMobileScheduleTimeZone(activeZone)
+    ? automationZones : [activeZone, ...automationZones], [activeZone]);
   const targets = useMemo(() => mobileAutomationTargetOptions(state.owner), [state.owner]);
   const sessions = useMemo(
     () => mobileAutomationSessionOptions(state.owner, draft.targetId),
@@ -580,7 +589,11 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     [draft.extraDirectoryIds, draft.targetId, state.owner]
   );
   const execution = resolveMobileNewTaskExecutionAuthority(state.owner, draft.backendId);
-  const selectedTarget = targets.find((target) => target.targetId === draft.targetId);
+  const [workspaceId, setWorkspaceId] = useState(() => targets.find(target => target.targetId === initialDraft.targetId)?.workspaceId);
+  const matchingTargets = targets.filter(target => target.targetId === draft.targetId);
+  const selectedTarget = matchingTargets.length === 1 && matchingTargets[0]!.backendId === draft.backendId
+    && matchingTargets[0]!.workspaceId === workspaceId ? matchingTargets[0] : undefined;
+  const canSave = editable && !!selectedTarget;
   const selectedModel = draft.model === undefined ? undefined : models.find((model) =>
     model.providerId === draft.model?.providerId && model.modelId === draft.model.modelId);
   const worktreeCompatible = draft.executionMode === "agent" && draft.sessionMode === "fresh"
@@ -589,18 +602,19 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     setDraft((current) => ({ ...current, [key]: value }));
   };
   const savingRef = useRef(false);
-  const confirming = useRef(false);
+  const confirming = useRef<symbol | undefined>(undefined);
   const close = useCallback(() => {
     if (savingRef.current || confirming.current) return;
     if (!dirty) { onClose(); return; }
-    confirming.current = true;
-    const keep = () => { confirming.current = false; };
+    const request = Symbol();
+    confirming.current = request;
+    const keep = () => { if (confirming.current === request) confirming.current = undefined; };
     Alert.alert(
       mobileMessage(locale, "automation.editor.discardTitle"),
       mobileMessage(locale, "automation.editor.discardBody"),
       [{ text: mobileMessage(locale, "automation.editor.keepEditing"), style: "cancel", onPress: keep },
         { text: mobileMessage(locale, "common.discard"), style: "destructive", onPress: () => {
-          if (!confirming.current) return;
+          if (confirming.current !== request) return;
           keep();
           if (!savingRef.current) onClose();
         } }]
@@ -611,10 +625,23 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => { close(); return true; });
     return () => subscription.remove();
   }, [close]);
-  useLayoutEffect(() => () => { confirming.current = false; }, []);
+  useLayoutEffect(() => () => { confirming.current = undefined; }, [draft, templateParameter]);
+  const { height } = useWindowDimensions();
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  // Claim only deliberate downward drags on the header. No off-screen transform survives a cancelled close.
+  const dismiss = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_, gesture) => !savingRef.current && gesture.numberActiveTouches === 1
+      && gesture.dy > 6 && Math.abs(gesture.dx) < 12,
+    onPanResponderRelease: (_, gesture) => {
+      if (!gesture.numberActiveTouches && gesture.dy > Math.max(64, height * 0.19)
+        && Math.abs(gesture.dx) < gesture.dy / 2) closeRef.current();
+    }
+  }), [height]);
   const chooseTarget = (targetId: string): void => {
     const target = targets.find((candidate) => candidate.targetId === targetId);
-    if (!target) return;
+    if (!target || target === selectedTarget) return;
+    setWorkspaceId(target.workspaceId);
     const nextPermissions = mobileAutomationPermissionOptions(state.owner, target.backendId);
     worktreeLoadSequence.current += 1;
     setWorktree(undefined);
@@ -737,13 +764,13 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     catch (cause) { setError(errorText(cause)); }
   };
   const save = async (): Promise<void> => {
-    if (!editable || savingRef.current) return;
+    if (!canSave || savingRef.current) return;
     savingRef.current = true;
-    confirming.current = false;
+    confirming.current = undefined;
     setError("");
     setSaving(true);
     try {
-      const result = await client.saveAutomation(draft, schedule?.scheduleId);
+      const result = await client.saveAutomation({ ...draft, timeZone: activeZone }, schedule?.scheduleId);
       if (result === undefined) {
         setError(mobileMessage(locale, "automation.editor.saveUnknown"));
         return;
@@ -757,7 +784,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
       : mobileMessage(locale, "automation.recurrence.field.cron");
   return <MobileKeyboardAvoidingView style={styles.root} keyboard={keyboard} consumedBottomInset={bottom} behavior="height">
   <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editor}>
-    <View style={styles.headerRow}>
+    <View style={styles.headerRow} {...dismiss.panHandlers}>
       <Button label={mobileMessage(locale, "automation.editor.close")} colors={colors} disabled={saving} onPress={close} />
       <View style={styles.headerText}>
         <Text style={[styles.title, { color: colors.ink }]}>{schedule ? mobileMessage(locale, "automation.editor.title.edit")
@@ -765,7 +792,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
         <Text style={[styles.caption, { color: colors.muted }]}>{dirty ? mobileMessage(locale, "automation.editor.dirty")
           : mobileMessage(locale, "automation.editor.clean")}</Text>
       </View>
-      <Button label={saving ? mobileMessage(locale, "common.saving") : mobileMessage(locale, "common.save")} colors={colors} disabled={!editable}
+      <Button label={saving ? mobileMessage(locale, "common.saving") : mobileMessage(locale, "common.save")} colors={colors} disabled={!canSave}
         onPress={() => void save()} />
     </View>
     {!online && <Notice colors={colors} text={mobileMessage(locale, "automation.editor.offline")} />}
@@ -787,8 +814,9 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
       <EditorInput label={mobileMessage(locale, "automation.editor.name")} value={draft.name} colors={colors} editable={editable}
         onChange={(value) => set("name", value)} />
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.editor.project")}</Text>
+      {!selectedTarget && <Notice colors={colors} text={mobileMessage(locale, "common.unavailable")} />}
       <View style={styles.optionRow}>{targets.map((target) => <Choice key={target.targetId} label={target.displayName}
-        selected={draft.targetId === target.targetId} colors={colors}
+        selected={selectedTarget === target} colors={colors}
         disabled={!editable || schedule?.source === "project"} onPress={() => chooseTarget(target.targetId)} />)}</View>
       <Info label={mobileMessage(locale, "automation.editor.backend")} value={draft.backendId || mobileMessage(locale, "common.unavailable")} colors={colors} />
       <Choice label={draft.enabled ? mobileMessage(locale, "automation.schedule.state.enabled")
@@ -804,13 +832,19 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
             recurrence: value,
             expression: value === "manual" || value === "cron" ? ""
               : value === "interval" ? "3600"
-                : mobileScheduleLocalDateTimeFromEpoch(Date.now() + 3_600_000, current.timeZone),
+                : mobileScheduleLocalDateTimeFromEpoch(Date.now() + 3_600_000, activeZone),
             intervalAnchorAt: undefined
           })} />)}</View>
       {draft.recurrence !== "manual" && <EditorInput label={recurrenceLabel} value={draft.expression} colors={colors}
         editable={editable} onChange={(value) => set("expression", value)} />}
       <EditorInput label={mobileMessage(locale, "automation.editor.timeZone")} value={draft.timeZone} colors={colors} editable={editable}
         onChange={(value) => set("timeZone", value)} />
+      <View style={styles.optionRow}>
+        <Choice label={mobileMessage(locale, "automation.editor.timeZone") + " · " + activeZone} selected={choosingZone}
+          colors={colors} disabled={!editable} onPress={() => setChoosingZone(current => !current)} />
+        {choosingZone && zones.map(zone => <Choice key={zone} label={zone} selected={activeZone === zone}
+          colors={colors} disabled={!editable} onPress={() => { set("timeZone", zone); setChoosingZone(false); }} />)}
+      </View>
       <EditorInput label={mobileMessage(locale, "automation.editor.expiration")} value={draft.expireAtExpression} colors={colors}
         editable={editable} placeholder="YYYY-MM-DDTHH:mm" onChange={(value) => set("expireAtExpression", value)} />
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.editor.overlapPolicy")}</Text>
@@ -940,7 +974,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     </EditorSection>
     <Button label={saving ? mobileMessage(locale, "common.saving") : schedule ? mobileMessage(locale, "automation.editor.save")
       : mobileMessage(locale, "automation.create")} colors={colors}
-      disabled={!editable} onPress={() => void save()} />
+      disabled={!canSave} onPress={() => void save()} />
   </ScrollView></MobileKeyboardAvoidingView>;
 }
 
