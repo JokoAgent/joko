@@ -279,10 +279,12 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     if ((input as { kind: string }).kind === "get") throw Object.assign(new Error("Not owned"), { code: "TASK_NOT_FOUND" });
     if ((input as { kind: string }).kind === "send") {
       expect(owner.sourceSessionId).toBeUndefined();
+      expect(owner.sourceInput).toBeUndefined();
       owner.invocation!.assertCurrent(); owner.invocation!.accept();
       return { invocationId: owner.invocation!.id };
     }
     const request = input as { requestKey?: string };
+    if (request.requestKey === "task-one") expect(owner.sourceInput).toEqual({ id: "original-item", runId: "original-run", attemptId: "active-attempt" });
     if (request.requestKey?.startsWith("deferred-")) {
       const key = request.requestKey;
       await new Promise<void>(release => delayedTasks.set(key, { owner, release }));
@@ -388,7 +390,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     await expect(client.callTool({ name: "inspect" })).rejects.toThrow("MCP_APP_TOOL_NOT_VISIBLE");
     await expect(client.callTool({ name: "usage" })).resolves.toMatchObject({ isError: true, structuredContent: { nonceVisible: false } });
     const callsBeforeTask = store.readExtensionUsage(subject).callsLast7Days;
-    const managed = await provider.callTool("tasks", {}, undefined, context);
+    const managed = await provider.callTool("tasks", {}, undefined, { ...context,
+      inputQueueItem: { id: "original-item", runId: "original-run", attemptId: "active-attempt" } });
     expect(managed.structuredContent).toMatchObject({ task: { taskId: "managed-task", revision: "configuration", hidden: true, usage: "1" },
       text: { ok: true, text: '{"summary":"Done"}' }, failureCode: "TASK_NOT_FOUND", hasCredentials: false,
       invalidParent: "INVALID_INVOCATION", linked: true });

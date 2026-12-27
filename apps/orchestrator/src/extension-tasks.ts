@@ -6,7 +6,7 @@ import { EXTENSION_TASK_OWNER_SCOPE as TASKS, type OperationalStore, type QueueI
 import { resourceExtensionIds, type ExtensionCatalogManager } from "./extension-catalog.js";
 import type { PiResourceDescriptor } from "./resource-manager.js";
 import type { ExtensionProjectPolicies } from "./extension-project-policy.js";
-import type { SessionHost } from "./session-host.js";
+import type { EnqueueResult, SessionHost } from "./session-host.js";
 import type { AppDefaultModelCoordinator } from "./app-default-model.js";
 import type { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import type { NativeSessionBinding, NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, PromptInput, TargetDescriptor } from "@joko/core";
@@ -38,8 +38,10 @@ export interface ExtensionTaskOwner {
   readonly extensionId: string; readonly resourceId: string; readonly installation: string;
   readonly assertCurrent: () => void; readonly signal: AbortSignal;
   readonly sourceSessionId?: string;
+  readonly sourceInput?: ExtensionTaskSourceInput;
   readonly invocation?: ExtensionTaskInvocation;
 }
+export interface ExtensionTaskSourceInput { readonly id: string; readonly runId: string; readonly attemptId: string }
 interface TaskReceipt {
   readonly autoTitle?: true;
   readonly imProject?: ExtensionImProjectBinding;
@@ -48,6 +50,9 @@ interface TaskReceipt {
 }
 interface InputReceipt extends TaskReceipt {
   readonly invocationId?: string;
+  readonly followUps?: { readonly tasks: number; readonly until?: number };
+  readonly followUpOf?: string;
+  readonly workerDispatchId?: string;
   readonly sessionId: string; readonly runId: string; readonly queueItemId: string;
   readonly im?: ExtensionImAdmission;
 }
@@ -64,6 +69,15 @@ function activeImInput(store: OperationalStore, sessionId: string) {
 }
 const INPUTS = "extension-task-inputs", PREFS = "extension-task-preferences", INSTALLATIONS = "extension-task-installations";
 const CANCELS = "extension-task-cancellations";
+const FOLLOW_UPS = "extension-task-follow-ups", FOLLOW_UP_WINDOW = 7 * 24 * 60 * 60_000;
+interface FollowUpLink {
+  readonly parentRunId: string;
+  readonly parentSessionId: string;
+  readonly parentGeneration: number;
+  readonly childGeneration: number;
+  readonly dispatchId?: string;
+  readonly until: number;
+}
 interface CancellationReceipt {
   readonly runId: string; readonly executionId: string; readonly confirmed: boolean;
 }
@@ -484,6 +498,8 @@ export class ExtensionTasks {
     }
     return { receipt: { ...receipt, runId: run.id, queueItemId: queue.id }, value: { runId, taskId: receipt.sessionId, status: run.state, queueState: queue.state,
       ...(receipt.invocationId && { invocationId: receipt.invocationId }),
+      ...(receipt.followUps && { followUps: receipt.followUps }),
+      ...(receipt.followUpOf && { followUpOf: receipt.followUpOf }),
       acceptedAt, ...(run.endedAt ? { completedAt: run.endedAt } : {}), ...(run.error ? { error: run.error } : {}),
       usage: run.usage ?? { status: "unavailable", reason: "Per-input usage is not available." } } };
   }
@@ -520,8 +536,79 @@ export class ExtensionTasks {
       assistantAttempt: { runId: receipt.runId, attemptId, generation: attempt.generation, includeDeltas: false, afterCursor,
         ...(queue.state === "completed" && { completedQueueOperationId: queue.operationId }) } });
   }
+  #liveSource(input: ExtensionTaskSourceInput, sessionId: string) {
+    const store = this.options.store, run = store.findRun(input.runId)?.descriptor;
+    const item = store.findQueueItemByRunId(sessionId, input.runId);
+    return !!item && item.id === input.id && item.attemptId === input.attemptId
+      && (item.state === "dispatching" || item.state === "backend_accepted")
+      && run?.sessionId === sessionId && run.activeAttemptId === input.attemptId && ["running", "waiting", "retrying"].includes(run.state)
+      && store.getAttempt(input.attemptId).descriptor.generation === store.getSession(sessionId).descriptor.binding.generation;
+  }
+  /** Record only a newly admitted child of the exact originating input. A
+   * plugin request cannot supply a source input or establish a task link. */
+  #noteOpenedTask(store: OperationalStore, source: ExtensionTaskSourceInput, parentId: string, childId: string,
+    opener?: ExtensionTaskOwner, dispatchId?: string) {
+    if (parentId === childId || store.findSetting("service", FOLLOW_UPS, childId)) return;
+    const receipt = inputReceipt(store, source.runId);
+    if (!receipt?.followUps || receipt.sessionId !== parentId || !this.#liveSource(source, parentId)
+      || opener && (opener.extensionId !== receipt.extensionId || opener.installation !== receipt.installation)
+      || dispatchId && receipt.im) return;
+    const owner = opener ?? { ...receipt, assertCurrent: () => {}, signal: new AbortController().signal };
+    if (this.#run(owner, receipt.runId, receipt.im).receipt.runId !== source.runId) return;
+    const parent = store.getSession(parentId).descriptor, child = store.getSession(childId).descriptor;
+    if (parent.archived || child.archived || parent.deletedAt || child.deletedAt || child.remoteWorkspace) return;
+    this.assertQueueCurrent(store.getQueueItem(source.id));
+    const until = Date.now() + FOLLOW_UP_WINDOW;
+    store.setSetting("service", FOLLOW_UPS, childId, { parentRunId: receipt.runId, parentSessionId: parent.id,
+      parentGeneration: parent.binding.generation, childGeneration: child.binding.generation, until, ...(dispatchId && { dispatchId }) } satisfies FollowUpLink);
+    const updated = { ...receipt, followUps: { tasks: receipt.followUps.tasks + 1, until } };
+    store.setSetting("service", INPUTS, receipt.runId, updated);
+    if (!receipt.workerDispatchId) store.setSetting("service", INPUTS, receipt.operationId, updated);
+  }
+  #followUpParent(store: OperationalStore, parentId: string, childId: string, dispatchId?: string): InputReceipt | undefined {
+    const link = store.findSetting<FollowUpLink>("service", FOLLOW_UPS, childId)?.value;
+    if (!link || link.parentSessionId !== parentId || link.dispatchId !== dispatchId || Date.now() >= link.until) return;
+    const parent = store.getSession(parentId).descriptor, child = store.getSession(childId).descriptor;
+    if (parent.archived || child.archived || parent.deletedAt || child.deletedAt || child.remoteWorkspace
+      || parent.binding.generation !== link.parentGeneration || child.binding.generation !== link.childGeneration) return;
+    const receipt = store.findSetting<InputReceipt>("service", INPUTS, link.parentRunId)?.value;
+    if (!receipt?.followUps || receipt.revoked || receipt.sessionId !== parentId) return;
+    return receipt;
+  }
+  #pluginReply(store: OperationalStore, owner: ExtensionTaskOwner, taskId: string, im?: ExtensionImAdmission) {
+    const childId = owner.sourceSessionId;
+    if (!childId || !owner.sourceInput || !this.#liveSource(owner.sourceInput, childId)) return;
+    const parent = this.#followUpParent(store, taskId, childId);
+    if (!parent || parent.extensionId !== owner.extensionId || parent.installation !== owner.installation) return;
+    if (!sameAdmission(parent.im, im)) failure("PERMISSION_DENIED", "The original IM follow-up authorization changed.");
+    const child = inputReceipt(store, owner.sourceInput.runId);
+    if (!child || child.sessionId !== childId || this.#run(owner, child.runId).receipt.runId !== owner.sourceInput.runId) return;
+    this.assertQueueCurrent(store.getQueueItem(owner.sourceInput.id));
+    this.#run(owner, parent.runId, im);
+    return parent.runId;
+  }
+  noteWorkerFollowUp(store: OperationalStore, source: ExtensionTaskSourceInput, dispatchId: string) {
+    const dispatch = store.getCollaborationDispatch(dispatchId);
+    const worker = store.getCollaborationWorker(dispatch.workerId);
+    if (!dispatch.queueItemId || !worker.sessionId || worker.goalId !== dispatch.goalId) return;
+    this.#noteOpenedTask(store, source, dispatch.callerLeadSessionId, worker.sessionId, undefined, dispatchId);
+  }
+  admitWorkerFollowUp(store: OperationalStore, dispatchId: string, accepted: EnqueueResult) {
+    const dispatch = store.getCollaborationDispatch(dispatchId);
+    const worker = store.getCollaborationWorker(dispatch.workerId);
+    if (!worker.sessionId || dispatch.callerLeadSessionId !== accepted.sessionId || worker.goalId !== dispatch.goalId) return;
+    const parent = this.#followUpParent(store, accepted.sessionId, worker.sessionId, dispatchId);
+    if (!parent || parent.im) return;
+    this.assertTeamWorkerCurrent(accepted.sessionId);
+    this.#run({ ...parent, assertCurrent: () => {}, signal: new AbortController().signal }, parent.runId);
+    const operationId = store.getQueueItem(accepted.queueItemId).operationId;
+    const input: InputReceipt = { version: 1, extensionId: parent.extensionId, resourceId: parent.resourceId, installation: parent.installation,
+      operationId, fingerprint: hash([dispatchId, operationId]), ...accepted, workerDispatchId: dispatchId, followUpOf: parent.runId, followUps: { tasks: 0 } };
+    store.setSetting("service", INPUTS, accepted.runId, input);
+  }
   assertQueueCurrent(item: QueueItemRecord): void {
     const receipt = inputReceipt(this.options.store, item.runId);
+    if (receipt?.workerDispatchId) this.assertTeamWorkerCurrent(item.sessionId);
     if (receipt?.im) { this.#imInput(receipt, item.sessionId); return; }
     if (!receipt) {
       const worker = this.options.store.findCollaborationWorkerBySession(item.sessionId);
@@ -768,7 +855,7 @@ export class ExtensionTasks {
       const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "autoTitle", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId", "imProject", "imOverride"], get: ["taskId"], list: ["after", "limit"],
         imProjects: [], imProjectConfig: ["imProject"], followImProject: ["taskId", "expectedRevision", "imProject", "imOverride"],
         open: ["taskId"], archive: ["taskId"],
-        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "context", "attachments", "contextAttachments", "invocationId", "lane", "relay"],
+        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "context", "attachments", "contextAttachments", "invocationId", "followUps", "lane", "relay"],
         getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane", "progressForRun"], cancel: ["runId", "lane", "requestKey"], setHidden: ["taskId", "hidden"],
         startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId", "includeArchived"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
       if (!keys[kind]) failure("INVALID_REQUEST", "Unsupported plugin task operation.");
@@ -778,7 +865,7 @@ export class ExtensionTasks {
         return { version: 1, operations: [...(imProjects ? extensionImProjectOperations : []), ...(this.im ? extensionImOperations : []),
           ...OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation))],
           scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true,
-          autoTitle: !!this.options.autoTitle, invocationContext: true, messageContext: true, runPreview: true, runProgress: true,
+          autoTitle: !!this.options.autoTitle, invocationContext: true, messageContext: true, runPreview: true, runProgress: true, followUps: true,
           teamWorkerPermissions: true, teamArchivedWorkers: !!this.options.teams, companionImLanes: !!this.im,
           imProjects, imProjectOverrides: imProjects, imProjectRestore: imProjects,
           ...(this.options.artifacts && { messageAttachments: extensionTaskAttachmentLimits }),
@@ -873,6 +960,7 @@ export class ExtensionTasks {
             admittedSessionId = session.descriptor.id;
             shared?.commit(store, admittedSessionId);
             store.setSetting("service", TASKS, operationId, adopted); store.setSetting("service", TASKS, session.descriptor.id, adopted);
+            if (owner.sourceSessionId && owner.sourceInput) this.#noteOpenedTask(store, owner.sourceInput, owner.sourceSessionId, session.descriptor.id, owner);
           } });
         current(); return this.#view(this.#own(owner, created.value.sessionId));
       }
@@ -1116,6 +1204,7 @@ export class ExtensionTasks {
       const sendOperation = (key: string) => "extension-send-" + hash([owner.extensionId, owner.installation, task.descriptor.id, key,
         ...(im ? [im.bindingId, im.generation] : [])]);
       if (kind === "send") {
+        if (request.followUps !== undefined && request.followUps !== true) failure("INVALID_REQUEST", "Task follow-ups require explicit opt-in.");
         if (request.invocationId !== undefined && text(request.invocationId, 128) !== owner.invocation?.id)
           failure("INVALID_INVOCATION", "The original plugin invocation is unavailable.");
         owner.invocation?.assertCurrent();
@@ -1169,7 +1258,9 @@ export class ExtensionTasks {
           onAdmitted: (store, accepted) => {
             current();
             staging?.adopt(store, accepted);
+            const followUpOf = this.#pluginReply(store, owner, accepted.sessionId, im);
             const receipt: InputReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint,
+              ...(followUpOf && { followUpOf }), ...((request.followUps === true || followUpOf) && { followUps: { tasks: 0 } }),
               ...(owner.invocation && { invocationId: owner.invocation.id }), ...(im && { im }), ...accepted };
             store.setSetting("service", INPUTS, accepted.runId, receipt); store.setSetting("service", INPUTS, operationId, receipt);
           } });

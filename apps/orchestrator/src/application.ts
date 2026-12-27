@@ -3293,11 +3293,17 @@ export async function createOrchestratorApplication(
   partnerSessionTasks = new PartnerSessionTaskManager(store, partners, sessionHost, workspaces, config.dataDirectory, Date.now, partnerHomeProjects, partnerTaskGroupPublisher);
   const partnerTaskOutputs = new PartnerTaskOutputProjection(store, partnerSessionTasks, partnerStore, workspaceCapture);
   const unregisterPartnerSessionTaskTools = mcpRouter.registerBridgeToolProvider(new PartnerSessionTaskTools(partnerSessionTasks));
-  const collaborationGoals = new CollaborationGoalManager({
+  let taskAuthority: ExtensionTasks | undefined;
+  const requireTaskAuthority = (): ExtensionTasks => {
+    if (!taskAuthority) throw new Error("Plugin task authority is not ready.");
+    return taskAuthority;
+  };
+  const collaborationGoals: CollaborationGoalManager = new CollaborationGoalManager({
     partners: collaborationPartners,
     store,
     sessionHost,
-    assertWorkerAdmission: leadSessionId => extensionTasks.assertTeamWorkerCurrent(leadSessionId),
+    assertWorkerAdmission: leadSessionId => requireTaskAuthority().assertTeamWorkerCurrent(leadSessionId),
+    pluginFollowUps: requireTaskAuthority,
     readSettings: () => runtimeGovernance.collaboration()
   });
   const pairedWorkers = new PairedWorkerController(store, devicePeers, collaborationGoals, () => runtimeGovernance.collaboration(), serverId, sessionHost);
@@ -3707,7 +3713,7 @@ export async function createOrchestratorApplication(
   hostedAgents.installExtensionSync(extensionDeviceSync);
   let extensionOAuthCards: ExtensionOAuthCards | undefined;
   let extensionText: ExtensionText | undefined;
-  const extensionTasks = new ExtensionTasks({ store, host: sessionHost, artifacts, catalog: extensionCatalog, projects: extensionProjects,
+  const extensionTasks: ExtensionTasks = taskAuthority = new ExtensionTasks({ store, host: sessionHost, artifacts, catalog: extensionCatalog, projects: extensionProjects,
     locale: () => persistedLocale(store),
     autoTitle: (sessionId, prompt) => navigationForHelperTools?.observeAcceptedPrompt(sessionId, prompt),
     openTask: input => extensionTaskViews.openOwned(input),

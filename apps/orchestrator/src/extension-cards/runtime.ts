@@ -33,7 +33,7 @@ import { captureExtensionFileWorkspace, ExtensionFileDeposits, extensionFileTool
 import type { RemoteExecutionRouter } from "../remote-execution-router.js";
 import type { ExtensionOAuthCards } from "./oauth-cards.js";
 import type { ExtraDirectoryManager } from "../extra-directory-manager.js";
-import type { ExtensionTasks } from "../extension-tasks.js";
+import type { ExtensionTaskOwner, ExtensionTasks } from "../extension-tasks.js";
 import type { ExtensionTargets } from "../extension-targets.js";
 import type { ExtensionText } from "../extension-text.js";
 import type { ExtensionProjectPolicies } from "../extension-project-policy.js";
@@ -61,6 +61,7 @@ interface SubscriptionQueue {
 }
 interface CallGuard {
   composer?: ComposerTransfer;
+  readonly sourceInput?: BridgeToolCallContext["inputQueueItem"];
   readonly signal: AbortSignal;
   readonly workerSignal?: AbortSignal;
   readonly assertCurrent: () => void;
@@ -784,7 +785,7 @@ export class ExtensionCardRuntime {
       default: return { ok: false };
     }
   }
-  #requestOwner(instance: Instance, callId: unknown) {
+  #requestOwner(instance: Instance, callId: unknown): Pick<ExtensionTaskOwner, "assertCurrent" | "signal" | "sourceSessionId" | "sourceInput"> {
     const current = () => this.#assert(instance);
     if (callId === undefined) return { assertCurrent: current, signal: instance.abort.signal };
     if (typeof callId !== "string") throw Object.assign(new Error("A source call identifier must be a string."), { code: "INVALID_REQUEST" });
@@ -793,7 +794,8 @@ export class ExtensionCardRuntime {
       throw Object.assign(new Error("The source call is unavailable."), { code: "SOURCE_CALL_EXPIRED" });
     const assertCall = captureCallAuthority(call);
     const assertCurrent = () => { current(); assertCall(); };
-    assertCurrent(); return { assertCurrent, signal: AbortSignal.any([instance.abort.signal, call.signal]), sourceSessionId: scope.sessionId };
+    assertCurrent(); return { assertCurrent, signal: AbortSignal.any([instance.abort.signal, call.signal]), sourceSessionId: scope.sessionId,
+      ...(call.sourceInput && instance.calls.has(callId) && { sourceInput: call.sourceInput }) };
   }
   /** Project reads get a fresh page and a single network-only request token.
    * Never expose another call's page state, card ticket, media or task scope. */
@@ -868,6 +870,7 @@ export class ExtensionCardRuntime {
     const assertCallCurrent = () => { callSignal.throwIfAborted(); assertCurrent(); };
     for (const id of instance.callGuards.keys()) if (!this.options.cards.cards.callInfoOf(id)) instance.callGuards.delete(id);
     instance.callGuards.set(callId, { signal: callSignal, workerSignal: workerAbort.signal, assertCurrent: assertCallCurrent,
+      ...(context.inputQueueItem && { sourceInput: context.inputQueueItem }),
       actionAuthorities: new Set(), ...(usage ? { usage } : {}), ...(composer ? { composer } : {}) });
     instance.calls.add(callId);
     let rejectAbort: (reason?: unknown) => void = () => {};

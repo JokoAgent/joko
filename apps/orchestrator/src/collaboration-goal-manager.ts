@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { assertExtensionWorkerPlan, isExtensionTaskControlled, resolveExtensionWorkerPermissionMode } from "./extension-tasks.js";
+import { assertExtensionWorkerPlan, isExtensionTaskControlled, resolveExtensionWorkerPermissionMode, type ExtensionTaskSourceInput, type ExtensionTasks } from "./extension-tasks.js";
 import { activeIncomingWorkers, incomingPairedWorker } from "./paired-worker-execution.js";
 import { currentWorkerRuntimeSession } from "./worker-runtime-target.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
@@ -92,6 +92,7 @@ export class CollaborationGoalManagerError extends Error {
 export interface CollaborationGoalManagerOptions {
   readonly partners?: CollaborationPartners;
   readonly assertWorkerAdmission?: (leadSessionId: string) => void;
+  readonly pluginFollowUps?: () => Pick<ExtensionTasks, "noteWorkerFollowUp" | "admitWorkerFollowUp">;
   readonly store: OperationalStore;
   readonly sessionHost: Pick<
     SessionHost,
@@ -131,6 +132,7 @@ export class CollaborationGoalManager {
   readonly partners: CollaborationPartners | undefined;
   readonly #modelComputerRetries = new Map<string, NodeJS.Timeout>();
   readonly #assertWorkerAdmission: CollaborationGoalManagerOptions["assertWorkerAdmission"];
+  readonly #pluginFollowUps: CollaborationGoalManagerOptions["pluginFollowUps"];
   readonly #store: OperationalStore;
   readonly #sessionHost: CollaborationGoalManagerOptions["sessionHost"];
   readonly #readSettings: () => CollaborationSettings;
@@ -145,6 +147,7 @@ export class CollaborationGoalManager {
   constructor(options: CollaborationGoalManagerOptions) {
     this.partners = options.partners;
     this.#assertWorkerAdmission = options.assertWorkerAdmission;
+    this.#pluginFollowUps = options.pluginFollowUps;
     this.#store = options.store;
     this.#sessionHost = options.sessionHost;
     this.#readSettings = options.readSettings;
@@ -521,6 +524,7 @@ export class CollaborationGoalManager {
   }
 
   async createWorker(input: {
+    readonly leadInput?: ExtensionTaskSourceInput;
     readonly expectedProjectFingerprint?: string;
     readonly partner?: SelectedPartner;
     readonly inheritPartnerSpeed?: true;
@@ -690,7 +694,7 @@ export class CollaborationGoalManager {
         this.#leases.set(workerId, lease);
         const worker = await this.#withLock(workerId, () => this.#resumeProvisioning(workerId, false, assertCurrent));
         assertCurrent();
-        const assigned = await this.#ensureInitialAssignment(worker.id, assertCurrent);
+        const assigned = await this.#ensureInitialAssignment(worker.id, assertCurrent, source === "lead-tool" ? input.leadInput : undefined);
         assertCurrent();
         return { tree: this.#tree(assigned.goalId), worker: assigned };
       } catch (error) {
@@ -1029,6 +1033,7 @@ export class CollaborationGoalManager {
   }
 
   async sendMessage(input: {
+    readonly initialLeadInput?: ExtensionTaskSourceInput;
     readonly operationId: string;
     readonly goalId: string;
     readonly workerId: string;
@@ -1109,6 +1114,9 @@ export class CollaborationGoalManager {
               queueItemId: result.queueItemId,
               updatedAt: this.#now()
             });
+            if (input.initialLeadInput && input.operationId === serviceOperationId(worker.createOperationId, "initial-assignment")) {
+              this.#pluginFollowUps?.().noteWorkerFollowUp(store, input.initialLeadInput, dispatch.id);
+            }
           }
         });
         const dispatch = this.#store.findCollaborationDispatchByOperation(input.operationId);
@@ -1481,6 +1489,7 @@ export class CollaborationGoalManager {
           }
         }
         store.recordWorkerReportDispatch(receipt.queueItemId, input.sourceDispatchId ?? null);
+        if (input.sourceDispatchId) this.#pluginFollowUps?.().admitWorkerFollowUp(store, input.sourceDispatchId, receipt);
       }
     });
     return execution.value;
@@ -1817,7 +1826,7 @@ export class CollaborationGoalManager {
     }
   }
 
-  async #ensureInitialAssignment(workerId: string, assertCaller?: () => void): Promise<CollaborationWorkerRecord> {
+  async #ensureInitialAssignment(workerId: string, assertCaller?: () => void, initialLeadInput?: ExtensionTaskSourceInput): Promise<CollaborationWorkerRecord> {
     assertCaller?.();
     let worker = this.#store.getCollaborationWorker(workerId);
     if (worker.sessionId === undefined || worker.sessionGeneration === undefined || worker.runtimeReleased || [
@@ -1844,6 +1853,7 @@ export class CollaborationGoalManager {
       expectedWorkerRevision: worker.revision,
       expectedSessionGeneration: worker.sessionGeneration,
       ...(assertCaller === undefined ? {} : { assertCurrent: assertCaller }),
+      ...(initialLeadInput && { initialLeadInput }),
       message: assignment
     });
     worker = this.#reconcileWorker(worker.id);
@@ -2548,6 +2558,7 @@ function servicePrompt(text: string, images: PromptInput["images"] = []): Prompt
 }
 
 function createWorkerOperationBody(input: {
+  readonly leadInput?: ExtensionTaskSourceInput;
   readonly expectedProjectFingerprint?: string;
   readonly partner?: SelectedPartner;
   readonly inheritPartnerSpeed?: true;
@@ -2564,7 +2575,7 @@ function createWorkerOperationBody(input: {
   readonly images?: CollaborationImageHandoff;
   readonly signal?: AbortSignal;
 }): unknown {
-  const { signal: _signal, images, ...logical } = input;
+  const { signal: _signal, images, leadInput: _leadInput, ...logical } = input;
   return {
     ...logical,
     ...(images && { initialImageSelection: images.digest }),

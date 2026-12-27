@@ -982,6 +982,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     const images = references && this.#captureImages!(references, context, signal ?? new AbortController().signal);
     const creation = {
       operationId: operationIdValue,
+      ...(context.inputQueueItem && { leadInput: context.inputQueueItem }),
       ...(partner && { partner, ...(input["fast_mode"] === undefined && { inheritPartnerSpeed: true as const }) }),
       ...(signal === undefined ? {} : { signal }),
       goalId: lead.goalId,

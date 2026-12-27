@@ -49,7 +49,8 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
     permissions: options.targets ? [{ id: "runtime-targets", required: false, granted: targetsAllowed }] : [],
     runtime: { ...(options.targets && { targets: true }), tasks: hiddenAllowed ? { hidden: true } : {}, text: { oneshot: true } }, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
   const model = PI_LIKE_PROFILE.models[0]!, route = { backendId: adapter.id, providerId: model.providerId, modelId: model.modelId, fastMode: false };
-  const teams = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
+  const teams: CollaborationGoalManager = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
+    pluginFollowUps: (): ExtensionTasks => tasks,
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
   const projects = new ExtensionProjectPolicies(store);
   const autoTitle = vi.fn<(sessionId: string, prompt: PromptInput) => void>();
@@ -583,6 +584,71 @@ it("opts into draft naming only after the first real plugin input and protects t
   await expect(f.request({ ...cancel, runId: second.runId })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
   expect(f.store.findQueueItemByRunId(task.taskId, second.runId)?.state).toBe("accepted");
 });
+async function activeSource(store: OperationalStore, taskId: string, runId: string) {
+  await vi.waitFor(() => expect(store.findQueueItemByRunId(taskId, runId)?.state).toBe("backend_accepted"));
+  const item = store.findQueueItemByRunId(taskId, runId)!;
+  return { sourceSessionId: taskId, sourceInput: { id: item.id, runId, attemptId: item.attemptId! } };
+}
+it("links plugin replies only to the opening input and only during the original seven-day window", async () => {
+  const f = await fixture();
+  vi.spyOn(f.adapter, "send").mockResolvedValue(undefined);
+  const { taskId, revision } = await f.request({ kind: "create", requestKey: "parent", title: "Main" }) as { taskId: string; revision: string };
+  const send = { kind: "send", taskId, requestKey: "open", text: "Open a helper", expectedRevision: revision };
+  await expect(f.request({ ...send, followUps: false })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...send, sourceInput: { id: "fake" } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const original = await f.request({ ...send, followUps: true }) as { runId: string };
+  expect(original).toMatchObject({ followUps: { tasks: 0 } });
+  const source = await activeSource(f.store, taskId, original.runId);
+  const create = { kind: "create", title: "Opened by this input", requestKey: "opened" };
+  await f.tasks.request({ ...f.owner, ...source, sourceInput: { ...source.sourceInput, attemptId: "stale" } }, { ...create, requestKey: "unrelated" });
+  const child = await f.tasks.request({ ...f.owner, ...source }, create) as { taskId: string; revision: string };
+  expect(await f.tasks.request({ ...f.owner, ...source }, create)).toMatchObject({ taskId: child.taskId });
+  const read = { kind: "getRun", runId: original.runId };
+  const current = await f.request(read) as { followUps: { until: number } };
+  expect(current).toMatchObject({ followUps: { tasks: 1, until: expect.any(Number) } });
+  const invited = await f.request({ ...send, taskId: child.taskId, expectedRevision: child.revision, requestKey: "helper" }) as { runId: string };
+  const sender = { ...f.owner, ...await activeSource(f.store, child.taskId, invited.runId) };
+  const reply = async (key: string) => {
+    const refreshed = await f.request({ kind: "get", taskId }) as { revision: string };
+    return f.tasks.request(sender, { ...send, requestKey: key, text: "Result", expectedRevision: refreshed.revision });
+  };
+  const first = await reply("first") as { runId: string };
+  expect(first).toMatchObject({ followUpOf: original.runId, followUps: { tasks: 0 } });
+  expect(await f.request({ kind: "getRun", runId: first.runId })).toMatchObject({ followUpOf: original.runId });
+  expect(await reply("second")).toMatchObject({ followUpOf: original.runId });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(current.followUps.until + 1);
+  try { expect(await reply("expired")).not.toHaveProperty("followUpOf"); }
+  finally { clock.mockRestore(); }
+  f.disable();
+  await expect(reply("revoked")).rejects.toThrow("Retired source");
+});
+it("keeps a plugin follow-up bound to the exact live IM sender and retires it with the original pairing", async () => {
+  const f = await imFixture(), { request, botId } = f;
+  const lane = { botId, routeKey: "owner-private" }, candidate = { senderId: "user-1", routeKey: lane.routeKey, label: "My chat" };
+  await request({ kind: "setPairingCandidates", candidates: [candidate] });
+  f.configure(true, f.settings().candidates[0]!.candidateId);
+  const ensure = { kind: "ensureLane", ...lane, chatType: "direct", senderId: candidate.senderId, target: "canonical" };
+  const { sessionId: taskId, revision } = await request(ensure) as { sessionId: string; revision: number };
+  vi.spyOn(f.adapter, "send").mockResolvedValue(undefined);
+  const send = { kind: "send", lane, taskId, expectedRevision: revision, text: "Open", relay: { sender: { id: candidate.senderId } } };
+  const { runId } = await request({ ...send, requestKey: "im", followUps: true }) as { runId: string };
+  const child = await f.tasks.request({ ...f.owner, ...await activeSource(f.store, taskId, runId) },
+    { kind: "create", requestKey: "child", title: "New" }) as { taskId: string; revision: string };
+  const invited = await request({ kind: "send", taskId: child.taskId, expectedRevision: child.revision, requestKey: "helper", text: "Find" }) as { runId: string };
+  const owner = { ...f.owner, ...await activeSource(f.store, child.taskId, invited.runId) };
+  const reply = { ...send, requestKey: "result", text: "Done" };
+  await expect(f.tasks.request(owner, { ...reply, relay: { sender: { id: "another" } } })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const result = await f.tasks.request(owner, reply) as { runId: string };
+  expect(result).toMatchObject({ followUpOf: runId });
+  await expect(request({ kind: "getRun", runId: result.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  f.configure(false);
+  await expect(f.tasks.request(owner, { ...reply, requestKey: "after-revocation" })).rejects.toThrow();
+  f.configure(true, f.settings().candidates[0]!.candidateId);
+  const replacement = await request(ensure) as { revision: number };
+  await expect(request({ kind: "getRun", lane, runId: result.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  await expect(f.tasks.request(owner, { ...reply, requestKey: "after-rebinding", expectedRevision: replacement.revision }))
+    .rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+});
 it("keeps a separately admitted child of the same input outside plugin progress, cancellation and history", async () => {
   const f = await fixture();
   const { taskId, revision } = await f.request({ kind: "create", requestKey: "child", title: "Test separate admission" }) as { taskId: string; revision: string };
@@ -829,6 +895,35 @@ it("returns only the plugin's original ended team on explicit history requests",
   expect(await f.request({ ...read, includeArchived: true })).toMatchObject({ goal: { id: goal.id, status: "archived" } });
   f.disable();
   await expect(f.request({ ...read, includeArchived: true })).rejects.toThrow("Retired source");
+});
+it("observes only the originally assigned Worker's report in an opted-in plugin run", async () => {
+  const f = await fixture();
+  f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});
+  const { taskId } = await f.request({ kind: "create", requestKey: "lead", title: "Lead" }) as { taskId: string };
+  const { goal } = await f.request({ kind: "startTeam", taskId }) as ReturnType<CollaborationGoalManager["getTree"]>;
+  const { revision } = await f.request({ kind: "get", taskId }) as { revision: string };
+  vi.spyOn(f.adapter, "send").mockResolvedValue(undefined);
+  const { runId } = await f.request({ kind: "send", taskId, requestKey: "lead", expectedRevision: revision, text: "Open", followUps: true }) as { runId: string };
+  const { sourceInput } = await activeSource(f.store, taskId, runId);
+  const { worker, tree } = await f.teams.createWorker({ operationId: "plugin-lead-worker", goalId: goal.id, callerLeadSessionId: taskId,
+    expectedGoalRevision: goal.revision, leadInput: sourceInput, label: "Reader", role: "Read", assignment: "Read the task directory.",
+    route: { ...f.route, targetId: f.store.getSession(taskId).descriptor.targetId, permissionMode: "auto", planMode: false } }, () => {}, "lead-tool");
+  expect(await f.request({ kind: "getRun", runId })).toMatchObject({ followUps: { tasks: 1 } });
+  const dispatch = tree.queue[0]!.dispatch;
+  await activeSource(f.store, worker.sessionId!, f.store.getQueueItem(dispatch.queueItemId!).runId);
+  const report = (operationId: string, sourceDispatchId?: string) => {
+    const current = f.store.getCollaborationWorker(worker.id);
+    return f.teams.sendWorkerReport({ operationId, workerId: worker.id, callerWorkerSessionId: worker.sessionId!,
+      expectedWorkerRevision: current.revision, expectedWorkerSessionGeneration: current.sessionGeneration!, message: "Done", sourceDispatchId });
+  };
+  const other = report("worker-other");
+  await expect(f.request({ kind: "getRun", runId: other.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  const result = report("worker-report", dispatch.id);
+  expect(await f.request({ kind: "getRun", runId: result.runId })).toMatchObject({ followUpOf: runId, followUps: { tasks: 0 } });
+  const queue = f.store.getQueueItem(result.queueItemId);
+  f.tasks.assertQueueCurrent(queue);
+  f.tasks.updatePreferences(f.extensionId, f.tasks.preferences(f.extensionId).revision, { model: f.route, permissionMode: "ask" }, () => {});
+  expect(() => f.tasks.assertQueueCurrent(queue)).toThrow("authority changed");
 });
 it("supports an unplanned team within its approved task root and refuses an unrelated trusted target", async () => {
   const f = await fixture(); f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});
