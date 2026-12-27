@@ -12,6 +12,7 @@ import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import { validModelPage, validModelQuery, validNewTask } from "./task-control-models.js";
+import { validHandoffReceipt } from "./session-helper-worktree.js";
 import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
 import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
 
@@ -66,6 +67,7 @@ const errors = {
   REQUEST_CONFLICT: "This UUID belongs to a different fork request.",
   FORK_FAILED: "The original fork failed.",
   MODEL_UNAVAILABLE: "The selected model is unavailable on the task computer.",
+  WORKTREE_UNAVAILABLE: "The requested checkout could not be created on the task computer.",
   FORK_UNSUPPORTED_HISTORY: "Choose a settled native message or an explicit handoff model.",
   TASK_BUSY: "The remote task still has active or queued work.",
   CHECKPOINT_UNAVAILABLE: "The task computer could not confirm a complete workspace checkpoint.",
@@ -90,6 +92,7 @@ function failure(code: Failure) {
     case Failure.REQUEST_CONFLICT: return new TaskControlError("REQUEST_CONFLICT");
     case Failure.FORK_FAILED: return new TaskControlError("FORK_FAILED");
     case Failure.MODEL_UNAVAILABLE: return new TaskControlError("MODEL_UNAVAILABLE");
+    case Failure.WORKTREE_UNAVAILABLE: return new TaskControlError("WORKTREE_UNAVAILABLE");
     case Failure.FORK_UNSUPPORTED_HISTORY: return new TaskControlError("FORK_UNSUPPORTED_HISTORY");
     case Failure.TASK_BUSY: return new TaskControlError("TASK_BUSY");
     case Failure.CHECKPOINT_UNAVAILABLE: return new TaskControlError("CHECKPOINT_UNAVAILABLE");
@@ -165,6 +168,7 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
       && !admission.queued && admission.lastUserSendAtMs === undefined && identifier(providerId, 256) && identifier(modelId, 256)
       && (!route || route.backendId === admission.backendId && route.providerId === providerId && route.modelId === modelId)
       && (worktreePath === undefined ? !task.useWorktree : task.useWorktree && identifier(worktreePath, 4096))
+      && validHandoffReceipt(task, result.value)
       && (effort === undefined || identifier(effort, 64)) && (speed.case === "fastMode" || speed.case === "ultrafast" && speed.value);
   }
   if (request.change.case === "readRuntime" || request.change.case === "setRuntime") {

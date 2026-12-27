@@ -179,6 +179,7 @@ export interface TargetWorktreeProbe {
 }
 
 export interface AcquireSessionWorktreeInput extends WorktreeCallOptions {
+  readonly handoffBase?: true;
   readonly sessionId: string;
   readonly target: TargetDescriptor;
   readonly onDemand?: boolean;
@@ -580,6 +581,7 @@ export class SessionWorktreeCoordinator {
       throw new SessionWorktreeCoordinatorError("REPOSITORY_UNSAFE");
     }
     const result = await this.#pool.acquire({
+      ...(input.handoffBase && { handoffBase: true }),
       ...(input.onDemand && { onDemand: true }),
       ...(input.sparseProfile && { sparseProfile: input.sparseProfile }),
       sessionId: input.sessionId,

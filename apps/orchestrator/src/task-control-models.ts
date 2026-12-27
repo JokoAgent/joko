@@ -5,6 +5,7 @@ import { MODEL_REASONING_EFFORTS, TaskControlPeerModelChoiceSchema, TaskControlP
 import type { OperationalStore } from "@joko/store";
 import { helperModelLabel, usableModelKey, type HelperModelCatalog } from "./session-helper-models.js";
 import type { HelperModelFacts } from "./session-helper-model-directory.js";
+import { validHandoffBase } from "./session-helper-worktree.js";
 
 const engines = ["pi", "codex", "claude-code", "acp"];
 const pageSize = 16;
@@ -15,7 +16,7 @@ const validDirect = (route: TaskControlPeerDirectModel) => !route.$unknown?.leng
 export function validNewTask(task: TaskControlPeerNewTask) {
   const { selection, speed } = task;
   return !task.$unknown?.length && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(task.nonce)
-    && (task.workingDirectory === "" ? !task.useWorktree : safeText(task.workingDirectory, 4096))
+    && validHandoffBase(task) && (task.workingDirectory === "" ? !task.useWorktree : safeText(task.workingDirectory, 4096))
     && (task.title === undefined || safeText(task.title, 120))
     && (selection.case === "direct" ? validDirect(selection.value)
       : selection.case === "groupId" ? usableModelKey(selection.value) : true)

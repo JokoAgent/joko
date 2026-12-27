@@ -123,9 +123,27 @@ it("fences model pages and new task delivery against another source or an invali
   reply("original");
   await expect(send()).resolves.toMatchObject({ admission: { sessionId: "new", queueItemId: "item" } });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(5);
+  const branch = (useWorktree = true) => remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, {
+    task: { ...task, useWorktree, worktreeSource: { case: "baseRef", value: "origin/release" } }, delivery
+  }));
+  await expect(branch(false)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(5);
+  await expect(branch()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  const checkout = (worktreeBaseRef: string, worktreeBaseFetched?: boolean) => f.response.mockImplementation(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original,
+      result: { case: "created", value: { admission: { sessionId: "new", backendId: "pi", queueItemId: "item" },
+        providerId: "original", modelId: "selected", speed: { case: "fastMode", value: false },
+        worktreePath: "/checkout", worktreeBaseRef, ...(worktreeBaseFetched !== undefined && { worktreeBaseFetched }) } }
+    })));
+  checkout("refs/remotes/origin/other", true);
+  await expect(branch()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  checkout("refs/remotes/origin/release");
+  await expect(branch()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  checkout("refs/remotes/origin/release", false);
+  await expect(branch()).resolves.toMatchObject({ worktreeBaseRef: "refs/remotes/origin/release", worktreeBaseFetched: false });
   f.revoke();
   await expect(send()).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
-  expect(f.methods.dispatch).toHaveBeenCalledTimes(5);
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(9);
 });
 
 it("accepts exactly one prepared reply from the original authenticated agent, task, queue and route", async () => {

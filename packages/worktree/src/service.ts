@@ -503,7 +503,8 @@ export class EphemeralWorktreeService {
         detection,
         accepted.sourceRef,
         accepted.refreshRemote === true,
-        control
+        control,
+        accepted.handoffBase
       );
 
       const sparseProfile = accepted.sparseProfile ?? await inheritedSparseSelection(detection.repositoryRoot, control);
@@ -2887,7 +2888,7 @@ async function defaultIncludesArchivedContent(
 }
 
 function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
-  if (!isRecord(value) || hasUnsupportedKeys(value, ["sessionId", "cwd", "sourceRef", "refreshRemote", "sparseProfile", "onDemand"])) {
+  if (!isRecord(value) || hasUnsupportedKeys(value, ["sessionId", "cwd", "sourceRef", "refreshRemote", "sparseProfile", "onDemand", "handoffBase"])) {
     throw invalidArgument("request", "The worktree acquisition request is invalid.");
   }
   const sessionId = validateSessionId(value["sessionId"]);
@@ -2897,6 +2898,9 @@ function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
   }
   if (value["refreshRemote"] !== undefined && typeof value["refreshRemote"] !== "boolean") {
     throw invalidArgument("refreshRemote", "refreshRemote must be a boolean.");
+  }
+  if (value["handoffBase"] !== undefined && (value["handoffBase"] !== true || value["refreshRemote"] !== true)) {
+    throw invalidArgument("handoffBase", "A handoff must request the current remote base.");
   }
   if (value["onDemand"] !== undefined && typeof value["onDemand"] !== "boolean") {
     throw invalidArgument("onDemand", "onDemand must be a boolean.");
@@ -2908,6 +2912,7 @@ function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {
   return {
     sessionId,
     cwd: value["cwd"],
+    ...(value["handoffBase"] === true && { handoffBase: true as const }),
     ...(value["onDemand"] === true && { onDemand: true }),
     ...(sparseProfile && { sparseProfile: Object.freeze({ ...sparseProfile }) }),
     ...(value["sourceRef"] === undefined ? {} : { sourceRef: value["sourceRef"] }),

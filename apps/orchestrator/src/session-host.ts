@@ -216,6 +216,7 @@ import {
   consumeWorktreeMergedRefreshNotice,
   releaseUndispatchedWorktreeMergedRefreshNotice,
   SCHEDULED_WORKTREE_OWNER_SETTING_KEY,
+  SessionWorktreeCoordinatorError,
   type SessionWorktreeCoordinator
 } from "./session-worktree-coordinator.js";
 import { sameSparseProfile } from "@joko/worktree";
@@ -17047,7 +17048,20 @@ export class SessionHost {
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
             ...(onDemand && { onDemand: true }),
             ...(input.worktree.sparseProfile && { sparseProfile: input.worktree.sparseProfile }),
+            ...("serviceKind" in input && input.serviceKind === "session_handoff" && input.worktree.refreshRemote
+              && { handoffBase: true as const }),
             refreshRemote: input.worktree.refreshRemote
+          }).catch((error: unknown) => {
+            if (!("serviceKind" in input) || input.serviceKind !== "session_handoff"
+              || !(error instanceof SessionWorktreeCoordinatorError)) throw error;
+            // Record the failed acquisition before creating a native task.
+            // A later failure after admission must still be reported as unknown.
+            throw new JokoError({
+              code: "WORKTREE_UNAVAILABLE", phase: "worktree",
+              message: "The selected project could not provide the requested checkout.",
+              retryable: false, stateMayHaveChanged: true,
+              recovery: "Check the selected repository and branch on the task computer."
+            }, { cause: error });
           });
       if (forkWorktree && !sessionWorktree) throw new StoreError("The history fork could not preserve the source worktree.");
       if (sessionWorktree !== undefined) acquiredWorktree = { sessionId, binding: sessionWorktree };

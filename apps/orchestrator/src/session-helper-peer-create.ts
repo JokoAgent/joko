@@ -121,7 +121,8 @@ export function reviewPeerCreation(store: OperationalStore, services: PeerCreati
       assertServiceScope();
       created = await host.createServiceSession({
         operationId, serviceKind: "session_handoff", targetId, title, permissionMode: "ask", planMode: false, ...model,
-        ...(task.useWorktree && { worktree: { refreshRemote: false } }), assertServiceScope
+        ...(task.useWorktree && { worktree: { refreshRemote: !!task.worktreeSource.case,
+          ...(task.worktreeSource.case === "baseRef" && { sourceRef: task.worktreeSource.value }) } }), assertServiceScope
       });
     } catch (error) {
       await dialogue?.discard();

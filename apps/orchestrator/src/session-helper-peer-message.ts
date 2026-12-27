@@ -9,6 +9,7 @@ import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-au
 import { SessionHelperError } from "./session-helper-error.js";
 import { peerReviews } from "./session-helper-peer-review.js";
 import { peerCreationIdentity, reviewPeerCreation, type PeerCreationServices } from "./session-helper-peer-create.js";
+import { baseResult, handoffBaseReceipt } from "./session-helper-worktree.js";
 import type { EnqueueResult, SessionHost } from "./session-host.js";
 import { captureTaskReply, supportsTaskReply, type issueTaskReply } from "./task-reply.js";
 import { TaskControlError, type CaptureTaskControl, type PeerTaskOrigin } from "./task-control-peer.js";
@@ -77,6 +78,7 @@ export async function receivePeerMessage(store: OperationalStore,
   return { case: "created" as const, value: create(TaskControlPeerCreatedSchema, {
     admission: value, providerId: task.providerId ?? "", modelId: task.modelId ?? "",
     ...(task.effort && { effort: task.effort }), ...(task.worktree && { worktreePath: task.worktree.path }),
+    ...(task.worktree && creation.task.worktreeSource.case && baseResult(task.worktree)),
     speed: task.fastMode === "ultrafast" ? { case: "ultrafast", value: true } : { case: "fastMode", value: task.fastMode }
   }) };
 }
@@ -166,7 +168,7 @@ export async function sendPeerMessage(store: OperationalStore, control: CaptureT
       ...(created && { provider_device_id: "local", model: created.modelId, provider_id: created.providerId,
         ...(task?.selection.case === "groupId" && { model_group: task.selection.value }),
         fast_mode: created.speed.case === "ultrafast" ? "ultrafast" : created.speed.value, effort: created.effort,
-        worktree_path: created.worktreePath ?? null }),
+        worktree_path: created.worktreePath ?? null, ...handoffBaseReceipt(created) }),
       target_last_user_send_at: result.lastUserSendAtMs === undefined ? null : new Date(Number(result.lastUserSendAtMs)).toISOString(),
       ...(ticket ? { reply_access: "one_reply" } : {
         ...(block && { reply_access: block === "remote_control" ? "remote_control_off" : "controller_revoked" }),

@@ -314,15 +314,25 @@ test("paired task selection is typed, keeps earlier delivery tags and never forw
   assert.equal(field(receipt, "created").number, 14);
   assert.deepEqual(fieldNames(contract.TaskControlPeerCreateSchema), new Set(["task", "delivery"]));
   assert.deepEqual(fieldNames(contract.TaskControlPeerNewTaskSchema), new Set([
-    "nonce", "working_directory", "title", "use_worktree", "direct", "group_id", "effort", "fast_mode", "ultrafast"
+    "nonce", "working_directory", "title", "use_worktree", "direct", "group_id", "effort", "fast_mode", "ultrafast",
+    "base_ref", "preferred_base"
   ]));
+  assert.equal(field(contract.TaskControlPeerNewTaskSchema, "base_ref").number, 10);
+  assert.equal(field(contract.TaskControlPeerCreatedSchema, "worktree_base_ref").number, 8);
+  assert.equal(field(contract.TaskControlPeerCreatedSchema, "worktree_base_fetched").number, 9);
+  assert.equal(contract.TaskControlPeerFailure.WORKTREE_UNAVAILABLE, 16);
   const message = create(request, { requestId: "request", sessionId: "new", change: { case: "createTask", value: {
-    task: { nonce: "owner", workingDirectory: "/project", selection: { case: "direct", value: {
+    task: { nonce: "owner", workingDirectory: "/project", useWorktree: true,
+      worktreeSource: { case: "baseRef", value: "origin/release" }, selection: { case: "direct", value: {
       backendId: "backend", providerId: "provider", modelId: "model"
     } }, speed: { case: "fastMode", value: false } },
     delivery: { ownerScope: "scope", senderSessionId: "sender", messageDigest: "digest", action: { case: "prepare", value: true } }
   } } });
   assert.deepEqual(fromBinary(request, toBinary(request, message)), message);
+  const task = create(contract.TaskControlPeerCreatedSchema, {
+    worktreePath: "/checkout", worktreeBaseRef: "refs/remotes/origin/release", worktreeBaseFetched: false
+  });
+  assert.deepEqual(fromBinary(contract.TaskControlPeerCreatedSchema, toBinary(contract.TaskControlPeerCreatedSchema, task)), task);
 });
 
 test("device-peer contracts fence exact authority and keep workspace locations disjoint", () => {

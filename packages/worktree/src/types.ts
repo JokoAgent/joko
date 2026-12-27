@@ -111,6 +111,8 @@ export interface WorktreeAcquireRequest {
   readonly sourceRef?: string;
   /** Refresh the selected remote tracking branch, or try the remote default when no source was selected. */
   readonly refreshRemote?: boolean;
+  /** Resolve a handoff's branch on this computer and report an offline tracking copy explicitly. */
+  readonly handoffBase?: true;
 }
 
 /** Create a distinct lease from the exact current state of another managed

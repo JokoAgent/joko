@@ -1854,6 +1854,11 @@ describe("SessionHelperToolBridgeProvider", () => {
 
   it("creates a visible Backend task with inherited execution settings and fails closed for mismatched Backends, unknown roots, or Worktree errors", async () => {
     const { store, provider, hostState, roots } = fixture();
+    expect(errorData(await callNested(provider, "send_to_session", { message: "no checkout", base_ref: "origin/topic" })))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(errorData(await callNested(provider, "send_to_session", { message: "invalid", use_worktree: true, base_ref: "--invalid" })))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
     const created = resultData(await callNested(provider, "send_to_session", {
       message: "Implement the fix\nwith tests",
       title: "  Issue   42  ",
@@ -1862,6 +1867,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       effort: "xhigh",
       fast: false,
       use_worktree: true,
+      base_ref: " origin/release/2.x ",
       agent_kind: "backend-a"
     })) as Record<string, unknown>;
     const createdId = String(created["target_session_id"]);
@@ -1893,7 +1899,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(hostState.createServiceSession).toHaveBeenCalledWith(expect.objectContaining({
       serviceKind: "session_handoff",
       targetId: "target-b",
-      worktree: { refreshRemote: false }
+      worktree: { refreshRemote: true, sourceRef: "origin/release/2.x" }
     }));
 
     expect(errorData(await callNested(provider, "send_to_session", {
@@ -1934,6 +1940,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       use_worktree: true
     }))).toMatchObject({ errorCode: "WORKTREE_UNAVAILABLE" });
     expect(store.listQueueItems()).toHaveLength(beforeQueues);
+    expect(hostState.createServiceSession).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: { refreshRemote: true } }));
   });
 
   it("returns selected schemas for invalid calls and never accepts unknown nested tools", async () => {

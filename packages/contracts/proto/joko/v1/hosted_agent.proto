@@ -142,6 +142,7 @@ message TaskControlPeerModelPage {
 // registry. The original delivery token binds the complete selection.
 message TaskControlPeerNewTask {
   string nonce = 1;
+  // Empty selects a fresh dialogue owned by the task computer.
   string working_directory = 2;
   optional string title = 3;
   bool use_worktree = 4;
@@ -153,6 +154,12 @@ message TaskControlPeerNewTask {
   oneof speed {
     bool fast_mode = 8;
     bool ultrafast = 9;
+  }
+  // Absent on legacy requests. Both alternatives request the actual checkout
+  // base in the receipt. An explicit ref must never fall back to another ref.
+  oneof worktree_source {
+    string base_ref = 10;
+    bool preferred_base = 11;
   }
 }
 
@@ -171,6 +178,9 @@ message TaskControlPeerCreated {
     bool ultrafast = 6;
   }
   optional string worktree_path = 7;
+  optional string worktree_base_ref = 8;
+  // Omitted for a local branch or commit.
+  optional bool worktree_base_fetched = 9;
 }
 
 // The transport request ID is fresh for each lookup. The fork ID and the
@@ -357,6 +367,7 @@ enum TaskControlPeerFailure {
   TASK_CONTROL_PEER_FAILURE_REWIND_INCOMPLETE = 13;
   TASK_CONTROL_PEER_FAILURE_RUNTIME_CONFLICT = 14;
   TASK_CONTROL_PEER_FAILURE_ROUTE_UNAVAILABLE = 15;
+  TASK_CONTROL_PEER_FAILURE_WORKTREE_UNAVAILABLE = 16;
 }
 
 // DevicePeer-only owner view. There is no script body, arbitrary method

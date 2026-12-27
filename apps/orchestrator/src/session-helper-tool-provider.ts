@@ -58,6 +58,7 @@ import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
 import type { PeerDialogues } from "./session-helper-peer-dialogue.js";
+import { baseResult, handoffBase, handoffBaseReceipt, worktreeFailed } from "./session-helper-worktree.js";
 import { peerModelPage, remoteCreateOptions, remoteModelDirectory } from "./task-control-models.js";
 import { taskReplyAddress, tryTaskReply } from "./task-reply.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
@@ -834,6 +835,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       message: { type: "string", minLength: 1, maxLength: MAXIMUM_MESSAGE_LENGTH },
       title: { type: "string", minLength: 1, maxLength: 120 },
       use_worktree: { type: "boolean" },
+      base_ref: { type: "string", minLength: 1, maxLength: 1024,
+        description: "With use_worktree only. Use a local branch, commit or remote/branch. Check worktree_warning for a stale remote copy." },
       working_dir: { type: "string", minLength: 1, maxLength: 4_096 },
       agent_kind: {
         type: "string",
@@ -2991,6 +2994,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           });
         } catch (error) {
           if (delivery.action.case === "deliver" && this.#store.findSession(id)) return reject(PeerFailure.RESULT_UNKNOWN);
+          if (task.useWorktree && worktreeFailed(error)) return reject(PeerFailure.WORKTREE_UNAVAILABLE);
           throw error;
         }
       }
@@ -4460,6 +4464,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       "message",
       "title",
       "use_worktree",
+      "base_ref",
       "working_dir",
       "agent_kind",
       "model",
@@ -4505,6 +4510,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const agentKind = optionalAgentKind(input["agent_kind"]);
     const host = this.#requireHost();
     const location = modelLocation(input);
+    const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
+    const baseRef = targetSessionId === undefined ? handoffBase(input["base_ref"], useWorktree) : undefined;
     const providerId = optionalText(input["provider_id"], "provider_id", 256);
     const modelGroup = optionalText(input["model_group"], "model_group", 256);
     if (modelGroup && ["agent_kind", "provider_id", "model", "effort", "fast", "provider_device_id"].some(key => input[key] !== undefined)) {
@@ -4515,7 +4522,6 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a route to that computer.");
       }
       const directory = optionalText(input["working_dir"], "working_dir", 4096);
-      const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
       if (!directory && useWorktree) throw new SessionHelperError("INVALID_ARGS", "Choose a project for a worktree.");
       const modelId = optionalText(input["model"], "model", 256);
       if ((providerId || agentKind || modelId) && !(providerId && agentKind && modelId)) {
@@ -4526,6 +4532,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const fast = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast");
       const task = create(TaskControlPeerNewTaskSchema, {
         nonce: randomUUID(), workingDirectory: directory ?? "", useWorktree,
+        ...(useWorktree && { worktreeSource: baseRef ? { case: "baseRef" as const, value: baseRef }
+          : { case: "preferredBase" as const, value: true } }),
         ...(title && { title: normalizeTitle(title) }), ...(effort && { effort }),
         ...(modelGroup ? { selection: { case: "groupId" as const, value: modelGroup } }
           : providerId && agentKind && modelId ? { selection: { case: "direct" as const, value: { backendId: agentKind, providerId, modelId } } } : {}),
@@ -4608,7 +4616,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const modelId = selectedModel ?? (inherit ? caller.modelId : undefined);
     const effort = optionalEffort(input["effort"]) ?? (inherit ? caller.effort : undefined);
     const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast") ?? (inherit ? caller.fastMode : false);
-    const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
+    const sourceRef = baseRef ?? (useWorktree && !workingDir && caller.worktree ? "refs/heads/" + caller.worktree.branch : undefined);
     const assistant = context.inputQueueItem && this.#captureAssistantHandoff?.(caller.id, context.inputQueueItem.runId);
     let assertServiceScope = assistant?.assertCurrent;
     let explicitModelSourceKey: string | undefined;
@@ -4648,6 +4656,21 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       };
       assertServiceScope();
     }
+    if (useWorktree) {
+      const original = assertServiceScope;
+      assertServiceScope = () => {
+        signal?.throwIfAborted();
+        context.assertCurrent?.();
+        original?.();
+        const latest = this.#requireCaller(context);
+        if (this.#host() !== host || !this.#canSendTaskMessage(latest, undefined)
+          || latest.permissionMode !== caller.permissionMode || latest.planMode !== caller.planMode
+          || latest.worktree?.leaseId !== caller.worktree?.leaseId || latest.worktree?.branch !== caller.worktree?.branch) {
+          throw new SessionHelperError("PRECONDITION_FAILED", "The originating task changed before worktree creation.");
+        }
+      };
+      assertServiceScope();
+    }
     const created = await host.createServiceSession({
       operationId: randomUUID(),
       serviceKind: "session_handoff",
@@ -4663,7 +4686,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       fastMode,
       permissionMode: sameBackend ? caller.permissionMode : "ask",
       planMode: sameBackend || providerId || modelGroup ? caller.planMode : false,
-      ...(useWorktree ? { worktree: { refreshRemote: false } } : {})
+      ...(useWorktree ? { worktree: { refreshRemote: true, ...(sourceRef && { sourceRef }) } } : {})
     });
     const session = this.#store.getSession(created.value.sessionId).descriptor;
     assertServiceScope?.();
@@ -4690,6 +4713,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       target_last_user_send_at: null,
       queued_message_id: queued.value.queueItemId,
       worktree_path: session.worktree?.path ?? null,
+      ...(session.worktree && handoffBaseReceipt(baseResult(session.worktree))),
       ...(session.modelId === undefined ? {} : { model: session.modelId }),
       ...(session.effort === undefined ? {} : { effort: session.effort }),
       fast_mode: session.fastMode,
@@ -4778,6 +4802,7 @@ function classifyError(error: unknown): {
   if (error instanceof SessionHelperError) {
     return { code: error.code, message: error.message, ...(error.details === undefined ? {} : { details: error.details }) };
   }
+  if (worktreeFailed(error)) return { code: "WORKTREE_UNAVAILABLE", message: "The requested worktree could not be created." };
   if (error instanceof NotFoundError) return { code: "NOT_FOUND", message: "The referenced task or queue item does not exist." };
   if (error instanceof RevisionConflictError) return { code: "PRECONDITION_FAILED", message: "Durable task state changed concurrently; read it again and retry." };
   if (error instanceof InvalidStateTransitionError) return { code: "MESSAGE_CONSUMING", message: "The queued message is already being consumed or is terminal." };

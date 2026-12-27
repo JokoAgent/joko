@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { create } from "@bufbuild/protobuf";
 import { PiBackendAdapter } from "@joko/adapter-pi";
@@ -629,7 +631,7 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
-it.each(["project", "dialogue"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {
+it.each(["project", "dialogue", "worktree"])("discovers a remote Pi model and creates one task in the selected computer's %s", { timeout: 150_000 }, async mode => {
   type Choice = { select: Record<string, string> };
   const replies: { ok: boolean; data?: { choices?: Choice[]; tool?: { create_options?: { choices?: Choice[] } };
     target_session_id?: string; queued_message_id?: string } }[] = [];
@@ -644,8 +646,9 @@ it.each(["project", "dialogue"])("discovers a remote Pi model and creates one ta
       if (replies.length === 1) return tool("list_available_models", { device, query: REAL_PI_MODEL_ID, agent: "pi" });
       const selected = replies[1]?.data?.choices?.find(row => row.select["provider_id"] === REAL_PI_PROVIDER_ID
         && row.select["model"] === REAL_PI_MODEL_ID)?.select;
-      if (selected && replies.length < 4) return tool("send_to_session", { ...selected,
-        ...(replies.length === 2 ? { working_dir: sourceRoot } : mode === "project" ? { working_dir } : {}),
+      if (selected && replies.length < (mode === "worktree" ? 5 : 4)) return tool("send_to_session", { ...selected,
+        ...(replies.length === 2 ? { working_dir: sourceRoot } : mode === "dialogue" ? {} : { working_dir }),
+        ...(mode === "worktree" && replies.length >= 3 && { use_worktree: true, base_ref: replies.length === 3 ? "origin/absent" : "origin/release" }),
         title: "Remote review", message });
       return { kind: "text", text: "Check the remote receipt." };
     } });
@@ -663,6 +666,16 @@ it.each(["project", "dialogue"])("discovers a remote Pi model and creates one ta
       sourceRoot = local.application.store.getTarget("workspace-real-pi").descriptor.workspaceRoot;
       working_dir = store.getTarget("workspace-real-pi").descriptor.workspaceRoot;
       expect(sourceRoot).not.toBe(working_dir);
+      const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", args, { cwd, windowsHide: true })).stdout.trim();
+      let base = "";
+      if (mode === "worktree") {
+        await git(working_dir, "init", "-b", "main");
+        await git(working_dir, "-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "--allow-empty", "-m", "release");
+        base = await git(working_dir, "rev-parse", "HEAD");
+        await git(working_dir, "remote", "add", "origin", join(target.rootDirectory, "offline.git"));
+        await git(working_dir, "update-ref", "refs/remotes/origin/release", base);
+        await git(working_dir, "-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "--allow-empty", "-m", "after release");
+      }
       await runHistoryPrompt(owner, caller, "Find the model on the other computer and send one task to its " + mode + ".");
       const select = { device, agent_kind: "pi", provider_device_id: "local", provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID };
       expect(replies[0], JSON.stringify(replies[0])).toMatchObject({ ok: true, data: { tool: { create_options: {
@@ -671,15 +684,25 @@ it.each(["project", "dialogue"])("discovers a remote Pi model and creates one ta
       expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { choices: expect.arrayContaining([expect.objectContaining({ select })]) } });
       expect(JSON.stringify(replies.slice(0, 2))).not.toContain(working_dir);
       expect(replies[2]).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
-      expect(replies[3], JSON.stringify(replies[3])).toMatchObject({ ok: true, data: { target_device_id: device, agent_kind: "pi", wake_kind: "created",
+      if (mode === "worktree") expect(replies[3], JSON.stringify(replies[3])).toMatchObject({ ok: false, errorCode: "WORKTREE_UNAVAILABLE" });
+      const receipt = replies[mode === "worktree" ? 4 : 3];
+      expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, data: { target_device_id: device, agent_kind: "pi", wake_kind: "created",
         reply_access: "remote_control_off", model: REAL_PI_MODEL_ID, provider_id: REAL_PI_PROVIDER_ID } });
-      const qualified = replies[3]!.data!.target_session_id!;
+      const qualified = receipt!.data!.target_session_id!;
       expect(qualified.startsWith(device + "::session-")).toBe(true);
       const id = qualified.slice(device.length + 2);
       expect(local.application.store.findSession(id)).toBeUndefined();
       const session = store.getSession(id).descriptor;
       expect(session).toMatchObject({ title: "Remote review", permissionMode: "ask" });
-      if (mode === "project") expect(session.targetId).toBe("workspace-real-pi");
+      if (mode === "worktree") {
+        expect(session.targetId).toBe("workspace-real-pi");
+        expect(session.worktree).toMatchObject({ sourceRef: "refs/remotes/origin/release", sourceCommit: base, sourceRefreshed: false });
+        expect(receipt!.data).toMatchObject({ worktree_path: session.worktree!.path, worktree_base_ref: session.worktree!.sourceRef,
+          worktree_base_fetched: false, worktree_warning: expect.stringContaining("local copy") });
+        expect(await git(session.worktree!.path, "rev-parse", "HEAD")).toBe(base);
+        expect(await git(working_dir, "rev-parse", "HEAD")).not.toBe(base);
+        expect(store.listSessions({ targetId: "workspace-real-pi" }).filter(row => row.descriptor.title === "Remote review")).toHaveLength(1);
+      } else if (mode === "project") expect(session.targetId).toBe("workspace-real-pi");
       else {
         const dialogue = store.getTarget(session.targetId).descriptor;
         const root = join(await realpath(target.application.config.dataDirectory), "managed-workspaces", dialogue.id);
@@ -691,7 +714,7 @@ it.each(["project", "dialogue"])("discovers a remote Pi model and creates one ta
       await waitFor(async () => store.listRuns({ sessionId: id }), rows => rows[0]?.descriptor.state === "completed", "the new paired Pi task", 35_000);
       expect(store.listQueueItems({ sessionId: id })).toHaveLength(1);
       const [item] = store.listQueueItems({ sessionId: id });
-      expect(item!.id).toBe(replies[3]!.data!.queued_message_id);
+      expect(item!.id).toBe(receipt!.data!.queued_message_id);
       expect(item!.body.text).toBe(message);
       expect(target.application.sessionHost.isOwnerRunInput(item!)).toBe(false);
       expect(store.getOperation(item!.operationId).body).toMatchObject({

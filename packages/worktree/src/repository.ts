@@ -76,11 +76,27 @@ export async function resolveWorktreeSource(
   detection: WorktreeCwdDetection,
   sourceRef: string | undefined,
   refreshRemote: boolean,
-  control: WorktreeOperationControl
+  control: WorktreeOperationControl,
+  handoffBase = false
 ): Promise<WorktreeSourceResolution> {
   if (sourceRef !== undefined) {
-    const accepted = validateSourceRef(sourceRef);
     const root = detection.repositoryRoot;
+    let accepted = validateSourceRef(sourceRef);
+    if (handoffBase && accepted !== "HEAD" && !/^[0-9a-f]{7,64}$/iu.test(accepted)) {
+      if (!accepted.startsWith("refs/")) {
+        const remote = (await listRemotes(root, control)).some(name => accepted.startsWith(name + "/"));
+        accepted = (remote ? REMOTE_REF_PREFIX : "refs/heads/") + accepted;
+      }
+      if ((!accepted.startsWith("refs/heads/") && !accepted.startsWith(REMOTE_REF_PREFIX))
+        || accepted.length > MAXIMUM_WORKTREE_SOURCE_REF_CHARACTERS
+        || await optionalGit(["check-ref-format", accepted], root, control) === null) {
+        throw new WorktreeServiceError("INVALID_ARGUMENT", "Choose a branch or commit as the handoff base.");
+      }
+      if (accepted.startsWith(REMOTE_REF_PREFIX)) {
+        if (accepted.endsWith("/HEAD")) throw new WorktreeServiceError("INVALID_ARGUMENT", "Choose a specific tracking branch.");
+        return refreshSelectedRemoteSource(root, accepted, control, true);
+      }
+    }
     const commit = await resolveCommit(root, accepted, control);
     if (commit === null) {
       throw new WorktreeServiceError("SOURCE_NOT_FOUND", "The requested source ref does not resolve to a commit.");
@@ -206,8 +222,10 @@ export async function resolveWorktreeSource(
   });
 }
 
-async function refreshSelectedRemoteSource(root: string, ref: string, control: WorktreeOperationControl): Promise<WorktreeSourceResolution> {
-  if (await optionalGit(["show-ref", "--verify", "--hash", ref], root, control) === null) {
+async function refreshSelectedRemoteSource(root: string, ref: string, control: WorktreeOperationControl,
+  handoffBase = false): Promise<WorktreeSourceResolution> {
+  const cached = await optionalGit(["show-ref", "--verify", "--hash", ref], root, control);
+  if (cached === null && !handoffBase) {
     throw new WorktreeServiceError("SOURCE_NOT_FOUND", "The selected tracking ref no longer exists.");
   }
   if (await optionalGit(["symbolic-ref", "--quiet", ref], root, control) !== null) {
@@ -235,9 +253,21 @@ async function refreshSelectedRemoteSource(root: string, ref: string, control: W
   await runGit(["check-ref-format", source!], root, control);
   // A selected source refresh owns just this tracking ref, even when the
   // configured remote would also update or prune other refs.
-  await runGit(["fetch", "--quiet", "--no-tags", "--no-prune", "--no-prune-tags", "--recurse-submodules=no",
-    "--no-write-fetch-head", "--refmap=", "--", remote, `+${source}:${ref}`], root, control,
-  { timeoutCapMs: REMOTE_REFRESH_STEP_MS, environment: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" } });
+  try {
+    await runGit(["fetch", "--quiet", "--no-tags", "--no-prune", "--no-prune-tags", "--recurse-submodules=no",
+      "--no-write-fetch-head", "--refmap=", "--", remote, `+${source}:${ref}`], root, control,
+    { timeoutCapMs: REMOTE_REFRESH_STEP_MS, environment: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" } });
+  } catch (error) {
+    if (!handoffBase || !(error instanceof GitCommandError) && !(isWorktreeServiceError(error) && error.code === "OPERATION_TIMEOUT")) throw error;
+    // The fetch can hit its own cap. Never reuse a ref after the enclosing
+    // operation expired, was revoked, or observed a different local copy.
+    control.check();
+    if (!cached || await optionalGit(["symbolic-ref", "--quiet", ref], root, control) !== null
+      || await resolveCommit(root, ref, control) !== cached) {
+      throw new WorktreeServiceError("SOURCE_NOT_FOUND", "No confirmed local copy of this branch is available.");
+    }
+    return Object.freeze({ ref, commit: cached, refreshed: false, strategy: "explicit", remote, reason: "remote_refresh_failed" });
+  }
   const commit = await resolveCommit(root, ref, control);
   if (commit === null) throw new WorktreeServiceError("SOURCE_NOT_FOUND", "The refreshed tracking ref does not resolve to a commit.");
   return Object.freeze({ ref, commit, refreshed: true, strategy: "explicit", remote });

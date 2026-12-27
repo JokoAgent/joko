@@ -3364,6 +3364,46 @@ describe("EphemeralWorktreeService", () => {
     } finally { service.dispose(); }
   });
 
+  test("resolves handoff bases on the task host and only reuses the requested tracking ref after a failed fetch", { timeout: 40_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const cwd = fixture.repositoryRoot, remoteRoot = join(fixture.root, "upstream.git");
+    const original = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    await git(fixture.root, ["clone", "--bare", cwd, remoteRoot]);
+    await git(cwd, ["remote", "add", "origin", remoteRoot]);
+    await git(cwd, ["fetch", "origin"]);
+    await git(cwd, ["branch", "release/main"]);
+    const writer = join(fixture.root, "writer");
+    await git(fixture.root, ["clone", remoteRoot, writer]);
+    await git(writer, ["-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "--allow-empty", "-m", "remote only"]);
+    await git(writer, ["push", "origin", "HEAD:refs/heads/release/main", "HEAD:refs/heads/main"]);
+    const latest = (await git(writer, ["rev-parse", "HEAD"])).trim();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const choose = (sessionId: string, sourceRef: string) => service.acquire({
+      sessionId, cwd, sourceRef, refreshRemote: true, handoffBase: true
+    });
+    try {
+      const local = unwrap(await choose("handoff-local", "release/main")).lease;
+      expect(local.source).toMatchObject({ commit: original, refreshed: false });
+      expect((await git(cwd, ["rev-parse", "refs/remotes/origin/main"])).trim()).toBe(original);
+      const remote = unwrap(await choose("handoff-remote", "origin/release/main")).lease;
+      expect(remote.source).toMatchObject({ ref: "refs/remotes/origin/release/main", commit: latest, refreshed: true, remote: "origin" });
+      expect((await git(remote.path, ["rev-parse", "HEAD"])).trim()).toBe(latest);
+      expect((await git(cwd, ["rev-parse", "refs/remotes/origin/main"])).trim()).toBe(original);
+      await git(cwd, ["remote", "set-url", "origin", join(fixture.root, "absent.git")]);
+      const cached = unwrap(await choose("handoff-stale", "origin/release/main")).lease;
+      expect(cached.source).toMatchObject({ ref: remote.source.ref, commit: latest, refreshed: false, remote: "origin", reason: "remote_refresh_failed" });
+      expect((await git(cached.path, ["rev-parse", "HEAD"])).trim()).toBe(latest);
+      expect(unwrap(await choose("handoff-commit", original)).lease.source).toMatchObject({ commit: original, refreshed: false });
+      expectFailure(await choose("handoff-unknown", "origin/absent"), "SOURCE_NOT_FOUND");
+      expectFailure(await choose("handoff-local-unknown", "release/absent"), "SOURCE_NOT_FOUND");
+      expectFailure(await choose("handoff-expression", "HEAD~2"), "INVALID_ARGUMENT");
+      await git(cwd, ["config", "--add", "remote.origin.fetch", "^refs/heads/release/main"]);
+      expectFailure(await choose("handoff-excluded", "origin/release/main"), "SOURCE_NOT_FOUND");
+      expect(service.snapshot().active).toHaveLength(4);
+    } finally { service.dispose(); }
+  });
+
   test("rejects linked checkouts, nested storage, invalid sources, and aborted calls", async () => {
     const fixture = await createRepositoryFixture();
     const linkedPath = join(fixture.root, "linked");
