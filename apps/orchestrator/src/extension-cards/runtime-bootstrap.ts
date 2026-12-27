@@ -49,7 +49,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
       if (!response.ok) throw Object.assign(new Error(response.message || "Plugin target delivery failed."), { code: response.errorCode });
       return response.result;
     }]))) } : {}),
-    ...(capabilities.tasks ? { tasks: Object.freeze(Object.fromEntries(["capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"].map(kind => [kind, async (payload = {}) => {
+    ...(capabilities.tasks ? { tasks: Object.freeze(Object.fromEntries(["capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker", "listBindings", "setPairingCandidates", "reportStatus", "ensureLane", "listLanes", "archiveLane", "resetLane", "setLaneModel"].map(kind => [kind, async (payload = {}) => {
       const response = await request({ ...payload, type: "tasks-request", kind });
       if (!response.ok) throw Object.assign(new Error(response.message || "Plugin task request failed."), { code: response.errorCode });
       return response.result;

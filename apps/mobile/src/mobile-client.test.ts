@@ -29,7 +29,7 @@ import { ActorKind, JoinedTaskShareSchema, TaskShareMethod, TaskShareSnapshotSch
 import { PartnerGroupSummarySchema, PartnerGroupMemberSchema, ListPartnerGroupsResponseSchema, GetPartnerGroupResponseSchema,
   GetPartnerGroupCreationResponseSchema, RetirePartnerGroupCreationResponseSchema, PartnerGroupMemberStatus, type PartnerGroupApi } from "@joko/contracts";
 import { DevicePeerDescriptorSchema, ProviderDisplayOrderSettingsSchema, RemoteDesktopControlStateSchema, type RemoteDesktopControlState } from "@joko/contracts";
-import { ExtensionTaskPreferencesSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema } from "@joko/contracts";
+import { ExtensionTaskPreferencesSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceSetImBindingResponseSchema, ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema } from "@joko/contracts";
 import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionOAuthFlowSchema, type ExtensionSettingsHost } from "@joko/contracts";
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
 import { createPartnerConnectionsApi, GetPartnerConnectionsResponseSchema, UpdatePartnerConnectionsResponseSchema, PartnerConnectionMode } from "@joko/contracts";
@@ -3904,6 +3904,24 @@ describe("mobile Extension catalog authority", () => {
     expect(network.submit).not.toHaveBeenCalled();
   });
 
+  it("forwards plugin IM binding revisions under the original credential and refuses stale candidates", async () => {
+    const network = fakeNetwork(), extension = mobileExtensionFixture();
+    network.getExtension = vi.fn(async () => extension);
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: extension.extensionId,
+      im: { extensionRevision: { value: extension.revision }, partners: [{ partnerId: "partner", displayName: "Jane",
+        partnerRevision: { value: 8n }, bindingRevision: { value: 3n } }], candidates: [{ candidateId: "candidate", label: "Personal" }] } });
+    const setImBinding = vi.fn(async (_input: unknown) => create(ExtensionTaskServiceSetImBindingResponseSchema, { preferences }));
+    network.extensionTaskApi = vi.fn(() => ({ setImBinding }) as unknown as ReturnType<NonNullable<MobileNetwork["extensionTaskApi"]>>);
+    const app = client(network, memoryStorage(credential).storage); await app.start();
+    const transport = app.extensionCatalogTransport()!, signal = new AbortController().signal;
+    await expect(transport.setImBinding!(extension, preferences, "partner", true, signal, "stale")).rejects.toThrow();
+    expect(setImBinding).not.toHaveBeenCalled();
+    await transport.setImBinding!(extension, preferences, "partner", true, signal, "candidate");
+    expect(network.extensionTaskApi).toHaveBeenCalledWith(credential);
+    expect(setImBinding.mock.calls[0]?.[0]).toMatchObject({ extensionId: extension.extensionId, partnerId: "partner", enabled: true,
+      expectedExtensionRevision: { value: extension.revision }, expectedPartnerRevision: { value: 8n },
+      expectedBindingRevision: { value: 3n }, ownerCandidateId: "candidate" });
+  });
   it("preserves compatible plugin task directories, clears incompatible ones and retires old writes", async () => {
     const network = fakeNetwork(), extension = mobileExtensionFixture();
     network.getExtension = vi.fn(async () => extension);
@@ -3956,7 +3974,7 @@ describe("mobile Extension catalog authority", () => {
     let finish!: () => void;
     const retryWriteAccess = vi.fn(async () => { await new Promise<void>(resolve => { finish = resolve; }); return response; });
     network.extensionTaskApi = () => ({
-      getPreferences: vi.fn(), updatePreferences: vi.fn(), listBackgroundTasks: vi.fn(), revealTask: vi.fn(), retryWriteAccess
+      getPreferences: vi.fn(), updatePreferences: vi.fn(), setImBinding: vi.fn(), listBackgroundTasks: vi.fn(), revealTask: vi.fn(), retryWriteAccess
     });
     const app = client(network, memoryStorage(credential).storage);
     await app.start();

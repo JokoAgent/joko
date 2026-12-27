@@ -2529,6 +2529,7 @@ export async function createOrchestratorApplication(
   let userBrowserBackend: UserBrowserBackend | undefined;
   let messaging: MessagingManager | undefined;
   let partnerMessaging: PartnerMessagingRuntime | undefined;
+  let extensionImLanes: import("./extension-im-lanes.js").ExtensionImLanes | undefined;
   let objectives: ObjectiveManager | undefined;
   const configuredProviderRouteEnabled = (backendId: string, providerId: string): boolean => {
     const backend = store.getBackend(backendId).descriptor;
@@ -2639,7 +2640,7 @@ export async function createOrchestratorApplication(
       || partnerStore.isPartnerTargetRetiring(store.getSession(sessionId).descriptor.targetId) || partnerSessionTasks?.isRetiring(sessionId) === true
       || partnerGroupRuntime?.isRetiring(sessionId) === true || partnerNetworkLanes?.isRetiring(sessionId) === true,
     partnerTargetRetired: (targetId) => partnerStore.isPartnerTargetRetired(targetId) || partnerHomeRuntime?.blocksTarget(targetId) === true,
-    partnerSessionRestarting: (sessionId) => partnerStore.isPartnerSessionRestarting(sessionId) || partnerMessaging?.isRestarting(sessionId) === true,
+    partnerSessionRestarting: (sessionId) => partnerStore.isPartnerSessionRestarting(sessionId) || partnerMessaging?.isRestarting(sessionId) === true || extensionImLanes?.restarting(sessionId) === true,
     partnerSessionPaused: (sessionId) => partnerStore.isPartnerSessionPaused(sessionId) || collaborationPartners.held(sessionId)
       || partnerSessionTasks?.isHeld(sessionId) === true || partnerGroupRuntime?.isHeld(sessionId) === true || partnerNetworkLanes?.isHeld(sessionId) === true,
     workerMemoryHome: (sessionId, targetId, backendId) => collaborationPartners.admitWorkerHome(sessionId, targetId, backendId),
@@ -3618,6 +3619,7 @@ export async function createOrchestratorApplication(
   let extensionOAuthCards: ExtensionOAuthCards | undefined;
   let extensionText: ExtensionText | undefined;
   const extensionTasks = new ExtensionTasks({ store, host: sessionHost, artifacts, catalog: extensionCatalog, projects: extensionProjects,
+    imPartners: { profiles: partnerStore, partners },
     defaults: { current: () => appDefaultModels?.current() }, rootDirectory: join(config.dataDirectory, "extension-tasks"), redact: value => credentials.redactText(value), teams: collaborationGoals,
     reviewNativeTool: createExtensionTaskNativeReviewer({ store, routes: modelRoutes, redact: value => credentials.redactText(value),
       adapters: () => backendInstances.snapshots().flatMap(instance => { const adapter = backendInstances.adapter(instance.instanceId); return adapter ? [adapter] : []; }) }) });
@@ -3627,7 +3629,8 @@ export async function createOrchestratorApplication(
     requeue: (item, error) => extensionTargets.requeueInactiveSteer(item, error),
     assertCurrent: item => extensionTargets.assertSteerFallbackCurrent(item)
   });
-  sessionHost.setExtensionNativeToolAuthorization((sessionId, runId) => partnerNetwork?.nativeToolAuthorization(sessionId, runId) ?? extensionTasks.nativeToolAuthorization(sessionId));
+  extensionImLanes = extensionTasks.im;
+  sessionHost.setExtensionNativeToolAuthorization((sessionId, runId) => partnerNetwork?.nativeToolAuthorization(sessionId, runId) ?? extensionTasks.nativeToolAuthorization(sessionId, runId));
   mcpRouter.setNativeToolAdmission(
     (...args) => sessionHost.authorizeNativeBridgeTool(...args),
     (_sessionId, _targetId, serverId, toolName) =>

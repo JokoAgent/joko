@@ -2,8 +2,8 @@
 import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionTaskPreferencesSchema, ExtensionTaskServiceGetPreferencesResponseSchema,
-  ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceListBackgroundTasksResponseSchema,
+import { ExtensionTaskPreferencesSchema, ExtensionTaskImSettingsSchema, ExtensionTaskServiceGetPreferencesResponseSchema,
+  ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceSetImBindingResponseSchema, ExtensionTaskServiceListBackgroundTasksResponseSchema,
   ExtensionTaskServiceRevealTaskResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema, ExtensionTaskWriteRequestSchema, PermissionMode, RevisionSchema } from "@joko/contracts";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
@@ -21,6 +21,7 @@ const preferences = () => create(ExtensionTaskPreferencesSchema, { extensionId: 
   directories: [{ targetId: "approved-directory", name: "Approved project", backendId: "runtime" }] });
 async function render(patch: Partial<ExtensionTaskApi> = {}) {
   const state = preferences(), api: ExtensionTaskApi = {
+    setImBinding: vi.fn(),
     getPreferences: vi.fn(async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, { preferences: state })),
     updatePreferences: vi.fn(async () => create(ExtensionTaskServiceUpdatePreferencesResponseSchema, { preferences: state })),
     listBackgroundTasks: vi.fn(async () => create(ExtensionTaskServiceListBackgroundTasksResponseSchema)),
@@ -34,6 +35,28 @@ async function render(patch: Partial<ExtensionTaskApi> = {}) {
     disabled={false} t={(key, values) => translate("en", key, values)} runAction={(_key, action) => { void action(); }} />;
   await act(async () => root.render(view)); return { root, container, controller, api };
 }
+it("binds plugin IM to the displayed Partner only after explicit private chat approval and permits disconnection", async () => {
+  const partner = { partnerId: "partner", displayName: "Jane", partnerRevision: { value: 8n }, bindingRevision: { value: 3n } };
+  const im = { extensionRevision: { value: 1n }, partners: [partner], candidates: [{ candidateId: "candidate", label: "Personal" }] };
+  const setImBinding = vi.fn<ExtensionTaskApi["setImBinding"]>(async () => create(ExtensionTaskServiceSetImBindingResponseSchema, {
+    preferences: { ...preferences(), im: create(ExtensionTaskImSettingsSchema, { ...im, partners: [{ ...partner, bindingRevision: { value: 4n }, bound: true, ownerPaired: true }] }) }
+  }));
+  const f = await render({ setImBinding, getPreferences: async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, {
+    preferences: { ...preferences(), im: create(ExtensionTaskImSettingsSchema, im) } }) });
+  const press = async (text: string) => {
+    const button = [...document.body.querySelectorAll("button")].find(node => node.textContent === text);
+    await act(async () => button!.click());
+  };
+  await press("Pair direct chat · Personal");
+  expect(setImBinding).not.toHaveBeenCalled();
+  expect(document.body.querySelector("[role='alertdialog']")?.textContent).toContain("on your behalf");
+  await press("Pair direct chat");
+  expect(setImBinding.mock.calls[0]?.[0]).toMatchObject({ extensionId: "plugin", partnerId: "partner", enabled: true, ownerCandidateId: "candidate",
+    expectedExtensionRevision: { value: 1n }, expectedPartnerRevision: { value: 8n }, expectedBindingRevision: { value: 3n } });
+  await press("Disconnect");
+  expect(setImBinding.mock.calls[1]?.[0]).toMatchObject({ partnerId: "partner", enabled: false, expectedBindingRevision: { value: 4n } });
+  expect(f.api.updatePreferences).not.toHaveBeenCalled();
+});
 it("clears the model while preserving the approved directory and permission, retaining a failed draft", async () => {
   let failed = true;
   const update = vi.fn<ExtensionTaskApi["updatePreferences"]>(async () => {

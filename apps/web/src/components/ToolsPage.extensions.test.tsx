@@ -87,6 +87,7 @@ describe("Extension catalog interactions", () => {
     const getPreferences = vi.fn(async () => create(ExtensionTaskServiceGetPreferencesResponseSchema, { preferences }));
     const taskApi: ExtensionTaskApi = {
       getPreferences,
+      setImBinding: vi.fn(),
       updatePreferences: vi.fn(),
       listBackgroundTasks: async () => create(ExtensionTaskServiceListBackgroundTasksResponseSchema),
       revealTask: vi.fn(),

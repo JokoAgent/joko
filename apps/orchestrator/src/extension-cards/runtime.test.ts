@@ -208,10 +208,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
             return { ok: true, result: taskOutcomes[requestKey] };
           }
           const task = await joko.tasks.create({ callId: message.callId, requestKey: 'task-one', title: 'Review', hidden: true });
+          const bindings = await joko.tasks.listBindings({ callId: message.callId });
           const text = await joko.text.oneshot({ prompt: 'Return a summary', expectJson: true });
           let failureCode;
           try { await joko.tasks.get({ taskId: 'foreign-task' }); } catch (error) { failureCode = error.code; }
-          return { ok: true, result: { task, text, failureCode, taskMethods: Object.keys(joko.tasks), hasCredentials: 'credential' in joko } };
+          return { ok: true, result: { task, bindings, text, failureCode, taskMethods: Object.keys(joko.tasks), hasCredentials: 'credential' in joko } };
         });
         joko.tools.register('text', async message => {
           const key = message.arguments.key;
@@ -261,6 +262,11 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   const delayedText = new Map<string, { readonly owner: ExtensionTaskOwner; readonly release: () => void }>(), textEffects: string[] = [], textCalls: string[] = [];
   const tasks: Pick<ExtensionTasks, "installation" | "request" | "drain"> = { installation: () => "durable-installation", drain: async () => {}, request: vi.fn(async (owner, input) => {
     owner.assertCurrent(); expect(owner.installation).toBe("durable-installation");
+    if ((input as { kind: string }).kind === "listBindings") {
+      expect(owner.sourceSessionId).toBe("task");
+      expect(owner.extensionId).toBe(id);
+      return [{ botId: "partner", ownerPaired: false }];
+    }
     if ((input as { kind: string }).kind === "get") throw Object.assign(new Error("Not owned"), { code: "TASK_NOT_FOUND" });
     const request = input as { requestKey?: string };
     if (request.requestKey?.startsWith("deferred-")) {
@@ -370,7 +376,12 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const managed = await provider.callTool("tasks", {}, undefined, context);
     expect(managed.structuredContent).toMatchObject({ task: { taskId: "managed-task", revision: "configuration", hidden: true, usage: "1" },
       text: { ok: true, text: '{"summary":"Done"}' }, failureCode: "TASK_NOT_FOUND", hasCredentials: false });
-    expect((managed.structuredContent?.taskMethods as string[])).toHaveLength(17);
+    expect(managed.structuredContent?.bindings).toEqual([{ botId: "partner", ownerPaired: false }]);
+    expect(managed.structuredContent?.taskMethods).toEqual([
+      "capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel",
+      "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker",
+      "listBindings", "setPairingCandidates", "reportStatus", "ensureLane", "listLanes", "archiveLane", "resetLane", "setLaneModel"
+    ]);
     const targetMetadata = await provider.callTool("targets", {}, undefined, context);
     expect(targetMetadata.structuredContent).toEqual({ listed: { targets: [{ kind: "task", id: "task", label: "Task", detail: "" }], nextCursor: null }, methods: ["list", "resolve", "send", "cancel"] });
     expect((await provider.callTool("sync", {}, undefined, context)).structuredContent).toEqual({ status: { ok: true, peers: [] }, nodeVisible: false });

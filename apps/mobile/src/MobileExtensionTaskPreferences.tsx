@@ -20,7 +20,7 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
   const transportRef = useRef(transport);
   transportRef.current = transport;
   const canReadPreferences = transport.getTaskPreferences !== undefined;
-  const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [transport.ownerKey, extension.extensionId]);
+  const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [transport.ownerKey, extension.extensionId, extension.revision]);
   useEffect(() => { if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController(); return () => lifetime.abort.abort(); }, [lifetime]);
   useEffect(() => {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, lifetime.abort.signal]);
@@ -30,11 +30,12 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
     } }).catch(() => { if (!signal.aborted) setState(undefined); });
     return () => abort.abort();
   }, [canReadPreferences, extension.extensionId, extension.revision, lifetime]);
-  if (!state || !state.showPreferences && !state.writeRequests.length || state.extensionId !== extension.extensionId) return null;
+  const im = state?.im?.extensionRevision?.value === extension.revision && transport.setImBinding ? state?.im : undefined;
+  if (!state || !state.showPreferences && !state.writeRequests.length && !im?.partners.length || state.extensionId !== extension.extensionId) return null;
   const zh = locale === "zh-CN", selected = state.models.find(value => value.route && model && key(value.route) === key(model));
   const approval = retry?.interaction();
   const label = (en: string, cn: string) => zh ? cn : en;
-  const action = (title: string, press: () => void, active = false, keyId = title) => <Pressable key={keyId} accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, selected: active }} disabled={disabled || busy}
+  const action = (title: string, press: () => void, active = false, keyId = title) => <Pressable key={keyId} accessibilityLabel={title} accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, selected: active }} disabled={disabled || busy}
     onPress={press} style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}><Text style={{ color: colors.ink }}>{active ? "✓ " : ""}{title}</Text></Pressable>;
   const effectiveWorkerPermission = permission === PermissionMode.BYPASS_PERMISSIONS
     ? (workerPermission === PermissionMode.AUTO || workerPermission === PermissionMode.BYPASS_PERMISSIONS ? workerPermission : undefined)
@@ -54,6 +55,16 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
       : transport.setTaskPreferences(extension, state, model, permission, lifetime.abort.signal, effectiveWorkerPermission);
     void save.then(value => { if (!lifetime.abort.signal.aborted) setState(value); })
       .catch(() => { if (!lifetime.abort.signal.aborted) setError(true); }).finally(() => { lifetime.busy = false; if (!lifetime.abort.signal.aborted) setBusy(false); });
+  };
+  const changeBinding = (partnerId?: string, enabled = false, candidateId?: string) => {
+    const signal = lifetime.abort.signal;
+    if (signal.aborted || disabled || lifetime.busy || !transport.setImBinding || !transport.getTaskPreferences) return;
+    lifetime.busy = true; setBusy(true); setError(false);
+    const pending = partnerId === undefined ? transport.getTaskPreferences(extension, signal)
+      : transport.setImBinding(extension, state, partnerId, enabled, signal, candidateId);
+    void pending.then(next => {
+      if (!signal.aborted && next.extensionId === extension.extensionId) setState(current => current && { ...current, im: next.im });
+    }).catch(() => { if (!signal.aborted) setError(true); }).finally(() => { lifetime.busy = false; if (!signal.aborted) setBusy(false); });
   };
   const needsFullAccessConfirmation = (permission === PermissionMode.BYPASS_PERMISSIONS && state.permissionMode !== PermissionMode.BYPASS_PERMISSIONS)
     || (effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS && state.workerPermissionMode !== PermissionMode.BYPASS_PERMISSIONS);
@@ -87,6 +98,27 @@ export function MobileExtensionTaskPreferences({ extension, transport, colors, l
       }
       submitPreferences();
     })}</>}
+    {!!im?.partners.length && <>
+      <Text style={[styles.title, { color: colors.ink }]}>{label("Messaging channels", "消息通道")}</Text>
+      <Text style={{ color: colors.muted }}>{label("Separate chats run in the background. Unpaired chats use an isolated directory and ask before taking action.",
+        "独立会话会在后台运行，未配对的会话使用隔离目录，执行操作前逐次询问。")}</Text>
+      {action(label("Refresh", "刷新"), () => changeBinding())}
+      {im.partners.map(partner => <View key={partner.partnerId}>
+        <Text style={{ color: colors.ink }}>{partner.displayName}</Text>
+        {partner.bound && <Text style={{ color: colors.muted }}>{[partner.ownerLabel, partner.status, partner.statusDetail].filter(Boolean).join(" · ")}</Text>}
+        <View style={styles.row}>
+          {action(partner.bound ? label("Disconnect", "断开连接") : label("Connect channels", "连接消息通道"), () => changeBinding(partner.partnerId, !partner.bound))}
+          {partner.ownerPaired && action(label("Remove pairing", "解除配对"), () => changeBinding(partner.partnerId, true))}
+          {im.candidates.map(candidate => action(label("Pair direct chat", "配对私聊") + " · " + candidate.label, () => {
+            Alert.alert([extension.name, partner.displayName, candidate.label].join(" · "),
+              label("Only pair your own direct chat. This plugin can send messages to the Partner’s private conversation on your behalf and read replies to its messages. Changing the pairing disconnects previous channels.",
+                "只配对你自己的私聊。此插件将能以你的身份向伙伴主会话发送消息，并读取这些消息的回复。更改配对会断开之前的通道。"),
+              [{ text: label("Cancel", "取消"), style: "cancel" }, { text: label("Pair direct chat", "配对私聊"), style: "destructive",
+                onPress: () => changeBinding(partner.partnerId, true, candidate.candidateId) }]);
+          }, false, candidate.candidateId))}
+        </View>
+      </View>)}
+    </>}
     {state.writeRequests.map(request => action(`${label("Retry permission", "重试权限请求")} · ${request.title}`, () => {
       if (lifetime.busy || !transport.retryTaskWriteAccess) return; lifetime.busy = true; setBusy(true); setError(false);
       const pending = transport.retryTaskWriteAccess(extension, request.taskId, lifetime.abort.signal);

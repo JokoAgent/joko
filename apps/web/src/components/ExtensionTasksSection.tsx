@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import type { ExtensionTaskImPartner, ExtensionTaskImCandidate } from "@joko/contracts";
 import { PermissionMode, encodeModelSpeed, decodeModelSpeed, type ExtensionTaskPreferences, type ExtensionTaskRoute, type ExtensionBackgroundTask } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { ExtensionCatalogEntryView } from "../model.js";
@@ -16,11 +17,12 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
   const [model, setModel] = useState<ExtensionTaskRoute>(), [targetId, setTargetId] = useState<string>(), [permission, setPermission] = useState(PermissionMode.ASK);
   const [workerPermission, setWorkerPermission] = useState<PermissionMode>();
   const [confirmFullAccess, setConfirmFullAccess] = useState(false);
+  const [pairing, setPairing] = useState<{ partner: ExtensionTaskImPartner; candidate: ExtensionTaskImCandidate }>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(false), [refresh, setRefresh] = useState(0);
   const [retry, setRetry] = useState<{ readonly taskId: string; readonly existingIds: ReadonlySet<string> }>();
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
-  const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [extension.id]);
+  const lifetime = useMemo(() => ({ abort: new AbortController(), busy: false }), [extension.id, extension.revision]);
   useEffect(() => { if (lifetime.abort.signal.aborted) lifetime.abort = new AbortController(); return () => lifetime.abort.abort(); }, [lifetime]);
   useEffect(() => {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, lifetime.abort.signal]), api = controllerRef.current.extensionTaskApi?.();
@@ -40,7 +42,8 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
   const interaction = retry === undefined ? undefined : controller.state.snapshot.interactions.find(candidate => candidate.sessionId === retry.taskId
     && candidate.kind === "permission" && candidate.permissionSubject?.kind === "customTool"
     && candidate.permissionSubject.toolId === "plugin_managed_task" && !retry.existingIds.has(candidate.id));
-  if (!selected?.showPreferences && !declared && !background.length && !selected?.writeRequests.length) return null;
+  const im = selected?.im?.extensionRevision?.value === extension.revision ? selected?.im : undefined;
+  if (!selected?.showPreferences && !declared && !background.length && !selected?.writeRequests.length && !im?.partners.length) return null;
   const chosen = selected?.models.find(item => item.route && model && routeKey(item.route) === routeKey(model));
   const run = async (work: () => Promise<void>) => {
     if (disabled || lifetime.busy) return; lifetime.busy = true; setBusy(true); setError(false);
@@ -63,6 +66,20 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
       setState(result.preferences);
     });
   };
+  const changeBinding = (partner?: ExtensionTaskImPartner, enabled = false, candidate?: ExtensionTaskImCandidate) => void run(async () => {
+    const api = controller.extensionTaskApi?.();
+    if (!api || !im || partner && !im.partners.includes(partner) || candidate && !im.candidates.includes(candidate))
+      throw new Error("The plugin or messaging channel changed.");
+    const extensionId = extension.id, signal = lifetime.abort.signal;
+    const result = partner ? await api.setImBinding({ extensionId, partnerId: partner.partnerId, expectedExtensionRevision: im.extensionRevision,
+      expectedPartnerRevision: partner.partnerRevision, expectedBindingRevision: partner.bindingRevision, enabled, ownerCandidateId: candidate?.candidateId }, { signal })
+      : await api.getPreferences({ extensionId }, { signal });
+    signal.throwIfAborted();
+    if (result.preferences?.extensionId !== extension.id) throw new Error("The plugin changed.");
+    setPairing(undefined);
+    setState(current => current && { ...current, im: result.preferences?.im });
+  });
+  const confirmingPair = pairing && im?.partners.includes(pairing.partner) && im.candidates.includes(pairing.candidate) ? pairing : undefined;
   const needsFullAccessConfirmation = selected !== undefined
     && ((permission === PermissionMode.BYPASS_PERMISSIONS && selected.permissionMode !== PermissionMode.BYPASS_PERMISSIONS)
       || (effectiveWorkerPermission === PermissionMode.BYPASS_PERMISSIONS && selected.workerPermissionMode !== PermissionMode.BYPASS_PERMISSIONS));
@@ -111,6 +128,34 @@ export function ExtensionTasksSection({ controller, extension, disabled, t, runA
         </div>
       </div>
     </Modal>
+    {!!im?.partners.length && <section aria-label={t("extensions.tasks.im")}>
+      <h3>{t("extensions.tasks.im")}</h3><p>{t("extensions.tasks.imHelp")}</p>
+      <Button disabled={busy || disabled} onClick={() => changeBinding()}>{t("common.refresh")}</Button>
+      {im.partners.map(partner => <div key={partner.partnerId} className="extension-network__row">
+        <strong>{partner.displayName}</strong>
+        {partner.bound && <span>{[partner.ownerLabel, partner.status, partner.statusDetail].filter(Boolean).join(" · ")}</span>}
+        <div className="extension-network__actions">
+          <Button disabled={busy || disabled} onClick={() => changeBinding(partner, !partner.bound)}>
+            {t(partner.bound ? "extensions.tasks.imUnbind" : "extensions.tasks.imBind")}
+          </Button>
+          {partner.ownerPaired && <Button disabled={busy || disabled} onClick={() => changeBinding(partner, true)}>{t("extensions.tasks.imUnpair")}</Button>}
+          {im.candidates.map(candidate => <Button key={candidate.candidateId} disabled={busy || disabled} onClick={() => setPairing({ partner, candidate })}>
+            {t("extensions.tasks.imPair")} · {candidate.label}
+          </Button>)}
+        </div>
+      </div>)}
+      <Modal danger open={!!confirmingPair} title={t("extensions.tasks.imPair")} description={t("extensions.tasks.imWarning")} dialogRole="alertdialog"
+        size="small" onClose={() => setPairing(undefined)}>
+        {confirmingPair && <div className="risk-confirmation">
+          <strong>{extension.name} · {confirmingPair.partner.displayName} · {confirmingPair.candidate.label}</strong>
+          <p>{t("extensions.tasks.imWarning")}</p>
+          <div className="modal__actions">
+            <Button onClick={() => setPairing(undefined)}>{t("common.cancel")}</Button>
+            <Button tone="danger" disabled={busy || disabled} onClick={() => changeBinding(confirmingPair.partner, true, confirmingPair.candidate)}>{t("extensions.tasks.imPair")}</Button>
+          </div>
+        </div>}
+      </Modal>
+    </section>}
     {!!selected?.writeRequests.length && <section aria-label={t("extensions.tasks.retryPermission")}><h3>{t("extensions.tasks.retryPermission")}</h3>
       {selected.writeRequests.map(request => <div className="extension-network__row" key={request.taskId}><strong>{request.title}</strong>
         <Button disabled={disabled || busy} onClick={() => { void run(async () => {

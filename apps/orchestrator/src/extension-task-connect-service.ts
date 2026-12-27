@@ -56,7 +56,7 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
   };
   const state = (id: string, value: ReturnType<ExtensionTasks["preferences"]>) => create(contract.ExtensionTaskPreferencesSchema, {
     extensionId: id, revision: { value: value.revision }, model: value.config.model && { ...value.config.model, ...contract.encodeModelSpeed(value.config.model.fastMode) }, targetId: value.config.targetId,
-    permissionMode: toProtoPermissionMode(value.config.permissionMode),
+    permissionMode: toProtoPermissionMode(value.config.permissionMode), im: tasks?.imSettings(id),
     ...(value.config.workerPermissionMode === undefined ? {} : { workerPermissionMode: toProtoPermissionMode(value.config.workerPermissionMode) }),
     showPreferences: value.show, tasksAvailable: value.tasks, models: value.models.map(model => ({ ...model, route: { ...model.route, ...contract.encodeModelSpeed(model.route.fastMode) }, efforts: [...model.efforts] })),
     directories: value.targets.map(target => ({ targetId: target.id, name: target.displayName, backendId: target.backendId })),
@@ -64,6 +64,15 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
   });
   return {
     getPreferences: (request, context) => withOwner(context, owned => ({ preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId)) })),
+    setImBinding: (request, context) => withOwner(context, owned => {
+      if (!request.expectedExtensionRevision || !request.expectedPartnerRevision || !request.expectedBindingRevision || !request.partnerId)
+        throw new ConnectError("Current plugin, Partner and IM binding revisions are required.", Code.InvalidArgument);
+      const result = owned.tasks.configureImBinding(request.extensionId, request.expectedExtensionRevision.value, {
+        partnerId: request.partnerId, partnerRevision: request.expectedPartnerRevision.value, bindingRevision: request.expectedBindingRevision.value,
+        enabled: request.enabled, ownerCandidateId: request.ownerCandidateId
+      }, owned.assertCurrent);
+      return { preferences: state(request.extensionId, result) };
+    }),
     updatePreferences: (request, context) => withOwner(context, owned => {
       const permissionMode = fromProtoPermissionMode(request.permissionMode);
       if (!request.expectedRevision || permissionMode === undefined) throw new ConnectError("A settings revision and supported permission mode are required.", Code.InvalidArgument);

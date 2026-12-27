@@ -4396,6 +4396,20 @@ export class MobileClient {
         const result = await api.getPreferences({ extensionId: expected.extensionId }, { signal: current }); requireCurrent(current);
         if (!result.preferences || result.preferences.extensionId !== expected.extensionId) throw new Error("Plugin preference owner changed."); return result.preferences;
       }),
+      setImBinding: (expected, preferences, partnerId, enabled, signal, ownerCandidateId) => owned(signal, async current => {
+        await readExactDetail(expected, current);
+        const api = this.network.extensionTaskApi?.(context.credential), im = preferences.im;
+        const partner = im?.partners.find(item => item.partnerId === partnerId);
+        if (!api || preferences.extensionId !== expected.extensionId || im?.extensionRevision?.value !== expected.revision
+          || !partner?.partnerRevision || !partner.bindingRevision
+          || ownerCandidateId !== undefined && (!enabled || !im.candidates.some(item => item.candidateId === ownerCandidateId)))
+          throw new Error("The current messaging channel is unavailable.");
+        const result = await api.setImBinding({ extensionId: expected.extensionId, partnerId, expectedExtensionRevision: im.extensionRevision,
+          expectedPartnerRevision: partner.partnerRevision, expectedBindingRevision: partner.bindingRevision, enabled, ownerCandidateId }, { signal: current });
+        requireCurrent(current);
+        if (result.preferences?.extensionId !== expected.extensionId) throw new Error("Plugin preference owner changed.");
+        return result.preferences;
+      }),
       setTaskPreferences: (expected, preferences, model, permissionMode, signal, workerPermissionMode) => owned(signal, async current => {
         await readExactDetail(expected, current); const api = this.network.extensionTaskApi?.(context.credential);
         if (!api || preferences.extensionId !== expected.extensionId) throw new Error("Plugin task preferences are unavailable.");

@@ -38,6 +38,30 @@ message ExtensionTaskPreferences {
   repeated ExtensionTaskDirectory directories = 9;
   repeated ExtensionTaskWriteRequest write_requests = 10;
   optional PermissionMode worker_permission_mode = 11;
+  ExtensionTaskImSettings im = 12;
+}
+// Only the authenticated host settings service may grant or retire a
+// binding. A plugin can report candidates but cannot approve one itself.
+message ExtensionTaskImSettings {
+  Revision extension_revision = 1;
+  repeated ExtensionTaskImPartner partners = 2;
+  repeated ExtensionTaskImCandidate candidates = 3;
+}
+message ExtensionTaskImPartner {
+  string partner_id = 1;
+  string display_name = 2;
+  Revision partner_revision = 3;
+  Revision binding_revision = 4;
+  bool bound = 5;
+  bool owner_paired = 6;
+  string status = 7;
+  string status_detail = 8;
+  string owner_label = 9;
+}
+message ExtensionTaskImCandidate {
+  // Host-issued ephemeral selection. Sender and route stay on the host.
+  string candidate_id = 1;
+  string label = 2;
 }
 message ExtensionTaskWriteRequest {
   string task_id = 1;
@@ -57,7 +81,19 @@ service ExtensionTaskService {
   rpc ListBackgroundTasks(ExtensionTaskServiceListBackgroundTasksRequest) returns (ExtensionTaskServiceListBackgroundTasksResponse);
   rpc RevealTask(ExtensionTaskServiceRevealTaskRequest) returns (ExtensionTaskServiceRevealTaskResponse);
   rpc RetryWriteAccess(ExtensionTaskServiceRetryWriteAccessRequest) returns (ExtensionTaskServiceRetryWriteAccessResponse);
+  rpc SetImBinding(ExtensionTaskServiceSetImBindingRequest) returns (ExtensionTaskServiceSetImBindingResponse);
 }
+message ExtensionTaskServiceSetImBindingRequest {
+  string extension_id = 1;
+  string partner_id = 2;
+  Revision expected_extension_revision = 3;
+  Revision expected_partner_revision = 4;
+  Revision expected_binding_revision = 5;
+  bool enabled = 6;
+  // Absent when binding channels without an owner direct conversation.
+  optional string owner_candidate_id = 7;
+}
+message ExtensionTaskServiceSetImBindingResponse { ExtensionTaskPreferences preferences = 1; }
 message ExtensionTaskServiceGetPreferencesRequest { string extension_id = 1; }
 message ExtensionTaskServiceGetPreferencesResponse { ExtensionTaskPreferences preferences = 1; }
 message ExtensionTaskServiceUpdatePreferencesRequest {

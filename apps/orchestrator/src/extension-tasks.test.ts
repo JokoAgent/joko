@@ -3,9 +3,13 @@ import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
-import { ServerInfoSchema } from "@joko/contracts";
+import { ExtensionTaskService, ServerInfoSchema } from "@joko/contracts";
+import { Code, ConnectError, createClient, createRouterTransport } from "@connectrpc/connect";
+import { createExtensionTaskConnectService } from "./extension-task-connect-service.js";
+import type { ConnectionManager } from "./connection-manager.js";
 import type { AdapterContext } from "@joko/core";
-import { OperationalStore } from "@joko/store";
+import { OperationalStore, PartnerStore } from "@joko/store";
+import { PartnerManager } from "./partner-manager.js";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, expect, it, vi } from "vitest";
@@ -23,33 +27,179 @@ import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options: { readonly edits?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
+async function fixture(options: { readonly im?: boolean; readonly edits?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-plugin-tasks-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   await artifacts.initialize();
   const permissionModes = options.edits ? [...PI_LIKE_PROFILE.permissionModes, "acceptEdits" as const] : PI_LIKE_PROFILE.permissionModes;
   const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, permissionModes, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
     ? { ...capability, options: [...permissionModes] } : capability).concat({ key: "permission.change", supported: true }) });
-  const host = new SessionHost(store, artifacts, [adapter]); await host.initialize();
+  let restarting: (id: string) => boolean = () => false;
+  const host = new SessionHost(store, artifacts, [adapter], { partnerSessionRestarting: id => restarting(id) }); await host.initialize();
+  const profiles = options.im ? new PartnerStore(join(root, "partners.db")) : undefined;
+  const imPartners = profiles && { profiles, partners: new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host,
+    homesRoot: join(root, "partner-homes"), workspaceService: { register: async input => input, unregister: vi.fn() } }) };
   await host.registerTarget({ id: "workspace", backendId: adapter.id, displayName: "Approved directory", workspaceRoot: root, trusted: true, managed: true });
   let enabled = true, installed = true, installation = "installation-one", hiddenAllowed = true;
   const extensionId = "extension_0123456789abcdef0123456789abcdef";
-  const descriptor = () => ({ id: extensionId, installed, enabled, name: "Task workflow", owner: { kind: "resource", resourceId: "resource" },
+  let discoveredRevision = "initial";
+  const descriptor = () => ({ id: extensionId, installed, enabled, revision: 1n, name: "Task workflow", owner: { kind: "resource", resourceId: "resource", discoveredRevision },
     permissions: [], runtime: { tasks: hiddenAllowed ? { hidden: true } : {}, text: { oneshot: true } }, setup: { state: "not_required" } } as unknown as ExtensionCatalogDescriptor);
   const model = PI_LIKE_PROFILE.models[0]!, route = { backendId: adapter.id, providerId: model.providerId, modelId: model.modelId, fastMode: false };
   const teams = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
   const projects = new ExtensionProjectPolicies(store);
-  const tasks = new ExtensionTasks({ store, host, artifacts, catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
+  const tasks = new ExtensionTasks({ store, host, imPartners, artifacts, catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
+  restarting = id => tasks.im?.restarting(id) === true;
   await teams.initialize();
   installation = tasks.installation(extensionId, "resource");
   host.setExtensionTaskQueueGuard(item => tasks.assertQueueCurrent(item));
   const owner: ExtensionTaskOwner = { extensionId, resourceId: "resource", installation, signal: new AbortController().signal,
     assertCurrent: () => { if (!enabled || !installed || installation !== owner.installation) throw new Error("Retired source"); } };
-  cleanups.push(async () => { await teams.close(); await host.dispose(); store.close(); await rm(root, { recursive: true, force: true }); });
+  cleanups.push(async () => { await teams.close(); await host.dispose(); profiles?.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const request = (value: Record<string, unknown>) => tasks.request(owner, { type: "tasks-request", ...value });
-  return { root, store, host, adapter, artifacts, teams, tasks, owner, extensionId, route, request, projects, descriptor, disable: () => { enabled = false; }, uninstall: () => { installed = false; }, reinstall: () => { installed = true; enabled = true; installation = tasks.installation(extensionId, "resource"); }, removeHidden: () => { hiddenAllowed = false; } };
+  return { root, store, host, adapter, artifacts, teams, tasks, owner, extensionId, route, request, projects, descriptor, imPartners,
+    changePackage: () => { discoveredRevision = "replacement"; },
+    disable: () => { enabled = false; }, uninstall: () => { installed = false; }, reinstall: () => { installed = true; enabled = true; installation = tasks.installation(extensionId, "resource"); }, removeHidden: () => { hiddenAllowed = false; } };
 }
+async function imFixture() {
+  const f = await fixture({ im: true }), { partners, profiles } = f.imPartners!;
+  const profile = await partners.createPartner({ requestId: "create-plugin-im-partner", expectedDirectoryRevision: profiles.directoryState().revision,
+    displayName: "IM owner", avatar: "orbit", identitySource: "You are a work partner.", templateId: "general", usesDirectoryDefaults: false,
+    capabilities: { modelChain: [{ ...f.route, effort: "medium" }], permissionMode: "ask", planMode: false } });
+  const botId = profile.id;
+  const settings = () => f.tasks.imSettings(f.extensionId)!;
+  const configure = (enabled: boolean, ownerCandidateId?: string, bindingRevision = settings().partners[0]!.bindingRevision.value) =>
+    f.tasks.configureImBinding(f.extensionId, 1n, { partnerId: botId, partnerRevision: profiles.getPartner(botId).revision,
+      enabled, bindingRevision, ownerCandidateId }, () => {});
+  return { ...f, profiles, profile, botId, configure, settings };
+}
+it("fences plugin IM changes to an authenticated owner, exact revisions and original approved package over Connect", async () => {
+  const f = await imFixture(), { extensionId, botId } = f;
+  const connections = { authenticate: (header?: string) => {
+    if (header !== "Bearer current") throw new ConnectError("Invalid owner.", Code.Unauthenticated);
+    return { id: "original" };
+  }, fence: vi.fn() };
+  const api = createClient(ExtensionTaskService, createRouterTransport(router => router.service(ExtensionTaskService,
+    createExtensionTaskConnectService(f.tasks, connections as unknown as ConnectionManager, () => {}))));
+  const options = { headers: { authorization: "Bearer current" } };
+  const im = (await api.getPreferences({ extensionId }, options)).preferences!.im!;
+  const partner = im.partners[0]!;
+  const request = { extensionId, partnerId: botId, enabled: true, expectedExtensionRevision: im.extensionRevision,
+    expectedPartnerRevision: partner.partnerRevision, expectedBindingRevision: partner.bindingRevision };
+  await expect(api.setImBinding(request)).rejects.toMatchObject({ code: Code.Unauthenticated });
+  await expect(api.setImBinding({ ...request, expectedBindingRevision: undefined }, options)).rejects.toMatchObject({ code: Code.InvalidArgument });
+  await expect(api.setImBinding({ ...request, expectedExtensionRevision: { value: 0n } }, options)).rejects.toMatchObject({ code: Code.Aborted });
+  expect((await api.setImBinding(request, options)).preferences!.im!.partners[0]).toMatchObject({ partnerId: botId, bound: true, ownerPaired: false });
+  expect(connections.fence).toHaveBeenCalledWith({ id: "original" });
+  await expect(api.setImBinding(request, options)).rejects.toMatchObject({ code: Code.Aborted });
+  f.changePackage();
+  expect(await f.request({ kind: "listBindings" })).toEqual([]);
+  await expect(f.request({ kind: "listLanes", botId })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  expect(f.settings().partners[0]).toMatchObject({ bound: false });
+});
+it("keeps plugin IM channel creation, route override, model reset, archive and reset under the original host binding", async () => {
+  const f = await imFixture(), { request, botId } = f;
+  const ref = { botId, routeKey: "room" }, ensure = { kind: "ensureLane", ...ref, chatType: "group" };
+  expect(await request({ kind: "listBindings" })).toEqual([]);
+  await expect(request(ensure)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  await expect(request({ kind: "bind", botId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  f.configure(true);
+  expect(() => f.configure(false, undefined, 0n)).toThrow("changed");
+  expect(await request({ kind: "listBindings" })).toMatchObject([{ botId, ownerPaired: false, allowGroupPluginTools: false }]);
+  await request({ kind: "reportStatus", botId, status: "connected", detail: "Ready" });
+  expect(f.settings().partners[0]).toMatchObject({ status: "connected", statusDetail: "Ready" });
+  await expect(request({ ...ensure, permissionMode: "auto" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  await expect(request({ ...ensure, target: "canonical" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  const lane = await request({ ...ensure, routeOverride: { route: f.route } }) as { sessionId: string; revision: number };
+  expect(lane).toMatchObject({ revision: 1, isOwnerLane: false, routeOverride: f.route, archived: false });
+  expect(await request(ensure)).toEqual(lane);
+  const session = f.store.getSession(lane.sessionId).descriptor;
+  expect(session).toMatchObject({ permissionMode: "ask", hidden: true });
+  expect(session.targetId).not.toBe(f.profile.homeTargetId);
+  expect(f.store.getTarget(session.targetId).descriptor.workspaceRoot).toContain(join("tasks", "im"));
+  await expect(request({ kind: "get", taskId: lane.sessionId })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+  await expect(request({ ...ensure, chatType: "direct" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  expect(await request({ kind: "archiveLane", ...ref, expectedRevision: 1 })).toMatchObject({ archived: true });
+  expect(await request({ kind: "listLanes", botId })).toMatchObject([{ ...ref, archived: true }]);
+  expect(await request({ kind: "setLaneModel", ...ref, expectedRevision: 1, route: "plugin-default" })).toMatchObject({ revision: 2 });
+  await expect(request({ kind: "resetLane", ...ref, expectedRevision: 1 })).rejects.toMatchObject({ code: "STALE_REVISION" });
+  expect(await request({ kind: "resetLane", ...ref, expectedRevision: 2 })).toMatchObject({ revision: 3, archived: false });
+  expect(f.tasks.im!.restarting(session.id)).toBe(false);
+  expect(f.store.findPendingContextRebuild(session.id)).toBeDefined();
+  const { runId } = await request({ kind: "send", taskId: session.id, lane: ref, requestKey: "after-reset", expectedRevision: 3,
+    text: "Hello", relay: { sender: { isOwner: true, id: "guest" } } }) as { runId: string };
+  await vi.waitFor(() => expect(f.store.getRun(runId).descriptor.state).toBe("completed"));
+  expect(f.store.findPendingContextRebuild(session.id)).toBeUndefined();
+  expect(f.store.getSession(session.id).descriptor.binding.generation).toBeGreaterThan(session.binding.generation);
+  expect(f.store.findQueueItemByRunId(session.id, runId)!.body.text).toContain("unpaired sender");
+  expect(await request({ kind: "readMessages", taskId: session.id, lane: ref, limit: 100 })).toMatchObject({
+    items: expect.arrayContaining([expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) })])
+  });
+});
+it("keeps a plugin IM owner channel separate from its Partner's private task and every other channel", async () => {
+  const f = await imFixture(), { request, botId } = f;
+  const ref = { botId, routeKey: "owner-direct" }, candidate = { senderId: "owner", routeKey: ref.routeKey, label: "My chat" };
+  await request({ kind: "setPairingCandidates", candidates: [candidate] });
+  f.configure(true, f.settings().candidates[0]!.candidateId);
+  const lane = await request({ kind: "ensureLane", ...ref, chatType: "direct", senderId: candidate.senderId }) as { sessionId: string };
+  expect(lane.sessionId).not.toBe(f.profile.canonicalSessionId);
+  expect(f.profiles.getSessionLink(lane.sessionId)).toMatchObject({ role: "channel", partnerId: botId });
+  expect(f.store.getSession(lane.sessionId).descriptor.targetId).toBe(f.profile.homeTargetId);
+  const guest = { botId, routeKey: "guest" };
+  await request({ kind: "ensureLane", ...guest, chatType: "group" });
+  await expect(request({ kind: "readMessages", taskId: lane.sessionId, lane: guest })).rejects.toMatchObject({ code: "STALE_REVISION" });
+  await expect(request({ kind: "setModel", taskId: lane.sessionId, lane: ref, route: f.route })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const project = extensionProjectForTarget(f.store.getTarget(f.profile.homeTargetId).descriptor);
+  f.projects.setEnabled(project.id, "connection", f.descriptor(), false, 0n);
+  await expect(request({ kind: "readMessages", taskId: lane.sessionId, lane: ref })).rejects.toThrow("disabled");
+  expect(await request({ kind: "listLanes", botId })).toMatchObject([{ ...guest }]);
+});
+it("requires the plugin IM owner to select a live candidate and restricts private calls to that exact direct sender", async () => {
+  const f = await imFixture(), { request, botId } = f;
+  const ref = { botId, routeKey: "owner-private" }, candidate = { senderId: "user-1", routeKey: ref.routeKey, label: "My chat" };
+  const report = { kind: "setPairingCandidates", candidates: [candidate] };
+  await request(report);
+  const old = f.settings().candidates[0]!;
+  expect(Object.keys(old).sort()).toEqual(["candidateId", "label"]);
+  await request(report);
+  expect(() => f.configure(true, old.candidateId)).toThrow("changed");
+  f.configure(true, f.settings().candidates[0]!.candidateId);
+  const ensure = { kind: "ensureLane", ...ref, chatType: "direct", senderId: candidate.senderId, target: "canonical" };
+  for (const patch of [{ senderId: "other" }, { chatType: "group" }, { routeKey: "other" }]) {
+    await expect(request({ ...ensure, ...patch })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  }
+  await expect(request({ ...ensure, routeOverride: { route: f.route } })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const taskId = f.profile.canonicalSessionId!;
+  expect(await request(ensure)).toMatchObject({ target: "canonical", sessionId: taskId, isOwnerLane: true });
+  for (const kind of ["resetLane", "archiveLane", "setLaneModel"]) {
+    await expect(request({ kind, ...ref, expectedRevision: 1, ...(kind === "setLaneModel" && { route: f.route }) })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  }
+  const send = { kind: "send", taskId, lane: ref, expectedRevision: 1, requestKey: "one", text: "Hello" };
+  await expect(request({ ...send, relay: { sender: { id: "other", isOwner: true } } })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  f.store.setQueuePaused({ sessionId: taskId, paused: true, reason: "Owner wait", traceId: "test" });
+  const paired = { ...send, relay: { sender: { id: candidate.senderId } } };
+  const { runId } = await request(paired) as { runId: string };
+  expect(await request(paired)).toMatchObject({ runId });
+  await expect(request({ kind: "getRun", runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  expect(await request({ kind: "getRun", runId, lane: ref })).toMatchObject({ runId });
+  expect(await request({ kind: "listRuns", taskId, lane: ref })).toMatchObject({ items: [{ runId }] });
+  const item = f.store.findQueueItemByRunId(taskId, runId)!;
+  f.tasks.assertQueueCurrent(item);
+  const native = f.tasks.nativeToolAuthorization(taskId, runId)!, captured = native.capture();
+  expect(native.required).toBe(true);
+  const tool = { toolName: "Read", input: { file_path: "README.md" }, signal: new AbortController().signal };
+  await expect(native.review(tool)).resolves.toMatchObject({ verdict: "ask" });
+  f.configure(false);
+  expect(() => f.tasks.assertQueueCurrent(item)).toThrow();
+  expect(() => native.assertCurrent(captured)).toThrow();
+  await expect(native.review(tool)).resolves.toMatchObject({ verdict: "block" });
+  f.configure(true, f.settings().candidates[0]!.candidateId);
+  await request(ensure);
+  expect(() => f.tasks.assertQueueCurrent(item)).toThrow();
+  await expect(request({ kind: "cancel", runId, lane: ref })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  expect(await request({ kind: "listRuns", taskId, lane: ref })).toMatchObject({ items: [] });
+});
 it("adopts bounded plugin images through its own task Queue and preserves input-key replay", async () => {
   const f = await fixture(), model = PI_LIKE_PROFILE.models.find(model => model.supportsImages)!;
   f.tasks.updatePreferences(f.extensionId, 0n, { model: { ...f.route, providerId: model.providerId, modelId: model.modelId }, permissionMode: "ask" }, () => {});

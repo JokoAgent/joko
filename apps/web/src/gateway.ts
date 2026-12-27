@@ -7830,6 +7830,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const guard = () => { scope.signal.throwIfAborted(); if (this.#transport !== transport || this.#abort !== lifetime) throw new GatewayError("Plugin task settings connection changed."); };
     return {
       getPreferences: async (request, options) => { guard(); const result = await client.getPreferences(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
+      setImBinding: async (request, options) => { guard(); const result = await client.setImBinding(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
       updatePreferences: async (request, options) => { guard(); const result = await client.updatePreferences(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
       listBackgroundTasks: async (request, options) => { guard(); const result = await client.listBackgroundTasks(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },
       revealTask: async (request, options) => { guard(); const result = await client.revealTask(request, { ...options, signal: options?.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal }); guard(); return result; },

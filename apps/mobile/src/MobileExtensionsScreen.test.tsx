@@ -25,7 +25,8 @@ const native = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState,
+  const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState, testID,
+    nestedScrollEnabled: _nestedScrollEnabled, horizontal: _horizontal, visible, transparent: _transparent, animationType: _animationType, onRequestClose: _onRequestClose,
     accessibilityLiveRegion: _accessibilityLiveRegion, selectable: _selectable,
     onPress, disabled, numberOfLines: _numberOfLines, contentContainerStyle: _contentContainerStyle,
     ...props }: Record<string, unknown> & {
@@ -39,6 +40,7 @@ vi.mock("react-native", async () => {
       contentContainerStyle?: unknown;
     }) => React.createElement(tag, {
       ...props,
+      testid: testID, hidden: visible === false,
       ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
       ...(accessibilityRole ? { role: accessibilityRole } : {}),
       ...(accessibilityState?.selected === undefined ? {} : { "aria-selected": accessibilityState.selected }),
@@ -71,7 +73,7 @@ vi.mock("react-native", async () => {
     Switch: ({ accessibilityLabel, disabled, value }: { accessibilityLabel: string; disabled: boolean; value: boolean }) =>
       React.createElement("input", { "aria-label": accessibilityLabel, type: "checkbox", checked: value, disabled, readOnly: true }),
     Text: element("span"),
-    TextInput: ({ accessibilityLabel, onChangeText, value, editable = true, secureTextEntry = false, testID,
+    TextInput: ({ accessibilityLabel, onChangeText, value, editable = true, secureTextEntry = false, testID, autoCorrect, placeholderTextColor: _color,
       ...props }: {
       accessibilityLabel?: string;
       onChangeText?: (value: string) => void;
@@ -79,7 +81,9 @@ vi.mock("react-native", async () => {
       editable?: boolean;
       secureTextEntry?: boolean;
       testID?: string;
-    }) => React.createElement("input", { ...props, value, disabled: !editable,
+      autoCorrect?: boolean;
+      placeholderTextColor?: string;
+    }) => React.createElement("input", { ...props, value, disabled: !editable, autoCorrect: autoCorrect === undefined ? undefined : autoCorrect ? "on" : "off",
       type: secureTextEntry ? "password" : "text", "data-testid": testID, "aria-label": accessibilityLabel,
       onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChangeText?.(event.target.value), style: undefined }),
     View: element("div"),
@@ -438,6 +442,22 @@ describe("MobileExtensionsScreen", () => {
     expect(setTaskPreferences).toHaveBeenCalledExactlyOnceWith(mail, preferences, expect.objectContaining(other), PermissionMode.ACCEPT_EDITS, expect.any(AbortSignal));
   });
 
+  it("requires explicit plugin IM confirmation before pairing a Partner direct chat on mobile", async () => {
+    native.alert.mockReset();
+    const preferences = create(ExtensionTaskPreferencesSchema, { extensionId: mail.extensionId, showPreferences: false,
+      im: { extensionRevision: { value: mail.revision }, partners: [{ partnerId: "partner", displayName: "Jane", partnerRevision: { value: 8n },
+        bindingRevision: { value: 3n } }], candidates: [{ candidateId: "candidate", label: "Personal" }] } });
+    const setImBinding = vi.fn<NonNullable<MobileExtensionTransport["setImBinding"]>>(async () => preferences);
+    await render({ ...transport(), getTaskPreferences: async () => preferences, setImBinding });
+    await press("View Mail");
+    await press("Pair direct chat · Personal");
+    expect(setImBinding).not.toHaveBeenCalled();
+    expect(native.alert.mock.calls[0]?.[1]).toContain("on your behalf");
+    const confirmAction = (native.alert.mock.calls[0]?.[2] as Array<{ text?: string; onPress?: () => void }>)
+      .find(item => item.text === "Pair direct chat");
+    await act(async () => { confirmAction!.onPress!(); });
+    expect(setImBinding).toHaveBeenCalledExactlyOnceWith(mail, preferences, "partner", true, expect.any(AbortSignal), "candidate");
+  });
   it("requires explicit confirmation on mobile before saving full access and forwards workerPermissionMode", async () => {
     native.alert.mockReset();
     const model = { backendId: "pi", providerId: "local", modelId: "pi-model" };
