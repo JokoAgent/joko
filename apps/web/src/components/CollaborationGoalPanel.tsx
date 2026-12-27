@@ -37,6 +37,8 @@ import type {
   SessionView,
   TargetView
 } from "../model.js";
+import { isRoutableConversationModel } from "../model-capabilities.js";
+import { isModelVisible, modelPreferenceOwnerId, useModelPickerOwnerPreferences } from "../model-picker-preferences.js";
 import { readWorkerCreationPrefs, saveWorkerCreationPrefs } from "../worker-creation-prefs.js";
 import { Button, CheckboxControl, IconButton, Modal, Pill, Spinner, StatusDot, cx } from "./ui.js";
 import { CollaborationExecutionTargets, PairedWorkerRow, type WorkerDestination } from "./CollaborationExecutionTargets.js";
@@ -125,13 +127,17 @@ export function CollaborationGoalPanel({
   const [actionNotice, setActionNotice] = useState<string>();
   const [goalDraft, setGoalDraft] = useState<GoalDraft>(EMPTY_GOAL_DRAFT);
   const targets = controller.state.snapshot.targets.filter((candidate) => candidate.trusted && !candidate.archived);
+  const picker = useModelPickerOwnerPreferences(modelPreferenceOwnerId(controller.state.activeProfile?.serverId));
+  const workerModels = useMemo(() => models.filter(isRoutableConversationModel), [models]);
+  const visibleModel = (model: ModelView) => isModelVisible(picker, model.backendId, model.providerId, model.modelId, model.defaultVisible);
   const recentRolesListId = useId();
   const [recentRoles, setRecentRoles] = useState<readonly string[]>(() => readWorkerCreationPrefs(ownerKey)?.recentRoles ?? []);
   const [workerDraft, setWorkerDraft] = useState<WorkerDraft>(() => initialWorkerDraft(
     session,
     targets,
     controller.state.snapshot.backends,
-    models,
+    workerModels,
+    visibleModel,
     ownerKey,
     controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode,
     controller.state.snapshot.settings.workerModelGroupsAvailable === true
@@ -238,7 +244,8 @@ export function CollaborationGoalPanel({
       session,
       targets,
       controller.state.snapshot.backends,
-      models,
+      workerModels,
+      visibleModel,
       ownerKey,
       controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode,
       controller.state.snapshot.settings.workerModelGroupsAvailable === true
@@ -370,13 +377,10 @@ export function CollaborationGoalPanel({
     });
   };
   const hasActiveGoal = goals.some((goal) => goal.status === "active");
-  const workerTargets = targets.length === 0
-    ? controller.state.snapshot.targets.filter((candidate) => !candidate.archived)
-    : targets;
-  const draftTarget = workerTargets.find((candidate) => candidate.id === workerDraft.targetId);
+  const draftTarget = targets.find((candidate) => candidate.id === workerDraft.targetId);
   const permissions = workerPermissions(controller.state.snapshot.backends.find(candidate => candidate.id === draftTarget?.backendId));
   const validPermission = permissions.includes(workerDraft.permissionMode);
-  const draftModels = models.filter((candidate) => candidate.available && candidate.backendId === draftTarget?.backendId);
+  const draftModels = workerModels.filter((candidate) => candidate.backendId === draftTarget?.backendId);
   const draftModel = modelForKey(draftModels, workerDraft.modelKey);
   const localProject = draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
   const canSelectGroup = localProject && draftTarget.trusted && controller.state.snapshot.settings?.workerModelGroupsAvailable === true;
@@ -395,6 +399,13 @@ export function CollaborationGoalPanel({
     : draftWorkspace?.serverPath;
   const speedSupported = workerDraft.fastMode === "ultrafast" ? draftModel?.supportsUltrafast === true
     : workerDraft.fastMode === false || draftModel?.supportsFast === true;
+
+  const missingModel = workerDraft.modelKey !== "" && !draftModel;
+  const needsSource = !draftModel && !workerDraft.taskModelGroupId && !workerDraft.partner
+    && models.some(candidate => candidate.backendId === draftTarget?.backendId) && !draftModels.some(visibleModel);
+  const missingEffort = workerDraft.effort !== "" && !draftModel?.efforts.includes(workerDraft.effort);
+  const validWorkerDraft = draftTarget !== undefined && validPermission && speedSupported
+    && !missingModel && !needsSource && !missingEffort && (!workerDraft.taskModelGroupId || canSelectGroup);
 
   const createGoal = (event: FormEvent): void => {
     event.preventDefault();
@@ -433,7 +444,7 @@ export function CollaborationGoalPanel({
       });
       return;
     }
-    if (draftTarget === undefined || !validPermission || !speedSupported || (workerDraft.taskModelGroupId && !canSelectGroup)) return;
+    if (!validWorkerDraft) return;
     const draft: CollaborationWorkerDraftView = {
       ...(workerDraft.partner && { partner: workerDraft.partner }),
       ...(workerDraft.parentWorkerId === "" ? {} : { parentWorkerId: workerDraft.parentWorkerId }),
@@ -460,6 +471,7 @@ export function CollaborationGoalPanel({
             role,
             ...(!workerDraft.partner ? {
               modelKey: workerDraft.modelKey,
+              modelBackendId: draftTarget.backendId,
               taskModelGroupId: workerDraft.taskModelGroupId ?? null,
               effort: workerDraft.effort,
               fastMode: workerDraft.fastMode
@@ -588,12 +600,12 @@ export function CollaborationGoalPanel({
               <label>{t("collaboration.workerParent")}<select value={workerDraft.parentWorkerId} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, parentWorkerId: value })); }}><option value="">{t("collaboration.workerParentLead")}</option>{tree.workers.filter((worker) => worker.status !== "archived").map((worker) => <option key={worker.id} value={worker.id}>{worker.label}</option>)}</select></label>
               <label>{t("subagents.target")}<select value={workerDraft.targetId} onChange={(event) => {
                 const targetId = event.currentTarget.value;
-                const nextTarget = workerTargets.find((candidate) => candidate.id === targetId);
-                const nextModel = models.find((candidate) => candidate.available && candidate.backendId === nextTarget?.backendId);
+                const nextTarget = targets.find((candidate) => candidate.id === targetId);
+                const nextModel = workerModels.find(candidate => candidate.backendId === nextTarget?.backendId && visibleModel(candidate));
                 const modes = workerPermissions(controller.state.snapshot.backends.find(candidate => candidate.id === nextTarget?.backendId));
                 setWorkerDraft((current) => ({ ...current, targetId, partner: undefined, taskModelGroupId: undefined, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "",
                   permissionMode: modes.includes(current.permissionMode) ? current.permissionMode : "ask" }));
-              }}>{workerTargets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>
+              }}>{!draftTarget && <option value={workerDraft.targetId} disabled>{t("newTask.unavailable")}</option>}{targets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>
               {localProject && <>
                 <label className="is-wide">{t("collaboration.workerDirectory")}<input value={workerDraft.workingDirectory} maxLength={32768} placeholder={inheritedDirectory ?? t("collaboration.workerInheritDirectory")} onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, workingDirectory: value })); }} /></label>
                 <p className="is-wide">{t("collaboration.workerDirectoryRule")}</p>
@@ -607,8 +619,14 @@ export function CollaborationGoalPanel({
               </PartnerAvatarProvider>}
               {canSelectGroup && <SavedModelGroupSelect controller={controller} t={t} value={workerDraft.taskModelGroupId} disabled={pendingAction !== undefined}
                 onChange={taskModelGroupId => setWorkerDraft(current => ({ ...current, taskModelGroupId, modelKey: "", effort: "", fastMode: false }))} />}
-              <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>{draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
-              <label>{t("controls.effort")}<select value={workerDraft.effort} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, effort: value })); }}><option value="">{t("common.none")}</option>{draftModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
+              {!canSelectGroup && workerDraft.taskModelGroupId && <Button disabled={pendingAction !== undefined}
+                onClick={() => setWorkerDraft(current => ({ ...current, taskModelGroupId: undefined }))}>{t("modelGroups.exact")}</Button>}
+              <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>
+                {missingModel && <option value={workerDraft.modelKey} disabled>{t("modelPicker.modelMissing")}</option>}
+                {draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
+              {(missingModel || needsSource) && <p className="is-wide" role="status">{t(missingModel ? "modelPicker.sourceRecoveryDraft"
+                : draftModels.length ? "collaboration.chooseWorkerModel" : "modelPicker.noSourcesBody")}</p>}
+              <label>{t("controls.effort")}<select value={workerDraft.effort} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, effort: value })); }}><option value="">{t("common.none")}</option>{missingEffort && <option value={workerDraft.effort} disabled>{workerDraft.effort} · {t("newTask.unavailable")}</option>}{draftModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
               <label>{t("controls.permission")}<select value={workerDraft.permissionMode} onChange={(event) => {
                 const value = event.currentTarget.value as PermissionMode;
                 if (permissions.includes(value)) setWorkerDraft((current) => ({ ...current, permissionMode: value }));
@@ -620,7 +638,7 @@ export function CollaborationGoalPanel({
               <label className="collaboration-panel__choice"><CheckboxControl checked={workerDraft.planMode} onChange={(event) => { const checked = event.currentTarget.checked; setWorkerDraft((current) => ({ ...current, planMode: checked })); }} />{t("controls.plan")}</label>
               </>}
               <Button tone="primary" type="submit" disabled={collaborationReadOnly || pendingAction !== undefined
-                || (remote === undefined ? workerTargets.length === 0 || !validPermission || !speedSupported : !remote)}>
+                || (remote === undefined ? !validWorkerDraft : !remote)}>
                 <Plus aria-hidden="true" />{t(remote === undefined ? "collaboration.addWorker" : "collaboration.addPairedWorker")}</Button>
             </form>
           </details>}
@@ -648,15 +666,16 @@ export function CollaborationGoalPanel({
               <div><Button type="submit" disabled={collaborationReadOnly || pendingAction !== undefined}><Save aria-hidden="true" />{t("common.save")}</Button><Button onClick={() => setWorkerEdit(undefined)}>{t("common.cancel")}</Button></div>
             </form> : <p className="collaboration-panel__assignment">{selectedWorker.assignment}</p>}
             {runtimeScope && workerRuntimeEdit?.scope === runtimeScope && (() => {
-              const runtimeBackends = [...new Map(workerTargets.map((candidate) => [candidate.backendId, controller.state.snapshot.backends.find((backend) => backend.id === candidate.backendId)?.name ?? candidate.backendId])).entries()];
-              const runtimeModels = models.filter((candidate) => candidate.available && candidate.backendId === workerRuntimeEdit.backendId);
+              const runtimeBackends = [...new Map(targets.map((candidate) => [candidate.backendId, controller.state.snapshot.backends.find((backend) => backend.id === candidate.backendId)?.name ?? candidate.backendId])).entries()];
+              const runtimeModels = workerModels.filter(candidate => candidate.backendId === workerRuntimeEdit.backendId);
               const selectedRuntimeModel = runtimeModels.find((candidate) => modelKey(candidate) === workerRuntimeEdit.modelKey);
+              const missingRuntimeEffort = workerRuntimeEdit.effort !== "" && !selectedRuntimeModel?.efforts.includes(workerRuntimeEdit.effort);
               const runtimeSpeedSupported = workerRuntimeEdit.fastMode === false
                 || (workerRuntimeEdit.fastMode === true && selectedRuntimeModel?.supportsFast === true)
                 || (workerRuntimeEdit.fastMode === "ultrafast" && selectedRuntimeModel?.supportsUltrafast === true);
               return <form className="collaboration-panel__worker-edit collaboration-panel__worker-runtime-edit" onSubmit={(event) => {
                 event.preventDefault();
-                if (!selectedRuntimeModel || !runtimeSpeedSupported) return;
+                if (!selectedRuntimeModel || missingRuntimeEffort || !runtimeSpeedSupported) return;
                 const edit = workerRuntimeEdit;
                 const targetSessionId = selectedWorker.sessionId!;
                 void runMutation(`worker-runtime:${selectedWorker.id}`, async (signal) => {
@@ -681,7 +700,7 @@ export function CollaborationGoalPanel({
               }}>
                 <label>{t("collaboration.workerBackend")}<select aria-label={t("collaboration.workerBackend")} value={workerRuntimeEdit.backendId} onChange={(event) => {
                   const nextBackendId = event.currentTarget.value;
-                  const nextModel = models.find((candidate) => candidate.available && candidate.backendId === nextBackendId);
+                  const nextModel = workerModels.find(candidate => candidate.backendId === nextBackendId && visibleModel(candidate));
                   setWorkerRuntimeEdit((current) => current === undefined ? current : ({
                     ...current,
                     backendId: nextBackendId,
@@ -693,13 +712,15 @@ export function CollaborationGoalPanel({
                 <label>{t("controls.model")}<select aria-label={t("controls.model")} value={workerRuntimeEdit.modelKey} onChange={(event) => {
                   const nextKey = event.currentTarget.value;
                   setWorkerRuntimeEdit((current) => current === undefined ? current : ({ ...current, modelKey: nextKey, effort: "", fastMode: false }));
-                }}>{runtimeModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
+                }}>
+                  {!selectedRuntimeModel && <option value={workerRuntimeEdit.modelKey} disabled>{t(workerRuntimeEdit.modelKey ? "modelPicker.modelMissing" : "common.none")}</option>}
+                  {runtimeModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
                 <label>{t("controls.effort")}<select aria-label={t("controls.effort")} value={workerRuntimeEdit.effort} onChange={(event) => {
                   const nextEffort = event.currentTarget.value;
                   setWorkerRuntimeEdit((current) => current === undefined ? current : ({ ...current, effort: nextEffort }));
-                }}><option value="">{t("common.none")}</option>{selectedRuntimeModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
+                }}><option value="">{t("common.none")}</option>{missingRuntimeEffort && <option value={workerRuntimeEdit.effort} disabled>{workerRuntimeEdit.effort} · {t("newTask.unavailable")}</option>}{selectedRuntimeModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
                 <ModelSpeedControl value={workerRuntimeEdit.fastMode} supportsFast={selectedRuntimeModel?.supportsFast === true} supportsUltrafast={selectedRuntimeModel?.supportsUltrafast === true} disabled={pendingAction !== undefined} className="collaboration-panel__choice" t={t} onChange={(fastMode) => setWorkerRuntimeEdit((current) => current === undefined ? current : ({ ...current, fastMode }))} />
-                <div><Button type="submit" disabled={collaborationReadOnly || pendingAction !== undefined || selectedRuntimeModel === undefined || !runtimeSpeedSupported}><Save aria-hidden="true" />{t("common.save")}</Button><Button onClick={() => setWorkerRuntimeEdit(undefined)}>{t("common.cancel")}</Button></div>
+                <div><Button type="submit" disabled={collaborationReadOnly || pendingAction !== undefined || selectedRuntimeModel === undefined || missingRuntimeEffort || !runtimeSpeedSupported}><Save aria-hidden="true" />{t("common.save")}</Button><Button onClick={() => setWorkerRuntimeEdit(undefined)}>{t("common.cancel")}</Button></div>
               </form>;
             })()}
             <dl className="collaboration-panel__route">
@@ -721,9 +742,11 @@ export function CollaborationGoalPanel({
               {goalActive && selectedWorker.status !== "archived" && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => setWorkerEdit({ workerId: selectedWorker.id, label: selectedWorker.label, role: selectedWorker.role, assignment: selectedWorker.assignment })}><Pencil aria-hidden="true" />{t("common.edit")}</Button>}
               {runtimeScope && <Button disabled={pendingAction !== undefined} onClick={() => {
                 const liveSession = controller.state.snapshot.sessions.find((candidate) => candidate.id === selectedWorker.sessionId);
-                const currentBackendId = liveSession?.backendId ?? selectedWorker.route.backendId ?? workerTargets.find((candidate) => candidate.id === selectedWorker.route.targetId)?.backendId ?? controller.state.snapshot.backends[0]?.id ?? "";
-                const backendModels = models.filter((candidate) => candidate.available && candidate.backendId === currentBackendId);
-                const matchedModel = backendModels.find((candidate) => candidate.providerId === (liveSession?.model?.providerId ?? selectedWorker.route.providerId) && candidate.modelId === (liveSession?.model?.modelId ?? selectedWorker.route.modelId)) ?? backendModels[0];
+                const currentBackendId = liveSession?.backendId ?? selectedWorker.route.backendId ?? targets.find((candidate) => candidate.id === selectedWorker.route.targetId)?.backendId ?? controller.state.snapshot.backends[0]?.id ?? "";
+                const providerId = liveSession?.model?.providerId ?? selectedWorker.route.providerId;
+                const modelId = liveSession?.model?.modelId ?? selectedWorker.route.modelId;
+                const matchedModel = providerId && modelId ? { providerId, modelId }
+                  : workerModels.find(candidate => candidate.backendId === currentBackendId && visibleModel(candidate));
                 setWorkerEdit(undefined);
                 setWorkerRuntimeEdit({
                   scope: runtimeScope,
@@ -847,28 +870,28 @@ function initialWorkerDraft(
   targets: readonly TargetView[],
   backends: readonly BackendView[],
   models: readonly ModelView[],
+  visibleModel: (model: ModelView) => boolean,
   ownerKey: string,
   defaultWorkerPermissionMode: PermissionMode | undefined,
   workerModelGroupsAvailable: boolean
 ): WorkerDraft {
   const saved = readWorkerCreationPrefs(ownerKey);
-  const targetId = targets.some((target) => target.id === session.targetId) ? session.targetId : targets[0]?.id ?? session.targetId;
+  const targetId = session.targetId;
   const target = targets.find((candidate) => candidate.id === targetId);
   const backendId = target?.backendId ?? session.backendId;
   const backend = backends.find((candidate) => candidate.id === backendId);
-  const availableModels = models.filter((candidate) => candidate.available && candidate.backendId === backendId);
+  const availableModels = models.filter(candidate => candidate.backendId === backendId);
   const canUseGroup = Boolean(saved?.taskModelGroupId && workerModelGroupsAvailable && target?.trusted && target.remoteWorkspace === undefined && session.remoteWorkspace === undefined);
-  const savedModel = !canUseGroup && saved?.modelKey ? modelForKey(availableModels, saved.modelKey) : undefined;
-  const fallbackModel = session.model ?? availableModels[0];
-  const chosenModel = canUseGroup ? undefined : (savedModel ?? fallbackModel);
-  const effort = savedModel
-    ? (saved?.effort && chosenModel?.efforts.includes(saved.effort) ? saved.effort : "")
-    : (canUseGroup ? "" : (session.effort ?? ""));
-  const fastMode: boolean | "ultrafast" = canUseGroup
-    ? false
-    : savedModel
-      ? resolveSavedFastMode(saved?.fastMode, chosenModel)
-      : session.fastMode;
+  const savedKey = !canUseGroup && (!saved?.modelBackendId || saved.modelBackendId === backendId) ? saved?.modelKey : undefined;
+  const leadModel = session.model && session.backendId === backendId ? modelForKey(availableModels, modelKey(session.model)) : undefined;
+  const initialModel = leadModel ?? availableModels.find(visibleModel);
+  // A remembered selection belongs to its original Provider, even if the
+  // catalog is still loading. Reconnect it only when that exact route returns.
+  const key = canUseGroup ? "" : savedKey ?? (initialModel ? modelKey(initialModel) : "");
+  const chosenModel = modelForKey(availableModels, key);
+  const requestedEffort = savedKey ? saved?.effort : leadModel ? session.effort : undefined;
+  const effort = requestedEffort && (!chosenModel || chosenModel.efforts.includes(requestedEffort)) ? requestedEffort : "";
+  const fastMode = resolveSavedFastMode(savedKey ? saved?.fastMode : leadModel ? session.fastMode : false, chosenModel);
   const preferredPermission = saved?.permissionMode ?? defaultWorkerPermissionMode ?? "ask";
   const permissionMode = workerPermissions(backend).includes(preferredPermission) ? preferredPermission : "ask";
   return {
@@ -878,7 +901,7 @@ function initialWorkerDraft(
     parentWorkerId: "",
     targetId,
     ...(canUseGroup && saved?.taskModelGroupId ? { taskModelGroupId: saved.taskModelGroupId } : {}),
-    modelKey: chosenModel === undefined ? "" : modelKey(chosenModel),
+    modelKey: key,
     effort,
     fastMode,
     workingDirectory: "",

@@ -10,6 +10,7 @@ export interface WorkerCreationPrefs {
   readonly role?: string;
   readonly recentRoles: readonly string[];
   readonly modelKey?: string;
+  readonly modelBackendId?: string;
   readonly taskModelGroupId?: string;
   readonly effort?: string;
   readonly fastMode?: boolean | "ultrafast";
@@ -20,6 +21,7 @@ export interface WorkerCreationPrefs {
 export interface WorkerCreationPrefsPatch {
   readonly role?: string;
   readonly modelKey?: string;
+  readonly modelBackendId?: string;
   readonly taskModelGroupId?: string | null;
   readonly effort?: string;
   readonly fastMode?: boolean | "ultrafast";
@@ -62,6 +64,9 @@ export function saveWorkerCreationPrefs(ownerKey: string, patch: WorkerCreationP
   const nextModelKey = patch.modelKey !== undefined
     ? normalizeModelKey(patch.modelKey)
     : existing?.modelKey;
+  const nextBackend = patch.modelKey !== undefined
+    ? normalizeText(patch.modelBackendId, MAX_ID_LENGTH)
+    : existing?.modelBackendId;
   const nextEffort = patch.effort !== undefined
     ? normalizeText(patch.effort, 64)
     : existing?.effort;
@@ -80,6 +85,7 @@ export function saveWorkerCreationPrefs(ownerKey: string, patch: WorkerCreationP
     recentRoles,
     ...(nextGroup ? { taskModelGroupId: nextGroup } : {}),
     ...(nextModelKey ? { modelKey: nextModelKey } : {}),
+    ...(nextModelKey && nextBackend ? { modelBackendId: nextBackend } : {}),
     ...(nextEffort ? { effort: nextEffort } : {}),
     ...(nextFastMode !== undefined ? { fastMode: nextFastMode } : {}),
     ...(nextPermission ? { permissionMode: nextPermission } : {}),
@@ -138,6 +144,7 @@ function normalizePrefs(value: unknown): WorkerCreationPrefs | undefined {
   }
   const taskModelGroupId = normalizeText(value["taskModelGroupId"], 96);
   const modelKey = normalizeModelKey(value["modelKey"]);
+  const modelBackendId = normalizeText(value["modelBackendId"], MAX_ID_LENGTH);
   const effort = normalizeText(value["effort"], 64);
   const fastMode = normalizeFastMode(value["fastMode"]);
   const permissionMode = normalizePermissionMode(value["permissionMode"]);
@@ -147,6 +154,7 @@ function normalizePrefs(value: unknown): WorkerCreationPrefs | undefined {
     recentRoles,
     ...(taskModelGroupId ? { taskModelGroupId } : {}),
     ...(modelKey ? { modelKey } : {}),
+    ...(modelKey && modelBackendId ? { modelBackendId } : {}),
     ...(effort ? { effort } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(permissionMode ? { permissionMode } : {}),

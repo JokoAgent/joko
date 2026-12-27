@@ -202,6 +202,7 @@ it("lists eligible execution-node Partners, binds private resources and refresh 
                       key: { providerId: model.providerId, modelId: model.modelId },
                       displayName: model.displayName,
                       available: true,
+                      outputModalities: [contract.ModelOutputModality.TEXT],
                       effortLevels: [],
                     },
                   ],

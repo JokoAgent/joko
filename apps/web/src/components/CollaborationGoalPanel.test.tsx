@@ -17,9 +17,11 @@ import {
   type CollaborationGoalView,
   type CollaborationQueueEntryView,
   type CollaborationWorkerView,
+  type ModelView,
   type SessionView,
   type TargetView
 } from "../model.js";
+import { saveWorkerCreationPrefs } from "../worker-creation-prefs.js";
 import { CollaborationGoalPanel } from "./CollaborationGoalPanel.js";
 import type { Translator } from "./types.js";
 
@@ -619,6 +621,103 @@ describe("CollaborationGoalPanel", () => {
     expect(required(label.querySelector("select")).value).toBe("ask");
   });
 
+  it("limits implicit Worker selection to visible routable chat and retains an explicit hidden Provider", async () => {
+    const view = controller();
+    const hidden = workerModel({ providerId: "hidden", defaultVisible: false });
+    const choices = [workerModel({ providerId: "paused", routingEnabled: false }),
+      workerModel({ providerId: "media", outputModalities: ["image"] }), hidden, workerModel()];
+    const mount = (open: boolean, models = choices) => render(panel(view, "owner-visible", undefined, session(), open, models));
+    await mount(true);
+    const { form, field, model } = await fillWorkerDraft();
+    expect([...model.options].map(item => item.value)).toEqual(["", "hidden\u0000same", "visible\u0000same"]);
+    expect(model.value).toBe("visible\u0000same");
+    await act(async () => { changeSelect(model, "hidden\u0000same"); });
+    await act(async () => { changeSelect(field("controls.effort"), "high"); });
+    await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
+    expect(view.createCollaborationWorker).toHaveBeenCalledWith(expect.anything(),
+      expect.objectContaining({ providerId: "hidden", modelId: "same", effort: "high" }), expect.any(AbortSignal));
+    await mount(false);
+    await mount(true, [hidden]);
+    const reopened = await fillWorkerDraft();
+    expect(reopened.model.value).toBe("hidden\u0000same");
+    expect(reopened.field("controls.effort").value).toBe("high");
+  });
+
+  it("requires a deliberate choice when a Worker has only a hidden source", async () => {
+    const view = controller();
+    await render(panel(view, "owner-hidden", undefined, session(), true, [workerModel({ defaultVisible: false })]));
+    const { form, model } = await fillWorkerDraft();
+    expect(model.value).toBe("");
+    expect(form.textContent).toContain("collaboration.chooseWorkerModel");
+    expect(button("collaboration.addWorker", form).disabled).toBe(true);
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).not.toHaveBeenCalled();
+    await act(async () => { changeSelect(model, "visible\u0000same"); });
+    expect(button("collaboration.addWorker", form).disabled).toBe(false);
+  });
+
+  it.each(["removed", "paused", "effort"] as const)("keeps a Worker draft on the original route through a catalog change (%s)", async mode => {
+    const view = controller();
+    const chosen = workerModel({ providerId: "plugin" });
+    const mount = (models: ModelView[]) => render(panel(view, "owner-catalog", undefined, session(), true, models));
+    await mount([chosen, workerModel()]);
+    const { form, field, model } = await fillWorkerDraft();
+    await act(async () => { changeSelect(field("controls.effort"), "high"); });
+    await mount([workerModel(), ...(mode === "removed" ? [] : [mode === "paused" ? { ...chosen, routingEnabled: false } : { ...chosen, efforts: ["low"] }])]);
+    expect(model.value).toBe("plugin\u0000same");
+    expect(button("collaboration.addWorker", form).disabled).toBe(true);
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).not.toHaveBeenCalled();
+    await mount([workerModel(), chosen]);
+    expect(button("collaboration.addWorker", form).disabled).toBe(false);
+    expect(field("controls.effort").value).toBe("high");
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).toHaveBeenCalledExactlyOnceWith(expect.anything(),
+      expect.objectContaining({ label: "Builder", providerId: "plugin", modelId: "same", effort: "high" }), expect.any(AbortSignal));
+  });
+
+  it("does not substitute a remembered Worker source on reopen or when editing the live Worker", async () => {
+    const view = controller({ setRuntimeModel: vi.fn() });
+    saveWorkerCreationPrefs("owner-restored", { modelKey: "withdrawn\u0000same", role: "Builder" });
+    await render(panel(view, "owner-restored", undefined, session(), true, [workerModel()]));
+    const { form, model } = await fillWorkerDraft();
+    expect(model.value).toBe("withdrawn\u0000same");
+    expect(button("collaboration.addWorker", form).disabled).toBe(true);
+    await act(async () => { changeSelect(model, "visible\u0000same"); });
+    expect(button("collaboration.addWorker", form).disabled).toBe(false);
+    await act(async () => { button("collaboration.changeRuntime").click(); });
+    const edit = required(host.querySelector<HTMLFormElement>(".collaboration-panel__worker-runtime-edit"));
+    expect(required(edit.querySelector<HTMLSelectElement>('[aria-label="controls.model"]')).value).toBe("provider-one\u0000model-one");
+    expect(button("common.save", edit).disabled).toBe(true);
+    await act(async () => { edit.requestSubmit(); await settle(); });
+    expect(view.setRuntimeModel).not.toHaveBeenCalled();
+  });
+
+  it("does not import an identically named saved model from another Backend", async () => {
+    saveWorkerCreationPrefs("owner-backend", { modelKey: "plugin\u0000same", modelBackendId: "other", effort: "high" });
+    await render(panel(controller(), "owner-backend", undefined, session(), true, [
+      workerModel({ providerId: "plugin", defaultVisible: false }), workerModel()
+    ]));
+    const { model, field } = await fillWorkerDraft();
+    expect(model.value).toBe("visible\u0000same");
+    expect(field("controls.effort").value).toBe("");
+  });
+
+  it("keeps a withdrawn Lead project out of Worker admission until an explicit trusted replacement", async () => {
+    const view = controller({ state: { snapshot: { ...emptySnapshot(), targets: [
+      { ...target(), trusted: false }, { ...target(), id: "replacement" }
+    ] } } as unknown as AppController["state"] });
+    await render(panel(view, "owner-target", undefined, session(), true, [workerModel()]));
+    const { form, field } = await fillWorkerDraft();
+    expect(button("collaboration.addWorker", form).disabled).toBe(true);
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).not.toHaveBeenCalled();
+    await act(async () => { changeSelect(field("subagents.target"), "replacement"); });
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).toHaveBeenCalledExactlyOnceWith(expect.anything(),
+      expect.objectContaining({ targetId: "replacement", providerId: "visible", modelId: "same" }), expect.any(AbortSignal));
+  });
+
   it("initializes Worker drafts from Orchestrator defaultWorkerPermissionMode and persists owner creation prefs across reopen", async () => {
     const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
     const snapshot = {
@@ -735,17 +834,38 @@ describe("CollaborationGoalPanel", () => {
   });
 });
 
+function workerModel(overrides: Partial<ModelView> = {}): ModelView {
+  return {
+    backendId: "backend-one", providerId: "visible", providerName: "Provider", modelId: "same", name: "Chat",
+    available: true, supportsImages: false, inputModalities: ["text"], outputModalities: ["text"],
+    efforts: ["low", "high"], supportsFast: true, contextWindow: 128_000, maximumOutputTokens: 8192,
+    currencyCode: "USD", ...overrides
+  };
+}
+
+async function fillWorkerDraft() {
+  const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+  const label = (key: string) => required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
+  const field = (key: string) => required(label(key).querySelector("select"));
+  await act(async () => {
+    changeValue(required(label("collaboration.workerLabel").querySelector("input")), "Builder");
+    changeValue(required(label("collaboration.workerRole").querySelector("input")), "architect");
+  });
+  return { form, field, model: field("controls.model") };
+}
+
 function panel(
   value: AppController,
   ownerKey = "owner-one",
   onClose = () => undefined,
   sessionValue = session(),
-  open = true
+  open = true,
+  models: readonly ModelView[] = []
 ): JSX.Element {
   return <CollaborationGoalPanel
     controller={value}
     session={sessionValue}
-    models={[]}
+    models={models}
     locale="en"
     ownerKey={ownerKey}
     open={open}

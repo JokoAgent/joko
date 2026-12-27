@@ -37,6 +37,37 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalManager", () => {
+  it("rejects a paired Worker before opening if an authorized model loses text output after discovery", async () => {
+    const node = await createFixture();
+    const settings = new HostedAgentSettings(node.store);
+    const target = node.store.getTarget("target-one");
+    const backend = node.store.getBackend(target.descriptor.backendId).descriptor;
+    const model = backend.models[0]!;
+    let updated = settings.update({ kind: "remote_control", enabled: true }, 0n);
+    updated = settings.update({ kind: "provider", backendId: backend.id, providerId: model.providerId, enabled: true }, updated.revision);
+    settings.update({ kind: "model_access", backendId: backend.id, providerId: model.providerId, modelIds: [model.modelId] }, updated.revision);
+    const execution = new PairedWorkerExecution("execution", settings, node.host);
+    const open = {
+      kind: "open" as const, operationId: "open-media", workerId: "media-worker", executionServerId: "execution",
+      goalId: "goal", leadSessionId: "lead", label: "Builder", role: "Build", initialTask: "",
+      project: { serverId: "execution", targetId: target.descriptor.id, targetRevision: target.revision.toString(),
+        backendId: backend.id, backendGeneration: backend.instanceGeneration, providerId: model.providerId, modelId: model.modelId }
+    };
+    node.store.upsertBackend({ ...backend, models: [{ ...model, declaredOutputModalities: ["image"] }] });
+    const issue = () => execution.execute("controller", "device", open, () => {});
+    const rejected = await issue();
+    expect(rejected.state).toBe("released");
+    expect(node.store.findSession(rejected.sessionId)).toBeUndefined();
+    node.store.upsertBackend(backend);
+    expect(await issue()).toEqual(rejected);
+    expect(node.store.findSession(rejected.sessionId)).toBeUndefined();
+    const admitted = await execution.execute("controller", "device", {
+      ...open, workerId: "text-worker", operationId: "open-text"
+    }, () => {});
+    expect(admitted.state).toBe("ready");
+    expect(node.store.getSession(admitted.sessionId).descriptor).toMatchObject({ providerId: model.providerId, modelId: model.modelId });
+  });
+
   it("reconciles an unacknowledged Worker on the original executing node, fences reports and separates release from archive", async () => {
     let finishTurn!: () => void;
     const activeTurn = new Promise<void>(resolve => { finishTurn = resolve; });

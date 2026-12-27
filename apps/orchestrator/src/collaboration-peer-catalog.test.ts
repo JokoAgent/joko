@@ -19,7 +19,9 @@ it("reads the executing node's trusted project and permitted native models over 
     device: { defaultName: deviceId, kind: "service", platform: process.platform } });
   const controller = pair("controller"), agent = pair("worker-node");
   leadStore.setDeviceRemoteControlEnabled(agent.deviceId, true);
-  const models = ["allowed", "withheld"].map(modelId => ({ providerId: "provider", modelId, displayName: modelId,
+  const models = ["allowed", "withheld", "image-only", "audio-only"].map(modelId => ({ providerId: "provider", modelId, displayName: modelId,
+    ...(modelId === "image-only" && { outputModalities: ["image"] as const }),
+    ...(modelId === "audio-only" && { declaredOutputModalities: ["audio"] as const }),
     api: "openai-completions", contextWindow: 2048, maxOutputTokens: 512, supportsImages: false, thinkingLevels: ["low"],
     supportsFastMode: false, supportsUltrafastMode: true,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }));
@@ -52,7 +54,7 @@ it("reads the executing node's trusted project and permitted native models over 
     await expect(read(route)).rejects.toThrow();
     let settings = runtime.settings.update({ kind: "remote_control", enabled: true }, 0n);
     settings = runtime.settings.update({ kind: "provider", backendId: "native", providerId: "provider", enabled: true }, settings.revision);
-    runtime.settings.update({ kind: "model_access", backendId: "native", providerId: "provider", modelIds: ["allowed"] }, settings.revision);
+    runtime.settings.update({ kind: "model_access", backendId: "native", providerId: "provider", modelIds: ["allowed", "image-only", "audio-only"] }, settings.revision);
     const { catalog, supportsWorkerDirectory } = await read(route);
     expect(supportsWorkerDirectory).toBe(false);
     expect(catalog?.supportsWorkerDirectory).toBe(false);

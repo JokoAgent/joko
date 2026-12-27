@@ -74,6 +74,7 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
           .filter(([name]) => modes.options?.includes(name)).map(([, value]) => value) : [];
         const models = backend.providers.filter(provider => provider.connected && provider.remoteInvocationEnabled)
           .flatMap(provider => provider.models.flatMap(model => model.available && model.key?.modelId && model.key.providerId === provider.providerId
+            && contract.allowsConversationOutput(model.outputModalities.includes(contract.ModelOutputModality.TEXT), model.declaredModalities?.output?.values)
             ? [{ providerId: provider.providerId, modelId: model.key.modelId, displayName: model.displayName,
               effortIds: effort ? model.effortLevels.map(level => level.effortId) : [],
               supportsFastMode: speed && model.supportsFastMode, supportsUltrafastMode: speed && model.supportsUltrafastMode }] : []));
