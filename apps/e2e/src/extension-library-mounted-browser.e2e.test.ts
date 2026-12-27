@@ -42,7 +42,7 @@ describe("mounted Extension Library main-view bridge", () => {
     fixture = undefined;
   });
 
-  const mountPlugin = async (targetCase: "views" | "pages" | "composer") => {
+  const mountPlugin = async (targetCase: "views" | "pages" | "composer" | "review") => {
     fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
       externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE") });
     const owner = await fixture.pair("Plugin control owner");
@@ -77,6 +77,53 @@ describe("mounted Extension Library main-view bridge", () => {
     binding = await getExtension();
     const attemptId = binding.setup?.attemptId;
     if (!attemptId) throw new Error("The original plugin setup attempt was not created.");
+    if (targetCase === "review") {
+      await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: binding.revision, attemptId } });
+      const first = await getExtension();
+      expect(first.hostUi).toBeUndefined();
+      expect(first.hostUiPromptDeferred).toBe(false);
+      browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1260, height: 860 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(12_000);
+      const route = "#/tasks/" + encodeURIComponent(sessionId);
+      await pairLibraryBrowser(page, fixture, route);
+      const review = page.getByRole("button", { name: "Enable controls", exact: true });
+      const confirmation = page.getByRole("alertdialog", { name: first.name + " · Enable controls", exact: true });
+      const control = page.locator(".composer").getByRole("button", { name: "Inspect this task", exact: true });
+      await review.click();
+      await confirmation.waitFor();
+      expect(await confirmation.getByRole("button", { name: "Cancel" }).evaluate(element => document.activeElement === element)).toBe(true);
+      await page.goto(fixture.baseUrl + "/#/settings/tools");
+      await confirmation.waitFor({ state: "detached" });
+      expect((await getExtension()).revision).toEqual(first.revision);
+      await page.goto(fixture.baseUrl + "/" + route);
+      await review.click();
+      await confirmation.getByRole("button", { name: "Confirm", exact: true }).click();
+      await control.waitFor();
+      const approved = await getExtension();
+      expect(approved.setup?.attemptId).toBe(attemptId);
+      expect(approved.hostUi?.contextEnabled).toBe(false);
+      expect(approved.hostUi?.composerPet).toBeUndefined();
+      expect(approved.hostUi?.contributions.map(control => control.contributionId)).toContain("task-inspection");
+      expect(approved.hostUi?.contributions.some(control => ["suggest", "convert"].includes(control.contributionId))).toBe(false);
+      const other = (entry: ExtensionCatalogEntry) => entry.permissions.filter(item => item.permissionId !== EXTENSION_HOST_UI_PERMISSION);
+      expect(other(approved)).toEqual(other(first));
+      await control.click();
+      const task = page.locator(".composer").frameLocator("iframe[title='Task controls']").locator("#original-task");
+      await waitFor(() => task.textContent(), text => text === sessionId, "the current task after enabling only plugin controls");
+      await mutate({ case: "reviewExtensionHostUi", value: { extensionId, expectedRevision: approved.revision, attemptId,
+        decision: { case: "enabled", value: false } } });
+      await control.waitFor({ state: "detached" });
+      await task.waitFor({ state: "detached" });
+      const withdrawn = await getExtension();
+      expect(withdrawn.hostUi).toBeUndefined();
+      expect(withdrawn.hostUiPromptDeferred).toBe(true);
+      expect(other(withdrawn)).toEqual(other(first));
+      expect(await review.count()).toBe(0);
+      await expect(owner.clients.extension.openExtensionHostUi({ ...request, expectedRevision: withdrawn.revision }))
+        .rejects.toMatchObject({ code: Code.PermissionDenied });
+      return;
+    }
     for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION,
       EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
@@ -279,6 +326,8 @@ describe("mounted Extension Library main-view bridge", () => {
     () => mountPlugin("views"), 60_000);
   mountedIt("mounts approved host views for independent task pages across settings, archive, restoration and revocation",
     () => mountPlugin("pages"), 60_000);
+  mountedIt("mounts approved host views only after a current task controls decision and retires them on independent withdrawal",
+    () => mountPlugin("review"), 60_000);
   mountedIt("mounts approved host views for task-bound completions and multi-part input and output attachments",
     () => mountPlugin("composer"), 60_000);
 
