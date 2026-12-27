@@ -20,6 +20,7 @@ import { mobileMessage } from "./mobile-messages";
 import {
   filterMobileExtensions,
   mobileExtensionKey,
+  mobileHostUiPermission,
   mobileExtensionMainViewReady,
   type MobileExtension,
   type MobileExtensionCatalog,
@@ -37,6 +38,7 @@ import { mobileExtensionUseReady } from "./mobile-extension-use-handoff";
 import { mobileExtensionLibraryReady, mobileExtensionLibrarySupported } from "./mobile-extension-library";
 import { MobileExtensionLibrary } from "./MobileExtensionLibrary";
 import { MobileExtensionTaskPreferences } from "./MobileExtensionTaskPreferences";
+import { MobilePluginControlReview } from "./MobilePluginUiNotice";
 import { MobileExtensionMainView } from "./MobileExtensionMainView";
 import { MobileExtensionPackages } from "./MobileExtensionPackages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
@@ -1069,6 +1071,11 @@ function MobileExtensionsOnComputer({
                   mobileMessage(locale, permission.required ? "extension.permission.required" : "extension.permission.optional"),
                   mobileMessage(locale, permission.granted ? "extension.permission.granted" : "extension.permission.notGranted")
                 ].join(" · ")}</Text>
+                {transport?.reviewHostUi && mobileHostUiPermission(extension) === permission && <MobilePluginControlReview
+                  key={JSON.stringify([transport.ownerKey, mobileExtensionKey(extension)])}
+                  colors={colors} locale={locale} extension={extension} disabled={selectedBusy || pending.length > 0}
+                  onDecision={value => runExtensionMutation(extension, "setup", (current, signal) =>
+                    current.reviewHostUi!(extension, value, signal))} />}
               </View>)}
 
             <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.commands", {

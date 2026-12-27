@@ -81,6 +81,7 @@ export interface MobileExtension {
   readonly enabled: boolean;
   readonly sidebarSupported: boolean;
   readonly supportsTaskPages?: true;
+  readonly hostUiPromptDeferred?: boolean;
   readonly sidebarVisible: boolean;
   readonly mainView?: {
     readonly title?: string;
@@ -175,7 +176,10 @@ export type MobileExtensionPendingMutationKind =
   | "setupCredential"
   | "setupComplete"
   | "setupCancel"
-  | "setupRevoke";
+  | "setupRevoke"
+  | "hostUiReview";
+
+export type MobileHostUiDecision = "enable" | "disable" | "defer";
 
 export interface MobileExtensionPendingMutation {
   readonly operationId: string;
@@ -234,6 +238,7 @@ export type MobileExtensionUseResult =
   | { readonly kind: "task"; readonly sessionId: string };
 
 export interface MobileExtensionTransport {
+  reviewHostUi?(extension: MobileExtension, decision: MobileHostUiDecision, signal: AbortSignal): Promise<MobileExtensionMutationResult>;
   listTaskPages?(signal: AbortSignal): Promise<readonly ExtensionTaskPage[]>;
   openTaskPage?(extension: MobileExtension, page: ExtensionTaskPage, signal: AbortSignal): Promise<MobileExtensionMainViewSurface>;
   updateTaskPage?(extension: MobileExtension, page: ExtensionTaskPage, change: "markRead" | boolean, signal: AbortSignal): Promise<ExtensionTaskPage>;
@@ -363,6 +368,15 @@ export function mobileExtensionMainViewReady(extension: MobileExtension | undefi
     && extension.installed && extension.enabled && extension.sidebarSupported
     && (extension.installState === "installed" || extension.installState === "updateAvailable")
     && (extension.setup.state === "ready" || extension.setup.state === "notRequired");
+}
+
+export function mobileHostUiPermission(extension: MobileExtension) {
+  if (extension.hostUiPromptDeferred === undefined || !extension.enabled || !extension.installed || extension.owner.kind !== "resource"
+    || extension.installState !== "installed" && extension.installState !== "updateAvailable" || extension.setup.state !== "ready"
+    || !extension.setup.attemptId || extension.permissions.some(item => item.required && !item.granted)
+    || !extension.setup.fields.some(field => field.fieldId === EXTENSION_HOST_UI_PERMISSION && field.kind === "confirmation" && !field.required))
+    return undefined;
+  return extension.permissions.find(permission => permission.permissionId === EXTENSION_HOST_UI_PERMISSION && !permission.required);
 }
 
 export function validateMobileTaskPages(pages: readonly ExtensionTaskPage[]): readonly ExtensionTaskPage[] {
@@ -632,6 +646,7 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
     enabled: value.enabled,
     sidebarSupported: value.sidebarSupported,
     ...(value.hostUi?.supportsTaskPages && { supportsTaskPages: true as const }),
+    ...(value.hostUiPromptDeferred === undefined ? {} : { hostUiPromptDeferred: value.hostUiPromptDeferred }),
     sidebarVisible: value.sidebarVisible,
     ...(mainView === undefined ? {} : { mainView }),
     ...(settings === undefined ? {} : { settings }),

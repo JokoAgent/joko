@@ -3,6 +3,13 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 type Row = readonly [key: string, en: string, zhCN: string, zhTW: string, ja: string, ko: string];
 
 const rows = [
+  ["extension.hostUiAsk", "Enable controls for {name}?", "启用{name}的插件控件？", "啟用{name}的外掛控制項？", "{name} の操作項目を有効にしますか？", "{name}의 컨트롤을 켤까요?"],
+  ["extension.hostUiAllow", "Enable controls", "启用控件", "啟用控制項", "操作項目を有効化", "컨트롤 켜기"],
+  ["extension.hostUiRevoke", "Disable controls", "停用控件", "停用控制項", "操作項目を無効化", "컨트롤 끄기"],
+  ["extension.hostUiLater", "Later", "稍后", "稍後", "後で", "나중에"],
+  ["extension.hostUiOnly", "Only this plugin’s controls will change. Other permissions stay the same.", "仅更改这个插件的控件权限，其他授权保持不变。", "只變更這個外掛的控制項權限，其他授權保持不變。", "このプラグインの操作項目だけを変更します。他の権限は変わりません。", "이 플러그인의 컨트롤 권한만 변경됩니다."],
+  ["extension.hostUiPending", "The controls change is not confirmed.", "控件授权结果尚未确认。", "控制項授權結果尚未確認。", "操作項目の変更結果は未確認です。", "컨트롤 변경 결과가 확인되지 않았습니다."],
+  ["extension.hostUiFailed", "Couldn’t confirm the change. Check the plugin settings.", "无法确认变更结果，请检查插件设置。", "無法確認變更結果，請檢查外掛設定。", "変更を確認できませんでした。プラグイン設定をご確認ください。", "변경을 확인할 수 없습니다. 플러그인 설정을 확인하세요."],
   ["extension.taskPages", "Plugin pages", "插件页面", "外掛頁面", "プラグインページ", "플러그인 페이지"],
   ["extension.pageChanged", "Couldn’t update the plugin page. Refresh and try again.", "无法更新插件页面，请刷新后重试。", "無法更新外掛頁面，請重新整理後再試。", "プラグインページを更新できません。再読み込みして再試行してください。", "플러그인 페이지를 업데이트할 수 없습니다. 새로고침한 후 다시 시도하세요."],
   ["extension.pageUnread", "Unread", "未读", "未讀", "未読", "읽지 않음"],

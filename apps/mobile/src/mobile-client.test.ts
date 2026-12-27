@@ -4690,6 +4690,53 @@ describe("mobile Extension catalog authority", () => {
     } finally { app.dispose(); }
   });
 
+  it("uses only the current completed controls decision on mobile and checks an uncertain result without replay", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const field = { fieldId: "extension-host-ui", kind: "confirmation" as const, label: "Show controls", description: "",
+      configured: false, required: false, options: [] };
+    const original: MobileExtension = { ...mobileExtensionFixture(), hostUiPromptDeferred: false,
+      setup: { state: "ready", attemptId: "approved", revision: 3n, fields: [field] }, permissions: [
+        { permissionId: "extension-host-ui", label: field.label, description: "", required: false, granted: false }
+      ] };
+    let current = original;
+    network.listExtensions = vi.fn(async () => ({ revision: 4n, recoveredFromCorruption: false, extensions: [current] }));
+    network.getExtension = vi.fn(async () => current);
+    const success = (operationId: string) => create(OperationSchema, { operationId, connectionId: credential.connectionId,
+      state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: create(AcknowledgementSchema, { accepted: true }) } } });
+    network.submit = vi.fn(async (_credential, operationId, mutation) => {
+      toBinary(OperationMutationSchema, mutation);
+      expect(mutation.payload).toMatchObject({ case: "reviewExtensionHostUi", value: {
+        extensionId: current.extensionId, expectedRevision: { value: current.revision }, attemptId: current.setup.attemptId
+      } });
+      if (mutation.payload.case !== "reviewExtensionHostUi") throw new Error("Unexpected operation");
+      if (current === original) {
+        expect(mutation.payload.value.decision).toEqual({ case: "deferPrompt", value: true });
+        current = { ...current, revision: 2n, hostUiPromptDeferred: true };
+        return success(operationId);
+      }
+      expect(mutation.payload.value.decision).toEqual({ case: "enabled", value: true });
+      throw new Error("Lost response");
+    });
+    let count = 0;
+    const app = client(network, saved.storage, undefined, undefined, () => `review-controls-${++count}`);
+    await app.start();
+    try {
+      const now = new AbortController().signal;
+      const deferred = (await app.extensionCatalogTransport()!.reviewHostUi!(original, "defer", now)).extension;
+      expect(deferred.permissions[0]!.granted).toBe(false);
+      await expect(app.extensionCatalogTransport()!.reviewHostUi!(original, "enable", now)).rejects.toThrow();
+      await expect(app.extensionCatalogTransport()!.reviewHostUi!(deferred, "defer", now)).rejects.toThrow();
+      await expect(app.extensionCatalogTransport()!.reviewHostUi!(deferred, "enable", now)).rejects.toThrow(/unknown/u);
+      expect(saved.pending()).toEqual([expect.objectContaining({ operationId: "review-controls-2", kind: "extension-host-ui-review",
+        extensionId: original.extensionId, extensionRevision: "2", state: "unknown" })]);
+      await expect(app.extensionCatalogTransport()!.reviewHostUi!(deferred, "enable", now)).rejects.toThrow(/unresolved/u);
+      network.getOperation = vi.fn(async (_credential, operationId) => success(operationId));
+      await app.extensionCatalogTransport()!.reconcile("review-controls-2", now);
+      expect(saved.pending()).toEqual([]);
+      expect(network.submit).toHaveBeenCalledTimes(2);
+    } finally { app.dispose(); }
+  });
+
   it("binds task pages to the original mobile owner, grants, installation and acknowledged page revision", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential);
     const extension: MobileExtension = { ...mobileExtensionFixture(), supportsTaskPages: true,

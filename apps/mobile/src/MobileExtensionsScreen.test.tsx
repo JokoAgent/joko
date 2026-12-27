@@ -2,10 +2,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionTaskPreferencesSchema, InteractionSchema, PermissionDecisionKind, PermissionMode } from "@joko/contracts";
+import { ExtensionCatalogSnapshotSchema, ExtensionCatalogSource, ExtensionInstallState, ExtensionSetupFieldKind, ExtensionSetupState, ExtensionTaskPreferencesSchema, InteractionSchema, PermissionDecisionKind, PermissionMode } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobileExtensionsScreen, type MobileExtensionsScreenProps } from "./MobileExtensionsScreen";
 import { MobileExtensionPackages } from "./MobileExtensionPackages";
+import { MobilePluginUiNotice } from "./MobilePluginUiNotice";
+import { projectMobileExtension } from "./mobile-extensions";
 import type {
   MobileExtension,
   MobileExtensionCatalog,
@@ -382,6 +384,55 @@ describe("MobileExtensionsScreen", () => {
     expect(container.textContent).toContain("Calendar");
     expect(container.textContent).not.toContain(unknown);
     expect(container.textContent).not.toContain("Remove package");
+  });
+
+  it("offers plugin controls only on the current owner, retires confirmation on task change and lets a deferred user review later", async () => {
+    const snapshot = create(ExtensionCatalogSnapshotSchema, { revision: { value: 1n }, entries: [{
+      extensionId: mail.extensionId, revision: { value: 1n }, name: "Mail", installed: true, enabled: true, hostUiPromptDeferred: false,
+      source: ExtensionCatalogSource.LOCAL, installState: ExtensionInstallState.INSTALLED,
+      owner: { kind: { case: "resource", value: { resourceId: "installed", discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: { value: 2n } } } },
+      permissions: [{ permissionId: "extension-host-ui", label: "Controls", description: "Adds a task button" }],
+      setup: { state: ExtensionSetupState.READY, attemptId: "original", revision: { value: 3n }, fields: [
+        { fieldId: "extension-host-ui", label: "Controls", kind: ExtensionSetupFieldKind.CONFIRMATION }
+      ] }
+    }] });
+    const extension = projectMobileExtension(snapshot.entries[0]!);
+    const deferred = { ...extension, revision: 2n, hostUiPromptDeferred: true };
+    const decide = vi.fn<NonNullable<MobileExtensionTransport["reviewHostUi"]>>(async (expected, value) => {
+      const result = value === "defer" ? deferred : { ...expected, revision: expected.revision + 1n, hostUiPromptDeferred: false,
+        permissions: expected.permissions.map(item => ({ ...item, granted: value === "enable" })) };
+      return { extension: result, catalog: catalog([result]) };
+    });
+    const active = { ...transport("owner", catalog([deferred])), reviewHostUi: decide };
+    const getTransport = vi.fn(() => active);
+    const notice = (scope: string, guest = false) => act(async () => root.render(<MobilePluginUiNotice
+      state={{ status: "connected", activeProfileId: "computer", owner: { extensionCatalog: snapshot }, pending: [],
+        taskSource: { kind: guest ? "joined" : "own" } } as unknown as Parameters<typeof MobilePluginUiNotice>[0]["state"]}
+      colors={colors} locale="en" getTransport={getTransport} scope={scope} />));
+    container = document.createElement("div");
+    root = createRoot(container);
+    await notice("first", true);
+    expect(getTransport).not.toHaveBeenCalled();
+    await notice("first");
+    await press("Enable controls");
+    expect(container.textContent).toContain("Adds a task button");
+    await notice("second");
+    expect(container.textContent).not.toContain("Adds a task button");
+    expect(decide).not.toHaveBeenCalled();
+    await press("Later");
+    expect(decide).toHaveBeenCalledWith(extension, "defer", expect.anything());
+    snapshot.entries[0]!.hostUiPromptDeferred = true;
+    await notice("new");
+    expect(container.textContent).toBe("");
+    await render(active);
+    await press("View Mail");
+    await press("Enable controls");
+    await press("Confirm");
+    expect(decide).toHaveBeenLastCalledWith(deferred, "enable", expect.anything());
+    await press("Disable controls");
+    await press("Confirm");
+    expect(decide).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 3n }), "disable", expect.anything());
+    expect(active.beginSetup).not.toHaveBeenCalled();
   });
 
   it("browses, searches, and loads authoritative Extension detail", async () => {

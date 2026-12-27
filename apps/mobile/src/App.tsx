@@ -410,6 +410,7 @@ import type { MobileConversationSearchHit } from "./mobile-conversation-search";
 import { MobilePartnerResourcesScreen } from "./MobilePartnerResourcesScreen";
 import { MobileExtensionsScreen } from "./MobileExtensionsScreen";
 import { useMobileExtensionTaskPages } from "./MobileExtensionTaskPages";
+import { MobilePluginUiNotice } from "./MobilePluginUiNotice";
 import { MobileFilesToolbar } from "./MobileFilesToolbar";
 import { MobileFilesBrowser } from "./MobileFilesBrowser";
 import { mobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
@@ -4614,6 +4615,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ? "incoming.title" : "newTask.title")}</Text>
     {!(incomingShareBatch?.status === "ready" && incomingDestinationKind !== "new_task") &&
       <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "newTask.description")}</Text>}
+    {voiceSurfaceActive && ownerReady && !incomingShareBatch && !showIncomingShareEmpty && !partnerCallActive && <MobilePluginUiNotice
+      scope="new" getTransport={() => client.extensionCatalogTransport()} colors={colors} locale={locale}
+      state={state} disabled={state.busy || voice.busy || attachmentBusy} />}
     {queuedCreations.length > 0 && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
       accessibilityLabel={mobileMessage(locale, "newTask.outbox")}>
       <Text style={[styles.label, { color: colors.ink }]}>{mobileMessage(locale, "newTask.outbox")}</Text>
@@ -9359,6 +9363,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         </View>)}
       </ScrollView>
     </View>}
+    {voiceSurfaceActive && !drawerMounted && !workerReadOnly && session && !session.archived && composerOwnerReady
+      && !partnerCall?.active && queueEdit === undefined && !interactions.length && !conversationShare.active
+      && <MobilePluginUiNotice scope={headerSourceKey ?? session.sessionId} state={state} colors={colors} locale={locale}
+        getTransport={() => client.extensionCatalogTransport()} disabled={state.busy || voice.busy || attachmentBusy || queueMutationPending} />}
     {pluginContinuation && <MobilePluginGroupContinuation key={pluginContinuation.ownerKey} transport={pluginContinuation}
       disabled={state.busy || voice.busy || queueMutationPending || interactions.length > 0 || queueEdit !== undefined}
       colors={colors} locale={locale} />}

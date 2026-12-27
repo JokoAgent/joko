@@ -180,6 +180,7 @@ import {
   assertMobileExtensionMainViewSurface,
   assertMobileExtensionTaskPageSurface,
   mobileExtensionTaskPageReady,
+  mobileHostUiPermission,
   validateMobileTaskPages,
   mobileExtensionKey,
   mobileExtensionOwnerKey,
@@ -980,7 +981,8 @@ type MobileExtensionReceiptKind = Extract<PendingOperation["kind"],
   | "extension-setup-credential"
   | "extension-setup-complete"
   | "extension-setup-cancel"
-  | "extension-setup-revoke">;
+  | "extension-setup-revoke"
+  | "extension-host-ui-review">;
 
 function isMobileExtensionReceiptKind(kind: PendingOperation["kind"]): kind is MobileExtensionReceiptKind {
   return kind === "extension-enabled" || kind === "extension-sidebar"
@@ -988,7 +990,7 @@ function isMobileExtensionReceiptKind(kind: PendingOperation["kind"]): kind is M
     || kind === "extension-settings-routing" || kind === "extension-settings-credential-clear" || kind === "extension-settings-directory"
     || kind === "extension-setup-begin" || kind === "extension-setup-interaction"
     || kind === "extension-setup-credential" || kind === "extension-setup-complete"
-    || kind === "extension-setup-cancel" || kind === "extension-setup-revoke";
+    || kind === "extension-setup-cancel" || kind === "extension-setup-revoke" || kind === "extension-host-ui-review";
 }
 
 function mobileExtensionPendingMutationKind(kind: MobileExtensionReceiptKind): MobileExtensionPendingMutationKind {
@@ -1006,6 +1008,7 @@ function mobileExtensionPendingMutationKind(kind: MobileExtensionReceiptKind): M
     case "extension-setup-complete": return "setupComplete";
     case "extension-setup-cancel": return "setupCancel";
     case "extension-setup-revoke": return "setupRevoke";
+    case "extension-host-ui-review": return "hostUiReview";
   }
 }
 
@@ -3568,6 +3571,24 @@ export class MobileClient {
         this.#releaseMutation(action);
       }
     });
+    const reviewHostUi: NonNullable<MobileExtensionTransport["reviewHostUi"]> = (expected, decision, signal) =>
+      setupMutation(expected, "extension-host-ui-review", extension => {
+        const permission = mobileHostUiPermission(extension);
+        const enable = decision === "enable";
+        if (!permission || !extension.setup.attemptId || permission.granted !== (decision === "disable")
+          || decision === "defer" && extension.hostUiPromptDeferred || permission.granted !== mobileHostUiPermission(expected)?.granted
+          || extension.hostUiPromptDeferred !== expected.hostUiPromptDeferred)
+          throw new Error("The original plugin controls decision changed.");
+        return {
+          mutation: create(OperationMutationSchema, { payload: { case: "reviewExtensionHostUi", value: {
+            extensionId: extension.extensionId, expectedRevision: { value: extension.revision }, attemptId: extension.setup.attemptId,
+            decision: decision === "defer" ? { case: "deferPrompt", value: true } : { case: "enabled", value: enable }
+          } } }),
+          verify: current => current.revision === extension.revision + 1n && current.setup.attemptId === extension.setup.attemptId
+            && mobileExtensionOwnerKey(current.owner) === mobileExtensionOwnerKey(extension.owner)
+            && mobileHostUiPermission(current)?.granted === enable && current.hostUiPromptDeferred === !enable
+        };
+      }, signal);
     const beginSetup = (expected: MobileExtension, signal: AbortSignal) => setupMutation(
       expected,
       "extension-setup-begin",
@@ -4530,6 +4551,7 @@ export class MobileClient {
       completeSetup,
       cancelSetup,
       revokeSetup,
+      reviewHostUi,
       tasks: (expected) => isCurrent() ? projectMobileExtensionTaskChoices(this.#state.owner, expected) : [],
       useCommand,
       ...(this.network.extensionSettingsApi ? {

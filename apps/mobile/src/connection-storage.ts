@@ -46,7 +46,7 @@ export interface PendingOperation {
     | "schedule-clone" | "schedule-project-remove" | "schedule-project-reconcile" | "voice-settings" | "model-favorite" | "model-source-target"
     | "extension-enabled" | "extension-sidebar" | "extension-package-adopt" | "extension-package-remove" | "extension-settings-routing" | "extension-settings-credential-clear" | "extension-settings-directory"
     | "extension-setup-begin" | "extension-setup-interaction" | "extension-setup-credential"
-    | "extension-setup-complete" | "extension-setup-cancel" | "extension-setup-revoke";
+    | "extension-setup-complete" | "extension-setup-cancel" | "extension-setup-revoke" | "extension-host-ui-review";
   readonly sessionId?: string;
   readonly collaborationOwnerDigest?: string;
   readonly pairedOperation?: MobilePairedOperation;
@@ -768,7 +768,7 @@ function isPending(value: unknown): value is PendingOperation {
       "schedule-clone", "schedule-project-remove", "schedule-project-reconcile", "voice-settings", "model-favorite", "model-source-target",
       "extension-enabled", "extension-sidebar", "extension-package-adopt", "extension-package-remove", "extension-settings-routing", "extension-settings-credential-clear", "extension-settings-directory", "extension-setup-begin", "extension-setup-interaction",
       "extension-setup-credential", "extension-setup-complete", "extension-setup-cancel",
-      "extension-setup-revoke"].includes(String(record.kind))
+      "extension-setup-revoke", "extension-host-ui-review"].includes(String(record.kind))
     || (record.state !== "unknown" && record.state !== "accepted")) return false;
   if (record.kind === "native-attach") {
     const attach = record.nativeAttach as Record<string, unknown> | undefined;
@@ -932,7 +932,8 @@ function isExtensionReceiptKind(value: unknown): boolean {
     "extension-setup-credential",
     "extension-setup-complete",
     "extension-setup-cancel",
-    "extension-setup-revoke"
+    "extension-setup-revoke",
+    "extension-host-ui-review"
   ].includes(String(value));
 }
 
