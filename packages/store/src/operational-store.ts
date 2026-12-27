@@ -388,6 +388,8 @@ interface SessionConversationPage {
   readonly cursor?: { readonly emittedAt: number; readonly id: string };
   readonly assistantAttempt?: {
     readonly runId: string; readonly attemptId: string; readonly includeDeltas: boolean; readonly beforeCursor?: bigint;
+    /** Exclusive lower bound for ascending plugin input progress. */
+    readonly afterCursor?: bigint;
     readonly generation?: number; readonly completedQueueOperationId?: string;
   };
 }
@@ -18245,8 +18247,13 @@ export class OperationalStore {
         constraints.push("event.global_cursor < ?");
         params.push(asSqlInteger(attempt.beforeCursor));
       }
+      if (attempt.afterCursor !== undefined) {
+        if (page.order !== "asc" || attempt.beforeCursor !== undefined) throw new StoreError("Attempt progress requires ascending pages.");
+        constraints.push("event.global_cursor > ?");
+        params.push(asSqlInteger(attempt.afterCursor));
+      }
     }
-    const orderBy = attempt ? "event.global_cursor DESC" : `event.emitted_at ${direction}, event.id ${direction}`;
+    const orderBy = attempt ? (attempt.afterCursor === undefined ? "event.global_cursor DESC" : "event.global_cursor ASC") : `event.emitted_at ${direction}, event.id ${direction}`;
     const rows = this.database.prepare(`
       WITH RECURSIVE ${visibility.ctes}${queueEntries}
       SELECT event.* FROM events AS event

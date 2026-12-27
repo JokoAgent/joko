@@ -39,6 +39,7 @@ export interface ExtensionTaskOwner {
   readonly sourceSessionId?: string;
 }
 interface TaskReceipt {
+  readonly autoTitle?: true;
   readonly imProject?: ExtensionImProjectBinding;
   readonly version: 1; readonly extensionId: string; readonly resourceId: string; readonly installation: string;
   readonly operationId: string; readonly fingerprint: string; readonly sessionId?: string; readonly revoked?: boolean;
@@ -59,6 +60,10 @@ function activeImInput(store: OperationalStore, sessionId: string) {
   return undefined;
 }
 const INPUTS = "extension-task-inputs", PREFS = "extension-task-preferences", INSTALLATIONS = "extension-task-installations";
+const CANCELS = "extension-task-cancellations";
+interface CancellationReceipt {
+  readonly runId: string; readonly executionId: string; readonly confirmed: boolean;
+}
 const PLANS = "extension-task-plans", TEAM_PERMISSIONS = "extension-task-team-permissions";
 interface TeamPermissionReceipt { readonly version: 1; readonly goalId: string; readonly workerPermissionMode: ExtensionTaskWorkerPermissionMode }
 interface DirectoryApproval { readonly targetId: string; readonly revision: string; readonly root: string }
@@ -175,6 +180,7 @@ export class ExtensionTasks {
   readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto" | "bypassPermissions"; pending: boolean }>();
   constructor(readonly options: { readonly store: OperationalStore; readonly host: SessionHost;
     readonly imPartners?: ExtensionImPartners;
+    readonly autoTitle?: (sessionId: string, text: string) => void;
     readonly openTask?: ExtensionTaskViewDispatcher["openOwned"];
     readonly artifacts?: Pick<ArtifactStore, "ingestBytes">;
     readonly catalog: Pick<ExtensionCatalogManager, "get">; readonly defaults: Pick<AppDefaultModelCoordinator, "current">;
@@ -458,7 +464,7 @@ export class ExtensionTasks {
   #run(owner: ExtensionTaskOwner, runId: string, im?: ExtensionImAdmission) {
     const store = this.options.store;
     this.#assert(owner); const receipt = inputReceipt(store, runId);
-    if (!receipt || receipt.revoked || receipt.extensionId !== owner.extensionId || receipt.installation !== owner.installation
+    if (!receipt || receipt.runId !== runId || receipt.revoked || receipt.extensionId !== owner.extensionId || receipt.installation !== owner.installation
       || receipt.resourceId !== owner.resourceId || !sameAdmission(receipt.im, im)) return failure("RUN_NOT_FOUND", "This plugin does not own that input.");
     if (receipt.im) this.im!.task(owner, receipt.im, receipt.sessionId);
     else this.#own(owner, receipt.sessionId);
@@ -475,6 +481,39 @@ export class ExtensionTasks {
     return { receipt: { ...receipt, runId: run.id, queueItemId: queue.id }, value: { runId, taskId: receipt.sessionId, status: run.state, queueState: queue.state,
       acceptedAt, ...(run.endedAt ? { completedAt: run.endedAt } : {}), ...(run.error ? { error: run.error } : {}),
       usage: run.usage ?? { status: "unavailable", reason: "Per-input usage is not available." } } };
+  }
+  #getRun(owner: ExtensionTaskOwner, runId: string, im?: ExtensionImAdmission) {
+    const { value, receipt } = this.#run(owner, runId, im);
+    if (value.status !== "running") return value;
+    const { store } = this.options, attemptId = store.getRun(receipt.runId).descriptor.activeAttemptId;
+    if (!attemptId) return value;
+    let beforeCursor: bigint | undefined, preview = "";
+    capture: for (;;) {
+      const events = store.listVisibleSessionConversation(value.taskId, { order: "desc", limit: 100,
+        assistantAttempt: { runId: receipt.runId, attemptId, includeDeltas: true, beforeCursor } });
+      const chunks: string[] = [];
+      for (const event of events) {
+        if (event.payload.type === "message_complete") {
+          preview = chunks.reverse().join("") + preview;
+          break capture;
+        }
+        if (event.payload.type === "text_delta") chunks.push(event.payload.delta);
+      }
+      preview = (chunks.reverse().join("") + preview).slice(0, 32_768);
+      if (events.length < 100) break;
+      beforeCursor = events.at(-1)!.globalCursor;
+    }
+    const text = this.options.redact(preview).slice(0, 32_768).replace(/[\uD800-\uDBFF]$/u, "");
+    return text ? { ...value, preview: { text } } : value;
+  }
+  #inputProgress(receipt: InputReceipt, afterCursor: bigint, size: number) {
+    const { store } = this.options, queue = store.getQueueItem(receipt.queueItemId);
+    const attemptId = store.getRun(receipt.runId).descriptor.activeAttemptId;
+    if (!attemptId || queue.attemptId !== attemptId || queue.runId !== receipt.runId) return [];
+    const attempt = store.getAttempt(attemptId).descriptor;
+    return store.listVisibleSessionConversation(receipt.sessionId, { order: "asc", limit: size,
+      assistantAttempt: { runId: receipt.runId, attemptId, generation: attempt.generation, includeDeltas: false, afterCursor,
+        ...(queue.state === "completed" && { completedQueueOperationId: queue.operationId }) } });
   }
   assertQueueCurrent(item: QueueItemRecord): void {
     const receipt = inputReceipt(this.options.store, item.runId);
@@ -720,11 +759,11 @@ export class ExtensionTasks {
       const request = record(input), kind = text(request.kind, 32);
       if (kind === "createPage" || kind === "updatePage") return this.pages.request(owner, request);
       if (this.im && extensionImOperations.some(operation => operation === kind)) return this.im.request(owner, request);
-      const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId", "imProject", "imOverride"], get: ["taskId"], list: ["after", "limit"],
+      const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "autoTitle", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId", "imProject", "imOverride"], get: ["taskId"], list: ["after", "limit"],
         imProjects: [], imProjectConfig: ["imProject"], followImProject: ["taskId", "expectedRevision", "imProject", "imOverride"],
         open: ["taskId"], archive: ["taskId"],
-        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "attachments", "lane", "relay"], getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane"], cancel: ["runId", "lane"], setHidden: ["taskId", "hidden"],
-        startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
+        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "attachments", "lane", "relay"], getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane", "progressForRun"], cancel: ["runId", "lane", "requestKey"], setHidden: ["taskId", "hidden"],
+        startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId", "includeArchived"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
       if (!keys[kind]) failure("INVALID_REQUEST", "Unsupported plugin task operation.");
       exact(request, ["type", "kind", "callId", ...keys[kind]!]); this.#assert(owner);
       if (kind === "capabilities") return { version: 1, operations: [...(this.imProjects.available(owner.extensionId) ? extensionImProjectOperations : []), ...(this.im ? extensionImOperations : []), ...OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation))], scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true, teamWorkerPermissions: true, fullAccessWriteRequest: true, writeAccessModes: ["acceptEdits", "auto", "bypassPermissions"], hiddenTasks: this.options.catalog.get(owner.extensionId).runtime?.tasks?.hidden === true };
@@ -732,7 +771,9 @@ export class ExtensionTasks {
       if (kind === "imProjects") return this.imProjects.list(owner);
       if (kind === "imProjectConfig") return this.imProjects.config(owner, request.imProject);
       if (kind === "create") {
-        const title = text(request.title, 120), requestKey = text(request.requestKey), hidden = request.hidden === true;
+        if (request.autoTitle !== undefined && typeof request.autoTitle !== "boolean" || request.autoTitle === true && request.title !== undefined)
+          failure("INVALID_REQUEST", "Supply a title or opt into automatic naming.");
+        const title = request.autoTitle === true ? "New task" : text(request.title, 120), requestKey = text(request.requestKey), hidden = request.hidden === true;
         if (request.imProject === undefined ? request.imOverride !== undefined : target || request.callId !== undefined
           || request.route !== undefined || request.permissionMode !== undefined || request.isolatedWorkspace !== undefined)
           failure("INVALID_REQUEST", "Use only the original shared IM project and its explicit overrides.");
@@ -803,6 +844,7 @@ export class ExtensionTasks {
           if (stamp !== hash(this.preferences(owner.extensionId).config)) failure("STALE_REVISION", "Plugin task settings changed during creation."); this.#route(route); };
         current();
         const receipt: TaskReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint,
+          ...(request.autoTitle === true && { autoTitle: true }),
           ...(shared && { imProject: shared.binding }) };
         this.options.store.setSetting("service", TASKS, operationId, receipt);
         const created = await this.options.host.createServiceSession({ operationId, serviceKind: "extension", targetId, title, ...route,
@@ -826,17 +868,32 @@ export class ExtensionTasks {
         ?? failure("PERMISSION_DENIED", "Plugin IM is unavailable.");
       if (request.relay !== undefined && !im) failure("INVALID_REQUEST", "Relay data requires a plugin IM lane.");
       if (kind === "send" && im) this.im!.assertSender(owner, im, request.relay);
-      if (kind === "getRun") return this.#run(owner, text(request.runId), im).value;
+      if (kind === "getRun") return this.#getRun(owner, text(request.runId), im);
       if (kind === "cancel") {
         const runId = text(request.runId);
         const run = this.#run(owner, runId, im); const queue = this.options.store.getQueueItem(run.receipt.queueItemId);
+        const key = request.requestKey === undefined ? undefined
+          : hash([owner.extensionId, owner.installation, im?.bindingId, im?.generation, text(request.requestKey)]);
+        const prior = key && this.options.store.findSetting<CancellationReceipt>("service", CANCELS, key)?.value;
+        if (prior) {
+          if (prior.runId !== runId) failure("IDEMPOTENCY_CONFLICT", "The cancellation key belongs to a different input.");
+          if (prior.executionId !== queue.runId) failure("STALE_REVISION", "The input has a newer execution.");
+          if (!prior.confirmed && !["completed", "failed", "aborted"].includes(run.value.status))
+            failure("RECONCILING", "The previous cancellation outcome is not confirmed.");
+          return run.value;
+        }
+        const remember = (confirmed: boolean) => {
+          if (key) this.options.store.setSetting("service", CANCELS, key, { runId, executionId: queue.runId, confirmed } satisfies CancellationReceipt);
+        };
+        if (queue.state === "dispatch_unknown") failure("RECONCILING", "The input dispatch result is unknown.");
+        remember(["completed", "failed", "aborted"].includes(run.value.status));
         if (["completed", "failed", "aborted"].includes(run.value.status)) return run.value;
         this.#assert(owner);
         if (queue.state === "accepted") this.options.store.cancelQueueItem({ queueItemId: queue.id, expectedRevision: queue.revision, traceId: `extension-cancel:${queue.id}` });
         else if (["dispatching", "backend_accepted"].includes(queue.state)) await this.options.host.abort(queue.sessionId, queue.runId, () => {
           if (this.#run(owner, runId, im).receipt.runId !== queue.runId) failure("STALE_REVISION", "The plugin input's active execution changed before cancellation.");
         });
-        else if (queue.state === "dispatch_unknown") failure("RECONCILING", "The input dispatch result is unknown.");
+        remember(true);
         return this.#run(owner, runId, im).value;
       }
       const scopedTask = (id: string) => im ? this.im!.task(owner, im, id, kind === "send") : this.#own(owner, id);
@@ -947,8 +1004,15 @@ export class ExtensionTasks {
           });
         }
         if (kind === "getTeam") {
-          if (!goal) return { team: null };
-          const tree = teams.getTree(goal.id);
+          if (request.includeArchived !== undefined && typeof request.includeArchived !== "boolean")
+            failure("INVALID_REQUEST", "The archived team flag must be boolean.");
+          const leadSessionId = task.descriptor.id;
+          const creation = this.options.store.findOperation<{ readonly goalId: string }>(extensionTeamOperationId(owner.installation, leadSessionId));
+          const original = creation?.kind === "create_collaboration_goal" && creation.status === "completed" ? creation.response?.goalId : undefined;
+          const selected = goal ?? (request.includeArchived === true && original
+            ? this.options.store.listCollaborationGoals({ leadSessionId }).find(item => item.id === original) : undefined);
+          if (!selected || selected.id !== original || task.descriptor.deletedAt !== undefined) return { team: null };
+          const tree = teams.getTree(selected.id);
           const completedRuns = new Map<string, string>();
           for (const { dispatch, queueItem } of tree.queue) {
             if (queueItem?.state === "completed") completedRuns.set(queueItem.runId, dispatch.workerId);
@@ -1005,18 +1069,29 @@ export class ExtensionTasks {
       if (kind === "listRuns") {
         const ids = sessionRuns(this.options.store, task.descriptor.id).filter(run => {
           const receipt = inputReceipt(this.options.store, run.descriptor.id);
-          return receipt?.installation === owner.installation && sameAdmission(receipt.im, im);
+          return receipt?.installation === owner.installation && receipt.runId === run.descriptor.id && sameAdmission(receipt.im, im);
         }).map(run => run.descriptor.id).sort();
         const after = request.after === undefined ? "" : text(request.after), page = ids.filter(id => id > after).slice(0, limit(request.limit));
         return { items: page.map(id => this.#run(owner, id, im).value), nextCursor: page.length === limit(request.limit) ? page.at(-1) : null };
       }
       if (kind === "readMessages") {
+        const progress = request.progressForRun === undefined ? undefined : this.#run(owner, text(request.progressForRun), im);
+        if (!progress && im?.target === "canonical") failure("PERMISSION_DENIED", "Private task history requires the original plugin input.");
+        if (progress && progress.value.taskId !== task.descriptor.id) failure("TASK_NOT_FOUND", "This input does not belong to the requested task.");
         if (request.after !== undefined && !/^(?:0|[1-9][0-9]{0,19})$/u.test(text(request.after, 20))) failure("INVALID_REQUEST", "A decimal event cursor is required.");
         const after = request.after === undefined ? 0n : BigInt(text(request.after));
-        const events = this.options.store.listEvents({ sessionId: task.descriptor.id, afterCursor: after, limit: limit(request.limit), activeNativeTimeline: true });
-        return { items: events.filter(event => event.payload.type === "message_complete" && !isInternalContinuation(event.payload)
-          && (!im || event.runId && sameAdmission(inputReceipt(this.options.store, event.runId)?.im, im)))
-          .map(event => ({ id: event.id, cursor: event.globalCursor.toString(), createdAt: event.emittedAt, message: event.payload })),
+        const events = progress ? this.#inputProgress(progress.receipt, after, limit(request.limit))
+          : this.options.store.listEvents({ sessionId: task.descriptor.id, afterCursor: after,
+            limit: limit(request.limit), activeNativeTimeline: true, messageCompleteOnly: true });
+        return { ...(progress && { progressForRun: progress.value.runId }), items: events.flatMap(event => {
+          const message = event.payload;
+          if (message.type !== "message_complete" || isInternalContinuation(message) || progress && message.role !== "assistant"
+            || im && (!event.runId || !sameAdmission(inputReceipt(this.options.store, event.runId)?.im, im))) return [];
+          const content = this.options.redact(message.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join("\n"));
+          if (progress && !content) return [];
+          return [{ id: event.id, cursor: event.globalCursor.toString(), createdAt: event.emittedAt, role: message.role, content,
+            message: progress ? { type: "message_complete", role: message.role, blocks: [{ kind: "text", text: content }] } : message }];
+        }),
           nextCursor: events.length === limit(request.limit) ? events.at(-1)?.globalCursor.toString() : null };
       }
       const view = this.#view(task);
@@ -1065,6 +1140,9 @@ export class ExtensionTasks {
             const receipt: InputReceipt = { version: 1, extensionId: owner.extensionId, resourceId: owner.resourceId, installation: owner.installation, operationId, fingerprint, ...(im && { im }), ...accepted };
             store.setSetting("service", INPUTS, accepted.runId, receipt); store.setSetting("service", INPUTS, operationId, receipt);
           } });
+        if (!im && this.#receipt(task.descriptor.id)?.autoTitle && ["draft", "attachment"].includes(task.descriptor.titleSource ?? "manual")) {
+          try { this.options.autoTitle?.(task.descriptor.id, message); } catch { /* Naming cannot undo a durable input. */ }
+        }
         return this.#run(owner, result.value.runId, im).value;
         } finally { staging?.release(); }
       }

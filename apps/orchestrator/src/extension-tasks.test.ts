@@ -50,7 +50,8 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
   const teams = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
   const projects = new ExtensionProjectPolicies(store);
-  const tasks = new ExtensionTasks({ store, host, imPartners, artifacts, catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
+  const autoTitle = vi.fn<(sessionId: string, text: string) => void>();
+  const tasks = new ExtensionTasks({ store, host, imPartners, artifacts, autoTitle, catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
   restarting = id => tasks.im?.restarting(id) === true;
   await teams.initialize();
   installation = tasks.installation(extensionId, "resource");
@@ -59,7 +60,7 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
     assertCurrent: () => { if (!enabled || !installed || installation !== owner.installation) throw new Error("Retired source"); } };
   cleanups.push(async () => { await teams.close(); await host.dispose(); profiles?.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const request = (value: Record<string, unknown>) => tasks.request(owner, { type: "tasks-request", ...value });
-  return { root, store, host, adapter, artifacts, teams, tasks, owner, extensionId, route, request, projects, descriptor, imPartners,
+  return { root, store, host, adapter, artifacts, teams, tasks, owner, extensionId, route, request, projects, descriptor, imPartners, autoTitle,
     revokeTargets: () => { targetsAllowed = false; },
     changePackage: () => { discoveredRevision = "replacement"; },
     disable: () => { enabled = false; }, uninstall: () => { installed = false; }, reinstall: () => { installed = true; enabled = true; installation = tasks.installation(extensionId, "resource"); }, removeHidden: () => { hiddenAllowed = false; } };
@@ -360,6 +361,10 @@ it("requires the plugin IM owner to select a live candidate and restricts privat
   expect(await request(paired)).toMatchObject({ runId });
   await expect(request({ kind: "getRun", runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
   expect(await request({ kind: "getRun", runId, lane: ref })).toMatchObject({ runId });
+  const read = { kind: "readMessages", taskId, lane: ref };
+  await expect(request(read)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  expect(await request({ ...read, progressForRun: runId })).toMatchObject({ progressForRun: runId, items: [] });
+  await expect(request({ ...read, progressForRun: "wrong" })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
   expect(await request({ kind: "listRuns", taskId, lane: ref })).toMatchObject({ items: [{ runId }] });
   const item = f.store.findQueueItemByRunId(taskId, runId)!;
   f.tasks.assertQueueCurrent(item);
@@ -375,6 +380,7 @@ it("requires the plugin IM owner to select a live candidate and restricts privat
   await request(ensure);
   expect(() => f.tasks.assertQueueCurrent(item)).toThrow();
   await expect(request({ kind: "cancel", runId, lane: ref })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  await expect(request({ ...read, progressForRun: runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
   expect(await request({ kind: "listRuns", taskId, lane: ref })).toMatchObject({ items: [] });
 });
 it("adopts bounded plugin images through its own task Queue and preserves input-key replay", async () => {
@@ -464,6 +470,47 @@ it("adopts hidden ordinary Sessions atomically, dispatches one durable Run, and 
   expect(search({ installationId: f.owner.installation })).toEqual(search("plugins"));
   expect(search({ installationId: "another-installation" })).toHaveLength(0);
 });
+it("opts into draft naming only after the first real plugin input and protects the cancellation key", async () => {
+  const f = await fixture(), create = { kind: "create", requestKey: "auto", autoTitle: true };
+  await expect(f.request({ ...create, title: "Two names" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...create, autoTitle: "yes" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const task = await f.request(create) as { taskId: string; revision: string };
+  expect(f.store.getSession(task.taskId).descriptor.titleSource).toBe("draft");
+  expect(f.autoTitle).not.toHaveBeenCalled();
+  f.store.setQueuePaused({ sessionId: task.taskId, paused: true, reason: "defer dispatch", traceId: "test" });
+  const send = { kind: "send", taskId: task.taskId, expectedRevision: task.revision, requestKey: "first", text: "Summarize yesterday" };
+  await expect(f.request({ ...send, expectedRevision: "wrong" })).rejects.toMatchObject({ code: "STALE_REVISION" });
+  expect(f.autoTitle).not.toHaveBeenCalled();
+  f.autoTitle.mockImplementationOnce(() => { throw new Error("Auxiliary naming unavailable"); });
+  const run = await f.request(send) as { runId: string };
+  expect(await f.request(send)).toMatchObject(run);
+  expect(f.autoTitle).toHaveBeenCalledExactlyOnceWith(task.taskId, send.text);
+  const cancel = { kind: "cancel", requestKey: "only-first", runId: run.runId };
+  await expect(f.request({ ...cancel, requestKey: "" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const stopped = await f.request(cancel);
+  expect(await f.request(cancel)).toEqual(stopped);
+  expect(f.store.findQueueItemByRunId(task.taskId, run.runId)?.state).toBe("cancelled");
+  f.store.updateSession(task.taskId, { title: "Manual" });
+  const current = await f.request({ kind: "get", taskId: task.taskId }) as { revision: string };
+  const second = await f.request({ ...send, expectedRevision: current.revision, requestKey: "second" }) as { runId: string };
+  expect(f.autoTitle).toHaveBeenCalledOnce();
+  await expect(f.request({ ...cancel, runId: second.runId })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  expect(f.store.findQueueItemByRunId(task.taskId, second.runId)?.state).toBe("accepted");
+});
+it("keeps a separately admitted child of the same input outside plugin progress, cancellation and history", async () => {
+  const f = await fixture();
+  const { taskId, revision } = await f.request({ kind: "create", requestKey: "child", title: "Test separate admission" }) as { taskId: string; revision: string };
+  const { runId } = await f.request({ kind: "send", taskId, requestKey: "parent", text: "Parent", expectedRevision: revision }) as { runId: string };
+  await vi.waitFor(() => expect(f.store.getRun(runId).descriptor.state).toBe("completed"));
+  f.store.setQueuePaused({ sessionId: taskId, paused: true, reason: "independent input", traceId: "test" });
+  const child = f.host.enqueueServiceInput({ operationId: "not-an-authorized-handoff", sessionId: taskId, source: "system",
+    parentRunId: runId, prompt: { text: "Independent input", files: [], images: [], mentions: [], disposition: "prompt" } }).value;
+  expect(await f.request({ kind: "listRuns", taskId })).toMatchObject({ items: [{ runId }] });
+  await expect(f.request({ kind: "getRun", runId: child.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  await expect(f.request({ kind: "readMessages", taskId, progressForRun: child.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  await expect(f.request({ kind: "cancel", runId: child.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  expect(f.store.getQueueItem(child.queueItemId).state).toBe("accepted");
+});
 it("reads only the current native branch of a plugin-owned task", async () => {
   const f = await fixture();
   const { taskId } = await f.request({ kind: "create", requestKey: "native-branch", title: "Branch history" }) as { taskId: string };
@@ -527,7 +574,28 @@ it("keeps the original plugin run ID attached to its durably admitted Provider G
   expect(await f.request({ kind: "getRun", runId: original.runId })).toMatchObject({ ...receipt, status: "running", queueState: "backend_accepted" });
   expect(await f.request(input)).toMatchObject({ ...receipt, status: "running" });
   const generation = f.store.getSession(taskId).descriptor.binding.generation;
-  await f.request({ kind: "cancel", runId: original.runId });
+  const scope = { sessionId: taskId, runId: resume.value.runId, backendId: f.adapter.id, generation,
+    attemptId: f.store.getRun(resume.value.runId).descriptor.activeAttemptId!, targetId: f.store.getSession(taskId).descriptor.targetId, traceId: "progress" };
+  f.store.appendEvent({ ...scope, id: "progress-one", payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Found a file" }] } });
+  f.store.appendEvent({ ...scope, id: "progress-user", payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Unrelated" }] } });
+  f.store.appendEvent({ ...scope, id: "progress-stale", attemptId: undefined, payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Other attempt" }] } });
+  f.store.appendEvent({ ...scope, id: "progress-two", payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Read a file" }] } });
+  f.store.appendEvent({ ...scope, id: "progress-text", payload: { type: "text_delta", blockId: "reply", delta: "Reviewing" } });
+  f.store.appendEvent({ ...scope, id: "progress-thinking", payload: { type: "thinking_delta", blockId: "private", delta: "Private" } });
+  f.store.appendEvent({ ...scope, id: "progress-wrong", runId: unrelated.value.runId, attemptId: undefined, payload: { type: "text_delta", blockId: "other", delta: "Another input" } });
+  f.store.appendEvent({ ...scope, id: "progress-outside", attemptId: undefined, payload: { type: "text_delta", blockId: "outside", delta: "Outside the attempt" } });
+  const read = { kind: "readMessages", taskId, progressForRun: original.runId };
+  expect(await f.request(read)).toMatchObject({ progressForRun: original.runId,
+    items: [{ id: "progress-one", role: "assistant", content: "Found a file" }, { id: "progress-two", content: "Read a file" }] });
+  const first = await f.request({ ...read, limit: 1 }) as { nextCursor: string };
+  expect(first).toMatchObject({ items: [{ id: "progress-one" }], nextCursor: expect.any(String) });
+  expect(await f.request({ ...read, after: first.nextCursor })).toMatchObject({ items: [{ id: "progress-two" }], nextCursor: null });
+  await expect(f.request({ ...read, progressForRun: unrelated.value.runId })).rejects.toMatchObject({ code: "RUN_NOT_FOUND" });
+  const other = await f.request({ kind: "create", requestKey: "other", title: "Other" }) as { taskId: string };
+  await expect(f.request({ ...read, taskId: other.taskId })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+  expect(await f.request({ kind: "listRuns", taskId })).toMatchObject({ items: [receipt] });
+  expect(await f.request({ kind: "getRun", runId: original.runId })).toMatchObject({ ...receipt, preview: { text: "Reviewing" } });
+  await f.request({ kind: "cancel", runId: original.runId, requestKey: "abort-resume" });
   expect(abortRun).toHaveBeenCalledExactlyOnceWith(taskId, resume.value.runId, expect.any(Function));
   expect(abort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     sessionId: taskId, generation, assertRunControlCurrent: expect.any(Function)
@@ -537,6 +605,8 @@ it("keeps the original plugin run ID attached to its durably admitted Provider G
   await vi.waitFor(() => expect(f.store.getRun(resume.value.runId).descriptor.state).toBe("aborted"));
   expect(f.store.getQueueItem(unrelated.value.queueItemId).state).toBe("accepted");
   expect(await f.request({ kind: "cancel", runId: original.runId })).toMatchObject({ ...receipt, status: "aborted" });
+  expect(await f.request({ kind: "cancel", runId: original.runId, requestKey: "abort-resume" })).toMatchObject({ ...receipt, status: "aborted" });
+  expect(await f.request({ kind: "getRun", runId: original.runId })).not.toHaveProperty("preview");
   expect(abort).toHaveBeenCalledOnce();
 });
 it("approves explicit Auto through the original host interaction and refuses a changed configuration", async () => {
@@ -657,6 +727,22 @@ it("retires an unconfirmed permission runtime before dispatching the original qu
   expect(close).toHaveBeenCalledExactlyOnceWith(before.binding, expect.objectContaining({ sessionId: task.taskId, generation: before.binding.generation }));
   expect(modeAtDispatch).toBe("ask");
   expect(f.store.getSession(task.taskId).descriptor.permissionMode).toBe("ask");
+});
+it("returns only the plugin's original ended team on explicit history requests", async () => {
+  const f = await fixture(); f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});
+  const { taskId } = await f.request({ kind: "create", requestKey: "history", title: "Team history" }) as { taskId: string };
+  const { goal } = await f.request({ kind: "startTeam", taskId }) as ReturnType<CollaborationGoalManager["getTree"]>;
+  const read = { kind: "getTeam", taskId };
+  expect(await f.request(read)).toMatchObject({ goal: { id: goal.id } });
+  await expect(f.request({ ...read, includeArchived: 1 })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  const ended = await f.teams.setGoalStatus({ operationId: "complete", goalId: goal.id, callerLeadSessionId: taskId, expectedRevision: goal.revision, status: "completed" });
+  expect(await f.request(read)).toEqual({ team: null });
+  expect(await f.request({ ...read, includeArchived: false })).toEqual({ team: null });
+  expect(await f.request({ ...read, includeArchived: true })).toMatchObject({ goal: { id: goal.id, status: "completed" } });
+  await f.teams.setGoalStatus({ operationId: "archive", goalId: goal.id, callerLeadSessionId: taskId, expectedRevision: ended.goal.revision, status: "archived" });
+  expect(await f.request({ ...read, includeArchived: true })).toMatchObject({ goal: { id: goal.id, status: "archived" } });
+  f.disable();
+  await expect(f.request({ ...read, includeArchived: true })).rejects.toThrow("Retired source");
 });
 it("supports an unplanned team within its approved task root and refuses an unrelated trusted target", async () => {
   const f = await fixture(); f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, permissionMode: "auto" }, () => {});

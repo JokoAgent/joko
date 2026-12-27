@@ -3700,6 +3700,7 @@ export async function createOrchestratorApplication(
   let extensionOAuthCards: ExtensionOAuthCards | undefined;
   let extensionText: ExtensionText | undefined;
   const extensionTasks = new ExtensionTasks({ store, host: sessionHost, artifacts, catalog: extensionCatalog, projects: extensionProjects,
+    autoTitle: (sessionId, text) => navigationForHelperTools?.observeAcceptedPrompt(sessionId, { text, images: [], files: [], mentions: [], disposition: "prompt" }),
     openTask: input => extensionTaskViews.openOwned(input),
     imPartners: { profiles: partnerStore, partners },
     defaults: { current: () => appDefaultModels?.current() }, rootDirectory: join(config.dataDirectory, "extension-tasks"), redact: value => credentials.redactText(value), teams: collaborationGoals,
