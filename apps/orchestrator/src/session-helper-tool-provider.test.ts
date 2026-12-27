@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerMessageSchema, TaskControlPeerRewindSchema,
+  TaskControlPeerCreateSchema, TaskControlPeerNewTaskSchema,
   type TaskControlPeerMessage, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
@@ -24,7 +25,8 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
-import { PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
+import { historyScopeDigest, PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
+import { peerCreationIdentity } from "./session-helper-peer-create.js";
 import { TaskControlError, type PeerTaskOrigin } from "./task-control-peer.js";
 import { runtimeCommand, type RuntimeCommand } from "./task-control-runtime.js";
 import type { HelperRewindServices } from "./session-helper-rewind.js";
@@ -1274,6 +1276,62 @@ describe("SessionHelperToolBridgeProvider", () => {
     } });
     expect(queued.body.text).toBe("Visible message");
   });
+  it("reviews a new paired task once against the original route, trusted project, model and first message", async () => {
+    const { store, hostState } = fixture(undefined, undefined, "pi");
+    const route = new AbortController().signal;
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal, route };
+    const root = store.getTarget("target-b").descriptor.workspaceRoot;
+    const ownerScope = historyScopeDigest(["first-owner"]);
+    const nonce = "2cbe301c-579b-4b79-bc98-5b26e200ef43";
+    const task = create(TaskControlPeerNewTaskSchema, { nonce, workingDirectory: root });
+    const { sessionId } = peerCreationIdentity(ownerScope, task);
+    const message = "Start in the original project";
+    const request = { ownerScope, senderSessionId: "here", messageDigest: historyScopeDigest(["task-message.v1", message]) };
+    let active = true;
+    const model = { backendId: "backend-a", providerId: "provider", modelId: "selected", effort: "high", fastMode: true };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => hostState as unknown as SessionHost,
+      localModels: () => ({ captureDirect: () => () => { if (!active) throw new Error("Source changed."); },
+        choices: [{ name: "Selected", source: "Provider", select: { agent_kind: model.backendId, provider_id: model.providerId,
+          model: model.modelId, provider_device_id: "local" } }] }), modelFacts: { defaultModel: () => model, peekUsage: vi.fn() } });
+    const receive = (next = task, token?: string, text = message, caller = origin) => provider.executeRemoteTaskChange(sessionId, {
+      case: "createTask", value: create(TaskControlPeerCreateSchema, { task: next, delivery: { ...request, action: token
+        ? { case: "deliver", value: { token, message: text } } : { case: "prepare", value: true } } })
+    }, vi.fn(), caller);
+    const prepare = async () => {
+      const result = await receive();
+      if (result.case !== "messageToken") throw new Error("No creation review: " + JSON.stringify(result));
+      return result.value;
+    };
+    const denied = { case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED };
+    expect(await receive(create(TaskControlPeerNewTaskSchema, { nonce, workingDirectory: store.getTarget("target-u").descriptor.workspaceRoot })))
+      .toMatchObject({ case: "failure", value: TaskControlPeerFailure.PERMISSION_DENIED });
+    const alias = { ...store.getTarget("target-b").descriptor, backendId: "backend-b", id: "other-registration" };
+    store.upsertTarget(alias, { workspaceId: "other" });
+    expect(await receive()).toMatchObject({ case: "failure", value: TaskControlPeerFailure.PERMISSION_DENIED });
+    store.upsertTarget(alias, { workspaceId: "target-b" });
+    const token = await prepare();
+    expect(await receive(task, token, message, { ...origin, route: new AbortController().signal })).toMatchObject(denied);
+    expect(await receive(task, token, message, { ...origin, controllerDeviceId: "other" })).toMatchObject(denied);
+    expect(await receive(create(TaskControlPeerNewTaskSchema, { nonce, workingDirectory: root, useWorktree: true }), token)).toMatchObject(denied);
+    expect(await receive(task, token, "Changed")).toMatchObject(denied);
+    expect(await receive(task, token)).toMatchObject(denied);
+    const stale = await prepare();
+    active = false;
+    expect(await receive(task, stale)).toMatchObject(denied);
+    active = true;
+    const old = await prepare();
+    store.upsertTarget({ ...store.getTarget("target-b").descriptor, displayName: "Project changed" });
+    expect(await receive(task, old)).toMatchObject(denied);
+    expect(hostState.createServiceSession).not.toHaveBeenCalled();
+    const accepted = await prepare();
+    expect(await receive(task, accepted)).toMatchObject({ case: "created", value: { admission: { sessionId, replyAvailable: false },
+      providerId: model.providerId, modelId: model.modelId, effort: "high", speed: { case: "fastMode", value: true } } });
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ targetId: "target-b", permissionMode: "ask", planMode: false });
+    expect((await receive(task, accepted)).case).toBe("failure");
+    expect(hostState.createServiceSession).toHaveBeenCalledTimes(1);
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+  });
+
   it("probes before disclosing a paired message, binds its exact body and group source and never borrows a local sender", async () => {
     const here = fixture(), there = fixture(undefined, undefined, "pi");
     const connection = here.store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
@@ -2166,7 +2224,7 @@ function fixture(
     permissionMode: SessionDescriptor["permissionMode"];
     planMode: boolean;
   }) => {
-    const sessionId = `created-${++serviceSequence}`;
+    const sessionId = input.operationId.startsWith("peer-create-") ? serviceSessionIdForOperation(input.operationId) : `created-${++serviceSequence}`;
     const execution = store.runOperation(
       { id: input.operationId, kind: "create_session_handoff", body: { targetId: input.targetId } },
       (transactionStore) => {

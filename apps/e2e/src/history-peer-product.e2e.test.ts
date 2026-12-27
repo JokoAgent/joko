@@ -628,6 +628,69 @@ it.each(["allowed", "regranted", "outbound-only"])("limits a paired Pi reply to 
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
+it("discovers a remote Pi model and creates one task only in the selected computer's trusted project", { timeout: 150_000 }, async () => {
+  type Choice = { select: Record<string, string> };
+  const replies: { ok: boolean; data?: { choices?: Choice[]; tool?: { create_options?: { choices?: Choice[] } };
+    target_session_id?: string; queued_message_id?: string } }[] = [];
+  let device = "", working_dir = "", sourceRoot = "";
+  const message = "Check your project status and leave the result here.";
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      if (!replies.length) return { kind: "tool", name: "mcp__joko_session_helper__list_tools",
+        arguments: { name: "send_to_session", device }, callId: `options-${randomUUID()}` };
+      if (replies.length === 1) return tool("list_available_models", { device, query: REAL_PI_MODEL_ID, agent: "pi" });
+      const selected = replies[1]?.data?.choices?.find(row => row.select["provider_id"] === REAL_PI_PROVIDER_ID
+        && row.select["model"] === REAL_PI_MODEL_ID)?.select;
+      if (selected && replies.length < 4) return tool("send_to_session", { ...selected,
+        working_dir: replies.length === 2 ? sourceRoot : working_dir, title: "Remote review", message });
+      return { kind: "text", text: "Check the remote receipt." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  const prompts: string[] = [];
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {
+      prompts.push(JSON.stringify(request.body["messages"]));
+      return { kind: "text", text: "Reviewed the original task computer." };
+    } });
+    await withPairedHistory(local, target, async (owner, _writer, peer) => {
+      const caller = await createTask(owner, "Create on the other computer");
+      device = peer.deviceId;
+      const store = target.application.store;
+      sourceRoot = local.application.store.getTarget("workspace-real-pi").descriptor.workspaceRoot;
+      working_dir = store.getTarget("workspace-real-pi").descriptor.workspaceRoot;
+      expect(sourceRoot).not.toBe(working_dir);
+      await runHistoryPrompt(owner, caller, "Find the model on the other computer and send one task to its registered project.");
+      const select = { device, agent_kind: "pi", provider_device_id: "local", provider_id: REAL_PI_PROVIDER_ID, model: REAL_PI_MODEL_ID };
+      expect(replies[0], JSON.stringify(replies[0])).toMatchObject({ ok: true, data: { tool: { create_options: {
+        choices: expect.arrayContaining([expect.objectContaining({ select })])
+      } } } });
+      expect(replies[1], JSON.stringify(replies[1])).toMatchObject({ ok: true, data: { choices: expect.arrayContaining([expect.objectContaining({ select })]) } });
+      expect(JSON.stringify(replies.slice(0, 2))).not.toContain(working_dir);
+      expect(replies[2]).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+      expect(replies[3], JSON.stringify(replies[3])).toMatchObject({ ok: true, data: { target_device_id: device, agent_kind: "pi", wake_kind: "created",
+        reply_access: "remote_control_off", model: REAL_PI_MODEL_ID, provider_id: REAL_PI_PROVIDER_ID } });
+      const qualified = replies[3]!.data!.target_session_id!;
+      expect(qualified.startsWith(device + "::session-")).toBe(true);
+      const id = qualified.slice(device.length + 2);
+      expect(local.application.store.findSession(id)).toBeUndefined();
+      expect(store.getSession(id).descriptor).toMatchObject({ title: "Remote review", permissionMode: "ask", targetId: "workspace-real-pi" });
+      await waitFor(async () => store.listRuns({ sessionId: id }), rows => rows[0]?.descriptor.state === "completed", "the new paired Pi task", 35_000);
+      expect(store.listQueueItems({ sessionId: id })).toHaveLength(1);
+      const [item] = store.listQueueItems({ sessionId: id });
+      expect(item!.id).toBe(replies[3]!.data!.queued_message_id);
+      expect(item!.body.text).toBe(message);
+      expect(target.application.sessionHost.isOwnerRunInput(item!)).toBe(false);
+      expect(store.getOperation(item!.operationId).body).toMatchObject({
+        taskMessageOrigin: { senderSessionId: caller, senderDeviceId: owner.deviceId, replyUnavailable: true }
+      });
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("Leave the result in this task");
+    });
+  } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
 it("sends a bounded ordinary Pi handoff to another computer with its original source and no return grant", { timeout: 150_000 }, async () => {
   const replies: HistoryResult[] = [];
   const targets: string[] = [];

@@ -5,18 +5,20 @@ import {
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
   type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
   type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime,
-  type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt
+  type TaskControlPeerDelete, type TaskControlPeerDeletePreview, type TaskControlPeerMessage, type TaskControlPeerMessageReceipt,
+  type TaskControlPeerCreate, type TaskControlPeerCreated, type TaskControlPeerModelQuery, type TaskControlPeerModelPage
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { validModelPage, validModelQuery, validNewTask } from "./task-control-models.js";
 import { issueTaskReply, validTaskMessageReceipt, type AcceptTaskReply } from "./task-reply.js";
 import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./task-control-runtime.js";
 
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" } | RuntimeCommand>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" | "sendMessage" | "listModels" | "createTask" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -30,6 +32,7 @@ export type ExecutePeerTaskChange = (sessionId: string, change: PeerTaskCommand,
   origin?: PeerTaskOrigin) => Promise<TaskChangeResult>;
 export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string) => {
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
+  models?(query: TaskControlPeerModelQuery, signal?: AbortSignal): Promise<TaskControlPeerModelPage>;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
   message?: {
@@ -37,6 +40,8 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
     issueReply?(sender: string, target: string, guard: () => void, accept: AcceptTaskReply): ReturnType<typeof issueTaskReply>;
     prepare(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<{ token: string; replySupported: boolean }>;
     deliver(id: string, input: TaskControlPeerMessage, signal?: AbortSignal): Promise<TaskControlPeerMessageReceipt>;
+    prepareCreate?(id: string, input: TaskControlPeerCreate, signal?: AbortSignal): Promise<{ token: string; replySupported: boolean }>;
+    createTask?(id: string, input: TaskControlPeerCreate, signal?: AbortSignal): Promise<TaskControlPeerCreated>;
   };
   deletion?: {
     assertCurrent(): void;
@@ -128,8 +133,12 @@ function validMessage(input: TaskControlPeerMessage) {
 
 function validRequest(request: TaskControlPeerRequest): request is TaskControlPeerRequest & { change: PeerTaskCommand } {
   const { sessionId, change } = request;
-  return !request.$unknown?.length && uuid.test(request.requestId) && localTask(sessionId)
+  if (request.$unknown?.length || !uuid.test(request.requestId)) return false;
+  if (change.case === "listModels") return !sessionId && validModelQuery(change.value);
+  return localTask(sessionId)
     && (change.case === "archived" || change.case === "pinned"
+      || change.case === "createTask" && !change.value.$unknown?.length && !!change.value.delivery && validMessage(change.value.delivery)
+        && !!change.value.task && validNewTask(change.value.task)
       || change.case === "fork" && validFork(change.value)
       || change.case === "rewind" && validRewind(change.value)
       || change.case === "sendMessage" && validMessage(change.value)
@@ -144,6 +153,20 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
 
 function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand }, result: TaskChangeResult): boolean {
   if (result.case === "failure") return true;
+  if (request.change.case === "listModels") return result.case === "models" && validModelPage(request.change.value, result.value);
+  if (request.change.case === "createTask") {
+    const delivery = request.change.value.delivery!, task = request.change.value.task!;
+    if (delivery.action.case === "prepare") return (result.case === "messageToken" || result.case === "messageReplyToken"
+      && delivery.requestReply) && uuid.test(result.value);
+    if (result.case !== "created" || result.value.$unknown?.length || !result.value.admission || delivery.action.case !== "deliver") return false;
+    const { admission, providerId, modelId, worktreePath, speed, effort } = result.value;
+    const route = task.selection.case === "direct" ? task.selection.value : undefined;
+    return validTaskMessageReceipt(admission, request.sessionId, !!delivery.action.value.replyToken)
+      && !admission.queued && admission.lastUserSendAtMs === undefined && identifier(providerId, 256) && identifier(modelId, 256)
+      && (!route || route.backendId === admission.backendId && route.providerId === providerId && route.modelId === modelId)
+      && (worktreePath === undefined ? !task.useWorktree : task.useWorktree && identifier(worktreePath, 4096))
+      && (effort === undefined || identifier(effort, 64)) && (speed.case === "fastMode" || speed.case === "ultrafast" && speed.value);
+  }
   if (request.change.case === "readRuntime" || request.change.case === "setRuntime") {
     return result.case === "runtime" && validRuntimeReceipt(request.sessionId, request.change, result.value);
   }
@@ -238,6 +261,11 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
     };
     return {
+      async models(value, signal) {
+        const result = await send("", { case: "listModels", value }, signal);
+        if (result.case !== "models") throw failure(Failure.RESULT_UNKNOWN);
+        return result.value;
+      },
       async apply(id, change, signal) {
         const result = await send(id, change, signal);
         if (result.case !== "changed") throw failure(Failure.RESULT_UNKNOWN);
@@ -256,6 +284,18 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
       message: {
         assertCurrent,
         issueReply(sender, target, guard, accept) { return issueTaskReply(peers, authority, sender, target, guard, accept); },
+        async prepareCreate(id, value, signal) {
+          if (value.delivery?.action.case !== "prepare") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "createTask", value }, signal);
+          if (result.case !== "messageToken" && result.case !== "messageReplyToken") throw failure(Failure.RESULT_UNKNOWN);
+          return { token: result.value, replySupported: result.case === "messageReplyToken" };
+        },
+        async createTask(id, value, signal) {
+          if (value.delivery?.action.case !== "deliver") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "createTask", value }, signal);
+          if (result.case !== "created") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
+        },
         async prepare(id, value, signal) {
           if (value.action.case !== "prepare") throw new TaskControlError("INVALID_ARGS");
           const result = await send(id, { case: "sendMessage", value }, signal);

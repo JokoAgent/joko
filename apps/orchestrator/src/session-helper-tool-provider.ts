@@ -2,7 +2,9 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
-import { capabilityNames, MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, type TaskControlPeerChange } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { capabilityNames, MODEL_REASONING_EFFORTS, TaskControlPeerFailure as PeerFailure, TaskControlPeerModelQuerySchema,
+  TaskControlPeerNewTaskSchema, type TaskControlPeerChange } from "@joko/contracts";
 import { WorktreeServiceError } from "@joko/worktree";
 import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
@@ -54,6 +56,7 @@ import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
 import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { receivePeerMessage, sendPeerMessage } from "./session-helper-peer-message.js";
+import { peerModelPage, remoteCreateOptions, remoteModelDirectory } from "./task-control-models.js";
 import { taskReplyAddress, tryTaskReply } from "./task-reply.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
@@ -820,7 +823,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "send_to_session",
     "handoff",
-    "Send to an exact task or create a visible local task. For an existing task on an authorized computer use deviceId::sessionId and message only. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
+    "Send to an exact task or create a visible task. For remote creation set device and the exact trusted working_dir there. Use that computer's default or one select from list_available_models({device}). Remote tasks start in ask mode. For an existing task on an authorized computer use deviceId::sessionId and message only. Remote requests are limited to 32 KiB including metadata. Existing tasks queue while busy. If a reply to another computer is unavailable, leave the result in the current task. After DELIVERY_UNKNOWN check get_chat_history and never automatically resend. For new tasks, combine message with one select from list_tools({name:'send_to_session'}). A model_group delegates routing to its saved policy.",
     objectSchema({
       ...MODEL_LOCATION,
       provider_id: { type: "string", minLength: 1, maxLength: 256 },
@@ -857,6 +860,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: LIST_TOOLS_NAME,
+    nativeRootRemoteSessionActions: ["send_to_session"],
     description: "List categories, search with query, inspect a result by capabilityId, list a category or read the exact schema by name. Choose one filter. Use name=send_to_session for create_options.",
     inputSchema: objectSchema({
       category: { type: "string", enum: HELPER_CATEGORIES },
@@ -868,7 +872,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
     nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", ...HELPER_SETTINGS_ACTIONS],
-    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session"],
+    nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
       name: { type: "string", minLength: 1, maxLength: 128 },
@@ -1391,7 +1395,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           throw new SessionHelperError("PERMISSION_DENIED", "A paired message can only use its authorized reply. Leave any other result in this task.");
         }
       }
-      if (name === LIST_TOOLS_NAME) return this.#listTools(arguments_, caller, context);
+      if (name === LIST_TOOLS_NAME) return await this.#listTools(arguments_, caller, context, signal);
       if (name === ASK_USER_QUESTION_ASYNC_TOOL_NAME) return this.#askUserQuestionAsync(arguments_, caller, context);
       if (name === MANAGE_USER_QUESTIONS_TOOL_NAME) return this.#manageUserQuestions(arguments_, caller, context);
       if (name !== CALL_TOOL_NAME) throw new Error("Task helper tool is not part of this runtime snapshot.");
@@ -1606,7 +1610,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return this.#groupReader(context) ? [...SESSION_HELPER_NESTED_TOOLS, GROUP_MESSAGES] : SESSION_HELPER_NESTED_TOOLS;
   }
 
-  #listTools(arguments_: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): McpCallResult {
+  async #listTools(arguments_: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext,
+    signal?: AbortSignal): Promise<McpCallResult> {
     const filters = ["category", "name", "query", "capabilityId", "key"];
     assertKeys(arguments_, [...filters, "device", "provider_device_id"]);
     const location = modelLocation(arguments_);
@@ -1621,12 +1626,18 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         capabilityId: arguments_["capabilityId"] }, caller, context));
     }
     const categoryValue = arguments_["category"];
+    let remoteOptions: ReturnType<typeof remoteCreateOptions> | undefined;
+    if (location && location.device !== "local" && this.#taskControl && this.#canSelectModels(caller, context)
+      && this.#tools(context).some(tool => tool.name === "send_to_session")) {
+      remoteOptions = remoteCreateOptions(await this.#peerModels(caller, context, location, "", "", 0, signal));
+    }
+    const options = () => remoteOptions ?? this.#taskOptions(caller, context, location);
     if (arguments_["name"] !== undefined) {
       const name = requiredText(arguments_, "name", 160);
       const tool = this.#tools(context).find(candidate => candidate.name === name);
       if (!tool) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That task helper is unavailable.");
       return toolResult({ tool: { name, description: tool.description, inputSchema: tool.inputSchema, read_only: tool.readOnly,
-        ...(name === "send_to_session" ? this.#taskOptions(caller, context, location) : {}) } });
+        ...(name === "send_to_session" ? options() : {}) } });
     }
     if (categoryValue === undefined) {
       const available = this.#tools(context);
@@ -1652,7 +1663,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           description: tool.description,
           read_only: tool.readOnly,
           input_schema: tool.inputSchema,
-          ...(tool.name === "send_to_session" ? this.#taskOptions(caller, context, location) : {})
+          ...(tool.name === "send_to_session" ? options() : {})
         }))
     });
   }
@@ -2206,6 +2217,29 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return catalog ? helperCreateOptions(catalog) : {};
   }
 
+  async #peerModels(caller: SessionDescriptor, context: BridgeToolCallContext, location: ModelLocation,
+    query: string, agent: string, offset: number, signal?: AbortSignal) {
+    if (!this.#taskControl || location.provider !== "local" || !this.#canSelectModels(caller, context)) {
+      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Only the task computer's own providers are available.");
+    }
+    if (offset > 0xffff_ffff) throw new SessionHelperError("INVALID_ARGS", "The model offset is out of range.");
+    const owner = this.#taskControlOwner(caller, context, signal, true);
+    try {
+      const peer = this.#taskControl(owner.connection, location.device);
+      if (!peer.models) throw new TaskControlError("REMOTE_UNSUPPORTED");
+      const input = create(TaskControlPeerModelQuerySchema, { query, agent, offset });
+      const page = await peer.models(input, signal);
+      owner.assertCurrent();
+      if (!this.#canSelectModels(this.#requireCaller(context), context)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "The original model selection authority changed.");
+      }
+      return remoteModelDirectory(location.device, input, page);
+    } catch (error) {
+      if (error instanceof TaskControlError) throw new SessionHelperError(error.code, error.message);
+      throw error;
+    }
+  }
+
   #listAvailableModels(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext,
     signal?: AbortSignal) {
     assertKeys(input, ["query", "overview", "days", "scenario", "agent", "offset", "device", "provider_device_id",
@@ -2243,6 +2277,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (host !== this.#host() || !this.#canSelectModels(this.#requireCaller(context), context)) throw deny();
     };
     check();
+    if (location && location.device !== "local") return this.#peerModels(caller, context, location, query ?? "", agent ?? "", offset ?? 0, signal);
     const controller = owner.connection.deviceId;
     const locations = this.#pairedLocations?.(controller);
     const catalog = !location || location.local ? this.#localModels?.()
@@ -2905,13 +2940,37 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const reject = (value: PeerFailure): TaskChangeResult => ({ case: "failure", value });
     const host = this.#host();
     if (!host?.isOwnerInboxToolTask) return reject(PeerFailure.HOST_NOT_READY);
-    if (!id || id.includes("::")) return reject(PeerFailure.INVALID_ARGS);
+    if ((!id && change.case !== "listModels") || id.includes("::")) return reject(PeerFailure.INVALID_ARGS);
     const check = () => {
       assertCurrent();
       if (this.#host() !== host) throw new SessionHelperError("HOST_NOT_READY", "The original task host retired.");
     };
     try {
       check();
+      if (change.case === "listModels" || change.case === "createTask") {
+        if (!origin?.route || origin.route.aborted || !origin.controllerDeviceId || !origin.serverId || !this.#localModels) {
+          return reject(PeerFailure.PERMISSION_DENIED);
+        }
+        origin.signal.throwIfAborted();
+        if (change.case === "listModels") {
+          if (id) return reject(PeerFailure.INVALID_ARGS);
+          const catalog = this.#localModels();
+          if (!catalog || catalog.paired) return reject(PeerFailure.MODEL_UNAVAILABLE);
+          const value = peerModelPage(this.#store, catalog, this.#modelFacts, change.value);
+          check();
+          return { case: "models", value };
+        }
+        const { delivery, task } = change.value;
+        if (!task || !delivery) return reject(PeerFailure.INVALID_ARGS);
+        try {
+          return await receivePeerMessage(this.#store, host, id, delivery, origin, check, {
+            task, services: { host, catalog: this.#localModels, ...(this.#modelFacts && { facts: this.#modelFacts }) }
+          });
+        } catch (error) {
+          if (delivery.action.case === "deliver" && this.#store.findSession(id)) return reject(PeerFailure.RESULT_UNKNOWN);
+          throw error;
+        }
+      }
       if (!host.isOwnerInboxToolTask(this.#store.getSession(id), change.case === "complete")
         || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)) return reject(PeerFailure.PERMISSION_DENIED);
       if (change.case === "readRuntime" || change.case === "setRuntime") {
@@ -4424,13 +4483,41 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const host = this.#requireHost();
     const location = modelLocation(input);
     const providerId = optionalText(input["provider_id"], "provider_id", 256);
-    const paired = location && !location.local ? location : undefined;
-    if (paired && (paired.device !== "local" || !providerId || !this.#pairedModels)) {
-      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a model route to that computer.");
-    }
     const modelGroup = optionalText(input["model_group"], "model_group", 256);
     if (modelGroup && ["agent_kind", "provider_id", "model", "effort", "fast", "provider_device_id"].some(key => input[key] !== undefined)) {
       throw new SessionHelperError("INVALID_ARGS", "Choose either a model group or a direct model configuration.");
+    }
+    if (location && location.device !== "local" && targetSessionId === undefined) {
+      if (!this.#taskControl || location.provider !== "local" || !this.#canSelectModels(caller, context)) {
+        throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a route to that computer.");
+      }
+      const directory = requiredText(input, "working_dir", 4096);
+      const modelId = optionalText(input["model"], "model", 256);
+      if ((providerId || agentKind || modelId) && !(providerId && agentKind && modelId)) {
+        throw new SessionHelperError("INVALID_ARGS", "Choose one complete model selection on the task computer.");
+      }
+      const title = optionalText(input["title"], "title", 120);
+      const effort = optionalEffort(input["effort"]);
+      const fast = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast");
+      const task = create(TaskControlPeerNewTaskSchema, {
+        nonce: randomUUID(), workingDirectory: directory, useWorktree: optionalBoolean(input["use_worktree"], "use_worktree") ?? false,
+        ...(title && { title: normalizeTitle(title) }), ...(effort && { effort }),
+        ...(modelGroup ? { selection: { case: "groupId" as const, value: modelGroup } }
+          : providerId && agentKind && modelId ? { selection: { case: "direct" as const, value: { backendId: agentKind, providerId, modelId } } } : {}),
+        ...(fast === "ultrafast" ? { speed: { case: "ultrafast" as const, value: true } }
+          : fast !== undefined ? { speed: { case: "fastMode" as const, value: fast } } : {})
+      });
+      const owner = this.#taskControlOwner(caller, context, signal);
+      return sendPeerMessage(this.#store, this.#taskControl, location.device, "", caller.id, message, owner.connection, () => {
+        owner.assertCurrent();
+        if (!this.#canSelectModels(this.#requireCaller(context), context)) {
+          throw new SessionHelperError("PERMISSION_DENIED", "The original task's creation authority changed.");
+        }
+      }, host, this.#replyTarget(host, caller), signal, task);
+    }
+    const paired = location && !location.local ? location : undefined;
+    if (paired && (!providerId || !this.#pairedModels)) {
+      throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This task does not have a model route to that computer.");
     }
     if (targetSessionId !== undefined) {
       if (providerId || modelGroup || location) throw new SessionHelperError("INVALID_ARGS", "Creation choices do not change an existing task.");
@@ -4845,7 +4932,8 @@ interface ModelLocation {
 function modelLocation(input: Readonly<Record<string, unknown>>): ModelLocation | undefined {
   if (input["device"] === undefined && input["provider_device_id"] === undefined) return;
   const device = optionalText(input["device"], "device", 128)?.trim() ?? "local";
-  const provider = optionalText(input["provider_device_id"], "provider_device_id", 128)?.trim() ?? "local";
+  const requested = optionalText(input["provider_device_id"], "provider_device_id", 128)?.trim() ?? "local";
+  const provider = requested === device ? "local" : requested;
   return { device, provider, local: device === "local" && provider === "local" };
 }
 

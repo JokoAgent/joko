@@ -152,15 +152,22 @@ export function requiresNativeRootCall(tool: {
 }, input: unknown): boolean {
   if (tool.requiresNativeRoot) return true;
   if (typeof input !== "object" || input === null || Array.isArray(input)) return false;
-  const action = (input as Record<string, unknown>)["name"];
+  const record = input as Record<string, unknown>;
+  const action = record["name"] ?? (record["category"] === "handoff" ? "send_to_session" : undefined);
   if (typeof action !== "string") return false;
   if (tool.nativeRootActions?.includes(action.trim())) return true;
   if (!tool.nativeRootRemoteSessionActions?.includes(action.trim())) return false;
-  let args = (input as Record<string, unknown>)["args"];
+  let args: unknown = record["args"] ?? input;
   if (typeof args === "string") {
     try { args = JSON.parse(args) as unknown; } catch { return false; }
   }
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  if (action.trim() === "send_to_session" || action.trim() === "list_available_models") {
+    for (const key of ["device", "execution_device_id", "provider_device_id", "agent_device_id"]) {
+      const location = (args as Record<string, unknown>)[key];
+      if (typeof location === "string" && location.trim() && location.trim() !== "local") return true;
+    }
+  }
   const field = action.trim() === "send_to_session" ? "target_session_id" : "session_id";
   const sessionId = (args as Record<string, unknown>)[field];
   if (typeof sessionId !== "string") return false;

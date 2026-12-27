@@ -303,6 +303,28 @@ test("remote-host public projections exclude raw authority and private diagnosti
   ]);
 });
 
+test("paired task selection is typed, keeps earlier delivery tags and never forwards controller credentials", () => {
+  const request = contract.TaskControlPeerRequestSchema;
+  const receipt = contract.TaskControlPeerReceiptSchema;
+  assert.equal(field(request, "send_message").number, 14);
+  assert.equal(field(request, "list_models").number, 15);
+  assert.equal(field(request, "create_task").number, 16);
+  assert.equal(field(receipt, "message_reply_token").number, 12);
+  assert.equal(field(receipt, "models").number, 13);
+  assert.equal(field(receipt, "created").number, 14);
+  assert.deepEqual(fieldNames(contract.TaskControlPeerCreateSchema), new Set(["task", "delivery"]));
+  assert.deepEqual(fieldNames(contract.TaskControlPeerNewTaskSchema), new Set([
+    "nonce", "working_directory", "title", "use_worktree", "direct", "group_id", "effort", "fast_mode", "ultrafast"
+  ]));
+  const message = create(request, { requestId: "request", sessionId: "new", change: { case: "createTask", value: {
+    task: { nonce: "owner", workingDirectory: "/project", selection: { case: "direct", value: {
+      backendId: "backend", providerId: "provider", modelId: "model"
+    } }, speed: { case: "fastMode", value: false } },
+    delivery: { ownerScope: "scope", senderSessionId: "sender", messageDigest: "digest", action: { case: "prepare", value: true } }
+  } } });
+  assert.deepEqual(fromBinary(request, toBinary(request, message)), message);
+});
+
 test("device-peer contracts fence exact authority and keep workspace locations disjoint", () => {
   const methods = [...contract.DevicePeerService.methods];
   assert.deepEqual(methods.map((method) => [method.localName, method.methodKind]), [

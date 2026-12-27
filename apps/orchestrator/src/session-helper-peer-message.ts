@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
-import { TaskControlPeerMessageReceiptSchema, TaskControlPeerMessageSchema, type TaskControlPeerMessage } from "@joko/contracts";
+import { TaskControlPeerCreateSchema, TaskControlPeerCreatedSchema, TaskControlPeerMessageReceiptSchema, TaskControlPeerMessageSchema,
+  type TaskControlPeerMessage, type TaskControlPeerNewTask } from "@joko/contracts";
 import type { TaskMessageOrigin } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 
@@ -7,6 +8,7 @@ import { deviceInboundReplyBlockReason } from "./device-peer-owner.js";
 import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { peerReviews } from "./session-helper-peer-review.js";
+import { peerCreationIdentity, reviewPeerCreation, type PeerCreationServices } from "./session-helper-peer-create.js";
 import type { EnqueueResult, SessionHost } from "./session-host.js";
 import { captureTaskReply, supportsTaskReply, type issueTaskReply } from "./task-reply.js";
 import { TaskControlError, type CaptureTaskControl, type PeerTaskOrigin } from "./task-control-peer.js";
@@ -14,6 +16,7 @@ import { activeTurn } from "./task-history-list.js";
 
 const stale = () => new SessionHelperError("PRECONDITION_FAILED", "The original task or delivery grant changed.");
 const reviews = peerReviews<string>(stale);
+const creations = peerReviews<ReturnType<typeof reviewPeerCreation>>(stale);
 const digest = (message: string) => historyScopeDigest(["task-message.v1", message]);
 
 /** Only this module can issue the one-shot handoff passed to SessionHost.
@@ -27,12 +30,12 @@ export function consumePeerMessage(source: TaskMessageOrigin, id: string, operat
 
 export async function receivePeerMessage(store: OperationalStore,
   host: Pick<SessionHost, "enqueueServiceInput" | "resume" | "isSessionActive"> & Partial<Pick<SessionHost, "wakeHibernatedWorktree">>,
-  id: string, input: TaskControlPeerMessage, origin: PeerTaskOrigin, check: () => void) {
+  id: string, input: TaskControlPeerMessage, origin: PeerTaskOrigin, check: () => void,
+  creation?: { task: TaskControlPeerNewTask; services: PeerCreationServices }) {
   const { route } = origin;
   if (!route || route.aborted) throw stale();
   const owner = new PeerHistoryAuthority(origin, input.ownerScope, () => { route.throwIfAborted(); check(); });
   owner.assertCurrent();
-  const task = store.getSession(id).descriptor;
   const binding = () => {
     owner.assertCurrent();
     const current = store.getSession(id).descriptor;
@@ -40,31 +43,42 @@ export async function receivePeerMessage(store: OperationalStore,
       current.targetId, String(store.getTarget(current.targetId).revision), String(store.getBackend(current.backendId).revision)]);
   };
   const request = historyScopeDigest([owner.id, id, input.senderSessionId, input.messageDigest,
-    String(input.groupReplyUnavailable), String(input.requestReply)]);
+    String(input.groupReplyUnavailable), String(input.requestReply),
+    ...(creation ? [peerCreationIdentity(input.ownerScope, creation.task).fingerprint] : [])]);
   if (input.action.case === "prepare" && input.action.value) {
-    const value = reviews.remember(route, request, binding());
+    const value = creation
+      ? creations.remember(route, request, reviewPeerCreation(store, creation.services, id, input.ownerScope, creation.task))
+      : reviews.remember(route, request, binding());
     return input.requestReply && !input.groupReplyUnavailable && supportsTaskReply(store, origin)
       ? { case: "messageReplyToken" as const, value } : { case: "messageToken" as const, value };
   }
   if (input.action.case !== "deliver") throw stale();
   const { token, message } = input.action.value;
-  const proof = reviews.consume(route, request, token);
+  const provision = creation ? creations.consume(route, request, token) : undefined;
+  const proof = creation ? undefined : reviews.consume(route, request, token);
   if (digest(message) !== input.messageDigest) throw stale();
-  const assertCurrent = () => { if (binding() !== proof) throw stale(); };
+  const reply = input.requestReply && !input.groupReplyUnavailable
+    ? captureTaskReply(store, origin, input.senderSessionId, input.action.value.replyToken) : undefined;
+  const assertCurrent = provision ? await provision(message, owner.assertCurrent)
+    : () => { if (binding() !== proof) throw stale(); };
   assertCurrent();
+  const task = store.getSession(id).descriptor;
   if (task.worktree?.state === "preserved") {
     if (!host.wakeHibernatedWorktree) throw stale();
     await host.wakeHibernatedWorktree(task, assertCurrent, origin.signal);
     assertCurrent();
   }
-  const reply = input.requestReply && !input.groupReplyUnavailable
-    ? captureTaskReply(store, origin, input.senderSessionId, input.action.value.replyToken) : undefined;
   const operationId = "peer-message-" + historyScopeDigest([request, token]);
   const value = await enqueuePairedMessage(store, host, id, operationId, message, {
     senderSessionId: input.senderSessionId, senderDeviceId: origin.controllerDeviceId, replyUnavailable: !reply,
     ...(input.groupReplyUnavailable && { groupReplyUnavailable: true as const })
   }, assertCurrent, owner.assertCurrent, reply);
-  return { case: "queuedMessage" as const, value };
+  if (!creation) return { case: "queuedMessage" as const, value };
+  return { case: "created" as const, value: create(TaskControlPeerCreatedSchema, {
+    admission: value, providerId: task.providerId ?? "", modelId: task.modelId ?? "",
+    ...(task.effort && { effort: task.effort }), ...(task.worktree && { worktreePath: task.worktree.path }),
+    speed: task.fastMode === "ultrafast" ? { case: "ultrafast", value: true } : { case: "fastMode", value: task.fastMode }
+  }) };
 }
 
 type MessageHost = Pick<SessionHost, "enqueueServiceInput" | "resume" | "isSessionActive">;
@@ -100,7 +114,9 @@ async function enqueuePairedMessage(store: OperationalStore, host: MessageHost, 
 
 export async function sendPeerMessage(store: OperationalStore, control: CaptureTaskControl, device: string, id: string,
   senderSessionId: string, message: string, connection: ConnectionRecord, check: () => void,
-  host: MessageHost, assertReplyTarget: () => void, signal?: AbortSignal) {
+  host: MessageHost, assertReplyTarget: () => void, signal?: AbortSignal, task?: TaskControlPeerNewTask) {
+  const ownerScope = historyScopeDigest([connection.id, senderSessionId, device]);
+  if (task) id = peerCreationIdentity(ownerScope, task).sessionId;
   const target = device + "::" + id;
   check();
   const creation = store.taskListCreation(senderSessionId);
@@ -109,7 +125,7 @@ export async function sendPeerMessage(store: OperationalStore, control: CaptureT
   let dispatched = false;
   try {
     const peer = control(connection, device)?.message;
-    if (!peer) throw new TaskControlError("REMOTE_UNSUPPORTED");
+    if (!peer || task && (!peer.prepareCreate || !peer.createTask)) throw new TaskControlError("REMOTE_UNSUPPORTED");
     const assertCurrent = () => { check(); peer.assertCurrent(); };
     assertCurrent();
     if (!groupReplyUnavailable) {
@@ -119,18 +135,22 @@ export async function sendPeerMessage(store: OperationalStore, control: CaptureT
             { senderSessionId: id, senderDeviceId: device, replyUnavailable: true }, guard, guard));
       } catch { /* Missing inbound authority must not expand the outbound grant. */ }
     }
-    const request = { ownerScope: historyScopeDigest([connection.id, senderSessionId, device]), senderSessionId,
+    const request = { ownerScope, senderSessionId,
       messageDigest: digest(message), groupReplyUnavailable, requestReply: !!ticket };
-    const { token, replySupported } = await peer.prepare(id,
-      create(TaskControlPeerMessageSchema, { ...request, action: { case: "prepare", value: true } }), signal);
+    const prepare = create(TaskControlPeerMessageSchema, { ...request, action: { case: "prepare", value: true } });
+    const { token, replySupported } = task
+      ? await peer.prepareCreate!(id, create(TaskControlPeerCreateSchema, { task, delivery: prepare }), signal)
+      : await peer.prepare(id, prepare, signal);
     assertCurrent();
     if (!replySupported) { ticket?.retire(); ticket = undefined; }
     dispatched = true;
-    const result = await peer.deliver(id, create(TaskControlPeerMessageSchema, {
+    const delivery = create(TaskControlPeerMessageSchema, {
       ...request, action: { case: "deliver", value: { token, message, ...(ticket && { replyToken: ticket.token }) } }
-    }), signal);
+    });
+    const created = task ? await peer.createTask!(id, create(TaskControlPeerCreateSchema, { task, delivery }), signal) : undefined;
+    const result = task ? created?.admission : await peer.deliver(id, delivery, signal);
     try { assertCurrent(); } catch { throw new TaskControlError("REMOTE_RESULT_UNKNOWN"); }
-    if (result.sessionId !== id) throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
+    if (result?.sessionId !== id) throw new TaskControlError("REMOTE_RESULT_UNKNOWN");
     if (result.replyAvailable && ticket) {
       try { ticket.acknowledge(result.queueItemId); }
       catch { ticket.retire(); ticket = undefined; }
@@ -142,7 +162,11 @@ export async function sendPeerMessage(store: OperationalStore, control: CaptureT
           : "This handoff has no authorized return route.";
     return {
       target_session_id: target, target_device_id: device, agent_kind: result.backendId, target_title: result.title,
-      queued_message_id: result.queueItemId, wake_kind: result.queued ? "queued" : result.wasActive ? "already-active" : "resumed",
+      queued_message_id: result.queueItemId, wake_kind: created ? "created" : result.queued ? "queued" : result.wasActive ? "already-active" : "resumed",
+      ...(created && { provider_device_id: "local", model: created.modelId, provider_id: created.providerId,
+        ...(task?.selection.case === "groupId" && { model_group: task.selection.value }),
+        fast_mode: created.speed.case === "ultrafast" ? "ultrafast" : created.speed.value, effort: created.effort,
+        worktree_path: created.worktreePath ?? null }),
       target_last_user_send_at: result.lastUserSendAtMs === undefined ? null : new Date(Number(result.lastUserSendAtMs)).toISOString(),
       ...(ticket ? { reply_access: "one_reply" } : {
         ...(block && { reply_access: block === "remote_control" ? "remote_control_off" : "controller_revoked" }),

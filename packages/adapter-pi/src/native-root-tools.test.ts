@@ -8,10 +8,12 @@ describe("native root tool admission", () => {
     const { requiresNativeRoot: _, ...shared } = tool;
     const mint = vi.fn(() => "a".repeat(43)), root = {};
     const registry = new PiNativeRootTools([{ ...shared, nativeRootActions: ["delete_session"],
-      nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session"] }], mint);
+      nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime", "send_to_session", "list_available_models"] }], mint);
     const start = { type: "tool_execution_start", toolCallId: "native-1", toolName: shared.runtimeName };
     for (const args of [
       { name: "get_session_runtime", args: {} },
+      { name: "send_to_session", device: "local", provider_device_id: "local" },
+      { name: "list_available_models", args: { provider_device_id: "local" } },
       { name: "set_session_runtime", args: { session_id: "local-task" } },
       { name: "get_session_runtime", args: { session_id: " local ::task" } },
       { name: "send_to_session", args: { target_session_id: "local::task" } },
@@ -24,6 +26,12 @@ describe("native root tool admission", () => {
     expect(mint).not.toHaveBeenCalled();
     for (const args of [
       { name: "get_session_runtime", args: { session_id: "peer::task" } },
+      { name: "send_to_session", device: "peer" },
+      { category: "handoff", provider_device_id: "peer" },
+      { name: "send_to_session", args: { device: "peer" } },
+      { name: "send_to_session", args: JSON.stringify({ provider_device_id: "peer" }) },
+      { name: "list_available_models", args: { execution_device_id: "peer" } },
+      { name: "list_available_models", args: { agent_device_id: "peer" } },
       { name: "send_to_session", args: { target_session_id: "peer::task" } },
       { name: " set_session_runtime ", args: JSON.stringify({ session_id: "peer::task", fast: false }) },
       { name: "delete_session", args: { session_id: "local-task" } }
@@ -34,7 +42,7 @@ describe("native root tool admission", () => {
       expect(mint).toHaveBeenLastCalledWith(expect.objectContaining({ arguments: args }));
       registry.observe({ ...start, type: "tool_execution_end" }, root, () => true);
     }
-    expect(mint).toHaveBeenCalledTimes(4);
+    expect(mint).toHaveBeenCalledTimes(10);
   });
 
   it("only attributes the designated nested action to a parent ToolStart with its full original arguments", () => {

@@ -77,6 +77,8 @@ message TaskControlPeerRequest {
     TaskControlPeerRuntimePatch set_runtime = 12;
     TaskControlPeerDelete delete_task = 13;
     TaskControlPeerMessage send_message = 14;
+    TaskControlPeerModelQuery list_models = 15;
+    TaskControlPeerCreate create_task = 16;
   }
 }
 
@@ -96,7 +98,79 @@ message TaskControlPeerReceipt {
     // The target has a live private return channel. Only returned when
     // the sender explicitly requested a reply-capable handoff.
     string message_reply_token = 12;
+    TaskControlPeerModelPage models = 13;
+    TaskControlPeerCreated created = 14;
   }
+}
+
+// Task control addresses only this computer. The empty session_id is
+// reserved for model discovery. No credentials or raw model metadata.
+message TaskControlPeerModelQuery {
+  string query = 1;
+  string agent = 2;
+  uint32 offset = 3;
+}
+
+message TaskControlPeerDirectModel {
+  string backend_id = 1;
+  string provider_id = 2;
+  string model_id = 3;
+}
+
+message TaskControlPeerModelChoice {
+  string name = 1;
+  string source = 2;
+  oneof selection {
+    TaskControlPeerDirectModel direct = 3;
+    string group_id = 4;
+  }
+  string engine = 5;
+  string group_kind = 6;
+  string strategy = 7;
+  repeated string group_models = 8;
+  uint32 source_count = 9;
+  bool more_models = 10;
+  bool app_default = 11;
+}
+
+message TaskControlPeerModelPage {
+  repeated TaskControlPeerModelChoice choices = 1;
+  uint32 total = 2;
+}
+
+// The task owner resolves the project and source against its own trusted
+// registry. The original delivery token binds the complete selection.
+message TaskControlPeerNewTask {
+  string nonce = 1;
+  string working_directory = 2;
+  optional string title = 3;
+  bool use_worktree = 4;
+  oneof selection {
+    TaskControlPeerDirectModel direct = 5;
+    string group_id = 6;
+  }
+  optional string effort = 7;
+  oneof speed {
+    bool fast_mode = 8;
+    bool ultrafast = 9;
+  }
+}
+
+message TaskControlPeerCreate {
+  TaskControlPeerNewTask task = 1;
+  TaskControlPeerMessage delivery = 2;
+}
+
+message TaskControlPeerCreated {
+  TaskControlPeerMessageReceipt admission = 1;
+  string provider_id = 2;
+  string model_id = 3;
+  optional string effort = 4;
+  oneof speed {
+    bool fast_mode = 5;
+    bool ultrafast = 6;
+  }
+  optional string worktree_path = 7;
 }
 
 // The transport request ID is fresh for each lookup. The fork ID and the

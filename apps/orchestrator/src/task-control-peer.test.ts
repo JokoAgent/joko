@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
-  TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema,
+  TaskControlPeerDeleteSchema, TaskControlPeerMessageSchema, TaskControlPeerCreateSchema, TaskControlPeerModelQuerySchema,
   ForwardTaskReplyRequestSchema, TaskControlPeerMessageReceiptSchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
@@ -88,6 +88,44 @@ it("keeps the task control envelope bounded and verifies the target before retur
   })));
   await expect(send("Deliver once")).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("fences model pages and new task delivery against another source or an invalid selection without resending", async () => {
+  const f = route(), remote = f.open();
+  const value = { backendId: "pi", providerId: "original", modelId: "selected" };
+  const query = create(TaskControlPeerModelQuerySchema, { agent: "pi" });
+  const page = (source: string, engine: string) => f.response.mockImplementation(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+      original, result: { case: "models", value: { total: 1, choices: [{ name: "Select", source, engine, selection: { case: "direct", value } }] } }
+    })));
+  page("private@example.com", "pi");
+  await expect(remote.models!(query)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  page("Provider", "codex");
+  await expect(remote.models!(query)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  page("Provider", "pi");
+  await expect(remote.models!(query)).resolves.toMatchObject({ total: 1, choices: [{ source: "Provider" }] });
+  const nonce = randomUUID(), token = randomUUID();
+  const base = { ownerScope: "a".repeat(64), senderSessionId: "source", messageDigest: "b".repeat(64) };
+  const delivery = create(TaskControlPeerMessageSchema, { ...base, action: { case: "deliver", value: { token, message: "Proceed" } } });
+  const task = { nonce, workingDirectory: "/project", selection: { case: "direct" as const, value } };
+  const send = () => remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, { task, delivery }));
+  await expect(remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, {
+    task: { ...task, selection: { case: "groupId", value: "pool" }, speed: { case: "fastMode", value: true } }, delivery
+  }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(3);
+  const reply = (providerId: string) => f.response.mockImplementation(original =>
+    toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, { original,
+      result: { case: "created", value: { admission: { sessionId: "new", backendId: "pi", queueItemId: "item" },
+        providerId, modelId: "selected", speed: { case: "fastMode", value: false } } }
+    })));
+  reply("other");
+  await expect(send()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  reply("original");
+  await expect(send()).resolves.toMatchObject({ admission: { sessionId: "new", queueItemId: "item" } });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(5);
+  f.revoke();
+  await expect(send()).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(5);
 });
 
 it("accepts exactly one prepared reply from the original authenticated agent, task, queue and route", async () => {
