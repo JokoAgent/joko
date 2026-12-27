@@ -1154,19 +1154,44 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func checkPairedModelFavorites() throws {
-        tapModelControl(app.buttons["Task actions"].firstMatch, "Task actions")
+        tapPresentedButton(app.buttons["Task actions"].firstMatch)
         let firstAction = app.buttons["Rename"].firstMatch
-        let controls = app.buttons["Controls"].firstMatch
-        if !controls.exists || !controls.isHittable {
+        func controlsRow() -> XCUIElement { app.buttons.matching(identifier: "Controls").firstMatch }
+        func exposed(_ row: XCUIElement) -> Bool {
+            row.exists && !row.frame.isEmpty && app.frame.contains(row.frame) && row.isHittable
+        }
+        if !exposed(controlsRow()) {
             wait(firstAction, "exists == true AND hittable == true", timeout: 15)
-            // SwiftUI's task options Form can materialize rows only after scrolling the presented sheet.
+            waitForStableLayout(firstAction)
+            // SwiftUI recycles the Rename cell as the Form scrolls. Remember its
+            // viewport while the sheet is still at the top and query Controls
+            // afresh after each short drag, without flinging past the row.
             let form = app.collectionViews.containing(.button, identifier: "Rename").firstMatch
-            for _ in 0..<6 where !controls.exists || !controls.isHittable {
-                if form.exists && form.isHittable { form.swipeUp() } else { app.swipeUp() }
+            let screen = app.frame
+            let visible = form.exists ? form.frame.intersection(screen)
+                : screen.intersection(CGRect(x: screen.minX, y: firstAction.frame.minY, width: screen.width, height: screen.height))
+            XCTAssertGreaterThan(visible.height, 100, "The original task actions must have a usable scroll area.")
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let upper = origin.withOffset(CGVector(dx: visible.midX - screen.minX, dy: visible.minY - screen.minY + 0.30 * visible.height))
+            let lower = origin.withOffset(CGVector(dx: visible.midX - screen.minX, dy: visible.minY - screen.minY + 0.74 * visible.height))
+            for _ in 0..<6 {
+                let row = controlsRow()
+                if exposed(row) { break }
+                let above = row.exists && !row.frame.isEmpty && row.frame.midY < visible.midY
+                let start = above ? upper : lower, end = above ? lower : upper
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
             }
         }
-        wait(controls, "exists == true AND hittable == true", timeout: 10)
-        tapModelControl(controls, "Controls in the task options sheet")
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let row = controlsRow()
+            return exposed(row) && row.isEnabled
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
+            let row = controlsRow()
+            XCTFail("The original task Controls row was not ready. exists=\(row.exists), frame=\(row.exists ? row.frame : .null), enabled=\(row.exists && row.isEnabled), hittable=\(row.exists && row.isHittable), rename=\(firstAction.exists)")
+            return
+        }
+        tapPresentedButton(controlsRow())
         let fast = inspectModelFavorites()
         screenshot("14-task-model-favorites")
         tapModelControl(fast, "the medium-effort fast favorite")
