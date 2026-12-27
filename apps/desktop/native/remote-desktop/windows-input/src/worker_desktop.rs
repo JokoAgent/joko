@@ -1,7 +1,7 @@
 //! Input belongs to the active Windows desktop, not permanently to Default.
 //! This does not grant access: the OS still checks the process token. Secure
 //! desktops require the session worker to be launched by the SYSTEM broker.
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_RETRY};
 use windows_sys::Win32::System::StationsAndDesktops::*;
 
 pub struct InputDesktop {
@@ -26,6 +26,10 @@ impl InputDesktop {
     /// Ok(true) when the active desktop changed from the previous binding.
     /// On failure, return the Win32 status of the call that failed.
     pub fn bind(&mut self) -> Result<bool, u32> {
+        self.bind_when(|| true)
+    }
+
+    pub fn bind_when(&mut self, may_switch: impl FnOnce() -> bool) -> Result<bool, u32> {
         unsafe {
             let next = OpenInputDesktop(
                 0,
@@ -61,6 +65,12 @@ impl InputDesktop {
             if !self.handle.is_null() && name == self.name {
                 CloseDesktop(next);
                 return Ok(false);
+            }
+            // A rejected batch must not even reattach. Its final key releases
+            // still belong to the previous desktop.
+            if !self.handle.is_null() && !may_switch() {
+                CloseDesktop(next);
+                return Err(ERROR_RETRY);
             }
             if SetThreadDesktop(next) == 0 {
                 let status = GetLastError();

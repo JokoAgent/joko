@@ -15,6 +15,16 @@ mod privacy;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+fn reply(mut writer: impl Write, line: &str) -> bool {
+    // A disconnected controller must leave the input loop through release(),
+    // even in release builds where a stdout panic aborts the process.
+    writeln!(writer, "{line}").and_then(|_| writer.flush()).is_ok()
+}
+
+fn write_line(line: &str) -> bool {
+    reply(io::stdout().lock(), line)
+}
+
 fn input_batch(line: &[u8], desktop_changed: bool, input_held: bool) -> Option<Vec<Value>> {
     let events: Vec<Value> = serde_json::from_slice(line).ok()?;
     if events.len() > 64 || (desktop_changed && (input_held || !events.is_empty())) {
@@ -25,30 +35,37 @@ fn input_batch(line: &[u8], desktop_changed: bool, input_held: bool) -> Option<V
 
 fn send(input: INPUT) -> bool {
     let ok = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) == 1 };
-    if !ok && !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if !ok {
         let status = unsafe { GetLastError() };
-        println!("error send_input {status}");
-        io::stdout().flush().ok();
+        if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            write_line(&format!("error send_input {status}"));
+        }
     }
     ok
 }
 
-fn key(code: u16, down: bool, unicode: bool) -> bool {
-    let extended = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e]
-        .contains(&code);
-    send(INPUT {
+fn keyboard_input(code: u16, down: bool, unicode: bool) -> INPUT {
+    let extended = matches!(code, 0x21..=0x28 | 0x2d | 0x2e | 0x5b | 0x5c | 0xa3 | 0xa5);
+    let scan = if unicode { code } else {
+        unsafe { (MapVirtualKeyW(code as u32, MAPVK_VK_TO_VSC) & 0xff) as u16 }
+    };
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: if unicode { 0 } else { code },
-                wScan: if unicode { code } else { 0 },
+                wScan: scan,
                 dwFlags: (if down { 0 } else { KEYEVENTF_KEYUP })
                     | (if unicode { KEYEVENTF_UNICODE } else if extended { KEYEVENTF_EXTENDEDKEY } else { 0 }),
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    })
+    }
+}
+
+fn key(code: u16, down: bool, unicode: bool) -> bool {
+    send(keyboard_input(code, down, unicode))
 }
 
 fn mouse(flags: u32, dx: i32, dy: i32, data: u32) -> bool {
@@ -86,12 +103,23 @@ fn code(value: &str) -> Option<u16> {
         "Delete" => 46, "Insert" => 45, "Home" => 36, "End" => 35, "PageUp" => 33,
         "PageDown" => 34, "ArrowUp" => 38, "ArrowDown" => 40, "ArrowLeft" => 37,
         "ArrowRight" => 39, "ShiftLeft" => 0xa0, "ControlLeft" => 0xa2,
+        "ShiftRight" => 0xa1, "ControlRight" => 0xa3, "AltRight" => 0xa5,
+        "MetaRight" => 0x5c, "CapsLock" => 0x14,
         "AltLeft" => 0xa4, "MetaLeft" => 0x5b, "Minus" => 0xbd, "Equal" => 0xbb,
         "BracketLeft" => 0xdb, "BracketRight" => 0xdd, "Backslash" => 0xdc,
         "Semicolon" => 0xba, "Quote" => 0xde, "Backquote" => 0xc0, "Comma" => 0xbc,
         "Period" => 0xbe, "Slash" => 0xbf,
         _ => return None,
     })
+}
+
+fn lock_chord(keys: &HashSet<u16>, value: u16, down: bool) -> bool {
+    down && value == b'L' as u16 && (keys.contains(&0x5b) || keys.contains(&0x5c))
+        && !(0xa0..=0xa5).any(|modifier| keys.contains(&modifier))
+}
+
+fn lock_reply(keys: &HashSet<u16>, buttons: &HashSet<u64>, request: impl FnOnce() -> bool) -> &'static str {
+    if keys.is_empty() && buttons.is_empty() && request() { "ok" } else { "error lock_request" }
 }
 
 fn release(keys: &mut HashSet<u16>, buttons: &mut HashSet<u64>) {
@@ -107,10 +135,10 @@ fn desktop_ready() -> bool {
     match desktop::require_unlocked() {
         Ok(()) => true,
         Err(desktop::DesktopStatus::Locked) => {
-            println!("locked"); io::stdout().flush().ok(); false
+            write_line("locked"); false
         }
         Err(desktop::DesktopStatus::Error(status)) => {
-            println!("error input_desktop {status}"); io::stdout().flush().ok(); false
+            write_line(&format!("error input_desktop {status}")); false
         }
     }
 }
@@ -202,20 +230,19 @@ fn main() {
 
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
-    println!("ready");
-    io::stdout().flush().ok();
+    if !write_line("ready") { return; }
     'input: loop {
         let line = match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => line,
             Err(_) => break,
         };
+        let input_held = !keys.is_empty() || !buttons.is_empty();
         let desktop_changed = if service_worker {
             if !authorized_worker() { break; }
-            match bound_desktop.bind() {
+            match bound_desktop.bind_when(|| input_batch(&line, true, input_held).is_some()) {
                 Ok(changed) => changed,
                 Err(status) => {
-                    println!("error input_desktop {status}");
-                    io::stdout().flush().ok();
+                    write_line(&format!("error input_desktop {status}"));
                     break;
                 }
             }
@@ -223,13 +250,12 @@ fn main() {
             if !desktop_ready() { break; }
             false
         };
-        let input_held = !keys.is_empty() || !buttons.is_empty();
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
         for event in events {
             if service_worker {
-                if !authorized_worker() || bound_desktop.bind() != Ok(false) { break 'input; }
+                if !authorized_worker() || bound_desktop.bind_when(|| false) != Ok(false) { break 'input; }
             } else if desktop::require_unlocked().is_err() { break 'input; }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) { break 'input; }
             match event["kind"].as_str().unwrap_or("") {
@@ -260,6 +286,18 @@ fn main() {
                 "key" => {
                     if let (Some(value), Some(down)) =
                         (event["code"].as_str().and_then(code), event["down"].as_bool()) {
+                        if lock_chord(&keys, value, down) {
+                            release(&mut keys, &mut buttons);
+                            if !FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+                                write_line(lock_reply(&keys, &buttons, || {
+                                    (!service_worker || (authorized_worker() && bound_desktop.bind_when(|| false) == Ok(false)))
+                                        && desktop::request_lock()
+                                }));
+                            }
+                            // Never replay the rest of this batch or a queued
+                            // request in the desktop which follows the lock.
+                            break 'input;
+                        }
                         if down { keys.insert(value); }
                         if key(value, down, false) && !down { keys.remove(&value); }
                     }
@@ -268,7 +306,7 @@ fn main() {
                     if let Some(text) = event["text"].as_str() {
                         for value in text.encode_utf16().take(4_096) {
                             if service_worker {
-                                if !authorized_worker() || bound_desktop.bind() != Ok(false) { break 'input; }
+                                if !authorized_worker() || bound_desktop.bind_when(|| false) != Ok(false) { break 'input; }
                             } else if desktop::require_unlocked().is_err() { break 'input; }
                             key(value, true, true); key(value, false, true);
                         }
@@ -284,8 +322,7 @@ fn main() {
             }
         }
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) { break; }
-        println!("ok");
-        if io::stdout().flush().is_err() { break; }
+        if !write_line("ok") { break; }
     }
     release(&mut keys, &mut buttons);
 }
@@ -314,10 +351,59 @@ fn authorized_worker() -> bool {
 
 #[cfg(test)]
 mod input_batch_tests {
-    use super::{input_batch, worker_desktop::InputDesktop};
+    use super::{code, input_batch, keyboard_input, lock_chord, lock_reply, reply, worker_desktop::InputDesktop};
+    use std::collections::HashSet;
     use std::{io::Error, ptr::null_mut, time::Instant};
+    use windows_sys::Win32::Foundation::ERROR_RETRY;
     use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+    #[test]
+    fn scan_codes_preserve_side_and_never_treat_unicode_as_extended_keys() {
+        for (name, value, extended) in [
+            ("ControlLeft", 0xa2, false), ("ControlRight", 0xa3, true),
+            ("AltLeft", 0xa4, false), ("AltRight", 0xa5, true),
+            ("MetaLeft", 0x5b, true), ("MetaRight", 0x5c, true),
+            ("ShiftLeft", 0xa0, false), ("ShiftRight", 0xa1, false),
+            ("CapsLock", 0x14, false), ("Delete", 0x2e, true), ("ArrowUp", 0x26, true),
+        ] {
+            assert_eq!(code(name), Some(value));
+            let key = unsafe { keyboard_input(value, false, false).Anonymous.ki };
+            assert_eq!(key.wVk, value);
+            assert_ne!(key.wScan, 0, "{name}");
+            assert_eq!(key.dwFlags, KEYEVENTF_KEYUP | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 });
+            let text = unsafe { keyboard_input(value, true, true).Anonymous.ki };
+            assert_eq!((text.wVk, text.wScan, text.dwFlags), (0, value, KEYEVENTF_UNICODE));
+        }
+    }
+
+    #[test]
+    fn only_a_bare_windows_l_press_requests_a_lock_after_all_input_is_released() {
+        let l = code("KeyL").unwrap();
+        assert!(!lock_chord(&HashSet::new(), l, true));
+        for meta in [0x5b, 0x5c] {
+            let keys = HashSet::from([meta]);
+            assert!(lock_chord(&keys, l, true));
+            assert!(!lock_chord(&keys, l, false));
+            assert!(!lock_chord(&keys, code("KeyK").unwrap(), true));
+            for other in 0xa0..=0xa5 {
+                assert!(!lock_chord(&HashSet::from([meta, other]), l, true));
+            }
+            assert_eq!(lock_reply(&keys, &HashSet::new(), || panic!("still held")), "error lock_request");
+        }
+        let keys = HashSet::new();
+        assert_eq!(lock_reply(&keys, &HashSet::from([0]), || panic!("still held")), "error lock_request");
+        assert_eq!(lock_reply(&keys, &HashSet::new(), || false), "error lock_request");
+        assert_eq!(lock_reply(&keys, &HashSet::new(), || true), "ok");
+    }
+
+    #[test]
+    fn a_disconnected_controller_does_not_abort_before_cleanup() {
+        let mut output = Vec::new();
+        assert!(reply(&mut output, "ok"));
+        assert_eq!(output, b"ok\n");
+        assert!(!reply(&mut [0u8; 1][..], "ok"));
+    }
 
     fn accepts_zero_movement() -> bool {
         let input = INPUT {
@@ -387,9 +473,14 @@ mod input_batch_tests {
         let started = Instant::now();
         assert_ne!(unsafe { SwitchDesktop(desktops.alternate) }, 0,
             "switch to isolated desktop: {}", Error::last_os_error());
-        let changed = previous.bind().expect("bind the newly active desktop");
-        assert!(changed);
         let pending_input = br#"[{"kind":"move","x":0,"y":0}]"#;
+        let before = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+        assert_eq!(previous.bind_when(|| input_batch(pending_input, true, false).is_some()), Err(ERROR_RETRY));
+        assert_eq!(previous.bind_when(|| input_batch(b"[]", true, true).is_some()), Err(ERROR_RETRY));
+        assert_eq!(unsafe { GetThreadDesktop(GetCurrentThreadId()) }, before);
+        let changed = previous.bind_when(|| input_batch(b"[]", true, false).is_some())
+            .expect("bind the newly active desktop");
+        assert!(changed);
         assert!(input_batch(pending_input, changed, false).is_none());
         assert!(input_batch(b"[]", changed, true).is_none());
         assert_eq!(input_batch(b"[]", changed, false), Some(vec![]));

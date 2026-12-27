@@ -1,4 +1,6 @@
 use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::System::RemoteDesktop::*;
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::StationsAndDesktops::*;
 
 #[derive(Debug, PartialEq)]
@@ -34,4 +36,26 @@ pub fn require_unlocked() -> Result<(), DesktopStatus> {
         }
         Ok(())
     }
+}
+
+fn session_unlocked() -> bool {
+    let mut buffer = std::ptr::null_mut();
+    let mut bytes = 0;
+    unsafe {
+        if WTSQuerySessionInformationW(std::ptr::null_mut(), WTS_CURRENT_SESSION,
+            WTSSessionInfoEx, &mut buffer, &mut bytes) == 0 || buffer.is_null() {
+            return false;
+        }
+        let unlocked = bytes as usize >= std::mem::size_of::<WTSINFOEXW>() && {
+            let info = buffer.cast::<WTSINFOEXW>().read_unaligned();
+            info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_UNLOCK
+        };
+        WTSFreeMemory(buffer.cast());
+        unlocked
+    }
+}
+
+// LockWorkStation acknowledges an asynchronous request, not the resulting desktop.
+pub fn request_lock() -> bool {
+    session_unlocked() && require_unlocked().is_ok() && unsafe { LockWorkStation() != 0 }
 }
