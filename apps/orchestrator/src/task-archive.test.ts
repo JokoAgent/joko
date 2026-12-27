@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { create } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
-import { TaskActivityService, ControlTaskArchiveRequestSchema } from "@joko/contracts";
+import { TaskActivityService, ControlTaskArchiveRequestSchema, PiSettingsPatchSchema } from "@joko/contracts";
 import { OperationalStore, TaskShareStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -14,6 +14,7 @@ import { createConnectServices } from "./connect-services.js";
 import { SessionHost } from "./session-host.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { SessionHelperSettings } from "./session-helper-settings.js";
+import { commitPiSettings, readPiCompaction } from "./pi-runtime-settings.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { TaskArchiveManager } from "./task-archive.js";
@@ -72,7 +73,7 @@ async function fixture() {
   return { store, host, time, archive, activity, api, controller, options, add, start, tick, now, who, undo, change, archived };
 }
 
-async function settingsFixture() {
+async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSettings>[0]["pi"]) {
   const f = await fixture();
   f.add("origin", 0);
   const governance = new RuntimeGovernanceSettingsRepository({ store: f.store, now: f.now });
@@ -80,7 +81,7 @@ async function settingsFixture() {
   const capture = vi.spyOn(f.host, "captureOwnerInputConnection").mockReturnValue({ connection: f.who.connection, assertCurrent });
   const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
   const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
-  const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority, locale: () => "en" });
+  const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority, locale: () => "en", pi });
   const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings, taskHistory: { serverId: "node:abc-3" } });
   const owner = (i: number) => ({
     sessionId: "origin", targetId: "target", generation: 1, localProductScope: true as const,
@@ -241,6 +242,55 @@ it("keeps the worker permission override out of capacity reads, edits and resets
   expect(await call("reset_app_settings", claude(), owner(4))).toMatchObject({ ok: true, data: { value: { claudeCodeAutoCompactPct: 90 } } });
   expect(governance.compactionSnapshot().overrides).toEqual({});
   expect(approve).toHaveBeenCalledTimes(4);
+});
+
+it("fences Pi compaction on the original instance and blocks a changed then reset setting during approval", async () => {
+  const refreshPiGeneration = vi.fn(async () => {}), applyToActiveSessions = vi.fn(async () => []);
+  const backendId = "pi", section = "piCompaction", defaultThreshold = 88;
+  let present = false, current = true;
+  const f = await settingsFixture(() => present ? {
+    host: { applyToActiveSessions }, backendId, defaultThreshold, refreshPiGeneration, isCurrent: () => current
+  } : undefined);
+  const status = () => f.call("get_capabilities", { scope: "control", capabilityId: "runtimes.pi-compaction" });
+  const read = () => readPiCompaction(f.store, backendId, defaultThreshold);
+  const save = (pct?: number) => commitPiSettings(f.store, create(PiSettingsPatchSchema, {
+    backendId, autoCompactionThresholdPercent: pct, resetAutoCompactionThresholdPercent: pct === undefined
+  }));
+  expect(await status()).toMatchObject({ ok: true, data: { control: { availability: "unavailable_in_context", operations: [] } } });
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ errorCode: "HOST_NOT_READY" });
+  present = true;
+  expect(await status()).toMatchObject({ ok: true, data: { control: { availability: "available", settingsSchema: {
+    args: { name: "get_app_settings", args: { section } }
+  } } } });
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true, data: {
+    value: { piAutoCompactPct: 88 }, defaults: { piAutoCompactPct: 88 }, revision: "0", overrides: {}
+  } });
+  for (const patch of [{ piAutoCompactPct: 49 }, { piAutoCompactPct: 96 }, { piAutoCompactPct: 70, autoRetry: true }, { backendId }]) {
+    expect(await f.call("update_app_settings", { section, expectedRevision: "0", patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(f.approve).not.toHaveBeenCalled();
+  const update = () => ({ section, expectedRevision: read().revision, patch: { piAutoCompactPct: 70 } });
+  f.approve.mockImplementationOnce(async () => { save(69); save(); return true; });
+  expect(await f.call("update_app_settings", update(), f.owner(1))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(read().revision).not.toBe("0");
+  expect(read().value.piAutoCompactPct).toBe(88);
+  f.approve.mockImplementationOnce(async () => { current = false; return true; });
+  expect(await f.call("update_app_settings", update(), f.owner(2))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(refreshPiGeneration).not.toHaveBeenCalled();
+  current = true;
+  const request = update();
+  refreshPiGeneration.mockRejectedValueOnce(new Error("private diagnostic"));
+  const saved = await f.call("update_app_settings", request, f.owner(3));
+  expect(saved).toMatchObject({ ok: true, data: { approved: true, value: request.patch, overrides: request.patch,
+    liveProjection: "partial", replayed: false } });
+  expect(JSON.stringify(saved)).not.toContain("private diagnostic");
+  expect(await f.call("update_app_settings", request, f.owner(3))).toMatchObject({ ok: true, data: { replayed: true } });
+  expect(refreshPiGeneration).toHaveBeenCalledOnce();
+  expect(applyToActiveSessions).toHaveBeenCalledOnce();
+  expect(await f.call("reset_app_settings", { section, expectedRevision: read().revision }, f.owner(4))).toMatchObject({
+    ok: true, data: { value: { piAutoCompactPct: 88 }, liveProjection: "applied", overrides: {} }
+  });
+  expect(BigInt(read().revision)).toBeGreaterThan(BigInt(request.expectedRevision));
 });
 
 it("waits for all viewing owners and their private drafts, then archives only eligible ordinary tasks", async () => {

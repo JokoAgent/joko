@@ -1540,6 +1540,13 @@ export async function createOrchestratorApplication(
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
+      pi: () => {
+        const adapter = backendInstances.adapter(piBackendId), host = sessionHostForHelperTools;
+        if (!(adapter instanceof PiBackendAdapter) || !host) return;
+        return { backendId: piBackendId, host, defaultThreshold: projectPiSettingsDefaults(baseSettings).autoCompactionThresholdPercent,
+          refreshPiGeneration: () => refreshPiGenerationImpl(),
+          isCurrent: () => backendInstances.adapter(piBackendId) === adapter && host === sessionHostForHelperTools };
+      },
       locale: () => persistedLocale(store) ?? "en",
       approve: async (request, signal) => {
         const host = sessionHostForHelperTools;
@@ -2523,7 +2530,7 @@ export async function createOrchestratorApplication(
         readonly autoCompaction?: boolean;
         readonly autoRetry?: boolean;
       }>("service", "orchestrator", `settings.pi.${piBackendId}`)?.value;
-      const defaults = projectPiSettingsDefaults(settings);
+      const defaults = projectPiSettingsDefaults(baseSettings);
       return {
         autoCompaction: configured?.autoCompaction ?? defaults.autoCompaction,
         autoRetry: configured?.autoRetry ?? defaults.autoRetry
@@ -5014,7 +5021,7 @@ export async function createOrchestratorApplication(
     refreshPiGeneration,
     resolveSessionContextDefaults,
     piSettingsDefaults: {
-      [piBackendId]: projectPiSettingsDefaults(settings)
+      [piBackendId]: projectPiSettingsDefaults(baseSettings)
     },
     ...(browser === undefined ? {} : { browser }),
     ...(browserTransfers === undefined ? {} : { browserTransfers }),

@@ -22,6 +22,7 @@ import { createTaskSharingConnectService, createTaskSharingGuestConnectService }
 import { readTaskBackgroundOutput } from "./background-task-output.js";
 import { createAppDefaultModelConnectService } from "./app-default-model-connect-service.js";
 import type { TaskArchiveManager } from "./task-archive.js";
+import { commitPiSettings, reconcilePiSettings } from "./pi-runtime-settings.js";
 import { TaskActivityRequestError } from "./task-activity.js";
 import { createHelpConnectService } from "./help-connect-service.js";
 import { createPiReleaseConnectService } from "./pi-release-connect-service.js";
@@ -23929,93 +23930,20 @@ async function dispatchMutation(
       if (dependencies.piBackendIds?.has(patch.backendId) !== true) {
         return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "The selected Backend does not own the Pi settings namespace.");
       }
-      const settingKey = `settings.pi.${patch.backendId}`;
-      const previous = dependencies.store.findSetting<contract.PiSettingsPatch>("service", "orchestrator", settingKey)?.value;
-      const merged = create(contract.PiSettingsPatchSchema, {
-        backendId: patch.backendId,
-        autoCompaction: patch.autoCompaction ?? previous?.autoCompaction,
-        autoCompactionThresholdPercent: patch.resetAutoCompactionThresholdPercent
-          ? undefined
-          : patch.autoCompactionThresholdPercent ?? previous?.autoCompactionThresholdPercent,
-        autoRetry: patch.autoRetry ?? previous?.autoRetry,
-        steeringMode: patch.steeringMode ?? previous?.steeringMode,
-        followUpMode: patch.followUpMode ?? previous?.followUpMode,
-        resetAutoCompactionThresholdPercent: false
-      });
-      const hasOverrides = merged.autoCompaction !== undefined
-        || merged.autoCompactionThresholdPercent !== undefined
-        || merged.autoRetry !== undefined
-        || merged.steeringMode !== undefined
-        || merged.followUpMode !== undefined;
       const execution = await host.mutate({
         operationId,
         connection,
         kind: payload.case,
         body: mutation,
         commit: (store) => {
-          if (hasOverrides) store.setSetting("service", "orchestrator", settingKey, merged);
-          else store.deleteSetting("service", "orchestrator", settingKey);
+          commitPiSettings(store, patch);
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         }
       });
-      // The durable setting is authoritative. Runtime/generation reconciliation
-      // intentionally happens only after its transaction commits, and replayed
-      // operation IDs do not repeat the side effects.
-      if (!execution.replayed) {
-        const failures: string[] = [];
-        try {
-          await dependencies.refreshPiGeneration?.();
-        } catch {
-          failures.push("generation");
-        }
-        const apply = async (label: string, work: () => Promise<void>): Promise<void> => {
-          try {
-            await work();
-          } catch {
-            failures.push(label);
-          }
-        };
-        await host.applyToActiveSessions({ backendId: patch.backendId }, async (sessionId, adapter, adapterContext) => {
-          if (patch.autoCompaction !== undefined) {
-            await apply(`auto_compaction:${sessionId}`, () => adapter.setAutoCompaction(patch.autoCompaction as boolean, adapterContext));
-          }
-          const effectiveThreshold = patch.resetAutoCompactionThresholdPercent
-            ? piProjectionDefaults(dependencies, patch.backendId).autoCompactionThresholdPercent
-            : patch.autoCompactionThresholdPercent;
-          if (effectiveThreshold !== undefined) {
-            await apply(`auto_compaction_threshold:${sessionId}`, async () => {
-              if (!(adapter instanceof PiBackendAdapter)) throw new Error("The active settings target is not a Pi runtime.");
-              await adapter.setAutoCompactionThreshold(effectiveThreshold, adapterContext);
-            });
-          }
-          if (patch.autoRetry !== undefined) {
-            await apply(`auto_retry:${sessionId}`, () => adapter.setAutoRetry(patch.autoRetry as boolean, adapterContext));
-          }
-          if (patch.steeringMode !== undefined) {
-            const mode = nativePiQueueMode(patch.steeringMode);
-            await apply(`steering:${sessionId}`, async () => {
-              if (!(adapter instanceof PiBackendAdapter)) throw new Error("The active settings target is not a Pi runtime.");
-              await adapter.setSteeringMode(mode, adapterContext);
-            });
-          }
-          if (patch.followUpMode !== undefined) {
-            const mode = nativePiQueueMode(patch.followUpMode);
-            await apply(`follow_up:${sessionId}`, async () => {
-              if (!(adapter instanceof PiBackendAdapter)) throw new Error("The active settings target is not a Pi runtime.");
-              await adapter.setFollowUpMode(mode, adapterContext);
-            });
-          }
-        });
-        if (failures.length > 0) {
-          dependencies.store.appendDiagnostic({
-            severity: "warning",
-            component: "pi",
-            code: "PI_SETTINGS_RECONCILIATION_FAILED",
-            message: "Durable Pi settings were committed, but one or more live runtime projections could not be refreshed.",
-            details: { backendId: patch.backendId, failures }
-          });
-        }
-      }
+      if (!execution.replayed) await reconcilePiSettings(dependencies.store, {
+        host, refreshPiGeneration: dependencies.refreshPiGeneration,
+        defaultThreshold: piProjectionDefaults(dependencies, patch.backendId).autoCompactionThresholdPercent
+      }, patch);
       return presented(execution);
     }
     case "updateMemorySettings": {
@@ -29234,12 +29162,6 @@ function coreExtraDirectoryAccess(value: contract.ExtraDirectoryAccess): "read_o
   const mode = contract.extraDirectoryAccessMode(value);
   if (mode === undefined) throw invalidArgument("extra_directory.access is required");
   return mode;
-}
-
-function nativePiQueueMode(value: contract.PiQueueMode): "all" | "one-at-a-time" {
-  if (value === contract.PiQueueMode.ONE_AT_A_TIME) return "one-at-a-time";
-  if (value === contract.PiQueueMode.ALL) return "all";
-  throw invalidArgument("Pi queue mode is required");
 }
 
 function toProtoPiQueueMode(value: "all" | "one-at-a-time"): contract.PiQueueMode {

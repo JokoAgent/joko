@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
+import { PiBackendAdapter } from "@joko/adapter-pi";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema,
@@ -885,6 +886,69 @@ it("binds real Pi settings changes and resets to separate original device approv
       { ok: true, data: { value: initial.value, revision: String(current.revision), overrides: {} } }
     ]);
   } finally { await fixture.close(); }
+});
+
+it("restores the original Pi threshold after restart and projects each approved helper edit once into the running task", { timeout: 120_000 }, async () => {
+  const section = "piCompaction", piSettings = { compaction: { enabled: true, thresholdPercent: 87 } };
+  const replies: { ok: boolean; data?: { revision?: string } }[] = [];
+  let fixture = await RealPiSystemFixture.start({ piSettings, workspaceTrusted: true });
+  try {
+    const first = authorizeDesktop(fixture, "Initial settings owner");
+    const configured = await submit(first.clients.operation, first.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updatePiSettings", value: { patch: { backendId: "pi", autoCompactionThresholdPercent: 68, autoRetry: false } } }
+    }));
+    expect(configured.state).toBe(OperationState.SUCCEEDED);
+    await fixture.close({ removeRoot: false });
+    fixture = await RealPiSystemFixture.start({
+      rootDirectory: fixture.rootDirectory, persistedProviderPort: fixture.providerPort, workspaceTrusted: true, enableInternalServer: true, piSettings,
+      providerResponder: ({ request }) => {
+        const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+        if (last?.role === "tool") replies.push(JSON.parse(last.content));
+        if (replies.length === 0 || replies.length === 2 || replies.length === 4) return tool("get_app_settings", { section });
+        if (replies.length === 1) return tool("update_app_settings", { section, expectedRevision: replies[0]?.data?.revision, patch: { piAutoCompactPct: 71 } });
+        if (replies.length === 3) return tool("reset_app_settings", { section, expectedRevision: replies[2]?.data?.revision });
+        return { kind: "text", text: "The updated Pi settings have been read back." };
+      }
+    });
+    const owner = authorizeDesktop(fixture, "Original Pi settings owner");
+    const read = async () => (await owner.clients.settings.getSettings({})).settings?.pi.find(row => row.backendId === "pi");
+    expect(await read()).toMatchObject({ autoCompactionThresholdPercent: 68, autoCompactionThresholdCustomized: true, autoRetry: false });
+    const adapter = fixture.application.adapters.find((item): item is PiBackendAdapter => item instanceof PiBackendAdapter)!;
+    const applied = vi.spyOn(adapter, "setAutoCompactionThreshold");
+    const caller = await createTask(owner, "Review Pi settings"), { store } = fixture.application;
+    const task = await owner.clients.session.getSession({ sessionId: caller });
+    const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(caller, task.session!.nativeBinding!.runtimeGeneration, "Set the Pi threshold to 71, verify, then reset it.")));
+    const answered = new Set<string>();
+    for (const [index, name] of ["update_app_settings", "reset_app_settings"].entries()) {
+      const observed = await waitFor(async () => ({
+        approvalId: store.listInteractions({ sessionId: caller, runId, status: "open" })[0]?.id,
+        calls: fixture.providerRequests.length, replies: replies.map(item => item.ok), projected: applied.mock.calls.map(([pct]) => pct)
+      }), row => !!row.approvalId && !answered.has(row.approvalId) || replies.length >= 5,
+      "a fresh Pi settings approval for " + name, 30_000);
+      expect(observed.approvalId, JSON.stringify(observed)).toBeDefined();
+      const approval = store.getInteraction(observed.approvalId!);
+      answered.add(approval.id);
+      const before = store.findSetting<{ autoCompactionThresholdPercent: number; autoRetry: boolean }>(
+        "service", "orchestrator", "settings.pi.pi")?.value;
+      expect((await submit(owner.clients.operation, owner.connectionId, resolvePermissionMutation({
+        connectionId: owner.connectionId, generation: BigInt(approval.generation), interactionId: approval.id, decision: PermissionDecisionKind.ALLOW_ONCE
+      }))).state).toBe(OperationState.SUCCEEDED);
+      expect(before).toMatchObject({ autoCompactionThresholdPercent: index ? 71 : 68, autoRetry: false });
+      expect(approval.payload).toMatchObject({ kind: "permission", toolName: name, risk: "high",
+        summary: expect.stringContaining('"piAutoCompactPct":' + (index ? "87" : "71")) });
+    }
+    await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "Pi settings readback", 30_000);
+    expect(replies).toMatchObject([
+      { ok: true, data: { value: { piAutoCompactPct: 68 }, defaults: { piAutoCompactPct: 87 } } },
+      { ok: true, data: { approved: true, liveProjection: "applied", value: { piAutoCompactPct: 71 } } },
+      { ok: true, data: { overrides: { piAutoCompactPct: 71 }, revision: replies[1]?.data?.revision } },
+      { ok: true, data: { approved: true, liveProjection: "applied", value: { piAutoCompactPct: 87 } } },
+      { ok: true, data: { value: { piAutoCompactPct: 87 }, revision: replies[3]?.data?.revision, overrides: {} } }
+    ]);
+    expect(applied.mock.calls.map(([pct, context]) => [pct, context.sessionId])).toEqual([[71, caller], [87, caller]]);
+    expect(await read()).toMatchObject({ autoCompactionThresholdPercent: 87, autoCompactionThresholdCustomized: false, autoRetry: false });
+  } finally { await fixture.close({ removeRoot: true }); }
 });
 
 it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {

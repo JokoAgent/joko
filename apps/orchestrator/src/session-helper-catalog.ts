@@ -209,6 +209,7 @@ interface Discovery {
   readonly scope: readonly unknown[];
   readonly secret: Uint8Array;
   readonly taskOptions: () => object;
+  readonly hasSettingsSection?: (section: string) => boolean;
   readonly runtime?: () => readonly RuntimeServer[];
 }
 
@@ -229,6 +230,8 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
   const { server, tools, allowed } = discovery;
   const visible = new Map(tools.filter(allowed).map(tool => [tool.name, tool]));
   const controls = catalogFor(tools).filter(row => (!category || category === row.domain));
+  const sections = new Set(visible.has("get_app_settings") ? controls.flatMap(row =>
+    row.section && discovery.hasSettingsSection?.(row.section) !== false ? [row.section] : []) : []);
   // Match a built-in service and its tool together. An external MCP server
   // may have the same operation name without owning the product setting.
   const direct = new Map<string, Map<string, RuntimeTool>>();
@@ -240,7 +243,8 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
     }
   }
   const lookup = (row: Control, name: string): RuntimeTool | undefined =>
-    row.provider ? direct.get(row.provider)?.get(name) : visible.get(name);
+    row.provider ? direct.get(row.provider)?.get(name)
+      : row.section && !sections.has(row.section) ? undefined : visible.get(name);
   const availability = (row: Control, names: readonly string[]) =>
     names.some(name => lookup(row, name)) ? "available" : !names.length ? "not_exposed"
       : row.provider && !discovery.runtime ? "runtime_discovery_unavailable" : "unavailable_in_context";
@@ -268,7 +272,7 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
     return { control: {
       key, capabilityId: control.key, domain: control.domain, kind: control.section ? "settings" : "operations",
       title: control.title, summary: control.summary, ...(control.location && { location: control.location }),
-      ...(control.section && visible.has("get_app_settings") && { settingsSchema: {
+      ...(control.section && lookup(control, "get_app_settings") && { settingsSchema: {
         server, tool: "call_tool", args: { name: "get_app_settings", args: { section: control.section } }
       } }),
       availability: availability(control, names), scope, operations,
@@ -281,7 +285,7 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
       .map(([id, title]) => ({ id, title })), next: "Pass scope=control and a category ID or toolQuery to get_capabilities." };
   }
   const matches = term ? rank(controls, term) : controls.sort((a, b) => a.key.localeCompare(b.key));
-  const fingerprint = revision([discovery.scope, category, term, controls, [...visible.values()],
+  const fingerprint = revision([discovery.scope, category, term, controls, [...visible.values()], [...sections],
     controls.filter(row => row.provider).map(row => row.names.map(name => lookup(row, name)))]);
   const token = (offset: number) => `${offset}.${createHmac("sha256", discovery.secret)
     .update(`controls.${fingerprint}.${offset}`).digest("base64url")}`;

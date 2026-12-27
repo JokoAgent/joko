@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { create } from "@bufbuild/protobuf";
+import { PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MAXIMUM, PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MINIMUM } from "@joko/adapter-pi";
 import { z } from "zod";
-import { TASK_SETTINGS_PAGES, buildTaskSettingsLink } from "@joko/contracts";
+import { PiSettingsPatchSchema, TASK_SETTINGS_PAGES, buildTaskSettingsLink, type PiSettingsPatch } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core";
 import { DEFAULT_GIT_SAFETY_SETTINGS } from "@joko/git-safety";
 import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_WORKER_IDLE_RELEASE_MINUTES, MAX_WORKERS,
@@ -12,6 +14,7 @@ import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveManager } from "./task-a
 import type { SessionHost } from "./session-host.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { SessionHelperError } from "./session-helper-error.js";
+import { commitPiSettings, readPiCompaction, reconcilePiSettings, type PiSettingsProjection } from "./pi-runtime-settings.js";
 
 const patches = {
   "task-management": z.strictObject({ enabled: z.boolean(), days: z.int().min(1).max(365) }).partial(),
@@ -19,6 +22,7 @@ const patches = {
   collaboration: z.strictObject({ workerSoftLimit: z.int().min(1).max(MAX_WORKERS), workerHardLimit: z.int().min(1).max(MAX_WORKERS),
     workerIdleReleaseMinutes: z.int().min(0).max(MAX_WORKER_IDLE_RELEASE_MINUTES) }).partial(),
   claudeCompaction: z.strictObject({ claudeCodeAutoCompactPct: z.int().min(50).max(95) }),
+  piCompaction: z.strictObject({ piAutoCompactPct: z.int().min(PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MINIMUM).max(PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MAXIMUM) }),
   "agent-resources": z.strictObject({ maxConcurrentCommands: z.int().min(0).max(MAX_CONCURRENT_COMMANDS),
     processPriority: z.enum(["normal", "low", "lowest"]), capToolchainThreads: z.boolean() }).partial(),
   "goal-defaults": z.strictObject({ maximumTurns: z.int().positive().max(10_000).nullable(),
@@ -37,6 +41,9 @@ const entries = {
     effect: "New Claude Code processes use this threshold. Setting the default clears the override.",
     zhEffect: "新的 Claude Code 进程会使用该阈值。设为默认值时清除自定义设置。",
     defaults: { claudeCodeAutoCompactPct: DEFAULT_CLAUDE_COMPACTION_PCT } },
+  piCompaction: { title: "Pi context compaction", zh: "Pi 上下文压缩",
+    effect: "Update the default threshold for new and active Pi sessions. Per-model limits and automatic compaction switches stay unchanged.",
+    zhEffect: "更新新建和运行中 Pi 会话的默认压缩阈值。单独设置的模型阈值和自动压缩开关保持不变。", defaults: undefined },
   "agent-resources": { title: "Command and process resources", zh: "运行资源", effect: "Applies to new commands. Existing processes may retain their current priority.",
     zhEffect: "新命令将使用该设置。已有进程可能保留当前优先级。", defaults: DEFAULT_AGENT_RESOURCE_SETTINGS },
   "goal-defaults": { title: "Goal limits", zh: "目标限制", effect: "Applies to new goals. A null value removes the corresponding limit.",
@@ -51,6 +58,7 @@ const update = z.discriminatedUnion("section", [
   z.strictObject({ section: z.literal("git-safety"), expectedRevision: revision, patch: patches["git-safety"] }),
   z.strictObject({ section: z.literal("collaboration"), expectedRevision: revision, patch: patches.collaboration }),
   z.strictObject({ section: z.literal("claudeCompaction"), expectedRevision: revision, patch: patches.claudeCompaction }),
+  z.strictObject({ section: z.literal("piCompaction"), expectedRevision: revision, patch: patches.piCompaction }),
   z.strictObject({ section: z.literal("agent-resources"), expectedRevision: revision, patch: patches["agent-resources"] }),
   z.strictObject({ section: z.literal("goal-defaults"), expectedRevision: revision, patch: patches["goal-defaults"] })
 ]);
@@ -75,6 +83,7 @@ interface Services {
   store: OperationalStore;
   governance: RuntimeGovernanceSettingsRepository;
   archive: () => TaskArchiveManager | undefined;
+  pi?: () => (PiSettingsProjection & { backendId: string; isCurrent: () => boolean }) | undefined;
   approve: SessionHost["requestOwnerToolApproval"];
   applyPriority: (priority: ManagedProcessPriority, assertCurrent: () => void) => Promise<void>;
   locale: () => string;
@@ -108,6 +117,22 @@ export class SessionHelperSettings {
 
   constructor(private readonly services: Services) {}
 
+  available(id: string): boolean {
+    if (id === "task-management") return !!this.services.archive();
+    if (id === "piCompaction") return !!this.services.pi?.();
+    return Object.hasOwn(entries, id);
+  }
+
+  #pi() {
+    const target = this.services.pi?.();
+    if (!target) throw new SessionHelperError("HOST_NOT_READY", "The managed Pi backend is unavailable.");
+    return target;
+  }
+
+  #defaults(id: Section) {
+    return id === "piCompaction" ? { piAutoCompactPct: this.#pi().defaultThreshold } : entries[id].defaults;
+  }
+
   #describe(id: Section, canUpdate: boolean) {
     const { zh, title, effect, zhEffect } = entries[id];
     const chinese = this.services.locale() === "zh-CN";
@@ -117,6 +142,10 @@ export class SessionHelperSettings {
 
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (id === "piCompaction") {
+      const target = this.#pi();
+      return readPiCompaction(this.services.store, target.backendId, target.defaultThreshold);
+    }
     if (id === "task-management") {
       const current = this.services.archive()?.state();
       if (!current?.settings) throw new SessionHelperError("HOST_NOT_READY", "The task archive is unavailable.");
@@ -142,11 +171,11 @@ export class SessionHelperSettings {
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
     if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
-    return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: entries[id].defaults, patchSchema: schema(patches[id]),
+    return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(patches[id]),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
-  #commit(change: Change) {
+  #commit(change: Change, piPatch?: PiSettingsPatch) {
     const { governance } = this.services;
     const expected = BigInt(change.expectedRevision);
     switch (change.section) {
@@ -168,6 +197,10 @@ export class SessionHelperSettings {
         break;
       case "claudeCompaction":
         governance.setClaudeCompactionPct(change.patch?.claudeCodeAutoCompactPct, expected);
+        break;
+      case "piCompaction":
+        if (!piPatch) throw changed();
+        commitPiSettings(this.services.store, piPatch);
         break;
       case "goal-defaults":
         if (change.patch) governance.updateGoal(change.patch, expected);
@@ -197,7 +230,7 @@ export class SessionHelperSettings {
     }
     if (name === "list_app_settings") {
       const term = parse(search, args).query?.toLowerCase();
-      return { sections: section.options.filter(id => id !== "task-management" || this.services.archive())
+      return { sections: section.options.filter(id => this.available(id))
         .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id, owner.canUpdate)) };
     }
     if (name === "get_app_settings") return this.#read(parse(read, args).section, owner);
@@ -214,11 +247,16 @@ export class SessionHelperSettings {
       const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };
       let approved = false;
+      const pi = change.section === "piCompaction" ? this.#pi() : undefined;
+      const piPatch = pi && change.section === "piCompaction" ? create(PiSettingsPatchSchema, {
+        backendId: pi.backendId, autoCompactionThresholdPercent: change.patch?.piAutoCompactPct,
+        resetAutoCompactionThresholdPercent: !change.patch
+      }) : undefined;
       if (!store.findOperation(id)) {
         const before = this.#snapshot(change.section);
         if (before.revision !== change.expectedRevision) throw changed();
         const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
-        const next = change.patch ? { ...before.value, ...change.patch } : spec.defaults;
+        const next = change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section);
         if (change.section === "collaboration" && change.patch) {
           const limits = { ...this.services.governance.collaboration(), ...change.patch };
           if (limits.workerSoftLimit > limits.workerHardLimit) throw invalid();
@@ -237,14 +275,21 @@ export class SessionHelperSettings {
       const execution = store.runAuthorizedOperation(connection.id, connection.authKeyDigest, { id, kind: name, body }, () => {
         assertCurrent();
         if (!approved) return { approved: false as const };
-        if (this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
-        this.#commit(change);
+        if (pi && !pi.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
+        this.#commit(change, piPatch);
         return { approved: true as const, ...this.#snapshot(change.section) };
       });
       const saved = execution.value;
       if (!saved.approved) throw denied();
+      let liveProjection: "applied" | "partial" | undefined;
       if (!execution.replayed) {
         if (change.section === "task-management") this.services.archive()?.publishPolicyChange();
+        if (pi && piPatch) {
+          liveProjection = await reconcilePiSettings(store, pi, piPatch, () => {
+            assertCurrent();
+            if (!pi.isCurrent() || this.#snapshot("piCompaction").revision !== saved.revision) throw changed();
+          }) ? "applied" : "partial";
+        }
         if (change.section === "agent-resources" && (!change.patch || change.patch.processPriority !== undefined)) {
           const priority = change.patch?.processPriority ?? DEFAULT_AGENT_RESOURCE_SETTINGS.processPriority;
           await this.services.applyPriority(priority, () => {
@@ -254,7 +299,8 @@ export class SessionHelperSettings {
         }
       }
       assertCurrent();
-      return { ...this.#describe(change.section, owner.canUpdate), ...saved, operationId: id, replayed: execution.replayed };
+      return { ...this.#describe(change.section, owner.canUpdate), ...saved, operationId: id, replayed: execution.replayed,
+        ...(liveProjection && { liveProjection }) };
     } finally { this.#pending.delete(id); }
   }
 }
