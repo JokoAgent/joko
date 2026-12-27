@@ -1,4 +1,6 @@
 import { downloadArtifactUrl } from "../artifact-download.js";
+import { parseTaskSettingsLink } from "@joko/contracts";
+import { TaskSettingsButton } from "./TaskSettingsLink.js";
 import { Clipboard, Download, FileText, Folder, FolderKanban, Globe2, Link2, MessageSquare, PanelRight } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX, MouseEvent, ReactNode } from "react";
@@ -163,6 +165,8 @@ export function TimelineMarkdownLink({ href, children, actions, anchorProps }: {
   readonly anchorProps?: Omit<JSX.IntrinsicElements["a"], "children" | "href">;
 }): JSX.Element {
   const resolveAttachment = useContext(GroupAttachmentContext);
+  const settings = parseTaskSettingsLink(href);
+  if (settings) return <TaskSettingsButton target={settings} t={actions.t}>{children}</TaskSettingsButton>;
   if (href?.startsWith("#joko-attachment-")) {
     const open = resolveAttachment?.(href);
     return open ? <button className="partner-network-inline-file" type="button" onClick={open}>{children}</button> : <span>{children}</span>;

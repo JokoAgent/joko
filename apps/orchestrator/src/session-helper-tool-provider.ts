@@ -1666,14 +1666,17 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   ): Promise<unknown> {
     switch (name) {
       case "get_capabilities": return this.#getCapabilities(input, caller, context);
+      case "get_settings_link":
       case "list_app_settings":
       case "get_app_settings":
       case "update_app_settings":
       case "reset_app_settings": {
         if (!this.#appSettings) throw new SessionHelperError("HOST_NOT_READY", "Node settings are unavailable.");
-        const owner = this.#taskControlOwner(caller, context, signal, name === "list_app_settings" || name === "get_app_settings");
+        const owner = this.#taskControlOwner(caller, context, signal, name !== "update_app_settings" && name !== "reset_app_settings");
         const assertCurrent = () => { owner.assertCurrent(); this.#assertLocalControlTarget(owner.host, caller.id); };
-        return this.#appSettings.call(name, input, context, { connection: owner.connection, assertCurrent }, signal);
+        return this.#appSettings.call(name, input, context, {
+          connection: owner.connection, assertCurrent, canUpdate: !owner.planMode, serverId: this.#taskHistory.serverId
+        }, signal);
       }
       case "list_machines":
       case "wake_machine":
@@ -3089,7 +3092,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       try { owner.assertCurrent(); }
       catch { throw deny(); }
     };
-    return { host, connection: owner.connection, assertCurrent };
+    return { host, connection: owner.connection, assertCurrent, planMode: !!(caller.planMode || owner.planMode) };
   }
 
   #assertLocalControlTarget(host: HelperHost, id: string) {

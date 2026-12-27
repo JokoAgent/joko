@@ -139,6 +139,7 @@ import type { WorkspacePathStyle } from "./workspace-tree-state.js";
 import { validSentInputMentionRanges } from "./timeline-references.js";
 import { normalizeTimelineMathDelimiters } from "./timeline-markdown-math.js";
 import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
+import { taskMarkdownUrl } from "./TaskSettingsLink.js";
 import { stripObjectiveVerdict } from "../objective-verdict.js";
 import { TimelineFadeElement } from "./TimelineFadeElement.js";
 import { PersonalDevelopmentReport } from "./PersonalDevelopmentReport.js";
@@ -2486,7 +2487,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, t, wordFade, onWordF
     : [...TIMELINE_REHYPE_PLUGINS, [rehypeTimelineStreamFade, wordFade]] as NonNullable<ComponentProps<typeof ReactMarkdown>["rehypePlugins"]>, [wordFade]);
   return <TimelineMarkdownRenderContext.Provider value={renderActions}>
     <TimelineLinkSourceContext.Provider value={text}>
-      <TimelineMarkdownDocument remarkPlugins={preserveGroupLines ? GROUP_MESSAGE_REMARK_PLUGINS : TIMELINE_REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={SAFE_MARKDOWN_COMPONENTS} skipHtml>{normalized}</TimelineMarkdownDocument>
+      <TimelineMarkdownDocument urlTransform={taskMarkdownUrl} remarkPlugins={preserveGroupLines ? GROUP_MESSAGE_REMARK_PLUGINS : TIMELINE_REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={SAFE_MARKDOWN_COMPONENTS} skipHtml>{normalized}</TimelineMarkdownDocument>
     </TimelineLinkSourceContext.Provider>
   </TimelineMarkdownRenderContext.Provider>;
 });

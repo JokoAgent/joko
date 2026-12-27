@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { TASK_SETTINGS_PAGES, buildTaskSettingsLink } from "@joko/contracts";
+import { containsRecognizedCredential } from "@joko/core";
 import { DEFAULT_GIT_SAFETY_SETTINGS } from "@joko/git-safety";
 import { DEFAULT_AGENT_RESOURCE_SETTINGS, MAX_CONCURRENT_COMMANDS, MAX_WORKER_IDLE_RELEASE_MINUTES, MAX_WORKERS,
   type ManagedProcessPriority } from "@joko/runtime-governance";
@@ -53,6 +55,7 @@ const update = z.discriminatedUnion("section", [
   z.strictObject({ section: z.literal("goal-defaults"), expectedRevision: revision, patch: patches["goal-defaults"] })
 ]);
 const search = z.strictObject({ query: z.string().trim().min(1).max(200).optional() });
+const navigate = search.extend({ page: z.enum(TASK_SETTINGS_PAGES).optional() });
 type Change = z.infer<typeof update> | (z.infer<typeof reset> & { patch?: never });
 const schema = (input: z.ZodType) => z.toJSONSchema(input, { target: "draft-7", io: "input" });
 const tool = (name: string, description: string, input: z.ZodType, readOnly: boolean) => ({
@@ -60,6 +63,7 @@ const tool = (name: string, description: string, input: z.ZodType, readOnly: boo
 });
 
 export const HELPER_SETTINGS_TOOLS = [
+  tool("get_settings_link", "Omit page to list settings pages. Provide one page and an optional public search query. Show the returned Markdown unchanged. The link opens settings only after a click. It cannot change settings, authorize access or complete a sign-in.", navigate, true),
   tool("list_app_settings", "Find settings managed by this task's original node. Client preferences stay on their original device.", search, true),
   tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision.", read, true),
   tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", update, false),
@@ -78,6 +82,8 @@ interface Services {
 interface Owner {
   connection: ConnectionRecord;
   assertCurrent: () => void;
+  canUpdate: boolean;
+  serverId?: string;
 }
 const denied = () => new SessionHelperError("PERMISSION_DENIED", "The owner did not approve this setting change.");
 const invalid = () => new SessionHelperError("INVALID_ARGS", "Read the section first and use its exact fields and revision.");
@@ -102,11 +108,11 @@ export class SessionHelperSettings {
 
   constructor(private readonly services: Services) {}
 
-  #describe(id: Section) {
+  #describe(id: Section, canUpdate: boolean) {
     const { zh, title, effect, zhEffect } = entries[id];
     const chinese = this.services.locale() === "zh-CN";
     return { section: id, title: chinese ? zh : title, effect: chinese ? zhEffect : effect, scope: "local_node",
-      canUpdate: true, canReset: true, requiresOwnerApproval: true };
+      canUpdate, canReset: canUpdate, requiresOwnerApproval: true };
   }
 
   #snapshot(id: Section) {
@@ -136,7 +142,7 @@ export class SessionHelperSettings {
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
     if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
-    return { ...this.#describe(id), ...snapshot, defaults: entries[id].defaults, patchSchema: schema(patches[id]),
+    return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: entries[id].defaults, patchSchema: schema(patches[id]),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
@@ -176,12 +182,26 @@ export class SessionHelperSettings {
 
   async call(name: string, args: Readonly<Record<string, unknown>>, context: BridgeToolCallContext, owner: Owner, signal?: AbortSignal) {
     owner.assertCurrent();
+    if (name === "get_settings_link") {
+      const { page, query } = parse(navigate, args);
+      if (!page) return { pages: TASK_SETTINGS_PAGES, instruction: "Choose one page. Desktop-only options depend on the target computer." };
+      const deviceId = owner.serverId;
+      if (!deviceId) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "The original settings node is unavailable.");
+      if (query && containsRecognizedCredential(query)) throw invalid();
+      let url: string;
+      try { url = buildTaskSettingsLink({ page, deviceId, query }); }
+      catch { throw new SessionHelperError("INVALID_ARGS", "Choose a settings page and an optional short public query."); }
+      const label = this.services.locale() === "zh-CN" ? "打开设置" : "Open settings";
+      return { deviceId, page, url, markdown: "[" + label + "](" + url + ")",
+        instruction: "Show markdown unchanged. The user has not opened the link or changed any settings." };
+    }
     if (name === "list_app_settings") {
       const term = parse(search, args).query?.toLowerCase();
       return { sections: section.options.filter(id => id !== "task-management" || this.services.archive())
-        .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id)) };
+        .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id, owner.canUpdate)) };
     }
     if (name === "get_app_settings") return this.#read(parse(read, args).section, owner);
+    if (!owner.canUpdate) throw denied();
     const change = parseChange(name, args);
     const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
     if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
@@ -234,7 +254,7 @@ export class SessionHelperSettings {
         }
       }
       assertCurrent();
-      return { ...this.#describe(change.section), ...saved, operationId: id, replayed: execution.replayed };
+      return { ...this.#describe(change.section, owner.canUpdate), ...saved, operationId: id, replayed: execution.replayed };
     } finally { this.#pending.delete(id); }
   }
 }

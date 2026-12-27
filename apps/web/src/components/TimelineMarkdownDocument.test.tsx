@@ -7,6 +7,10 @@ import remarkGfm from "remark-gfm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TimelineMarkdownDocument } from "./TimelineMarkdownDocument.js";
 import { StreamingMarkdown, Timeline } from "./Timeline.js";
+import { buildTaskSettingsLink } from "@joko/contracts";
+import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
+import { TaskSettingsLinkProvider } from "./TaskSettingsLink.js";
 import type { Translator } from "./types.js";
 
 let root: Root;
@@ -46,6 +50,49 @@ it("reuses unchanged blocks but applies later document definitions and current U
   expect(host.querySelector("script")).toBeNull();
   render("Stable **block**.\n\n[reference][target]\n\nTail grows\n\n[target]: https://example.test", () => "");
   expect(host.querySelector("a")?.getAttribute("href")).toBe("");
+});
+
+it("opens settings from actual task Markdown only after an owner click on the original connection and exact public page", async () => {
+  const navigate = vi.fn<AppController["navigate"]>();
+  const session = { id: "original", generation: 4n };
+  const state = {
+    ready: true, navigationRevision: 1, connectionState: "connected", connectionGeneration: 3,
+    route: { kind: "session", sessionId: session.id }, activeProfile: {
+      id: "profile", serverId: "node:abc-3", deviceId: "owner", origin: "https://node.example", managedLocal: true
+    }, snapshot: { sessions: [session] }
+  };
+  const target = { page: "providers" as const, deviceId: state.activeProfile.serverId, query: "credentials" };
+  const link = buildTaskSettingsLink(target);
+  const show = async (href: string, patch: Record<string, unknown> = {}, blocked = false) => {
+    const controller = { state: { ...state, ...patch }, navigate } as unknown as AppController;
+    await act(async () => root.render(<TaskSettingsLinkProvider controller={controller} session={session} blocked={blocked}>
+      <StreamingMarkdown streaming={false} text={"[Open settings](" + href + ")"} t={key => translate("en", key)} />
+    </TaskSettingsLinkProvider>));
+    expect(host.querySelector("a")).toBeNull();
+    return host.querySelector<HTMLButtonElement>(".timeline-reference-chip");
+  };
+  const button = await show(link);
+  expect(button?.disabled).toBe(false);
+  expect(navigate).not.toHaveBeenCalled();
+  await act(async () => button!.click());
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "settings" }, {
+    exactHash: "#/settings/providers/credentials?search=providers.credentials", isCurrent: expect.any(Function)
+  });
+  const current = navigate.mock.calls[0]![1]!.isCurrent!;
+  expect(current()).toBe(true);
+  await show(link, { connectionGeneration: 4 });
+  expect(current()).toBe(false);
+  expect((await show(link, {}, true))?.disabled).toBe(true);
+  for (const patch of [{ sessionAccess: { role: "guest" } }, { connectionState: "disconnected" }, { taskSource: { kind: "joined" } },
+    { route: { kind: "session", sessionId: "other" } }]) expect((await show(link, patch))?.disabled).toBe(true);
+  expect((await show(buildTaskSettingsLink({ ...target, deviceId: "other" })))?.disabled).toBe(true);
+  expect((await show(buildTaskSettingsLink({ ...target, page: "taskStatus" })))?.disabled).toBe(true);
+  const stale = await show(link, { snapshot: { sessions: [{ ...session, generation: 5n }] } });
+  await act(async () => stale?.click());
+  for (const wrong of [link + "&device=other", link + "&action=reset", "joko://settings/providers", "javascript:alert(1)"]) {
+    expect(await show(wrong)).toBeNull();
+  }
+  expect(navigate).toHaveBeenCalledOnce();
 });
 
 it("keeps mounted words through appends and fresh application actions, and renders completed thinking code in its Markdown surface", async ({ onTestFinished }) => {

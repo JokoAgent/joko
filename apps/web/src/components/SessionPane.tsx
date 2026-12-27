@@ -131,6 +131,7 @@ import {
 } from "./ObjectiveIndicator.js";
 import { objectiveSessionAccess } from "../objective-access.js";
 import { TaskSharingSettings } from "./TaskSharingSettings.js";
+import { TaskSettingsLinkProvider } from "./TaskSettingsLink.js";
 
 // First-stage contracts do not expose a durable dismissal mutation. Keep this bounded and
 // client-local so route switches/remounts are stable without pretending to persist remotely.
@@ -3206,6 +3207,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         }}>{t("session.sideChatCopyQuote")}</Button>}
       </div>}
       {exportDownload.failed && <p className="danger-text" role="alert">{t("portable.exportFailed")}</p>}
+      <TaskSettingsLinkProvider controller={controller} session={session}
+        blocked={guest || reviewReadOnly || !!currentShareSelection || !!session.pairedWorkerOrigin || !!session.remoteWorkspace}>
       <NativeFileActionsContext.Provider value={controller.state.ready && controller.state.connectionState === "connected" ? {
         copyFile: controller.copyArtifactFile,
         openFile: controller.openArtifactFile,
@@ -3364,6 +3367,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         }}
       />
       </PersonalDevelopmentReportActions.Provider></McpAppTimelineProvider></ExtensionCardTimelineProvider></ExtensionMailReaderProvider></NativeFileActionsContext.Provider>
+      </TaskSettingsLinkProvider>
       <div ref={bottomOverlayRef} className="session-bottom-overlay">
       {!reviewReadOnly && <SessionScheduleNotice
         ownerId={controller.state.activeProfile?.serverId ?? controller.state.activeProfile?.id ?? "local"}

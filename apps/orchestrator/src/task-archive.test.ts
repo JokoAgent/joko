@@ -81,7 +81,7 @@ async function settingsFixture() {
   const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
   const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority, locale: () => "en" });
-  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings });
+  const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings, taskHistory: { serverId: "node:abc-3" } });
   const owner = (i: number) => ({
     sessionId: "origin", targetId: "target", generation: 1, localProductScope: true as const,
     inputQueueItem: { id: "queue", runId: "run", attemptId: "attempt" }, assertCurrent: vi.fn(), assertNativeRoot: vi.fn(),
@@ -91,6 +91,20 @@ async function settingsFixture() {
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
   return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call };
 }
+
+it("offers only settings pages on the original node and never places a credential or model-supplied device in a link", async () => {
+  const f = await settingsFixture();
+  const link = (args: Record<string, unknown>) => f.call("get_settings_link", args);
+  expect(await link({})).toMatchObject({ ok: true, data: { pages: expect.arrayContaining(["providers", "voice", "messaging", "shortcuts"]) } });
+  const url = "joko://settings-link/general?device=node%3Aabc-3&query=Git+%28safety%29";
+  expect(await link({ page: "general", query: "Git (safety)" })).toMatchObject({ ok: true,
+    data: { page: "general", deviceId: "node:abc-3", url, markdown: "[Open settings](" + url + ")" } });
+  for (const args of [{ page: "general", query: "foo\nbar" }, { page: "providers", query: "Bearer abcdefghijklmnop" },
+    { page: "general", deviceId: "other" }, { page: "desktop" }]) expect(await link(args)).toMatchObject({ errorCode: "INVALID_ARGS" });
+  f.capture.mockImplementationOnce(() => { throw new Error("no owner"); });
+  expect(await link({ page: "general" })).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+  expect(f.approve).not.toHaveBeenCalled();
+});
 
 it("discovers the owner node's archive policy, previews counts privately and changes the live scan after independent approvals", async () => {
   const f = await settingsFixture();
@@ -152,7 +166,7 @@ it("keeps settings bound to the original native owner, exact request, plan, appr
     expect(await f.call("update_app_settings", update, context)).toMatchObject({ errorCode: "PERMISSION_DENIED" });
   }
   f.capture.mockReturnValue({ connection: f.who.connection, assertCurrent: f.assertCurrent, planMode: true });
-  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true });
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ ok: true, data: { canUpdate: false, canReset: false } });
   expect(await f.call("update_app_settings", update, f.owner(1))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
   f.capture.mockReturnValue({ connection: f.who.connection, assertCurrent: f.assertCurrent });
   expect(f.approve).not.toHaveBeenCalled();

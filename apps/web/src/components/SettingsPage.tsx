@@ -14,7 +14,7 @@ import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.j
 import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
 import { importJobIdFromHash, importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { capabilityNames, isPluginAcpBackend, type ProviderModelWithdrawalReview, TOKENHUB_MEDIA_CAPABILITY,
+import { capabilityNames, isPluginAcpBackend, type ProviderModelWithdrawalReview, TOKENHUB_MEDIA_CAPABILITY, TASK_SETTINGS_PAGES,
   tokenHubMediaDirectory, type TokenHubMediaPurpose } from "@joko/contracts";
 import {
   ArrowLeft,
@@ -142,22 +142,7 @@ import { useSettingsSearchTarget } from "./use-settings-search-target.js";
 import { TaskSharingSettings } from "./TaskSharingSettings.js";
 import { desktopRemoteDesktopApi } from "../desktop-remote-desktop.js";
 
-export const SETTINGS_NAV_SECTION_IDS = [
-  "general",
-  "personalization",
-  "providers",
-  "voice",
-  "shortcuts",
-  "taskStatus",
-  "import",
-  "contacts",
-  "messaging",
-  "connections",
-  "sharing",
-  "tools",
-  "automation",
-  "about"
-] as const;
+export const SETTINGS_NAV_SECTION_IDS = TASK_SETTINGS_PAGES;
 export type SettingsSection = typeof SETTINGS_NAV_SECTION_IDS[number];
 export type SettingsSubsection = "appearance" | "policy" | "pi" | "backends" | "credentials" | "remoteDesktop" | "remoteHosts" | "mcp" | "diagnostics" | "runtime" | "worktreeRecycle" | "personalDevelopment";
 interface SettingsLocation {
