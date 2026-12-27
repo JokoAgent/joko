@@ -231,8 +231,8 @@ if (executablePath) it.each(["plain", "password", "mask"] as const)("checks the 
     const signal = AbortSignal.timeout(30_000);
     expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(mode === "plain" ? "ordinary" : "password");
     expect(child.exitCode).toBeNull();
-    expect(await runtime.windowsFocus(process.pid, window_id, signal), diagnostics).toBe("unavailable");
-    expect(await runtime.windowsFocus(pid, retired, signal), diagnostics).toBe("unavailable");
+    expect(await runtime.windowsFocus(process.pid, window_id, signal), diagnostics).toBe("focus-unconfirmed");
+    expect(await runtime.windowsFocus(pid, retired, signal), diagnostics).toBe("focus-unconfirmed");
     expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(mode === "plain" ? "ordinary" : "password");
     if (mode !== "plain") {
       const session = await provider.openSession("secure-editor-" + mode);

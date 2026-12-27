@@ -1689,6 +1689,31 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it.each([
+    [10, "focus-unconfirmed", "focus"],
+    [13, "password-property-unsupported", "password status"],
+    [14, "control-type-unsupported", "text editor"],
+    [98, "unavailable", "focused editor"]
+  ] as const)("explains Windows editor probe exit %i without typing or exposing input", async (exitCode, reason, detail) => {
+    const connection = new FakeConnection();
+    const runner = { run: vi.fn(async () => ({
+      exitCode, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, signal: null
+    })) };
+    const runtime = new ComputerRuntime({ platform: "win32", runner });
+    const provider = new UndecoratedComputerToolProvider({ platform: "win32", runtime,
+      connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("window");
+    try {
+      const result = await provider.callTool(fence, "type_text", { pid: 7, window_id: 2, text: "private test value" });
+      expect(result).toMatchObject({ isError: true, structuredContent: {
+        errorCode: "SECURE_FIELD_CHECK_UNAVAILABLE", data: { reason, detail: expect.stringContaining(detail) }
+      } });
+      expect(JSON.stringify(result)).not.toContain("private test value");
+      expect(connection.callRequests).toEqual([]);
+      expect(runner.run).toHaveBeenCalledOnce();
+    } finally { await provider.closeAll(); }
+  });
+
   it("pins Windows typing to the unique original HWND and rechecks every chunk, paste and printable chord", async () => {
     const target = { pid: 7, window_id: 2 };
     let windows = [target, { pid: 8, window_id: 9 }];

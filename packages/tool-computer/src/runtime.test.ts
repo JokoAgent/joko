@@ -38,6 +38,24 @@ describe("ComputerRuntime status", () => {
     expect(runner.run).toHaveBeenCalledTimes(6);
   });
 
+  it("recognizes only isolated, complete Windows focus refusal results", async () => {
+    const runner = queuedRunner([
+      ...[10, 12, 15, 16, 13, 14, 11, 99].map(code => result("", "", code)),
+      result("private", "", 13), result("", "private", 14), result("", "", 10, true),
+      { ...result("ordinary"), signal: "SIGTERM" as const }, result("ordinary", "warning"),
+      result("ordinary", "", 0, false, true)
+    ]);
+    const runtime = new ComputerRuntime({ platform: "win32", runner });
+    const signal = new AbortController().signal;
+    for (const expected of [
+      "focus-unconfirmed", "focus-unconfirmed", "focus-unconfirmed", "focus-unconfirmed",
+      "password-property-unsupported", "control-type-unsupported", ...Array(8).fill("unavailable")
+    ]) {
+      expect(await runtime.windowsFocus(7, 42, signal)).toBe(expected);
+    }
+    expect(runner.run).toHaveBeenCalledTimes(14);
+  });
+
   it("reports a missing executable without attempting any mutating command", async () => {
     const runner = queuedRunner([
       new ComputerProcessError("spawn", result("", "not found", null))

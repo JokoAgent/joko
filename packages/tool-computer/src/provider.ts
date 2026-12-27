@@ -35,6 +35,7 @@ import {
   type ComputerWindowRediscovery
 } from "./recovery.js";
 import { ComputerRuntime } from "./runtime.js";
+import { windowsFocusRefusals } from "./windows-focus.js";
 import {
   ComputerWindowSnapshotTracker,
   DesktopCaptureTracker,
@@ -1195,10 +1196,14 @@ export class ComputerToolProvider {
           assertCurrent();
           if (focus !== undefined || (secureTarget !== undefined && checkSecureInputTarget !== undefined)) {
             let secure: boolean;
+            let refusal: keyof typeof windowsFocusRefusals = "unavailable";
             try {
               if (focus) {
                 const verdict = await this.#runtime.windowsFocus(focus.pid, focus.windowId, operationSignal);
-                if (verdict === "unavailable") throw new Error("Windows could not confirm the focused editor.");
+                if (verdict !== "ordinary" && verdict !== "password") {
+                  if (Object.hasOwn(windowsFocusRefusals, verdict)) refusal = verdict;
+                  throw new Error(windowsFocusRefusals[refusal]);
+                }
                 secure = verdict === "password";
               } else {
                 secure = await checkSecureInputTarget!(secureTarget!, operationSignal, assertCurrent);
@@ -1212,7 +1217,8 @@ export class ComputerToolProvider {
                 tool: name,
                 action: name,
                 message: "Joko could not verify whether the target is a password field, so text input was not sent.",
-                detail: error instanceof Error ? error.message : String(error),
+                ...(focus ? { reason: refusal, detail: windowsFocusRefusals[refusal] }
+                  : { detail: error instanceof Error ? error.message : String(error) }),
                 hint: "Check computer automation status and permissions before retrying text input.",
                 ...(chunks !== undefined && inserted > 0
                   ? { inserted_chars: inserted, remaining_chars: Array.from(arguments_["text"] as string).length - inserted }

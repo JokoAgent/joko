@@ -1,7 +1,14 @@
 import { win32 } from "node:path";
 import type { ComputerCommandRunner } from "./process-runner.js";
 
-export type WindowsFocusKind = "ordinary" | "password" | "unavailable";
+export const windowsFocusRefusals = {
+  "focus-unconfirmed": "Windows could not confirm keyboard focus in the requested window.",
+  "password-property-unsupported": "The control did not report its password status.",
+  "control-type-unsupported": "The focused control is not a supported text editor or document.",
+  unavailable: "Windows could not verify the focused editor."
+} as const;
+
+export type WindowsFocusKind = "ordinary" | "password" | keyof typeof windowsFocusRefusals;
 
 // Inspect only focus metadata. A background window may have a different GUI
 // thread from its editor, and the foreground desktop may belong to another app.
@@ -88,7 +95,8 @@ if ($current.ProcessId -ne $owner -or $current.NativeWindowHandle -ne $editor.To
 $secure = $node.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
 if ($secure -is [bool] -and $secure) { 'password'; exit 0 }
 if ($mask -eq 'uia') {
-    if ($secure -isnot [bool] -or !$current.HasKeyboardFocus) { exit 13 }
+    if ($secure -isnot [bool]) { exit 13 }
+    if (!$current.HasKeyboardFocus) { exit 16 }
     $editors = @([System.Windows.Automation.ControlType]::Document, [System.Windows.Automation.ControlType]::Edit)
     if ($current.ControlType -notin $editors) { exit 14 }
 }
@@ -116,8 +124,16 @@ export async function inspectWindowsFocus(
       maximumStderrBytes: 4096
     });
     signal.throwIfAborted();
+    if (result.signal !== null || result.stdoutTruncated || result.stderrTruncated || result.stderr) return "unavailable";
     const kind = result.stdout.trim();
-    if (result.exitCode === 0 && !result.stdoutTruncated && (kind === "password" || kind === "ordinary")) return kind;
+    if (result.exitCode === 0 && (kind === "password" || kind === "ordinary")) return kind;
+    if (result.stdout === "") {
+      switch (result.exitCode) {
+      case 10: case 12: case 15: case 16: return "focus-unconfirmed";
+      case 13: return "password-property-unsupported";
+      case 14: return "control-type-unsupported";
+      }
+    }
   } catch {
     signal.throwIfAborted();
   }
