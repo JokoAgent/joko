@@ -1672,8 +1672,18 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("group assistant reply sources preserve the exact reply and question IDs on the wire", () => {
+  const schema = contract.PartnerNetworkSnapshotSchema;
+  assert.equal(schema.fields.find(field => field.name === "assistant_reply_sources")?.number, 16);
+  for (const assistantReplySources of [{}, { "reply-A": "source-A", "reply-B": "source-B" }]) {
+    const bytes = toBinary(schema, create(schema, { assistantReplySources }));
+    assert.deepEqual(fromBinary(schema, bytes).assistantReplySources, assistantReplySources);
+  }
+});
+
 test("public messages allow only the explicit typed maps and reject Struct or Any", () => {
   const maps = new Map([
+    ["joko.v1.PartnerNetworkSnapshot.assistant_reply_sources", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ManagedModelRuntimeCatalogModel.descriptions", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.SetupCatalogDescriptions.values", { kind: "scalar", value: ScalarType.STRING }],
     ["joko.v1.ServerAccessEntry.fields", { kind: "scalar", value: ScalarType.STRING }],
