@@ -60,6 +60,7 @@ export function providerPresetLogin(preset: ProviderPreset): {
     case "moonshot-kimi-code": return { providerId: "kimi-coding", method: "subscription" };
     case "minimax-cn": return { providerId: "minimax-cn-plan", method: "deviceCode" };
     case "minimax-global": return { providerId: "minimax-plan", method: "deviceCode" };
+    case "nous": return { providerId: "nous-portal", method: "deviceCode" };
     default: return undefined;
   }
 }

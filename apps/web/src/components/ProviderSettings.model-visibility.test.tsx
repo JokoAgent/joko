@@ -104,7 +104,8 @@ describe("ProviderSettings model visibility", () => {
     ["GitHub Copilot", "github-copilot", "subscription"],
     ["Kimi Code (coding plan)", "kimi-coding", "subscription"],
     ["MiniMax (China)", "minimax-cn-plan", "deviceCode"],
-    ["MiniMax (Global)", "minimax-plan", "deviceCode"]
+    ["MiniMax (Global)", "minimax-plan", "deviceCode"],
+    ["Nous Research (Hermes)", "nous-portal", "deviceCode"]
   ] as const)("offers the advertised Pi sign-in from the %s preset and keeps API keys separate", async (name, id, method) => {
     const base = emptySnapshot();
     const template = provider(id, "Native account", {

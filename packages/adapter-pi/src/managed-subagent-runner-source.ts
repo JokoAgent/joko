@@ -793,9 +793,10 @@ async function main() {
   childEnv["JOKO_PI_WORKSPACE_ROOT"] = config.workspaceRoot;
   childEnv["JOKO_PI_GENERATION"] = String(config.productGeneration);
   if (config.nativeAuthRequired) {
-    const models = JSON.parse(process.env.JOKO_PI_DEVICE_MODEL_IDS || "{}")[config.route.provider];
-    if (Array.isArray(models) && models.includes(config.route.model)) {
-      childEnv["JOKO_PI_DEVICE_MODEL_IDS"] = JSON.stringify({ [config.route.provider]: [config.route.model] });
+    const models = JSON.parse(process.env.JOKO_PI_DEVICE_MODELS || "{}")[config.route.provider];
+    const model = Array.isArray(models) && models.find(function (row) { return row.modelId === config.route.model; });
+    if (model) {
+      childEnv["JOKO_PI_DEVICE_MODELS"] = JSON.stringify({ [config.route.provider]: [model] });
     }
   }
   if (config.hostedExecutionPath !== undefined) childEnv["JOKO_PI_HOSTED_EXECUTION_FILE"] = config.hostedExecutionPath;

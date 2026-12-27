@@ -148,7 +148,7 @@ import {
 } from "./durable-subagent-runs.js";
 import { handleExtensionUiRequest } from "./interactions.js";
 import { createPiModelCatalogAdditions, defaultWorkingContextForPiModel } from "./model-catalog-additions.js";
-import { createPiDeviceAccounts } from "./device-account-provider.js";
+import { deviceModelSnapshot, nativePiDeviceAccounts } from "./device-account-provider.js";
 import {
   assertManagedSubagentControlTarget,
   ManagedSubagentObserver,
@@ -4379,10 +4379,11 @@ export class PiBackendAdapter implements
       const auth = new InMemoryCredentialStore(); await auth.modify(providerId, async () => credentials[providerId]); current();
       const runtime = await ModelRuntime.create({ credentials: auth, modelsPath: null, allowModelNetwork: false, refreshOnCreate: false, signal }); current();
       const additions = createPiModelCatalogAdditions();
-      const accounts = createPiDeviceAccounts(), account = accounts.byId(providerId);
+      const accounts = nativePiDeviceAccounts(), account = accounts.byId(providerId);
       if (account && runtime.getProvider(providerId) === undefined) {
-        const base = runtime.getProvider(account.provider);
-        const native = accounts.provider(providerId, base && additions.extendProvider(base), { modelIds: [modelId] });
+        const base = account.provider && runtime.getProvider(account.provider);
+        const selected = options.nativeModels!.find(model => model.providerId === providerId && model.modelId === modelId)!;
+        const native = accounts.provider(providerId, base && additions.extendProvider(base), { modelIds: [modelId], models: [deviceModelSnapshot(selected)] });
         if (native) runtime.registerNativeProvider(native);
       }
       if (providerId === additions.legacyAzureResponsesId && runtime.getProvider(providerId) === undefined) {
@@ -5229,9 +5230,16 @@ export class PiBackendAdapter implements
     const options = runtime.generationLease.generation.options;
     const provider = options.providers?.find(candidate => candidate.id === model.provider);
     const configured = provider?.models.find(candidate => candidate.id === model.id);
-    const maximum = configured?.contextWindowMax
-      ?? options.nativeModels?.find(candidate => candidate.providerId === model.provider && candidate.modelId === model.id)?.contextWindowMax;
+    const native = options.nativeModels?.find(candidate => candidate.providerId === model.provider && candidate.modelId === model.id);
+    const maximum = configured?.contextWindowMax ?? native?.contextWindowMax;
     const projection = modelFromRpc(model, levels, supportsFastMode, maximum, configured === undefined);
+    const device = native && !provider && nativePiDeviceAccounts().byId(model.provider);
+    if (device && native && model.api === device.api && model["baseUrl"] === device.baseUrl) {
+      const { defaultEffort, cost, pricing, supportsTools, contextWindowSource, maxOutputTokensSource } = native;
+      const declaredDefault = defaultEffort && projection.model.thinkingLevels.includes(defaultEffort) ? defaultEffort : undefined;
+      return { declaredDefault, model: { ...projection.model, defaultEffort: declaredDefault, cost, pricing, supportsTools,
+        contextWindowSource, maxOutputTokensSource } };
+    }
     const stripTrailingSlash = (value: string | undefined): string | undefined => {
       if (value === undefined) return undefined;
       let end = value.length;
@@ -5734,6 +5742,19 @@ export class PiBackendAdapter implements
       ...[...secretNames].filter((name) => name !== "JOKO_PI_NATIVE_AUTH_RESERVATION_TOKEN"),
       ...Object.keys(keylessEnvironment)
     ]);
+    const deviceDirectory = Object.fromEntries(nativePiDeviceAccounts().routes.flatMap(({ id }) => {
+      if (!options.nativeAuthProviderIds?.includes(id) || hosted?.trust === "guest" && id !== hosted.providerId) return [];
+      const models = (options.nativeModels ?? []).filter(model => model.providerId === id
+        && (hosted?.trust !== "guest" || hosted.modelIds.includes(model.modelId))).map(deviceModelSnapshot);
+      return models.length ? [[id, models]] : [];
+    }));
+    // Dynamic public directories can exceed an environment variable's size.
+    // Each child gets just its selected row, never the owner's full directory.
+    const deviceDirectoryPath = Object.keys(deviceDirectory).length ? join(runtimeDirectory, "device-models.json") : undefined;
+    if (deviceDirectoryPath) {
+      await atomicWriteFile(deviceDirectoryPath, JSON.stringify(deviceDirectory));
+      await chmod(deviceDirectoryPath, 0o600);
+    }
     const env: NodeJS.ProcessEnv = {
       ...baseEnvironment,
       ...providerEnvironment,
@@ -5768,12 +5789,8 @@ export class PiBackendAdapter implements
       JOKO_PI_ARTIFACT_CAPACITY_BYTES: String(requireArtifactCapacity(context)),
       JOKO_PI_SECRET_ENV_NAMES: JSON.stringify([...secretNames].sort()),
       JOKO_PI_NATIVE_AUTH_PROVIDER_IDS: JSON.stringify((options.nativeAuthProviderIds ?? []).filter(id => hosted?.trust !== "guest" || id === hosted.providerId)),
-      JOKO_PI_DEVICE_MODEL_IDS: JSON.stringify(Object.fromEntries(createPiDeviceAccounts().routes.flatMap(({ id }) => {
-        if (!options.nativeAuthProviderIds?.includes(id) || hosted?.trust === "guest" && id !== hosted.providerId) return [];
-        const models = (options.nativeModels ?? []).filter(model => model.providerId === id
-          && (hosted?.trust !== "guest" || hosted.modelIds.includes(model.modelId))).map(model => model.modelId);
-        return models.length ? [[id, models]] : [];
-      }))),
+      JOKO_PI_DEVICE_MODELS_PATH: deviceDirectoryPath,
+      JOKO_PI_DEVICE_MODELS: undefined,
       ...(managedSubagentToolsEnabled ? {
         [MANAGED_SUBAGENT_PRODUCT_SESSION_ENV]: context.sessionId,
         [MANAGED_SUBAGENT_RUN_ROOT_ENV]: managedSubagentRunRoot(this.#sessionStore.root),

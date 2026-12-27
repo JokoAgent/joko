@@ -55,6 +55,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createBashTool, createPowerShellTool, createLocalBashOperations, getPackageDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import * as piSdk from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel, type ImageContent, type UserMessage } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { createPiAutoReviewer } from "./joko-managed-auto-review.mjs";
 import { createPiDeviceAccounts, createPiModelCatalogAdditions } from "./joko-managed-model-catalog.mjs";
@@ -904,13 +905,14 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     if (extended !== provider) pi.registerProvider(extended);
   }
   const nativeAuthProviderIds: unknown = JSON.parse(process.env.JOKO_PI_NATIVE_AUTH_PROVIDER_IDS ?? "[]");
-  const accounts = createPiDeviceAccounts();
-  const deviceModels = JSON.parse(process.env.JOKO_PI_DEVICE_MODEL_IDS ?? "{}");
+  const accounts = createPiDeviceAccounts(openAICompletionsApi());
+  const deviceModels = JSON.parse(process.env.JOKO_PI_DEVICE_MODELS_PATH
+    ? readFileSync(process.env.JOKO_PI_DEVICE_MODELS_PATH, "utf8") : process.env.JOKO_PI_DEVICE_MODELS ?? "{}");
   for (const route of accounts.routes) {
-    const modelIds = deviceModels[route.id];
-    if (!Array.isArray(modelIds) || !modelIds.length || nativeModels.getProvider(route.id)) continue;
-    const base = nativeModels.getProvider(route.provider);
-    const account = accounts.provider(route.id, base && modelCatalog.extendProvider(base), { modelIds });
+    const models = deviceModels[route.id];
+    if (!Array.isArray(models) || !models.length || nativeModels.getProvider(route.id)) continue;
+    const base = route.provider && nativeModels.getProvider(route.provider);
+    const account = accounts.provider(route.id, base && modelCatalog.extendProvider(base), { modelIds: models.map(row => row.modelId), models });
     if (account) pi.registerProvider(account);
   }
   if (Array.isArray(nativeAuthProviderIds) && nativeAuthProviderIds.includes(modelCatalog.legacyAzureResponsesId)

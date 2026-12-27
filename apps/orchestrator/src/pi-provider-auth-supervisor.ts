@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { knownModelTokenPrices, type ProviderModel } from "@joko/core";
-import { createPiDeviceAccounts, createPiModelCatalogAdditions, defaultWorkingContextForPiModel, type PiSupportedApi } from "@joko/adapter-pi";
+import { nativePiDeviceAccounts, createPiModelCatalogAdditions, defaultWorkingContextForPiModel, type PiDeviceModel, type PiSupportedApi } from "@joko/adapter-pi";
 
 import {
   ProviderAuthUnsupportedError,
@@ -14,8 +14,9 @@ import {
   type ProviderNativeAuthSupervisor
 } from "./credential-manager.js";
 import { clearProviderRateLimit } from "./provider-rate-limit.js";
+import { deviceCatalogKey, deviceModelCatalog } from "./pi-device-models.js";
 
-const deviceAccounts = createPiDeviceAccounts();
+const deviceAccounts = nativePiDeviceAccounts();
 
 export interface PiOAuthCredential {
   readonly type: "oauth";
@@ -89,6 +90,7 @@ export interface PiNativeOAuthProvider {
     readonly reasoning?: boolean;
     readonly input?: readonly string[];
     readonly thinkingLevelMap?: Readonly<Record<string, string | null>>;
+    readonly deviceModel?: PiDeviceModel;
     readonly cost?: {
       readonly input?: number;
       readonly output?: number;
@@ -256,6 +258,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
   readonly #active = new Map<string, ActiveFlow>();
   readonly #recoveryRequired = new Set<string>();
   readonly #credentialTails = new Map<string, Promise<void>>();
+  readonly #deviceRefreshes = new Map<string, AbortController>();
   readonly #modelRefreshFlights = new Map<string, {
     readonly promise: Promise<{ readonly added: number; readonly activate: boolean }>;
     readonly forced: boolean;
@@ -286,7 +289,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
 
   static async create(options: PiProviderAuthSupervisorOptions): Promise<PiProviderAuthSupervisor> {
     const supervisor = new PiProviderAuthSupervisor(options);
-    const runtimeFactory = options.runtimeFactory ?? (credentials => createNativePiRuntime(credentials, options.providers));
+    const runtimeFactory = options.runtimeFactory ?? (credentials => createNativePiRuntime(credentials, options.providers, options.store, supervisor.#scopeId));
     supervisor.#runtime = await runtimeFactory(supervisor.#credentials);
     supervisor.#nativeModels = nativeModelCatalog(supervisor.#runtime);
     await options.providers.registerNativeAuthProviders(nativeProviderRegistrations(supervisor.#runtime));
@@ -470,6 +473,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
 
   async logout(providerId: string): Promise<void> {
     this.#assertOpen();
+    this.#deviceRefreshes.get(providerId)?.abort();
     const runtime = this.#requireRuntime();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new FlowTimedOutError()), Math.min(this.#flowTimeoutMs, 60_000));
@@ -485,6 +489,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
       clearTimeout(timer);
     }
     clearProviderRateLimit(this.#store, this.#backendId, providerId);
+    if (deviceAccounts.byId(providerId)) this.#store.deleteSetting("service", this.#scopeId, deviceCatalogKey(providerId));
     await this.#refreshGenerationSafely(providerId);
     this.#providers.setNativeAuthenticationState(providerId, "signed_out");
   }
@@ -614,6 +619,7 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
   beginShutdown(): void {
     if (this.#closed || this.#shuttingDown) return;
     this.#shuttingDown = true;
+    for (const refresh of this.#deviceRefreshes.values()) refresh.abort();
     for (const active of this.#active.values()) {
       const flow = this.#flows.get(active.id);
       if (flow === undefined || !providerAuthFlowInFlight(flow)) continue;
@@ -667,6 +673,12 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
       active.credentialCommitStarted = true;
       await this.#providers.activateAuthenticatedProvider(initial.providerId, active.providerActivationVersion);
       signal.throwIfAborted();
+      if (initial.providerId === "nous-portal") {
+        // This provider has no seed catalog. A directory outage leaves the
+        // accepted credential available for an explicit retry in Settings.
+        await this.#refreshModelSource(initial.providerId, false).catch(() => undefined);
+        signal.throwIfAborted();
+      }
       clearProviderRateLimit(this.#store, this.#backendId, initial.providerId);
       await this.#refreshGenerationSafely(initial.providerId);
       signal.throwIfAborted();
@@ -1021,7 +1033,15 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
         if (typeof runtime.getProvider(providerId)?.refreshModels !== "function" || runtime.refresh === undefined) {
           throw new Error("Provider model refresh is unavailable.");
         }
+        const device = deviceAccounts.byId(providerId);
+        const currentGrant = () => {
+          const current = this.#providers.readNativeCredential(providerId);
+          return current && deviceAccounts.grant(providerId, parseCredential(current.serializedCredential))?.grantId;
+        };
+        const expected = device && currentGrant();
+        if (device && (!expected || this.#shuttingDown)) throw new Error("Device account is unavailable.");
         const controller = new AbortController();
+        if (device) this.#deviceRefreshes.set(providerId, controller);
         const timer = setTimeout(() => controller.abort(), MODEL_REFRESH_TIMEOUT_MS);
         try {
           const result = await runtime.refresh({
@@ -1030,14 +1050,17 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
             force: !automatic,
             signal: controller.signal
           });
-          if (controller.signal.aborted || modelRefreshFailed(result, providerId)) {
+          if (controller.signal.aborted || modelRefreshFailed(result, providerId) || device && currentGrant() !== expected) {
             throw new Error("Provider model refresh failed.");
           }
         } finally {
           clearTimeout(timer);
+          if (device) this.#deviceRefreshes.delete(providerId);
         }
         this.#modelRefreshFailures.delete(providerId);
-        return { added: 0, activate: true };
+        const previous = device ? new Set(this.#nativeModels.filter(model => model.providerId === providerId).map(model => model.modelId)) : undefined;
+        const added = previous ? runtime.getProvider(providerId)!.getModels().filter(model => !previous.has(model.id)).length : 0;
+        return { added, activate: true };
       } catch (error) {
         this.#modelRefreshFailures.set(providerId, this.#now());
         throw error;
@@ -1066,7 +1089,8 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
   }
 }
 
-async function createNativePiRuntime(credentials: PiCredentialStore, providers: ProviderCatalogManager): Promise<PiProviderAuthRuntime> {
+async function createNativePiRuntime(credentials: PiCredentialStore, providers: ProviderCatalogManager,
+  store: OperationalStore, scopeId: string): Promise<PiProviderAuthRuntime> {
   const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const runtime = await ModelRuntime.create({
     credentials,
@@ -1081,8 +1105,9 @@ async function createNativePiRuntime(credentials: PiCredentialStore, providers: 
   }
   for (const route of deviceAccounts.routes) {
     if (runtime.getProvider(route.id) || providers.hasManagedProvider(providers.nativeAuthenticationBackendId, route.id)) continue;
-    const native = deviceAccounts.provider(route.id, runtime.getProvider(route.provider), { owner: {
+    const native = deviceAccounts.provider(route.id, route.provider && runtime.getProvider(route.provider), { owner: {
       clientId: process.env[route.clientSetting],
+      ...(route.id === "minimax-plan" ? {} : { catalog: deviceModelCatalog(route, providers, store, scopeId) }),
       credential: () => {
         const stored = providers.readNativeCredential(route.id);
         return stored && parseCredential(stored.serializedCredential);
@@ -1105,7 +1130,7 @@ function nativeProviderRegistrations(runtime: PiProviderAuthRuntime): readonly N
   return runtime.getProviders().map((provider) => {
     const oauth = provider.auth.oauth;
     const device = deviceAccounts.byId(provider.id);
-    const api = device ? "anthropic-messages" as const : commonNativeProviderApi(provider.getModels());
+    const api = device?.api ?? commonNativeProviderApi(provider.getModels());
     return {
       // This is descriptor metadata only. Built-in models are projected from
       // listNativeModels() and must never be copied into managed models.json.
@@ -1204,7 +1229,8 @@ function nativeModelCatalog(runtime: PiProviderAuthRuntime): readonly ProviderMo
         thinkingLevels,
         ...(thinkingLevels.includes(defaultEffort) ? { defaultEffort } : {}),
         cost,
-        ...(pricing === undefined ? {} : { pricing })
+        ...(pricing === undefined ? {} : { pricing }),
+        ...(deviceAccounts.byId(providerId) && model.deviceModel?.modelId === modelId ? model.deviceModel : {})
       });
     }
   }

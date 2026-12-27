@@ -374,8 +374,17 @@ describe("PiProviderAuthSupervisor", () => {
     vi.stubEnv("JOKO_MINIMAX_CN_OAUTH_CLIENT_ID", clientId);
     vi.stubEnv("JOKO_MINIMAX_OAUTH_CLIENT_ID", undefined);
     const requests: { url: string; fields: URLSearchParams }[] = [];
+    let flashMetadata: Record<string, unknown> = {};
+    const modelQueries: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
       expect(init.redirect).toBe("error");
+      if (String(url) === "https://api.minimaxi.com/anthropic/v1/models") {
+        modelQueries.push(new Headers(init.headers).get("authorization") ?? "");
+        return Response.json({ data: [
+          { id: "MiniMax-M2.7", context_window: 204_800, supports_image_input: false },
+          { id: "DeepSeek-Flash", context_window: 128_000, max_output_tokens: 16_384, ...flashMetadata }
+        ] });
+      }
       const fields = new URLSearchParams(init.body as string);
       requests.push({ url, fields });
       if (url === "https://api.minimaxi.com/oauth/code") return Response.json({
@@ -417,6 +426,12 @@ describe("PiProviderAuthSupervisor", () => {
         declaredInputModalities: ["text", "image", "video"], declaredOutputModalities: ["text"], supportsTools: true,
         supportsFastMode: false, cost: {} });
     expect(supervisor.listNativeModels().some(m => m.providerId === "minimax-plan")).toBe(false);
+    const flash = (runtime: PiProviderAuthSupervisor) => plan(runtime).find(model => model.modelId === "DeepSeek-Flash");
+    expect(flash(supervisor)).toBeUndefined();
+    expect(await supervisor.refreshModelCatalogs({ providerId: id, automatic: false })).toMatchObject({ addedModelCount: 1 });
+    expect(modelQueries).toEqual(["Bearer account-token-2"]);
+    expect(flash(supervisor)).toMatchObject({ contextWindow: 128_000, maxOutputTokens: 16_384,
+      thinkingLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" });
     const generation = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(root, "plan-generations") });
     expect(generation.nativeAuthenticatedProviderIds).toContain(id);
     const current = supervisor.loadNativeAuth({ providerIds: [id], expectedCatalogGeneration: generation.catalogGeneration }).credentials[id]!;
@@ -435,6 +450,14 @@ describe("PiProviderAuthSupervisor", () => {
     const next = await create(reloaded);
     onTestFinished(() => next.close());
     expect(plan(next).find(m => m.modelId === "MiniMax-M2.7")?.contextWindow).toBe(1_000_000);
+    expect(flash(next)?.defaultEffort).toBe("high");
+    flashMetadata = { supported_efforts: ["low", "medium"], default_effort: "low" };
+    await next.refreshModelCatalogs({ providerId: id, automatic: false });
+    expect(flash(next)).toMatchObject({ thinkingLevels: ["low", "medium"], defaultEffort: "low" });
+    flashMetadata = { reasoning: false };
+    await next.refreshModelCatalogs({ providerId: id, automatic: false });
+    expect(flash(next)?.thinkingLevels).toEqual([]);
+    expect(flash(next)?.defaultEffort).toBeUndefined();
     await reloaded.refreshCredential(id);
     expect(requests.at(-1)?.fields.get("refresh_token")).toBe("private-refresh-value");
     expect(next.loadNativeAuth({ providerIds: [id], expectedCatalogGeneration: reloaded.generation }).credentials[id])
@@ -446,6 +469,73 @@ describe("PiProviderAuthSupervisor", () => {
     await expect(next.persistNativeAuth({ providerId: id, credential: current, expectedCatalogGeneration: reloaded.generation }))
       .rejects.toThrow(/leased device authorization/u);
     expect(reloaded.readNativeCredential(id)).toBeUndefined();
+  }, 30_000);
+
+  it("uses the registered Nous device scope and header-only refresh and discards a late directory after logout", async () => {
+    const { store, providers } = await fixture("unused", false, true, Date.now);
+    const id = "nous-portal";
+    const requests: { url: string; fields: URLSearchParams; headers: Headers }[] = [];
+    const pending = deferred<Response>();
+    let holdDiscovery = false;
+    vi.stubEnv("JOKO_NOUS_OAUTH_CLIENT_ID", undefined);
+    vi.stubGlobal("fetch", async (raw: string | URL, init: RequestInit) => {
+      const url = String(raw);
+      const fields = new URLSearchParams(init.body as string);
+      requests.push({ url, fields, headers: new Headers(init.headers) });
+      if (url === "https://portal.nousresearch.com/api/oauth/device/code") return Response.json({
+        user_code: "SHOW-ME", device_code: "do-not-show", verification_uri: "https://portal.nousresearch.com/verify",
+        expires_in: 300, interval: 1
+      });
+      if (url === "https://portal.nousresearch.com/api/oauth/token") return Response.json({
+        access_token: "invocation-" + requests.length, refresh_token: "rotate-" + requests.length, expires_in: 3_600, scope: "inference:invoke"
+      });
+      if (url === "https://inference-api.nousresearch.com/v1/models") {
+        if (holdDiscovery) return pending.promise;
+        return Response.json({ data: [
+          { id: "group/chat", name: "Portal Chat", context_length: 262_144, max_output_tokens: 8192,
+            architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+            pricing: { prompt: "0.000002", completion: "0.000003" } },
+          { id: "group/voice", architecture: { output_modalities: ["speech"] } },
+          { id: "group/vectors", mode: "embedding" }
+        ] });
+      }
+      throw new Error("Unexpected request");
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+    const supervisor = await PiProviderAuthSupervisor.create({ store, backendId: "managed-runtime", providers, refreshPiGeneration: async () => undefined });
+    onTestFinished(() => supervisor.close());
+    const models = () => supervisor.listNativeModels().filter(m => m.providerId === id);
+    expect(models()).toEqual([]);
+    const flow = await providers.beginLogin(id, "device_code");
+    const prompt = await expectFlowPrompt(supervisor, flow.opaqueFlowId, "text");
+    supervisor.submitInput({ flowId: flow.opaqueFlowId, promptId: prompt.promptId,
+      connectionId: "settings", answer: { case: "text", text: "own-portal-registration" } });
+    await vi.waitFor(() => expect(supervisor.getFlow(flow.opaqueFlowId)?.userCode).toBe("SHOW-ME"));
+    expect(stringify(supervisor.getFlow(flow.opaqueFlowId))).not.toContain("do-not-show");
+    await vi.waitFor(() => expect(supervisor.getFlow(flow.opaqueFlowId)?.state).toBe("completed"), { timeout: 8000 });
+    expect(Object.fromEntries(requests[0]!.fields)).toEqual({ client_id: "own-portal-registration", scope: "inference:invoke" });
+    expect(Object.fromEntries(requests[1]!.fields)).toEqual({ client_id: "own-portal-registration",
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: "do-not-show" });
+    expect(requests[2]?.headers.get("authorization")).toBe("Bearer invocation-2");
+    expect(models()).toEqual([expect.objectContaining({ modelId: "group/chat", displayName: "Portal Chat", api: "openai-completions",
+      contextWindow: 262_144, maxOutputTokens: 8192, supportsImages: true, cost: { input: 2, output: 3 } })]);
+    await providers.refreshCredential(id);
+    expect(requests[3]!.fields.has("refresh_token")).toBe(false);
+    expect(requests[3]!.headers.get("x-nous-refresh-token")).toBe("rotate-2");
+    expect(requests[3]!.fields.get("grant_type")).toBe("refresh_token");
+    expect((await supervisor.refreshModelCatalogs({ providerId: id, automatic: false })).refreshedProviderIds).toEqual([id]);
+    expect(requests[4]!.headers.get("authorization")).toBe("Bearer invocation-4");
+    for (const secret of ["do-not-show", "own-portal-registration", "rotate-2", "invocation-2", "rotate-4", "invocation-4"]) {
+      expect(stringify([store.listSettings(), models()])).not.toContain(secret);
+    }
+    holdDiscovery = true;
+    const refreshing = expect(supervisor.refreshModelCatalogs({ providerId: id, automatic: false })).rejects.toThrow(/could not be refreshed/u);
+    await vi.waitFor(() => expect(requests).toHaveLength(6));
+    await providers.logout(id);
+    pending.resolve(Response.json({ data: [{ id: "late" }] }));
+    await refreshing;
+    expect(models()).toEqual([]);
+    expect(stringify(store.listSettings())).not.toContain("group/chat");
   }, 30_000);
 
   it("seeds the authoritative installed Pi authentication registry without turning builtins into managed endpoints", async () => {

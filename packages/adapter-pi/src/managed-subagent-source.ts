@@ -817,9 +817,12 @@ function extensionPaths() {
 }
 
 function inheritDeviceModels(environment, providerId, modelId) {
-  const models = JSON.parse(process.env.JOKO_PI_DEVICE_MODEL_IDS || "{}")[providerId];
-  if (Array.isArray(models) && models.includes(modelId) && nativeAuthRequired(providerId)) {
-    environment.JOKO_PI_DEVICE_MODEL_IDS = JSON.stringify({ [providerId]: [modelId] });
+  const path = process.env.JOKO_PI_DEVICE_MODELS_PATH;
+  if (!path) return;
+  const models = JSON.parse(readFileSync(path, "utf8"))[providerId];
+  const model = Array.isArray(models) && models.find(function (row) { return row.modelId === modelId; });
+  if (model && nativeAuthRequired(providerId)) {
+    environment.JOKO_PI_DEVICE_MODELS = JSON.stringify({ [providerId]: [model] });
   }
 }
 

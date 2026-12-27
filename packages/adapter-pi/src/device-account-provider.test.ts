@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { InMemoryCredentialStore, normalizeContext } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPiDeviceAccounts } from "./device-account-provider.js";
@@ -134,5 +135,60 @@ describe("Pi device accounts", () => {
     expect(await calls[0]!.json()).toMatchObject({ model: modelId, max_tokens: 32 });
     expect(output.content).toContainEqual(expect.objectContaining({ type: "text", text: "ok" }));
     expect(() => worker.stream({ ...model, baseUrl: "https://custom.invalid/" }, normalizeContext({ messages: [] }))).toThrow(/route/u);
+  });
+
+  it("observes the portal's seconds and Retry-After even when the wait exceeds one minute, and rejects a narrower scope", async () => {
+    const accounts = createPiDeviceAccounts(openAICompletionsApi());
+    const owner = accounts.provider("nous-portal", undefined, { owner: { credential: () => undefined, clientId: "owner-client" } })!;
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ user_code: "SHOW", device_code: "PRIVATE", expires_in: 300, interval: 3,
+        verification_uri: "https://portal.nousresearch.com/verify" }))
+      .mockResolvedValueOnce(Response.json({ error: "slow_down" }, { status: 429, headers: { "retry-after": "70" } }))
+      .mockResolvedValueOnce(Response.json({ access_token: "unused", refresh_token: "unused", expires_in: 3600, scope: "profile" }));
+    vi.stubGlobal("fetch", fetch);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const ui = interaction();
+    const denied = expect(owner.auth.oauth!.login(ui)).rejects.toThrow(/permit inference/u);
+    await vi.waitFor(() => expect(ui.notify).toHaveBeenCalledOnce());
+    expect(ui.prompt).not.toHaveBeenCalled();
+    expect(ui.notify).toHaveBeenCalledWith(expect.objectContaining({ intervalSeconds: 3 }));
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await denied;
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("dispatches a discovered Nous chat through Pi's generic completions API without substituting a built-in account", async () => {
+    const { credentials, runtime } = await setup();
+    const { createPiDeviceAccounts: provisioned } = await import(
+      `data:text/javascript;base64,${Buffer.from(MANAGED_MODEL_CATALOG_RUNTIME_SOURCE).toString("base64")}`
+    ) as { createPiDeviceAccounts: typeof createPiDeviceAccounts };
+    const route = "nous-portal", chat = "group/chat";
+    const worker = provisioned(openAICompletionsApi()).provider(route, undefined, { modelIds: [chat],
+      models: [chat, "not-granted"].map(modelId => ({ modelId, displayName: "Portal Chat", contextWindow: 256_000,
+        maxOutputTokens: 4096, supportsImages: false, thinkingLevels: [], cost: {} })) })!;
+    const credential = ownerCredential();
+    await credentials.modify(route, async () => ({ ...credential, deviceSource: { ...credential.deviceSource, providerId: route,
+      authorizationUrl: "https://portal.nousresearch.com/api/oauth/device/code", tokenUrl: "https://portal.nousresearch.com/api/oauth/token" } }));
+    runtime.registerNativeProvider(worker);
+    expect(runtime.getModel(route, "not-granted")).toBeUndefined();
+    const model = runtime.getModel(route, chat)!;
+    expect(model).toMatchObject({ provider: route, api: "openai-completions", contextWindow: 256_000, maxTokens: 4096 });
+    const calls: Request[] = [];
+    vi.stubGlobal("fetch", async (request: RequestInfo | URL, init: RequestInit) => {
+      calls.push(new Request(request, init));
+      const event = { id: "test", object: "chat.completion.chunk", created: 1, model: chat,
+        choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" }] };
+      return new Response("data: " + JSON.stringify(event) + "\n\ndata: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    });
+    const output = await runtime.completeSimple(model, { messages: [{ role: "user", content: "ping", timestamp: Date.now() }] },
+      { maxTokens: 32, signal: AbortSignal.timeout(4000) });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("https://inference-api.nousresearch.com/v1/chat/completions");
+    expect(calls[0]!.headers.get("authorization")).toBe("Bearer test-access");
+    expect(calls[0]!.headers.get("x-nous-refresh-token")).toBeNull();
+    expect(await calls[0]!.json()).toMatchObject({ model: chat });
+    expect(output.content).toContainEqual(expect.objectContaining({ type: "text", text: "ok" }));
   });
 });
