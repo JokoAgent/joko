@@ -14187,6 +14187,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#taskSharing) throw new GatewayError("Memory tidy requires an ordinary paired connection.");
     return this.submit({ case: "runGlobalMemoryTidy", value: {} }, true, [], signal, undefined, id, true);
   }
+  async setCodexCompactionPreference(original: Parameters<OperationApi["setCodexCompactionPreference"]>[0], enabled?: boolean): Promise<void> {
+    if (this.#taskSharing) throw new GatewayError("The Codex compaction preference requires a paired connection.");
+    await this.submit({ case: "setCodexCompactionPreference", value: {
+      backendId: original.backendId, backendInstanceGeneration: original.backendInstanceGeneration, expectedRevision: original.revision,
+      choice: enabled === undefined ? { case: "restoreDefault", value: true } : { case: "enabled", value: enabled }
+    } }, true);
+  }
   async setClaudeCompactionPreference(pct?: number): Promise<void> {
     if (this.#taskSharing) throw new GatewayError("The saved compaction preference requires a paired connection.");
     await this.submit({ case: "setClaudeCompactionPreference", value: { choice: pct === undefined
@@ -23594,6 +23601,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       keys: settings.providerOrder.order.entries.map(route => providerPreferenceKey(route.backendId, route.providerId))
     },
     claudeCompactionPreference: settings.claudeCompactionPreference,
+    codexCompactionPreference: settings.codexCompactionPreference,
     objectiveDefaults: settings.objectiveDefaults && {
       maximumTurns: settings.objectiveDefaults.maximumTurns, noProgressTurnLimit: settings.objectiveDefaults.noProgressTurnLimit,
       tokenBudget: settings.objectiveDefaults.tokenBudget === undefined ? undefined : Number(settings.objectiveDefaults.tokenBudget)

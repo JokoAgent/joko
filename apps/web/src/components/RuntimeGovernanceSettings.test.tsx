@@ -31,10 +31,13 @@ describe("RuntimeGovernanceSettings", () => {
     const cleanupGitSafetySavepoints = vi.fn(async () => undefined);
     const updateGoalSettings = vi.fn(async () => undefined);
     const setClaudeCompactionPreference = vi.fn(async (_pct?: number) => undefined);
+    const setCodexCompactionPreference = vi.fn(async () => undefined);
+    const codexCompactionPreference = { enabled: true, customized: true, revision: 3n, backendId: "codex-main", backendInstanceGeneration: 5n };
     const controller = {
       state: { activeProfile: { id: "owner" } },
       updateGoalSettings,
       setClaudeCompactionPreference,
+      setCodexCompactionPreference,
       updateAgentResourceSettings,
       updateCollaborationSettings,
       updateGitSafetySettings,
@@ -46,6 +49,7 @@ describe("RuntimeGovernanceSettings", () => {
       settings: {
         ...snapshot.settings,
         objectiveDefaults: { maximumTurns: 7, tokenBudget: 600_000 },
+        codexCompactionPreference,
         claudeCompactionPreference: { pct: 75, defaultPct: 90, customized: true },
         setupOverrides: create(SetupSettingsOverridesSchema, { goal: { maximumTurns: { value: 7n } } }),
         agentResource: {
@@ -142,6 +146,13 @@ describe("RuntimeGovernanceSettings", () => {
     expect(pct.value).toBe("75");
     await changeAndBlur(pct, "78"); expect(setClaudeCompactionPreference).toHaveBeenLastCalledWith(78);
     await clickButton(compaction, "Restore default"); expect(setClaudeCompactionPreference).toHaveBeenLastCalledWith();
+    const codex = container.querySelector<HTMLElement>('section[aria-labelledby="codex-compaction-heading"]')!;
+    const toggle = codex.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use server compaction"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle.click());
+    expect(setCodexCompactionPreference).toHaveBeenLastCalledWith(codexCompactionPreference, false);
+    await clickButton(codex, "Restore default");
+    expect(setCodexCompactionPreference).toHaveBeenLastCalledWith(codexCompactionPreference);
     await act(async () => Promise.all(pending));
   });
 

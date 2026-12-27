@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { AdapterContext, TargetDescriptor } from "@joko/core";
 import type { DurableProcessOwnerOptions } from "@joko/runtime-governance";
 import { CodexBackendAdapter } from "./adapter.js";
 import { AppServerHost } from "./host.js";
@@ -21,6 +22,104 @@ function environment(home: string) {
 }
 
 describe.skipIf(!binary)("published native ephemeral account contract", () => {
+  it("uses the original local account for summaries and preserves each thread's original compaction protocol across restarts", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-codex-local-summary-")));
+    const workspaceRoot = join(root, "project"), home = join(root, "profile");
+    const account = "owned-account", credential = token(), routes: { path: string; owner: boolean }[] = [];
+    const server = createServer(async (request, response) => {
+      request.resume();
+      const path = request.url?.split("?")[0] ?? "";
+      if (path === "/backend-api/wham/accounts/check" || path === "/backend-api/wham/config/bundle") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(path.endsWith("bundle") ? {} : { accounts: [{ id: account,
+          workspace_backend_origin: `https://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`,
+          account_routing_override: "NO_CONSTRAINT" }] }));
+        return;
+      }
+      if (path !== "/native/v1/responses" || request.method !== "POST") {
+        response.writeHead(path === "/native/v1/responses" ? 426 : 404).end();
+        return;
+      }
+      routes.push({ path, owner: request.headers.authorization === "Bearer " + credential && request.headers["chatgpt-account-id"] === account });
+      const id = "turn-" + routes.length;
+      const item = { type: "message", id: "answer-" + id, role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "Summary " + id, annotations: [] }] };
+      const events = [
+        { type: "response.created", response: { id, status: "in_progress", output: [] } },
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: { id, status: "completed", output: [item],
+          usage: { input_tokens: 80, output_tokens: 3, total_tokens: 83 } } }
+      ];
+      response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+      response.end(events.map(event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join(""));
+    });
+    const wire: string[] = [];
+    let adapter: CodexBackendAdapter | undefined, serverCompaction = false;
+    try {
+      await Promise.all([mkdir(home), mkdir(workspaceRoot)]);
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as import("node:net").AddressInfo).port}`;
+      const auth = JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: new Date().toISOString(),
+        tokens: { id_token: credential, access_token: credential, refresh_token: "private-fixture", account_id: account } });
+      await writeFile(join(home, "auth.json"), auth);
+      await writeFile(join(home, "config.toml"),
+        `model_provider="openai"\nopenai_base_url="${endpoint}/native/v1"\nchatgpt_base_url="${endpoint}/backend-api/"\n`
+        + 'cli_auth_credentials_store="file"\n[features]\nplugins=false\nremote_plugin=false\nenable_request_compression=false\napi_key_model_discovery=false\n');
+      const create = () => new CodexBackendAdapter({ instanceGeneration: 1, profileDirectory: home, resolveServerCompaction: () => serverCompaction,
+        appServer: { transport: { command: binary!, cwd: home, env: environment(home) }, transportFactory: options => {
+          const transport = new StdioJsonRpcTransport({ ...options, command: binary!, requestTimeoutMs: 20_000 });
+          const dispatch = transport.request.bind(transport);
+          transport.request = (method, params, options) => {
+            if (method === "thread/start" || method === "thread/resume") wire.push(method + "/" + String((params as JsonObject)["modelProvider"]));
+            return dispatch(method, params, options);
+          };
+          return transport;
+        } } });
+      const target: TargetDescriptor = { id: "workspace", backendId: "codex", workspaceRoot, displayName: "Project", trusted: true, managed: false };
+      const modelSelection = { providerId: "openai", modelId: "gpt-5.5" };
+      const context: AdapterContext = { sessionId: "local", generation: 1, backendInstanceGeneration: 1, target, modelSelection,
+        signal: new AbortController().signal, emit: async () => {}, requestInteraction: async () => ({ kind: "cancelled" }),
+        artifactCapacityBytes: 1024, storeArtifact: async () => { throw new Error("No artifacts"); } };
+      const input = { target, ...modelSelection, fastMode: false, permissionMode: "ask" as const };
+      adapter = create();
+      expect(await adapter.readAccount(false)).toMatchObject({ authMode: "chatgpt" });
+      const binding = await adapter.createSession(input, context), active = { ...context, binding };
+      expect(await adapter.requiresModelProviderHandoff("openai", active)).toBe(false);
+      await adapter.send({ text: "Summarize this fixture.", images: [], files: [], mentions: [], disposition: "prompt" },
+        { ...active, operationId: "local-turn" });
+      await expect.poll(async () => (await adapter!.inspectSession(binding, active)).streaming, { timeout: 15_000 }).toBe(false);
+      await expect(adapter.compact(undefined, active)).resolves.toBe("compacted");
+      expect(routes).toEqual(Array(2).fill({ path: "/native/v1/responses", owner: true }));
+      await adapter.dispose();
+      serverCompaction = true;
+      adapter = create();
+      await adapter.readAccount(false);
+      expect(await adapter.resumeSession(binding, active)).toMatchObject({ binding, providerId: "openai" });
+      const serverContext = { ...context, sessionId: "server" };
+      const original = await adapter.createSession(input, serverContext);
+      expect(wire).toEqual(["thread/start/joko-native-summary", "thread/resume/joko-native-summary", "thread/start/openai"]);
+      const serverActive = { ...serverContext, binding: original };
+      await adapter.send({ text: "Keep the server protocol.", images: [], files: [], mentions: [], disposition: "prompt" },
+        { ...serverActive, operationId: "server-turn" });
+      await expect.poll(async () => (await adapter!.inspectSession(original, serverActive)).streaming, { timeout: 15_000 }).toBe(false);
+      expect(routes).toHaveLength(3);
+      await adapter.closeSession(original, serverActive);
+      serverCompaction = false;
+      expect(await adapter.resumeSession(original, serverActive)).toMatchObject({ providerId: "openai" });
+      expect(wire.at(-1)).toBe("thread/resume/openai");
+      await adapter.revokeProviderAuthentication("openai");
+      await expect(adapter.compact(undefined, active)).rejects.toThrow();
+      expect(routes).toHaveLength(3);
+      expect(await readFile(join(home, "auth.json"), "utf8")).toBe(auth);
+      expect(original.nativeSessionId).not.toBe(binding.nativeSessionId);
+    } finally {
+      await adapter?.dispose();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    }
+  }, 90_000);
+
   it("pins reset control-plane auth and independent process leases to the current published SDK generation without quota or model requests", async () => {
     const home = await realpath(await mkdtemp(join(tmpdir(), "joko-codex-reset-identity-"))), auth = join(home, "auth.json");
     const first = { id: "first-workspace", email: "first@example.invalid" };

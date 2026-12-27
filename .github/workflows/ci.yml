@@ -1075,7 +1075,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/contracts exec node --test test/contract-surface.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/contracts.log"
+          pnpm --filter @joko/contracts exec node --test test/contract-surface.test.mjs test/codex-compaction.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/contracts.log"
           pnpm --filter @joko/orchestrator exec vitest run src/partner-home-runtime.test.ts -t 'keeps the original affair readable' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-connect-service.test.ts -t 'after rejecting a retired caller and releasing failed staging|omits a missing registered manifest|does not omit a denied, linked or late-disappearing|rejects a partial personal skill list|isolates a missing personal skill manifest|saves authenticated Partner connections|isolates MCP, toolset, and skill catalog faults|persists current connection preferences'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnersPage.test.tsx -t 'acknowledged Home move' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home-web.log"

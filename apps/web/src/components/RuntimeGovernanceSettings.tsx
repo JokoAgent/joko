@@ -20,6 +20,7 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
   const gitSafety = snapshot.settings.gitSafety;
   const defaults = snapshot.settings.objectiveDefaults, goal = snapshot.settings.setupOverrides?.goal;
   const compaction = snapshot.settings.claudeCompactionPreference;
+  const codex = snapshot.settings.codexCompactionPreference;
   const globalSkills = snapshot.settings.setupOverrides?.sharedGlobalSkills;
 
   const commitWithRollback = (key: string, action: () => Promise<void>, rollback: () => void): void => {
@@ -73,6 +74,19 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
         <BoundedNumberSetting title={t("settings.claudeCompaction.threshold")} body={t("settings.claudeCompaction.description", { pct: compaction.defaultPct })}
           value={compaction.pct} minimum={50} maximum={95}
           onCommit={(pct, rollback) => commitWithRollback("save-claude-compaction", () => controller.setClaudeCompactionPreference(pct), rollback)} />
+      </div>
+    </section>}
+    {codex && <section className="runtime-governance-section" aria-labelledby="codex-compaction-heading">
+      <GovernanceHeading id="codex-compaction-heading" title={t("settings.codexCompaction.title")} customized={codex.customized}
+        onReset={() => runAction("restore-codex-compaction", () => controller.setCodexCompactionPreference(codex))} t={t} />
+      <div className="settings-card runtime-governance-card">
+        <div className="setting-row">
+          <SettingCopy title={t("settings.codexCompaction.toggle")} body={t("settings.codexCompaction.description")} />
+          <SwitchControl checked={codex.enabled} aria-label={t("settings.codexCompaction.toggle")} onChange={event => {
+            const enabled = event.target.checked;
+            runAction("save-codex-compaction", () => controller.setCodexCompactionPreference(codex, enabled));
+          }} />
+        </div>
       </div>
     </section>}
     {globalSkills && <section className="runtime-governance-section" aria-labelledby="shared-global-skills-heading">

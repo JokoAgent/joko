@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { LanguageToolSettingsPatchSchema, MessageSearchSettingsPatchSchema } from "@joko/contracts";
+import { CodexCompactionPreferenceSchema, LanguageToolSettingsPatchSchema, MessageSearchSettingsPatchSchema } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import { LANGUAGE_TOOL_SETTING_KEY } from "./lsp-tool-bridge.js";
 import type { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
@@ -8,11 +8,13 @@ import { reconcileSilentEncryptedRetry, SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED, 
   supportsSilentEncryptedRetry } from "./silent-encrypted-retry.js";
 
 const keys = {
+  "codex-compaction": "settings.codex.server_compaction",
   lsp: LANGUAGE_TOOL_SETTING_KEY,
   chatEmbedding: "settings.message_search",
   silentEncryptedRetry: SILENT_ENCRYPTED_RETRY_SETTING_KEY
 };
 export const NODE_TOGGLE_DEFAULTS = {
+  "codex-compaction": { enabled: true },
   lsp: { enabled: false },
   chatEmbedding: { enabled: true },
   silentEncryptedRetry: { enabled: SILENT_ENCRYPTED_RETRY_DEFAULT_ENABLED }
@@ -43,8 +45,21 @@ export function commitNodeToggle(store: OperationalStore, id: Toggle, enabled: b
 
 export interface NodeToggleServices {
   store: OperationalStore;
+  codex?: () => { isCurrent: () => boolean } | undefined;
   host?: () => SessionHost | undefined;
   messageSearch?: () => MessageSearchEmbeddingCoordinator | undefined;
+}
+export interface CodexCompactionOwner {
+  backendId: string;
+  backendInstanceGeneration: number;
+  isCurrent: () => boolean;
+}
+
+export function codexCompactionPreference(store: OperationalStore, owner?: CodexCompactionOwner) {
+  if (!owner?.isCurrent()) return;
+  const { overrides, revision, value } = readNodeToggle(store, "codex-compaction");
+  return create(CodexCompactionPreferenceSchema, { enabled: value.enabled, customized: overrides.enabled !== undefined, revision: BigInt(revision),
+    backendId: owner.backendId, backendInstanceGeneration: BigInt(owner.backendInstanceGeneration) });
 }
 
 function retryBackends(store: OperationalStore) {
@@ -58,6 +73,7 @@ export function captureNodeToggle(services: NodeToggleServices, id: Toggle): {
   apply?: (assertCurrent: () => void) => Promise<boolean>;
 } | undefined {
   const { store } = services;
+  if (id === "codex-compaction") return services.codex?.();
   if (id === "lsp") return { isCurrent: () => true };
   if (id === "chatEmbedding") {
     const search = services.messageSearch?.(), generation = search?.settingsRouteGeneration();

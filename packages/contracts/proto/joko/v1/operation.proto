@@ -265,6 +265,7 @@ message OperationMutation {
     SetProviderDisplayOrderMutation set_provider_display_order = 243;
     SetSharedGlobalSkillsMutation set_shared_global_skills = 244;
     MarkSessionUnreadMutation mark_session_unread = 245;
+    SetCodexCompactionPreferenceMutation set_codex_compaction_preference = 246;
   }
 }
 
@@ -337,6 +338,16 @@ message SetClaudeCompactionPreferenceMutation {
     double pct = 1;
     bool restore_default = 2;
   }
+}
+
+message SetCodexCompactionPreferenceMutation {
+  oneof choice {
+    bool enabled = 1;
+    bool restore_default = 2;
+  }
+  optional uint64 expected_revision = 3;
+  string backend_id = 4;
+  uint64 backend_instance_generation = 5;
 }
 
 message SetSharedGlobalSkillsMutation {

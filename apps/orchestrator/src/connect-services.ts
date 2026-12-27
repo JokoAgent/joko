@@ -512,7 +512,7 @@ import { inspectManagedWorkspaceTrash, managedWorkspaceContainsPath, moveManaged
 import type { DiscoveredNodeRecord } from "./lan-discovery.js";
 import type { MessageSearchEmbeddingCoordinator, MessageSearchSemanticMode } from "./message-search-embedding.js";
 import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-bridge.js";
-import { commitNodeToggle } from "./node-toggle-settings.js";
+import { codexCompactionPreference, commitNodeToggle, type CodexCompactionOwner } from "./node-toggle-settings.js";
 import {
   backendMemoryRole,
   MAKER_MEMORY_SETTING_KEY,
@@ -660,6 +660,7 @@ export interface ConnectServiceDependencies {
   readonly assertPersonalDevelopmentLocalConnection?: (connection: ConnectionRecord) => void;
   readonly runtimeActivity?: RuntimeActivityTracker;
   readonly runtimeGovernance?: RuntimeGovernanceSettingsRepository;
+  readonly codexCompactionOwner?: () => CodexCompactionOwner | undefined;
   readonly setupSilentStopAutoResume?: OrchestratorApplication["setupSilentStopAutoResume"];
   readonly localModelCatalogSettings?: OrchestratorApplication["localModelCatalogSettings"];
   readonly toolPolicies?: ToolPolicySettingsRepository;
@@ -1558,6 +1559,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     ...(application.runtimeActivity === undefined ? {} : { runtimeActivity: application.runtimeActivity }),
     ...(application.runtimeGovernance === undefined ? {} : { runtimeGovernance: application.runtimeGovernance }),
+    ...(application.codexCompactionOwner && { codexCompactionOwner: application.codexCompactionOwner }),
     ...(application.setupSilentStopAutoResume === undefined ? {} : { setupSilentStopAutoResume: application.setupSilentStopAutoResume }),
     ...(application.localModelCatalogSettings === undefined ? {} : { localModelCatalogSettings: application.localModelCatalogSettings }),
     ...(application.toolPolicies === undefined ? {} : { toolPolicies: application.toolPolicies }),
@@ -17301,6 +17303,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       const { entries, revision } = readProviderDisplayOrder(dependencies.store);
       return createProtoMessage(contract.ProviderDisplayOrderSettingsSchema, { order: { entries }, revision: { value: revision } });
     })(),
+    codexCompactionPreference: codexCompactionPreference(dependencies.store, dependencies.codexCompactionOwner?.()),
     claudeCompactionPreference: savedCompaction && create(contract.ClaudeCompactionPreferenceSchema, {
       pct: savedCompaction.claudeCodeAutoCompactPct ?? DEFAULT_CLAUDE_COMPACTION_PCT,
       defaultPct: DEFAULT_CLAUDE_COMPACTION_PCT, customized: savedCompaction.claudeCodeAutoCompactPct !== undefined }),
@@ -23621,6 +23624,22 @@ async function dispatchMutation(
       const owner = dependencies.globalMemoryTidy;
       if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Memory tidy is unavailable on this node.");
       return presented(await owner.manual(operationId, connection, mutation));
+    }
+    case "setCodexCompactionPreference": {
+      const { choice, backendId, backendInstanceGeneration, expectedRevision } = payload.value;
+      if (!backendId || !backendInstanceGeneration || expectedRevision === undefined ||
+        !(choice.case === "enabled" || choice.case === "restoreDefault" && choice.value)) {
+        throw invalidArgument("Choose a Codex compaction preference on its original Backend and settings revision.");
+      }
+      return presented(await host.mutate({ operationId, connection, kind: payload.case, body: mutation, commit: store => {
+        const current = codexCompactionPreference(store, dependencies.codexCompactionOwner?.());
+        if (!current || current.backendId !== backendId || current.backendInstanceGeneration !== backendInstanceGeneration
+          || current.revision !== expectedRevision) {
+          throw new ConnectError("The original Codex Backend or compaction preference changed. Refresh Settings.", Code.FailedPrecondition);
+        }
+        commitNodeToggle(store, "codex-compaction", choice.case === "enabled" ? choice.value : undefined);
+        return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
+      } }));
     }
     case "setClaudeCompactionPreference": {
       const owner = dependencies.runtimeGovernance, choice = payload.value.choice;

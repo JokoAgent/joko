@@ -1014,6 +1014,8 @@ message SettingsSnapshot {
   ClaudeCompactionPreference claude_compaction_preference = 37;
   ProviderDisplayOrderSettings provider_order = 38;
   bool worker_model_groups_available = 39;
+  // Present only when the local Codex owner supports native summary selection.
+  CodexCompactionPreference codex_compaction_preference = 40;
 }
 
 // Only explicitly set values are populated. Reset flags are never portable.
@@ -1830,6 +1832,16 @@ message ClaudeCompactionPreference {
 }
 
 message SetupCompactionSettings { optional uint32 claude_code_auto_compact_pct = 1; }
+
+// Future ordinary threads on the local native account. Existing threads keep
+// their recorded provider. Managed provider and hosted routes are unaffected.
+message CodexCompactionPreference {
+  bool enabled = 1;
+  bool customized = 2;
+  uint64 revision = 3;
+  string backend_id = 4;
+  uint64 backend_instance_generation = 5;
+}
 
 message AppearanceSettingsPatch {
   optional string locale = 1;

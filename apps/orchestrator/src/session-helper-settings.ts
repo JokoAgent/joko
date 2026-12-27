@@ -21,6 +21,7 @@ import type { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  "codex-compaction": toggle,
   builtinTools: z.strictObject({ docs: z.boolean(), ssh: z.boolean(), collab: z.boolean() }).partial(),
   lsp: toggle,
   chatEmbedding: toggle,
@@ -38,6 +39,10 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  "codex-compaction": { title: "Codex server compaction", zh: "Codex 服务器压缩",
+    effect: "New local Codex tasks using the native ChatGPT account can use server compaction. Turning it off uses the same model for summaries. Existing threads and managed or remote routes keep their current protocol.",
+    zhEffect: "新建的本机 Codex 原生 ChatGPT 账号任务可使用服务器压缩。关闭后，Codex 仍调用同一模型生成摘要。已有线程、受管模型和远程任务保持其原有协议。",
+    defaults: NODE_TOGGLE_DEFAULTS["codex-compaction"] },
   builtinTools: { title: "Built-in tool defaults", zh: "内置工具默认值",
     effect: "New tasks can use the enabled document, SSH and collaboration tools where permitted. Project overrides and existing task permissions stay unchanged.",
     zhEffect: "新任务可在许可范围内使用已开启的文档、SSH 和协作工具。项目覆盖和已有任务权限保持不变。", defaults: undefined },
@@ -78,6 +83,7 @@ const reset = z.discriminatedUnion("section", [
   z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("codex-compaction"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision, patch: patches.builtinTools }),
   z.strictObject({ section: z.literal("lsp"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("chatEmbedding"), expectedRevision: revision, patch: toggle }),
@@ -226,6 +232,7 @@ export class SessionHelperSettings {
     }
     const expected = BigInt(change.expectedRevision);
     switch (change.section) {
+      case "codex-compaction":
       case "lsp":
       case "chatEmbedding":
       case "silentEncryptedRetry":

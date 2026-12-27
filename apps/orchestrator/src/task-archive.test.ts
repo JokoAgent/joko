@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { create } from "@bufbuild/protobuf";
 import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
-import { TaskActivityService, ControlTaskArchiveRequestSchema, PiSettingsPatchSchema } from "@joko/contracts";
+import { TaskActivityService, ControlTaskArchiveRequestSchema, PiSettingsPatchSchema, OperationService,
+  type SetCodexCompactionPreferenceMutation } from "@joko/contracts";
 import { OperationalStore, TaskShareStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -75,7 +76,7 @@ async function fixture() {
   const change = (days: number, revision = 0n, enabled = true) => run(`update-${revision}`,
     { action: { case: "update", value: { enabled, days } } }, revision);
   const archived = (id: string) => store.getSession(id).descriptor.archived;
-  return { store, host, adapter, time, archive, activity, api, controller, options, add, start, tick, now, who, undo, change, archived };
+  return { store, host, adapter, application, time, archive, activity, api, controller, options, add, start, tick, now, who, undo, change, archived };
 }
 
 async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSettings>[0]["pi"]) {
@@ -87,11 +88,13 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async request => { request.assertCurrent(); return true; });
   const applyPriority = vi.fn(async (_priority: string, check: () => void) => check());
   const search = { current: undefined as MessageSearchEmbeddingCoordinator | undefined };
+  const codex = { current: false, ready: false };
   const declarations = ["joko-document-tools-policy", "joko-remote-host-policy", "joko-collaboration-tools", "joko-contacts-tools"]
     .map(id => ({ id, displayName: "tool", description: "tool settings", productDefaultEnabled: id !== "joko-remote-host-policy" }));
   const policies = new ToolPolicySettingsRepository({ store: f.store, catalog: () => declarations });
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
-    locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies });
+    locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies,
+    codex: () => codex.ready ? { isCurrent: () => codex.current } : undefined });
   const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings, taskHistory: { serverId: "node:abc-3" } });
   const owner = (i: number) => ({
     sessionId: "origin", targetId: "target", generation: 1, localProductScope: true as const,
@@ -100,8 +103,59 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex };
 }
+
+it("shares the Codex compaction choice with the authenticated settings operation, including explicit false and replay", async () => {
+  const f = await settingsFixture(), section = "codex-compaction";
+  f.codex.ready = true;
+  f.codex.current = true;
+  let generation = 5;
+  const services = createConnectServices({ ...f.application, codexCompactionOwner: () => ({
+    backendId: "codex", backendInstanceGeneration: generation, isCurrent: () => true
+  }) });
+  const api = createClient(OperationService, createRouterTransport(router => router.service(OperationService, services.operation)));
+  const submit = (operationId: string, value: Omit<SetCodexCompactionPreferenceMutation, "$typeName">) => api.submitOperation({
+    operationId, connectionId: f.who.connection.id, mutation: { payload: { case: "setCodexCompactionPreference", value } }
+  }, f.options);
+  const write = { backendId: "codex", backendInstanceGeneration: 5n, expectedRevision: 0n, choice: { case: "enabled" as const, value: false } };
+  await expect(submit("codex-invalid", { ...write, choice: { case: "restoreDefault", value: false } })).rejects.toMatchObject({ code: Code.InvalidArgument });
+  await submit("codex-save", write);
+  const saved = readNodeToggle(f.store, section);
+  expect(saved.value.enabled).toBe(false);
+  expect(await f.call("get_app_settings", { section })).toMatchObject({ data: { overrides: { enabled: false }, revision: saved.revision } });
+  await submit("codex-save", write);
+  expect(readNodeToggle(f.store, section).revision).toBe(saved.revision);
+  await expect(submit("codex-stale", write)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  generation++;
+  const reset = { ...write, choice: { case: "restoreDefault" as const, value: true }, expectedRevision: BigInt(saved.revision) };
+  await expect(submit("codex-replaced", reset)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+  await submit("codex-reset", { ...reset, backendInstanceGeneration: 6n });
+  expect(readNodeToggle(f.store, section)).toMatchObject({ value: { enabled: true }, overrides: {} });
+  expect(readNodeToggle(f.store, section).revision).not.toBe("0");
+});
+
+it("fences the Codex server compaction default on the approved native instance and leaves active threads intact", async () => {
+  const f = await settingsFixture(), section = "codex-compaction";
+  const active = vi.spyOn(f.host, "applyToActiveSessions");
+  expect(await f.call("list_app_settings", { query: section })).toMatchObject({ data: { sections: [] } });
+  f.codex.ready = true;
+  const read = await f.call("get_app_settings", { section });
+  expect(read).toMatchObject({ data: { value: { enabled: true }, overrides: {}, revision: "0" } });
+  const request = { section, expectedRevision: "0", patch: { enabled: false } };
+  expect(await f.call("update_app_settings", request, f.owner(1))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  f.codex.current = true;
+  for (const replayed of [false, true]) expect(await f.call("update_app_settings", request, f.owner(2))).toMatchObject({
+    ok: true, data: { replayed, overrides: request.patch }
+  });
+  const saved = readNodeToggle(f.store, section);
+  expect(saved.value.enabled).toBe(false);
+  expect(await f.call("reset_app_settings", { section, expectedRevision: saved.revision }, f.owner(3))).toMatchObject({
+    ok: true, data: { value: { enabled: true }, overrides: {} }
+  });
+  expect(f.approve).toHaveBeenCalledTimes(3);
+  expect(active).not.toHaveBeenCalled();
+});
 
 it("reviews only registered built-in defaults and preserves project overrides and frozen task grants", async () => {
   const { call, policies, declarations, approve, owner } = await settingsFixture();

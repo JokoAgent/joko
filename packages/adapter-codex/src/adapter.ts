@@ -87,6 +87,7 @@ import {
   type TargetDescriptor
 } from "@joko/core";
 import { AppServerHost, type AppServerHostOptions, type HostSubscription } from "./host.js";
+import { nativeSummaryKey, nativeSummaryProvider, SUMMARY_HOST_PREFIX, SUMMARY_PROVIDER, type NativeSummaryProcess } from "./native-summary-provider.js";
 import { adapterError, isAmbiguousDispatchFailure, publicNativeTurnError, RpcRemoteFault, TransportFault } from "./errors.js";
 import { codexRejectedTurnBackoff, codexRejectedTurnKind, isRejectedTurnRetryClientId,
   rejectedTurnRetryClientId, type CodexRejectedTurnKind } from "./rejected-turn-retry.js";
@@ -217,6 +218,8 @@ export interface CodexAdapterOptions extends Omit<CodexInputResolvers, "resolveS
   readonly prepareLocalMcpBridge?: (input: CodexMcpSessionInput) => Promise<CodexMcpRuntimeLease>;
   /** Durable service-owned effective preference for Codex native memory. */
   readonly resolveNativeMemoryEnabled?: () => boolean | Promise<boolean>;
+  /** Applies only to new local, native account threads on the pinned app-server. */
+  readonly resolveServerCompaction?: () => boolean;
   readonly resolveNativeSkills?: ApprovedSkillResolver;
   readonly resolveNativeSkillPolicy?: NativeSkillPolicyResolver;
 }
@@ -696,6 +699,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   readonly #accountHostOptions: AppServerHostOptions;
   readonly #accountResetHosts = new Set<AppServerHost>();
   readonly #providerHosts = new Map<string, AppServerHost>();
+  readonly #summaryProviders = new WeakMap<AppServerHost, JsonObject>();
+  readonly #resolveServerCompaction: CodexAdapterOptions["resolveServerCompaction"];
   #accountResetQueue: Promise<void> = Promise.resolve();
   #accountResetPending = 0;
   readonly #resolvers: CodexInputResolvers;
@@ -776,7 +781,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (this.#hosted && (options.host !== undefined || options.remoteRuntimes !== undefined
       || options.localMcpBridge !== undefined || options.prepareLocalMcpBridge !== undefined
       || options.resolveNativeSkills !== undefined || options.resolveNativeSkillPolicy !== undefined
-      || options.resolveNativeMemoryEnabled !== undefined || options.smartRouting !== undefined)) {
+      || options.resolveNativeMemoryEnabled !== undefined || options.resolveServerCompaction !== undefined || options.smartRouting !== undefined)) {
       throw new TypeError("A hosted native process cannot borrow a local runtime, resources or subagent routing.");
     }
     const hostedGuest = this.#hosted?.execution.trust === "guest" ? this.#hosted.execution : undefined;
@@ -846,6 +851,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     this.#prepareLocalMcpBridge = options.prepareLocalMcpBridge;
     this.#hostedMcpBridge = options.hostedExecution?.openMcpBridge;
     this.#resolveNativeMemoryEnabled = options.resolveNativeMemoryEnabled;
+    this.#resolveServerCompaction = options.resolveServerCompaction;
     if (!Number.isSafeInteger(this.#instanceGeneration) || this.#instanceGeneration < 1) {
       throw new TypeError("Codex Backend instance generation must be a positive integer.");
     }
@@ -1286,6 +1292,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (this.#managedProviders?.hasProvider(providerId)) {
       return saved !== MANAGED_PROCESS_PROVIDER && saved !== providerId && saved !== nativeManagedChatProviderId(providerId);
     }
+    if (saved === SUMMARY_PROVIDER && this.#resolveServerCompaction && providerId === this.#providerId) return false;
     return saved !== providerId;
   }
 
@@ -1447,7 +1454,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     try {
       if (smartRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? smartRoute.modelProviderId;
       else if (managedRoute !== undefined) (request.params as JsonObject)["modelProvider"] = scope.processProviderId ?? nativeManagedProviderId(managedRoute);
-      const managedConfiguration = this.#nativeRouteConfiguration(managedRoute, smartRoute, scope.processProviderId);
+      else if (this.#summaryProviders.has(scope.host)) (request.params as JsonObject)["modelProvider"] = SUMMARY_PROVIDER;
+      const managedConfiguration = this.#nativeRouteConfiguration(scope.host, managedRoute, smartRoute, scope.processProviderId);
       const customCatalogConfiguration = await this.#customModelCatalogConfiguration(
         scope.remote, context, input.providerId, input.modelId, managedRoute, smartRoute
       );
@@ -1546,7 +1554,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         mcpPending: runtimePolicy === "standard" && !scope.remote && scope.openMcpBridge !== undefined && initialMcp === undefined,
         nativeConfiguration,
         providerId: managedRoute?.providerId ?? (smartRoute === undefined
-          ? optionalString(record["modelProvider"]) ?? input.providerId
+          ? this.#publicProviderId(scope.host, record) ?? input.providerId
           : input.providerId ?? this.#providerId),
         modelId: observedModelId,
         effort: input.effort ?? optionalString(record["reasoningEffort"]) ?? optionalString(record["effort"]),
@@ -1832,7 +1840,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         nativeConfiguration,
         nativeSkills,
         providerId: managedRoute?.providerId ?? (smartRoute === undefined
-          ? optionalString(record["modelProvider"])
+          ? this.#publicProviderId(inspection.scope.host, record)
           : context.modelSelection?.providerId ?? this.#providerId),
         modelId: observedModelId,
         effort: optionalString(record["reasoningEffort"]) ?? optionalString(record["effort"]),
@@ -3430,7 +3438,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       hostGeneration = host.generation;
       const assertDispatch = () => { assertOwner(); if (!host.isActiveGeneration(hostGeneration!)) throw nativeAuthenticationObservationStale(); };
       const started = await host.request("thread/start", { ...profile, dynamicTools: [], model, modelProvider: "openai",
-        config: { ...(isJsonObject(profile["config"]) ? profile["config"] : {}), ...this.#nativeRouteConfiguration() },
+        config: { ...(isJsonObject(profile["config"]) ? profile["config"] : {}), ...this.#nativeRouteConfiguration(host) },
         developerInstructions: input.system, baseInstructions: "Answer the supplied text only. Do not invoke tools, skills, or external services." },
       { signal, mutation: true, beforeDispatch: assertDispatch });
       const thread = objectValue(objectValue(started.value, "temporary text thread")["thread"]!, "temporary text thread");
@@ -3747,6 +3755,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const runtimes = [...this.#sessions.values()].filter((runtime) =>
       this.#runtimeUsesProviderAuthentication(runtime, providerId));
     for (const runtime of runtimes) await this.#retireNativeAuthenticationRuntime(runtime);
+    for (const [id, host] of this.#providerHosts) {
+      if (id.startsWith(SUMMARY_HOST_PREFIX)) await this.#closeProviderHost(id, host, true);
+    }
   }
 
   #nativeAuthenticationAdmission(
@@ -4012,7 +4023,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       if (!scope.host.isActiveGeneration(expectedHostGeneration)) throw remoteRuntimeStale();
     };
     assertCurrent();
-    const managedConfiguration = this.#nativeRouteConfiguration(managedRoute, smartRoute, scope.processProviderId);
+    const managedConfiguration = this.#nativeRouteConfiguration(scope.host, managedRoute, smartRoute, scope.processProviderId);
     const configuration: JsonObject = {
       ...(managedConfiguration ?? {}),
       ...(nativeConfiguration ?? {}),
@@ -4026,7 +4037,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       ...(permissionMode === undefined ? {} : permissionParams(permissionMode)),
       excludeTurns: true,
       ...(selection === undefined
-        ? smartRoute === undefined ? {} : { modelProvider: scope.processProviderId ?? smartRoute.modelProviderId }
+        ? smartRoute === undefined ? this.#summaryProviders.has(scope.host) ? { modelProvider: SUMMARY_PROVIDER } : {}
+          : { modelProvider: scope.processProviderId ?? smartRoute.modelProviderId }
         : { modelProvider: scope.processProviderId ?? smartRoute?.modelProviderId ?? (managedRoute === undefined ? selection.providerId : nativeManagedProviderId(managedRoute)), model: selection.modelId }),
       ...(this.#hosted === undefined
         ? developerInstructions === undefined ? {} : { developerInstructions }
@@ -4216,7 +4228,18 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       || versionFromUserAgent(scope.host.initializeResult?.userAgent) !== CODEX_APP_SERVER_VERSION) return scope;
     const smart = this.#smartRoutingApplied && context.runtimePolicy !== "review_read_only";
     let processProviderId = this.#defaultTaskProviderProcess(selection, smart);
-    if (processProviderId === undefined) return scope;
+    if (processProviderId === undefined) {
+      if (!this.#resolveServerCompaction || this.#hosted || context.hostedExecution || context.runtimePolicy === "review_read_only"
+        || externalHistory || this.#providerId !== "openai" || (selection?.providerId ?? this.#providerId) !== this.#providerId) return scope;
+      // Changing provider IDs on a native resume is rejected by the app-server.
+      // Preserve the saved protocol even if a later owner changed the default.
+      if (context.binding) {
+        const saved = await this.#readValidatedNativeThread(threadIdFromBinding(context.binding), context.target,
+          "provision", context.signal, parseNativeReference(context.binding.opaqueRef).profileKey, scope);
+        if (saved.processProviderId !== SUMMARY_PROVIDER) return scope;
+      } else if (this.#resolveServerCompaction() || this.#account?.authMode !== "chatgpt") return scope;
+      return this.#nativeSummaryScope(scope, context);
+    }
     if (context.binding !== undefined && !externalHistory) {
       const stored = await this.#readValidatedNativeThread(threadIdFromBinding(context.binding), context.target,
         "provision", context.signal, parseNativeReference(context.binding.opaqueRef).profileKey, scope);
@@ -4239,13 +4262,50 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     return undefined;
   }
 
-  async #providerProcessScope(scope: CodexReadScope, providerId: string, smart: boolean): Promise<CodexReadScope & { readonly hostGeneration: number }> {
+  async #nativeSummaryScope(scope: CodexReadScope, context: AdapterContext): Promise<CodexReadScope> {
+    try {
+      const generation = scope.hostGeneration, home = scope.host.initializeResult?.codexHome;
+      if (!generation || !home || this.#managedProviders?.hasProvider(SUMMARY_PROVIDER) || this.#account?.authMode !== "chatgpt") throw invalidNativeReference();
+      const source = await this.captureNativeSubscriptionAuthority(this.#providerId);
+      if (!source) throw nativeAuthenticationObservationStale();
+      const assertAuthorityCurrent = () => { scope.assertAuthorityCurrent(); source.assertCurrent(); };
+      const assertCurrent = () => { scope.assertCurrent(); source.assertCurrent(); };
+      const provider = await nativeSummaryProvider(scope.host, generation, scope.workspaceRoot, context.signal, assertCurrent);
+      const authority = await this.captureHostedAuthentication();
+      const confirmed = await this.captureNativeSubscriptionAuthority(this.#providerId);
+      assertCurrent();
+      if (authority.kind !== "chatgpt" || source.accountKey !== confirmed?.accountKey) throw nativeAuthenticationObservationStale();
+      const externalAuth = { readTokens: async (refresh: boolean, stale?: string) => {
+        source.assertCurrent();
+        const tokens = await authority.readTokens(refresh, stale);
+        source.assertCurrent();
+        return tokens;
+      } };
+      return await this.#providerProcessScope({ ...scope, assertAuthorityCurrent, assertCurrent }, SUMMARY_PROVIDER, false,
+        { key: nativeSummaryKey(source.accountKey, generation, this.#accountUsageLoginEpoch, provider), home, externalAuth, provider });
+    } catch {
+      context.signal.throwIfAborted();
+      throw adapterError({ code: "CODEX_LOCAL_COMPACTION_UNAVAILABLE", phase: "provision", stateMayHaveChanged: false,
+        message: "Codex could not confirm the original account and endpoint for local summaries.",
+        recovery: "Check the native account and its provider settings on the original computer." });
+    }
+  }
+
+  #publicProviderId(host: AppServerHost, record: JsonObject): string | undefined {
+    if (!this.#summaryProviders.has(host)) return optionalString(record["modelProvider"]);
+    if (record["modelProvider"] !== SUMMARY_PROVIDER) throw managedRouteUnavailable(true);
+    return this.#providerId;
+  }
+
+  async #providerProcessScope(scope: CodexReadScope, providerId: string, smart: boolean,
+    summary?: NativeSummaryProcess): Promise<CodexReadScope & { readonly hostGeneration: number }> {
     scope.assertCurrent();
     const launch = this.#ownedHostOptions;
     if (launch?.transport?.command === undefined || scope.remote || !/^[A-Za-z0-9_.-]{1,128}$/u.test(providerId)) {
       throw managedRouteUnavailable();
     }
-    let host = this.#providerHosts.get(providerId);
+    const key = summary?.key ?? providerId;
+    let host = this.#providerHosts.get(key);
     if (host === undefined) {
       const processOwner = scope.host.processOwner;
       if (launch.transport.processOwner !== undefined && processOwner === undefined) throw managedRouteUnavailable();
@@ -4253,19 +4313,30 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       // The published app-server validates the process selection on every input.
       // Only a Session-scoped configuration can make this placeholder routable.
       // The CLI splits override paths at every dot, so put the ID in a TOML table value.
-      host = new AppServerHost({ ...launch, transport: { ...launch.transport,
+      const endpoint = !summary || summary.provider["base_url"] ? 'base_url = "http://127.0.0.1:0", ' : "";
+      const authentication = summary ? "requires_openai_auth = true, supports_websockets = false, " : "";
+      const environmentValues: Record<string, string> = {};
+      if (summary) {
+        for (const [name, value] of Object.entries(launch.transport.env ?? createChildRuntimeEnvironment().environment)) {
+          if (value !== undefined) environmentValues[name] = value;
+        }
+      }
+      host = new AppServerHost({ ...launch, ...(summary && { requireEphemeralAuth: true, externalAuth: summary.externalAuth }), transport: { ...launch.transport,
+        ...(summary && { managedEnvironment: {}, env: useCodexHistoryHome(environmentValues, summary.home) }),
         ...(processOwner === undefined ? {} : { processOwner }),
         args: [...(launch.transport.args ?? []), ...(smart ? this.#smartLaunchArgs : []),
+          ...(summary ? ["-c", 'cli_auth_credentials_store="ephemeral"'] : []),
           "-c", `model_provider=${quotedId}`,
-          "-c", `model_providers={ ${quotedId} = { name = ${quotedId}, base_url = "http://127.0.0.1:0", wire_api = "responses" } }`]
+          "-c", `model_providers={ ${quotedId} = { name = ${quotedId}, ${endpoint}${authentication}wire_api = "responses" } }`]
       } });
-      this.#providerHosts.set(providerId, host);
+      if (summary) this.#summaryProviders.set(host, summary.provider);
+      this.#providerHosts.set(key, host);
     }
     const owned = host;
     const hostGeneration = await owned.ensureStarted();
     const assertCurrent = () => {
       scope.assertAuthorityCurrent();
-      if (this.#providerHosts.get(providerId) !== owned || !owned.isActiveGeneration(hostGeneration)
+      if (this.#providerHosts.get(key) !== owned || !owned.isActiveGeneration(hostGeneration)
         || versionFromUserAgent(owned.initializeResult?.userAgent) !== CODEX_APP_SERVER_VERSION) throw managedRouteUnavailable();
     };
     assertCurrent();
@@ -4581,13 +4652,17 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   }
 
   #nativeRouteConfiguration(
+    host: AppServerHost,
     route?: ManagedProviderRouteBinding,
     smartRoute?: ManagedProviderSmartRoutingBinding,
     processProviderId?: string
   ): JsonObject | undefined {
-    if (this.#managedProviders === undefined) return undefined;
+    const summary = this.#summaryProviders.get(host);
+    if (summary && (route || smartRoute || processProviderId !== SUMMARY_PROVIDER)) throw managedRouteUnavailable();
+    if (this.#managedProviders === undefined && !summary) return undefined;
     return {
-      "shell_environment_policy.exclude": [...this.#managedProviders.secretEnvironmentNames],
+      ...(this.#managedProviders && { "shell_environment_policy.exclude": [...this.#managedProviders.secretEnvironmentNames] }),
+      ...(summary && { model_providers: { [SUMMARY_PROVIDER]: summary } }),
       ...(smartRoute === undefined ? {} : {
         model_providers: { [processProviderId ?? smartRoute.modelProviderId]: {
           name: processProviderId ?? smartRoute.modelProviderId,
@@ -6812,7 +6887,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       const { managedRoute, smartRoute, processProviderId } = runtime;
       const modelProvider = processProviderId ?? smartRoute?.modelProviderId ?? (managedRoute && nativeManagedProviderId(managedRoute));
       const forkConfiguration: JsonObject = {
-        ...(modelProvider === undefined ? {} : this.#nativeRouteConfiguration(managedRoute, smartRoute, processProviderId)),
+        ...(modelProvider === undefined ? {} : this.#nativeRouteConfiguration(runtime.host, managedRoute, smartRoute, processProviderId)),
         ...runtime.nativeConfiguration
       };
       for (const route of runtime.mcp?.routes ?? []) {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CodexExternalAuthSession, assertCodexEphemeralAuth, useCodexHistoryHome } from "./external-auth.js";
 import { AppServerHost } from "./host.js";
+import { nativeSummaryProvider, SUMMARY_PROVIDER } from "./native-summary-provider.js";
 import { ScriptedRpcTransport } from "./testing.js";
 import type { JsonObject, JsonValue } from "./protocol.js";
 
@@ -84,6 +85,30 @@ function transport(credentialStore = "ephemeral") {
 }
 
 describe("native account owner routing", () => {
+  it("uses only the original account's native summary endpoint and rejects project substitution or provider collisions", async () => {
+    let project: JsonObject = {}, user: JsonObject = {};
+    const native = new ScriptedRpcTransport(async (method, params): Promise<JsonValue> => method === "initialize"
+      ? { userAgent: "joko/0.177.0", codexHome: "/private", platformFamily: "unix", platformOs: "linux" }
+      : { config: (params as JsonObject)["cwd"] ? project : user });
+    const host = new AppServerHost({ transportFactory: () => native });
+    const check = () => nativeSummaryProvider(host, host.generation, "/workspace", new AbortController().signal, () => {});
+    try {
+      await host.ensureStarted();
+      expect(await check()).toEqual({ name: "Joko Native Summary", wire_api: "responses", requires_openai_auth: true, supports_websockets: false });
+      for (project of [{ openai_base_url: "https://other.invalid" }, { model_provider: "outside" },
+        { model_providers: { [SUMMARY_PROVIDER]: { name: "collision" } } }, { model_providers: { openai: { name: "changed" } } }]) {
+        await expect(check()).rejects.toThrow();
+      }
+      for (const url of ["https://alice@invalid.invalid", "https://local.invalid/?auth=private", "http://nonlocal.invalid"]) {
+        user = project = { openai_base_url: url };
+        await expect(check()).rejects.toThrow();
+      }
+      user = project = { openai_base_url: "https://managed.invalid/native/v1" };
+      expect(await check()).toMatchObject({ base_url: user["openai_base_url"] });
+      expect(native.requests.every(item => ["initialize", "config/read"].includes(item.method))).toBe(true);
+    } finally { await host.shutdown(); }
+  });
+
   it("gates concurrent requests until ephemeral policy and authentication finish", async () => {
     const native = transport(); let finish!: (value: typeof initial) => void;
     const readTokens = vi.fn(() => new Promise<typeof initial>(resolve => { finish = resolve; }));

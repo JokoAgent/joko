@@ -71,6 +71,7 @@ import { createSocks5Dispatcher } from "@joko/outbound-network";
 import { ContactStore, NotFoundError, OperationalStore, OperationalStoreCorruptionError, PartnerStore,
   PartnerWorkbenchStore, StaleGenerationError, VoiceDictionaryPeerStore } from "@joko/store";
 import { SessionHelperSettings } from "./session-helper-settings.js";
+import { readNodeToggle, type CodexCompactionOwner } from "./node-toggle-settings.js";
 import { GitSafetyCoordinator, NodeGitCommandRunner, ProjectGitBootstrap } from "@joko/git-safety";
 import { AndroidAutomationRuntimeFactory } from "@joko/tool-android";
 import { BrowserProvider, type BrowserActivity } from "@joko/tool-browser";
@@ -565,6 +566,7 @@ export interface OrchestratorApplication {
   readonly runtimeActivity?: RuntimeActivityTracker;
   /** Service-owned resource policy, hot-read by every local Pi runtime generation. */
   readonly runtimeGovernance?: RuntimeGovernanceSettingsRepository;
+  readonly codexCompactionOwner?: () => CodexCompactionOwner | undefined;
   readonly setupSilentStopAutoResume?: SetupSilentStopAutoResume;
   readonly localModelCatalogSettings?: LocalModelCatalogSettings;
   /** Ordinary Tool defaults and immutable per-Session availability snapshots. */
@@ -1536,12 +1538,21 @@ export async function createOrchestratorApplication(
     host: () => sessionHostForHelperTools, computerName: contactSyncDisplayName() });
   let taskSharingHost: TaskSharingHost | undefined;
   let helperTaskDeletion: HelperDeletionExecutor | undefined;
+  const codexCompactionOwner = (): CodexCompactionOwner | undefined => {
+    const adapter = backendInstances.adapter(codexBackendId);
+    if (!(adapter instanceof CodexBackendAdapter)) return;
+    const { descriptor, generation } = backendInstances.get(codexBackendId);
+    if (descriptor.version !== CODEX_APP_SERVER_VERSION) return;
+    return { backendId: codexBackendId, backendInstanceGeneration: generation,
+      isCurrent: () => backendInstances.adapter(codexBackendId) === adapter && backendInstances.get(codexBackendId).generation === generation };
+  };
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       toolPolicies: () => toolPolicies,
+      codex: codexCompactionOwner,
       pi: () => {
         const adapter = backendInstances.adapter(piBackendId), host = sessionHostForHelperTools;
         if (!(adapter instanceof PiBackendAdapter) || !host) return;
@@ -2209,6 +2220,7 @@ export async function createOrchestratorApplication(
               nativeSkillJournalRoot: join(config.dataDirectory, "remote-codex-skill-mounts", instanceId, String(generation))
             }),
             resolveNativeMemoryEnabled: () => makerMemory.nativeEnabledForBackend(instanceId),
+            resolveServerCompaction: () => readNodeToggle(store, "codex-compaction").value.enabled,
             resolveNativeSkills: (context, signal) => piResources.runtimeSkillSnapshot(instanceId, context.target.id, signal, partnerConnections?.targetSkillReferences(privateResourceTarget(context) ?? context.target.id), context),
             resolveNativeSkillPolicy: context => partnerConnections?.nativeSkillPolicy(context),
             managedProviders,
@@ -4878,6 +4890,7 @@ export async function createOrchestratorApplication(
     sessionWorktrees,
     runtimeActivity,
     runtimeGovernance,
+    codexCompactionOwner,
     setupSilentStopAutoResume,
     localModelCatalogSettings,
     toolPolicies,
