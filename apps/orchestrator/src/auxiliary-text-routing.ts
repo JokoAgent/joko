@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { allowsModelRoute } from "@joko/contracts";
 import { RevisionConflictError, type OperationalStore } from "@joko/store";
@@ -97,6 +97,14 @@ export class AuxiliaryTextRouting {
     return { ...state, runtimeRevision: `${this.#incarnation}:${this.#epoch}` };
   }
 
+  /** Safe inside a settings transaction. An uncommitted write must not
+   * invalidate the active chain or abort a flight before commit. */
+  review() {
+    const { identity, ...state } = this.#readState();
+    const reviewRevision = createHash("sha256").update(this.#incarnation).update(identity).digest("hex");
+    return { ...state, reviewRevision };
+  }
+
   configuredModels(): { models: readonly ModelRouteRef[] | undefined; revision: bigint } {
     const stored = this.#store.findSetting<unknown>("service", "orchestrator", AUXILIARY_TEXT_SETTING_KEY);
     return { models: stored === undefined ? [] : readModels(stored.value)?.models, revision: stored?.revision ?? 0n };
@@ -153,7 +161,25 @@ export class AuxiliaryTextRouting {
     return plan.revision === state.revision && plan.runtimeRevision === state.runtimeRevision;
   }
 
-  async run(plan: AuxiliaryTextPlan, input: AuxiliaryTextRunOptions): Promise<AuxiliaryTextRunResult> {
+  /** Exercise only the approved option. No task text, caller prompt, fallback or returned model content. */
+  async testConnection(plan: AuxiliaryTextPlan, model: ModelRouteRef, stillCurrent: () => boolean, signal?: AbortSignal) {
+    const result = await this.#run(plan, {
+      system: "Write a short plain-text title on a single line. Return just the title.",
+      user: "A successful connection test for an auxiliary model.",
+      maxTokens: 32, timeoutMs: 12_000, totalTimeoutMs: 12_000, stopOnUnknownOutcome: true, stillCurrent, signal,
+      validate: raw => {
+        const title = raw.trim();
+        return title.length && title.length <= 256 && !/[\r\n\u0000-\u001f]/u.test(title) ? "ok" : undefined;
+      }
+    }, copyRoute(model));
+    return result.status;
+  }
+
+  run(plan: AuxiliaryTextPlan, input: AuxiliaryTextRunOptions): Promise<AuxiliaryTextRunResult> {
+    return this.#run(plan, input);
+  }
+
+  async #run(plan: AuxiliaryTextPlan, input: AuxiliaryTextRunOptions, test?: ModelRouteRef): Promise<AuxiliaryTextRunResult> {
     const stopped = (): AuxiliaryTextRunResult | undefined => {
       if (input.signal?.aborted || this.#disposed) return { status: "cancelled" };
       if (!this.isCurrent(plan) || input.stillCurrent?.() === false) return { status: "stale" };
@@ -161,7 +187,7 @@ export class AuxiliaryTextRouting {
     };
     const initial = stopped();
     if (initial !== undefined) return initial;
-    if (!this.snapshot().available || plan.models.length === 0) return { status: "unavailable" };
+    if (!test && (!this.snapshot().available || plan.models.length === 0)) return { status: "unavailable" };
     if (!Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1_000 || input.timeoutMs > 5 * 60_000) {
       throw new RangeError("Auxiliary text inference timeout is invalid.");
     }
@@ -174,7 +200,7 @@ export class AuxiliaryTextRouting {
     const signal = AbortSignal.any([owner.signal, deadline, ...(input.signal === undefined ? [] : [input.signal])]);
     let attempted = false;
     try {
-      for (const reference of plan.models) {
+      for (const reference of test ? [test] : plan.models) {
         const before = stopped();
         if (before !== undefined) return before;
         if (deadline.aborted) break;

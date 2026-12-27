@@ -71,7 +71,7 @@ export const INDEPENDENT_CONTROLS: readonly Control[] = [
     "子代理 子任务 智能调配 subagent routing", "Settings > Personalization", settings("subagent-models")),
   surface("models.auxiliary", "models", "Auxiliary models",
     "Choose primary and backup text models for supporting features.",
-    "辅助模型 备用模型 auxiliary", "Settings > Personalization"),
+    "辅助模型 备用模型 auxiliary", "Settings > Personalization", settings("auxiliary-models")),
   surface("models.configuration", "models", "Providers and credentials",
     "Connect a provider or change an enabled model. Enter secrets only through the protected credentials form.",
     "供应商配置 密钥 凭据 连接 型号 模型配置 provider credentials api", "Settings > Providers"),

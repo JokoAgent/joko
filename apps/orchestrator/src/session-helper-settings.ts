@@ -20,9 +20,12 @@ import { captureNodeToggle, commitNodeToggle, isNodeToggle, NODE_TOGGLE_DEFAULTS
 import type { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 import { checkMemoryPatch, commitHelperMemory, readMemoryPreferences, type MemorySettingsProjection } from "./session-helper-memory-settings.js";
 import { hasSubagentSettings, planSubagentChange, readSubagentPreferences, subagentPatch, type HelperSubagents } from "./session-helper-subagents.js";
+import { auxiliaryOptions, auxiliaryPatch, planAuxiliaryChange, readAuxiliaryPreferences, testAndCommitAuxiliary } from "./session-helper-auxiliary.js";
+import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  "auxiliary-models": auxiliaryPatch,
   "subagent-models": subagentPatch,
   memory: z.strictObject({ maker: z.boolean(), claudeCode: z.boolean(), codex: z.boolean() }).partial(),
   "codex-compaction": toggle,
@@ -43,6 +46,9 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  "auxiliary-models": { title: "Auxiliary models", zh: "辅助模型",
+    effect: "Choose up to three option IDs in order. Saving sends each selected provider a short connection test with fixed text. Charges may apply. An empty list restores automatic routing without a test.",
+    zhEffect: "按顺序选择最多三个选项 ID。保存会向每个所选供应商发送一条固定文本的连接测试，可能产生费用。空列表恢复自动选择，不发测试请求。", defaults: { models: [] } },
   "subagent-models": { title: "Subagent models", zh: "子代理模型",
     effect: "Choose a local Claude Code model and provider from list_available_models for new sessions. The parent keeps its own credentials. Clear the model with null. Codex adopts smart routing when idle.",
     zhEffect: "从 list_available_models 选择本机 Claude Code 模型和来源供新会话使用，仍由父任务提供凭据。将模型设为 null 可清除。Codex 空闲后应用智能调配。", defaults: undefined },
@@ -87,12 +93,17 @@ const entries = {
 const section = z.enum(Object.keys(entries) as Section[]);
 const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
 const policyRevision = z.string().regex(/^[a-f0-9]{64}$/u);
-const read = z.strictObject({ section });
+const read = z.discriminatedUnion("section", [
+  z.strictObject({ section: section.exclude(["auxiliary-models"]) }),
+  z.strictObject({ section: z.literal("auxiliary-models"), cursor: z.string().regex(/^[a-f0-9]{64}\.\d{1,8}$/u).optional() })
+]);
+const reviewedSections = ["builtinTools", "memory", "subagent-models", "auxiliary-models"] as const;
 const reset = z.discriminatedUnion("section", [
-  z.strictObject({ section: section.exclude(["builtinTools", "memory", "subagent-models"]), expectedRevision: revision }),
-  z.strictObject({ section: z.enum(["builtinTools", "memory", "subagent-models"]), expectedRevision: policyRevision })
+  z.strictObject({ section: section.exclude(reviewedSections), expectedRevision: revision }),
+  z.strictObject({ section: z.enum(reviewedSections), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("auxiliary-models"), expectedRevision: policyRevision, patch: auxiliaryPatch }),
   z.strictObject({ section: z.literal("subagent-models"), expectedRevision: policyRevision, patch: subagentPatch }),
   z.strictObject({ section: z.literal("memory"), expectedRevision: policyRevision, patch: patches.memory }),
   z.strictObject({ section: z.literal("codex-compaction"), expectedRevision: revision, patch: toggle }),
@@ -119,13 +130,14 @@ const tool = (name: string, description: string, input: z.ZodType, readOnly: boo
 export const HELPER_SETTINGS_TOOLS = [
   tool("get_settings_link", "Omit page to list settings pages. Provide one page and an optional public search query. Show the returned Markdown unchanged. The link opens settings only after a click. It cannot change settings, authorize access or complete a sign-in.", navigate, true),
   tool("list_app_settings", "Find settings managed by this task's original node. Client preferences stay on their original device.", search, true),
-  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision.", read, true),
+  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision. For auxiliary-models, continue with nextCursor as cursor to read additional options.", read, true),
   tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", update, false),
   tool("reset_app_settings", "Reset one section only, using the expectedRevision from get_app_settings. Each reset needs approval from the original device.", reset, false)
 ];
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  auxiliary?: () => AuxiliaryTextRouting | undefined;
   subagents?: () => HelperSubagents | undefined;
   memory?: () => MemorySettingsProjection;
   toolPolicies?: () => ToolPolicySettingsRepository;
@@ -162,10 +174,12 @@ function parseChange(name: string, args: unknown): Change {
 
 export class SessionHelperSettings {
   readonly #pending = new Set<string>();
+  #auxiliaryReview = 0;
 
   constructor(private readonly services: Services) {}
 
   available(id: string): boolean {
+    if (id === "auxiliary-models") return !!this.services.auxiliary?.();
     if (id === "subagent-models") return hasSubagentSettings(this.services.subagents?.());
     if (id === "memory") return !!this.services.memory;
     if (id === "builtinTools") return !!Object.keys(this.services.toolPolicies?.().builtinDefaults().defaults ?? {}).length;
@@ -203,6 +217,7 @@ export class SessionHelperSettings {
 
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (id === "auxiliary-models") return readAuxiliaryPreferences(this.services.auxiliary?.());
     if (id === "subagent-models") return readSubagentPreferences(this.services.store, this.services.subagents?.());
     if (id === "memory") return this.#memory();
     if (id === "builtinTools") {
@@ -238,7 +253,8 @@ export class SessionHelperSettings {
     return { value: current.value, overrides: current.overrides, revision: String(current.revision) };
   }
 
-  async #read(id: Section, owner: Owner) {
+  async #read(input: z.infer<typeof read>, owner: Owner) {
+    const id = input.section;
     const snapshot = this.#snapshot(id);
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
@@ -246,11 +262,18 @@ export class SessionHelperSettings {
     const shape = id === "builtinTools" || id === "memory" || id === "subagent-models"
       ? z.strictObject(Object.fromEntries(Object.entries(patches[id].shape).filter(([key]) => Object.hasOwn(snapshot.value, key)))) : patches[id];
     return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(shape),
+      ...(input.section === "auxiliary-models" && auxiliaryOptions(this.services.auxiliary!()!, input.cursor)),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
-  #commit(change: Change, piPatch?: PiSettingsPatch, approvedSubagentModel?: ReturnType<typeof planSubagentChange>["next"]) {
+  #commit(change: Change, piPatch?: PiSettingsPatch, approvedSubagentModel?: ReturnType<typeof planSubagentChange>["next"],
+    auxiliary?: ReturnType<typeof planAuxiliaryChange>) {
     const { governance } = this.services;
+    if (change.section === "auxiliary-models") {
+      if (!auxiliary) throw changed();
+      auxiliary.commit();
+      return;
+    }
     if (change.section === "subagent-models") {
       const current = planSubagentChange(this.services.store, this.services.subagents?.(), change.patch);
       if (JSON.stringify(current.next) !== JSON.stringify(approvedSubagentModel)) throw changed();
@@ -329,7 +352,7 @@ export class SessionHelperSettings {
       return { sections: section.options.filter(id => this.available(id))
         .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id, owner.canUpdate)) };
     }
-    if (name === "get_app_settings") return this.#read(parse(read, args).section, owner);
+    if (name === "get_app_settings") return this.#read(parse(read, args), owner);
     if (!owner.canUpdate) throw denied();
     const change = parseChange(name, args);
     const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
@@ -345,6 +368,7 @@ export class SessionHelperSettings {
       let approved = false;
       let project: ReturnType<typeof commitHelperMemory> | undefined;
       let approvedSubagentModel: ReturnType<typeof planSubagentChange>["next"] | undefined;
+      let auxiliary: ReturnType<typeof planAuxiliaryChange> | undefined;
       const target = isNodeToggle(change.section) ? captureNodeToggle(this.services, change.section) : undefined;
       const pi = change.section === "piCompaction" ? this.#pi() : undefined;
       const piPatch = pi && change.section === "piCompaction" ? create(PiSettingsPatchSchema, {
@@ -362,7 +386,8 @@ export class SessionHelperSettings {
         if (change.section === "subagent-models") {
           approvedSubagentModel = planSubagentChange(store, this.services.subagents?.(), change.patch).next;
         }
-        const next = approvedSubagentModel ?? (change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section));
+        if (change.section === "auxiliary-models") auxiliary = planAuxiliaryChange(this.services.auxiliary?.(), change.patch);
+        const next = auxiliary?.proposed ?? approvedSubagentModel ?? (change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section));
         if (change.section === "collaboration" && change.patch) {
           const limits = { ...this.services.governance.collaboration(), ...change.patch };
           if (limits.workerSoftLimit > limits.workerHardLimit) throw invalid();
@@ -373,22 +398,34 @@ export class SessionHelperSettings {
           title: change.patch ? (zh ? "修改这台电脑的设置？" : "Change settings on this computer?")
             : (zh ? "恢复这台电脑的默认设置？" : "Restore defaults on this computer?"),
           summary: [zh ? spec.zh : spec.title, zh ? spec.zhEffect : spec.effect,
-            (zh ? "当前值 " : "Current ") + JSON.stringify(before.value),
+            (zh ? "当前值 " : "Current ") + JSON.stringify(auxiliary?.current ?? before.value),
             (zh ? "新值 " : "Proposed ") + JSON.stringify(next)].join("\n")
         }, signal);
       }
       assertCurrent();
-      const execution = store.runAuthorizedOperation(connection.id, connection.authKeyDigest, { id, kind: name, body }, () => {
+      const operation = { id, kind: name, body };
+      const commit = () => {
         assertCurrent();
         if (!approved) return { approved: false as const };
         if (pi && !pi.isCurrent() || target && !target.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
-        project = this.#commit(change, piPatch, approvedSubagentModel);
+        project = this.#commit(change, piPatch, approvedSubagentModel, auxiliary);
         return { approved: true as const, ...this.#snapshot(change.section) };
-      });
+      };
+      const execution = approved && auxiliary && auxiliary.proposed.length
+        ? await testAndCommitAuxiliary(store, connection, operation, async () => {
+          const review = ++this.#auxiliaryReview;
+          await auxiliary.test(() => {
+            assertCurrent();
+            store.authorizeConnection(connection.id, connection.authKeyDigest);
+            if (review !== this.#auxiliaryReview || signal?.aborted) throw changed();
+          }, signal);
+        }, commit)
+        : store.runAuthorizedOperation(connection.id, connection.authKeyDigest, operation, commit);
       const saved = execution.value;
       if (!saved.approved) throw denied();
       let liveProjection: "applied" | "partial" | "deferred" | undefined;
       if (!execution.replayed) {
+        auxiliary?.invalidate();
         if (project) liveProjection = await project(assertCurrent);
         if (target?.apply) {
           liveProjection = await target.apply(() => {

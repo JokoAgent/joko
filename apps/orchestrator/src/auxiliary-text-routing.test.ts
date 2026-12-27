@@ -6,6 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUXILIARY_TEXT_SETTING_KEY, AuxiliaryTextRouting, type AuxiliaryTextRunOptions } from "./auxiliary-text-routing.js";
 import { writeBackendModelAccess } from "./backend-model-access.js";
 import { createModelRouteCatalog, requestManagedTextInference, type ModelRouteRef, type ManagedTextInferenceInput } from "./personalization-inference.js";
+import { ConnectionManager } from "./connection-manager.js";
+import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
+import { SessionHelperSettings } from "./session-helper-settings.js";
+import type { SessionHost } from "./session-host.js";
 
 const resources: { store: OperationalStore; routing: AuxiliaryTextRouting }[] = [];
 afterEach(() => {
@@ -14,6 +18,87 @@ afterEach(() => {
 });
 
 describe("AuxiliaryTextRouting", () => {
+  it("tests each approved choice once in order with fixed text, stores no provider response, and resets without an inference", async () => {
+    const f = await reviewedSettings();
+    const { call, routing, infer, approve, request } = f;
+    const before = routing.capture();
+    const update = request("d", "b", "c");
+    for (const patch of [{ models: [f.ids.a, f.ids.a] }, { models: [f.ids.a, f.ids.b, f.ids.c, f.ids.d] },
+      { models: ["aux-" + "0".repeat(64)] }, { models: [f.ids.a], prompt: "custom" }]) {
+      await expect(call("update_app_settings", { ...update, patch })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(false);
+    await expect(call("update_app_settings", update, 1)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(infer).not.toHaveBeenCalled();
+    infer.mockResolvedValue("A private response for testing");
+    for (const replayed of [false, true]) {
+      const saved = await call("update_app_settings", update, 2);
+      expect(saved).toMatchObject({ replayed, value: update.patch });
+      expect(JSON.stringify(saved)).not.toMatch(/private response|generation|provider\.invalid/u);
+    }
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(approve.mock.calls.at(-1)?.[0].summary).toMatch(/Charges may apply.*model-d.*model-b.*model-c/su);
+    expect(infer.mock.calls.map(([input]) => input.route.modelId)).toEqual(["model-d", "model-b", "model-c"]);
+    for (const [input] of infer.mock.calls) {
+      expect(input).toMatchObject({ stopOnUnknownOutcome: true, maxTokens: 32, user: "A successful connection test for an auxiliary model." });
+      expect(input.timeoutMs).toBeLessThanOrEqual(12_000);
+    }
+    expect(routing.isCurrent(before)).toBe(false);
+    expect(routing.capture().models).toEqual([ref("d"), ref("b"), ref("c")]);
+    const { section, expectedRevision } = request();
+    await expect(call("reset_app_settings", { section, expectedRevision }, 3)).resolves.toMatchObject({ value: { models: [] } });
+    expect(routing.snapshot().models).toEqual([]);
+    expect(infer).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["declined", "uncertain", "source", "revoke", "newer"] as const)(
+    "keeps the previous chain and never redispatches a failed auxiliary connection test at %s", async boundary => {
+      const f = await reviewedSettings();
+      const { routing, store, call, infer, connection, request } = f;
+      store.transaction(() => routing.replace([ref("c")], 0n));
+      const body = request("a", "b", "d");
+      infer.mockImplementationOnce(async input => {
+        expect(input.route.modelId).toBe("model-a");
+        if (boundary === "source") f.fixture.credentialGeneration++;
+        if (boundary === "revoke") store.revokeConnection(connection.id);
+        if (boundary === "newer") store.transaction(() => routing.replace([ref("d")], routing.snapshot().revision));
+        if (boundary === "uncertain") return requestManagedTextInference({ ...input,
+          fetch: vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error("lost headers")) });
+        return "valid";
+      });
+      infer.mockResolvedValueOnce("invalid\nmultiline");
+      if (boundary === "uncertain") await expect(call("update_app_settings", body, 1)).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN" });
+      else await expect(call("update_app_settings", body, 1)).rejects.toThrow();
+      await expect(call("update_app_settings", body, 1)).rejects.toThrow();
+      expect(infer).toHaveBeenCalledTimes(boundary === "declined" ? 2 : 1);
+      expect(routing.snapshot().models).toEqual([ref(boundary === "newer" ? "d" : "c")]);
+      expect(store.findOperation("helper-settings-" + "1".padStart(64, "0"))).toMatchObject({ status: "failed" });
+    });
+
+  it("paginates safe options only and rechecks access during review, even if a disabled route has already returned", async () => {
+    const f = await reviewedSettings();
+    const { store, approve, call, request, infer } = f;
+    const old = store.getBackend("backend-a").descriptor;
+    store.upsertBackend({ ...old, models: [...old.models,
+      ...Array.from({ length: 44 }, (_, i) => ({ ...old.models[0]!, modelId: "extra-" + i })),
+      { ...old.models[0]!, modelId: "https://private.example" }] });
+    const { section } = request();
+    const first = await call("get_app_settings", { section }) as { nextCursor: string; options: unknown[] };
+    expect(first.options).toHaveLength(32);
+    const next = await call("get_app_settings", { section, cursor: first.nextCursor }) as { options: unknown[] };
+    expect(next.options).toHaveLength(16);
+    expect(JSON.stringify([first, next])).not.toMatch(/generation|https:|private\.example/u);
+    approve.mockImplementationOnce(async () => {
+      for (const enabled of [false, true]) writeBackendModelAccess(store, "backend-a",
+        create(BackendModelAccessUpdateSchema, { providerId: "provider-a", enabled }));
+      return true;
+    });
+    await expect(call("update_app_settings", request("b"), 2)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(call("get_app_settings", { section, cursor: first.nextCursor })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(infer).not.toHaveBeenCalled();
+  });
+
   it("bounds automatic work planning to eight seconds with five seconds for the first candidate and only the remaining fallback budget", async () => {
     const { routing, infer } = setup(); let now = 1_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -199,6 +284,26 @@ describe("AuxiliaryTextRouting", () => {
     });
   });
 });
+
+async function reviewedSettings() {
+  const fixture = setup(), { store, routing } = fixture;
+  const connections = new ConnectionManager(store);
+  const challenge = connections.issuePairing("owner", { id: "owner", defaultName: "Owner", kind: "web" });
+  const { connection } = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "owner" });
+  const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+  const service = new SessionHelperSettings({ store, approve, locale: () => "en", archive: () => undefined, auxiliary: () => routing,
+    governance: new RuntimeGovernanceSettingsRepository({ store, now: Date.now }), applyPriority: async () => {} });
+  const call = (name: string, args: Record<string, unknown>, index = 0) => service.call(name, args, {
+    sessionId: "task", targetId: "private-target", generation: 1, inputQueueItem: { id: "queue", runId: "run", attemptId: "attempt" },
+    requestIdentity: index.toString(16).padStart(64, "0"), effectIdentity: index.toString(16).padStart(64, "a")
+  }, { connection, canUpdate: true, assertCurrent: () => {} });
+  const section = "auxiliary-models";
+  const { options } = await call("get_app_settings", { section }) as { options: { id: string; modelId: string }[] };
+  const ids = Object.fromEntries(options.map(row => [row.modelId.slice(6), row.id]));
+  const request = (...models: string[]) => ({ section, expectedRevision: routing.review().reviewRevision,
+    patch: { models: models.map(key => ids[key]) } });
+  return { ...fixture, fixture, approve, connection, request, call, ids };
+}
 
 function setup() {
   const store = new OperationalStore(":memory:");

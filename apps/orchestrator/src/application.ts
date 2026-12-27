@@ -1568,6 +1568,7 @@ export async function createOrchestratorApplication(
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       toolPolicies: () => toolPolicies,
       codex: codexCompactionOwner,
+      auxiliary: () => auxiliaryTextForMemory,
       subagents: () => helperRefreshSmartRouting && ({
         owner: subagentModels, ...helperNativeBackends(), providerGeneration: providers.generation,
         localModels: () => sessionHostForHelperTools && localHelperModels({
