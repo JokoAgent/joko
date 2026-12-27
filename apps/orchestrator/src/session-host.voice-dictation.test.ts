@@ -201,6 +201,31 @@ describe("voiceDictation input source provenance", () => {
     expect(adapter.receivedPrompts[3]?.text).not.toContain(VOICE_DICTATION_INPUT_NOTE);
   });
 
+  it("binds dictated input replay to its original device and source without repeating the wire note", async () => {
+    const { adapter, store, host, connection, sessionId } = await createVoiceDictationFixture();
+    const phone = store.createConnection({
+      id: "phone-connection", deviceId: "phone-one", name: "Test device", authKeyDigest: "phone-digest",
+      device: { kind: "mobile", platform: "ios", defaultName: "Test device" }
+    });
+    const request = {
+      operationId: "dictated-from-phone", connection: phone, sessionId,
+      prompt: { text: "Send the draft", images: [], files: [], mentions: [], disposition: "prompt", voiceDictation: true } as const
+    };
+    const original = host.enqueueInput(request);
+    expect(store.findOperation(request.operationId)?.connectionId).toBe(phone.id);
+    expect(store.getQueueItem(original.value.queueItemId).body.voiceDictation).toBe(true);
+    expect(host.enqueueInput(request)).toMatchObject({ replayed: true, value: original.value });
+    expect(() => host.enqueueInput({ ...request, connection })).toThrow();
+    const { voiceDictation: _dictation, ...typed } = request.prompt;
+    expect(() => host.enqueueInput({ ...request, prompt: typed })).toThrow();
+    await vi.waitFor(() => expect(store.listRuns({ sessionId })[0]?.descriptor.state).toBe("completed"));
+    expect(host.enqueueInput(request)).toMatchObject({ replayed: true, value: original.value });
+    expect(adapter.receivedPrompts).toEqual([{
+      text: `${VOICE_DICTATION_INPUT_NOTE}\n\n${request.prompt.text}`, disposition: "prompt", voiceDictation: undefined
+    }]);
+    expect(store.listRuns({ sessionId })).toHaveLength(1);
+  });
+
   it("applies VOICE_DICTATION_INPUT_NOTE per queued item across edits and sibling typed items", async () => {
     const { adapter, store, host, connection, sessionId } = await createVoiceDictationFixture();
     let releaseFirst!: () => void;
