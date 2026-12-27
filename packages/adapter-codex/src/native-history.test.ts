@@ -31,6 +31,16 @@ describe("Codex native history projection", () => {
       expect(item).toEqual(before);
     });
 
+  it("preserves the original import tool JSON as text on completion and reopen", () => {
+    const text = JSON.stringify([{ id: "original", name: "Local analyst", kind: "hermes" }]);
+    const item: NativeThreadItem = { id: "source-list", type: "mcpToolCall", server: "joko_import_123456789abc",
+      tool: "import_agent", status: "completed", arguments: { operation: "sources" }, result: { content: [{ type: "text", text }] } };
+    const live = new CodexEventTranslator().translate("item/completed", { threadId: "thread", turnId: "turn", item }, createTranslatorState("thread"));
+    const history = projectCodexNativeHistory({ id: "thread", turns: [{ id: "turn", status: "completed", items: [item] }] }, { maximumEvents: 10 });
+    expect(live).toEqual([{ type: "tool_result", name: "joko_import_123456789abc/import_agent", callId: "source-list", output: text, isError: false }]);
+    expect(history.events.find(event => event.projectionKind === "tool_result")?.payload).toEqual(live[0]);
+  });
+
   it("keeps binary MCP parts out of text on completion and reopen while retaining the original response", () => {
     const item: NativeThreadItem = { id: "capture", type: "mcpToolCall", server: "records", tool: "capture", status: "completed",
       result: { content: [{ type: "image", data: "private-image" }, { type: "text", text: "Captured." },

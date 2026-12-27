@@ -168,14 +168,13 @@ async function exerciseAgentImport(backendId: "pi" | "claude-code" | "codex"): P
       const event = store.listEvents({ sessionId: taskId }).find(item => item.runId === runId && item.payload.type === "tool_result"
         && (codex ? /^joko_[^/]+\/import_agent$/u.test(item.payload.name) : item.payload.name === toolName));
       if (event?.payload.type !== "tool_result") throw new Error(`The native import result is absent. ${diagnostics()}`);
-      if (codex) {
-        if (event.payload.isError && !event.payload.output.startsWith("{")) {
-          return event.payload;
-        }
-        const response = JSON.parse(event.payload.output) as { content?: readonly { type: string; text?: string }[] };
-        const output = response.content?.find(part => part.type === "text")?.text;
-        if (output === undefined) throw new Error("Codex did not return the original MCP text result.");
-        return { ...event.payload, output };
+      // The native translator already projects the original MCP text. A second
+      // unwrap would mistake the import tool's JSON for a protocol envelope.
+      expect(event.payload.output.trim()).not.toBe("");
+      if (codex && !event.payload.isError) {
+        const receipt: unknown = JSON.parse(event.payload.output);
+        if (args.operation === "sources") expect(Array.isArray(receipt)).toBe(true);
+        else expect(receipt).toEqual(expect.objectContaining({ requestId: expect.any(String) }));
       }
       return event.payload;
     };
