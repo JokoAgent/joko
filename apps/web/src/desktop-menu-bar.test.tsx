@@ -182,18 +182,54 @@ it("projects only allowed plugin accounts from their own devices and keeps the o
 
 async function projectPluginWindows(windows: Array<{
   label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: ReturnType<typeof timestampFromMs>;
-}>) {
-  const base = source(), providers = [{ ...provider,
+}>, engine?: string, remote = false) {
+  const base = source(remote, engine), providers = [{ ...provider,
     capabilities: new Set([capabilityNames.providerEngineAccountUsage, capabilityNames.providerEngineAccounts]) }];
   const node = { ...base, snapshot: { ...base.snapshot, providers } };
   const read = async () => create(PluginEngineAccountPoolSchema, { backendId: provider.backendId, providerId: provider.id,
     accounts: [{ id: "original", original: true, quota: { windows } }] });
-  const pluginQuotas = await readDesktopPluginQuotas({ read }, providers, false, false, new AbortController().signal, () => {});
+  const pluginQuotas = await readDesktopPluginQuotas({ read }, providers, false, remote, new AbortController().signal, () => {});
   const { view } = await projectDesktopMenuBar({ sources: [node], settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now,
     readings: new Map([[desktopMenuBarSourceKey(node), { value: { ...usage(), pluginQuotas } }]]) });
   const cell = view.sources[0]!;
   return { cell, detail: view.details[cell.id]!, lowest: view.statusTextByMode.lowest };
 }
+
+it.each([false, true])("orders only the short and weekly slots on Antigravity account details (remote=%s)", async remote => {
+  const resetsAt = timestampFromMs(now + 3_600_000);
+  const windows = [
+    { label: "Blue • Weekly", remainingPercent: 41, resetsAt },
+    { label: "Other", remainingPercent: 84, windowMinutes: 361, resetsAt },
+    { label: "Green · 5h", remainingPercent: 8, resetsAt },
+    { label: "Day", remainingPercent: 90, windowMinutes: 1440, resetsAt },
+    { label: "Cycle", remainingPercent: 50, windowMinutes: 8 * 1440, resetsAt },
+    { label: "Burst", remainingPercent: 10, windowMinutes: 360, resetsAt }
+  ];
+  const ordered = await projectPluginWindows(windows, "Antigravity", remote);
+  expect(ordered.detail.legend.map(row => row.label)).toEqual([
+    "Green · 5h 8%", "Other 84%", "Burst 10%", "Day 90%", "Blue • Weekly 41%", "Cycle 50%"
+  ]);
+  expect(ordered.detail.rings.map(ring => Math.round(ring.fraction * 100))).toEqual([8, 84, 10, 90, 41, 50]);
+  expect(ordered.detail.facts[0]?.label).toContain("Green · 5h");
+  expect(ordered.cell.value).toBe("41");
+  expect(ordered.detail.bigCaption).toBe("Blue • Weekly left");
+  const original = await projectPluginWindows(windows, "Not Antigravity", remote);
+  expect(original.detail.legend.map(row => row.label)).toEqual(windows.map(row => row.label + " " + row.remainingPercent + "%"));
+  expect(original.lowest).toBe(ordered.lowest);
+  expect(ordered.detail.action.kind).toBe("open-app");
+});
+
+it("uses explicit periods ahead of names in detail slots and never invents them for unknown windows", async () => {
+  const rows = [
+    { label: "Pool | 5h", remainingPercent: 73, windowMinutes: 8640 },
+    { label: "Quota", remainingPercent: 60 },
+    { label: "Pool | weekly", remainingPercent: 12, windowMinutes: 300 }
+  ];
+  const { detail } = await projectPluginWindows(rows, "Antigravity");
+  expect(detail.legend.map(item => item.label)).toEqual(["Pool | weekly 12%", "Quota 60%", "Pool | 5h 73%"]);
+  const only = await projectPluginWindows(rows.slice(0, 2), "Antigravity");
+  expect(only.detail.legend.map(item => item.label)).toEqual(["Pool | 5h 73%", "Quota 60%"]);
+});
 
 it("uses the plugin's reported window duration before its label, without inventing unknown periods", async () => {
   const cycle = { label: "Cycle", windowMinutes: 10_080, remainingPercent: 82, resetsAt: timestampFromMs(now + 3 * 86_400_000) };

@@ -55,6 +55,8 @@ export interface MenubarSubscriptionInput {
   account: string | null;
   /** Projection-only identity for grouping accounts on one device and Provider. Never rendered or used as an action. */
   accountPool?: string;
+  /** Display only. The raw engine identity never leaves the authorized source projection. */
+  shortWindowsFirst?: boolean;
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
@@ -255,17 +257,37 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   return state;
 }
 
+function periodMinutes(window: MenubarWindowInput): number | undefined {
+  if (window.windowMinutes > 0) return window.windowMinutes;
+  if (window.kind !== 'custom') return;
+  // A legacy label can identify a period for comparison, never a pace or a reset time.
+  const label = window.label?.trim().split(/\s+[·•|]\s+/u).at(-1)?.trim() ?? '';
+  if (/^(?:hourly|hour|每小时|每小時)$/iu.test(label)) return 60;
+  if (/^(?:weekly|week|周限|本周|每周|週限|本週|每週)$/iu.test(label)) return 10080;
+  const match = /^(\d{1,6})\s*(m|min|mins|minutes?|分|分钟|分鐘|h|hrs?|hours?|时|時|小时|小時|days?|d|日|天|w|wk|weeks?|周|週)$/iu.exec(label);
+  if (!match || Number(match[1]) < 1) return;
+  const unit = match[2]!;
+  const scale = /^(?:w|周|週)/iu.test(unit) ? 10080 : /^(?:d|日|天)/iu.test(unit) ? 1440 : /^(?:h|小|时|時)/iu.test(unit) ? 60 : 1;
+  return Number(match[1]) * scale;
+}
+
 function shortWindow({ window }: WindowState): boolean {
-  if (window.kind === 'session') return true;
-  if (window.windowMinutes > 0) return window.windowMinutes <= 360;
-  if (window.kind !== 'custom') return false;
-  // Older plugin readings can name a period without reporting a duration. Do not invent a pace for them.
-  const period = window.label?.split(' · ').at(-1)?.trim() ?? '';
-  if (/^(?:hourly|hour|每小时|每小時)$/iu.test(period)) return true;
-  const match = /^(\d{1,6})\s*(m|min|mins|minutes?|分|分钟|分鐘|h|hrs?|hours?|时|時|小时|小時)$/iu.exec(period);
-  if (!match) return false;
-  const count = Number(match[1]);
-  return count > 0 && count <= (/^(?:m|分)/iu.test(match[2]!) ? 360 : 6);
+  return window.kind === 'session' || (window.kind === 'custom' && (periodMinutes(window) ?? Infinity) <= 360);
+}
+
+function weeklyWindow({ window }: WindowState): boolean {
+  if (window.kind === 'week') return true;
+  const minutes = periodMinutes(window) ?? 0;
+  return window.kind === 'custom' && minutes >= 6 * 1440 && minutes <= 8 * 1440;
+}
+
+/** Change only the known period slots. The capacity and reset calculations keep their input order. */
+function shortPeriodsFirst(windows: WindowState[]): WindowState[] {
+  const short = windows.filter(shortWindow), weekly = windows.filter(weeklyWindow);
+  if (!short.length || !weekly.length) return windows;
+  const ordered = [...short, ...weekly];
+  let index = 0;
+  return windows.map(window => shortWindow(window) || weeklyWindow(window) ? ordered[index++]! : window);
 }
 
 function quotaPools(limits: WindowState[], plugin: boolean): WindowState[][] {
@@ -952,15 +974,16 @@ class Builder {
     const remaining = state.remaining;
     const level = levelOf(remaining);
     const colors = FAMILY_COLORS[source.family];
-    const multi = state.windows.length > 1;
+    const display = source.shortWindowsFirst ? shortPeriodsFirst(state.windows) : state.windows;
+    const multi = display.length > 1;
     const ringColor = levelColor(level) ?? colors[0]!;
     const rings = multi
-      ? state.windows.map((window, index) => ({
+      ? display.map((window, index) => ({
           fraction: clamp(window.remaining / 100, 0, 1),
           color: colors[index % colors.length]!,
         }))
       : [{ fraction: clamp(remaining / 100, 0, 1), color: ringColor }];
-    const limits = state.windows.filter((window) => window.window.kind !== 'scoped');
+    const limits = display.filter((window) => window.window.kind !== 'scoped');
     const refreshList = limits
       .filter((window) => window.window.resetsAtMs !== null)
       .map((window) => this.t('say.windowRefresh', { window: this.windowLabel(window.window), at: this.at(window.window.resetsAtMs!) }))
@@ -1006,7 +1029,7 @@ class Builder {
         sub: this.t('fact.timeLeft', { duration: this.duration(window.leftMs) }),
       });
     }
-    for (const window of state.windows.filter((entry) => entry.window.kind === 'scoped')) {
+    for (const window of display.filter((entry) => entry.window.kind === 'scoped')) {
       facts.push({
         label: this.windowLabel(window.window),
         value: this.t('fact.remainingPercent', { n: Math.round(window.remaining) }),
@@ -1060,7 +1083,7 @@ class Builder {
       bigCompact: multi,
       bigCaption: this.t('detail.windowLeft', { window: this.windowLabel(limit.window) }),
       legend: multi
-        ? state.windows.map((window, index) => ({
+        ? display.map((window, index) => ({
             label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,
             color: colors[index % colors.length]!,
           }))

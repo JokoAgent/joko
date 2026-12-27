@@ -213,6 +213,8 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           if (actionId) detailActions.set(id, { id: actionId, name: brand });
           sources.push({ ...account, id, kind: "subscription", family: "generic", logoSvg: MARK, providerId: actionId ?? id,
             accountPool, brand, windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
+            // Plugin Provider IDs are opaque and Provider names may be account aliases.
+            shortWindowsFirst: engine?.toLowerCase() === "antigravity",
             ...(remote ? { device: { id: source.profile.id, name: text(source.profile.name) } } : {}) });
         }
         continue;
