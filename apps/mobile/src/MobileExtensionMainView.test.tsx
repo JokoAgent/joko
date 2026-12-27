@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileExtensionMainView } from "./MobileExtensionMainView";
 import { create } from "@bufbuild/protobuf";
 import { base64Decode } from "@bufbuild/protobuf/wire";
-import { ExtensionDirectoryPickerPageSchema, ExtensionOAuthAuthorizationSchema } from "@joko/contracts";
+import { ExtensionDirectoryPickerPageSchema, ExtensionOAuthAuthorizationSchema, ExtensionTaskPageSchema } from "@joko/contracts";
 import type { MobileExtensionDirectoryPickerViewProps } from "./MobileExtensionDirectoryPickerView";
 import { decodeMobileLibraryMessage, encodeMobileLibraryMessage } from "./mobile-extension-library-bridge";
 import type { MobileExtensionLibrarySession } from "./mobile-extension-library-runtime";
@@ -47,7 +47,7 @@ beforeEach(() => {
 vi.mock("react-native", async () => {
   const React = await import("react");
   const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState,
-    onPress, disabled, numberOfLines: _numberOfLines, pointerEvents: _pointerEvents, ...props }: Record<string, unknown> & {
+    onPress, disabled, testID, numberOfLines: _numberOfLines, pointerEvents: _pointerEvents, ...props }: Record<string, unknown> & {
       children?: React.ReactNode;
       accessibilityLabel?: string;
       accessibilityRole?: string;
@@ -58,6 +58,7 @@ vi.mock("react-native", async () => {
       pointerEvents?: string;
     }) => React.createElement(tag, {
       ...props,
+      ...(typeof testID === "string" ? { testid: testID } : {}),
       ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
       ...(accessibilityRole ? { role: accessibilityRole } : {}),
       ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
@@ -100,7 +101,8 @@ const colors = {
 let container: HTMLDivElement;
 let root: Root;
 
-async function render(transport: MobileExtensionTransport, extension = fixtureExtension(), settings = false) {
+async function render(transport: MobileExtensionTransport, extension = fixtureExtension(), settings = false,
+  page?: Pick<Parameters<typeof MobileExtensionMainView>[0], "taskPage" | "onPageLoaded">) {
   if (!root) {
     container = document.createElement("div");
     document.body.append(container);
@@ -113,7 +115,8 @@ async function render(transport: MobileExtensionTransport, extension = fixtureEx
       locale: "en",
       onBack: vi.fn(),
       transport,
-      settings
+      settings,
+      ...page
     }));
   });
 }
@@ -131,6 +134,34 @@ afterEach(() => {
 });
 
 describe("MobileExtensionMainView", () => {
+  it("acknowledges a task page only from its loaded original document without exposing Library, Settings or a background lease", async () => {
+    const extension: MobileExtension = { ...fixtureExtension(), library: { schemaVersion: 1 }, supportsTaskPages: true,
+      permissions: ["extension-host-ui", "runtime-managed-tasks"].map(permissionId =>
+        ({ permissionId, label: permissionId, description: "", required: false, granted: true })) };
+    const taskPage = create(ExtensionTaskPageSchema, { pageId: "plugin-page-" + "f".repeat(64), pageRevision: { value: 1n },
+      extensionId: extension.extensionId, extensionRevision: { value: extension.revision }, title: "Task report", phase: "idle", unread: true });
+    const surface = { ...fixtureSurface(extension), purpose: "page" as const, pageId: taskPage.pageId };
+    const transport = { ...fixtureTransport(surface), openTaskPage: vi.fn(async () => surface) }, onPageLoaded = vi.fn();
+    await render(transport, extension, false, { taskPage, onPageLoaded });
+    expect(transport.openTaskPage).toHaveBeenCalledWith(extension, taskPage, expect.any(AbortSignal));
+    expect(transport.openMainView).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Task report");
+    const document = native.documents[0]!;
+    expect(native.web!.injectedJavaScript).not.toMatch(/library|settings/i);
+    const load = native.web!.onLoad as (event: { nativeEvent: { url: string } }) => void;
+    load({ nativeEvent: { url: document.source.uri } });
+    load({ nativeEvent: { url: "https://other.invalid/" } });
+    expect(onPageLoaded).not.toHaveBeenCalled();
+    load({ nativeEvent: { url: document.documentUrl } });
+    load({ nativeEvent: { url: document.documentUrl } });
+    expect(onPageLoaded).toHaveBeenCalledOnce();
+    await act(async () => { native.state = "background"; for (const listener of native.listeners) listener(native.state); });
+    expect(document.close).toHaveBeenCalledOnce();
+    expect(transport.closeMainView).toHaveBeenCalledWith(expect.objectContaining({ surfaceId: surface.surfaceId }));
+    load({ nativeEvent: { url: document.documentUrl } });
+    expect(onPageLoaded).toHaveBeenCalledOnce();
+  });
+
   it("opens the exact lease, hardens WebView navigation, probes before reload, and closes on leave", async () => {
     const extension = fixtureExtension();
     const surface = fixtureSurface(extension);

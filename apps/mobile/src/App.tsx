@@ -409,6 +409,7 @@ import { MobileConversationSearchSheet } from "./MobileConversationSearchSheet";
 import type { MobileConversationSearchHit } from "./mobile-conversation-search";
 import { MobilePartnerResourcesScreen } from "./MobilePartnerResourcesScreen";
 import { MobileExtensionsScreen } from "./MobileExtensionsScreen";
+import { useMobileExtensionTaskPages } from "./MobileExtensionTaskPages";
 import { MobileFilesToolbar } from "./MobileFilesToolbar";
 import { MobileFilesBrowser } from "./MobileFilesBrowser";
 import { mobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
@@ -1702,6 +1703,13 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   activeSearchScope.current = foreground ? searchScope : undefined;
   const [searchOptions, setSearchOptions] = useState<{ source: string; display: MobileHomeDisplayPreferences; open: boolean }>();
   const searchDisplay = searchOptions && searchOptions.source === searchScope ? searchOptions.display : DEFAULT_MOBILE_HOME_DISPLAY;
+  const pageCatalog = foreground && !taskInboxShown && !projectView && state.status === "connected" && state.taskSource?.kind !== "joined"
+    ? state.owner?.extensionCatalog : undefined;
+  const taskPages = useMobileExtensionTaskPages({ colors, locale, catalog: pageCatalog, profileScope: homeScopeKey,
+    transport: pageCatalog?.entries.some(entry => entry.hostUi?.supportsTaskPages && entry.enabled)
+      ? client.extensionCatalogTransport() : undefined,
+    search: normalizedSearch, sort: searchSort, display: normalizedSearch ? searchDisplay : display,
+    status: listStatusFilter, now: filterNow });
   const searchFilterCount = mobileHomeFilterCount(searchDisplay);
   const activityFilter = normalizedSearch ? searchDisplay.lastActivity : display.lastActivity;
   useEffect(() => {
@@ -2226,12 +2234,12 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           && listScroll.pendingOffset === 0 && Number.isFinite(offset) && offset >= 0) scrollOffsets.set(scrollKey, offset);
       }}
       scrollEventThrottle={16}
-      ListHeaderComponent={projectView === undefined && onPartners ? <MobileHomePartners roster={partnerRoster} groups={partnerGroupRoster} storage={mobilePlainStorage}
+      ListHeaderComponent={<>{projectView === undefined && onPartners ? <MobileHomePartners roster={partnerRoster} groups={partnerGroupRoster} storage={mobilePlainStorage}
         active={foreground} visible={statusFilter !== "archived"} query={search} colors={colors} locale={locale}
         display={normalizedSearch ? searchDisplay : display}
         snapshot={state.status === "connected" && !taskInboxShown ? state.owner : undefined} onVisibleTasks={onVisiblePartnerTasks}
         onOpenTask={state.status === "connected" && !taskInboxShown ? sessionId => navigate({ kind: "session", sessionId }) : undefined}
-        canCreate={!!client.partnerCreationTransport()} onOpen={entry => navigate({ kind: "page", action: () => onPartners(entry) })} /> : undefined}
+        canCreate={!!client.partnerCreationTransport()} onOpen={entry => navigate({ kind: "page", action: () => onPartners(entry) })} /> : undefined}{taskPages.header}</>}
       renderSectionHeader={({ section }) => {
         if (section.kind === "search" || (section.kind === "project" && projectView !== undefined)) return null;
         if (section.kind !== "project") return <Text style={[styles.listSectionTitle, { color: colors.muted }, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }]}>{section.title}</Text>;
@@ -2243,7 +2251,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         && section.data.length < section.items.length ? <Pressable accessibilityRole="button" onPress={() => openProjectView(section)} style={[styles.homeProjectFooter, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }]}>
           <Text style={[styles.label, { color: colors.accent }]}>{mobileMessage(locale, "home.projectViewAll", { count: section.items.length })}</Text>
         </Pressable> : null}
-      ListEmptyComponent={searchPending || nestedPartnerTasks?.length || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
+      ListEmptyComponent={taskPages.header || searchPending || nestedPartnerTasks?.length || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
         ? "home.empty.offline" : state.status !== "connected" ? "home.empty.reconnect" : normalizedSearch
           ? "home.empty.search" : projectView === undefined && hasMobileHomeDisplayFilters(display) ? "home.empty.filters"
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
@@ -2324,15 +2332,16 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       refreshing={state.status === "connecting"} onRefresh={() => void client.refresh()}
       onScrollBeginDrag={() => { listScroll.pendingOffset = 0; swipeRegistry.closeOpenRow(); }}
       contentContainerStyle={styles.list} />
+    {taskPages.modal}
     {searchAtBottom && projectView === undefined && searchRow}
-    {foreground && searchOptions?.open && searchOptions.source === searchScope && <MobileHomeDisplaySheet
+    {foreground && searchOptions?.open && searchOptions.source === searchScope && <MobileHomeDisplaySheet pagePlugins={taskPages.plugins}
       search state={state} display={searchDisplay} colors={colors} locale={locale}
       onClose={() => setSearchOptions(current => current === searchOptions ? { ...searchOptions, open: false } : current)}
       onChange={next => {
         if (activeSearchScope.current !== homeScopeKey || homeScopeKey !== mobileHomeSourceKey(client.state)) return;
         setSearchOptions(current => current === searchOptions ? { ...searchOptions, display: next } : current);
       }} />}
-    {displaySource === displayScope && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet
+    {displaySource === displayScope && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet pagePlugins={taskPages.plugins}
       state={state} display={display} colors={colors} locale={locale}
       onClose={() => setDisplaySource(undefined)}
       onChange={next => {
@@ -2477,7 +2486,8 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   </View>;
 }
 
-function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose }: ScreenProps & {
+function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose, pagePlugins }: ScreenProps & {
+  readonly pagePlugins: readonly (readonly [string, string])[];
   readonly display: MobileHomeDisplayPreferences;
   readonly search?: boolean;
   readonly onChange: (display: MobileHomeDisplayPreferences) => void;
@@ -2496,7 +2506,7 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
   }).sort((a, b) => a.name.localeCompare(b.name) || a.device.localeCompare(b.device));
   const selectedBackends = taskBackendIds(display.backendId);
   const pluginNames = new Map(state.owner?.extensionCatalog?.entries.map(item => [item.extensionId, item.name] as const));
-  const plugins = new Map<string, string>();
+  const plugins = new Map<string, string>(pagePlugins);
   for (const session of state.owner?.sessions ?? []) {
     const original = session.taskSource;
     if (session.hidden || session.derivationOrigin?.sideChat || !original?.installationId || !original.extensionId) continue;

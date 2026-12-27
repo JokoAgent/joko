@@ -14147,7 +14147,8 @@ function extensionSearchText(entry: NativeExtensionCatalogDescriptor): string {
 function mapExtensionTaskPage(page: ReturnType<NonNullable<ConnectServiceDependencies["extensionTaskPages"]>["update"]>) {
   return create(contract.ExtensionTaskPageSchema, { extensionId: page.extensionId, extensionRevision: toProtoRevision(page.extensionRevision.value),
     pageId: page.pageId, pageRevision: toProtoRevision(page.pageRevision.value), title: page.title, hoverText: page.hoverText,
-    preview: page.preview, phase: page.phase, unread: page.unread, archived: page.archived });
+    preview: page.preview, phase: page.phase, unread: page.unread, archived: page.archived,
+    installationId: page.installationId, updatedAt: toProtoTimestamp(page.updatedAt) });
 }
 function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor["hostUi"]>,
   permissions: NativeExtensionCatalogDescriptor["permissions"]): contract.ExtensionHostUiDescriptor | undefined {

@@ -1,4 +1,4 @@
-import { extensionIconUrl, validExtensionCategory } from "@joko/contracts";
+import { EXTENSION_HOST_UI_PERMISSION, extensionIconUrl, isExtensionTaskPageId, validExtensionCategory, type ExtensionTaskPage } from "@joko/contracts";
 import {
   ExtensionCatalogSource,
   ExtensionInstallState,
@@ -80,6 +80,7 @@ export interface MobileExtension {
   readonly description: string;
   readonly enabled: boolean;
   readonly sidebarSupported: boolean;
+  readonly supportsTaskPages?: true;
   readonly sidebarVisible: boolean;
   readonly mainView?: {
     readonly title?: string;
@@ -200,7 +201,8 @@ export interface MobileExtensionMainViewSurface {
   readonly title?: string;
   readonly icon?: NonNullable<MobileExtension["mainView"]>["icon"];
   readonly expiresAt: number;
-  readonly purpose?: "settings";
+  readonly purpose?: "settings" | "page";
+  readonly pageId?: string;
   readonly mobileSettings?: true;
   readonly hostLocale?: string;
 }
@@ -232,6 +234,9 @@ export type MobileExtensionUseResult =
   | { readonly kind: "task"; readonly sessionId: string };
 
 export interface MobileExtensionTransport {
+  listTaskPages?(signal: AbortSignal): Promise<readonly ExtensionTaskPage[]>;
+  openTaskPage?(extension: MobileExtension, page: ExtensionTaskPage, signal: AbortSignal): Promise<MobileExtensionMainViewSurface>;
+  updateTaskPage?(extension: MobileExtension, page: ExtensionTaskPage, change: "markRead" | boolean, signal: AbortSignal): Promise<ExtensionTaskPage>;
   openSettings?(expected: MobileExtension, signal: AbortSignal): Promise<MobileExtensionMainViewSurface>;
   callSettings?(surface: MobileExtensionMainViewSurface, call: import("@joko/contracts").ExtensionSettingsCall,
     host: import("./mobile-extension-settings").MobileExtensionSettingsHost, signal: AbortSignal): Promise<unknown>;
@@ -360,6 +365,37 @@ export function mobileExtensionMainViewReady(extension: MobileExtension | undefi
     && (extension.setup.state === "ready" || extension.setup.state === "notRequired");
 }
 
+export function validateMobileTaskPages(pages: readonly ExtensionTaskPage[]): readonly ExtensionTaskPage[] {
+  if (new Set(pages.map(page => page.pageId)).size !== pages.length || pages.some(page =>
+    !isExtensionTaskPageId(page.pageId) || !EXTENSION_ID.test(page.extensionId)
+    || !page.extensionRevision?.value || !page.pageRevision?.value || !page.title.trim() || page.title.length > 100
+    || page.hoverText.length > 500 || page.preview.length > 500
+    || page.installationId !== undefined && (!page.installationId.trim() || page.installationId.length > 256)
+    || page.updatedAt !== undefined && timestampMilliseconds(page.updatedAt) === undefined
+    || !["idle", "running", "needs-interaction", "completed", "error"].includes(page.phase))) invalid("Plugin task page");
+  return pages;
+}
+
+export function mobileExtensionTaskPageReady(extension: MobileExtension | undefined, page: ExtensionTaskPage):
+  extension is MobileExtension & { readonly owner: Extract<MobileExtensionOwner, { readonly kind: "resource" }> } {
+  return !!extension?.supportsTaskPages && extension.owner.kind === "resource" && extension.installed && extension.enabled
+    && (extension.installState === "installed" || extension.installState === "updateAvailable")
+    && extension.extensionId === page.extensionId && extension.revision === page.extensionRevision?.value
+    && (extension.setup.state === "ready" || extension.setup.state === "notRequired")
+    && extension.permissions.some(item => item.permissionId === EXTENSION_HOST_UI_PERMISSION && item.granted)
+    && extension.permissions.some(item => item.permissionId === "runtime-managed-tasks" && item.granted)
+    && !extension.permissions.some(item => item.required && !item.granted);
+}
+
+export function assertMobileExtensionTaskPageSurface(extension: MobileExtension, page: ExtensionTaskPage,
+  surface: MobileExtensionMainViewSurface) {
+  validateMobileTaskPages([page]);
+  if (page.archived || !mobileExtensionTaskPageReady(extension, page) || surface.purpose !== "page"
+    || surface.pageId !== page.pageId || surface.extensionId !== page.extensionId || surface.expiresAt <= Date.now()
+    || extension.owner.resourceId !== surface.owner.resourceId || extension.owner.discoveredRevision !== surface.owner.discoveredRevision
+    || extension.owner.resourceRevision !== surface.owner.resourceRevision) invalid("Plugin task page owner");
+}
+
 export function projectMobileExtensionMainViewSurface(
   value: ExtensionMainViewSurface,
   rawOrigin: string
@@ -378,6 +414,9 @@ export function projectMobileExtensionMainViewSurface(
   const backendGeneration = value.backendGeneration <= BigInt(Number.MAX_SAFE_INTEGER)
     ? Number(value.backendGeneration)
     : undefined;
+  if (value.taskSessionId !== undefined || value.hostUiContributionId !== undefined || value.hostUiCommandId !== undefined
+    || value.composerPet || value.hostUiPageId !== undefined && (!isExtensionTaskPageId(value.hostUiPageId)
+      || value.settings || value.mobileSettings || value.hostLocale !== undefined)) invalid("Extension task page purpose");
   if (value.mobileSettings && !value.settings) invalid("Extension settings surface purpose");
   if (value.hostLocale !== undefined && (!value.mobileSettings || !isExtensionHostLocale(value.hostLocale))) {
     invalid("Extension settings host locale");
@@ -386,7 +425,7 @@ export function projectMobileExtensionMainViewSurface(
   if (backendGeneration === undefined || backendGeneration < 0 || expiresAt === undefined) {
     invalid("Extension main-view authority");
   }
-  const title = value.title === undefined ? undefined : requiredText(value.title, 80, "Extension main-view title");
+  const title = value.title === undefined ? undefined : requiredText(value.title, value.hostUiPageId === undefined ? 80 : 128, "Extension main-view title");
   const icon = projectMainViewIcon(value.icon);
   return {
     surfaceId: value.surfaceId,
@@ -405,6 +444,7 @@ export function projectMobileExtensionMainViewSurface(
     ...(icon === undefined ? {} : { icon }),
     expiresAt,
     ...(value.settings ? { purpose: "settings" as const } : {}),
+    ...(value.hostUiPageId === undefined ? {} : { purpose: "page" as const, pageId: value.hostUiPageId }),
     ...(value.mobileSettings ? { mobileSettings: true as const } : {}),
     ...(value.hostLocale === undefined ? {} : { hostLocale: value.hostLocale })
   };
@@ -436,8 +476,8 @@ export function sameMobileExtensionMainViewSurface(
     && left.owner.resourceRevision === right.owner.resourceRevision
     && left.backendId === right.backendId && left.backendRevision === right.backendRevision
     && left.backendGeneration === right.backendGeneration && left.url === right.url
-    && left.title === right.title && left.icon === right.icon && (left.purpose === undefined || left.expiresAt === right.expiresAt)
-    && left.purpose === right.purpose && left.mobileSettings === right.mobileSettings;
+    && left.title === right.title && left.icon === right.icon && (left.purpose !== "settings" || left.expiresAt === right.expiresAt)
+    && left.purpose === right.purpose && left.pageId === right.pageId && left.mobileSettings === right.mobileSettings;
 }
 
 export function allowMobileExtensionMainViewNavigation(
@@ -591,6 +631,7 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
     description,
     enabled: value.enabled,
     sidebarSupported: value.sidebarSupported,
+    ...(value.hostUi?.supportsTaskPages && { supportsTaskPages: true as const }),
     sidebarVisible: value.sidebarVisible,
     ...(mainView === undefined ? {} : { mainView }),
     ...(settings === undefined ? {} : { settings }),

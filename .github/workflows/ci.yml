@@ -539,7 +539,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.extension-catalog.test.ts src/extension-package-lifecycle.test.ts src/plugin-authoring-tools.test.ts src/extension-listing.test.ts src/extension-catalog.test.ts src/extension-source-manager.test.ts src/extension-surface-manifest.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionTasksSection.test.tsx src/extension-home-suggestions.test.ts
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-extensions.test.ts src/MobileExtensionsScreen.test.tsx src/MobileExtensionLiveScreen.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-extensions.test.ts src/MobileExtensionsScreen.test.tsx src/MobileExtensionLiveScreen.test.tsx src/MobileExtensionTaskPages.test.tsx src/MobileExtensionMainView.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.runtime-resource-command.test.tsx src/mobile-client.test.ts -t 'plugin screen presentation|header role|original runtime handoff from the active task'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'original local engine model choice|plugin IM|compatible plugin task directories'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts

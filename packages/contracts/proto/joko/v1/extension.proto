@@ -991,6 +991,10 @@ message ExtensionTaskPage {
   string phase = 8;
   bool unread = 9;
   bool archived = 10;
+  // Same local installation identifier as task-source filters. Neither field
+  // grants access to the page, its runtime or a backend session.
+  optional string installation_id = 11;
+  google.protobuf.Timestamp updated_at = 12;
 }
 
 message ExtensionCatalogSnapshot {

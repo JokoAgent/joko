@@ -50,11 +50,12 @@ export class ExtensionTaskPages {
     if (authority.source !== page.source) return fail("TASK_NOT_FOUND", "The original plugin page changed.");
     const { title, hoverText, preview, phase, unread, archived } = page;
     return { page, revision: row.revision, authority, presentation: { extensionId: page.extensionId, extensionRevision: { value: authority.revision },
-      pageId, pageRevision: { value: row.revision }, title, hoverText, preview, phase, unread, archived } };
+      pageId, pageRevision: { value: row.revision }, title, hoverText, preview, phase, unread, archived,
+      installationId: page.installation, updatedAt: row.updatedAt } };
   }
   list() {
     return this.options.store.listSettings("service", PAGES).flatMap(row => {
-      try { return [{ ...this.#read(row.key).presentation, updatedAt: row.updatedAt }]; }
+      try { return [this.#read(row.key).presentation]; }
       catch { return []; }
     }).sort((left, right) => right.updatedAt - left.updatedAt || left.pageId.localeCompare(right.pageId));
   }

@@ -178,6 +178,9 @@ import type { MobilePartnerDeletionReceipts, MobilePartnerDeletionTransport } fr
 import type { MobilePartnerRestartReceipts, MobilePartnerRestartTransport } from "./mobile-partner-restart";
 import {
   assertMobileExtensionMainViewSurface,
+  assertMobileExtensionTaskPageSurface,
+  mobileExtensionTaskPageReady,
+  validateMobileTaskPages,
   mobileExtensionKey,
   mobileExtensionOwnerKey,
   mobileExtensionTaskTarget,
@@ -3877,12 +3880,53 @@ export class MobileClient {
         throw error;
       }
     };
+    const openTaskPage: NonNullable<MobileExtensionTransport["openTaskPage"]> = async (expected, page, signal) => {
+      let opened: string | undefined;
+      try {
+        return await owned(signal, async current => {
+          validateMobileTaskPages([page]);
+          const extension = await readExactDetail(expected, current);
+          const api = this.network.extensionSettingsApi?.(context.credential);
+          if (!api || pendingForExtension(expected.extensionId) || page.archived || !mobileExtensionTaskPageReady(extension, page))
+            throw new Error("The original plugin task page is unavailable.");
+          const { surface } = await api.openExtensionHostUi({ extensionId: page.extensionId, expectedRevision: page.extensionRevision,
+            placement: { case: "pageId", value: page.pageId } }, { signal: current });
+          if (!surface) throw new Error("Missing plugin page receipt.");
+          opened = surface.surfaceId;
+          requireCurrent(current);
+          const projected = projectMobileExtensionMainViewSurface(surface, context.credential.origin);
+          assertMobileExtensionTaskPageSurface(extension, page, projected);
+          return projected;
+        });
+      } catch (error) {
+        if (opened) await this.network.closeExtensionMainView(context.credential, opened).catch(() => undefined);
+        throw error;
+      }
+    };
+    const updateTaskPage: NonNullable<MobileExtensionTransport["updateTaskPage"]> = (expected, page, change, signal) =>
+      owned(signal, async current => {
+        validateMobileTaskPages([page]);
+        const extension = await readExactDetail(expected, current);
+        const api = this.network.extensionSettingsApi?.(context.credential);
+        if (!api || pendingForExtension(expected.extensionId) || change === "markRead" && page.archived
+          || !mobileExtensionTaskPageReady(extension, page)) throw new Error("The original plugin page changed.");
+        const { page: result } = await api.updateExtensionTaskPage({ extensionId: page.extensionId, pageId: page.pageId,
+          expectedExtensionRevision: page.extensionRevision, expectedPageRevision: page.pageRevision,
+          change: change === "markRead" ? { case: "markRead", value: true } : { case: "archived", value: change } }, { signal: current });
+        requireCurrent(current);
+        if (!result || result.unread || result.archived !== (change === "markRead" ? false : change)
+          || result.extensionId !== page.extensionId || result.pageId !== page.pageId || result.installationId !== page.installationId
+          || result.extensionRevision?.value !== page.extensionRevision?.value || !result.pageRevision
+          || result.pageRevision.value <= page.pageRevision!.value) throw new Error("Invalid plugin page receipt.");
+        validateMobileTaskPages([result]);
+        return result;
+      });
     const probeMainView = (
       expected: MobileExtensionMainViewSurface,
       signal: AbortSignal,
       keepAlive?: true
     ): Promise<MobileExtensionMainViewSurface> => owned(signal, async (current) => {
-      const surface = await (keepAlive && expected.purpose === undefined
+      const surface = await (keepAlive && expected.purpose !== "settings"
         ? this.network.getExtensionMainViewSurface(context.credential, expected.surfaceId, current, true)
         : this.network.getExtensionMainViewSurface(context.credential, expected.surfaceId, current));
       requireCurrent(current);
@@ -4488,6 +4532,15 @@ export class MobileClient {
       revokeSetup,
       tasks: (expected) => isCurrent() ? projectMobileExtensionTaskChoices(this.#state.owner, expected) : [],
       useCommand,
+      ...(this.network.extensionSettingsApi ? {
+        openTaskPage, updateTaskPage,
+        listTaskPages: (signal: AbortSignal) => owned(signal, async current => {
+          const api = this.network.extensionSettingsApi!(context.credential);
+          const { pages } = await api.listExtensionTaskPages({}, { signal: current });
+          requireCurrent(current);
+          return validateMobileTaskPages(pages);
+        })
+      } : {}),
       openMainView,
       probeMainView,
       readMainViewResource: (expected, url, kind, signal, text) => owned(signal, async current => {

@@ -194,11 +194,15 @@ it("keeps plugin page tasks separate from backend sessions and checks their orig
   expect(tasks.pages.view(f.extensionId, 1n, taskId).html).toBe("task/index.html");
   expect(() => tasks.pages.view("another", 1n, taskId)).toThrow();
   const original = tasks.pages.list()[0]!;
+  expect(original.installationId).toBe(f.owner.installation);
+  expect(original.updatedAt).toBeGreaterThan(0);
   await expect(request({ kind: "updatePage", taskId, unread: false })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   await expect(request({ kind: "updatePage", taskId, phase: "unknown" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   await expect(request({ kind: "updatePage", taskId, preview: "x".repeat(501) })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   await request({ kind: "updatePage", taskId, title: "Review", hoverText: "Ready\n to read", preview: "  Summary  ", phase: "needs-interaction", unread: true });
   const current = tasks.pages.list()[0]!;
+  expect(current.installationId).toBe(original.installationId);
+  expect(current.updatedAt).toBeGreaterThanOrEqual(original.updatedAt);
   expect(current).toMatchObject({ title: "Review", hoverText: "Ready to read", preview: "Summary", unread: true, phase: "needs-interaction" });
   expect(() => tasks.pages.update(f.extensionId, 1n, taskId, original.pageRevision.value, "markRead")).toThrow();
   const read = tasks.pages.update(f.extensionId, 1n, taskId, current.pageRevision.value, "markRead");

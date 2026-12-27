@@ -3,6 +3,10 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 type Row = readonly [key: string, en: string, zhCN: string, zhTW: string, ja: string, ko: string];
 
 const rows = [
+  ["extension.taskPages", "Plugin pages", "插件页面", "外掛頁面", "プラグインページ", "플러그인 페이지"],
+  ["extension.pageChanged", "Couldn’t update the plugin page. Refresh and try again.", "无法更新插件页面，请刷新后重试。", "無法更新外掛頁面，請重新整理後再試。", "プラグインページを更新できません。再読み込みして再試行してください。", "플러그인 페이지를 업데이트할 수 없습니다. 새로고침한 후 다시 시도하세요."],
+  ["extension.pageUnread", "Unread", "未读", "未讀", "未読", "읽지 않음"],
+  ["extension.pageCompleted", "Completed", "已完成", "已完成", "完了", "완료"],
   ["extension.settings", "Plugin settings", "插件配置", "外掛設定", "プラグイン設定", "플러그인 설정"],
   ["extension.settingsConfirm", "Confirm", "确认", "確認", "確認", "확인"],
   ["extension.directory.title", "Choose a folder on this node", "选择此节点上的文件夹", "選取此節點上的資料夾", "このノードのフォルダーを選択", "이 노드의 폴더 선택"],

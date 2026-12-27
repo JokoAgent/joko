@@ -30,7 +30,7 @@ import { PartnerGroupSummarySchema, PartnerGroupMemberSchema, ListPartnerGroupsR
   GetPartnerGroupCreationResponseSchema, RetirePartnerGroupCreationResponseSchema, PartnerGroupMemberStatus, type PartnerGroupApi } from "@joko/contracts";
 import { DevicePeerDescriptorSchema, ProviderDisplayOrderSettingsSchema, RemoteDesktopControlStateSchema, type RemoteDesktopControlState } from "@joko/contracts";
 import { ExtensionTaskPreferencesSchema, ExtensionTaskServiceGetPreferencesResponseSchema, ExtensionTaskServiceSetImBindingResponseSchema, ExtensionTaskServiceUpdatePreferencesResponseSchema, ExtensionTaskServiceRetryWriteAccessResponseSchema } from "@joko/contracts";
-import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionOAuthFlowSchema, type ExtensionSettingsHost } from "@joko/contracts";
+import { ExtensionAuthorizationPhase, ExtensionMainViewSurfaceSchema, ExtensionTaskPageSchema, ExtensionOAuthFlowSchema, type ExtensionSettingsHost } from "@joko/contracts";
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
 import { createPartnerConnectionsApi, GetPartnerConnectionsResponseSchema, UpdatePartnerConnectionsResponseSchema, PartnerConnectionMode } from "@joko/contracts";
 import { createPartnerSkillsApi, ListPartnerSkillsResponseSchema, ReadPartnerSkillResponseSchema, UpdatePartnerSkillResponseSchema, DeletePartnerSkillResponseSchema } from "@joko/contracts";
@@ -4687,6 +4687,61 @@ describe("mobile Extension catalog authority", () => {
       vi.mocked(f.network.getExtensionMainViewSurface).mockResolvedValueOnce({ ...f.surface, hostLocale: "en-XA" });
       await expect(transport.callSettings!(f.surface, { kind: "context.get" }, host, signal)).resolves.toEqual({ context: { locale: "en-XA" } });
       await expect(transport.callSettings!(f.surface, { kind: "context.get" }, host, signal)).resolves.toEqual({ context: { locale: "zh-CN" } });
+    } finally { app.dispose(); }
+  });
+
+  it("binds task pages to the original mobile owner, grants, installation and acknowledged page revision", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const extension: MobileExtension = { ...mobileExtensionFixture(), supportsTaskPages: true,
+      permissions: ["extension-host-ui", "runtime-managed-tasks"].map(permissionId =>
+        ({ permissionId, label: permissionId, description: "", required: false, granted: true })) };
+    const source = mobileExtensionMainViewSurface(extension);
+    const page = create(ExtensionTaskPageSchema, {
+      extensionId: extension.extensionId, installationId: "original", extensionRevision: { value: 1n },
+      pageRevision: { value: 5n }, pageId: "plugin-page-" + "a".repeat(64), title: "Dashboard", phase: "idle", unread: true
+    });
+    const surface = create(ExtensionMainViewSurfaceSchema, {
+      surfaceId: source.surfaceId, extensionId: source.extensionId, hostUiPageId: page.pageId,
+      owner: { resourceId: source.owner.resourceId, discoveredRevision: source.owner.discoveredRevision,
+        resourceVersion: { value: source.owner.resourceRevision } }, endpoint: new URL(source.url).pathname,
+      backendId: source.backendId, backendRevision: { value: source.backendRevision }, backendGeneration: BigInt(source.backendGeneration),
+      expiresAt: { seconds: BigInt(Math.floor(source.expiresAt / 1000)), nanos: source.expiresAt % 1000 * 1_000_000 }
+    });
+    const receipt = create(ExtensionTaskPageSchema, { ...page, unread: false, pageRevision: { ...page.pageRevision!, value: 6n } });
+    const open = vi.fn(async () => ({ surface })), update = vi.fn(async () => ({ page: receipt }));
+    const list = vi.fn(async () => ({ pages: [page] }));
+    network.extensionSettingsApi = vi.fn(() => ({ openExtensionHostUi: open, updateExtensionTaskPage: update,
+      listExtensionTaskPages: list }) as unknown as ReturnType<NonNullable<MobileNetwork["extensionSettingsApi"]>>);
+    network.getExtension = vi.fn(async () => extension);
+    network.closeExtensionMainView = vi.fn(async () => true);
+    const app = client(network, saved.storage);
+    await app.start();
+    const transport = app.extensionCatalogTransport()!, signal = new AbortController().signal;
+    try {
+      await expect(transport.listTaskPages!(signal)).resolves.toEqual([page]);
+      await expect(transport.openTaskPage!(extension, page, signal)).resolves.toMatchObject({ purpose: "page", pageId: page.pageId });
+      expect(open).toHaveBeenCalledWith({ extensionId: extension.extensionId, expectedRevision: page.extensionRevision,
+        placement: { case: "pageId", value: page.pageId } }, expect.anything());
+      open.mockResolvedValueOnce({ surface: { ...surface, hostUiPageId: "plugin-page-" + "b".repeat(64) } });
+      await expect(transport.openTaskPage!(extension, page, signal)).rejects.toThrow();
+      expect(network.closeExtensionMainView).toHaveBeenCalledWith(credential, surface.surfaceId);
+      await expect(transport.updateTaskPage!(extension, page, "markRead", signal)).resolves.toEqual(receipt);
+      expect(update).toHaveBeenCalledWith({ extensionId: page.extensionId, pageId: page.pageId, expectedExtensionRevision: page.extensionRevision,
+        expectedPageRevision: page.pageRevision, change: { case: "markRead", value: true } }, expect.anything());
+      update.mockResolvedValueOnce({ page: { ...receipt, installationId: "other" } });
+      await expect(transport.updateTaskPage!(extension, page, "markRead", signal)).rejects.toThrow();
+      update.mockResolvedValueOnce({ page: { ...receipt, pageRevision: page.pageRevision! } });
+      await expect(transport.updateTaskPage!(extension, page, "markRead", signal)).rejects.toThrow();
+      list.mockResolvedValueOnce({ pages: [page, page] });
+      await expect(transport.listTaskPages!(signal)).rejects.toThrow();
+      vi.mocked(network.getExtension).mockResolvedValue({ ...extension, permissions: extension.permissions.slice(1) });
+      await expect(transport.openTaskPage!(extension, page, signal)).rejects.toThrow();
+      await expect(transport.updateTaskPage!(extension, page, true, signal)).rejects.toThrow();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(update).toHaveBeenCalledTimes(3);
+      await app.forgetConnection(credential.profileId);
+      await expect(transport.listTaskPages!(signal)).rejects.toThrow();
+      expect(list).toHaveBeenCalledTimes(2);
     } finally { app.dispose(); }
   });
 

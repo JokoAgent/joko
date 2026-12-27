@@ -6,6 +6,7 @@ import { base64Encode } from "@bufbuild/protobuf/wire";
 import { extensionLibraryVideoPath } from "@joko/connection-transport";
 import {
   allowMobileExtensionMainViewNavigation,
+  assertMobileExtensionTaskPageSurface,
   mobileExtensionKey,
   sameMobileExtensionMainViewSurface,
   type MobileExtension,
@@ -29,7 +30,7 @@ type SurfaceState =
   | { readonly phase: "error" | "revoked" };
 type ActiveSurface = Omit<MobileExtensionMainViewSurface, "expiresAt"> & { expiresAt: number };
 
-export function MobileExtensionMainView({ colors, extension, locale, onBack, transport, settings = false, onOpenLibrary }: {
+export function MobileExtensionMainView({ colors, extension, locale, onBack, transport, settings = false, onOpenLibrary, taskPage, onPageLoaded }: {
   readonly colors: MobilePartnersColors;
   readonly extension: MobileExtension;
   readonly locale: MobileSupportedLocale;
@@ -37,12 +38,16 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
   readonly transport: MobileExtensionTransport;
   readonly settings?: boolean;
   readonly onOpenLibrary?: () => void;
+  readonly taskPage?: import("@joko/contracts").ExtensionTaskPage;
+  readonly onPageLoaded?: () => void;
 }) {
   const transportRef = useRef(transport);
   transportRef.current = transport;
   const openLibraryRef = useRef(onOpenLibrary); openLibraryRef.current = onOpenLibrary;
   const leaseTransport = useRef<MobileExtensionTransport | undefined>(undefined);
   const surfaceRef = useRef<ActiveSurface | undefined>(undefined);
+  const loadedPage = useRef<string | undefined>(undefined);
+  const pageMode = taskPage !== undefined;
   const documentRef = useRef<PreparedExtensionMainViewDocument | undefined>(undefined);
   const occurrence = useRef<symbol | undefined>(undefined);
   const openingAbort = useRef<AbortController | undefined>(undefined);
@@ -94,11 +99,13 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
       if (occurrence.current === request) occurrence.current = undefined;
       release(surfaceRef.current);
     };
-    if (settings && AppState.currentState !== "active") {
+    if ((settings || pageMode) && AppState.currentState !== "active" || settings && pageMode) {
       controller.abort(); occurrence.current = undefined; setState({ phase: "revoked" });
       return cleanup;
     }
-    const opening = settings ? currentTransport.openSettings?.(extension, controller.signal)
+    const opening = taskPage ? currentTransport.openTaskPage?.(extension, taskPage, controller.signal)
+      ?? Promise.reject(new Error("Plugin pages are unavailable."))
+      : settings ? currentTransport.openSettings?.(extension, controller.signal)
       ?? Promise.reject(new Error("Plugin author settings are unavailable.")) : currentTransport.openMainView(extension, controller.signal);
     void opening.then(async (opened) => {
       if (controller.signal.aborted || occurrence.current !== request
@@ -109,6 +116,8 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
       const surface = { ...opened };
       leaseTransport.current = currentTransport;
       surfaceRef.current = surface;
+      if (taskPage) assertMobileExtensionTaskPageSurface(extension, taskPage, surface);
+      else if (surface.purpose === "page") throw new Error("Unexpected plugin page.");
       const resource = await currentTransport.readMainViewResource(surface, surface.url, "document", controller.signal);
       const entry = decodeURIComponent(new URL(surface.url).pathname.split("/").at(-1)!);
       const document = await prepareExtensionMainViewDocument(resource, entry, surface.url, controller.signal);
@@ -124,7 +133,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
         && transportRef.current.ownerKey === currentTransport.ownerKey) { release(surfaceRef.current); setState({ phase: "error" }); }
     });
     return cleanup;
-  }, [attempt, extension.extensionId, extension.revision, release, settings, transport.ownerKey]);
+  }, [attempt, extension.extensionId, extension.revision, release, settings, taskPage?.pageId, transport.ownerKey]);
 
   const revoke = useCallback((surface: MobileExtensionMainViewSurface, phase: "error" | "revoked") => {
     if (surfaceRef.current?.surfaceId !== surface.surfaceId) return;
@@ -138,7 +147,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
   }, [release]);
 
   useEffect(() => {
-    if (!settings) return;
+    if (!settings && !pageMode) return;
     const listener = AppState.addEventListener("change", value => {
       const surface = surfaceRef.current;
       if (value === "active" || authorizing.current) return;
@@ -150,7 +159,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
       }
     });
     return () => listener.remove();
-  }, [release, revoke, settings]);
+  }, [release, revoke, settings, pageMode]);
 
   useEffect(() => {
     if (state.phase !== "ready") return undefined;
@@ -220,7 +229,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
     });
   };
 
-  const title = settings ? extension.settings?.title ?? mobileMessage(locale, "extension.settings") : state.phase === "ready"
+  const title = taskPage ? taskPage.title : settings ? extension.settings?.title ?? mobileMessage(locale, "extension.settings") : state.phase === "ready"
     ? state.surface.title ?? extension.mainView?.title ?? extension.name
     : extension.mainView?.title ?? extension.name;
   const readySurface = state.phase === "ready" ? state.surface : undefined;
@@ -235,7 +244,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
   const extensionKey = mobileExtensionKey(extension);
   useEffect(() => {
     const owner = leaseTransport.current;
-    if (settings || frame === undefined || readySurface === undefined || extension.library === undefined || owner === undefined) return undefined;
+    if (settings || pageMode || frame === undefined || readySurface === undefined || extension.library === undefined || owner === undefined) return undefined;
     const bridge = new MobileExtensionLibraryBridge({
       extension, surface: readySurface, frameId: frame.id, transport: owner, documentUrl: frame.url,
       current: () => frameOwner.current === frame && surfaceRef.current?.surfaceId === readySurface.surfaceId
@@ -250,7 +259,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
       bridge.dispose();
       if (bridgeRef.current === bridge) bridgeRef.current = undefined;
     };
-  }, [extensionKey, frame, readySurface, settings, transport.ownerKey]);
+  }, [extensionKey, frame, readySurface, settings, pageMode, transport.ownerKey]);
   useEffect(() => {
     const owner = leaseTransport.current;
     if (!settings || !frame || !readySurface || readySurface.purpose !== "settings" || !owner?.callSettings) return;
@@ -371,13 +380,13 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
 
   return <View style={[styles.root, { backgroundColor: colors.canvas ?? colors.background }]} testID="extensions.mainView.surface">
     <View style={[styles.header, { borderColor: colors.border }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "extension.mainViewBack")}
+      <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, pageMode ? "common.back" : "extension.mainViewBack")}
         onPress={onBack} style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "common.back")}</Text>
       </Pressable>
       <View style={styles.grow}>
         <Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{title}</Text>
-        <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "extension.mainViewEyebrow")}</Text>
+        <Text style={[styles.caption, { color: colors.muted }]}>{pageMode ? extension.name : mobileMessage(locale, "extension.mainViewEyebrow")}</Text>
       </View>
       {state.phase === "ready" && <Pressable accessibilityRole="button"
         accessibilityLabel={mobileMessage(locale, "extension.mainViewReload")}
@@ -398,7 +407,7 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
               style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}>
               <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "common.retry")}</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "extension.mainViewBack")}
+            <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, pageMode ? "common.back" : "extension.mainViewBack")}
               onPress={onBack} style={[styles.action, { borderColor: colors.border, backgroundColor: colors.surface }]}>
               <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "common.back")}</Text>
             </Pressable>
@@ -415,14 +424,14 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
             allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
             mediaCapturePermissionGrantType="deny" sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false}
             domStorageEnabled={false} incognito={Platform.OS === "ios"} cacheEnabled={false} mixedContentMode="never"
-            injectedJavaScriptBeforeContentLoaded={`globalThis[Symbol.for('joko.extension.surface.base')]=${JSON.stringify(logicalUrl)};${settings && frame ? mobileExtensionSettingsBootstrap(frame.id, readySurface.surfaceId) : extension.library && frame ? mobileExtensionLibraryBootstrap(frame.id, readySurface.surfaceId) : "true;"}`}
-            injectedJavaScript={`globalThis[Symbol.for('joko.extension.surface.base')]=${JSON.stringify(logicalUrl)};${settings && frame ? mobileExtensionSettingsBootstrap(frame.id, readySurface.surfaceId) : extension.library && frame ? mobileExtensionLibraryBootstrap(frame.id, readySurface.surfaceId) : "true;"}`}
+            injectedJavaScriptBeforeContentLoaded={`globalThis[Symbol.for('joko.extension.surface.base')]=${JSON.stringify(logicalUrl)};${settings && frame ? mobileExtensionSettingsBootstrap(frame.id, readySurface.surfaceId) : !pageMode && extension.library && frame ? mobileExtensionLibraryBootstrap(frame.id, readySurface.surfaceId) : "true;"}`}
+            injectedJavaScript={`globalThis[Symbol.for('joko.extension.surface.base')]=${JSON.stringify(logicalUrl)};${settings && frame ? mobileExtensionSettingsBootstrap(frame.id, readySurface.surfaceId) : !pageMode && extension.library && frame ? mobileExtensionLibraryBootstrap(frame.id, readySurface.surfaceId) : "true;"}`}
             injectedJavaScriptBeforeContentLoadedForMainFrameOnly injectedJavaScriptForMainFrameOnly
             onMessage={(event) => {
               if (!currentFrame()) return;
               if (!receiveResource(event.nativeEvent.data, event.nativeEvent.url)) {
                 if (settings) settingsBridge.current?.receive(event.nativeEvent.data, event.nativeEvent.url);
-                else if (extension.library) bridgeRef.current?.receive(event.nativeEvent.data, event.nativeEvent.url);
+                else if (!pageMode && extension.library) bridgeRef.current?.receive(event.nativeEvent.data, event.nativeEvent.url);
               }
             }}
             onShouldStartLoadWithRequest={(request) => {
@@ -443,6 +452,12 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
               return false;
             }}
             onLoadStart={(event) => { if (currentFrame() && (!event?.nativeEvent?.url || new URL(event.nativeEvent.url).pathname === new URL(frame!.url).pathname)) frame!.started = true; }}
+            onLoad={event => {
+              if (!taskPage || !frame || !currentFrame() || AppState.currentState !== "active"
+                || loadedPage.current === frame.id || event.nativeEvent.url.split("#")[0] !== frame.url.split("#")[0]) return;
+              loadedPage.current = frame.id;
+              onPageLoaded?.();
+            }}
             onLoadEnd={() => {
               if (currentFrame()) {
                 setFrameLoaded(true);
