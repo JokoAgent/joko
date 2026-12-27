@@ -393,7 +393,10 @@ describe("mounted Timeline Markdown documents", () => {
     const questionRun = await begin(questionText);
     const opening = "The updates are ready.";
     const explanation = opening + "\n\n" + "Some additional context.\n\n".repeat(42);
-    await questionRun.emit({ type: "text_delta", blockId: "question-reply", delta: explanation });
+    // Pi emits attempt-scoped provisional blocks. An arbitrary id denotes an independent native message.
+    const streamPrefix = "assistant-" + randomUUID();
+    const questionBlock = streamPrefix + "-1-0", longBlock = streamPrefix + "-2-0";
+    await questionRun.emit({ type: "text_delta", blockId: questionBlock, delta: explanation });
     const question = timeline.locator(".message-user__content").filter({ hasText: questionText });
     const position = async () => {
       const row = await question.evaluate(node => node.closest<HTMLElement>(".timeline__row")!.getBoundingClientRect().top);
@@ -404,6 +407,11 @@ describe("mounted Timeline Markdown documents", () => {
     await expect.poll(position, { timeout: 15_000 }).toBe(true);
     await questionRun.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: explanation }] });
     await questionRun.emit({ type: "done", outcome: "completed" });
+    const finalMessage = (line: string, block: string) => timeline.getByText(line, { exact: true }).evaluateAll((nodes, id) => {
+      const current = nodes[0]?.closest(".message-assistant")?.getAttribute("data-message-client-id");
+      return nodes.length === 1 && !!current && current !== id;
+    }, block);
+    await expect.poll(() => finalMessage(opening, questionBlock)).toBe(true);
     await expect.poll(position).toBe(true);
     await page.getByRole("button", { name: /Jump to latest/u }).click();
     await expect.poll(async () => (await state()).end).toBeLessThan(3);
@@ -419,9 +427,9 @@ describe("mounted Timeline Markdown documents", () => {
       return Math.round(row.getBoundingClientRect().top - row.closest(".timeline")!.getBoundingClientRect().top);
     });
     let text = `${title}\n\n`;
-    const append = async (next: string) => { text += next; await long.emit({ type: "text_delta", blockId: "long-reply", delta: next }); };
+    const append = async (next: string) => { text += next; await long.emit({ type: "text_delta", blockId: longBlock, delta: next }); };
     const lines = (first: number, count: number) => Array.from({ length: count }, (_, index) => `Details paragraph ${first + index}.\n\n`).join("");
-    await long.emit({ type: "text_delta", blockId: "long-reply", delta: text });
+    await long.emit({ type: "text_delta", blockId: longBlock, delta: text });
     await append(lines(1, 38));
     await expect.poll(anchor, { timeout: 15_000 }).toBeCloseTo(16, 0);
     expect((await state()).end).toBeGreaterThan(100);
@@ -459,6 +467,7 @@ describe("mounted Timeline Markdown documents", () => {
     await expect.poll(async () => (await state()).end).toBeLessThan(3);
     await long.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] });
     await long.emit({ type: "done", outcome: "completed" });
+    await expect.poll(() => finalMessage("Details paragraph 103.", longBlock)).toBe(true);
     await expect.poll(async () => (await state()).end).toBeLessThan(3);
   });
 
