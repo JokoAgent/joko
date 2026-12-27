@@ -202,6 +202,9 @@ message PartnerNetworkSnapshot {
   optional uint64 next_after_sequence = 13;
   repeated PartnerNetworkJoinApplication pending_applications = 14;
   uint32 pending_application_count = 15;
+  // Execution snapshot only. Maps the requesting Home's assistant replies to
+  // their original public message IDs, never to a private task or credential.
+  map<string, string> assistant_reply_sources = 16;
 }
 message PartnerNetworkExecution {
   string id = 1;

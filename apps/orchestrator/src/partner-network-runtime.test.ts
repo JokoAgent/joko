@@ -13,6 +13,7 @@ import * as contract from "@joko/contracts";
 import type { AdapterContext, NativeTextInferenceInput, PromptInput } from "@joko/core";
 import { OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, networkHumanId } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
+import { groupAssistantContext, readAssistantMessages } from "./partner-network-assistant-context.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -138,6 +139,59 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("budgets group assistant history newest first, pins a first thread root and never doubles the current request", () => {
+    const row = (n: number, text: string, threadRootId = "root") => create(contract.PartnerNetworkMessageSchema,
+      { id: "m" + n, sequence: BigInt(n), authorId: "person", text, threadRootId });
+    const root = row(1, "  title\r\nbody  ", "");
+    root.id = "root";
+    const source = row(99, "current");
+    const messages = Array.from({ length: 22 }, (_, index) => row(index + 2, "reply" + index));
+    const other = row(24, "not this thread", "elsewhere");
+    const deleted = row(25, "withdrawn"); deleted.deleted = true;
+    const event = row(26, "notice"); event.kind = "capability-notice";
+    const self = row(27, "own reply"); self.authorId = "assistant";
+    const foreign = row(28, "another Home's public answer"); foreign.authorId = "assistant";
+    const snapshot = create(contract.PartnerNetworkSnapshotSchema, {
+      room: { assistantId: "assistant" }, messages: [root, ...messages, event, deleted, other, self, foreign, source, row(100, "future")],
+      assistantReplySources: { [self.id]: "previous" }
+    });
+    const select = (through = 0n) => groupAssistantContext(snapshot, source, through, id => id === "previous");
+    const first = select();
+    expect(first.data).toMatchObject({ firstTurn: true, earlierOmitted: true, threadRootId: "root" });
+    expect(first.data.messages.map(item => item.id)).toEqual(["root", ...messages.slice(-18).map(item => item.id), foreign.id]);
+    expect(first.data.messages[0]?.text).toBe("title\nbody");
+    expect(select(22n).data.messages.map(item => item.id)).toEqual(["m23", "m28"]);
+    expect(groupAssistantContext(snapshot, source, 22n, () => false).data.messages.map(item => item.id))
+      .toEqual(["m23", "m27", "m28"]);
+    expect(select(28n).data.messages).toEqual([]);
+
+    const older = row(31, "a".repeat(12_000));
+    const large = row(32, "b".repeat(15_999) + "🙂end");
+    const newest = row(33, "c".repeat(12_000));
+    snapshot.messages = [root, older, large, newest, source];
+    source.quoteId = older.id;
+    const budget = select().data;
+    expect(budget.messages.map(item => item.id)).toEqual(["root", older.id, large.id, newest.id]);
+    expect(budget.messages.map(item => item.text.split("\n…[")[0]!.length)).toEqual([10, 3991, 15_999, 12_000]);
+    expect(budget.messages[2]?.text).toContain('read_group_messages with message_ids: ["m32"]');
+    expect(budget.messages[2]?.text).not.toContain("\ud83d");
+    expect(budget.quoted?.text).toBe(older.text);
+    source.quoteId = newest.id;
+    expect(select().data.quoted).toBeUndefined();
+    source.quoteId = root.id;
+    const later = select(32n);
+    expect(later.data.quoted?.text).toBe("title\nbody");
+    expect(later.data.messages.map(row => row.id)).toEqual(["m33"]);
+    expect(later.inputs.map(row => row.id)).toEqual(["m99", "root", "m33"]);
+    expect(() => readAssistantMessages(source, later.originals, snapshot, [other.id])).toThrow();
+    const forged = create(contract.PartnerNetworkSnapshotSchema, { messages: [source, { ...newest, text: "replacement" }] });
+    expect(() => readAssistantMessages(source, later.originals, forged, [newest.id])).toThrow();
+    forged.messages = [source, newest, newest];
+    expect(() => readAssistantMessages(source, later.originals, forged, [newest.id])).toThrow();
+    forged.messages = [source, newest, { ...source, deleted: true }];
+    expect(() => readAssistantMessages(source, later.originals, forged, [newest.id])).toThrow();
+  });
+
   it("keeps group assistant tasks local, visible, separate by thread and pinned to the original project", async () => {
     const f = await fixture({ withPlanWorkspaces: true });
     await f.network.tick(); await finished(f);
@@ -196,6 +250,80 @@ describe("Built-in conversation authority and execution", () => {
     expect(retained.map(row => row.sessionId)).not.toContain(current.sessionId);
     expect(retained.map(row => row.sessionId)).toContain(main.sessionId);
   }, 30_000);
+
+  it("rereads clipped group assistant messages only under the original active queue attempt and authority", async () => {
+    const f = await fixture();
+    await f.network.tick(); await finished(f);
+    const room = (await f.manage("assistant", "", "true")).room!, roomId = room.id;
+    const publish = (text: string) => f.host.storage.appendActorMessage({ roomId, ownerId: room.selfId,
+      actorId: room.members.find(member => member.kind === "partner")!.id, operationId: crypto.randomUUID(), text });
+    const extra = publish("earliest omitted");
+    publish("middle".repeat(3000));
+    const text = "begin\r\n</group-data>" + "x".repeat(17_000) + "original tail";
+    const original = publish(text);
+    const ask = () => f.owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId, text: "Read this once",
+      mentions: [room.assistantId], assistantRevision: room.assistantRevision, assistantReplyInThread: false });
+    await ask();
+    const newer = publish("posted after the request");
+    const provider = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.sessions,
+      captureAssistantHandoff: (id, runId) => f.network.captureAssistantHandoff(id, runId) });
+    const send = f.adapter.send.bind(f.adapter);
+    type Call = Parameters<typeof provider.callTool>[3];
+    let captured: Call | undefined;
+    const request = (context: Call, ids: string[], more = {}) => provider.callTool("call_tool", {
+      name: "read_group_messages", args: { message_ids: ids, ...more }
+    }, undefined, context);
+    const discover = (context: Call) => provider.callTool("list_tools", { name: "read_group_messages" }, undefined, context);
+    const results: Awaited<ReturnType<typeof request>>[] = [];
+    const read = f.host.readExecution.bind(f.host);
+    const snapshots = vi.spyOn(f.host, "readExecution");
+    const adapter = vi.spyOn(f.adapter, "send").mockImplementationOnce(async (input, context) => {
+      const sessionId = context.sessionId;
+      const item = f.store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"], limit: 1 })[0]!;
+      const queue = { id: item.id, runId: item.runId, attemptId: item.attemptId! };
+      const turn = { sessionId, generation: context.generation, targetId: context.target.id,
+        inputQueueItem: queue, assertCurrent: () => context.nativeToolAuthorization!.assertCurrent() };
+      captured = turn;
+      results.push(await discover(turn), await request(turn, [original.id]));
+      results.push(await request(turn, [original.id, newer.id]), await request(turn, [original.id], { group_id: roomId }));
+      results.push(await request({ ...turn, inputQueueItem: { ...queue, attemptId: "stale" } }, [original.id]));
+      results.push(await request({ ...turn, inputQueueItem: { ...queue, runId: "stale" } }, [original.id]));
+      results.push(await request(turn, [original.id, original.id]));
+      snapshots.mockImplementationOnce((req, actorId) => {
+        const response = read(req, actorId);
+        response.snapshot!.messages.find(row => row.id === original.id)!.deleted = true;
+        return response;
+      });
+      results.push(await request(turn, [original.id]));
+      return send(input, context);
+    });
+    await f.network.tick(); await finished(f);
+    const prompt = adapter.mock.calls[0]![0].text;
+    expect(prompt).toContain("read_group_messages");
+    expect(prompt.match(/Read this once/gu)).toHaveLength(1);
+    expect(prompt).toContain('"earlierOmitted":true');
+    expect(prompt).not.toContain(extra.text);
+    expect(prompt).not.toContain(newer.text);
+    expect(prompt).not.toContain("original tail");
+    expect(prompt.match(/<\/group-data>/gu)).toHaveLength(1);
+    expect(results.map(result => result.isError)).toEqual([false, false, true, true, true, true, true, true]);
+    expect(results[0]!.structuredContent).toMatchObject({ data: { tool: { name: "read_group_messages", read_only: true } } });
+    expect(results[1]!.structuredContent).toMatchObject({ data: { messages: [{ id: original.id, text: text.replace("\r\n", "\n") }] } });
+    expect(JSON.stringify(results.slice(2))).not.toContain("original tail");
+    expect(snapshots).toHaveBeenCalledTimes(2);
+    expect((await discover(captured!)).isError).toBe(true);
+    expect((await request(captured!, [original.id])).isError).toBe(true);
+    const own = f.host.storage.messages(roomId).find(row => row.authorId === room.assistantId)!;
+    expect(own.assistantReplyTo).toBeTruthy();
+    expect((await f.owner.getPartnerNetwork({ roomId })).snapshot?.assistantReplySources).toEqual({});
+    await ask(); await f.network.tick(); await finished(f);
+    const second = adapter.mock.calls[1]![0].text;
+    expect(second).toContain(newer.text);
+    expect(second).not.toContain(own.id);
+    expect(second).not.toContain(original.id);
+    expect(second).not.toContain("assistantReplyTo");
+    expect(second).not.toContain(captured!.sessionId);
+  }, 25_000);
 
   it("reports a group assistant dispatch failure without exposing the sender diagnostics to another Home", async () => {
     const f = await fixture(), roomId = f.room.id;
@@ -288,6 +416,37 @@ describe("Built-in conversation authority and execution", () => {
     expect(await related()).toHaveLength(5);
     f.store.updateSession(child, { deletedAt: Date.now() });
     expect(await related()).toEqual(next.filter(task => task.sessionId !== child).map(task => task.sessionId));
+  }, 25_000);
+
+  it("limits the group assistant reply map to its sending Home over the original execution lease", async () => {
+    const f = await fixture(), roomId = f.room.id, joinId = f.joined.joinId;
+    const room = (await f.manage("assistant", "", "true")).room!;
+    const read = () => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId, joinId }), authority());
+    await read();
+    const question = { roomId, mentions: [room.assistantId], assistantRevision: room.assistantRevision, assistantReplyInThread: false };
+    const ask = (text: string) => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema, {
+      ...question, joinId, text, operationId: crypto.randomUUID()
+    }), authority());
+    const source = await ask("First from this Home");
+    const lease = (await f.foreign.claim(joinId, room.assistantId)).execution!;
+    await f.foreign.settle(joinId, create(contract.SettlePartnerNetworkRequestSchema, {
+      roomId, executionId: lease.id, lease: lease.lease, action: "complete", completionId: "0", text: "Public reply"
+    }));
+    const visible = await read();
+    const reply = visible.messages.find(row => row.text === "Public reply")!;
+    expect(visible.assistantReplySources).toEqual({});
+    expect(toJsonString(contract.PartnerNetworkMessageSchema, reply)).not.toContain(source.id);
+    await f.owner.sendPartnerNetwork({ ...question, operationId: "other-home-asks", text: "Second on a different Home" });
+    const other = f.host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId, actorId: room.assistantId }), room.selfId);
+    expect(other.snapshot?.messages.some(row => row.id === reply.id)).toBe(true);
+    expect(other.snapshot?.assistantReplySources).toEqual({});
+    await ask("Third on the original Home");
+    const original = await f.foreign.claim(joinId, room.assistantId);
+    expect(original.snapshot?.assistantReplySources).toEqual({ [reply.id]: source.id });
+    const request = create(contract.GetPartnerNetworkExecutionRequestSchema, { roomId, executionId: original.execution!.id, lease: original.execution!.lease });
+    expect((await f.foreign.readExecution(joinId, request)).snapshot?.assistantReplySources).toEqual({ [reply.id]: source.id });
+    await f.manage("assistant", "", "false");
+    await expect(f.foreign.readExecution(joinId, request)).rejects.toThrow();
   }, 25_000);
 
   it("requires the sending Home receipt for a group assistant claim even across restart and cancellation", async () => {

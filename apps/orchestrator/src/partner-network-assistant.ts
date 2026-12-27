@@ -30,6 +30,7 @@ interface Owner {
   readonly revision: string;
   assertCurrent(): void;
   renew(): Promise<void>;
+  readMessages(ids: readonly string[], signal?: AbortSignal): Promise<unknown>;
 }
 const scope = (room: PartnerNetworkRoom) => "group-assistant.v1:" + networkHash([room.hostServerId, room.id, room.joinId, room.selfId]);
 const unavailable = () => new Error("The original group assistant task is unavailable.");
@@ -101,7 +102,7 @@ export class GroupAssistantSessions {
   }
 
   async prepare(room: PartnerNetworkRoom, job: PartnerNetworkExecution, source: PartnerNetworkMessage,
-    assertCurrent: () => void, renew: () => Promise<void>) {
+    assertCurrent: () => void, renew: () => Promise<void>, readMessages: Owner["readMessages"]) {
     assertCurrent();
     if (!isJoinedPartnerNetworkGroup(room) || room.assistantId !== NETWORK_ASSISTANT_ID || !room.assistantRevision
       || job.actorId !== room.assistantId || job.accessRevision !== BigInt(room.assistantRevision) || !job.homeRequestReceipt
@@ -174,11 +175,12 @@ export class GroupAssistantSessions {
       if (get()?.current.sessionId !== sessionId || this.usable(history.current, project)?.binding.generation !== session.binding.generation) throw unavailable();
     };
     let admitted: EnqueueResult | undefined;
-    const owner: Owner = { group, sessionId, revision: networkHash([request, sessionId, job.id, String(job.lease)]), assertCurrent: guard, renew };
+    const owner: Owner = { group, sessionId, revision: networkHash([request, sessionId, job.id, String(job.lease)]), assertCurrent: guard, renew, readMessages };
     const onAdmitted = (store: OperationalStore, result: EnqueueResult) => {
       guard(); checkUnused();
       store.setSetting("service", group, "sent:" + request, result.runId);
       store.setSetting("service", runs, result.runId, sessionId);
+      store.setSetting("service", group, "source:" + networkHash(source.id), sessionId);
       this.#active.set(result.runId, owner); admitted = result;
     };
     const delivered = () => {
@@ -196,7 +198,9 @@ export class GroupAssistantSessions {
       if (item.state === "accepted") this.store.cancelQueueItem({ queueItemId, traceId: "group-assistant:" + request });
       else if (item.state === "dispatching" || item.state === "backend_accepted") await this.lanes.host.abort(sessionId, runId);
     };
-    return { lane: { sessionId, assertCurrent: guard }, clientId: "assistant:" + request, through: BigInt(history.through), onAdmitted, delivered, close };
+    const answeredHere = (id: string) => this.store.findSetting<string>("service", group, "source:" + networkHash(id))?.value === sessionId;
+    return { lane: { sessionId, assertCurrent: guard }, clientId: "assistant:" + request, through: BigInt(history.through),
+      answeredHere, onAdmitted, delivered, close };
   }
 
   // Only a new task opened by this exact tool invocation qualifies. Sending
@@ -209,7 +213,13 @@ export class GroupAssistantSessions {
       owner.assertCurrent();
     };
     assertCurrent();
-    return { assertCurrent, admitted: (store: OperationalStore, taskId: string) => {
+    const readMessages = async (ids: readonly string[], signal?: AbortSignal) => {
+      signal?.throwIfAborted(); assertCurrent();
+      const result = await owner.readMessages(ids, signal);
+      signal?.throwIfAborted(); assertCurrent();
+      return result;
+    };
+    return { assertCurrent, readMessages, admitted: (store: OperationalStore, taskId: string) => {
       assertCurrent();
       const session = store.getSession(taskId).descriptor;
       const target = store.getTarget(session.targetId).descriptor;

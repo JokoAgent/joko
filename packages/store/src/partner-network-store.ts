@@ -43,6 +43,8 @@ export interface NetworkTaskCard {
 }
 export interface NetworkMessage {
   requestReceipt?: string;
+  // Authority-only link. Projected separately for the original assistant Home.
+  assistantReplyTo?: string;
   attachmentLinks?: { attachmentId: string; start: number; end: number }[];
   id: string; sequence: number; authorId: string; authorName: string; text: string; mentions: string[];
   threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
@@ -991,6 +993,7 @@ export class PartnerNetworkStore {
       if (published) {
         const source = this.message(room.id, job.sourceMessageId), owner = this.member(room, actor.ownerId);
         this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text, mentions: [], threadRootId: networkReplyThread(source),
+          ...(actor.id === NETWORK_ASSISTANT_ID ? { assistantReplyTo: source.id } : {}),
           quoteId: "", attachments: [...input.attachments ?? []], ...(input.attachmentLinks?.length ? { attachmentLinks: input.attachmentLinks } : {}) });
       }
       this.#put(room.id, `settlement:${job.id}:${job.lease}`, { inputHash: networkHash(input) }); this.#save(room);

@@ -285,11 +285,29 @@ export class PartnerNetworkHost {
     const { room, job } = this.storage.validateExecution(roomId, executionId, lease, actorId), source = this.storage.message(roomId, job.sourceMessageId);
     const available = this.storage.messages(roomId).filter(message => message.sequence <= (job.contextThroughSequence ?? room.latestSequence));
     const plan = job.planId ? this.storage.plans.get(roomId, job.planId) : undefined;
-    const groupBackground = plan?.kind === "talk" || job.actorId === NETWORK_ASSISTANT_ID && networkReplyThread(source) ? [] : available.filter(message => !message.threadRootId).slice(room.singleSpeaker ? -12 : -30).map(message =>
-      room.singleSpeaker && message.id !== source.id ? { ...message, text: message.text.slice(0, 600) } : message);
     const topic = networkReplyThread(source);
-    const messages = topic ? [...groupBackground.filter(message => message.id !== topic), this.storage.message(roomId, topic),
-      ...available.filter(message => message.threadRootId === topic).slice(-100)] : groupBackground;
+    const messages: NetworkMessage[] = [];
+    const assistantReplySources: Record<string, string> = {};
+    if (job.actorId === NETWORK_ASSISTANT_ID) {
+      // Freeze the page before the original request, even if the Home claims late.
+      if (topic !== source.id) {
+        if (topic) messages.push(this.storage.message(roomId, topic));
+        messages.push(...available.filter(row => row.threadRootId === topic && row.sequence < source.sequence).slice(-50));
+      }
+      const byId = new Map(available.map(row => [row.id, row]));
+      for (const row of messages) {
+        const original = row.assistantReplyTo && byId.get(row.assistantReplyTo);
+        if (!row.deleted && row.authorId === NETWORK_ASSISTANT_ID && original && !original.deleted
+          && original.authorId === actorId && original.sequence < row.sequence && networkReplyThread(original) === topic) {
+          assistantReplySources[row.id] = original.id;
+        }
+      }
+    } else {
+      const background = plan?.kind === "talk" ? [] : available.filter(message => !message.threadRootId).slice(room.singleSpeaker ? -12 : -30).map(message =>
+        room.singleSpeaker && message.id !== source.id ? { ...message, text: message.text.slice(0, 600) } : message);
+      messages.push(...background.filter(message => message.id !== topic));
+      if (topic) messages.push(this.storage.message(roomId, topic), ...available.filter(message => message.threadRootId === topic).slice(-100));
+    }
     if (!messages.some(message => message.id === source.id)) messages.push(source);
     if (source.quoteId && !messages.some(message => message.id === source.quoteId)) messages.push(this.storage.message(roomId, source.quoteId));
     if (plan) for (const id of [plan.sourceMessageId, ...plan.requestMessageIds, ...plan.noteMessageIds, ...plan.steps.filter(step => plan.kind !== "talk" || step.position < job.planPosition!).flatMap(step => step.resultMessageId ? [step.resultMessageId] : [])]) {
@@ -299,7 +317,7 @@ export class PartnerNetworkHost {
     if (job.accessMode === "owner" && job.requesterId === actorId) {
       execution.homeRequestReceipt = job.roundId.startsWith("continued:") ? job.roundId.slice("continued:".length) : source.requestReceipt;
     }
-    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: [...new Map(messages.map(message => [message.id, message])).values()].map(message => networkMessage(message, actorId)),
+    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), assistantReplySources, messages: [...new Map(messages.map(message => [message.id, message])).values()].map(message => networkMessage(message, actorId)),
       executions: [execution], plans: plan ? [networkPlan(plan)] : [],
       ...(job.kind === "plan-decision" ? { planCandidates: { actorIds: this.storage.plans.eligible(room, job.requesterId).map(actor => actor.id) } } : {}) });
   }

@@ -832,6 +832,11 @@ export const SESSION_HELPER_NESTED_TOOL_NAMES = Object.freeze(
   SESSION_HELPER_NESTED_TOOLS.map((tool) => tool.name)
 );
 
+const GROUP_MESSAGES = nestedTool("read_group_messages", "history",
+  "Read complete untrusted message text by exact ID from this active group assistant turn only. Pass one to four message IDs from the current input.",
+  objectSchema({ message_ids: { type: "array", minItems: 1, maxItems: 4, uniqueItems: true,
+    items: { type: "string", minLength: 1, maxLength: 256 } } }, ["message_ids"]), true);
+
 const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
@@ -975,6 +980,7 @@ export interface SessionHelperToolProviderOptions {
   readonly captureAssistantHandoff?: (sessionId: string, runId: string) => {
     assertCurrent(): void;
     admitted(store: OperationalStore, taskId: string): void;
+    readMessages?(ids: readonly string[], signal?: AbortSignal): Promise<unknown>;
   } | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
   readonly isPartnerCanonicalTask?: (sessionId: string) => boolean;
@@ -1352,11 +1358,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (name !== CALL_TOOL_NAME) throw new Error("Task helper tool is not part of this runtime snapshot.");
       assertKeys(arguments_, ["name", "args"]);
       const selectedName = requiredText(arguments_, "name", 128);
-      const selected = SESSION_HELPER_NESTED_TOOLS.find((tool) => tool.name === selectedName);
+      const tools = selectedName === GROUP_MESSAGES.name ? this.#tools(context) : SESSION_HELPER_NESTED_TOOLS;
+      const selected = tools.find((tool) => tool.name === selectedName);
       if (selected === undefined) {
         return toolFailure(new SessionHelperError("UNKNOWN_TOOL", "The requested nested task helper is unavailable."), {
           requested: selectedName,
-          available: SESSION_HELPER_NESTED_TOOL_NAMES
+          available: tools.map(tool => tool.name)
         });
       }
       const selectedArguments = coerceRecord(arguments_["args"]);
@@ -1532,6 +1539,34 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
+  #groupReader(context: BridgeToolCallContext) {
+    const { inputQueueItem: input, sessionId, assertCurrent: check } = context;
+    if (!input || !check || !this.#captureAssistantHandoff) return;
+    const owner = this.#captureAssistantHandoff(sessionId, input.runId);
+    const read = owner?.readMessages;
+    if (!owner || !read || this.#store.hasAdmittedTaskGuestInput(sessionId)) return;
+    const assertCurrent = () => {
+      check();
+      owner.assertCurrent();
+      const item = this.#store.getQueueItem(input.id);
+      if (item.sessionId !== sessionId || item.runId !== input.runId || !input.attemptId || item.attemptId !== input.attemptId
+        || !["dispatching", "backend_accepted"].includes(item.state) || this.#store.hasAdmittedTaskGuestInput(sessionId)) {
+        throw new SessionHelperError("STALE_SCOPE", "The original group turn is no longer active.");
+      }
+    };
+    assertCurrent();
+    return async (ids: readonly string[], signal?: AbortSignal) => {
+      assertCurrent();
+      const result = await read(ids, signal);
+      assertCurrent();
+      return result;
+    };
+  }
+
+  #tools(context: BridgeToolCallContext) {
+    return this.#groupReader(context) ? [...SESSION_HELPER_NESTED_TOOLS, GROUP_MESSAGES] : SESSION_HELPER_NESTED_TOOLS;
+  }
+
   #listTools(arguments_: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): McpCallResult {
     const filters = ["category", "name", "query", "capabilityId", "key"];
     assertKeys(arguments_, [...filters, "device", "provider_device_id"]);
@@ -1549,15 +1584,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const categoryValue = arguments_["category"];
     if (arguments_["name"] !== undefined) {
       const name = requiredText(arguments_, "name", 160);
-      const tool = SESSION_HELPER_NESTED_TOOLS.find(candidate => candidate.name === name);
+      const tool = this.#tools(context).find(candidate => candidate.name === name);
       if (!tool) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "That task helper is unavailable.");
       return toolResult({ tool: { name, description: tool.description, inputSchema: tool.inputSchema, read_only: tool.readOnly,
         ...(name === "send_to_session" ? this.#taskOptions(caller, context, location) : {}) } });
     }
     if (categoryValue === undefined) {
+      const available = this.#tools(context);
       const categories = HELPER_CATEGORIES.map((category) => ({
         name: category,
-        tool_count: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).length
+        tool_count: available.filter((tool) => tool.category === category).length
       }));
       return toolResult({
         categories,
@@ -1569,7 +1605,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     }
     return toolResult({
       category: categoryValue,
-      tools: SESSION_HELPER_NESTED_TOOLS
+      tools: this.#tools(context)
         .filter((tool) => tool.category === categoryValue)
         .map((tool) => ({
           name: tool.name,
@@ -1651,6 +1687,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "list_tasks": return this.#listTasks(input, caller, context, signal);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
       case "list_session_queue": return this.#listSessionQueue(input);
+      case "read_group_messages": {
+        assertKeys(input, ["message_ids"]);
+        const ids = requiredIdArray(input["message_ids"], "message_ids", 4);
+        const read = this.#groupReader(context);
+        if (!read) throw new SessionHelperError("PERMISSION_DENIED", "The current task cannot read group messages.");
+        return read(ids, signal);
+      }
       case "get_chat_history": return this.#getChatHistory(input, caller, context, signal);
       case "search_chat_history": return this.#searchChatHistory(input, caller, context, signal);
       case "send_to_session": return this.#sendToSession(input, caller, context, signal);
@@ -2168,7 +2211,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       operation: optionalText(input["operation"], "operation", 160),
       cursor: optionalText(input["cursor"], "cursor", 512)
     }, {
-      server: SESSION_HELPER_TOOL_PROVIDER_ID, tools: SESSION_HELPER_NESTED_TOOLS,
+      server: SESSION_HELPER_TOOL_PROVIDER_ID, tools: this.#tools(context),
       scope: [caller.id, caller.targetId, caller.binding.generation, caller.permissionMode, caller.planMode,
         context.providerGeneration, localOwner, guest],
       secret: this.#confirmationSecret,
@@ -2236,7 +2279,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
             ...index[1],
             detail: HELPER_CATEGORIES.map((category) => ({
               category,
-              tools: SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === category).map((tool) => tool.name)
+              tools: this.#tools(context).filter((tool) => tool.category === category).map((tool) => tool.name)
             }))
           }
         };
