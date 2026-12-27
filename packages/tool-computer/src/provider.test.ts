@@ -218,6 +218,67 @@ describe("ComputerToolProvider sessions", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it("reserves the runtime throughout opening, failed handshake cleanup, and a retired transport", async () => {
+    const run = vi.fn(async () => { throw new Error("unavailable"); });
+    const runtime = new ComputerRuntime({ platform: "linux", pathExists: () => true, runner: { run } });
+    let finish!: () => void;
+    const connecting = new Promise<void>(resolve => { finish = resolve; });
+    let closed!: () => void;
+    const closing = new Promise<void>(resolve => { closed = resolve; });
+    const first = new FakeConnection({
+      connect: async () => { await connecting; throw new Error("lost"); },
+      close: () => closing
+    });
+    let retired!: () => void;
+    const retiring = new Promise<void>(resolve => { retired = resolve; });
+    const second = new FakeConnection({ close: () => retiring });
+    const provider = new ComputerToolProvider({ runtime, connectionFactory: connectionHarness([first, second]).factory });
+    const opening = provider.openSession("pending");
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "busy" });
+    finish();
+    await waitUntil(() => first.closeCount === 1);
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "busy" });
+    closed();
+    await expect(opening).rejects.toMatchObject({ code: "connect_failed" });
+    await provider.openSession("next");
+    second.disconnect.abort();
+    await waitUntil(() => second.closeCount === 1);
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "busy" });
+    expect(run).not.toHaveBeenCalled();
+    retired();
+    await waitUntil(() => provider.activeSessionCount === 0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "unavailable" });
+    expect(run).toHaveBeenCalledTimes(1);
+    await provider.closeAll();
+  });
+
+  it("waits for a background replacement before creating a connection and respects cancellation", async () => {
+    const runtime = new ComputerRuntime();
+    let finish!: () => void;
+    const installing = new Promise<void>(resolve => { finish = resolve; });
+    const gate = vi.spyOn(runtime, "backgroundInstallation", "get").mockReturnValue(installing);
+    const harness = connectionHarness([new FakeConnection()]);
+    const provider = new ComputerToolProvider({ runtime, connectionFactory: harness.factory });
+    const abort = new AbortController();
+    const revoked = expect(provider.openSession("revoked")).rejects.toMatchObject({ name: "AbortError" });
+    await provider.closeProductSession("revoked");
+    await revoked;
+    const shutdown = expect(provider.openSession("shutdown")).rejects.toMatchObject({ name: "AbortError" });
+    await provider.closeAll();
+    await shutdown;
+    const first = provider.openSession("aborted", abort.signal);
+    const next = provider.openSession("next");
+    abort.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(harness.inputs).toEqual([]);
+    gate.mockRestore();
+    finish();
+    await expect(next).resolves.toMatchObject({ sessionId: "next" });
+    expect(harness.inputs).toHaveLength(1);
+    await provider.closeAll();
+  });
+
   it("closes a Session, fences the old handle, and increments its generation when reopened", async () => {
     const firstConnection = new FakeConnection();
     const secondConnection = new FakeConnection();

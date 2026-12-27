@@ -349,6 +349,7 @@ export class ComputerToolProvider {
   readonly #now: () => number;
   readonly #sessions = new Map<string, SessionEntry>();
   readonly #openings = new Map<string, Promise<SessionEntry>>();
+  readonly #waitingForInstall = new Map<string, AbortController>();
   readonly #closings = new Map<string, Promise<void>>();
   readonly #generations = new Map<string, number>();
   #closingAll: Promise<void> | undefined;
@@ -538,6 +539,7 @@ export class ComputerToolProvider {
     if (entry !== undefined) return this.closeSession(entry.fence);
     const opening = this.#openings.get(sessionId);
     if (opening === undefined) return;
+    this.#waitingForInstall.get(sessionId)?.abort();
     const retirement = opening.then(async (opened) => {
       if (this.#sessions.get(sessionId) === opened) await this.closeSession(opened.fence);
     }, () => undefined);
@@ -550,6 +552,7 @@ export class ComputerToolProvider {
   }
 
   async #closeAllNow(): Promise<void> {
+    for (const waiting of this.#waitingForInstall.values()) waiting.abort();
     await Promise.all([...this.#openings.values()].map((opening) => opening.catch(() => undefined)));
     const entries = [...this.#sessions.values()];
     this.#sessions.clear();
@@ -572,17 +575,30 @@ export class ComputerToolProvider {
   }
 
   async #createSession(fence: ComputerSessionFence, signal: AbortSignal | undefined): Promise<SessionEntry> {
+    const installing = this.#runtime.backgroundInstallation;
+    if (installing !== undefined) {
+      const waiting = new AbortController();
+      this.#waitingForInstall.set(fence.sessionId, waiting);
+      try {
+        const ready = anySignal(waiting.signal, signal);
+        await withSignal(installing, ready);
+        ready.throwIfAborted();
+      } finally {
+        this.#waitingForInstall.delete(fence.sessionId);
+      }
+    }
     const connection = this.#newConnection(fence.sessionId);
+    this.#runtime.retainDriverSession();
     try {
       await controlledPromise(connection.connect(signal), this.#startupTimeoutMs, signal);
       signal?.throwIfAborted();
       if (connection.disconnected?.aborted) throw new Error("Driver disconnected during initialization.");
     } catch (error) {
       await closeQuietly(connection);
+      this.#runtime.releaseDriverSession();
       if (isAbortError(error)) throw error;
       throw new ComputerToolProviderError("connect_failed", undefined, error instanceof ComputerDeadlineError ? error : undefined);
     }
-    this.#runtime.retainDriverSession();
     return {
       fence,
       connection,
@@ -737,8 +753,9 @@ export class ComputerToolProvider {
     entry.abort.abort();
     entry.desktopCaptures.reset();
     void cleanupSessionScreenshots(entry);
-    releaseRuntimeSession(entry, this.#runtime);
-    void endDriverSessionQuietly(entry).finally(() => closeQuietly(entry.connection));
+    void endDriverSessionQuietly(entry)
+      .finally(() => closeQuietly(entry.connection))
+      .finally(() => releaseRuntimeSession(entry, this.#runtime));
   }
 
   async #createSessionScreenshot(

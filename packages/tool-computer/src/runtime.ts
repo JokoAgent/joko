@@ -41,6 +41,7 @@ const POST_INSTALL_STATUS_ATTEMPTS = 4;
 const POST_INSTALL_STATUS_INTERVAL_MS = 2_000;
 const WINDOWS_INSTALL_IDLE_TIMEOUT_MS = INSTALL_HARD_TIMEOUT_MS;
 const WINDOWS_INSTALL_DESCENDANT_LIMIT = 16;
+const BACKGROUND_INSTALL_TIMEOUT_MS = 10 * 60_000;
 const PERMISSION_GRANT_SETTLE_MS = 750;
 const PERMISSION_GRANT_REUSE_MS = 15_000;
 const MAC_PERMISSION_SETTINGS = Object.freeze({
@@ -121,6 +122,26 @@ export interface ComputerUpdateOptions {
   readonly onProgress?: (progress: ComputerRuntimeUpdateProgress) => void;
 }
 
+export interface ComputerIdleUpdateOptions {
+  readonly signal?: AbortSignal;
+  readonly isBusy?: () => boolean;
+  readonly shouldSkip?: (version: string) => boolean;
+  readonly onProgress?: (progress: ComputerRuntimeUpdateProgress) => void;
+}
+
+export type ComputerIdleUpdateOutcome =
+  | { readonly kind: "unavailable" | "busy" | "current" | "check_failed" }
+  | { readonly kind: "skipped" | "install_failed"; readonly version: string }
+  | {
+      readonly kind: "updated";
+      readonly fromVersion: string;
+      readonly version: string;
+      readonly permissionsNeedAttention: boolean;
+      readonly status: ComputerRuntimeStatus;
+    };
+
+class ComputerDriverBusy extends Error {}
+
 export interface ComputerExplicitActionResult {
   readonly stdout: string;
   readonly stderr: string;
@@ -151,6 +172,7 @@ export interface ComputerCommandPlanContext {
   readonly platform: ComputerHostPlatform;
   readonly executablePath: string;
   readonly targetVersion?: string;
+  readonly background?: boolean;
 }
 
 export type ComputerCommandPlanFactory = (context: ComputerCommandPlanContext) => ComputerCommandPlan;
@@ -221,6 +243,9 @@ export class ComputerRuntime {
   #updateCheckInFlight: Promise<Omit<ComputerRuntimeUpdateCheck, "updating">> | undefined;
   #updateInFlight: Promise<ComputerExplicitActionResult> | undefined;
   #activeDriverSessions = 0;
+  #explicitInstalls = 0;
+  #checkingIdleUpdate = false;
+  #backgroundInstallation: Promise<void> | undefined;
   #permissionCache: {
     readonly processId: number;
     readonly summary: ComputerPermissionSummary;
@@ -295,6 +320,10 @@ export class ComputerRuntime {
       if (candidate === UPSTREAM_COMMAND || this.#pathExists(candidate)) return candidate;
     }
     return UPSTREAM_COMMAND;
+  }
+
+  get backgroundInstallation(): Promise<void> | undefined {
+    return this.#backgroundInstallation;
   }
 
   retainDriverSession(): void {
@@ -381,11 +410,25 @@ export class ComputerRuntime {
   }
 
   async install(options: ComputerInstallOptions = {}): Promise<ComputerExplicitActionResult> {
+    if (this.#backgroundInstallation && this.#updateInFlight) return this.#updateInFlight;
+    this.#explicitInstalls += 1;
+    try {
+      return await this.#install(options);
+    } finally {
+      this.#explicitInstalls -= 1;
+    }
+  }
+
+  async #install(
+    options: ComputerInstallOptions,
+    background?: { readonly idle: () => boolean; readonly reserve: () => void }
+  ): Promise<ComputerExplicitActionResult> {
     if (this.#platform === "unsupported") throw new ComputerRuntimeActionError("unsupported_platform");
     const requestedVersion = options.targetVersion === undefined ? undefined : validateStableVersion(options.targetVersion);
     const rawPlan = validatePlan(this.#installPlan({
       platform: this.#platform,
       executablePath: this.executablePath(),
+      ...(background === undefined ? {} : { background: true }),
       ...(requestedVersion === undefined ? {} : { targetVersion: requestedVersion })
     }));
     const systemProxyEnvironment = hasProxyEnvironment(this.#environment)
@@ -420,12 +463,22 @@ export class ComputerRuntime {
         join(this.#homeDirectory, ".cua-driver")
       ]
     });
+    if (background) {
+      // Proxy resolution and the stale-lock check can yield to a new session.
+      const clients = await this.#processSnapshots.hasDriverClients(options.signal);
+      options.signal?.throwIfAborted();
+      if (clients !== false || !background.idle()) throw new ComputerDriverBusy();
+      background.reserve();
+      options.signal?.throwIfAborted();
+    }
     let result: ComputerCommandResult;
     try {
       result = await this.#runExplicit(plan, {
         ...options,
         timeoutMs: options.timeoutMs ?? INSTALL_HARD_TIMEOUT_MS,
-        idleTimeoutMs: this.#platform === "win32" ? WINDOWS_INSTALL_IDLE_TIMEOUT_MS : INSTALL_IDLE_TIMEOUT_MS,
+        idleTimeoutMs: this.#platform === "win32"
+          ? Math.min(options.timeoutMs ?? INSTALL_HARD_TIMEOUT_MS, WINDOWS_INSTALL_IDLE_TIMEOUT_MS)
+          : INSTALL_IDLE_TIMEOUT_MS,
         activityPollMs: this.#platform === "win32" ? 2_000 : 1_000,
         ...(this.#platform === "win32" ? { maximumDescendantProcesses: WINDOWS_INSTALL_DESCENDANT_LIMIT } : {}),
         sampleProcessActivity: (processId, signal) => activity.sample(processId, signal),
@@ -455,7 +508,12 @@ export class ComputerRuntime {
       options.signal?.throwIfAborted();
       const status = await this.status({ signal: options.signal, bypassPermissionCache: true });
       options.signal?.throwIfAborted();
-      if (status.installed) return actionResult(result, status);
+      if (status.installed) {
+        if (background && (status.version !== requestedVersion || status.executablePath !== this.#executableCandidates()[0])) {
+          throw new ComputerRuntimeActionError("update_failed", result);
+        }
+        return actionResult(result, status);
+      }
     }
     throw new ComputerRuntimeActionError("install_failed", result);
   }
@@ -522,6 +580,85 @@ export class ComputerRuntime {
     await Promise.all([...this.#proxyDispatchers].map(async (dispatcher) => {
       await dispatcher.close().catch(() => undefined);
     }));
+  }
+
+  async updateWhileIdle(options: ComputerIdleUpdateOptions = {}): Promise<ComputerIdleUpdateOutcome> {
+    const { signal, onProgress } = options;
+    signal?.throwIfAborted();
+    if (this.#checkingIdleUpdate) return { kind: "busy" };
+    const installedPath = this.#executableCandidates()[0];
+    if (this.#explicitExecutablePath || this.#platform === "unsupported" || !installedPath
+      || installedPath === UPSTREAM_COMMAND || this.executablePath() !== installedPath) return { kind: "unavailable" };
+    const idle = () => this.#activeDriverSessions === 0 && this.#permissionGrant === undefined
+      && this.#updateInFlight === undefined && this.#updateCheckInFlight === undefined
+      && this.#explicitInstalls === 0 && !options.isBusy?.() && this.executablePath() === installedPath;
+    if (!idle()) return { kind: "busy" };
+    this.#checkingIdleUpdate = true;
+    try {
+      const current = await this.#readVersion(signal);
+      if (!current || !/^\d+\.\d+\.\d+$/u.test(current)) return { kind: "unavailable" };
+      if (!idle() || await this.#processSnapshots.hasDriverClients(signal) !== false || !idle()) return { kind: "busy" };
+      // A scheduled check must not use a developer's personal GitHub credentials
+      // or populate the separate, user-initiated update cache.
+      const headers = githubHeaders({});
+      const [version] = await fetchDriverVersions(this.#fetchImpl, signal, headers);
+      if (!version) return { kind: "check_failed" };
+      if (compareSemver(current, version) >= 0) return { kind: "current" };
+      if (options.shouldSkip?.(version)) return { kind: "skipped", version };
+      const target = await fetchInstallableRelease(
+        version, this.#platformSource, this.#architecture, this.#fetchImpl, signal, headers
+      );
+      if (!target) return { kind: "check_failed" };
+      signal?.throwIfAborted();
+      if (!idle()) return { kind: "busy" };
+      const before = await this.status({ signal, bypassPermissionCache: true });
+      if (before.executablePath !== installedPath || before.version !== current || !idle()) return { kind: "busy" };
+      const work: Promise<ComputerExplicitActionResult> = this.#install({
+        signal,
+        timeoutMs: BACKGROUND_INSTALL_TIMEOUT_MS,
+        targetVersion: version,
+        assets: [{ name: target.assetName, size: target.assetSize }],
+        onProgress
+      }, {
+        idle,
+        reserve: () => {
+          this.#updateInFlight = work;
+          this.#backgroundInstallation = work.then(() => undefined, () => undefined);
+          onProgress?.({ phase: "downloading", downloadedBytes: null, totalBytes: target.assetSize });
+        }
+      });
+      try {
+        const { status } = await work;
+        return {
+          kind: "updated",
+          fromVersion: current,
+          version,
+          permissionsNeedAttention: this.#platform === "darwin" && before.daemon.state === "running"
+            && before.permissions.status === "granted" && status.daemon.state === "running"
+            && status.permissions.status === "missing" && status.permissions.source === "driver-daemon",
+          status
+        };
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof ComputerDriverBusy) return { kind: "busy" };
+        return { kind: "install_failed", version };
+      } finally {
+        if (this.#updateInFlight === work) {
+          this.#updateInFlight = undefined;
+          this.#backgroundInstallation = undefined;
+          this.#cachedUpdate = undefined;
+          this.#cachedInstallableRelease = undefined;
+          this.#updateCheckedAt = 0;
+          onProgress?.({ phase: "done", downloadedBytes: null, totalBytes: null });
+        }
+      }
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      signal?.throwIfAborted();
+      return { kind: "check_failed" };
+    } finally {
+      this.#checkingIdleUpdate = false;
+    }
   }
 
   async checkForUpdate(options: {
@@ -956,7 +1093,9 @@ function defaultInstallPlan(context: ComputerCommandPlanContext): ComputerComman
         "-ExecutionPolicy",
         "Bypass",
         "-Command",
-        `$ProgressPreference='SilentlyContinue'; Invoke-RestMethod -Uri '${WINDOWS_INSTALL_URL}' | Invoke-Expression`
+        context.background
+          ? `$ProgressPreference='SilentlyContinue'; & ([ScriptBlock]::Create((Invoke-RestMethod -Uri '${WINDOWS_INSTALL_URL}'))) -NoAutoStart -NoPathUpdate -NoConnect -NoTest`
+          : `$ProgressPreference='SilentlyContinue'; Invoke-RestMethod -Uri '${WINDOWS_INSTALL_URL}' | Invoke-Expression`
       ],
       ...(extraEnvironment === undefined ? {} : { extraEnvironment })
     };
@@ -964,7 +1103,9 @@ function defaultInstallPlan(context: ComputerCommandPlanContext): ComputerComman
   if (context.platform === "darwin" || context.platform === "linux") {
     return {
       command: "/bin/bash",
-      arguments: ["-c", `set -euo pipefail; curl -fsSL '${POSIX_INSTALL_URL}' | /bin/bash`],
+      arguments: ["-c", context.background
+        ? `set -euo pipefail; curl -fsSL '${POSIX_INSTALL_URL}' | /bin/bash -s -- --no-modify-path --no-connect --no-test`
+        : `set -euo pipefail; curl -fsSL '${POSIX_INSTALL_URL}' | /bin/bash`],
       ...(extraEnvironment === undefined ? {} : { extraEnvironment })
     };
   }
@@ -1251,7 +1392,8 @@ async function fetchInstallableRelease(
   if (response.status === 404) return undefined;
   if (!response.ok) throw new DriverReleaseHttpError(response.status);
   const payload: unknown = await response.json();
-  if (!isRecord(payload) || payload["draft"] === true || versionFromTag(payload["tag_name"]) !== stableVersion) {
+  if (!isRecord(payload) || payload["draft"] === true || payload["prerelease"] === true
+    || versionFromTag(payload["tag_name"]) !== stableVersion) {
     return undefined;
   }
   const assetName = computerDriverReleaseAssetName(stableVersion, platform, architecture);

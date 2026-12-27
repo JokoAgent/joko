@@ -373,7 +373,7 @@ describe("ComputerRuntime explicit actions", () => {
           await expect(settled).resolves.toMatchObject({ stderr: "original warning",
             status: { installed: true, version: "0.15.0" } });
         }
-        expect(runner.run.mock.calls.filter(([req]) => req.arguments[0] === "--version")).toHaveLength(4);
+        expect(runner.run.mock.calls.filter(([req]) => req.arguments?.[0] === "--version")).toHaveLength(4);
       }
       expect(runner.run.mock.calls.filter(([req]) => req.command === "/trusted/installer")).toHaveLength(1);
       expect(vi.getTimerCount()).toBe(0);
@@ -786,7 +786,7 @@ describe("ComputerRuntime update lifecycle", () => {
 
 function queuedRunner(
   responses: readonly (ComputerCommandResult | Error)[]
-): ComputerCommandRunner & { readonly run: ReturnType<typeof vi.fn> } {
+): { readonly run: ReturnType<typeof vi.fn<ComputerCommandRunner["run"]>> } {
   const queue = [...responses];
   const run = vi.fn(async (_request: ComputerCommandRequest) => {
     _request.onSpawn?.(123);
@@ -797,6 +797,193 @@ function queuedRunner(
   });
   return { run };
 }
+
+describe("ComputerRuntime idle updates", () => {
+  const posixIdle = result("  1  0 /sbin/init\n  12  1 /opt/cua-driver daemon");
+  const windowsIdle = result(JSON.stringify([{ ProcessId: 1, Name: "explorer.exe" }]));
+  const homeDirectory = "/fixture-no-real-driver";
+  const pathExists = () => true;
+  const arch = { architecture: "x64", homeDirectory, pathExists };
+  const environment = { LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local", GH_TOKEN: "private-token" };
+
+  it.each(["linux", "win32", "darwin"] as const)("pins a stable %s release, checks twice and never configures other clients", async platform => {
+    const snapshot = platform === "win32" ? windowsIdle : posixIdle;
+    const permission = result(JSON.stringify({
+      accessibility: true, screen_recording: true, source: { attribution: "driver-daemon" }
+    }));
+    const runner = queuedRunner([
+      result("cua-driver 0.12.2"), snapshot, result("0.12.2"), result("running pid 23"),
+      ...(platform === "darwin" ? [permission] : []),
+      snapshot, result("installed"), result("0.13.0"), result("running pid 23"),
+      ...(platform === "darwin" ? [permission] : [])
+    ]);
+    const fetchImpl = updateFetch("0.13.0", platform, "x64");
+    const runtime = new ComputerRuntime({ ...arch, environment, platform, runner, fetchImpl });
+    const onProgress = vi.fn();
+    await expect(runtime.updateWhileIdle({ onProgress })).resolves.toMatchObject({
+      kind: "updated", fromVersion: "0.12.2", version: "0.13.0", permissionsNeedAttention: false,
+      status: { installed: true, version: "0.13.0" }
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(fetchImpl.mock.calls)).not.toContain("private-token");
+    expect(onProgress.mock.calls.map(([event]) => event.phase)).toEqual(["downloading", "installing", "done"]);
+    expect(onProgress.mock.calls[0]?.[0]).toMatchObject({ totalBytes: 12_345 });
+    const plan = runner.run.mock.calls.find(([request]) => request.extraEnvironment)?.[0];
+    expect(plan).toMatchObject({
+      extraEnvironment: { CUA_DRIVER_RS_VERSION: "0.13.0" }, timeoutMs: 600_000, killProcessTree: true
+    });
+    if (platform === "win32") {
+      expect(plan?.arguments?.at(-1)).toContain("-NoAutoStart -NoPathUpdate -NoConnect -NoTest");
+      expect(plan).toMatchObject({ maximumDescendantProcesses: 16, idleTimeoutMs: 600_000 });
+    } else {
+      expect(plan?.arguments?.at(-1)).toContain("--no-modify-path --no-connect --no-test");
+    }
+    expect(argumentsFor(runner).filter(args => ["stop", "start", "permissions grant"].includes((args as string[]).join(" ")))).toEqual([]);
+    expect(runtime.backgroundInstallation).toBeUndefined();
+  });
+
+  it.each([
+    ["driver-daemon", true, true], ["launcher", true, false], ["driver-daemon", false, false]
+  ] as const)("only reports a revoked live macOS grant for %s after granted=%s", async (source, granted, attention) => {
+    const permission = (live: boolean, attribution: string) => result(JSON.stringify({
+      accessibility: true, screen_recording: true, screen_recording_capturable: live, source: { attribution }
+    }));
+    const runner = queuedRunner([
+      result("0.12.2"), posixIdle, result("0.12.2"), result("running pid 51"), permission(granted, "driver-daemon"),
+      posixIdle, result("installed"), result("0.13.0"), result("running pid 51"), permission(false, source)
+    ]);
+    const runtime = new ComputerRuntime({ ...arch, platform: "darwin", runner, fetchImpl: updateFetch("0.13.0", "darwin", "x64") });
+    await expect(runtime.updateWhileIdle()).resolves.toMatchObject({
+      kind: "updated", permissionsNeedAttention: attention, status: { permissions: { status: "missing", source } }
+    });
+    expect(argumentsFor(runner).filter(args => (args as string[])[0] === "permissions")).toEqual([
+      ["permissions", "status", "--json"], ["permissions", "status", "--json"]
+    ]);
+  });
+
+  it.each([
+    ["linux", result(" 74 1 /opt/cua-driver mcp --device local")],
+    ["linux", result("")],
+    ["linux", { ...posixIdle, stdoutTruncated: true }],
+    ["win32", result(JSON.stringify({ ProcessId: 81, Name: "CUA-DRIVER.EXE" }))],
+    ["win32", result(JSON.stringify({ ProcessId: 82, CommandLine: '"C:\\My Tools\\Cua-Driver.exe" mcp' }))],
+    ["win32", result("bad snapshot")],
+    ["darwin", result("permission denied", "", 1)]
+  ] as const)("treats a busy or unavailable %s process list as busy before any network request", async (platform, snapshot) => {
+    const runner = queuedRunner([result("0.12.2"), snapshot]);
+    const fetchImpl = vi.fn<typeof fetch>();
+    const runtime = new ComputerRuntime({ ...arch, environment, platform, runner, fetchImpl });
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "busy" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(runner.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("never installs a missing, custom, PATH-only or package-managed driver", async () => {
+    const runner = queuedRunner([]);
+    const fetchImpl = vi.fn<typeof fetch>();
+    for (const options of [{ pathExists: () => false }, { executablePath: "/custom" },
+      { pathExists: (name: string) => name.startsWith("/opt/homebrew/") }]) {
+      const runtime = new ComputerRuntime({ ...arch, platform: "darwin", runner, fetchImpl, ...options });
+      await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "unavailable" });
+    }
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("keeps idle metadata out of the explicit update cache and skips failed versions before probing an asset", async () => {
+    const runner = queuedRunner([result("0.12.2"), posixIdle]);
+    const fetchImpl = updateFetch("0.13.0", "linux", "x64");
+    const runtime = new ComputerRuntime({ ...arch, platform: "linux", runner, fetchImpl });
+    const pending = runtime.updateWhileIdle({ shouldSkip: version => version === "0.13.0" });
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: "busy" });
+    await expect(pending).resolves.toEqual({ kind: "skipped", version: "0.13.0" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(runtime.update()).rejects.toMatchObject({ code: "no_verified_update" });
+  });
+
+  it.each(["version", "foreign", "session", "owner"] as const)("yields to changed %s right before install", async reason => {
+    const runner = queuedRunner([
+      result("0.12.2"), posixIdle, result(reason === "version" ? "0.14.0" : "0.12.2"), result("running"),
+      reason === "foreign" ? result("2 1 /opt/cua-driver mcp") : posixIdle
+    ]);
+    const fetchImpl = updateFetch("0.13.0", "linux", "x64");
+    const runtime = new ComputerRuntime({ ...arch, platform: "linux", runner, fetchImpl });
+    const original = runner.run.getMockImplementation()!;
+    runner.run.mockImplementation(async request => {
+      if (reason === "session" && runner.run.mock.calls.length === 5) runtime.retainDriverSession();
+      return original(request);
+    });
+    const onProgress = vi.fn();
+    await expect(runtime.updateWhileIdle({
+      isBusy: () => reason === "owner" && runner.run.mock.calls.length === 5, onProgress
+    })).resolves.toEqual({ kind: "busy" });
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(runner.run.mock.calls.some(([request]) => request.extraEnvironment !== undefined)).toBe(false);
+  });
+
+  it("joins the reserved install once, defers to foreground work and never replaces an active driver", async () => {
+    const runner = queuedRunner([
+      result("0.12.2"), posixIdle, result("0.12.2"), result("running"), posixIdle,
+      result("installed"), result("0.13.0"), result("running")
+    ]);
+    const fetchImpl = updateFetch("0.13.0", "linux", "x64");
+    const runtime = new ComputerRuntime({ ...arch, platform: "linux", runner, fetchImpl });
+    await expect(runtime.updateWhileIdle({ isBusy: () => true })).resolves.toEqual({ kind: "busy" });
+    expect(runner.run).not.toHaveBeenCalled();
+    let joined: ReturnType<ComputerRuntime["update"]> | undefined;
+    let standby: Promise<void> | undefined;
+    const pending = runtime.updateWhileIdle({ onProgress: event => {
+      if (event.phase !== "downloading") return;
+      joined = runtime.update({ joinOnly: true });
+      standby = runtime.backgroundInstallation;
+    } });
+    await expect(pending).resolves.toMatchObject({ kind: "updated", version: "0.13.0" });
+    await expect(joined).resolves.toMatchObject({ status: { version: "0.13.0" } });
+    await expect(standby).resolves.toBeUndefined();
+    expect(runner.run.mock.calls.filter(([request]) => request.extraEnvironment)).toHaveLength(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["current", "prerelease", "server"] as const)("does not enter an installer for a %s response", async reason => {
+    const runner = queuedRunner([result("0.12.2"), posixIdle]);
+    const fetchImpl = updateFetch(reason === "current" ? "0.12.2" : "0.13.0", "linux", "x64");
+    if (reason === "server") fetchImpl.mockResolvedValueOnce(new Response("", { status: 503 }));
+    if (reason === "prerelease") {
+      const fetchRelease = fetchImpl.getMockImplementation()!;
+      fetchImpl.mockImplementation(async (input, init) => {
+        const response = await fetchRelease(input, init);
+        if (String(input).includes("matching-refs")) return response;
+        return Response.json({ ...await response.json(), prerelease: true });
+      });
+    }
+    const runtime = new ComputerRuntime({ ...arch, platform: "linux", runner, fetchImpl });
+    await expect(runtime.updateWhileIdle()).resolves.toEqual({ kind: reason === "current" ? "current" : "check_failed" });
+    expect(runner.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes bad release metadata, wrong installed versions, and a cancelled installation", async () => {
+    const bad = updateFetch("0.13.0", "win32", "x64");
+    const host = { ...arch, platform: "linux" as const };
+    const plan = [result("0.12.2"), posixIdle, result("0.12.2"), result("running"), posixIdle];
+    const runner = queuedRunner(plan);
+    await expect(new ComputerRuntime({ ...host, runner, fetchImpl: bad }).updateWhileIdle())
+      .resolves.toEqual({ kind: "check_failed" });
+    expect(runner.run).toHaveBeenCalledTimes(2);
+    const fetchImpl = updateFetch("0.13.0", "linux", "x64");
+    const stale = queuedRunner([...plan, result("installed"), result("0.12.2"), result("running")]);
+    await expect(new ComputerRuntime({ ...host, runner: stale, fetchImpl }).updateWhileIdle())
+      .resolves.toEqual({ kind: "install_failed", version: "0.13.0" });
+    const abort = new AbortController();
+    const cancelled = queuedRunner(plan);
+    const runtime = new ComputerRuntime({ ...host, runner: cancelled, fetchImpl });
+    const pending = runtime.updateWhileIdle({
+      signal: abort.signal, onProgress: event => { if (event.phase === "downloading") abort.abort(); }
+    });
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(runtime.backgroundInstallation).toBeUndefined();
+    expect(cancelled.run).toHaveBeenCalledTimes(5);
+  });
+});
 
 function updateFetch(
   version: string,

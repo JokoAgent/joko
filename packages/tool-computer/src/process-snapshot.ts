@@ -101,6 +101,21 @@ export class ComputerProcessSnapshotReader {
     };
   }
 
+  async hasDriverClients(signal?: AbortSignal): Promise<boolean | undefined> {
+    // A cached window observation cannot prove that the driver is idle.
+    const snapshot = await this.#read(signal);
+    if (!snapshot.available || snapshot.processes.size === 0) return undefined;
+    for (const entry of snapshot.processes.values()) {
+      const command = entry.command?.trim();
+      if (!command) {
+        if (/^(?:cua-driver|CuaDriver)(?:\.exe)?$/iu.test(entry.name ?? "")) return undefined;
+        continue;
+      }
+      if (/(?:^|[\\/"'])cua-?driver(?:\.exe)?["']?\s+["']?mcp["']?(?:\s|$)/iu.test(command)) return true;
+    }
+    return false;
+  }
+
   async #snapshot(forceFresh: boolean, signal?: AbortSignal): Promise<ProcessSnapshot> {
     if (!forceFresh && this.#cache !== undefined && this.#cache.expiresAt > this.#now()) {
       return this.#cache.snapshot;
