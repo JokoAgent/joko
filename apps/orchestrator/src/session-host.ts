@@ -872,6 +872,7 @@ export interface EnqueueResult {
   readonly runId: string;
   readonly attemptId: string;
   readonly queueItemId: string;
+  readonly steerFallbackReason?: "STEER_UNSUPPORTED" | "INPUT_BOUNDARY_BUSY" | "NO_ACTIVE_TURN";
 }
 
 export interface DeriveSessionInput {
@@ -5276,8 +5277,8 @@ export class SessionHost {
   /** Host-owned input admission for service workflows such as a granted
    * Scheduler script capability. The mutation and queue item commit before
    * the adapter is allowed to observe the work. */
-  private collaborationPrompt(input: EnqueueServiceInput): PromptInput {
-    if (!input.workerReportDelivery && !input.assignmentWorkerId) return input.prompt;
+  private collaborationPrompt(input: EnqueueServiceInput): { prompt: PromptInput; reason?: EnqueueResult["steerFallbackReason"] } {
+    if (!input.workerReportDelivery && !input.assignmentWorkerId) return { prompt: input.prompt };
     if (input.source !== "system" || input.prompt.disposition !== "prompt" || (input.assignmentWorkerId
       ? !input.taskMessageOrigin || !input.onAdmitted || input.workerReportDelivery : !input.collaborationReportOrigin)) {
       throw new StoreError("Same-turn collaboration input requires its original Worker and Lead.");
@@ -5290,11 +5291,14 @@ export class SessionHost {
         throw new StoreError("The collaboration operation belongs to a different delivery.");
       }
       const target = body.prompt?.nativeSteerTarget;
-      return target ? { ...input.prompt, disposition: "steer", nativeSteerTarget: target } : input.prompt;
+      return { prompt: target ? { ...input.prompt, disposition: "steer", nativeSteerTarget: target } : input.prompt };
     }
-    if (this.#store.countQueueItems({ sessionId: input.sessionId, states: ["accepted"] })) return input.prompt;
+    if (this.#store.countQueueItems({ sessionId: input.sessionId, states: ["accepted"] })) {
+      return { prompt: input.prompt, reason: "INPUT_BOUNDARY_BUSY" };
+    }
     const result = this.captureCollaborationSteer(input.sessionId, input.assignmentWorkerId);
-    return "target" in result ? { ...input.prompt, disposition: "steer", nativeSteerTarget: result.target } : input.prompt;
+    return "target" in result ? { prompt: { ...input.prompt, disposition: "steer", nativeSteerTarget: result.target } }
+      : { prompt: input.prompt, reason: result.reason };
   }
 
   captureCollaborationSteer(sessionId: string, workerId?: string):
@@ -5328,7 +5332,8 @@ export class SessionHost {
     }
     if (input.prompt.backgroundCommandContinuation && !this.#hostedCommandAdmissions.delete(input.prompt)) throw new StoreError("Background command continuation requires its original project Host.");
     if (input.prompt.inputHandoffContinuation && !this.#inputHandoffAdmissions.has(input.prompt)) throw new StoreError("Input handoff completion requires its original coordinator scope.");
-    const acceptedPrompt = this.canonicalQueuedPrompt(input.sessionId, this.collaborationPrompt(input));
+    const admission = this.collaborationPrompt(input);
+    const acceptedPrompt = this.canonicalQueuedPrompt(input.sessionId, admission.prompt);
     assertPromptInlineTextRanges(acceptedPrompt);
     this.assertInputCapabilities(input.sessionId, acceptedPrompt);
     const protectedRequestId = input.protectedMessagingRequestId;
@@ -5393,7 +5398,7 @@ export class SessionHost {
     const now = Date.now();
     const runId = stableId("run", input.operationId);
     const attemptId = stableId("attempt", input.operationId);
-    const queueItemId = stableId("queue", input.operationId);
+    const queueItemId = serviceQueueIdForOperation(input.operationId);
     const execution = this.#store.runOperation(
       {
         id: input.operationId,
@@ -5445,7 +5450,9 @@ export class SessionHost {
           ...(input.overrides === undefined ? {} : { executionOverrides: input.overrides }),
           createdAt: now
         });
-        const result = { sessionId: input.sessionId, runId, attemptId, queueItemId };
+        // Replay the admission-time decision, even if the Lead has since started a different turn.
+        const result = { sessionId: input.sessionId, runId, attemptId, queueItemId,
+          ...(input.pairedWorkerReport && admission.reason && { steerFallbackReason: admission.reason }) };
         input.onAdmitted?.(store, result);
         const groups = this.#providerGroups;
         if (groups && input.taskMessageOrigin && acceptedPrompt.disposition === "prompt" && !hasTurnRouteOverrides(input.overrides)) {
@@ -25619,6 +25626,10 @@ function stableId(prefix: string, operationId: string): string {
 
 export function serviceSessionIdForOperation(operationId: string): string {
   return stableId("session", operationId);
+}
+
+export function serviceQueueIdForOperation(operationId: string): string {
+  return stableId("queue", operationId);
 }
 
 export function historyForkOperationId(requestOperationId: string): string {

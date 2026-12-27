@@ -864,6 +864,8 @@ it("returns native root Worker reports over a paired Service route before the or
       expect(report).toBeDefined();
       expect(output).toContain(report!.id);
       expect(output?.replaceAll('\\"', '"')).toMatch(index ? /"delivery"\s*:\s*"steered"/u : /"delivery"\s*:\s*"queue"/u);
+      if (index === 0) expect(output?.replaceAll('\\"', '"')).toMatch(/"steer_fallback_reason"\s*:\s*"INPUT_BOUNDARY_BUSY"/u);
+      else expect(output).not.toContain("steer_fallback_reason");
       return report!;
     };
     const queuedReport = await observeReport(0);

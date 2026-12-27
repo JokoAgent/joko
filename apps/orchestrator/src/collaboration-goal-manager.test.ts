@@ -215,7 +215,9 @@ describe("CollaborationGoalManager", () => {
     expect(() => execution!.settlement(nodeId, controller.deviceId, { ...query, operationId: "other-input" })).toThrow();
     expect(() => execution!.settlement(nodeId, controller.deviceId, query, "other-desktop")).toThrow();
     execution!.bindBridge(async () => { throw new Error("Manual delivery outcome unknown"); });
-    expect((await tools.callTool("send_to_lead", args, signal(), { ...turn, assertNativeRoot: () => {} })).isError).toBe(true);
+    const rootInput = { ...turn, assertNativeRoot: () => {} };
+    expect(await tools.callTool("send_to_lead", args, signal(), rootInput))
+      .toMatchObject({ isError: true, structuredContent: { errorCode: "DELIVERY_UNKNOWN", message: expect.stringMatching(/before sending again/u) } });
     expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(0);
     expect(new PairedWorkerExecution(executionId, settings, b.host).settlement(nodeId, controller.deviceId, query))
       .toEqual({ ...query, state: "manual", requestId: report.requestId });
@@ -226,15 +228,38 @@ describe("CollaborationGoalManager", () => {
       }
       // The previous v1 controller reads the same argument bytes and ignores field 10.
       const oldRequest = create(contract.ForwardPairedWorkerToolRequestSchema, { ...req, requestSameTurn: false });
-      return owner.forward(agent, oldRequest, signal(), a.host, (tool, values, workerId, leadId) =>
+      const response = await owner.forward(agent, oldRequest, signal(), a.host, (tool, values, workerId, leadId) =>
         leadTools.readBoundLead(tool, values, workerId, leadId, a.host.isSessionActive(leadId)));
+      return create(contract.ForwardPairedWorkerToolResponseSchema, { resultJson: response.resultJson });
     });
     expect((await tools.callTool("call_tool", { name: "lead_status", args: { worker_id: first.workerId } }, signal(), turn)).structuredContent)
       .toMatchObject({ data: { lead_session_id: goal.leadSessionId, worker_id: first.workerId } });
     const legacy = await tools.callTool("send_to_lead", { ...args, delivery: "steer" }, signal(), { ...turn, assertNativeRoot: () => {} });
     expect(legacy.isError).toBe(false);
-    expect(legacy.structuredContent).toMatchObject({ data: { delivery: "queue", queue_item_id: expect.any(String) } });
-    expect(forward()).toEqual(forward());
+    const queue = a.store.listQueueItems({ sessionId: goal.leadSessionId })[0]!;
+    expect(legacy.structuredContent).toMatchObject({ data: { delivery: "queue", queue_item_id: queue.id, steer_fallback_reason: "STEER_UNSUPPORTED" } });
+    const receipt = await forward();
+    expect(receipt.reportReceiptId).toBeTruthy();
+    expect(await forward()).toEqual(receipt);
+    const originalReceipt = JSON.parse(new TextDecoder().decode(receipt.resultJson));
+    for (const invalid of [
+      { resultJson: new Uint8Array([0xff]) },
+      { resultJson: receipt.resultJson, reportReceiptId: "different-assignment" },
+      ...[{ worker_id: "another" }, { lead_session_id: "another" }, { queue_item_id: "another" }, { delivery: "steered" },
+        { delivery: "unknown" }, { unrelated: "do not leak" }].map(patch => ({
+          resultJson: new TextEncoder().encode(JSON.stringify({ ...originalReceipt, ...patch }))
+        }))
+    ]) {
+      execution!.bindBridge(async () => create(contract.ForwardPairedWorkerToolResponseSchema, invalid));
+      const unconfirmed = await tools.callTool("send_to_lead", args, signal(), rootInput);
+      expect(unconfirmed).toMatchObject({ isError: true, structuredContent: { errorCode: "DELIVERY_UNKNOWN" } });
+      expect(JSON.stringify(unconfirmed)).not.toContain("do not leak");
+      expect(execution!.settlement(nodeId, controller.deviceId, query))
+        .toMatchObject({ state: "manual", requestId: report.requestId });
+    }
+    execution!.bindBridge(async req => forward(agent, req));
+    expect(await tools.callTool("send_to_lead", args, signal(), rootInput))
+      .toMatchObject({ isError: false, structuredContent: { data: { queue_item_id: queue.id } } });
     expect(a.store.listQueueItems({ sessionId: goal.leadSessionId })).toHaveLength(1);
     finishTurn();
     const unknown = (await change("unconfirmed-assignment", { case: "send", value: "Unconfirmed manual report" })).worker!;

@@ -14,7 +14,7 @@ import type { CollaborationPartners } from "./collaboration-partners.js";
 import type { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 import { planWorkerWorkspace, readWorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
-import { serviceSessionIdForOperation, type SessionHost } from "./session-host.js";
+import { serviceQueueIdForOperation, serviceSessionIdForOperation, type SessionHost } from "./session-host.js";
 import { sessionReferenceMessage } from "./session-reference-text.js";
 
 const id = z.string().min(1).max(256).refine(value => !/[\0\r\n]/u.test(value));
@@ -77,6 +77,37 @@ export const pairedWorkerReportNotAdmitted = "REPORT_NOT_ADMITTED";
 export function pairedWorkerReportRejectionId(request: ForwardPairedWorkerToolRequest): string {
   return pairedWorkerId("paired-report-refusal", request.workerId, request.goalId, request.leadSessionId, request.workerSessionId,
     request.executionServerId, request.assignmentOperationId, request.requestId);
+}
+
+export function pairedWorkerReportReceiptId(request: ForwardPairedWorkerToolRequest, result: Uint8Array): string {
+  return pairedWorkerId("paired-report-receipt", pairedWorkerReportRejectionId(request), request.tool,
+    request.requestSameTurn ? "steer" : "queue", createHash("sha256").update(request.argumentsJson).digest("hex"),
+    createHash("sha256").update(result).digest("hex"));
+}
+
+const reportReceipt = z.strictObject({
+  worker_id: id, lead_session_id: id, queue_item_id: id,
+  delivery: z.enum(["queue", "steered", "steer_requested", "dispatch_unknown", "failed", "cancelled"]).optional(),
+  steer_fallback_reason: z.enum(["STEER_UNSUPPORTED", "INPUT_BOUNDARY_BUSY", "NO_ACTIVE_TURN"]).optional()
+});
+
+function unconfirmedReport() {
+  return Object.assign(new Error("The Lead may already have queued this report. Check the original Lead task before sending again."),
+    { code: "DELIVERY_UNKNOWN" });
+}
+
+function checkedReportReceipt(request: ForwardPairedWorkerToolRequest, result: Uint8Array, receiptId: string | undefined, requested: boolean) {
+  // An older controller has no correlation field. Its queue ID still derives
+  // from the exact Worker and the native operation identity on both versions.
+  const queueId = serviceQueueIdForOperation(pairedWorkerId("paired-report", request.workerId, request.requestId));
+  if (receiptId !== undefined && receiptId !== pairedWorkerReportReceiptId(request, result)) throw unconfirmedReport();
+  const receipt = reportReceipt.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result)));
+  if (receipt.worker_id !== request.workerId || receipt.lead_session_id !== request.leadSessionId || receipt.queue_item_id !== queueId
+    || !request.requestSameTurn && receipt.delivery !== undefined && receipt.delivery !== "queue"
+    || receipt.steer_fallback_reason && (!request.requestSameTurn || receipt.delivery !== "queue")
+    || request.requestSameTurn && receiptId !== undefined && !receipt.delivery) throw unconfirmedReport();
+  if (!requested || receipt.delivery) return receipt;
+  return { ...receipt, delivery: "queue", ...(request.requestSameTurn && { steer_fallback_reason: "STEER_UNSUPPORTED" }) };
 }
 export type PairedWorkerSettlementQuery = z.infer<typeof pairedWorkerSettlementQuery>;
 export type PairedWorkerCommand = z.infer<typeof pairedWorkerCommand>;
@@ -266,24 +297,24 @@ export class PairedWorkerExecution {
     const request = create(ForwardPairedWorkerToolRequestSchema, { workerId: binding.open.workerId, goalId: binding.open.goalId,
       leadSessionId: binding.open.leadSessionId, workerSessionId: sessionId, executionServerId: this.nodeId, tool,
       argumentsJson: bytes, requestId: context.effectIdentity ?? "", assignmentOperationId: assignment, requestSameTurn: delivery === "steer" });
-    const response = await bridge(request, signal).catch((error: unknown) => {
-      if (!manual || !(error instanceof ConnectError) || error.code !== Code.FailedPrecondition
+    try {
+      const response = await bridge(request, signal);
+      requireCurrent();
+      if (response.resultJson.byteLength > 256_000) throw new Error("The Lead's response exceeds its limit.");
+      if (manual) return checkedReportReceipt(request, response.resultJson, response.reportReceiptId, delivery !== undefined);
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(response.resultJson)) as unknown;
+    } catch (error) {
+      if (!manual) throw error;
+      signal.throwIfAborted();
+      if (!(error instanceof ConnectError) || error.code !== Code.FailedPrecondition
         || !error.findDetails(ErrorInfoSchema).some(detail => detail.code === pairedWorkerReportNotAdmitted
-          && detail.diagnosticId === pairedWorkerReportRejectionId(request))) throw error;
+          && detail.diagnosticId === pairedWorkerReportRejectionId(request))) throw unconfirmedReport();
       requireCurrent();
       const { key, requestId } = manual;
       const attempts = manualReportAttempts(store, sessionId, key);
       writeManualReportAttempts(store, sessionId, key, attempts.filter(id => id !== requestId));
       throw Object.assign(new Error("The Lead did not accept this report."), { code: pairedWorkerReportNotAdmitted });
-    });
-    requireCurrent();
-    if (response.resultJson.byteLength > 256_000) throw new Error("The Lead's response exceeds its limit.");
-    const receipt: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(response.resultJson));
-    // Older Leads ignore the optional field and acknowledge a regular queued report.
-    if (delivery && receipt && typeof receipt === "object" && "queue_item_id" in receipt && typeof receipt.queue_item_id === "string" && !("delivery" in receipt)) {
-      return { ...receipt, delivery: "queue" };
     }
-    return receipt;
   }
 
   async execute(controllerServerId: string, controllerDeviceId: string, input: PairedWorkerCommand,

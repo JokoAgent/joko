@@ -18,7 +18,7 @@ import {
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
 import type { WorkerSourceLabels } from "./paired-worker-binding.js";
 import { listCollaborationExecutionTargets } from "./collaboration-peer-catalog.js";
-import { pairedSessionId, pairedWorkerActivityObservation, pairedWorkerCommand, pairedWorkerDirectory, pairedWorkerId, pairedWorkerInterruptPlan, pairedWorkerOpenProfileObservation, pairedWorkerProject, pairedWorkerReceipt, pairedWorkerReceiptObservation, pairedWorkerReportNotAdmitted, pairedWorkerReportRejectionId, pairedWorkerSettlement,
+import { pairedSessionId, pairedWorkerActivityObservation, pairedWorkerCommand, pairedWorkerDirectory, pairedWorkerId, pairedWorkerInterruptPlan, pairedWorkerOpenProfileObservation, pairedWorkerProject, pairedWorkerReceipt, pairedWorkerReceiptObservation, pairedWorkerReportNotAdmitted, pairedWorkerReportReceiptId, pairedWorkerReportRejectionId, pairedWorkerSettlement,
   type PairedWorkerActivityQuery, type PairedWorkerBoundProfileQuery, type PairedWorkerCommand, type PairedWorkerInterruptPlan, type PairedWorkerInterruptQuery, type PairedWorkerOpenedProfile, type PairedWorkerProject, type PairedWorkerReceipt, type PairedWorkerSettlementQuery, type PairedWorkerStopOutcome } from "./paired-worker-execution.js";
 
 const roster = "paired-collaboration-workers-v1";
@@ -405,16 +405,18 @@ export class PairedWorkerController {
       current();
       const bytes = new TextEncoder().encode(JSON.stringify(result));
       if (bytes.length > 256_000) throw new StoreError("The Lead response exceeds the Worker limit.");
-      return create(contract.ForwardPairedWorkerToolResponseSchema, { resultJson: bytes });
+      return create(contract.ForwardPairedWorkerToolResponseSchema, { resultJson: bytes,
+        ...(request.tool === "send_to_lead" && { reportReceiptId: pairedWorkerReportReceiptId(request, bytes) }) });
     };
     if (request.tool === "send_to_lead") {
       if (Object.keys(args).some(key => key !== "worker_id" && key !== "message") || !("message" in args) || typeof args.message !== "string"
         || !args.message.trim() || args.message.length > 32_000 || !/^[a-f0-9]{64}$/u.test(request.requestId)) throw new StoreError("Invalid Worker report.");
       const operationId = pairedWorkerId("paired-report", worker.workerId, request.requestId);
-      const queueItemId = this.#enqueueReport(host, worker, request.assignmentOperationId, operationId, args.message, current, request);
+      const { queueItemId, steerFallbackReason } = this.#enqueueReport(host, worker, request.assignmentOperationId, operationId, args.message, current, request);
       const receipt = { worker_id: worker.workerId, lead_session_id: worker.leadSessionId, queue_item_id: queueItemId };
       return request.requestSameTurn
-        ? collaborationInputDelivery(this.store, queueItemId, current, host.currentQueueDrain(worker.leadSessionId)).then(delivery => response({ ...receipt, delivery }))
+        ? collaborationInputDelivery(this.store, queueItemId, current, host.currentQueueDrain(worker.leadSessionId)).then(delivery =>
+          response({ ...receipt, delivery, ...(delivery === "queue" && steerFallbackReason && { steer_fallback_reason: steerFallbackReason }) }))
         : response(receipt);
     }
     if (request.requestSameTurn || !["read_lead_history", "lead_status", "read_lead"].includes(request.tool)) throw new AuthorizationError("Only original Lead reads are available.");
@@ -422,7 +424,7 @@ export class PairedWorkerController {
   }
 
   #enqueueReport(host: Pick<SessionHost, "enqueueServiceInput">, worker: OutgoingPairedWorker, assignmentOperationId: string,
-    operationId: string, body: string, assertRoute: () => void, request?: contract.ForwardPairedWorkerToolRequest): string {
+    operationId: string, body: string, assertRoute: () => void, request?: contract.ForwardPairedWorkerToolRequest) {
     const sameTurn = request?.requestSameTurn ?? false;
     const report = { workerId: worker.workerId, goalId: worker.goalId, leadSessionId: worker.leadSessionId, workerSessionId: worker.sessionId!,
       workerLabel: worker.label, body };
@@ -438,7 +440,7 @@ export class PairedWorkerController {
           if (sameTurn) store.recordWorkerReportDispatch(receipt.queueItemId, null);
           store.deleteSetting("service", awaitingReports, reportKey(worker.workerId, assignmentOperationId));
         }
-      }).value.queueItemId;
+      }).value;
     } catch (error) {
       if (!request) throw error;
       // Confirm refusal only for an authorized original assignment without a committed admission.

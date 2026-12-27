@@ -186,7 +186,13 @@ message ForwardPairedWorkerToolRequest {
   // the current turn. Older controllers retain the report in the usual queue.
   bool request_same_turn = 10;
 }
-message ForwardPairedWorkerToolResponse { bytes result_json = 1; }
+message ForwardPairedWorkerToolResponse {
+  bytes result_json = 1;
+  // Correlates a manual report with its original assignment, arguments,
+  // delivery request and result. Older controllers return just the queue
+  // receipt. This identifier is never an authorization credential.
+  optional string report_receipt_id = 2;
+}
 
 message CollaborationDraftLead {
   string target_id = 1;
