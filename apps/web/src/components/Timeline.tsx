@@ -67,6 +67,7 @@ import { parseSelectionQuoteMessage, selectionQuoteTextSourceSegments, visibleSe
 import { executableRecoveryActions, type RecoveryActionContext } from "./coding-ui-behavior.js";
 import { InlinePlanCard } from "./InlinePlanCard.js";
 import { GeneratedFilesCard } from "./GeneratedFilesCard.js";
+import { ExtensionBodyDisplay, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import { assistantForkBlockedMessageIds, finalAssistantMessageIds, resolveMessageDeleteTarget, resolveMessageForkTarget } from "./message-actions.js";
 import { SelectionQuoteButton } from "./SelectionQuoteButton.js";
 import { SelectionQuoteChip } from "./SelectionQuoteChip.js";
@@ -2035,11 +2036,14 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
             <strong>{quoted.role === 'assistant' ? partner?.displayName : locale === 'zh-CN' ? '你' : 'You'}</strong><span>{quoteText || (locale === 'zh-CN' ? '仅附件消息' : 'Attachment-only message')}</span>
           </button>}
           {quotedUserMessage.segments.length > 0 && (
+            <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.pairedTaskMessageSource}
+              presentation={{ message: { clientId: item.id, role: "user", content: text, isStreaming: false } }}>
             <div className="message-user__bubble message-user__bubble--quoted" data-selection-quote-body={quoteBody}>
               <CollapsibleUserMessageContent measureText={userMeasureText} automation={item.automationOrigin !== undefined} t={t}>
                 {userMessageSegments}
               </CollapsibleUserMessageContent>
             </div>
+            </ExtensionBodyDisplay>
           )}
           <SentMessageReferenceChips mentions={inputRanges === undefined ? [] : inputMentions.filter((_mention, index) => !renderedMentions.has(index))} actions={referenceActions} />
           {!searchOnly && !selectionActive && showActions && <MessageActions ownerKey={personalization.ownerKey} sessionId={sessionId} sessionName={sessionName} item={item} text={actionText} align="right" locale={locale} t={t} onAddMessageToComposer={onAddMessageToComposer} onFork={onForkMessage} forking={forking} onStartShareSelection={onStartShareSelection} editable={editable} stopRunningToEdit={stopRunningToEdit} onEdit={onEdit} onPreviewMessageRewind={onPreviewMessageRewind} canPreviewMessageRewind={canPreviewMessageRewind} rewindToStartSupported={rewindToStartSupported} onDeleteMessage={onDeleteMessage} messageDeleteBlockedReason={messageDeleteBlockedReason} />}
@@ -2054,13 +2058,18 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     })}</p>}
     {item.assistantPresentationCard !== undefined && !searchOnly
       ? <ExtensionCard card={item.assistantPresentationCard} t={t} readOnly />
-      : <div className="markdown message-assistant__body" data-selection-quote-body={quoteBody}><StreamingMarkdown text={displayText} streaming={item.streaming === true} streamFadeKey={`${sessionId}:${item.id}`} t={t} />{item.streaming && <span className={cx("streaming-cursor", reducedMotion && "streaming-cursor--reduced-motion")} aria-label={t("timeline.streaming")} />}</div>}
+      : <ExtensionBodyDisplay t={t} disabled={searchOnly || selectionActive || !!item.pairedTaskMessageSource || !!item.partnerPrivateOrigin || item.streaming}
+          presentation={{ message: { clientId: item.id, role: "assistant", content: displayText, isStreaming: false } }}>
+        <div className="markdown message-assistant__body" data-selection-quote-body={quoteBody}><StreamingMarkdown text={displayText} streaming={item.streaming === true} streamFadeKey={`${sessionId}:${item.id}`} t={t} />{item.streaming && <span className={cx("streaming-cursor", reducedMotion && "streaming-cursor--reduced-motion")} aria-label={t("timeline.streaming")} />}</div>
+        </ExtensionBodyDisplay>}
     {item.samplingInterrupted && <p className="message-assistant__sampling-interrupted muted" role="note">{t("timeline.samplingInterrupted")}</p>}
     {attachments}
     {partnerConversation?.confirmed && partner !== undefined && !item.streaming && displayText.trim()
       && item.partnerPrivateOrigin === undefined && <PartnerLearningFooter feedback={item.learning} locale={locale}
         disabled={!partnerConversation.editable || selectionActive}
         onOpen={destination => partnerConversation.openLearningSettings(destination)} />}
+    {!searchOnly && !selectionActive && !item.streaming && showActions && <ExtensionHostUiSlot position="turn.footer" t={t}
+      target={{ role, plugin: item.assistantPresentationCard?.extensionId }} />}
     {!searchOnly && !selectionActive && !item.streaming && (showActions || partner !== undefined) && <MessageActions ownerKey={personalization.ownerKey} sessionId={sessionId} sessionName={sessionName} item={item} text={richAnswerText(displayText)} align="left" locale={locale} t={t} onAddMessageToComposer={onAddMessageToComposer === undefined ? undefined : () => onAddMessageToComposer({ ...item, text: richAnswerText(displayText) })} onFork={onForkMessage} forking={forking} onStartShareSelection={onStartShareSelection} editable={false} onPreviewMessageRewind={onPreviewMessageRewind} canPreviewMessageRewind={canPreviewMessageRewind} rewindToStartSupported={rewindToStartSupported} onDeleteMessage={onDeleteMessage} messageDeleteBlockedReason={messageDeleteBlockedReason} />}
   </>;
   return (
@@ -2249,7 +2258,9 @@ export function MessageActions({ ownerKey, sessionId, sessionName, item, text, a
     label={locale === 'zh-CN' ? '在独立话题中讨论' : 'Discuss in a separate topic'} disabled={partnerConversation.openingTopicId !== undefined}
     onClick={() => partnerConversation.openTopic?.(item)}><MessageSquarePlus aria-hidden="true" /></IconButton> : null;
   const more = <MessageMoreMenu key="more" item={item} copying={copying !== undefined} onCopyLink={(trigger) => { void copyMessage("link", trigger); }} align={align} t={t} onAddMessageToComposer={partnerPresentation ? undefined : onAddMessageToComposer} onStartShareSelection={onStartShareSelection} onPreviewMessageRewind={onPreviewMessageRewind} canPreviewMessageRewind={canPreviewMessageRewind} rewindToStartSupported={rewindToStartSupported} onDeleteMessage={onDeleteMessage} messageDeleteBlockedReason={messageDeleteBlockedReason} />;
-  return <div ref={actionsRef} {...{ [RENDERED_SHARE_EXCLUDE_ATTRIBUTE]: "" }} className={cx("message-actions", `message-actions--${align}`, partnerPresentation && "message-actions--partner", shareFeedback !== undefined && "has-feedback")}>{align === "left" ? <>{reply}{topic}<DesktopMessageReadAloudAction item={item} text={text} locale={locale} />{copy}{share}{fork}{more}{time}{usage}</> : <>{time}{reply}{topic}{copy}{share}{edit}{fork}{more}</>}{shareFeedback !== undefined && <span className={cx("message-share-feedback", shareFeedback.kind === "error" && "is-error")} role={shareFeedback.kind === "error" ? "alert" : "status"}>{shareFeedback.text}</span>}</div>;
+  return <div ref={actionsRef} {...{ [RENDERED_SHARE_EXCLUDE_ATTRIBUTE]: "" }} className={cx("message-actions", `message-actions--${align}`, partnerPresentation && "message-actions--partner", shareFeedback !== undefined && "has-feedback")}>{align === "left" ? <>{reply}{topic}<DesktopMessageReadAloudAction item={item} text={text} locale={locale} />{copy}{share}{fork}{more}{time}{usage}</> : <>{time}{reply}{topic}{copy}{share}{edit}{fork}{more}</>}
+    <ExtensionHostUiSlot position="message.actions" t={t} target={{ role: item.kind, plugin: item.assistantPresentationCard?.extensionId }} />
+    {shareFeedback !== undefined && <span className={cx("message-share-feedback", shareFeedback.kind === "error" && "is-error")} role={shareFeedback.kind === "error" ? "alert" : "status"}>{shareFeedback.text}</span>}</div>;
 }
 
 function MessageMoreMenu({ item, copying, onCopyLink, align, t, onAddMessageToComposer, onStartShareSelection, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason }: { readonly item: TimelineItemView; readonly copying: boolean; readonly onCopyLink: (trigger: HTMLElement) => void; readonly align: "left" | "right"; readonly t: Translator; readonly onAddMessageToComposer?: (item: TimelineItemView) => void; readonly onStartShareSelection?: (item: TimelineItemView) => void; readonly onPreviewMessageRewind?: (item: TimelineItemView) => void; readonly canPreviewMessageRewind?: (item: TimelineItemView) => boolean; readonly rewindToStartSupported?: boolean; readonly onDeleteMessage?: (item: TimelineItemView) => void; readonly messageDeleteBlockedReason?: string }): JSX.Element {
@@ -2275,6 +2286,7 @@ function MessageMoreMenu({ item, copying, onCopyLink, align, t, onAddMessageToCo
         {onStartShareSelection !== undefined && <button type="button" role="menuitem" onClick={() => { onStartShareSelection(item); close(); }}><Images aria-hidden="true" />{t("timeline.shareSelectionEntry")}</button>}
         <button type="button" role="menuitem" disabled={copying} onClick={(event) => { onCopyLink(event.currentTarget); close(); detailsRef.current?.querySelector<HTMLElement>("summary")?.focus(); }}><Link2 aria-hidden="true" />{t("timeline.copyLink")}</button>
         {rewindable && <button type="button" role="menuitem" onClick={() => { onPreviewMessageRewind(item); close(); }}><RotateCcw aria-hidden="true" />{t("timeline.rewindMessage")}</button>}
+        <ExtensionHostUiSlot position="message.menu" t={t} target={{ role: item.kind, plugin: item.assistantPresentationCard?.extensionId }} onInvoke={close} />
         {deletable && <><span className="message-action-menu__separator" role="separator" />{messageDeleteBlockedReason === undefined
           ? <button type="button" role="menuitem" className="danger-text" aria-label={t("timeline.deleteMessage")} onClick={() => { onDeleteMessage?.(item); close(); }}><Trash2 aria-hidden="true" />{t("timeline.deleteMessage")}</button>
           : <Tip text={messageDeleteBlockedReason} focusable><button type="button" role="menuitem" className="danger-text" disabled aria-label={messageDeleteBlockedReason}><Trash2 aria-hidden="true" />{t("timeline.deleteMessage")}</button></Tip>}</>}
@@ -2532,6 +2544,7 @@ function usePrefersReducedMotion(): boolean {
 export function ToolBlock({ item, locale, t, onArtifactUrl, onArtifactDownload }: { readonly item: TimelineItemView; readonly locale: string; readonly t: Translator; readonly onArtifactUrl: (blobId: string) => Promise<string>; readonly onArtifactDownload: OperationApi["downloadArtifact"] }): JSX.Element {
   const { ownerKey } = useContext(TimelinePersonalizationContext);
   const partnerDelegationActions = useContext(TimelinePartnerDelegationContext);
+  const searchOnly = useContext(TimelineSearchOnly);
   const partner = usePartnerConversation();
   const [payloadPreview, setPayloadPreview] = useState<{ readonly sectionId: ToolPayloadSection["id"]; readonly trigger: HTMLButtonElement }>();
   const tool = item.tool;
@@ -2577,11 +2590,15 @@ export function ToolBlock({ item, locale, t, onArtifactUrl, onArtifactDownload }
         <time>{formatDateTime(item.createdAt, locale)}</time>
         <ChevronDown className="details-chevron" aria-hidden="true" />
       </summary>
+      <ExtensionBodyDisplay t={t} disabled={searchOnly || !!item.pairedTaskMessageSource || !["succeeded", "failed", "aborted"].includes(tool.state)}
+        plugin={item.extensionCard?.extensionId}
+        presentation={{ tool: { clientId: item.id, name: tool.name, input: tool.input, output: tool.output } }}>
       <div className="tool-block__detail">
         {tool.input !== "" && <section><div className="tool-block__payload-heading"><h4>{t("common.input")}</h4><ToolPayloadOpenButton label={`${t("timeline.toolPayloadOpen")} · ${t("common.input")}`} onClick={(trigger) => setPayloadPreview({ sectionId: "input", trigger })} /></div><WindowedText text={tool.input} label={`${tool.name} ${t("common.input")}`} /></section>}
         {tool.output !== undefined && <section><div className="tool-block__payload-heading"><h4>{t("common.output")}</h4><ToolPayloadOpenButton label={`${t("timeline.toolPayloadOpen")} · ${t("common.output")}`} onClick={(trigger) => setPayloadPreview({ sectionId: "output", trigger })} /></div><WindowedText text={tool.output} label={`${tool.name} ${t("common.output")}`} quoteToolOutputId={item.kind === "toolResult" ? item.id : undefined} /></section>}
         {(item.attachments?.length ?? 0) > 0 && <div className="message-attachments" aria-label={t("timeline.attachments")}>{item.attachments?.map((attachment, index) => <MessageAttachment artifact={attachment} galleryId={timelineMessageAttachmentGalleryId(item.id, attachment.id, index)} t={t} onArtifactUrl={onArtifactUrl} onArtifactDownload={onArtifactDownload} key={`${attachment.id}:${index}`} />)}</div>}
       </div>
+      </ExtensionBodyDisplay>
       {payloadPreview !== undefined && <ToolPayloadLightbox ownerKey={JSON.stringify([ownerKey, item.id, item.sourceEventId])} title={tool.name} sections={payloadSections} initialSectionId={payloadPreview.sectionId} returnFocus={payloadPreview.trigger} labels={{ close: t("common.close"), copy: t("timeline.toolPayloadCopy"), copyTitle: t("timeline.toolPayloadCopyTitle"), copied: t("timeline.toolPayloadCopied"), copyFailed: t("timeline.toolPayloadCopyFailed"), selectAll: t("timeline.toolPayloadSelectAll"), allFiles: t("timeline.toolPayloadAllFiles"), chooseFile: t("timeline.toolPayloadChooseFile") }} onClose={() => setPayloadPreview(undefined)} />}
     </details>
   );

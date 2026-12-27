@@ -20,6 +20,37 @@
   padding: 4px 8px;
 }
 
+.breadcrumbs .header-menu {
+  min-width: 0;
+}
+
+.breadcrumbs .header-menu > summary {
+  display: block;
+  width: auto;
+  max-width: min(36cqw, 240px);
+  height: auto;
+  padding: 2px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.breadcrumbs .menu-popover button {
+  padding: 5px 8px;
+  font-size: var(--text-12);
+  font-weight: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.extension-host-display {
+  width: auto;
+  max-width: 100%;
+  margin-bottom: 4px;
+  font-size: var(--text-12);
+}
+
 .extension-host-slot[data-position="composer.toolbar"] {
   flex: 1 1 100%;
 }

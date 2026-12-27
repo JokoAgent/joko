@@ -103,7 +103,7 @@ import {
   type UsageLimitRecoveryHint
 } from "../usage-limit-recovery.js";
 import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
-import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
 import { SessionHeaderActionsMenu } from "./SessionHeaderActionsMenu.js";
 import { SessionPullRequestAssociations } from "./SessionPullRequestAssociations.js";
 import { PartnerConversationHeader } from "./PartnerConversationHeader.js";
@@ -3027,12 +3027,15 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         <div className="session-header__leading">
           {!navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
           <div className="session-heading">
-            <div className="breadcrumbs"><span>{navigationProjectName}</span><span aria-hidden="true">/</span><button type="button" disabled={guest} onClick={onRename}>{session.name}</button><TaskTagDots tags={session.taskTags} t={t} /></div>
+            <div className="breadcrumbs"><ExtensionWorkspaceMenu t={t} workingDir={workspace?.trusted && !workspace.remoteWorkspace ? workspace.serverPath : undefined}>
+              {navigationProjectName}
+            </ExtensionWorkspaceMenu><span aria-hidden="true">/</span><button type="button" disabled={guest} onClick={onRename}>{session.name}</button><TaskTagDots tags={session.taskTags} t={t} /></div>
             {!guest && <PairedWorkerOriginMark origin={session.pairedWorkerOrigin} t={t} />}
             <div className="session-heading__status"><StatusDot state={session.state === "retrying" ? "running" : session.state} label={session.state === "retrying" ? "running" : session.state} /><span>{sessionStateLabel(session.state, t)}</span>{displayBranch !== undefined && <Pill className="session-heading__branch" title={t("codeHost.branchBadge", { branch: displayBranch })} aria-label={t("codeHost.branchBadge", { branch: displayBranch })}><GitBranch aria-hidden="true" />{displayBranch}</Pill>}{session.nativeLeafId !== undefined && <Pill><GitBranch aria-hidden="true" />{shortId(session.nativeLeafId)}</Pill>}</div>
           </div>
         </div>
         <div className="session-header__actions">
+          <ExtensionHostUiSlot position="window.titlebar" t={t} />
           <ExtensionHostUiSlot position="session.header" t={t} />
           {canStop && running && session.activeRunId !== undefined && <Button className="session-header__abort" tone="danger" disabled={stopInFlight} onClick={stopRun}><CircleStop aria-hidden="true" />{t("controls.abort")}</Button>}
           {!reviewReadOnly && session.state === "error" && session.retryRunId !== undefined && <Button onClick={() => runAction("retry", () => controller.retry(session.retryRunId as string))}><RotateCcw aria-hidden="true" />{t(session.continueWithoutMedia ? "errorTail.continueWithoutMedia" : "common.retry")}</Button>}

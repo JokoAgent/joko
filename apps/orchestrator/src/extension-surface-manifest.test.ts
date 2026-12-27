@@ -39,7 +39,22 @@ describe("Extension surface manifest", () => {
       views: [views[0], { ...views[1], scope: "global" }], contributions: [contribution], composerPet
     });
     expect(inspect({ views, commands: [command] })[0]?.hostUi?.commands).toEqual([command]);
+    const body = { id: "display", title: "Display", position: "message.body", view: "review", match: { roles: ["assistant"] } };
+    const tool = { ...body, id: "detail", position: "tool.body", match: { tools: ["inspect"], plugins: ["sample"] } };
+    const positions = ["workdir.menu", "window.titlebar", "message.actions", "message.menu", "turn.footer"]
+      .map((position, index) => ({ id: "slot-" + index, position, title: "Inspect", view: "review" }));
+    const contributions = [body, tool, ...positions];
+    expect(inspect({ views, contributions, capabilities: ["context"] })[0]?.hostUi).toMatchObject({ contributions, capabilities: ["context"] });
+    expect(inspect({ views, contributions })[0]?.hostUi?.capabilities).toBeUndefined();
     for (const bad of [
+      { views, contributions, capabilities: ["all"] },
+      { views, contributions, capabilities: ["context", "context"] },
+      { views, contributions: [{ ...body, match: { roles: ["system"] } }] },
+      { views, contributions: [{ ...body, match: { tools: ["read", "read"] } }] },
+      { views, contributions: [{ ...body, match: { plugins: [] } }] },
+      { views, contributions: [{ ...body, position: "workdir.menu" }] },
+      { views, contributions: [{ ...body, tool: "invoke" }] },
+      { views, contributions: [{ ...body, position: "message.menu", kind: "select" }] },
       { views: [{ ...views[0], html: "ui/not-inspected.html" }], contributions: [contribution] },
       { views, contributions: [{ ...contribution, view: "another-plugin" }] },
       { views, contributions: [{ ...contribution, view: "companion" }] },

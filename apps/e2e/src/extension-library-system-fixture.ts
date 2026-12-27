@@ -331,6 +331,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             ...(hostUi && { runtime: { html: "runtime/index.html",
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
+              capabilities: ["context"],
               views: [
                 { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
                 { id: "pet", title: "Test companion", html: "host/pet/index.html" },
@@ -345,7 +346,10 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                 { id: "options-list", title: "Plugin choices", position: "composer.header", tool: "host_action", dynamicItems: true, visible: true,
                   arguments: { scope: "fixed" } },
                 { id: "priority", title: "Plugin priority", position: "composer.toolbar", tool: "host_action", kind: "select",
-                  options: [{ label: "High", value: "high" }], arguments: { scope: "priority" } }
+                  options: [{ label: "High", value: "high" }], arguments: { scope: "priority" } },
+                { id: "directory", title: "Inspect this folder", position: "workdir.menu", view: "task-view" },
+                { id: "task-title", title: "Task controls", position: "window.titlebar", view: "task-view" },
+                { id: "answer", title: "Answer details", position: "message.body", view: "task-view", match: { roles: ["assistant"] } }
               ],
               commands: [
                 { id: "confirm-task", title: "Confirm plugin task", tool: "host_action", arguments: { scope: "command" } },
@@ -406,7 +410,11 @@ joko.tools.register("host_action", async ({ sessionId, arguments: args }) => {
     await Promise.all([mkdir(task, { recursive: true }), mkdir(pet, { recursive: true }), mkdir(settings, { recursive: true })]);
     await Promise.all([
       writeFile(join(task, "index.html"), '<script defer src="main.js"></script><output id="original-task"></output>'),
-      writeFile(join(task, "main.js"), 'document.querySelector("output").value = window.joko?.taskContext?.sessionId ?? "missing";'),
+      writeFile(join(task, "main.js"), [
+        'const output = document.querySelector("output");',
+        'output.value = window.joko?.taskContext?.sessionId ?? "missing";',
+        'window.joko?.taskContext?.presentation?.then(value => { output.value = "directory:" + value.workingDir; });'
+      ].join("\n")),
       writeFile(join(settings, "index.html"), '<output id="package-settings">Approved package settings</output>'),
       writeFile(join(pet, "index.html"), '<script defer src="main.js"></script><output id="pet-event">ready</output>'),
       writeFile(join(pet, "main.js"), [

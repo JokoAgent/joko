@@ -842,6 +842,8 @@ message ExtensionHostUiDescriptor {
   repeated ExtensionHostUiContribution contributions = 1;
   ExtensionComposerPetDescriptor composer_pet = 2;
   repeated ExtensionHostUiCommand commands = 3;
+  // Only for the selected local message or tool display with separate consent.
+  bool context_enabled = 4;
 }
 
 message ExtensionHostUiCommand {
@@ -864,6 +866,9 @@ message ExtensionHostUiContribution {
   bool invokes_tool = 7;
   bool dynamic_items = 8;
   repeated ExtensionHostUiOption options = 9;
+  repeated string match_roles = 10;
+  repeated string match_tools = 11;
+  repeated string match_plugins = 12;
 }
 
 message ExtensionHostUiOption {

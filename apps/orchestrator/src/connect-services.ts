@@ -14075,6 +14075,7 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   const contributions = controls ? hostUi.contributions.filter(item => item.visible !== false || item.dynamicItems).map(item => create(contract.ExtensionHostUiContributionSchema, {
     contributionId: item.id, title: item.title, position: item.position, status: item.kind === "status",
     invokesTool: !!item.tool, dynamicItems: !!item.dynamicItems,
+    matchRoles: [...item.match?.roles ?? []], matchTools: [...item.match?.tools ?? []], matchPlugins: [...item.match?.plugins ?? []],
     options: item.options?.map(option => create(contract.ExtensionHostUiOptionSchema, { value: option.value, title: option.label, disabled: false })) ?? [],
     taskScoped: !!item.tool || hostUi.views.some(view => view.id === item.view && view.scope === "task"), inline: item.inline === true
   })) : [];
@@ -14086,6 +14087,7 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
   const petView = pet && hostUi.views.find(view => view.id === pet.view);
   if (!contributions.length && !commands.length && !petView) return undefined;
   return create(contract.ExtensionHostUiDescriptorSchema, {
+    contextEnabled: controls && !!hostUi.capabilities?.includes("context") && allowed(contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION),
     contributions,
     commands,
     ...(pet && petView ? { composerPet: create(contract.ExtensionComposerPetDescriptorSchema, {
@@ -14345,7 +14347,8 @@ function requireExtensionMainViewAuthority(
     && detail.entryPath === declaration.extensionEntry
     && (hostPlacement ? !!detail.hostUi && JSON.stringify(detail.hostUi) === JSON.stringify({
       views: hostUi!.views, contributions: hostUi!.contributions, ...(hostUi!.commands === undefined ? {} : { commands: hostUi!.commands }),
-      ...(hostUi!.composerPet === undefined ? {} : { composerPet: hostUi!.composerPet })
+      ...(hostUi!.composerPet === undefined ? {} : { composerPet: hostUi!.composerPet }),
+      ...(hostUi!.capabilities === undefined ? {} : { capabilities: hostUi!.capabilities })
     }) : taskView ? detail.taskView?.html === taskView.html && detail.taskView?.assetRoot === taskView.assetRoot && detail.taskView?.title === taskView.title
       : settingsDescriptor ? detail.settings?.html === settingsDescriptor.html
       && detail.settings?.mobileHtml === settingsDescriptor.mobileHtml && detail.settings?.assetRoot === settingsDescriptor.assetRoot && detail.settings?.title === settingsDescriptor.title
@@ -14391,6 +14394,10 @@ function requireExtensionMainViewAuthority(
     ...(page === undefined || task === undefined ? {} : { taskView: { html: page.html, ...(page.assetRoot === undefined ? {} : { assetRoot: page.assetRoot }), title: page.title,
       sessionId: task.id, sessionCreatedAt: task.createdAt, targetId: task.targetId } }),
     ...(hostView === undefined || hostPlacement === undefined ? {} : { hostUi: { placement: hostPlacement, viewId: hostView.id, scope: hostView.scope,
+      ...(hostView.scope === "task" && hostPlacement.kind === "contribution" && hostUi?.capabilities?.includes("context")
+        && extension.permissions.some(item => item.id === contract.EXTENSION_HOST_UI_CONTEXT_PERMISSION && item.granted)
+        && hostUi.contributions.some(item => item.id === hostPlacement.id && ["message.body", "tool.body", "workdir.menu"].includes(item.position))
+        ? { contextEnabled: true as const } : {}),
       approvalRevision: extension.revision.toString(10), ...(task === undefined ? {} : { taskGeneration: task.binding.generation }) } }),
     ...(settings || page || extension.library === undefined ? {} : { library: { schemaVersion: extension.library.schemaVersion } })
   };

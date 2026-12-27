@@ -15,6 +15,7 @@ import type {
   ExtensionLibrarySessionView,
   ExtensionLibrarySourceMatch,
   ExtensionMainViewSurfaceView,
+  SessionView,
   ExtensionSettingsApi
 } from "../model.js";
 import {
@@ -22,6 +23,7 @@ import {
   EXTENSION_LIBRARY_BRIDGE_RESPONSE
 } from "../extension-library-bridge.js";
 import { ExtensionMainViewPage, sameExtensionMainViewSurface } from "./ExtensionMainViewPage.js";
+import { ExtensionBodyDisplay, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
 import { extensionSettingsProfilePin, parsePendingExtensionSettingsOperation } from "../extension-settings-operation.js";
 
 const EXTENSION_A = "extension_0123456789abcdef0123456789abcdef";
@@ -45,6 +47,85 @@ afterEach(async () => {
 });
 
 describe("Extension main view", () => {
+  it.each([false, true])("sends a selected message once to the verified task frame only with separate context permission (%s)", async consent => {
+    const body = { contributionId: "body", title: "Display", position: "message.body" as const, taskScoped: true,
+      inline: false, status: false, match: { roles: ["assistant"] } };
+    const extension: ExtensionCatalogEntryView = { ...readyExtension(EXTENSION_A, "Inspector"),
+      hostUi: { ...(consent && { contextEnabled: true }), contributions: [
+        body, { ...body, contributionId: "detail", position: "tool.body", match: { tools: ["inspect"], plugins: ["sample"] } },
+        { ...body, contributionId: "menu", title: "Only assistant", position: "message.menu" },
+        { ...body, contributionId: "directory", title: "Folder details", position: "workdir.menu", match: undefined }
+      ] } };
+    const surface = { ...mainViewSurface(extension), taskSessionId: "owner", purpose: "hostUi" as const,
+      hostUi: { kind: "contribution" as const, id: "body" } };
+    const open = vi.fn(async () => surface);
+    const controller = controllerFor({ state: {
+      activeProfile: { id: "original", serverId: "local", origin: "https://orchestrator.example/" },
+      connectionGeneration: 1, connectionState: "connected", snapshot: { extensions: [extension], extensionCatalogRevision: 7n }
+    } as unknown as AppController["state"], listExtensions: vi.fn(async () => catalog(extension)), getExtension: vi.fn(async () => catalog(extension)),
+    openExtensionHostUi: open, closeExtensionMainView: vi.fn(async () => true) });
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const message = { clientId: "answer", role: "assistant" as const, content: "Visible answer", isStreaming: false as const };
+    const tool = { clientId: "tool", name: "inspect", input: "visible tool" };
+    const t = (key: string) => key;
+    const render = async (generation: bigint, enabled = true) => {
+      await act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t} enabled={enabled}
+        session={{ id: "owner", generation } as SessionView}>
+        <ExtensionBodyDisplay t={t} presentation={{ message }}>Original answer</ExtensionBodyDisplay>
+        <ExtensionBodyDisplay t={t} presentation={{ message: { ...message, role: "user" } }}>User</ExtensionBodyDisplay>
+        <ExtensionBodyDisplay t={t} presentation={{ tool }} plugin="other">Other tool</ExtensionBodyDisplay>
+        <ExtensionBodyDisplay t={t} presentation={{ tool }} plugin="sample">Correct tool</ExtensionBodyDisplay>
+        <ExtensionHostUiSlot position="message.menu" t={t} target={{ role: "user" }} />
+        <ExtensionHostUiSlot position="message.menu" t={t} target={{ role: "assistant" }} />
+        <ExtensionWorkspaceMenu t={t} workingDir="/original">Directory</ExtensionWorkspaceMenu>
+      </ExtensionHostUiScope>));
+      await settle();
+    };
+    await render(4n);
+    expect(document.body.textContent).toContain("Original answer");
+    expect(document.querySelectorAll("select")).toHaveLength(2);
+    expect(document.body.textContent?.match(/Only assistant/g)).toHaveLength(1);
+    expect(document.body.textContent).toContain("Folder details");
+    expect(open).not.toHaveBeenCalled();
+    const choose = async () => {
+      const select = document.querySelector("select")!;
+      await act(async () => { select.selectedIndex = 1; select.dispatchEvent(new Event("change", { bubbles: true })); });
+      await settle();
+    };
+    await choose();
+    expect(open).toHaveBeenCalledWith(EXTENSION_A, 7n, surface.hostUi, "owner", expect.any(AbortSignal), 4n);
+    const frame = document.querySelector("iframe")!.contentWindow!;
+    const port = { postMessage: vi.fn(), close: vi.fn() };
+    const ready = (source = frame, origin = "null", surfaceId = surface.id) => {
+      const event = new MessageEvent("message", { source, origin, data: { type: "joko:host-presentation-ready", surfaceId } });
+      Object.defineProperty(event, "ports", { value: [port] });
+      window.dispatchEvent(event);
+    };
+    ready(window);
+    ready(frame, "https://orchestrator.example");
+    ready(frame, "null", "other");
+    expect(port.postMessage).not.toHaveBeenCalled();
+    ready();
+    await render(4n);
+    ready();
+    if (consent) expect(port.postMessage).toHaveBeenCalledWith({ message });
+    expect(port.postMessage).toHaveBeenCalledTimes(consent ? 1 : 0);
+    expect(port.close).toHaveBeenCalledTimes(consent ? 1 : 0);
+    await render(5n);
+    ready();
+    expect(port.postMessage).toHaveBeenCalledTimes(consent ? 1 : 0);
+    expect(document.querySelector("iframe")).toBeNull();
+    expect(document.body.textContent).toContain("Original answer");
+    await render(4n);
+    expect(open).toHaveBeenCalledTimes(1);
+    open.mockRejectedValueOnce(new Error("Revoked"));
+    await choose();
+    expect(document.body.textContent).toContain("Original answer");
+    expect(open).toHaveBeenCalledTimes(2);
+    await render(4n, false);
+    expect(document.querySelector("select, details, iframe")).toBeNull();
+  });
   it("opens disabled author settings before setup and confirms through an asynchronous host dialog", async () => {
     const extension = { ...readyExtension(EXTENSION_A, "Settings"), enabled: false,
       settings: { height: 480, mobileCustom: false }, setup: { state: "required" as const, revision: 1n, fields: [] } };

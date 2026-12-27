@@ -56,6 +56,7 @@ export interface ExtensionHostUiContribution {
   readonly dynamicItems?: true;
   readonly visible?: boolean;
   readonly options?: readonly { readonly value: string; readonly label: string }[];
+  readonly match?: { readonly roles?: readonly string[]; readonly tools?: readonly string[]; readonly plugins?: readonly string[] };
   readonly inline?: true;
 }
 
@@ -69,6 +70,7 @@ export interface ExtensionComposerPet {
 }
 
 export interface ExtensionHostUiDescriptor {
+  readonly capabilities?: readonly ["context"];
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
   readonly commands?: readonly ExtensionHostUiCommand[];
@@ -668,7 +670,9 @@ function hostTool(item: Record<string, unknown>) {
 
 export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
   const raw = requirePlainObject(value, "Extension host UI");
-  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet"], [], "Extension host UI");
+  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities"], [], "Extension host UI");
+  if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || raw.capabilities.length !== 1 || raw.capabilities[0] !== "context"))
+    throw new Error("Invalid extension host capabilities.");
   const views = readHostUiList(raw.views, 24, "Host views").map(item => {
     requireExactKeys(item, ["id", "title", "html", "assetRoot", "scope"], ["id", "title", "html"], "Host view");
     if (!isExtensionHostUiId(item.id) || item.scope !== undefined && item.scope !== "global" && item.scope !== "task") {
@@ -680,10 +684,29 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
   const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
-    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options"], ["id", "title", "position"], "Host contribution");
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline", "tool", "arguments", "visible", "dynamicItems", "options", "match"], ["id", "title", "position"], "Host contribution");
     if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
       throw new Error("Extension host contribution identity or position is invalid.");
     }
+    const body = item.position === "message.body" || item.position === "tool.body";
+    const menu = ["message.menu", "workdir.menu", "window.titlebar", "session.menu", "sidebar.navigation"].includes(item.position);
+    if (menu && item.kind !== undefined && item.kind !== "button" || body && item.tool !== undefined)
+      throw new Error("Invalid menu or message display.");
+    const match: { roles?: string[]; tools?: string[]; plugins?: string[] } = {};
+    if (item.match !== undefined) {
+      if (!body && !["message.menu", "message.actions", "turn.footer"].includes(item.position))
+        throw new Error("Message matching requires a message control.");
+      const filters = requirePlainObject(item.match, "Message filters");
+      requireExactKeys(filters, ["roles", "tools", "plugins"], [], "Message filters");
+      for (const key of ["roles", "tools", "plugins"] as const) {
+        const values = filters[key]; if (values === undefined) continue;
+        if (!Array.isArray(values) || !values.length || values.length > 64 || new Set(values).size !== values.length
+          || values.some(value => typeof value !== "string" || !value || value.length > 256 || FORBIDDEN_TEXT.test(value)
+            || key === "roles" && value !== "user" && value !== "assistant")) throw new Error("Invalid extension message filter.");
+        match[key] = [...values];
+      }
+    }
+    const selection = item.match === undefined ? {} : { match };
     if (item.tool !== undefined) {
       const tool = hostTool(item);
       if (item.inline !== undefined || item.position === "settings.section" || item.position === "sidebar.section"
@@ -700,7 +723,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       if (item.kind === "select" && !options.length || new Set(options.map(option => option.value)).size !== options.length
         || (item.dynamicItems || options.length) && tool.arguments && Object.hasOwn(tool.arguments, "value"))
         throw new Error("Extension host choices require distinct, host-selected values.");
-      return { id: item.id, title: requireTitle(item.title), position: item.position, ...tool,
+      return { id: item.id, title: requireTitle(item.title), position: item.position, ...selection, ...tool,
         ...(item.dynamicItems === true && { dynamicItems: true as const }), ...(options.length && { kind: "select" as const, options }),
         ...(typeof item.visible === "boolean" && { visible: item.visible }) };
     }
@@ -717,7 +740,7 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       || item.position === "settings.section" && view.scope !== "global") {
       throw new Error("Extension contribution must open a declared view. Inline views require a task composer.");
     }
-    return { id: item.id, title: requireTitle(item.title), position: item.position, ...(view === undefined ? { kind: "status" as const } : { view: view.id }),
+    return { id: item.id, title: requireTitle(item.title), position: item.position, ...selection, ...(view === undefined ? { kind: "status" as const } : { view: view.id }),
       ...(item.inline === true ? { inline: true as const } : {}) };
   });
   if (new Set(contributions.map(item => item.id)).size !== contributions.length) throw new Error("Extension host contribution IDs must be unique.");
@@ -736,7 +759,8 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   if (contributions.length === 0 && commands.length === 0 && !composerPet) {
     throw new Error("Extension host UI must declare a contribution, command, or composer pet.");
   }
-  return { views, contributions, ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }) };
+  return { views, contributions, ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }),
+    ...(raw.capabilities === undefined ? {} : { capabilities: ["context"] as const }) };
 }
 
 function readHostUiList(value: unknown, limit: number, label: string): Record<string, unknown>[] {

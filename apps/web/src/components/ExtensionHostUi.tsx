@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ExtensionHostUiPosition } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { ExtensionCatalogEntryView, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
+import type { ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill } from "./ui.js";
@@ -15,6 +15,7 @@ type Selection = {
   readonly revision: bigint;
   readonly contributionId: string;
   readonly document: Document;
+  readonly presentation?: ExtensionHostPresentation;
 };
 const PET_PLACEMENT = { kind: "composerPet" } as const;
 
@@ -69,6 +70,7 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
       ownerDocument={selection.document}
       closeLabel={t("common.close")} size="large">
       <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session} ownerDocument={selection.document}
+        presentation={selection.presentation}
         placement={{ kind: "contribution", id: selection.contributionId }} dismiss={close} t={t} />
     </Modal>}
   </HostUiContext.Provider>;
@@ -83,28 +85,39 @@ function opensInline(item: Contribution): boolean {
   return item.inline || item.position === "sidebar.section" || item.position === "settings.section";
 }
 
-export function ExtensionHostUiSlot({ position, t, onInvoke }: {
+interface PlacementTarget { readonly role?: string; readonly tool?: string; readonly plugin?: string }
+function matches(item: Contribution, target?: PlacementTarget) {
+  const { match } = item;
+  return (!match?.roles || !!target?.role && match.roles.includes(target.role))
+    && (!match?.tools || !!target?.tool && match.tools.includes(target.tool))
+    && (!match?.plugins || !!target?.plugin && match.plugins.includes(target.plugin));
+}
+
+export function ExtensionHostUiSlot({ position, t, onInvoke, target, workingDir }: {
   readonly position: ExtensionHostUiPosition;
   readonly t: Translator;
   readonly onInvoke?: () => void;
+  readonly target?: PlacementTarget;
+  readonly workingDir?: string;
 }) {
   const scope = useContext(HostUiContext);
   if (!scope) return null;
   const { controller, entries, owner, session, selected, select } = scope;
   const controls = entries.flatMap(extension => extension.hostUi.contributions
-    .filter(item => item.position === position && (!item.taskScoped || session))
+    .filter(item => item.position === position && (!item.taskScoped || session) && matches(item, target))
     .map(item => ({ extension, item })));
   if (!controls.length) return null;
   const selectedControl = controls.find(({ extension, item }) => selected?.extensionId === extension.id
     && selected.revision === extension.revision && selected.contributionId === item.contributionId);
   const activation = (extension: CatalogItem, item: Contribution, open: boolean, document: Document) => {
     onInvoke?.();
-    select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId, document });
+    select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId, document,
+      ...(position === "workdir.menu" && item.taskScoped && extension.hostUi.contextEnabled && workingDir ? { presentation: { workingDir } } : {}) });
   };
   const tool = (extension: CatalogItem, item: Contribution) => session && controller.runExtensionHostUi &&
     <ToolControl key={JSON.stringify([owner, extension.id, item.contributionId])} controller={controller} t={t}
       extension={extension} item={item} session={session} onInvoke={onInvoke} />;
-  if (position === "session.menu") return <>
+  if (position === "session.menu" || position === "message.menu" || position === "workdir.menu") return <>
     {controls.map(({ extension, item }) => item.invokesTool ? tool(extension, item) : <button key={`${extension.id}:${item.contributionId}`} type="button" role="menuitem"
       aria-haspopup="dialog" title={extension.name}
       onClick={event => activation(extension, item, false, event.currentTarget.ownerDocument)}>{item.title}</button>)}
@@ -176,23 +189,74 @@ function ToolControl({ controller, extension, item, session, t, onInvoke }: {
         <option value="" disabled>{item.title}</option>{item.options.map(option =>
           <option key={option.value} value={option.value} disabled={option.disabled}>{option.title}</option>)}
       </select>
-      : item.position === "session.menu" ? <button type="button" role="menuitem" title={extension.name}
+      : item.position.endsWith(".menu") ? <button type="button" role="menuitem" title={extension.name}
         disabled={busy} onClick={() => { void invoke(); }}>{item.title}</button>
       : <Button type="button" tone="ghost" title={extension.name} disabled={busy} onClick={() => { void invoke(); }}>{item.title}</Button>}
     {error && <span role="alert">{t("extensions.hostUi.actionFailed")}</span>}
   </>;
 }
 
-function HostPage({ controller, extension, session, ownerDocument, placement, dismiss, t }: {
+export function ExtensionWorkspaceMenu({ children, t, workingDir }: { readonly children: ReactNode; readonly t: Translator; readonly workingDir?: string }) {
+  const scope = useContext(HostUiContext);
+  const menu = useRef<HTMLDetailsElement>(null);
+  if (!workingDir || !scope?.session || !scope.entries.some(entry => entry.hostUi.contributions.some(item => item.position === "workdir.menu")))
+    return <span>{children}</span>;
+  const task = scope.session;
+  const close = () => menu.current?.removeAttribute("open");
+  return <details ref={menu} className="header-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) close(); }}
+    onKeyDown={event => { if (event.key === "Escape") { close(); menu.current?.querySelector("summary")?.focus(); } }}>
+    <summary title={workingDir}>{children}</summary>
+    <div role="menu" className="menu-popover">
+      <button type="button" role="menuitem" onClick={() => { close(); scope.controller.navigate({ kind: "files", sessionId: task.id }); }}>
+        {t("settings.shortcuts.items.open-file-browser.label")}
+      </button>
+      <ExtensionHostUiSlot position="workdir.menu" workingDir={workingDir} onInvoke={close} t={t} />
+    </div>
+  </details>;
+}
+
+export function ExtensionBodyDisplay({ children, t, presentation, disabled, plugin }: {
+  readonly children: ReactNode; readonly t: Translator; readonly disabled?: boolean;
+  readonly presentation: Exclude<ExtensionHostPresentation, { readonly workingDir: string }>; readonly plugin?: string;
+}) {
+  const scope = useContext(HostUiContext);
+  const [picked, setPicked] = useState<{ key: string; document: Document }>();
+  const isMessage = "message" in presentation;
+  const position = isMessage ? "message.body" : "tool.body";
+  const target = isMessage ? { role: presentation.message.role, plugin } : { tool: presentation.tool.name, plugin };
+  const clientId = isMessage ? presentation.message.clientId : presentation.tool.clientId;
+  const enabled = !!scope?.session && !disabled && scope.entries.length > 0;
+  useEffect(() => { setPicked(undefined); }, [scope?.owner, enabled, clientId, position]);
+  if (!scope?.session || !enabled) return <>{children}</>;
+  const choices = scope.entries.flatMap(extension => extension.hostUi.contributions
+    .filter(item => item.position === position && !item.status && !item.invokesTool && matches(item, target))
+    .map(item => ({ extension, item, key: JSON.stringify([scope.owner, clientId, extension.id, extension.revision.toString(), item.contributionId]) })));
+  if (!choices.length) return <>{children}</>;
+  const active = choices.find(choice => choice.key === picked?.key);
+  return <>
+    <select className="extension-host-display" aria-label={t("extensions.hostUi.display")} value={active?.key ?? ""}
+      onChange={event => setPicked(event.target.value ? { key: event.target.value, document: event.currentTarget.ownerDocument } : undefined)}>
+      <option value="">{t("extensions.hostUi.original")}</option>
+      {choices.map(({ extension, item, key }) => <option key={key} value={key}>{item.title} · {extension.name}</option>)}
+    </select>
+    {active && picked ? <HostPage key={active.key} ownerDocument={picked.document} placement={{ kind: "contribution", id: active.item.contributionId }}
+      controller={scope.controller} extension={active.extension} session={scope.session} presentation={presentation} dismiss={() => setPicked(undefined)} t={t} />
+      : children}
+  </>;
+}
+
+function HostPage({ controller, extension, session, ownerDocument, placement, presentation, dismiss, t }: {
   readonly controller: AppController;
   readonly extension: CatalogItem;
   readonly session?: SessionView;
   readonly ownerDocument: Document;
   readonly placement: ExtensionHostUiOpenView;
+  readonly presentation?: ExtensionHostPresentation;
   readonly dismiss: () => void;
   readonly t: Translator;
 }) {
   return <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={placement}
+    hostPresentation={presentation}
     taskSessionId={session?.id} hostUiSessionGeneration={session?.generation} ownerDocument={ownerDocument}
     t={t} embedded navigationOpen onOpenNavigation={dismiss} onOpenIndependent={dismiss} onDismissHostUi={dismiss} />;
 }

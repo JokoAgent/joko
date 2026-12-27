@@ -51,6 +51,7 @@ export function ExtensionMainViewPage({
   taskSessionId,
   hostUi,
   hostUiSessionGeneration,
+  hostPresentation,
   hostRevision,
   onDismissHostUi,
   petActivity,
@@ -71,6 +72,7 @@ export function ExtensionMainViewPage({
   readonly taskSessionId?: string;
   readonly hostUi?: ExtensionHostUiOpenView;
   readonly hostUiSessionGeneration?: bigint;
+  readonly hostPresentation?: import("../model.js").ExtensionHostPresentation;
   readonly hostRevision?: bigint;
   readonly onDismissHostUi?: () => void;
   readonly petActivity?: "idle" | "running" | "waiting" | "failed";
@@ -94,6 +96,7 @@ export function ExtensionMainViewPage({
   const [retryRevision, setRetryRevision] = useState(0);
   const requestRevision = useRef(0);
   const surfaceRef = useRef<ExtensionMainViewSurfaceView | undefined>(undefined);
+  const presented = useRef<ExtensionMainViewSurfaceView | undefined>(undefined);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const libraryRef = useRef<{ readonly surfaceId: string; readonly extensionRevision: bigint; readonly session: ExtensionLibrarySessionView } | undefined>(undefined);
   const libraryOpeningRef = useRef<{ readonly surfaceId: string; readonly extensionRevision: bigint; readonly promise: Promise<ExtensionLibrarySessionView> } | undefined>(undefined);
@@ -116,6 +119,30 @@ export function ExtensionMainViewPage({
   const settingsResume = useRef<((original: PendingExtensionSettingsOperation) => void) | undefined>(undefined);
   const settingsRecovery = useRef<{ readonly api: ExtensionSettingsApi; readonly owner: string; readonly extensionId: string;
     readonly signal: AbortSignal; readonly refresh: () => Promise<PendingExtensionSettingsOperation | undefined> } | undefined>(undefined);
+
+  useEffect(() => {
+    if (!hostPresentation || state.phase !== "ready" || !taskSessionId || hostUiKind !== "contribution"
+      || state.surface.taskSessionId !== taskSessionId || state.surface.hostUi?.kind !== "contribution" || state.surface.hostUi.id !== hostUiId
+      || !state.extension.hostUi?.contextEnabled || state.extension.revision !== hostRevision) return;
+    const item = state.extension.hostUi.contributions.find(candidate => candidate.contributionId === hostUiId);
+    if (!item?.taskScoped || item.position !== ("message" in hostPresentation ? "message.body" : "tool" in hostPresentation ? "tool.body" : "workdir.menu")) return;
+    const owner = ownerDocument.defaultView;
+    const ready = (event: MessageEvent) => {
+      if (event.origin !== "null" || event.source !== frameRef.current?.contentWindow || event.data?.type !== "joko:host-presentation-ready"
+        || event.data.surfaceId !== state.surface.id || surfaceRef.current !== state.surface || liveOwnerRef.current !== controllerOwner
+        || presented.current === state.surface || event.ports.length !== 1) return;
+      owner?.removeEventListener("message", ready);
+      presented.current = state.surface;
+      event.ports[0]!.postMessage(hostPresentation);
+      event.ports[0]!.close();
+    };
+    owner?.addEventListener("message", ready);
+    return () => owner?.removeEventListener("message", ready);
+  }, [controllerOwner, hostPresentation, hostRevision, hostUiId, hostUiKind, ownerDocument, state, taskSessionId]);
+
+  useEffect(() => {
+    if (hostPresentation && (state.phase === "error" || state.phase === "revoked")) onDismissHostUi?.();
+  }, [hostPresentation, onDismissHostUi, state.phase]);
 
   useEffect(() => {
     if (!pet || state.phase !== "ready") return;

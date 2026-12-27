@@ -1,4 +1,5 @@
 export const EXTENSION_HOST_UI_PERMISSION = "extension-host-ui";
+export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
 export const EXTENSION_COMPOSER_PET_PERMISSION = "extension-composer-pet";
 
 export const EXTENSION_HOST_UI_POSITIONS = [
@@ -6,6 +7,13 @@ export const EXTENSION_HOST_UI_POSITIONS = [
   "composer.toolbar",
   "session.header",
   "session.menu",
+  "window.titlebar",
+  "workdir.menu",
+  "message.actions",
+  "message.menu",
+  "turn.footer",
+  "message.body",
+  "tool.body",
   "settings.section",
   "statusbar",
   "statusbar.trailing",

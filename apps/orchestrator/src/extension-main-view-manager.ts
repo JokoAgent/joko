@@ -49,6 +49,7 @@ export interface ExtensionMainViewAuthority {
     readonly scope: "global" | "task";
     readonly approvalRevision: string;
     readonly taskGeneration?: number;
+    readonly contextEnabled?: true;
   };
   readonly settings?: ExtensionSettingsDescriptor;
   readonly mobileSettings?: true;
@@ -337,7 +338,17 @@ export class ExtensionMainViewManager {
           ...(hostUi?.placement.kind === "composerPet" ? { taskContextScript: Buffer.from(`(() => {
             addEventListener("load", () => parent.postMessage({ type: "joko:composer-pet-ready", surfaceId: ${JSON.stringify(id)} }, "*"), { once: true });
           })();`, "utf8") }
-          : input.authority.taskView === undefined || hostUi?.scope === "global" ? {} : { taskContextScript: Buffer.from(`(() => {
+          : input.authority.taskView === undefined || hostUi?.scope === "global" ? {}
+          : hostUi?.contextEnabled ? { taskContextScript: Buffer.from(`(() => {
+            const channel = new MessageChannel();
+            const presentation = new Promise(resolve => {
+              channel.port1.onmessage = event => { channel.port1.close(); resolve(event.data); };
+            });
+            const taskContext = Object.freeze({ sessionId: ${JSON.stringify(input.authority.taskView.sessionId)}, presentation });
+            Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
+            addEventListener("load", () => parent.postMessage({ type: "joko:host-presentation-ready", surfaceId: ${JSON.stringify(id)} },
+              "*", [channel.port2]), { once: true });
+          })();`, "utf8") } : { taskContextScript: Buffer.from(`(() => {
             const taskContext = Object.freeze(${JSON.stringify({ sessionId: input.authority.taskView.sessionId })});
             Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
           })();`, "utf8") }),

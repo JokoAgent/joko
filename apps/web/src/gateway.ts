@@ -22271,11 +22271,17 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
     }
     const { contributionId, inline, taskScoped, status, position } = item;
     const options = mapExtensionHostChoices(item.options ?? []);
+    const roles = item.matchRoles ?? [], tools = item.matchTools ?? [], plugins = item.matchPlugins ?? [];
+    if (roles.some(role => role !== "user" && role !== "assistant") || [roles, tools, plugins].some(values =>
+      values.length > 64 || new Set(values).size !== values.length || values.some(value => !title(value, 256))))
+      throw new GatewayError("Invalid plugin message filter.");
+    const match = roles.length || tools.length || plugins.length
+      ? { ...(roles.length && { roles }), ...(tools.length && { tools }), ...(plugins.length && { plugins }) } : undefined;
     if (item.invokesTool && (inline || status || !taskScoped) || !item.invokesTool && (item.dynamicItems || options.length)
       || item.dynamicItems && (options.length || position !== "composer.header" && position !== "composer.toolbar"))
       throw new GatewayError("Invalid plugin action.");
     return [{ contributionId, inline, taskScoped, status, position, title: item.title, ...(item.invokesTool && { invokesTool: true as const }),
-      ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }) }];
+      ...(item.dynamicItems && { dynamicItems: true as const }), ...(options.length && { options }), ...(match && { match }) }];
   });
   const declaredCommands = value.commands ?? [];
   if (declaredCommands.length > 24 || new Set(declaredCommands.map(item => item.commandId)).size !== declaredCommands.length
@@ -22294,7 +22300,8 @@ function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import
     || pet.menu.some(item => !isExtensionHostUiId(item.itemId) || !title(item.title, 48)))) {
     throw new GatewayError("Invalid plugin composer pet.");
   }
-  return { contributions, ...(commands.length ? { commands } : {}), ...(pet === undefined ? {} : { composerPet: pet }) };
+  return { contributions, ...(commands.length ? { commands } : {}), ...(pet === undefined ? {} : { composerPet: pet }),
+    ...(value.contextEnabled && { contextEnabled: true as const }) };
 }
 
 function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): ExtensionMainViewSurfaceView {

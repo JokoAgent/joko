@@ -4788,6 +4788,7 @@ export type ExtensionMainViewIconView =
   | "tool";
 
 export interface ExtensionHostUiView {
+  readonly contextEnabled?: true;
   readonly contributions: readonly {
     readonly contributionId: string;
     readonly title: string;
@@ -4798,6 +4799,7 @@ export interface ExtensionHostUiView {
     readonly invokesTool?: true;
     readonly dynamicItems?: true;
     readonly options?: readonly ExtensionHostUiOptionView[];
+    readonly match?: { readonly roles?: readonly string[]; readonly tools?: readonly string[]; readonly plugins?: readonly string[] };
   }[];
   readonly composerPet?: {
     readonly title: string;
@@ -4832,6 +4834,10 @@ export interface ExtensionHostUiActionView {
 }
 
 export type ExtensionHostUiOpenView = import("@joko/contracts").ExtensionHostUiPlacement;
+export type ExtensionHostPresentation =
+  | { readonly message: { readonly clientId: string; readonly role: "user" | "assistant"; readonly content: string; readonly isStreaming: false } }
+  | { readonly tool: { readonly clientId: string; readonly name: string; readonly input: string; readonly output?: string } }
+  | { readonly workingDir: string };
 
 export interface ExtensionMainViewSurfaceView {
   readonly id: string;

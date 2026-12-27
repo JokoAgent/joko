@@ -4,7 +4,7 @@ import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
-  EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
+  EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState
@@ -75,7 +75,7 @@ describe("mounted Extension Library main-view bridge", () => {
     binding = await getExtension();
     const attemptId = binding.setup?.attemptId;
     if (!attemptId) throw new Error("The original plugin setup attempt was not created.");
-    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
+    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
         extensionId, expectedRevision: binding.revision, attemptId, fieldId, value: { case: "confirmed", value: true }
       } });
@@ -85,7 +85,10 @@ describe("mounted Extension Library main-view bridge", () => {
     binding = await getExtension();
     const currentRequest = { ...request, expectedRevision: binding.revision };
     expect(binding.hostUi?.contributions.map(item => item.contributionId))
-      .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority"]);
+      .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page", "options-list", "priority",
+        "directory", "task-title", "answer"]);
+    expect(binding.hostUi?.contextEnabled).toBe(true);
+    expect(binding.hostUi?.contributions.at(-1)?.matchRoles).toEqual(["assistant"]);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, sessionId: "unknown-task" }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(owner.clients.extension.openExtensionHostUi({
@@ -142,6 +145,7 @@ describe("mounted Extension Library main-view bridge", () => {
     await control.click();
     const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
+    expect(await task.evaluate(() => "presentation" in Reflect.get(window, "joko").taskContext)).toBe(false);
     await page.locator("[data-position='statusbar.trailing']").getByText("Plugin connected", { exact: true }).waitFor();
     const companion = composer.getByRole("button", { name: "Test companion" });
     await companion.focus();
@@ -177,6 +181,14 @@ describe("mounted Extension Library main-view bridge", () => {
     await menuView.getByRole("button", { name: "Close", exact: true }).click();
 
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-position="window.titlebar"]').getByRole("button", { name: "Task controls" }).waitFor();
+    const workspace = page.locator(".breadcrumbs details");
+    await workspace.locator("summary").click();
+    await workspace.getByRole("menuitem", { name: "Inspect this folder" }).click();
+    const directoryView = page.getByRole("dialog", { name: "Inspect this folder", exact: true });
+    const directoryTask = directoryView.frameLocator("iframe[title='Task controls']").locator("#original-task");
+    await waitFor(() => directoryTask.textContent(), text => text === "directory:" + fixture!.workspaceDirectory, "selected original directory");
+    await directoryView.getByRole("button", { name: "Close", exact: true }).click();
     await page.goto(fixture.baseUrl + "/#/settings/tools");
     const settingsSlot = page.locator('[data-position="settings.section"]');
     await settingsSlot.getByRole("button", { name: "Open package settings" }).click();
