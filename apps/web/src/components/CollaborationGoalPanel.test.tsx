@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
 import {
   emptySnapshot,
   type CollaborationExecutionView,
@@ -45,6 +46,31 @@ afterEach(async () => {
 });
 
 describe("CollaborationGoalPanel", () => {
+  it.each([
+    ["empty", "0 workers · 0 active", true],
+    ["rejected", "0 workers · 0 active", false],
+    ["revised", "1 worker · 1 active", false],
+    ["mixed", "3 workers · 2 active", false]
+  ] as const)("summarizes the %s team without counting refused openings as Workers", async (scenario, summary, empty) => {
+    const paired = { id: "paired", deviceId: "peer", deviceName: "Computer", label: "Reviewer", role: "review", sessionId: "remote",
+      revision: 3n, state: "ready" as const, lastQueueItemId: "original", executionDeviceReachable: true, executionTurnRunning: true };
+    const current = tree({
+      workers: scenario === "mixed" ? [worker()] : [], queue: [],
+      pairedWorkers: [
+        ...(scenario === "empty" ? [] : [{ ...paired, id: "refused", state: "released" as const, sessionId: "",
+          lastQueueItemId: "", executionTurnRunning: false, openingRejected: true }]),
+        ...(scenario === "revised" || scenario === "mixed" ? [paired] : []),
+        ...(scenario === "mixed" ? [{ ...paired, id: "past", label: "Previous", sessionId: "past",
+          state: "released" as const, executionTurnRunning: false }] : [])
+      ]
+    });
+    await render(<CollaborationGoalPanel controller={controller({ getCollaborationGoal: vi.fn(async () => current) })}
+      session={session()} models={[]} locale="en" ownerKey="owner-one" open readOnly={false}
+      onClose={() => undefined} t={(key, values) => translate("en", key, values)} />);
+    expect(host.textContent).toContain(summary);
+    expect(host.textContent?.includes("No workers yet")).toBe(empty);
+  });
+
   it("rechecks an unopened team member without changing a created Worker or sending the Lead input", async () => {
     const snapshot = { ...emptySnapshot(), targets: [target()], sessions: [session()],
       backends: [{ id: "backend-one", name: "Backend", version: "1", health: "healthy" as const, instanceGeneration: 2, capabilities: new Map() }],

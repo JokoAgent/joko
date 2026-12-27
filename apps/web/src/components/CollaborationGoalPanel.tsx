@@ -331,6 +331,11 @@ export function CollaborationGoalPanel({
   if (!open) return null;
   const selectedWorker = tree?.workers.find((worker) => worker.id === selectedWorkerId);
   const orderedWorkers = tree === undefined ? [] : orderWorkers(tree.workers);
+  const pairedWorkers = tree?.pairedWorkers ?? [];
+  // A refused opening leaves a receipt, but never created a Worker. In-flight
+  // releases still occupy capacity on the original execution computer.
+  const workerCount = (tree?.workers.length ?? 0) + pairedWorkers.filter(worker => !worker.openingRejected).length;
+  const activePaired = pairedWorkers.filter(worker => worker.state !== "released" && worker.state !== "archived").length;
   const selectedQueue = selectedWorker === undefined || tree === undefined ? [] : tree.queue
     .filter((entry) => entry.dispatch.workerId === selectedWorker.id && pendingQueueEntry(entry))
     .sort(compareQueueEntries);
@@ -338,7 +343,7 @@ export function CollaborationGoalPanel({
   const selectedMergeEntries = mergeable.filter((entry) => selectedDispatchIds.has(entry.dispatch.id));
   const canMerge = tree?.goal.status === "active" && contiguousSelection(mergeable, selectedDispatchIds);
   const goalCanComplete = tree !== undefined && tree.workers.every(workerTerminal)
-    && (tree.pairedWorkers ?? []).every(worker => worker.state === "released" || worker.state === "archived")
+    && activePaired === 0
     && !tree.queue.some(pendingQueueEntry);
   const goalActive = tree?.goal.status === "active";
   const executionScope = JSON.stringify([ownerKey, tree?.goal.id, tree?.goal.sessionGeneration.toString()]);
@@ -563,7 +568,9 @@ export function CollaborationGoalPanel({
         </label>
         <div className="collaboration-panel__goal-copy"><strong>{tree.goal.title}</strong><p>{tree.goal.objective}</p>
           {tree.goal.leadPartner && <small>{t("collaboration.leadPartner")} · {tree.goal.leadPartner.displayName}</small>}
-          <small>{t("collaboration.goalSummary", { count: tree.workers.length, active: tree.workers.filter(workerOccupiesRuntime).length })} · {t("collaboration.updatedAt", { time: formatTime(tree.goal.updatedAt, locale) })}</small></div>
+          <small>{t(workerCount === 1 ? "collaboration.goalSummarySingle" : "collaboration.goalSummary", {
+            count: workerCount, active: tree.workers.filter(workerOccupiesRuntime).length + activePaired
+          })} · {t("collaboration.updatedAt", { time: formatTime(tree.goal.updatedAt, locale) })}</small></div>
         <div className="collaboration-panel__goal-actions">
           {goalActive && <Button disabled={collaborationReadOnly || pendingAction !== undefined || !goalCanComplete} onClick={() => void runMutation("complete-goal", (signal) => latestControllerRef.current.setCollaborationGoalStatus(tree.goal, "completed", signal))}>{t("collaboration.endGoal")}</Button>}
           {goalActive && <Button tone="danger" disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => setStopConfirmation(tree.goal)}><CircleStop aria-hidden="true" />{t("collaboration.stopGoal")}</Button>}
@@ -574,7 +581,7 @@ export function CollaborationGoalPanel({
       <div className="collaboration-panel__body">
         <section className="collaboration-panel__workers" aria-label={t("collaboration.workers")}>
           <header><strong>{t("collaboration.workers")}</strong>{tree.focusedWorkerId !== undefined && <Button tone="ghost" disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => void runMutation("clear-focus", (signal) => latestControllerRef.current.focusCollaborationWorker(tree.goal, undefined, signal))}>{t("collaboration.clearFocus")}</Button>}</header>
-          {orderedWorkers.length === 0 && <div className="collaboration-panel__worker-empty"><Bot aria-hidden="true" /><strong>{t("collaboration.workerEmpty")}</strong><span>{t("collaboration.workerEmptyBody")}</span></div>}
+          {orderedWorkers.length === 0 && pairedWorkers.length === 0 && <div className="collaboration-panel__worker-empty"><Bot aria-hidden="true" /><strong>{t("collaboration.workerEmpty")}</strong><span>{t("collaboration.workerEmptyBody")}</span></div>}
           <div className="collaboration-panel__worker-list">
             {orderedWorkers.map(({ worker, depth }) => <button
               key={worker.id}
@@ -591,7 +598,7 @@ export function CollaborationGoalPanel({
             </button>)}
           </div>
 
-          {(tree.pairedWorkers ?? []).map(worker => <PairedWorkerRow key={worker.id} worker={worker} run={runPaired}
+          {pairedWorkers.map(worker => <PairedWorkerRow key={worker.id} worker={worker} run={runPaired}
             disabled={!goalActive || collaborationReadOnly || pendingAction !== undefined} t={t} />)}
           {goalActive && <details className="collaboration-panel__create-worker">
             <summary><Plus aria-hidden="true" />{t("collaboration.addWorker")}</summary>

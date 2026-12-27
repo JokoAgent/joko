@@ -301,6 +301,8 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
       expect(store.listQueueItems({ sessionId: viewerSessionId }).filter(item => item.body.text === objective)).toHaveLength(1);
       expect(host.application.store.listSessions({ targetId })).toHaveLength(1);
       expect(host.application.store.listQueueItems({ sessionId }).map(item => item.body.text)).toEqual([assignment]);
+      await page.locator(".collaboration-panel__goal-copy").getByText("1 worker · 1 active").waitFor();
+      expect(await page.getByText("No workers yet", { exact: true }).count()).toBe(0);
       expect([...failures]).toEqual([]);
       await captureCollaboration(page, "paired-team-revised", { openings: 2, leadInputs: 1, deliveries: 1, accepted: true });
     } finally {
