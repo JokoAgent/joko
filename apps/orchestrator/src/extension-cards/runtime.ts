@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { ExtensionUsageSubject, OperationalStore, PersistedEvent } from "@joko/store";
 import { ExtensionMemorySearch } from "../extension-memory-search.js";
+import { extensionTaskAttachmentLimits } from "../extension-message-attachments.js";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
 import { parseExtensionRoutingData } from "../extension-settings.js";
 import type { PiResourceManager } from "../resource-manager.js";
@@ -1292,8 +1293,11 @@ export class ExtensionCardRuntime {
 
 export function validateExtensionRuntimeRequest(value: unknown): void {
   const request = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-  const images = request?.kind === "send" && ["tasks-request", "targets-request"].includes(String(request.type)) && Array.isArray(request.attachments);
-  validateExtensionEnvelope(value, images ? Math.ceil(20 * 1024 * 1024 / 3) * 4 + 128 * 1024 : 4 * 1024 * 1024);
+  const taskAttachments = request?.kind === "send" && request.type === "tasks-request"
+    && (Array.isArray(request.attachments) || Array.isArray(request.contextAttachments));
+  const targetImages = request?.kind === "send" && request.type === "targets-request" && Array.isArray(request.attachments);
+  validateExtensionEnvelope(value, taskAttachments ? Math.ceil(extensionTaskAttachmentLimits.maxBytes / 3) * 4 + 512 * 1024
+    : targetImages ? Math.ceil(20 * 1024 * 1024 / 3) * 4 + 128 * 1024 : 4 * 1024 * 1024);
 }
 
 export function validateExtensionEnvelope(value: unknown, maximumBytes = 4 * 1024 * 1024): void {

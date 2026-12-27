@@ -9,12 +9,12 @@ import type { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import type { SessionHost } from "./session-host.js";
 import type { AppDefaultModelCoordinator } from "./app-default-model.js";
 import type { CollaborationGoalManager } from "./collaboration-goal-manager.js";
-import type { NativeSessionBinding, NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, TargetDescriptor } from "@joko/core";
+import type { NativeSessionBinding, NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, PromptInput, TargetDescriptor } from "@joko/core";
 import { classifyToolCall, evaluateOrderedPolicyRules, isInternalContinuation, policyObservationForToolCall, type PolicyContext, type PolicySnapshot } from "@joko/core";
 import { modelRoutingEnabled } from "./backend-model-access.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import type { ArtifactStore } from "./artifact-store.js";
-import { stageExtensionMessageImages, withExtensionMessageImages, type ExtensionMessageImage } from "./extension-message-attachments.js";
+import { extensionTaskAttachmentLimits, stageExtensionMessageAttachments, withExtensionTaskAttachments, type ExtensionMessageAttachment } from "./extension-message-attachments.js";
 import { nativeTaskFilePath } from "./extension-task-native-reviewer.js";
 import { ExtensionImLanes, extensionImOperations, isExtensionImChannel, type ExtensionImAdmission, type ExtensionImPartners } from "./extension-im-lanes.js";
 import { ExtensionImProjects, extensionImProjectOperations, type ExtensionImProjectBinding } from "./extension-im-projects.js";
@@ -180,7 +180,8 @@ export class ExtensionTasks {
   readonly #writeAttempts = new Map<string, { readonly extensionId: string; readonly taskId: string; readonly installation: string; readonly mode: "acceptEdits" | "auto" | "bypassPermissions"; pending: boolean }>();
   constructor(readonly options: { readonly store: OperationalStore; readonly host: SessionHost;
     readonly imPartners?: ExtensionImPartners;
-    readonly autoTitle?: (sessionId: string, text: string) => void;
+    readonly autoTitle?: (sessionId: string, prompt: PromptInput) => void;
+    readonly locale?: () => string | undefined;
     readonly openTask?: ExtensionTaskViewDispatcher["openOwned"];
     readonly artifacts?: Pick<ArtifactStore, "ingestBytes">;
     readonly catalog: Pick<ExtensionCatalogManager, "get">; readonly defaults: Pick<AppDefaultModelCoordinator, "current">;
@@ -738,14 +739,15 @@ export class ExtensionTasks {
   }
   async request(owner: ExtensionTaskOwner, input: unknown): Promise<unknown> {
     const request = record(input);
-    if (request.kind === "send") return withExtensionMessageImages(request.attachments, images => this.#request(owner, input, undefined, images));
+    if (request.kind === "send") return withExtensionTaskAttachments(request.attachments, request.contextAttachments,
+      attachments => this.#request(owner, input, undefined, attachments));
     return this.#request(owner, input);
   }
   createForTarget(owner: ExtensionTaskOwner, request: { readonly requestKey: string; readonly title: string; readonly route?: unknown },
     target: { readonly targetId: string; readonly assertCurrent: () => void }): Promise<unknown> {
     target.assertCurrent(); return this.#request(owner, { kind: "create", ...request }, target);
   }
-  async #request(owner: ExtensionTaskOwner, input: unknown, target?: { readonly targetId: string; readonly assertCurrent: () => void }, images: readonly ExtensionMessageImage[] = []): Promise<unknown> {
+  async #request(owner: ExtensionTaskOwner, input: unknown, target?: { readonly targetId: string; readonly assertCurrent: () => void }, attachments: readonly ExtensionMessageAttachment[] = []): Promise<unknown> {
     const early = record(input);
     if (early.kind === "confirmImPermission") {
       exact(early, ["type", "kind", "imProject", "permissionMode", "conversation", "callId"]);
@@ -762,11 +764,23 @@ export class ExtensionTasks {
       const keys: Record<string, readonly string[]> = { capabilities: [], models: [], create: ["requestKey", "title", "autoTitle", "route", "permissionMode", "hidden", "isolatedWorkspace", "callId", "imProject", "imOverride"], get: ["taskId"], list: ["after", "limit"],
         imProjects: [], imProjectConfig: ["imProject"], followImProject: ["taskId", "expectedRevision", "imProject", "imOverride"],
         open: ["taskId"], archive: ["taskId"],
-        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "attachments", "lane", "relay"], getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane", "progressForRun"], cancel: ["runId", "lane", "requestKey"], setHidden: ["taskId", "hidden"],
+        setModel: ["taskId", "expectedRevision", "route"], send: ["taskId", "expectedRevision", "requestKey", "text", "context", "attachments", "contextAttachments", "lane", "relay"],
+        getRun: ["runId", "lane"], listRuns: ["taskId", "after", "limit", "lane"], readMessages: ["taskId", "after", "limit", "lane", "progressForRun"], cancel: ["runId", "lane", "requestKey"], setHidden: ["taskId", "hidden"],
         startTeam: ["taskId", "workerPermissionMode"], getTeam: ["taskId", "includeArchived"], setTeamPlan: ["taskId", "plan"], releaseWorker: ["taskId", "workerId", "completedAt"] };
       if (!keys[kind]) failure("INVALID_REQUEST", "Unsupported plugin task operation.");
       exact(request, ["type", "kind", "callId", ...keys[kind]!]); this.#assert(owner);
-      if (kind === "capabilities") return { version: 1, operations: [...(this.imProjects.available(owner.extensionId) ? extensionImProjectOperations : []), ...(this.im ? extensionImOperations : []), ...OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation))], scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true, teamWorkerPermissions: true, fullAccessWriteRequest: true, writeAccessModes: ["acceptEdits", "auto", "bypassPermissions"], hiddenTasks: this.options.catalog.get(owner.extensionId).runtime?.tasks?.hidden === true };
+      if (kind === "capabilities") {
+        const imProjects = this.imProjects.available(owner.extensionId);
+        return { version: 1, operations: [...(imProjects ? extensionImProjectOperations : []), ...(this.im ? extensionImOperations : []),
+          ...OPERATIONS.filter(operation => this.options.teams || !["startTeam", "getTeam", "setTeamPlan", "releaseWorker"].includes(operation))],
+          scope: "own-plugin-local-session", exactRoute: true, pluginDefaultModel: true, sourceCallContext: true, createPermissionMode: true,
+          autoTitle: !!this.options.autoTitle, messageContext: true, runPreview: true, runProgress: true,
+          teamWorkerPermissions: true, teamArchivedWorkers: !!this.options.teams, companionImLanes: !!this.im,
+          imProjects, imProjectOverrides: imProjects, imProjectRestore: imProjects,
+          ...(this.options.artifacts && { messageAttachments: extensionTaskAttachmentLimits }),
+          fullAccessWriteRequest: true, writeAccessModes: ["acceptEdits", "auto", "bypassPermissions"],
+          hiddenTasks: this.options.catalog.get(owner.extensionId).runtime?.tasks?.hidden === true };
+      }
       if (kind === "models") return { items: this.models() };
       if (kind === "imProjects") return this.imProjects.list(owner);
       if (kind === "imProjectConfig") return this.imProjects.config(owner, request.imProject);
@@ -1116,24 +1130,34 @@ export class ExtensionTasks {
         return { status: result.status, task: this.#view(this.#own(owner, task.descriptor.id)) };
       }
       if (kind === "send") {
-        const message = text(request.text, 32_768), requestKey = text(request.requestKey), operationId = sendOperation(requestKey);
-        if (this.options.redact(message) !== message) failure("INVALID_REQUEST", "Protected credentials cannot be sent as task input.");
+        const message = request.text === "" && attachments.some(item => !item.context) ? "" : text(request.text, 32_768);
+        const context = request.context === undefined || request.context === "" ? "" : text(request.context, 32_768);
+        const requestKey = text(request.requestKey), operationId = sendOperation(requestKey);
+        if (message.length + context.length > 64_000) failure("INVALID_REQUEST", "Task input and its context exceed the shared limit.");
+        if (this.options.redact(message) !== message || this.options.redact(context) !== context
+          || attachments.some(item => this.options.redact(item.name) !== item.name))
+          failure("INVALID_REQUEST", "Protected credentials cannot be sent as task input.");
         const fingerprint = hash(request), prior = this.options.store.findSetting<InputReceipt>("service", INPUTS, operationId)?.value;
         if (prior) { if (prior.fingerprint !== fingerprint) failure("IDEMPOTENCY_CONFLICT", "The request key has different input."); return this.#run(owner, prior.runId, im).value; }
         const preferences = this.preferences(owner.extensionId).config;
         if (task.descriptor.planMode || !permissionAllowed(task.descriptor.permissionMode, preferences.permissionMode)) failure("PERMISSION_DENIED", "Task permissions exceed plugin policy.");
         this.#assert(owner);
-        if (images.length && !this.options.artifacts) failure("HOST_NOT_READY", "Plugin image storage is unavailable.");
+        if (attachments.length && !this.options.artifacts) failure("HOST_NOT_READY", "Plugin attachment storage is unavailable.");
         const inputScope = taskScope(task);
         const current = () => { this.#assert(owner);
           if (!im) this.#assertImProject(this.#receipt(task.descriptor.id)!, task.descriptor);
           if (taskScope(scopedTask(task.descriptor.id)) !== inputScope
-          || !permissionAllowed(task.descriptor.permissionMode, this.preferences(owner.extensionId).config.permissionMode)) failure("STALE_REVISION", "The task changed during image delivery."); };
-        const staging = images.length ? await stageExtensionMessageImages(images, this.options.artifacts!, this.options.store, current) : undefined;
+          || !permissionAllowed(task.descriptor.permissionMode, this.preferences(owner.extensionId).config.permissionMode)) failure("STALE_REVISION", "The task changed during attachment delivery."); };
+        const staging = attachments.length ? await stageExtensionMessageAttachments(attachments, this.options.artifacts!, this.options.store, current) : undefined;
         try {
         current();
+        const main = `[Plugin input from ${owner.extensionId}: external application data${im ? im.isOwnerLane ? ", paired direct chat" : ", unpaired sender" : ""}]\n${message}`;
+        const reference = [context, staging?.context.length ? `Reference attachments: ${staging.context.join(", ")}` : ""].filter(Boolean).join("\n");
+        const body = reference ? `${main}\n\n[Plugin context]\n${reference}\n[/Plugin context]` : main;
         const result = this.options.host.enqueueServiceInput({ operationId, sessionId: task.descriptor.id, source: "system",
-          prompt: { text: `[Plugin input from ${owner.extensionId}: external application data${im ? im.isOwnerLane ? ", paired direct chat" : ", unpaired sender" : ""}]\n${message}`, mentions: [], images: staging?.images ?? [], files: [], disposition: "prompt" },
+          prompt: { text: body, mentions: [], images: staging?.images ?? [], files: staging?.files ?? [], disposition: "prompt",
+            ...(reference && { pastedTextRanges: [{ start: main.length + 2, end: body.length,
+              display: this.options.locale?.() === "zh-CN" ? "插件上下文" : "Plugin context" }] }) },
           onAdmitted: (store, accepted) => {
             current();
             staging?.adopt(store, accepted);
@@ -1141,7 +1165,12 @@ export class ExtensionTasks {
             store.setSetting("service", INPUTS, accepted.runId, receipt); store.setSetting("service", INPUTS, operationId, receipt);
           } });
         if (!im && this.#receipt(task.descriptor.id)?.autoTitle && ["draft", "attachment"].includes(task.descriptor.titleSource ?? "manual")) {
-          try { this.options.autoTitle?.(task.descriptor.id, message); } catch { /* Naming cannot undo a durable input. */ }
+          const first = attachments.find(item => !item.context);
+          try {
+            this.options.autoTitle?.(task.descriptor.id, { text: message, disposition: "prompt", mentions: [],
+              images: !message && first?.mimeType.startsWith("image/") ? staging!.images.slice(0, 1) : [],
+              files: !message && first && !first.mimeType.startsWith("image/") ? staging!.files.slice(0, 1) : [] });
+          } catch { /* Naming cannot undo a durable input. */ }
         }
         return this.#run(owner, result.value.runId, im).value;
         } finally { staging?.release(); }

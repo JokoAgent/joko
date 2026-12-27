@@ -335,7 +335,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts src/extension-message-attachments.test.ts src/extension-targets.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'MCP App|MCP policy identity|ordinary native MCP deny'
       - name: Verify task deletion, queued creation and queued input across browser restarts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
@@ -537,7 +537,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi|activates the already installed engineer Partner|retries the failed installed skill'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-model-relay.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.extension-catalog.test.ts src/extension-package-lifecycle.test.ts src/plugin-authoring-tools.test.ts src/extension-listing.test.ts src/extension-catalog.test.ts src/extension-source-manager.test.ts src/extension-surface-manifest.test.ts src/session-navigation-coordinator.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts src/extension-message-attachments.test.ts src/extension-targets.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionTasksSection.test.tsx src/extension-home-suggestions.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-extensions.test.ts src/MobileExtensionsScreen.test.tsx src/MobileExtensionLiveScreen.test.tsx src/MobileExtensionTaskPages.test.tsx src/MobileExtensionMainView.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.runtime-resource-command.test.tsx src/mobile-client.test.ts -t 'plugin screen presentation|header role|original runtime handoff from the active task'

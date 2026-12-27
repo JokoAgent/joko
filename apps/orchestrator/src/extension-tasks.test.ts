@@ -7,7 +7,7 @@ import { ExtensionTaskService, ServerInfoSchema } from "@joko/contracts";
 import { Code, ConnectError, createClient, createRouterTransport } from "@connectrpc/connect";
 import { createExtensionTaskConnectService } from "./extension-task-connect-service.js";
 import type { ConnectionManager } from "./connection-manager.js";
-import type { AdapterContext } from "@joko/core";
+import type { AdapterContext, PromptInput } from "@joko/core";
 import { OperationalStore, PartnerStore } from "@joko/store";
 import { PartnerManager } from "./partner-manager.js";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
@@ -27,13 +27,14 @@ import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options: { readonly im?: boolean; readonly edits?: boolean; readonly targets?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
+async function fixture(options: { readonly im?: boolean; readonly edits?: boolean; readonly targets?: boolean; readonly files?: boolean; readonly review?: ConstructorParameters<typeof ExtensionTasks>[0]["reviewNativeTool"] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-plugin-tasks-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
   await artifacts.initialize();
   const permissionModes = options.edits ? [...PI_LIKE_PROFILE.permissionModes, "acceptEdits" as const] : PI_LIKE_PROFILE.permissionModes;
   const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, permissionModes, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
-    ? { ...capability, options: [...permissionModes] } : capability).concat({ key: "permission.change", supported: true }) });
+    ? { ...capability, options: [...permissionModes] } : capability).concat({ key: "permission.change", supported: true },
+      { key: "input.file", supported: options.files === true }) });
   let restarting: (id: string) => boolean = () => false;
   const host = new SessionHost(store, artifacts, [adapter], { partnerSessionRestarting: id => restarting(id) }); await host.initialize();
   const profiles = options.im ? new PartnerStore(join(root, "partners.db")) : undefined;
@@ -50,8 +51,8 @@ async function fixture(options: { readonly im?: boolean; readonly edits?: boolea
   const teams = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS,
     assertWorkerAdmission: lead => tasks.assertTeamWorkerCurrent(lead) });
   const projects = new ExtensionProjectPolicies(store);
-  const autoTitle = vi.fn<(sessionId: string, text: string) => void>();
-  const tasks = new ExtensionTasks({ store, host, imPartners, artifacts, autoTitle, catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
+  const autoTitle = vi.fn<(sessionId: string, prompt: PromptInput) => void>();
+  const tasks = new ExtensionTasks({ store, host, imPartners, artifacts, autoTitle, locale: () => "zh-CN", catalog: { get: () => descriptor() }, projects, defaults: { current: () => ({ ...route, effort: "" }) }, rootDirectory: join(root, "tasks"), redact: value => value, teams, reviewNativeTool: options.review });
   restarting = id => tasks.im?.restarting(id) === true;
   await teams.initialize();
   installation = tasks.installation(extensionId, "resource");
@@ -398,6 +399,61 @@ it("adopts bounded plugin images through its own task Queue and preserves input-
   expect(await f.request(input)).toMatchObject({ runId: result.runId });
   await expect(f.request({ ...input, attachments: [{ base64: pixel, name: "different.png" }] })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
 });
+it("keeps plugin context distinct from task input and binds every primary and reference attachment to this run", async () => {
+  const f = await fixture({ files: true }), model = PI_LIKE_PROFILE.models.find(model => model.supportsImages)!;
+  f.tasks.updatePreferences(f.extensionId, 0n, { model: { ...f.route, providerId: model.providerId, modelId: model.modelId }, permissionMode: "ask" }, () => {});
+  expect(await f.request({ kind: "capabilities" })).toMatchObject({ runPreview: true, runProgress: true, autoTitle: true, teamArchivedWorkers: true,
+    messageContext: true, messageAttachments: { kinds: ["image", "video", "audio", "file"], maxCount: 10, contextMaxCount: 10,
+      maxBytes: 50 * 1024 * 1024, maxItemBytes: 30 * 1024 * 1024, attachmentOnly: true } });
+  const { taskId, revision } = await f.request({ kind: "create", requestKey: "with-context", autoTitle: true }) as { taskId: string; revision: string };
+  f.store.setQueuePaused({ sessionId: taskId, paused: true, reason: "defer dispatch", traceId: "test" });
+  const attachment = { base64: Buffer.from("fixture text").toString("base64"), name: "file.txt" };
+  const image = { base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ioAAAAASUVORK5CYII=" };
+  const input = { kind: "send", taskId, expectedRevision: revision, requestKey: "context-input", text: "",
+    context: "Reference data ✍️", attachments: [attachment], contextAttachments: [image, { ...attachment, name: "additional.txt" }] };
+  await expect(f.request({ ...input, attachments: [] })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...input, context: "x".repeat(32_769) })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...input, context: "x".repeat(32_768), text: "y".repeat(31_233) })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  await expect(f.request({ ...input, contextAttachments: [{ path: "C:/private" }] })).rejects.toMatchObject({ code: "INVALID_ATTACHMENTS" });
+  const { runId } = await f.request(input) as { runId: string };
+  const { body } = f.store.findQueueItemByRunId(taskId, runId)!;
+  expect(body.files.map(file => file.blob.fileName)).toEqual(["file.txt", "additional.txt"]);
+  expect(body.images).toHaveLength(1);
+  for (const item of [...body.files, ...body.images]) expect(f.store.getArtifact(item.blob.id)).toMatchObject({ sessionId: taskId, runId });
+  expect(f.autoTitle).toHaveBeenCalledExactlyOnceWith(taskId, { text: "", disposition: "prompt", mentions: [], files: [body.files[0]], images: [] });
+  expect(body.pastedTextRanges).toHaveLength(1);
+  const range = body.pastedTextRanges![0]!;
+  expect(range.display).toBe("插件上下文");
+  expect(body.text.slice(range.start, range.end)).toBe("[Plugin context]\nReference data ✍️\nReference attachments: image #1, file #2\n[/Plugin context]");
+  expect(body.text.slice(0, range.start)).not.toContain("Reference data");
+  expect(JSON.stringify(body)).not.toContain(f.root);
+  expect(await f.request(input)).toMatchObject({ runId });
+  await expect(f.request({ ...input, context: "Changed" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  await expect(f.request({ ...input, contextAttachments: [image] })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  expect(f.store.listQueueItems({ sessionId: taskId })).toHaveLength(1);
+});
+it("preserves the original backend's file permissions before admitting a plugin task input", async () => {
+  const f = await fixture();
+  const { taskId, revision } = await f.request({ kind: "create", requestKey: "text", title: "Test" }) as { taskId: string; revision: string };
+  await expect(f.request({ kind: "send", taskId, expectedRevision: revision, requestKey: "unsupported", text: "Summarize",
+    contextAttachments: [{ base64: Buffer.from("reference").toString("base64") }] })).rejects.toThrow("input.file");
+  expect(f.store.listQueueItems({ sessionId: taskId })).toHaveLength(0);
+});
+it("retires staged plugin references if the installation is revoked during delivery", async () => {
+  const f = await fixture();
+  const { taskId, revision } = await f.request({ kind: "create", requestKey: "stale", title: "Test" }) as { taskId: string; revision: string };
+  const ingest = f.artifacts.ingestBytes.bind(f.artifacts);
+  vi.spyOn(f.artifacts, "ingestBytes").mockImplementationOnce(async (input, options) => {
+    const staged = await ingest(input, options);
+    f.disable();
+    return staged;
+  });
+  const release = vi.spyOn(f.store, "releaseArtifactStaging");
+  await expect(f.request({ kind: "send", taskId, expectedRevision: revision, requestKey: "stale-input", text: "Summarize",
+    contextAttachments: [{ base64: Buffer.from("private data").toString("base64") }] })).rejects.toThrow("Retired source");
+  expect(release).toHaveBeenCalledExactlyOnceWith([expect.any(String)]);
+  expect(f.store.listQueueItems({ sessionId: taskId })).toHaveLength(0);
+});
 it("checks project exceptions for new plugin tasks and subsequent access to an existing task", async () => {
   const f = await fixture();
   f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, targetId: "workspace", permissionMode: "ask" }, () => {});
@@ -484,7 +540,7 @@ it("opts into draft naming only after the first real plugin input and protects t
   f.autoTitle.mockImplementationOnce(() => { throw new Error("Auxiliary naming unavailable"); });
   const run = await f.request(send) as { runId: string };
   expect(await f.request(send)).toMatchObject(run);
-  expect(f.autoTitle).toHaveBeenCalledExactlyOnceWith(task.taskId, send.text);
+  expect(f.autoTitle).toHaveBeenCalledExactlyOnceWith(task.taskId, { text: send.text, files: [], images: [], mentions: [], disposition: "prompt" });
   const cancel = { kind: "cancel", requestKey: "only-first", runId: run.runId };
   await expect(f.request({ ...cancel, requestKey: "" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
   const stopped = await f.request(cancel);

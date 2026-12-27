@@ -34,6 +34,9 @@ it("allows the bounded image envelope only for plugin task and target sends", ()
   const attachments = [{ base64: "A".repeat(5 * 1024 * 1024) }];
   expect(() => validateExtensionRuntimeRequest({ type: "targets-request", kind: "send", attachments })).not.toThrow();
   expect(() => validateExtensionRuntimeRequest({ type: "tasks-request", kind: "send", attachments })).not.toThrow();
+  expect(() => validateExtensionRuntimeRequest({ type: "tasks-request", kind: "send", contextAttachments: attachments })).not.toThrow();
+  expect(() => validateExtensionRuntimeRequest({ type: "targets-request", kind: "send", contextAttachments: attachments })).toThrow();
+  expect(() => validateExtensionRuntimeRequest({ type: "tasks-request", kind: "readMessages", contextAttachments: attachments })).toThrow();
   expect(() => validateExtensionRuntimeRequest({ type: "targets-request", kind: "resolve", attachments })).toThrow();
   expect(() => validateExtensionRuntimeRequest({ type: "card-update", kind: "send", attachments })).toThrow();
 });
