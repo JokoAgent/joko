@@ -63,10 +63,14 @@ export async function startStaticHtml(pages: MobileTextPages, signal: AbortSigna
     if (BigInt(target.size) !== pages.byteSize || !directory.uri.startsWith("file:///")) throw new Error("Incomplete HTML preview.");
     const root = decodeURIComponent(directory.uri.slice("file://".length));
     started = true;
-    const startup = server.start(root, entry, token, staticHtmlPolicy + "; sandbox", [[entry, "0", "text/html"]]);
     signal.addEventListener("abort", retire, { once: true });
-    const uri = await startup;
-    signal.throwIfAborted();
+    const uri = await server.start(root, entry, token, staticHtmlPolicy + "; sandbox", [[entry, "0", "text/html"]]);
+    if (signal.aborted) {
+      // The first stop and cache cleanup may have finished before native
+      // registration. Retire that exact late listener before rejecting.
+      await server.stop(token).catch(() => undefined);
+      signal.throwIfAborted();
+    }
     const match = /^(http:\/\/127\.0\.0\.1:([1-9]\d{0,4}))\/__joko\/([a-f0-9]{48})$/u.exec(uri);
     if (!match || Number(match[2]) > 65_535 || match[3] !== token) throw new Error("Invalid HTML preview endpoint.");
     return { uri, documentUrl: match[1] + "/" + entry };

@@ -69,15 +69,24 @@ it("rejects foreign origins and stale startup after abort, even if the native pr
   await expect(startStaticHtml(file, controller.signal)).rejects.toThrow("endpoint");
   expect(storage.stop).toHaveBeenCalledExactlyOnceWith(token);
   storage.data.length = 0;
-  let finish!: (value: string) => void;
-  storage.start.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  // Model registration after the first native stop has already returned.
+  const active = new Set<string>();
+  let finish!: () => void;
+  const stop = async (id: string) => { active.delete(id); };
+  storage.stop.mockImplementationOnce(stop).mockImplementationOnce(stop);
+  storage.start.mockImplementationOnce((_root, _entry, id) => new Promise(resolve => {
+    finish = () => { active.add(id); resolve("http://127.0.0.1:55320/__joko/" + id); };
+  }));
   const pending = startStaticHtml(file, controller.signal);
   await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
   controller.abort();
-  finish("http://127.0.0.1:55320/__joko/" + token);
-  await expect(pending).rejects.toThrow();
-  expect(storage.remove).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(storage.remove).toHaveBeenCalledTimes(2));
   expect(storage.stop).toHaveBeenCalledTimes(2);
+  finish();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(active.size).toBe(0);
+  expect(storage.remove).toHaveBeenCalledTimes(2);
+  expect(storage.stop).toHaveBeenCalledTimes(3);
 });
 
 it("cannot publish a partial page or start staging without reserved free space", async () => {
