@@ -82,6 +82,7 @@ interface WorkspaceRetirement {
   flight?: Promise<void>;
 }
 export interface HostedAgentSourcesOptions {
+  readonly readHostWake?: import("./sleep-aware.js").ReadHostWake;
   readonly modelEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly subscriptionProviderIds?: (backendId: string) => readonly string[] | undefined;
   readonly remoteExecution?: Pick<RemoteExecutionRouter, "workspace">;
@@ -822,7 +823,7 @@ export class HostedAgentSources {
     return this.#replacePool(key, generation, () => {
       const assertCurrent = () => { if (this.#closed) throw new Error("Native sources are closed."); authority.assertCurrent(["native_agents"]); };
       const client = new HostedAgentConnectClient(createClient(contract.HostedAgentService, createHostedAgentPeerTransport({ owner: this.#options.peers, authority })), assertCurrent);
-      return { client, assertCurrent, poller: new HostedAgentPoller(client) };
+      return { client, assertCurrent, poller: new HostedAgentPoller(client, this.#options.readHostWake) };
     });
   }
   #replacePool(key: string, generation: string, create: () => Pool): Pool {
@@ -856,7 +857,7 @@ export class HostedAgentSources {
       const sharing = this.#options.sharing; if (!sharing || !this.#options.sourceDeviceId) throw new Error("Provider share authority is unavailable.");
       sharing.assertReceived(received); const captured = sharing.captureNative(received, this.#options.sourceDeviceId);
       const key = JSON.stringify(["share", received.joinId, received.nativeBackendId, this.#options.sourceDeviceId]);
-      const pool = this.#replacePool(key, String(received.generation), () => ({ client: captured.client, assertCurrent: captured.assertCurrent, poller: new HostedAgentPoller(captured.client) }));
+      const pool = this.#replacePool(key, String(received.generation), () => ({ client: captured.client, assertCurrent: captured.assertCurrent, poller: new HostedAgentPoller(captured.client, this.#options.readHostWake) }));
       return { pool, client: pool.client, assertCurrent: pool.assertCurrent, close: (signal = AbortSignal.timeout(15_000)) => captured.close(runId, signal) };
     }
     const pool = this.#pool(entry.record.source);

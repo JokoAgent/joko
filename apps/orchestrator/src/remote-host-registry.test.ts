@@ -694,6 +694,40 @@ describe("RemoteHostRegistry credential and lifecycle boundary", () => {
     expectDirectoryNotToContain(fixture.directory, CREDENTIAL_VALUE);
   });
 
+  it("holds automatic transport recovery across sleep, rechecks the original trust and retires a cancelled retry", async () => {
+    const fixture = createFixture();
+    const leases: AbortController[] = [];
+    let held = true;
+    const connector = recordingConnector(async request => {
+      request.onAuthenticating();
+      await request.verifyHostKey({ algorithm: "ssh-ed25519", key: Uint8Array.of(7, 8, 9) });
+      const lease = new AbortController();
+      leases.push(lease);
+      return { closed: lease.signal, close: async () => { lease.abort(); } };
+    });
+    const registry = fixture.registry({ credentials: { resolve: () => "short-lived-auth" }, connector,
+      readHostWake: () => ({ hostGeneration: 1n, suspendedAt: 1234, remoteHeld: held, networkReady: false }) });
+    const created = registry.create(hostCreate({ credentialReferenceId: "agent:lifecycle" }));
+    const current = () => registry.get(created.targetId, created.id);
+    const first = await registry.connect(created.targetId, created.id, created.revision);
+    expect(first.ok).toBe(true);
+    leases[0]!.abort();
+    expect(current().status.state).toBe("disconnected");
+    await new Promise(resolve => setTimeout(resolve, 1_170));
+    expect(connector.callCount).toBe(1);
+    held = false;
+    await vi.waitFor(() => expect(current().status.state).toBe("ready"), { timeout: 3_000 });
+    expect(current().trust).toEqual(first.host.trust);
+    expect(connector.callCount).toBe(2);
+    held = true;
+    leases[1]!.abort();
+    await new Promise(resolve => setTimeout(resolve, 1_170));
+    await registry.close();
+    held = false;
+    await new Promise(resolve => setTimeout(resolve, 530));
+    expect(connector.callCount).toBe(2);
+  }, 10_000);
+
   it("publishes all five states, never retries authentication failure, and persists no raw error", async () => {
     const fixture = createFixture();
     const resolve = vi.fn(() => "short-lived-auth");
@@ -1565,6 +1599,7 @@ interface Fixture {
     readonly sshConfig?: SshConfigFilePort;
     readonly defaultSshUser?: string;
     readonly now?: () => number;
+    readonly readHostWake?: RemoteHostRegistryOptions["readHostWake"];
   }): RemoteHostRegistry;
 }
 
@@ -1612,6 +1647,7 @@ function createFixture(): Fixture {
         store,
         ownerId: options.ownerId ?? "owner-a",
         now: options.now ?? now,
+        readHostWake: options.readHostWake,
         ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
         ...(options.nodeKeys === undefined ? {} : { nodeKeys: options.nodeKeys }),
         ...(options.connector === undefined ? {} : { connector: options.connector }),

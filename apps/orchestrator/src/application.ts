@@ -1090,6 +1090,7 @@ export async function createOrchestratorApplication(
   reserveLinkspanTurnCredentials(store, credentials);
   reserveManagedLinkspanResourceCredentials({ config, store, credentials });
   reserveIrohRelayLeaseCredentials({ store, credentials });
+  const readHostWake = () => nativeInputHandoff?.desktopWakeRecovery();
   const sleepAware = createSleepAware({
     platform: process.platform,
     desktopState: () => nativeInputHandoff?.desktopSleepState(),
@@ -1129,6 +1130,7 @@ export async function createOrchestratorApplication(
     defaultSshUser: dependencies.defaultSshUser ?? userInfo().username,
     connector: sshConnector,
     pairedConnector: (host, ordinary) => pairedSshConnector(store, pairedKeys, sshConnector, host, ordinary, pairedRoutes),
+    readHostWake,
     observeSleepDecision: sleepAware.observe
   });
   const devicePeers = new DevicePeerOwner({ store, localDesktopHostConnection: connection => connections.isLocalDesktopHostConnection(connection),
@@ -2740,7 +2742,7 @@ export async function createOrchestratorApplication(
   const hostedResourceCatalog = new HostedAgentSourceResourceCatalog({ store, resources: piResources,
     nativeBackends: new Map([["pi", piBackendId], ["codex", codexBackendId], ["claude-agent-sdk-stdio", claudeCodeBackendId]]),
     allowedSkillIds: context => partnerConnections?.targetSkillReferences(privateResourceTarget(context) ?? context.target.id) });
-  hostedAgentSources = new HostedAgentSources({ store, peers: devicePeers, registry: backendInstances, host: sessionHost,
+  hostedAgentSources = new HostedAgentSources({ store, peers: devicePeers, registry: backendInstances, host: sessionHost, readHostWake,
     remoteExecution,
     sharing: providerSharing.directory, sourceDeviceId: serverId,
     subscriptionProviderIds: backendId => backendId === piBackendId ? piSubscriptionProviders() : undefined,
@@ -3508,6 +3510,7 @@ export async function createOrchestratorApplication(
     checkScheduledEngine: (route, signal) => hostedAgentSources?.checkScheduledEngine(route, signal),
     pullRequestProviders: authorizedCodeHosts,
     onPullRequestObserved: (observation) => prMergedAutoSync.observePullRequest(observation),
+    readHostWake,
     onSuspendGap: (gapMs) => sleepAware.noteClockJump(gapMs),
     observeSleepDecision: sleepAware.observe,
     onConcurrencyGateHolding: diagnostic => {

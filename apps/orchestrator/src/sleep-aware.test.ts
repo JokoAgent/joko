@@ -3,9 +3,25 @@ import { SessionSilentStop } from "./session-silent-stop.js";
 import {
   SLEEP_WAKE_STABLE_MS,
   createSleepAware,
+  createSchedulerWakeGate,
+  type HostWakeRecovery,
   type SleepDecision,
   type SleepLogFields
 } from "./sleep-aware.js";
+
+it("keeps a bounded offline grace only for old timers and discards slots on host replacement", () => {
+  let wake: HostWakeRecovery | undefined = { hostGeneration: 1n, suspendedAt: 10_000, confirmedAt: 130_000, remoteHeld: false, networkReady: false };
+  const admit = createSchedulerWakeGate(() => wake);
+  expect(admit(219_999, 10_000)).toBe("held");
+  expect(admit(219_999, 130_001)).toBe("ready");
+  expect(admit(220_000, 10_000)).toBe("catch-up");
+  expect(admit(220_001, 70_000)).toBe("held");
+  expect(admit(223_000, 70_001)).toBe("ready");
+  wake = { ...wake, hostGeneration: 2n };
+  expect(admit(223_001, 9_999)).toBe("ready");
+  wake = undefined;
+  expect(admit(223_002, 70_000)).toBe("ready");
+});
 
 describe("orchestrator sleep-aware shadow diagnostics", () => {
   it("enters waking state on observed clock jumps and records shadow decisions until wake stabilizes", () => {

@@ -11,6 +11,9 @@ export const SLEEP_CANCEL_INPUT_GRACE_MS = 30_000;
 export const SLEEP_INPUT_CONFIRMATION_MS = 8_000;
 export const SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS = 120_000;
 export const SLEEP_SAMPLE_INTERVAL_MS = 1_000;
+export const SLEEP_SCHEDULER_RESUME_FALLBACK_MS = 120_000;
+export const SLEEP_SCHEDULER_NETWORK_WAIT_MS = 90_000;
+export const SLEEP_SCHEDULER_RECHECK_MS = 3_000;
 const CLOCK_GAP_MS = 3 * SLEEP_SAMPLE_INTERVAL_MS;
 const FALSE_WAKE_WINDOW_MS = 60_000;
 
@@ -24,6 +27,14 @@ export type SleepDecision =
 
 export type ObserveSleepDecision = (decision: SleepDecision, fields?: SleepLogFields) => void;
 
+/** A real power suspension has a stricter recovery boundary than a diagnostic clock jump. */
+export interface DesktopWakeRecovery {
+  readonly suspendedAt: number;
+  readonly confirmedAt?: number;
+  readonly remoteHeld: boolean;
+  readonly networkReady: boolean;
+}
+
 export interface SleepAwareDeps {
   readonly platform: string;
   readonly mode?: SleepAwareMode;
@@ -31,6 +42,8 @@ export interface SleepAwareDeps {
   now(): number;
   getSystemIdleTime?(): number;
   onStateChange?(state: SleepState): void;
+  onPowerChange?(state: SleepState, recovery: DesktopWakeRecovery | undefined): void;
+  isOnline?(): boolean;
   startSampling(listener: () => void, intervalMs: number): () => void;
   log(message: string, fields: SleepLogFields): void;
 }
@@ -38,6 +51,7 @@ export interface SleepAwareDeps {
 export interface SleepAwareController {
   readonly mode: SleepAwareMode;
   getState(): SleepState;
+  getRecovery(): DesktopWakeRecovery | undefined;
   noteClockJump(gapMs: number): void;
   readonly observe: ObserveSleepDecision;
   dispose(): void;
@@ -62,6 +76,68 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
   let unconfirmedWakeUntil: number | undefined;
   let previousWake: { readonly at: number; readonly reason: SleepTransitionReason } | undefined;
   let stopSampling: (() => void) | undefined;
+  let recovery: DesktopWakeRecovery | undefined;
+  let pending: { resumed: boolean; previous: number; stable: number; boundary: number; input?: number } | undefined;
+  let nextNetworkCheck: number | undefined;
+  let published: DesktopWakeRecovery | undefined, publishedState: SleepState = "awake";
+
+  function publish(): void {
+    if (recovery === published && state === publishedState) return;
+    published = recovery;
+    publishedState = state;
+    try { deps.onPowerChange?.(state, recovery); } catch { /* The next host registration reads the live snapshot. */ }
+  }
+
+  function beginWait(at: number, resumed: boolean): void {
+    if (!deps.onPowerChange) return;
+    const suspendedAt = recovery && (pending || resumed) ? recovery.suspendedAt : at;
+    recovery = { suspendedAt, remoteHeld: true, networkReady: false };
+    pending = { resumed, previous: at, stable: at, boundary: at + (resumed ? 0 : SLEEP_CANCEL_INPUT_GRACE_MS) };
+    nextNetworkCheck = undefined;
+    updateSampling();
+  }
+
+  function checkNetwork(at: number): void {
+    if (recovery?.confirmedAt === undefined || nextNetworkCheck === undefined) return;
+    const elapsed = at - recovery.confirmedAt;
+    if (elapsed < 0 || elapsed >= SLEEP_SCHEDULER_NETWORK_WAIT_MS) nextNetworkCheck = undefined;
+    else if (at >= nextNetworkCheck) {
+      nextNetworkCheck = at + SLEEP_SCHEDULER_RECHECK_MS;
+      try {
+        if (deps.isOnline?.()) {
+          recovery = { ...recovery, networkReady: true };
+          nextNetworkCheck = undefined;
+        }
+      } catch { /* A missing system verdict does not prove connectivity. */ }
+    }
+    updateSampling();
+  }
+
+  function confirmWake(at: number): void {
+    if (!pending || !recovery) return;
+    pending = undefined;
+    recovery = { ...recovery, confirmedAt: at, remoteHeld: false };
+    nextNetworkCheck = at;
+    checkNetwork(at);
+  }
+
+  function sampleRecovery(at: number, idle: number): void {
+    if (!pending || !recovery) { checkNetwork(at); return; }
+    if (at < pending.previous || at - pending.previous > CLOCK_GAP_MS) {
+      pending.stable = pending.boundary = at;
+      pending.input = undefined;
+    }
+    pending.previous = at;
+    if (!screenLocked && idle >= 0 && idle <= 1 && (idle + 1) * 1_000 < at - pending.boundary) pending.input ??= at;
+    else pending.input = undefined;
+    const stable = at - pending.stable;
+    if (pending.input !== undefined && at - pending.input >= SLEEP_INPUT_CONFIRMATION_MS
+      || stable >= (pending.resumed ? SLEEP_SCHEDULER_RESUME_FALLBACK_MS : SLEEP_CLOCK_FALLBACK_MS)) {
+      confirmWake(at);
+    } else if (pending.resumed && stable >= SLEEP_WAKE_STABLE_MS && recovery.remoteHeld) {
+      recovery = { ...recovery, remoteHeld: false };
+    }
+  }
 
   function log(message: string, fields: SleepLogFields): void {
     try { deps.log(message, fields); } catch { /* Diagnostics cannot interrupt the power lifecycle. */ }
@@ -76,11 +152,11 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
   }
 
   function updateSampling(): void {
-    if (state === "awake" && unconfirmedWakeUntil === undefined) {
+    if (state === "awake" && unconfirmedWakeUntil === undefined && !pending && nextNetworkCheck === undefined) {
       stopSampling?.();
       stopSampling = undefined;
     } else {
-      stopSampling ??= deps.startSampling(sample, SLEEP_SAMPLE_INTERVAL_MS);
+      stopSampling ??= deps.startSampling(() => { sample(); publish(); }, SLEEP_SAMPLE_INTERVAL_MS);
     }
   }
 
@@ -128,6 +204,7 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     if (gap < 0 || gap > CLOCK_GAP_MS) {
       log("false wake reverted", { reason: previousWake?.reason ?? "clock-fallback", durationMs: Math.abs(gap) });
       observedSleepGap = true;
+      if (recovery) beginWait(now, true);
       transition("asleep", "false-wake-reverted");
     } else if (now >= unconfirmedWakeUntil) {
       unconfirmedWakeUntil = undefined;
@@ -159,6 +236,11 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
   function sample(): void {
     const now = deps.now();
     const gap = now - lastSampleAt;
+    let idleSeconds = Number.POSITIVE_INFINITY;
+    if (pending || state !== "awake") {
+      try { idleSeconds = deps.getSystemIdleTime?.() ?? idleSeconds; } catch { /* A failed query supplies no input evidence. */ }
+    }
+    sampleRecovery(now, idleSeconds);
     if (state === "awake") {
       sampleAwake(now, gap);
       return;
@@ -166,8 +248,6 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     if (gap < 0 || gap > CLOCK_GAP_MS) resetSampleWindow(now);
     lastSampleAt = now;
     if (state === "asleep") asleepSegmentStartedAt ??= now;
-    let idleSeconds = Number.POSITIVE_INFINITY;
-    try { idleSeconds = deps.getSystemIdleTime?.() ?? idleSeconds; } catch { /* A failed query supplies no input evidence. */ }
     if (hasWakeInput(now, idleSeconds)) {
       transition("awake", "user-input", { idleSeconds });
     } else if (state === "waking" && now - continuousSince >= SLEEP_WAKE_STABLE_MS) {
@@ -181,26 +261,35 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     deps.subscribe("suspend", () => {
       if (state === "asleep") resetSampleWindow(deps.now());
       observedSleepGap = false;
+      beginWait(deps.now(), false);
       transition("asleep", "suspend");
+      publish();
     }),
     deps.subscribe("resume", () => {
-      if (state !== "asleep") return;
-      resumedAt = deps.now();
-      transition("waking", "resume");
+      if (pending && !pending.resumed) beginWait(deps.now(), true);
+      if (state === "asleep") {
+        resumedAt = deps.now();
+        transition("waking", "resume");
+      }
+      publish();
     }),
     deps.subscribe("lock-screen", () => {
       screenLocked = true;
+      if (pending) pending.input = undefined;
       recentInputSince = undefined;
     }),
     deps.subscribe("unlock-screen", () => {
       screenLocked = false;
+      confirmWake(deps.now());
       transition("awake", "unlock");
+      publish();
     })
   ];
 
   return {
     mode,
     getState: () => state,
+    getRecovery: () => recovery,
     noteClockJump(gapMs) {
       if (mode === "off" || !Number.isFinite(gapMs) || gapMs <= CLOCK_GAP_MS) return;
       if (state === "awake") {
@@ -214,6 +303,7 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
         resetSampleWindow(deps.now());
         log("clock jump observed", { state, gapMs: Math.round(gapMs) });
       }
+      publish();
     },
     observe(decision, fields) {
       if (state !== "awake" && (mode === "shadow" || mode === "enforce" && decision === "would-keep-holding")) {
@@ -223,6 +313,8 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
     dispose() {
       for (const stop of stopEvents) stop();
       state = "awake";
+      pending = recovery = undefined;
+      nextNetworkCheck = undefined;
       unconfirmedWakeUntil = undefined;
       updateSampling();
     }

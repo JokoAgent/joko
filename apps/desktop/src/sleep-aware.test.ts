@@ -13,7 +13,7 @@ import {
   type SleepLogFields
 } from "./sleep-aware.js";
 
-function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enforce") {
+function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enforce", online?: () => boolean) {
   let now = 10_000;
   let idleSeconds = 120;
   const listeners = new Map<SleepEvent, Set<() => void>>();
@@ -22,10 +22,14 @@ function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enf
   const logs: Array<{ message: string; fields: SleepLogFields }> = [];
 
   const published: string[] = [];
+  const observations: string[] = [];
   const controller = createSleepAware({
     platform,
     mode,
     onStateChange: state => { published.push(state); },
+    ...(online && { isOnline: online, onPowerChange(state, recovery) {
+      observations.push([state, recovery?.remoteHeld, recovery?.confirmedAt, recovery?.networkReady].join("/"));
+    } }),
     subscribe(event, listener) {
       let set = listeners.get(event);
       if (!set) {
@@ -61,6 +65,7 @@ function createHarness(platform: NodeJS.Platform = "darwin", mode?: "off" | "enf
   return {
     controller,
     published,
+    observations,
     logs,
     emit,
     step,
@@ -231,6 +236,57 @@ describe("sleep-aware tracker", () => {
     unlocked.step();
     expect(unlocked.controller.getState()).toBe("awake");
     unlocked.controller.dispose();
+  });
+
+  it("keeps scheduler and remote recovery independent after a real suspend even in shadow mode", () => {
+    let checks = 0;
+    const h = createHarness("darwin", undefined, () => ++checks === 2);
+    h.emit("suspend");
+    h.emit("resume");
+    h.setIdleSeconds(0);
+    h.step(); h.step();
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.controller.getRecovery()).toEqual({ suspendedAt: 10_000, remoteHeld: true, networkReady: false });
+    h.emit("lock-screen");
+    for (let i = 2; i < 20; ++i) h.step();
+    expect(h.controller.getRecovery()).toEqual({ suspendedAt: 10_000, remoteHeld: false, networkReady: false });
+    expect(checks).toBe(0);
+    for (let i = 20; i < 119; ++i) h.step();
+    expect(h.controller.getRecovery()?.confirmedAt).toBeUndefined();
+    h.step();
+    expect(h.controller.getRecovery()?.confirmedAt).toBe(130_000);
+    h.step(); h.step();
+    expect(checks).toBe(1);
+    h.step();
+    expect(h.observations).toEqual(["asleep/true//false", "waking/true//false", "awake/true//false",
+      "awake/false//false", "awake/false/130000/false", "awake/false/130000/true"]);
+    expect(h.isSampling()).toBe(false);
+    h.controller.dispose();
+    expect(h.controller.getRecovery()).toBeUndefined();
+  });
+
+  it("resets sustained input across clock gaps, re-arms a false wake and bounds offline sampling", () => {
+    const h = createHarness("darwin", "enforce", () => false);
+    h.emit("suspend");
+    h.setIdleSeconds(0);
+    for (let i = 0; i < 36; ++i) h.step();
+    h.step(4_000);
+    for (let i = 0; i < 9; ++i) h.step();
+    expect(h.controller.getRecovery()?.confirmedAt).toBeUndefined();
+    h.step();
+    expect(h.controller.getRecovery()?.confirmedAt).toBe(60_000);
+    h.step(4_000);
+    expect(h.controller.getRecovery()).toEqual({ suspendedAt: 10_000, remoteHeld: true, networkReady: false });
+    h.emit("unlock-screen");
+    expect(h.controller.getRecovery()).toEqual({ suspendedAt: 10_000, confirmedAt: 64_000, remoteHeld: false, networkReady: false });
+    for (let i = 0; i < 120; ++i) h.step();
+    expect(h.isSampling()).toBe(false);
+    h.emit("suspend");
+    h.setIdleSeconds(Number.POSITIVE_INFINITY);
+    for (let i = 0; i < 1_800; ++i) h.step();
+    expect(h.controller.getRecovery()?.confirmedAt).toBe(1_984_000);
+    h.controller.dispose();
+    expect(h.isSampling()).toBe(false);
   });
 
   it("exposes singleton installSleepAware / observeSleepDecision lifecycle", () => {

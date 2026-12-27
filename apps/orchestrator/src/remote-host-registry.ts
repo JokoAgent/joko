@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { RemoteAgentProxyManager, wrapRemoteProcessesWithProxyEnv } from "./remote-agent-proxy.js";
 import { refreshPairedSshName } from "./device-ssh-identity.js";
-import type { ObserveSleepDecision } from "./sleep-aware.js";
+import type { ObserveSleepDecision, ReadHostWake } from "./sleep-aware.js";
 
 import {
   AgentAuthConnectorFailure,
@@ -65,6 +65,7 @@ export interface RemoteHostRegistryOptions {
   readonly defaultSshUser?: string;
   readonly now?: () => number;
   readonly observeSleepDecision?: ObserveSleepDecision;
+  readonly readHostWake?: ReadHostWake;
 }
 
 export type RemoteHostCreate = Omit<CreateRemoteHostInput, "ownerId">;
@@ -126,6 +127,7 @@ export class RemoteHostRegistry {
   readonly #controllers = new Map<string, ManagedController>();
   readonly #agentProxy = new RemoteAgentProxyManager();
   readonly #observeSleepDecision: ObserveSleepDecision | undefined;
+  readonly #readHostWake?: ReadHostWake;
   #reconnects: Map<string, AbortController> | undefined = new Map();
   readonly #trustReviews = new Map<string, {
     readonly connectionId: string;
@@ -142,6 +144,7 @@ export class RemoteHostRegistry {
     this.#ownerId = boundedIdentity(options.ownerId, "owner ID", 256);
     this.#now = options.now ?? Date.now;
     this.#observeSleepDecision = options.observeSleepDecision;
+    this.#readHostWake = options.readHostWake;
     this.#connectionTestSupported = options.connector !== undefined;
     this.#commandExecutionSupported = this.#connectionTestSupported &&
       options.connector?.capabilities.commandExecution === true;
@@ -884,6 +887,11 @@ export class RemoteHostRegistry {
         await delay(1_000 * 2 ** attempt, undefined, { signal: recovery.signal, ref: false });
         assertCurrent();
         if (this.get(targetId, id).revision !== revision) return;
+        while (this.#readHostWake?.()?.remoteHeld) {
+          await delay(500, undefined, { signal: recovery.signal, ref: false });
+          assertCurrent();
+          if (this.get(targetId, id).revision !== revision) return;
+        }
         this.#observeSleepDecision?.("would-defer", { targetId, hostId: id, attempt: attempt + 1 });
         const outcome = await this.runConnectionTest(targetId, id, revision, false, recovery.signal, assertCurrent);
         if (outcome.ok || (outcome.failure?.code !== "connection_failed" && outcome.failure?.code !== "connection_timeout")) return;

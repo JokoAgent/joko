@@ -9,7 +9,7 @@ import type { ConnectionRecord } from "@joko/store";
 import type { ComputerSecureInputTarget } from "@joko/tool-computer";
 import type { ConnectionManager } from "../connection-manager.js";
 import type { InputHandoffNativePort } from "./coordinator.js";
-import type { SleepState } from "../sleep-aware.js";
+import type { HostWakeRecovery, SleepState } from "../sleep-aware.js";
 import type { LiveHandoffWindow } from "./session.js";
 import { NativeHandoffInputOwnership } from "./native-input-ownership.js";
 
@@ -47,7 +47,7 @@ interface Host {
   readonly unlisten: () => void; readonly receipts: Map<string, { digest: string; expires: number }>;
   readonly supportsSystemContacts: boolean;
   readonly idleOnly: boolean;
-  sleep?: { readonly sequence: bigint; readonly state: SleepState };
+  sleep?: { readonly sequence: bigint; readonly state: SleepState; readonly recovery?: HostWakeRecovery };
   poll?: () => void; seenAt: number;
 }
 
@@ -132,6 +132,12 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     try { this.#current(host); return host.sleep.state; } catch { return undefined; }
   }
 
+  desktopWakeRecovery(): HostWakeRecovery | undefined {
+    const host = this.#host;
+    if (!host?.sleep?.recovery) return undefined;
+    try { this.#current(host); return host.sleep.recovery; } catch { return undefined; }
+  }
+
   async getSystemIdleTimeMs(signal?: AbortSignal): Promise<number | undefined> {
     const host = this.#host;
     if (host === undefined) return undefined;
@@ -192,7 +198,19 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
           : request.state === contract.NativeDesktopSleepState.AWAKE ? "awake" : undefined;
         if (!state || request.sequence <= 0n) throw new ConnectError("Invalid Desktop sleep observation.", Code.InvalidArgument);
         const accepted = request.sequence > (host.sleep?.sequence ?? 0n);
-        if (accepted) host.sleep = { sequence: request.sequence, state };
+        if (accepted) {
+          let recovery: HostWakeRecovery | undefined;
+          if (request.recovery) {
+            const { suspendedAtMs, confirmedAtMs, remoteHeld, networkReady } = request.recovery;
+            const suspendedAt = Number(suspendedAtMs), confirmedAt = confirmedAtMs === undefined ? undefined : Number(confirmedAtMs);
+            const validTime = (at: number) => Number.isSafeInteger(at) && at > 0 && at <= Date.now() + 5_000;
+            if (!validTime(suspendedAt) || (confirmedAt === undefined ? networkReady : !validTime(confirmedAt) || remoteHeld)) {
+              throw new ConnectError("Invalid Desktop wake recovery.", Code.InvalidArgument);
+            }
+            recovery = { hostGeneration: host.generation, suspendedAt, confirmedAt, remoteHeld, networkReady };
+          }
+          host.sleep = { sequence: request.sequence, state, recovery };
+        }
         return create(contract.ReportNativeDesktopSleepStateResponseSchema, { accepted });
       },
       pollNativeInputHandoffCommand: async (request, context) => {

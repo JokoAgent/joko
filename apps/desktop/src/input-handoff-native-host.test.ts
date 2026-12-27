@@ -2,12 +2,60 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { NativeInputHandoffMethod } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
+import { createRouterTransport, type Transport } from "@connectrpc/connect";
+import { installSleepAware, type SleepEvent } from "./sleep-aware.js";
 
 import { createMacHandoffDriver } from "./input-handoff-macos-driver.js";
-import { executeNativeInputHandoffCommand } from "./input-handoff-native-host.js";
+import { DesktopInputHandoffHost, executeNativeInputHandoffCommand } from "./input-handoff-native-host.js";
 import { executeMacSystemContactsCommand } from "./system-contacts-macos.js";
 
 vi.mock("electron", () => ({ app: {}, nativeImage: {}, screen: {}, systemPreferences: {}, powerMonitor: { getSystemIdleTime: () => 12 } }));
+
+let wakeTransport: Transport;
+vi.mock("@joko/connection-transport/node", async original => ({
+  ...await original<typeof import("@joko/connection-transport/node")>(), createConnectTransport: () => wakeTransport
+}));
+
+it("reports independent wake decisions through the registered host and re-registers the live snapshot", async () => {
+  const events = new Map<SleepEvent, () => void>();
+  let now = 10_000, generation = 0n, sample: (() => void) | undefined;
+  const reports: contract.ReportNativeDesktopSleepStateRequest[] = [];
+  wakeTransport = createRouterTransport(router => {
+    router.service(contract.ConnectionService, { getServerInfo: () => ({ server: { serverId: "local" } }) });
+    router.service(contract.DesktopInputHandoffHostService, {
+      registerNativeInputHandoffHost: () => ({ hostGeneration: ++generation }),
+      reportNativeDesktopSleepState: request => { reports.push(request); return { accepted: true }; },
+      pollNativeInputHandoffCommand: (_request, context) => new Promise(resolve => {
+        context.signal.addEventListener("abort", () => resolve({}), { once: true });
+      })
+    });
+  });
+  const host = new DesktopInputHandoffHost({ platform: "darwin", readAuthKey: async () => "connection",
+    readHostKey: async () => "host", isAuthorityCurrent: () => true });
+  const stop = installSleepAware({ platform: "darwin", now: () => now, log: () => {}, isOnline: () => true,
+    onPowerChange: state => host.reportSleepState(state),
+    subscribe: (event, listener) => { events.set(event, listener); return () => { events.delete(event); }; },
+    startSampling: listener => { sample = listener; return () => { sample = undefined; }; } });
+  const connection = { profileId: "test", deviceId: "device", serverId: "local", name: "Desktop", origin: "http://127.0.0.1:4123" };
+  try {
+    host.setConnection(connection);
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    expect(reports[0]?.recovery).toBeUndefined();
+    events.get("suspend")!();
+    events.get("resume")!();
+    for (let i = 0; i < 20; ++i) { now += 1_000; sample?.(); }
+    await vi.waitFor(() => expect(reports).toHaveLength(4));
+    expect(reports[3]).toMatchObject({ hostGeneration: 1n, sequence: 4n, state: contract.NativeDesktopSleepState.AWAKE,
+      recovery: { suspendedAtMs: 10_000n, remoteHeld: false, networkReady: false } });
+    expect(reports[3]?.recovery?.confirmedAtMs).toBeUndefined();
+    host.setConnection(undefined);
+    events.get("unlock-screen")!();
+    host.setConnection(connection);
+    await vi.waitFor(() => expect(reports).toHaveLength(5));
+    expect(reports[4]).toMatchObject({ hostGeneration: 2n, sequence: 5n,
+      recovery: { suspendedAtMs: 10_000n, confirmedAtMs: 30_000n, networkReady: true } });
+  } finally { host.close(); stop(); }
+});
 
 it("reads system idle seconds as milliseconds without invoking an input driver", async () => {
   const driver = new Proxy({} as contract.HandoffDriver, { get() { throw new Error("unexpected input driver access"); } });

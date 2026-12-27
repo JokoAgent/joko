@@ -56,6 +56,31 @@ it("uses ordered power observations only from the current authenticated macOS ho
   expect(sleep.getState()).toBe("awake");
 });
 
+it("accepts independent timer and remote wake gates only on the current authenticated host generation", async () => {
+  const f = fixture();
+  const first = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+  const scope = { hostGeneration: first.hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+  const report = (sequence: bigint, recovery?: { suspendedAtMs: bigint; confirmedAtMs?: bigint; remoteHeld?: boolean; networkReady?: boolean }) =>
+    f.client.reportNativeDesktopSleepState({ ...scope, sequence, state: contract.NativeDesktopSleepState.AWAKE, recovery }, { headers: f.headers });
+  const held = { suspendedAtMs: 1_000n, remoteHeld: true };
+  await expect(report(1n, { ...held, networkReady: true })).rejects.toThrow();
+  await expect(report(1n, { ...held, confirmedAtMs: 5_000n })).rejects.toThrow();
+  await expect(report(1n, { ...held, suspendedAtMs: 0n })).rejects.toThrow();
+  await report(1n, held);
+  expect(f.host.desktopWakeRecovery()).toEqual({ suspendedAt: 1_000, remoteHeld: true, networkReady: false, hostGeneration: first.hostGeneration });
+  await report(3n, { suspendedAtMs: 1_000n });
+  expect((await report(2n, held)).accepted).toBe(false);
+  expect(f.host.desktopWakeRecovery()?.remoteHeld).toBe(false);
+  await report(4n, { suspendedAtMs: 1_000n, confirmedAtMs: 121_000n, networkReady: true });
+  expect(f.host.desktopWakeRecovery()).toMatchObject({ confirmedAt: 121_000, networkReady: true });
+  await report(5n);
+  expect(f.host.desktopWakeRecovery()).toBeUndefined();
+  await report(6n, held);
+  await f.client.registerNativeInputHandoffHost({ ...f.registration, hostInstanceId: randomUUID() }, { headers: f.headers });
+  expect(f.host.desktopWakeRecovery()).toBeUndefined();
+  await expect(report(7n, held)).rejects.toThrow();
+});
+
 it.each(["win32", "linux"])("limits a %s Desktop registration to idle observation", async platform => {
   const f = fixture(platform);
   await expect(f.client.registerNativeInputHandoffHost({ ...f.registration, platform: "darwin" }, { headers: f.headers })).rejects.toThrow();

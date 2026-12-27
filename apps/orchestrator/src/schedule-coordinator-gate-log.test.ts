@@ -9,6 +9,101 @@ import {
 } from "./schedule-coordinator.js";
 import type { SessionHost } from "./session-host.js";
 
+function seedDueScripts(store: OperationalStore, now: number): SessionHost {
+  store.upsertBackend({
+    id: "backend-a",
+    displayName: "Backend A",
+    version: "test",
+    health: "healthy",
+    adapterKind: "fixture",
+    instanceGeneration: 0,
+    installationState: "installed",
+    authenticationState: "authenticated",
+    capabilities: new Map(),
+    models: [],
+    tools: [],
+    diagnostics: []
+  });
+  store.upsertTarget({
+    id: "target-a",
+    backendId: "backend-a",
+    displayName: "Project A",
+    workspaceRoot: "/tmp/project-a",
+    managed: false,
+    trusted: true
+  });
+  for (const id of ["sched-1", "sched-2", "sched-3"]) {
+    store.upsertSchedule({
+      id,
+      backendId: "backend-a",
+      targetId: "target-a",
+      sessionMode: "fresh",
+      name: `Schedule ${id}`,
+      kind: "manual",
+      timezone: "UTC",
+      enabled: true,
+      prompt: { text: `Run ${id}`, images: [], files: [], mentions: [], disposition: "prompt" },
+      executionSnapshot: {
+        permissionMode: "ask",
+        planMode: false,
+        useWorktree: false,
+        refreshWorktreeRemote: false,
+        scheduler: {
+          format: 1,
+          executionMode: "script",
+          silentWhenIdle: false,
+          notify: { desktop: false },
+          scriptConfig: { command: "echo ok", capabilities: [] }
+        }
+      },
+      overlapPolicy: "queue",
+      misfirePolicy: "run_once",
+      nextRunAt: now - 1_000,
+      now
+    });
+  }
+
+  const host = {
+    setScheduleDispatchGate: vi.fn(() => () => undefined),
+    requestQueueDrain: vi.fn(),
+    reconcileScheduledWorktrees: vi.fn(async () => undefined)
+  } as unknown as SessionHost;
+  return host;
+}
+
+it("does not claim automatic timers before a verified wake and releases delayed jobs one at a time", async () => {
+  const store = new OperationalStore(":memory:");
+  let now = 1_700_000_000_000;
+  const host = seedDueScripts(store, now);
+  const wake = { hostGeneration: 1n, suspendedAt: now - 60_000, remoteHeld: true, networkReady: false, confirmedAt: undefined as number | undefined };
+  const script = vi.fn(async () => ({ resultText: "ok", durationMs: 1, stderr: "", stderrTruncated: false }));
+  const coordinator = new ScheduleCoordinator(store, host, { now: () => now, readHostWake: () => wake, executeScript: script });
+  try {
+    await coordinator.tick();
+    wake.remoteHeld = false;
+    now += 20_000;
+    await coordinator.tick();
+    expect(store.listDueSchedules(now, 10, 0)).toHaveLength(3);
+    now += 100_000;
+    wake.confirmedAt = now;
+    await coordinator.tick();
+    expect(script).not.toHaveBeenCalled();
+    wake.networkReady = true;
+    await coordinator.tick();
+    expect(script).toHaveBeenCalledTimes(1);
+    now += 2_999;
+    await coordinator.tick();
+    expect(script).toHaveBeenCalledTimes(1);
+    now += 1;
+    await coordinator.tick();
+    expect(script).toHaveBeenCalledTimes(2);
+    now += 3_000;
+    await coordinator.tick();
+    expect(script).toHaveBeenCalledTimes(3);
+    expect(store.listDueSchedules(now, 10, 0)).toHaveLength(0);
+  } finally { coordinator.stop(); store.close(); }
+});
+
 describe("ScheduleCoordinator concurrency gate diagnostic throttling", () => {
   it("throttles unchanged congestion to a 5-minute heartbeat with suppressedCount and resets cleanly on clear and stop", async () => {
     const store = new OperationalStore(":memory:");
@@ -16,65 +111,7 @@ describe("ScheduleCoordinator concurrency gate diagnostic throttling", () => {
     let now = 1_700_000_000_000;
     const blockers: Array<() => void> = [];
 
-    store.upsertBackend({
-      id: "backend-a",
-      displayName: "Backend A",
-      version: "test",
-      health: "healthy",
-      adapterKind: "fixture",
-      instanceGeneration: 0,
-      installationState: "installed",
-      authenticationState: "authenticated",
-      capabilities: new Map(),
-      models: [],
-      tools: [],
-      diagnostics: []
-    });
-    store.upsertTarget({
-      id: "target-a",
-      backendId: "backend-a",
-      displayName: "Project A",
-      workspaceRoot: "/tmp/project-a",
-      managed: false,
-      trusted: true
-    });
-    for (const id of ["sched-1", "sched-2", "sched-3"]) {
-      store.upsertSchedule({
-        id,
-        backendId: "backend-a",
-        targetId: "target-a",
-        sessionMode: "fresh",
-        name: `Schedule ${id}`,
-        kind: "manual",
-        timezone: "UTC",
-        enabled: true,
-        prompt: { text: `Run ${id}`, images: [], files: [], mentions: [], disposition: "prompt" },
-        executionSnapshot: {
-          permissionMode: "ask",
-          planMode: false,
-          useWorktree: false,
-          refreshWorktreeRemote: false,
-          scheduler: {
-            format: 1,
-            executionMode: "script",
-            silentWhenIdle: false,
-            notify: { desktop: false },
-            scriptConfig: { command: "echo ok", capabilities: [] }
-          }
-        },
-        overlapPolicy: "queue",
-        misfirePolicy: "run_once",
-        nextRunAt: now - 1_000,
-        now
-      });
-    }
-
-    const host = {
-      setScheduleDispatchGate: vi.fn(() => () => undefined),
-      requestQueueDrain: vi.fn(),
-      reconcileScheduledWorktrees: vi.fn(async () => undefined)
-    } as unknown as SessionHost;
-
+    const host = seedDueScripts(store, now);
     const coordinator = new ScheduleCoordinator(store, host, {
       maxConcurrentRuns: 1,
       now: () => now,

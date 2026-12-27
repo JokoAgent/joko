@@ -12,6 +12,7 @@ import type {
 } from "@joko/store";
 
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
+import { createSchedulerWakeGate, type ReadHostWake } from "./sleep-aware.js";
 import type { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import {
   boundOneShotScheduleProvider,
@@ -97,6 +98,7 @@ export interface ScheduleCoordinatorOptions {
   readonly stallAbortGraceMs?: number;
   readonly staleAbortGraceMs?: number;
   readonly suspendGapMs?: number;
+  readonly readHostWake?: ReadHostWake;
   readonly onSuspendGap?: (gapMs: number) => void;
   readonly observeSleepDecision?: import("./sleep-aware.js").ObserveSleepDecision;
   readonly pullRequestProviders?: (authority: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
@@ -122,6 +124,7 @@ interface ScheduleOccurrenceOptions {
   readonly operationId?: string;
   readonly preserveNextRun?: boolean;
   readonly ignoreMisfire?: boolean;
+  readonly sleepCatchUp?: boolean;
   readonly source?: "automatic" | "run-now";
   readonly canDispatch?: () => boolean;
   readonly pullRequestUrl?: string;
@@ -163,6 +166,7 @@ const SCHEDULE_PROMOTION_RETRY_MS = 15_000;
 export class ScheduleCoordinator {
   readonly #store: OperationalStore;
   readonly #host: SessionHost;
+  readonly #wake: ReturnType<typeof createSchedulerWakeGate>;
   readonly #tickMs: number;
   readonly #misfireGraceMs: number;
   readonly #now: () => number;
@@ -207,6 +211,7 @@ export class ScheduleCoordinator {
     this.#store = store;
     this.#host = host;
     this.resultDelivery = options.resultDelivery;
+    this.#wake = createSchedulerWakeGate(options.readHostWake ?? (() => undefined));
     this.#tickMs = options.tickMs ?? 1_000;
     this.#misfireGraceMs = options.misfireGraceMs ?? 5 * 60_000;
     this.#now = options.now ?? Date.now;
@@ -374,7 +379,7 @@ export class ScheduleCoordinator {
   }
 
   private wakeQueuedRuns(): void {
-    if (this.#unsubscribeRuns === undefined) return;
+    if (this.#unsubscribeRuns === undefined || this.#wake(this.#now()) === "held") return;
     for (const run of this.#store.listQueuedScheduleRuns()) {
       if (this.#recovery.isSuperseded()) return;
       if (run.sessionId !== undefined) this.#host.requestQueueDrain(run.sessionId);
@@ -608,7 +613,7 @@ export class ScheduleCoordinator {
   }
 
   async tick(): Promise<void> {
-    if (this.#ticking || this.#recovery.isSuperseded()) return;
+    if (this.#ticking || this.#recovery.isSuperseded() || this.#wake(this.#now()) === "held") return;
     this.#ticking = true;
     const dispatches: Promise<void>[] = [];
     try {
@@ -634,17 +639,20 @@ export class ScheduleCoordinator {
         // Loading, hooks and scripts retain their own occurrence until they
         // settle. A later scan must still admit unrelated due Schedules.
         if ((this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0) continue;
+        const recovery = this.#wake(dueAt, schedule.nextRunAt);
+        if (recovery === "held") continue;
+        const sleepCatchUp = recovery === "catch-up";
         const extension = occurrenceExtension(schedule);
         if (extension?.followPullRequest) {
           // Join the authorized watcher sweep before consuming the timer. A
           // merge can end this follow instead of starting another hook or run.
           timedPullRequests.set(schedule.id, {
             revision: schedule.revision,
-            fire: check => this.fireTimedPullRequest(schedule, extension, dueAt, check)
+            fire: check => this.fireTimedPullRequest(schedule, extension, dueAt, check, sleepCatchUp)
           });
           continue;
         }
-        const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);
+        const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic", sleepCatchUp }, extension);
         if (dispatch === undefined) {
           waiting.push({
             scheduleId: schedule.id,
@@ -799,12 +807,12 @@ export class ScheduleCoordinator {
   }
 
   private async fireTimedPullRequest(schedule: ScheduleRecord, extension: ScheduleExtensionSnapshot, dueAt: number,
-    check: Parameters<TimedPullRequestCheck["fire"]>[0]): Promise<ScheduleRecord | undefined> {
+    check: Parameters<TimedPullRequestCheck["fire"]>[0], sleepCatchUp: boolean): Promise<ScheduleRecord | undefined> {
     if (this.isScheduleDeletionFenced(schedule.id) || this.#activeOccurrences.get(schedule.id)?.size) return;
     const rule = timedPullRequestCheck(extension);
     if (!rule) {
       if (!this.pullRequestTaskIdle(schedule.sessionId) && !this.independentWorkerGate(schedule, extension)) return;
-      const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);
+      const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic", sleepCatchUp }, extension);
       await dispatch?.catch((error: unknown) => this.recordFailure(schedule, error));
       return;
     }
@@ -1488,7 +1496,8 @@ export class ScheduleCoordinator {
       ...(boundBackendId === undefined ? {} : { boundBackendId }),
       ...(options.pullRequestUrl === undefined ? {} : { pullRequestUrl: options.pullRequestUrl }),
       mergeRequest: options.mergeRequest,
-      ...(options.pluginBatch === undefined ? {} : { eventContext: schedulePluginEventContext(options.pluginBatch) }),
+      ...(options.pluginBatch ? { eventContext: schedulePluginEventContext(options.pluginBatch) } : options.sleepCatchUp
+        ? { eventContext: "\n\nThis scheduled run was delayed while the computer was asleep. It was due at " + new Date(scheduledAt).toISOString() + ". Use the current time when checking for changes." } : {}),
       // The admitted Run consumes a one-shot, even when Run Now fired it early.
       ...(schedule.kind === "one_shot" || nextRunAt === undefined ? {} : { nextRunAt })
     }); } catch (error) {

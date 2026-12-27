@@ -11932,6 +11932,36 @@ describe("SessionHost", () => {
     expect(fixture.store.getQueueItem(queued.value.queueItemId).state).toBe("dispatching");
   });
 
+  it.each(["run_once", "skip"] as const)("respects the original %s policy when a confirmed wake releases a late timer", async misfirePolicy => {
+    const adapter = new SessionReferenceCaptureFakeAdapter();
+    const fixture = await createFixture(adapter);
+    const sessionId = (await fixture.host.createSession({ operationId: "create-wake", connection: fixture.connection,
+      targetId: "target-one", title: "Wake", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const now = Date.now(), planned = now - 420_000;
+    fixture.store.upsertSchedule({ id: "wake-timer", backendId: adapter.id, targetId: "target-one", sessionId, sessionMode: "bound",
+      name: "Wake", kind: "one_shot", timezone: "UTC", enabled: true, overlapPolicy: "queue", misfirePolicy, nextRunAt: planned,
+      prompt: { text: "Check updates", images: [], files: [], mentions: [], disposition: "prompt" },
+      executionSnapshot: { ...CURRENT_AGENT_SCHEDULE_EXECUTION_SNAPSHOT, permissionMode: "ask", planMode: false } });
+    const scheduler = new ScheduleCoordinator(fixture.store, fixture.host, { now: () => now,
+      readHostWake: () => ({ hostGeneration: 1n, suspendedAt: planned - 100, remoteHeld: false, confirmedAt: now, networkReady: true }) });
+    try {
+      await scheduler.tick();
+      await scheduler.tick();
+      const runs = fixture.store.listScheduleRuns("wake-timer");
+      expect(runs).toHaveLength(1);
+      expect(fixture.store.getSchedule("wake-timer").prompt.text).toBe("Check updates");
+      if (misfirePolicy === "skip") {
+        expect(runs[0]?.status).toBe("skipped");
+        expect(adapter.inputs).toEqual([]);
+      } else {
+        await eventually(() => adapter.inputs.length > 0);
+        expect(adapter.inputs).toHaveLength(1);
+        expect(adapter.inputs[0]?.text).toContain("Check updates");
+        expect(adapter.inputs[0]?.text).toContain(new Date(planned).toISOString());
+      }
+    } finally { scheduler.stop(); }
+  });
+
   it("claims due schedules durably and dispatches them without a live UI connection", async () => {
     const fixture = await createFixture(new QuoteGateFakeAdapter());
     const sessionId = (await fixture.host.createSession({

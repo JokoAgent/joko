@@ -1,5 +1,6 @@
 import {
   createSleepAware,
+  type DesktopWakeRecovery,
   type ObserveSleepDecision,
   type SleepAwareController,
   type SleepAwareDeps,
@@ -32,6 +33,10 @@ export function installSleepAware(deps: SleepAwareDeps): () => void {
 
 export function getSleepAwareState(): SleepState {
   return activeSleepAware?.getState() ?? "awake";
+}
+
+export function getDesktopWakeRecovery(): DesktopWakeRecovery | undefined {
+  return activeSleepAware?.getRecovery();
 }
 
 export const observeSleepDecision: ObserveSleepDecision = (decision, fields) => {

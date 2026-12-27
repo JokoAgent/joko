@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { Code, ConnectError } from "@connectrpc/connect";
+import type { ReadHostWake } from "./sleep-aware.js";
 import type { HostedAgentRunPort } from "./hosted-agent-controller.js";
 import type { HostedAgentPollCursor, HostedAgentPollRun } from "./hosted-agent-host.js";
 
@@ -26,7 +29,7 @@ export class HostedAgentPoller {
   #pump?: Promise<void>;
   #closed = false;
 
-  constructor(transport: HostedAgentTransport) { this.#transport = transport; }
+  constructor(transport: HostedAgentTransport, private readonly readHostWake?: ReadHostWake) { this.#transport = transport; }
   attach(runId: string, holdsNative: () => boolean = () => false): HostedAgentRunPort & { detach(): void } {
     if (this.#closed || !runId || runId.length > 512 || this.#attached.has(runId)) throw new Error("Hosted Agent poll ownership is invalid.");
     this.#attached.add(runId);
@@ -80,6 +83,15 @@ export class HostedAgentPoller {
         }
       } catch (error) {
         if (active.signal.aborted || this.#closed) continue;
+        // Only a transient read can wait for a real power recovery. Explicit refusals,
+        // protocol errors, credentials, mutations and caller cancellation keep their normal outcomes.
+        if (error instanceof ConnectError && (error.code === Code.Unavailable || error.code === Code.DeadlineExceeded)
+          && this.readHostWake?.()?.remoteHeld) {
+          do {
+            await delay(500, undefined, { signal: active.signal, ref: false }).catch(() => undefined);
+          } while (!active.signal.aborted && !this.#closed && this.readHostWake()?.remoteHeld);
+          continue;
+        }
         // The caller may reconnect using its unchanged, durably persisted
         // cursors. No call, reply, or native effect is replayed here.
         for (const [id, owner] of pending) if (this.#pending.get(id) === owner) {

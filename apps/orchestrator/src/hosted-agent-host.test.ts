@@ -13,7 +13,7 @@ import { HostedAgentPoller } from "./hosted-agent-poller.js";
 import type { HostedAgentRun, HostedAgentRunOptions } from "./hosted-agent-run.js";
 import { decodeHostedAgentCall, decodeHostedAgentOpen, encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { HostedAgentRun as NativeRun } from "./hosted-agent-run.js";
-import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
+import { createClient, createRouterTransport, Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { createHostedAgentConnectService } from "./hosted-agent-connect-service.js";
 import { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
@@ -361,6 +361,35 @@ it("carries native admission rejection through the generated service while keepi
     f.setNow(180_002); await f.host.sweep();
     await expect(f.host.close(f.principal, "another-rejected-open")).rejects.toMatchObject({ code: "UNAVAILABLE" });
   } finally { occupied.forEach(slot => slot.release()); await f.host.dispose(); }
+});
+
+it("waits out a real remote wake only for interrupted reads and preserves the exact cursor", async () => {
+  let held = true;
+  const poll = vi.fn(async (_cursors: readonly unknown[]) => [{ runId: "source", cursor: 9, frames: [], finished: true }]);
+  const reply = vi.fn(async () => {});
+  const poller = new HostedAgentPoller({ poll, reply, readArtifact: async () => ({ data: "" }) },
+    () => ({ hostGeneration: 1n, suspendedAt: 1_000, remoteHeld: held, networkReady: false }));
+  const port = poller.attach("source", () => true);
+  try {
+    poll.mockRejectedValueOnce(new ConnectError("asleep", Code.Unavailable));
+    const reading = port.poll(9, new AbortController().signal);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(poll).toHaveBeenCalledTimes(1);
+    held = false;
+    await expect(reading).resolves.toMatchObject({ cursor: 9, finished: true });
+    expect(poll.mock.calls.map(call => call[0])).toEqual(Array(2).fill([{ runId: "source", after: 9, holdsNative: true }]));
+    held = true;
+    poll.mockRejectedValueOnce(new ConnectError("denied", Code.PermissionDenied));
+    await expect(port.poll(9, new AbortController().signal)).rejects.toThrow("unavailable");
+    poll.mockRejectedValueOnce(new ConnectError("timeout", Code.DeadlineExceeded));
+    const abort = new AbortController();
+    const cancelled = port.poll(9, abort.signal);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    abort.abort();
+    await expect(cancelled).rejects.toThrow("cancelled");
+    expect(reply).not.toHaveBeenCalled();
+    expect(poll).toHaveBeenCalledTimes(4);
+  } finally { port.detach(); await poller.close(); }
 });
 
 it("multiplexes two task cursors over one pending poll and cancels only the departing task", async () => {
