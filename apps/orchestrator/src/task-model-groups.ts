@@ -238,6 +238,12 @@ export class TaskModelGroups {
   /** Reuse one read-only directory while projecting a whole catalog. The
    * scheduler still checks live revisions and availability at admission. */
   localFallbackReader(): (groupId: string) => SessionRuntimeProfile[] | undefined {
+    return this.fallbackReader(source => source.kind === "local");
+  }
+
+  /** Group displays with a separately granted remote computer must supply
+   * their own source filter. Never broaden the Home-only fallback default. */
+  fallbackReader(accepts: NonNullable<ResolveOptions["accepts"]>): (groupId: string) => SessionRuntimeProfile[] | undefined {
     const { groups } = this.config;
     const sources = this.options.directory.sources(), routes = this.providerRoutes(sources);
     const hour = new Date(this.options.now()).getHours();
@@ -253,7 +259,8 @@ export class TaskModelGroups {
       }
       return [effective, ...[...reachable].filter(group => group !== effective)].flatMap(group =>
         candidateMembers(group, sources, routes).flatMap(members =>
-          members.flatMap(({ source, model }) => source.kind === "local" && source.available && this.modelEnabled(source, model)
+          members.flatMap(({ source, model }) => source.available && (source.kind === "local" || source.remotelyEnabled)
+            && accepts(source, model) && this.modelEnabled(source, model)
             ? [{ backendId: source.backendId, providerId: source.providerId, modelId: model.modelId, fastMode: false,
               ...(model.thinkingLevels.includes(group.effortId) ? { effort: group.effortId } : {}) }] : [])));
     };

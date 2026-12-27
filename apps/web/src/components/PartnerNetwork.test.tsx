@@ -1522,7 +1522,8 @@ describe("Shared conversation UI receipts", () => {
       if (request.replacement && lost) { lost = false; throw new Error("ack lost"); }
       return create(wire.ConfigurePartnerNetworkCompanionResponseSchema, {
         revision: request.replacement ? request.expectedRevision + 1n : 4n, settings: request.replacement ?? { systemPrompt: "Keep it short" },
-        supportsModelSources: true, modelGroups: [{ groupId: "team", name: "Team reviewers" }], modelGroupRevision: 11n,
+        supportsModelSources: true, modelGroups: [{ groupId: "team", name: "Team reviewers" },
+          { groupId: "remote", name: "Editors", sourceBackendIds: ["paired"], modelSourceKey: "remote-key" }], modelGroupRevision: 11n,
         modelSources: [{ backendId: "paired", executionDeviceId: "desktop", name: "Office", key: "original" }],
         projects: [{ key: "local-project", name: "App", directory: "/app" }],
         models: [{ name: "Team model", efforts: ["low", "high"], supportsFastMode: true,
@@ -1556,6 +1557,10 @@ describe("Shared conversation UI receipts", () => {
     expect(configure.mock.calls[4]![0]).toMatchObject({ expectedRevision: 6n, expectedModelGroupRevision: 11n,
       replacement: { taskModelGroupId: "team", executionDeviceId: "", modelSourceKey: "", systemPrompt: "Only in this room" } });
     expect(configure.mock.calls[4]![0].replacement?.modelOverride).toBeUndefined();
+    expect(document.body.textContent).toContain(c.routedGroup + " · Editors · " + c.device + " · Office");
+    await select(c.model, "group:remote"); await click(c.save);
+    expect(configure.mock.calls[5]![0]).toMatchObject({ supportsGroupModelSources: true, expectedRevision: 7n, expectedModelGroupRevision: 11n,
+      replacement: { taskModelGroupId: "remote", groupModelSourceKey: "remote-key", modelSourceKey: "", executionDeviceId: "" } });
     expect(document.body.textContent).toContain(c.saved);
     expect(f.api.managePartnerNetwork).not.toHaveBeenCalledWith(expect.objectContaining({ value: "Only in this room" }), expect.anything());
   });

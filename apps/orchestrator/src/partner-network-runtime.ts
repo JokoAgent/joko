@@ -415,14 +415,21 @@ export class PartnerNetworkRuntime {
           const hasImages = work.snapshot.messages.some(message => message.attachments.some(item => images.has(item.id)
             && item.mediaType.startsWith("image/")));
           work.groupModel = await resolveCompanionGroup(this.options.companionRouting, this.options.companionModels?.(work.partner.id) ?? [],
-            taskModelGroupId, hasImages, signal);
+            taskModelGroupId, hasImages, signal, work.companion.groupSource && { ...work.companion.groupSource, store: this.options.store });
         }
         const route = work.groupModel?.route ?? work.companion.route;
         if (route) {
           checkCompanionRoute(route, this.options.companionModels?.(work.partner.id) ?? []);
-          work.modelCurrent = work.groupModel?.check ?? captureCompanionModel(this.options.store, this.options.companionRouting, route, work.companion.source);
+          const check = work.groupModel?.check ?? captureCompanionModel(this.options.store, this.options.companionRouting, route, work.companion.source);
+          const generation = this.options.store.getBackend(route.backendId).descriptor.instanceGeneration;
+          work.modelCurrent = () => {
+            check?.();
+            if (this.options.store.getBackend(route.backendId).descriptor.instanceGeneration !== generation) throw new Error("The group model changed.");
+          };
           this.#assert(work);
         }
+        const explicitModelSourceKey = route && networkHash([taskModelGroupId ?? "", work.companion.groupSource?.key ?? "",
+          (work.groupModel?.source ?? work.companion.source)?.key ?? "", route.backendId, route.providerId, route.modelId]);
         // Only this lane sees the local override. Task ownership and grants stay on the original profile.
         const partner = { ...work.partner, identitySource: [work.partner.identitySource, groupPrompt].filter(Boolean).join("\n\n"),
           capabilities: route ? { ...work.partner.capabilities, modelChain: [route] } : work.partner.capabilities };
@@ -449,7 +456,7 @@ export class PartnerNetworkRuntime {
             this.#laneWorks.set(group.id, work);
             const systemPrompt = [`Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have read-only project access in this group for the configured project directory only. Owner-private identity, memory, skills, MCP tools, file edits, shell commands and workspace file exports are unavailable.`, groupPrompt, memory].filter(Boolean).join("\n\n");
             const lane = await this.options.lanes.ensureLane({
-              group, partner, readOnlyProject: { projectDir: canonicalProject, systemPrompt },
+              group, partner, explicitModelSourceKey, readOnlyProject: { projectDir: canonicalProject, systemPrompt },
               signal, assertCurrent: () => this.#assert(work)
             });
             work.sessionId = lane.sessionId; this.#sessions.set(lane.sessionId, work); this.#assert(work);
@@ -487,7 +494,7 @@ export class PartnerNetworkRuntime {
           const group = prepared?.group ?? this.options.laneStore.createExecutionGroup({ requestId: `network-lane:${laneKey}`, partnerId: work.partner.id });
           work.lanePlanId = prepared?.plan.id ?? null;
           this.#laneWorks.set(group.id, work);
-          const lane = await this.options.lanes.ensureLane({ group, partner, ...(prepared ? { plan: prepared.plan } : configuredProject ? { projectDirectory: configuredProject } : {}),
+          const lane = await this.options.lanes.ensureLane({ group, partner, explicitModelSourceKey, ...(prepared ? { plan: prepared.plan } : configuredProject ? { projectDirectory: configuredProject } : {}),
             ...(work.job.accessMode === "auto" ? { guestAutoPermission: true } : {}),
             sharedGuestMemory, signal, assertCurrent: () => this.#assert(work) });
           work.sessionId = lane.sessionId; this.#sessions.set(lane.sessionId, work); this.#assert(work);
@@ -845,7 +852,7 @@ export class PartnerNetworkRuntime {
       const current = () => { signal.throwIfAborted(); this.#assert(work); if (this.options.store.getBackend(route.backendId).descriptor.instanceGeneration !== generation
         || !routeEnabled()) throw new Error("The selected model route changed."); };
       try {
-        const managed = work.companion.source ? undefined : this.options.routes.resolve(route);
+        const managed = work.companion.source || work.groupModel?.source ? undefined : this.options.routes.resolve(route);
         if (managed) {
           const assertManaged = () => { current(); if (this.options.routes.resolve(route)?.generationId !== managed.generationId) throw new Error("The selected model credential changed."); };
           await admitGuestReply(); assertManaged(); work.groupModel?.commitIsolated();

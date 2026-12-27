@@ -118,7 +118,10 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     }
     return lane;
   }
-  async ensureLane(input: Parameters<PartnerGroupRuntime["ensureLane"]>[0]): Promise<PartnerGroupSession> {
+  async ensureLane(input: Parameters<PartnerGroupRuntime["ensureLane"]>[0] & {
+    /** A room has resolved an exact source under its own assertCurrent fence. */
+    readonly explicitModelSourceKey?: string;
+  }): Promise<PartnerGroupSession> {
     const { group, partner, plan, readOnlyProject, guestAutoPermission, sharedGuestMemory } = input;
     const assertProfile = () => {
       input.signal.throwIfAborted(); input.assertCurrent();
@@ -169,7 +172,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
       if (lane.phase === "unknown" || this.store.findOperation(lane.operationId) !== undefined) throw unavailable();
       try {
         const created = await this.host.createServiceSession({ operationId: lane.operationId, serviceKind: "partner", targetId, runtimeBackendId: primary.backendId,
-          savedModelGroupId: effectiveSavedModelGroupId,
+          savedModelGroupId: effectiveSavedModelGroupId, explicitModelSourceKey: input.explicitModelSourceKey,
           title: `${group.name} · ${partner.displayName}`, providerId: primary.providerId, modelId: primary.modelId,
           ...(primary.effort === undefined ? {} : { effort: primary.effort }), fastMode: primary.fastMode,
           permissionMode: effectivePermissionMode, planMode: effectivePlanMode, appendSystemPrompt: effectiveSystemPrompt,

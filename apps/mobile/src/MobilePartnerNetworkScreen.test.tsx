@@ -1851,7 +1851,8 @@ it("saves and resets only the owned companion model and group instructions on th
   const configure = vi.fn(async (request: contract.ConfigurePartnerNetworkCompanionRequest) =>
     create(contract.ConfigurePartnerNetworkCompanionResponseSchema, {
       revision: request.replacement ? request.expectedRevision + 1n : 7n, settings: request.replacement ?? { systemPrompt: "" },
-      supportsModelSources: true, modelGroups: [{ groupId: "team", name: "Team reviewers" }], modelGroupRevision: 11n,
+      supportsModelSources: true, modelGroups: [{ groupId: "team", name: "Team reviewers" },
+        { groupId: "remote", name: "Editors", sourceBackendIds: ["paired"], modelSourceKey: "remote-key" }], modelGroupRevision: 11n,
       modelSources: [{ backendId: "paired", executionDeviceId: "desktop", name: "Office", key: "original" }],
       projects: [{ key: "local-project", name: "App", directory: "/app" }],
       models: [{ name: "Team model", efforts: ["low", "high"], supportsUltrafastMode: true,
@@ -1877,6 +1878,9 @@ it("saves and resets only the owned companion model and group instructions on th
   expect(configure.mock.calls[4]![0]).toMatchObject({ expectedRevision: 10n,
     replacement: { modelOverride: { backendId: "paired" }, executionDeviceId: "desktop", modelSourceKey: "original", taskModelGroupId: "" } });
   expect(configure.mock.calls[4]![0].expectedModelGroupRevision).toBeUndefined();
+  await click(c.model); await click(c.routedGroup + " · Editors · " + c.device + " · Office"); await click(c.save);
+  expect(configure.mock.calls[5]![0]).toMatchObject({ supportsGroupModelSources: true, expectedRevision: 11n, expectedModelGroupRevision: 11n,
+    replacement: { taskModelGroupId: "remote", groupModelSourceKey: "remote-key", modelSourceKey: "", executionDeviceId: "" } });
   expect(document.body.textContent).toContain(c.saved);
 });
 

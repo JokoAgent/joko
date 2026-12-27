@@ -58,4 +58,20 @@ describe("group companion model receipts", () => {
     expect(editor.draft?.modelSourceKey).toBe("grant");
     expect(editor.missing).toBe(false);
   });
+
+  it("requires a fresh group choice before enabling a new machine and clears its grant with a manual model", async () => {
+    const { editor, calls, original } = fixture();
+    original.settings = create(PartnerNetworkCompanionSettingsSchema, { taskModelGroupId: "group" });
+    Object.assign(original.modelGroups[0]!, { sourceBackendIds: ["hosted"], modelSourceKey: "approved-set" });
+    await editor.load();
+    expect(editor.missing).toBe(true);
+    editor.setPrompt("New office");
+    await editor.save();
+    expect(calls).toHaveLength(1);
+    editor.setRoute("group:group");
+    expect(editor.missing).toBe(false);
+    expect(editor.draft?.groupModelSourceKey).toBe("approved-set");
+    editor.setRoute("0");
+    expect(editor.draft?.groupModelSourceKey).toBe("");
+  });
 });

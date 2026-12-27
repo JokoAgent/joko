@@ -480,6 +480,8 @@ message PartnerNetworkCompanionSettings {
   string task_model_group_id = 5;
   string execution_device_id = 6;
   string model_source_key = 7;
+  // An empty key keeps automatic group selection on this Home.
+  string group_model_source_key = 8;
 }
 message PartnerNetworkCompanionModelSource {
   string backend_id = 1;
@@ -490,6 +492,9 @@ message PartnerNetworkCompanionModelSource {
 message PartnerNetworkCompanionModelGroup {
   string group_id = 1;
   string name = 2;
+  // Opaque identity of the offered remote members and original access grants.
+  string model_source_key = 3;
+  repeated string source_backend_ids = 4;
 }
 message PartnerNetworkCompanionProject {
   string key = 1;
@@ -509,6 +514,7 @@ message ConfigurePartnerNetworkCompanionRequest {
   uint64 expected_revision = 9;
   bool supports_model_sources = 10;
   optional uint64 expected_model_group_revision = 11;
+  bool supports_group_model_sources = 12;
 }
 message ConfigurePartnerNetworkCompanionResponse {
   PartnerNetworkCompanionSettings settings = 1;
