@@ -12,6 +12,7 @@ import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
+import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { pairedHelperLocations, pairedHelperModels } from "./session-helper-models.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
@@ -370,6 +371,24 @@ describe("SessionHelperToolBridgeProvider", () => {
       .toMatchObject({ errorCode: "INVALID_ARGS" });
     expect(errorData(await callNested(provider, "get_capabilities", { key: "missing" })))
       .toMatchObject({ errorCode: "UNKNOWN_KEY", data: { available: expect.any(Array) } });
+  });
+
+  it("returns the public help index and one exact help article without invoking a model or reading task content", async () => {
+    const { provider } = fixture();
+    const read = (input: Record<string, unknown> = {}) => callNested(provider, "get_capabilities", { scope: "help", ...input });
+    expect(resultData(await read())).toEqual({ docs: HELP_KNOWLEDGE.map(({ id, title, summary }) =>
+      ({ key: id, capabilityId: id, title, summary })), hint: expect.any(String) });
+    for (const { id, title, content } of HELP_KNOWLEDGE) {
+      expect(resultData(await read({ capabilityId: id }))).toEqual({
+        doc: { key: id, capabilityId: id, title, content }, hint: expect.any(String)
+      });
+    }
+    expect(resultData(await read({ key: "general" }))).toEqual(resultData(await read({ capabilityId: "general" })));
+    expect(errorData(await read({ key: "workspace" }))).toMatchObject({ errorCode: "UNKNOWN_KEY",
+      data: { requested: "workspace", available: HELP_KNOWLEDGE.map(doc => doc.id) } });
+    for (const input of [{ key: "general", capabilityId: "about" }, { toolName: "read" }, { server: "other" }, { category: "settings" }]) {
+      expect(errorData(await read(input))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
   });
 
   it("keeps unavailable schemas, guest inputs and retired runtime grants out of capability lookup", async () => {

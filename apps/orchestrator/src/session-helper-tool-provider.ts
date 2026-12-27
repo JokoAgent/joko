@@ -47,6 +47,7 @@ import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-languag
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
+import { HELP_KNOWLEDGE } from "./help-knowledge.js";
 import { HELPER_SETTINGS_ACTIONS, HELPER_SETTINGS_TOOLS, type SessionHelperSettings } from "./session-helper-settings.js";
 import { readRuntimeCatalog, SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-runtime-catalog.js";
 import { helperCreateOptions, type HelperModelCatalog } from "./session-helper-models.js";
@@ -408,9 +409,9 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_capabilities",
     "product",
-    "Inspect the workspace and Backend. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one operation's schema. Repeat the filters with nextCursor as cursor for another five results. Use scope=runtime to see this task's actual tool servers. Choose a server and optionally category, toolQuery and offset (nextOffset), or toolName for one exact schema.",
+    "Inspect the workspace and Backend. Use scope=help for the interface guide index, then pass one capabilityId to read that article. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one operation's schema. Repeat the filters with nextCursor as cursor for another five results. Use scope=runtime to see this task's actual tool servers. Choose a server and optionally category, toolQuery and offset (nextOffset), or toolName for one exact schema.",
     objectSchema({
-      scope: { type: "string", enum: ["product", "control", "runtime"] },
+      scope: { type: "string", enum: ["product", "control", "runtime", "help"] },
       server: CONTROL_KEY, toolName: CONTROL_KEY, offset: { type: "integer", minimum: 0, maximum: 100_000 },
       capabilityId: CONTROL_KEY, key: CONTROL_KEY, operation: CONTROL_KEY, toolQuery: CONTROL_QUERY,
       category: { type: "string", minLength: 1, maxLength: 80 },
@@ -2390,8 +2391,24 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (input["scope"] === "control") return this.#readControls(input, caller, context);
     if (input["scope"] === "runtime") return this.#runtimeCapabilities(input, caller, context);
     assertKeys(input, ["key", "capabilityId", "scope"]);
+    if (input["scope"] === "help") {
+      if (!HELP_KNOWLEDGE.length) throw new SessionHelperError("HELP_UNAVAILABLE", "The product guide is unavailable.");
+      const key = capabilityIdentifier(input, 128);
+      if (!key) return {
+        docs: HELP_KNOWLEDGE.map(({ id, title, summary }) => ({ key: id, capabilityId: id, title, summary })),
+        hint: "Pass scope=help and one capabilityId to read the full article."
+      };
+      const article = HELP_KNOWLEDGE.find(doc => doc.id === key);
+      if (!article) throw new SessionHelperError("UNKNOWN_KEY", "The requested article is unavailable.", {
+        requested: key, available: HELP_KNOWLEDGE.map(doc => doc.id)
+      });
+      return {
+        doc: { key, capabilityId: key, title: article.title, content: article.content },
+        hint: "Use the interface labels in the user's language. Keep the English label if uncertain. Do not invent steps."
+      };
+    }
     if (input["scope"] !== undefined && input["scope"] !== "product") {
-      throw new SessionHelperError("INVALID_ARGS", "Choose product, control or runtime.");
+      throw new SessionHelperError("INVALID_ARGS", "Choose product, control, runtime or help.");
     }
     const index = [
       { key: "backend-capabilities", title: "Backend capabilities", oneLiner: "Live capability manifest and supported options." },
