@@ -17,6 +17,7 @@ import {
   validateTakeoverNavigationUrl,
   validateWebUrl,
   parseBrowserProxyServer,
+  type BrowserActionDownloads,
   type BrowserAutomationAction,
   type BrowserAutomationActKind,
   type BrowserCdpCommand,
@@ -52,7 +53,7 @@ import type { BrowserAutomationMode } from "./browser-settings.js";
 import type { UserBrowserBackend, UserBrowserCallRequest, UserBrowserRecipeTarget } from "./browser-extension/user-browser-backend.js";
 import { hasSecretPages, isSecretPage } from "./input-handoff/secretTaint.js";
 import type { BrowserTransferConnection, BrowserTransferCoordinator } from "./browser-transfers.js";
-import type { BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
+import type { BridgeToolArtifactOutput, BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
 import type {
   BrowserBridgeEffectAuthority,
   OperationalBrowserState,
@@ -991,7 +992,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
     directoryPages?: ReadonlySet<string>,
-    captureClickDownloads = false,
+    captureActionDownloads = false,
     imageCount = 1
   ): Promise<BridgeToolCallResult> {
     signal?.throwIfAborted();
@@ -1027,7 +1028,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
       primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
         ? await this.#executeUserBrowser(action, input, imageCount, signal)
-        : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads, imageCount);
+        : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureActionDownloads, imageCount);
     } catch (error) {
       const failure = error instanceof BrowserScreenshotSizeError ? new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE") : error;
       if (!(failure instanceof BrowserScreenshotError)) throw error;
@@ -1047,7 +1048,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     assertCurrent: () => void,
     signal: AbortSignal | undefined,
     directoryPages?: ReadonlySet<string>,
-    captureClickDownloads = false,
+    captureActionDownloads = false,
     imageCount = 1
   ): Promise<BridgeToolCallResult> {
     switch (action) {
@@ -1278,7 +1279,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         }, () => responds || this.#browser.targetMode !== "sidebar");
       }
       case "act":
-        return this.#executeUnifiedAct(input, signal, captureClickDownloads);
+        return this.#executeUnifiedAct(input, signal, captureActionDownloads);
       case "requests": {
         const pageId = this.#unifiedPageId(input);
         return this.#withPageReadLease(pageId, async (lease) => this.#result(action, {
@@ -1329,7 +1330,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         assertCurrent(); return this.#result(action, { rules: BROWSER_RECIPE_AUTHOR_RULES, observations });
       }
       case "batch":
-        return this.#executeBatch(input, signal, directoryPages, captureClickDownloads);
+        return this.#executeBatch(input, signal, directoryPages, captureActionDownloads);
       case "cdp":
         return this.#executeCdp(input, signal);
       case "read":
@@ -1575,7 +1576,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
     directoryPages?: ReadonlySet<string>,
-    captureClickDownloads = false
+    captureActionDownloads = false
   ): Promise<BridgeToolCallResult> {
     const rawSteps = input["steps"];
     if (!Array.isArray(rawSteps) || rawSteps.length === 0 || rawSteps.length > BATCH_MAX_STEPS) {
@@ -1626,6 +1627,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     let currentTargetId = optionalString(input, "targetId", 512);
     const done: unknown[] = [];
     const images: McpCallResult["content"][number][] = [];
+    const artifacts: BridgeToolArtifactOutput[] = [];
     let failed = false;
     for (const step of steps) {
       signal?.throwIfAborted();
@@ -1650,7 +1652,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const resolvedStep = inherits ? { ...step, targetId: currentTargetId } : step;
       let ran: BridgeToolCallResult;
       try {
-        ran = await this.#executeUnified(resolvedStep, signal, directoryPages, captureClickDownloads, imageSteps);
+        ran = await this.#executeUnified(resolvedStep, signal, directoryPages, captureActionDownloads, imageSteps);
       } catch (error) {
         done.push({
           ok: false,
@@ -1662,6 +1664,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         break;
       }
       done.push(ran.structuredContent ?? null);
+      if (ran.hostArtifacts) artifacts.push(...ran.hostArtifacts);
       for (const block of ran.content) {
         if (isRecord(block) && block["type"] === "image") images.push(block);
       }
@@ -1677,7 +1680,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         break;
       }
     }
+    // The bridge accepts eight attachments per result. Each step retains
+    // its complete transfer receipts, even when a later step fails.
+    const outputs = artifacts.length ? { hostArtifacts: artifacts.slice(0, 8) } : {};
     const summary: Record<string, unknown> = {
+      ...(artifacts.length > 8 ? { additionalDownloadCount: artifacts.length - 8 } : {}),
       completed: failed ? done.length - 1 : done.length,
       total: steps.length,
       ...(failed ? {
@@ -1689,26 +1696,31 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (failed) {
       const errorPayload = { ok: false, action: "batch", ...summary };
       return {
-        ...publicTextResult(errorPayload, true),
+        ...publicTextResult(errorPayload, true), ...outputs,
         content: [...publicTextResult(errorPayload, true).content, ...images],
         structuredContent: errorPayload
       };
     }
-    return images.length > 0 ? this.#mixedResult("batch", summary, images) : this.#result("batch", summary);
+    const result = images.length > 0 ? this.#mixedResult("batch", summary, images) : this.#result("batch", summary);
+    return { ...result, ...outputs };
   }
 
   async #executeUnifiedAct(
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
-    captureClickDownloads: boolean
+    captureActionDownloads: boolean
   ): Promise<BridgeToolCallResult> {
     const request = requiredRecord(input, "request");
     const kind = requiredEnum(request, "kind", actKinds);
     const pageId = request["targetId"] === undefined
       ? this.#unifiedPageId(input)
       : this.#browser.resolvePageId(requiredString(request, "targetId", 512));
-    const pageAuthority = this.#assertPageContext(pageId);
+    this.#assertPageContext(pageId);
     const target = unifiedElementTarget(request);
+    const perform = (action: Parameters<BrowserProvider["act"]>[2]) =>
+      this.#withActionDownloads(pageId, signal, captureActionDownloads, async (lease, downloads) => ({
+        page: publicPage(await this.#browser.act(pageId, lease, action, ...(downloads ? [downloads] : [])))
+      }));
     switch (kind) {
       case "click": {
         const selector = this.#browser.resolveElementSelector(pageId, target);
@@ -1723,58 +1735,19 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           ...(modifiers === undefined ? {} : { modifiers })
         };
         if (this.#browser.targetMode !== "sidebar") return this.#unifiedActResult("act", { targetId: pageId }, click);
-        const state = this.#state;
-        const context = this.#activeContext;
-        const inputQueue = context?.inputQueueItem;
-        const assertInvocation = context?.assertCurrent;
-        const collect = captureClickDownloads && state !== undefined && pageAuthority !== undefined
-          && context?.localProductScope === true && inputQueue !== undefined && assertInvocation !== undefined
-          && !isSecretPage(pageAuthority.url) && state.supportsClickDownloads(context.sessionId);
-        const transferIds: string[] = [];
-        const rememberDownload = (transfer: BrowserTransfer) => {
-          const blob = transfer.blob;
-          if (transfer.state === BrowserTransferState.COMPLETED && blob !== undefined
-            && blob.byteSize > 0n && blob.byteSize <= BigInt(this.#artifacts.maximumBlobBytes)
-            && Buffer.byteLength(blob.fileName, "utf8") <= 512 && !/[\u0000-\u001f\u007f]/u.test(blob.fileName)) {
-            transferIds.push(transfer.browserTransferId);
-          }
-        };
-        const { receipt, downloads } = await this.#withLease(async (lease) => {
-          const receipt = await this.#browser.clickWithDialog(pageId, lease, click, signal,
-            collect ? download => this.#transfers.onDownload(download, rememberDownload) : undefined);
-          if (!collect || transferIds.length === 0 || receipt.dialog !== undefined) return { receipt, downloads: [] };
-          const downloads = state.attachClickDownloads({
-            browserProviderId: this.#browser.id,
-            pageId,
-            browserGeneration: lease.generation,
-            sessionId: context.sessionId,
-            targetId: context.targetId,
-            bindingGeneration: context.generation
-          }, inputQueue, transferIds, () => {
-            signal?.throwIfAborted();
-            assertInvocation();
-            if (this.#browser.generation !== lease.generation || isSecretPage(receipt.page.url)) {
-              throw new Error("The originating Browser download scope was retired.");
-            }
-          });
-          return { receipt, downloads };
-        }, (result) => result.receipt.dialog === undefined);
-        const result = this.#result("act", {
-          page: publicPage(receipt.page),
-          ...(receipt.downloadsPending === true ? { downloadsPending: true } : {}),
-          ...(downloads.length === 0 ? {} : { downloads: downloads.map(({ transferId, blob }) => ({
-            transferId, state: "completed", ...blob
-          })) }),
-          ...(receipt.dialog === undefined ? {} : { barrier: {
-            kind: "page-dialog", dialogId: receipt.dialog.id, dialog: receipt.dialog
-          } })
+        return this.#withActionDownloads(pageId, signal, captureActionDownloads, async (lease, downloads) => {
+          const receipt = await this.#browser.clickWithDialog(pageId, lease, click, signal, downloads?.handler);
+          return {
+            page: publicPage(receipt.page),
+            ...(receipt.downloadsPending === true ? { downloadsPending: true } : {}),
+            ...(receipt.dialog === undefined ? {} : { barrier: {
+              kind: "page-dialog", dialogId: receipt.dialog.id, dialog: receipt.dialog
+            } })
+          };
         });
-        return downloads.length === 0 ? result : { ...result, hostArtifacts: downloads.map(({ blob }) => ({
-          blob, label: blob.fileName ?? "Browser download"
-        })) };
       }
       case "clickCoords":
-        return this.#unifiedActResult("act", { targetId: pageId }, {
+        return perform({
           type: "clickCoords",
           x: requiredBoundedNumber(request, "x", MAXIMUM_VIEWPORT_EDGE),
           y: requiredBoundedNumber(request, "y", MAXIMUM_VIEWPORT_EDGE),
@@ -1782,7 +1755,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           ...(request["doubleClick"] === undefined ? {} : { doubleClick: requiredBoolean(request, "doubleClick") })
         });
       case "type":
-        return this.#unifiedActResult("act", { targetId: pageId }, {
+        return perform({
           type: "type",
           selector: agentWritableResolvedSelector(this.#browser, pageId, target),
           text: requiredString(request, "text", MAXIMUM_ACTION_TEXT_LENGTH, true),
@@ -1793,7 +1766,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       case "press": {
         const key = agentKey(request);
         const modifiers = optionalModifiers(request, "modifiers");
-        return this.#unifiedActResult("act", { targetId: pageId }, modifiers === undefined
+        return perform(modifiers === undefined
           ? {
             type: "press",
             key,
@@ -1820,7 +1793,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         return this.#unifiedActResult("act", { targetId: pageId }, { type: "drag", sourceSelector, targetSelector });
       }
       case "select":
-        return this.#unifiedActResult("act", { targetId: pageId }, {
+        return perform({
           type: "select",
           selector: this.#browser.resolveElementSelector(pageId, target),
           values: requiredStringArray(request, "values", 100, 16_384, true)
@@ -1843,10 +1816,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           }
           return this.#result("act", { kind, fields: pages.length, page: publicPage((await this.#listVisiblePages()).find((page) => page.id === pageId) ?? invalidPage()) });
         }
-        return this.#unifiedActResult("act", { targetId: pageId }, {
+        return perform({
           type: "fill",
           selector: agentWritableResolvedSelector(this.#browser, pageId, target),
-          text: requiredString(request, "text", MAXIMUM_ACTION_TEXT_LENGTH, true)
+          text: requiredString(request, "text", MAXIMUM_ACTION_TEXT_LENGTH, true),
+          ...(request["submit"] === undefined ? {} : { submit: requiredBoolean(request, "submit") })
         });
       }
       case "resize":
@@ -1905,14 +1879,15 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         return this.#result("act", { targetId: pageId, kind, ...result });
       }
       case "evaluate": {
-        const result = await this.#withPageReadLease(pageId, (lease) => this.#browser.evaluatePage(
-          pageId,
-          lease,
-          requiredString(request, "fn", 64 * 1024),
-          request["timeoutMs"] === undefined ? undefined : requiredInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS)
-        ));
-        const advisory = lintBrowserOutput(result);
-        return this.#result("act", { kind, result, ...(advisory.length > 0 ? { advisory } : {}) });
+        return this.#withActionDownloads(pageId, signal, captureActionDownloads, async (lease, downloads) => {
+          await this.#assertPageReadable(pageId);
+          const result = await this.#browser.evaluatePage(pageId, lease, requiredString(request, "fn", 64 * 1024),
+            request["timeoutMs"] === undefined ? undefined : requiredInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS),
+            ...(downloads ? [downloads] : []));
+          await this.#assertPageReadable(pageId);
+          const advisory = lintBrowserOutput(result);
+          return { kind, result, ...(advisory.length > 0 ? { advisory } : {}) };
+        });
       }
       case "saveResource": {
         return this.#withPageReadLease(pageId, async (lease) => {
@@ -2193,6 +2168,77 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       result: data,
       artifact: publicArtifact(artifact)
     });
+  }
+
+  async #withActionDownloads(
+    pageId: string, signal: AbortSignal | undefined, captureActionDownloads: boolean,
+    run: (lease: BrowserLease, observer?: BrowserActionDownloads) => Promise<Record<string, unknown>>
+  ): Promise<BridgeToolCallResult> {
+    const pageAuthority = this.#assertPageContext(pageId);
+    const state = this.#state;
+    const context = this.#activeContext;
+    const inputQueue = context?.inputQueueItem;
+    const assertInvocation = context?.assertCurrent;
+    const collect = captureActionDownloads && this.#browser.targetMode === "sidebar" && state !== undefined && pageAuthority !== undefined
+      && context?.localProductScope === true && inputQueue !== undefined && assertInvocation !== undefined
+      && !isSecretPage(pageAuthority.url) && state.supportsActionDownloads(context.sessionId);
+    const transferIds: string[] = [];
+    const guards: (() => void)[] = [];
+    const assertDownloads = () => {
+      signal?.throwIfAborted();
+      assertInvocation?.();
+      if (this.#activeContext !== context) throw new Error("The originating Browser download scope was retired.");
+      for (const guard of guards) guard();
+    };
+    const rememberDownload = (transfer: BrowserTransfer, guard: () => void) => {
+      const blob = transfer.blob;
+      if (transfer.state === BrowserTransferState.COMPLETED && blob !== undefined
+        && blob.byteSize > 0n && blob.byteSize <= BigInt(this.#artifacts.maximumBlobBytes)
+        && Buffer.byteLength(blob.fileName, "utf8") <= 512 && !/[\u0000-\u001f\u007f]/u.test(blob.fileName)) {
+        transferIds.push(transfer.browserTransferId);
+        guards.push(guard);
+      }
+    };
+    let pending = false;
+    const { data, downloads } = await this.#withLease(async lease => {
+      const observer: BrowserActionDownloads | undefined = collect ? {
+        signal,
+        handler: async source => {
+          assertDownloads();
+          source.assertCurrent();
+          return this.#transfers.onDownload(source, transfer => rememberDownload(transfer, source.assertCurrent));
+        },
+        onPending: () => { pending = true; }
+      } : undefined;
+      const data = await run(lease, observer);
+      if (!collect || !transferIds.length || data["barrier"] !== undefined) return { data, downloads: [] };
+      await this.#assertPageReadable(pageId, true);
+      assertDownloads();
+      const downloads = state.attachActionDownloads({
+        browserProviderId: this.#browser.id,
+        pageId,
+        browserGeneration: lease.generation,
+        sessionId: context.sessionId,
+        targetId: context.targetId,
+        bindingGeneration: context.generation
+      }, inputQueue, transferIds, () => {
+        assertDownloads();
+        if (this.#browser.generation !== lease.generation) {
+          throw new Error("The originating Browser download scope was retired.");
+        }
+      });
+      return { data, downloads };
+    }, result => result.data["barrier"] === undefined);
+    const result = this.#result("act", {
+      ...data,
+      ...(pending ? { downloadsPending: true } : {}),
+      ...(downloads.length === 0 ? {} : { downloads: downloads.map(({ transferId, blob }) => ({
+        transferId, state: "completed", ...blob
+      })) })
+    });
+    return downloads.length === 0 ? result : { ...result, hostArtifacts: downloads.map(({ blob }) => ({
+      blob, label: blob.fileName ?? "Browser download"
+    })) };
   }
 
   async #unifiedActResult(

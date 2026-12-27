@@ -76,8 +76,8 @@ const MAXIMUM_PATH_LENGTH = 32_768;
 const MAXIMUM_SCROLL_DELTA = 100_000;
 const MAXIMUM_VIEWPORT_EDGE = 8_192;
 const MAXIMUM_WAIT_MILLISECONDS = 30_000;
-const CLICK_DOWNLOAD_GRACE_MILLISECONDS = 2_000;
-const MAXIMUM_CLICK_DOWNLOADS = 8;
+const ACTION_DOWNLOAD_GRACE_MILLISECONDS = 2_000;
+const MAXIMUM_ACTION_DOWNLOADS = 8;
 const MAXIMUM_EVALUATE_SOURCE_LENGTH = 64 * 1024;
 const MAXIMUM_EVALUATE_RESULT_BYTES = 200_000;
 const MAXIMUM_RESPONSE_BODY_CHARACTERS = 200_000;
@@ -344,7 +344,14 @@ export interface BrowserClickReceipt {
   readonly downloadsPending?: true;
 }
 
-interface BrowserClickDownloadCapture {
+export interface BrowserActionDownloads {
+  readonly signal?: AbortSignal;
+  readonly handler: BrowserDownloadHandler;
+  readonly onPending?: () => void;
+}
+
+interface BrowserActionDownloadCapture {
+  readonly lease: BrowserLeaseFence;
   readonly page: Page;
   readonly documentId: string;
   readonly signal: AbortSignal;
@@ -530,7 +537,7 @@ export type BrowserAction =
   | { readonly type: "clickCoords"; readonly x: number; readonly y: number; readonly button?: "left" | "middle" | "right"; readonly doubleClick?: boolean }
   | { readonly type: "drag"; readonly sourceSelector: string; readonly targetSelector: string }
   | { readonly type: "type"; readonly selector: string; readonly text: string; readonly submit?: boolean; readonly slowly?: boolean; readonly delayMs?: number }
-  | { readonly type: "fill"; readonly selector: string; readonly text: string }
+  | { readonly type: "fill"; readonly selector: string; readonly text: string; readonly submit?: boolean }
   | { readonly type: "press"; readonly key: string; readonly selector?: string }
   | { readonly type: "hotkey"; readonly key: string; readonly modifiers?: readonly BrowserKeyModifier[]; readonly selector?: string }
   | { readonly type: "scroll"; readonly deltaX: number; readonly deltaY: number }
@@ -612,7 +619,7 @@ export class BrowserProvider {
   #stopInFlight: Promise<void> | undefined;
   #generationAbort = new AbortController();
   #downloadHandler: BrowserDownloadHandler | undefined;
-  #clickDownloadCapture: BrowserClickDownloadCapture | undefined;
+  #actionDownloadCapture: BrowserActionDownloadCapture | undefined;
   #takeoverRequestPending = false;
   #takeoverRateWindow: { takeoverId: string; startedAt: number; count: number } | undefined;
 
@@ -1892,7 +1899,52 @@ export class BrowserProvider {
     });
   }
 
-  act(pageId: string, lease: BrowserLeaseFence, action: BrowserAction): Promise<BrowserPageState> {
+  private async observeActionDownloads<T>(
+    page: Page, lease: BrowserLeaseFence, observer: BrowserActionDownloads | undefined, invoke: () => Promise<T>,
+    paused?: (result: T) => boolean
+  ): Promise<T> {
+    const handler = observer?.handler ?? this.#downloadHandler;
+    if (this.#targetMode !== "sidebar" || !handler || this.#options.canDownload?.() === false) return invoke();
+    const documentId = this.documentIdForPage(page);
+    if (!documentId) return invoke();
+    const generation = this.#generationAbort.signal;
+    const signal = observer?.signal ? AbortSignal.any([generation, observer.signal]) : generation;
+    signal.throwIfAborted();
+    this.#leases.assert(lease);
+    const deadline = Date.now() + MAXIMUM_WAIT_MILLISECONDS;
+    const capture: BrowserActionDownloadCapture = { page, lease, documentId, signal, handler, pending: [] };
+    this.#actionDownloadCapture = capture;
+    let result: T;
+    try {
+      result = await invoke();
+      if (paused?.(result)) return result;
+      await wait(ACTION_DOWNLOAD_GRACE_MILLISECONDS, undefined, { signal });
+    } finally {
+      if (this.#actionDownloadCapture === capture) this.#actionDownloadCapture = undefined;
+    }
+    if (capture.pending.length) {
+      const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      try {
+        await raceAgainstAbort(Promise.all(capture.pending), AbortSignal.any([signal, timeout]));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!timeout.aborted) throw error;
+        observer?.onPending?.();
+      }
+      this.assertDownloadCapture(capture);
+    }
+    return result;
+  }
+
+  private assertDownloadCapture(capture: BrowserActionDownloadCapture): void {
+    capture.signal.throwIfAborted();
+    this.#leases.assert(capture.lease);
+    if (capture.documentId !== this.documentIdForPage(capture.page) || this.#options.canDownload?.() === false) {
+      throw new Error("The originating Browser download document or permission changed.");
+    }
+  }
+
+  act(pageId: string, lease: BrowserLeaseFence, action: BrowserAction, downloads?: BrowserActionDownloads): Promise<BrowserPageState> {
     const fence = copyAgentFence(lease);
     let safeAction: BrowserAction;
     let safePageId: string;
@@ -1905,54 +1957,50 @@ export class BrowserProvider {
     return this.withAgentControl(fence, async () => {
       const page = this.requirePageNow(safePageId);
       if (safeAction.type !== "navigate") assertBrowserPageContentReadable(page);
+      const observe = <T>(invoke: () => Promise<T>) => this.observeActionDownloads(page, fence, downloads, invoke);
       switch (safeAction.type) {
       case "navigate":
         await page.goto(safeAction.url, { waitUntil: "domcontentloaded" });
         break;
       case "click":
-        await clickBrowserLocator(page, safeAction);
+        await observe(() => clickBrowserLocator(page, safeAction));
         break;
       case "doubleClick":
-        await page.locator(safeAction.selector).dblclick();
+        await observe(() => page.locator(safeAction.selector).dblclick());
         break;
       case "rightClick":
-        await page.locator(safeAction.selector).click({ button: "right" });
+        await observe(() => page.locator(safeAction.selector).click({ button: "right" }));
         break;
       case "hover":
         await page.locator(safeAction.selector).hover();
         break;
       case "clickCoords":
-        await page.mouse.click(safeAction.x, safeAction.y, {
+        await observe(() => page.mouse.click(safeAction.x, safeAction.y, {
           button: safeAction.button,
           clickCount: safeAction.doubleClick === true ? 2 : 1
-        });
+        }));
         break;
       case "drag":
         await page.locator(safeAction.sourceSelector).dragTo(page.locator(safeAction.targetSelector));
         break;
       case "type":
-        if (safeAction.slowly === true) {
+      case "fill":
+        if (safeAction.type === "type" && safeAction.slowly === true) {
           await page.locator(safeAction.selector).fill("");
           await page.locator(safeAction.selector).pressSequentially(safeAction.text, { delay: safeAction.delayMs ?? 50 });
         } else {
           await page.locator(safeAction.selector).fill(safeAction.text);
         }
-        if (safeAction.submit === true) await page.locator(safeAction.selector).press("Enter");
-        break;
-      case "fill":
-        await page.locator(safeAction.selector).fill(safeAction.text);
+        // Observe the submit itself. Editing a field may fire unrelated events.
+        if (safeAction.submit === true) await observe(() => page.locator(safeAction.selector).press("Enter"));
         break;
       case "press":
-        if (safeAction.selector === undefined) await page.keyboard.press(safeAction.key);
-        else await page.locator(safeAction.selector).press(safeAction.key);
+      case "hotkey": {
+        const key = safeAction.type === "hotkey" ? browserActionChord(safeAction.key, safeAction.modifiers ?? []) : safeAction.key;
+        const target = safeAction.selector === undefined ? page.keyboard : page.locator(safeAction.selector);
+        await observe(() => target.press(key));
         break;
-      case "hotkey":
-        if (safeAction.selector === undefined) {
-          await page.keyboard.press(browserActionChord(safeAction.key, safeAction.modifiers ?? []));
-        } else {
-          await page.locator(safeAction.selector).press(browserActionChord(safeAction.key, safeAction.modifiers ?? []));
-        }
-        break;
+      }
       case "scroll":
         await page.mouse.wheel(safeAction.deltaX, safeAction.deltaY);
         break;
@@ -1976,7 +2024,7 @@ export class BrowserProvider {
         }
         break;
       case "select":
-        await page.locator(safeAction.selector).selectOption(safeAction.values ?? safeAction.value ?? []);
+        await observe(() => page.locator(safeAction.selector).selectOption(safeAction.values ?? safeAction.value ?? []));
         break;
       case "upload":
         await this.setFileInput(page, safeAction.selector, safeAction.paths, this.documentIdForPage(page), () => {
@@ -2019,50 +2067,31 @@ export class BrowserProvider {
       signal?.throwIfAborted();
       const deadline = Date.now() + MAXIMUM_WAIT_MILLISECONDS;
       const invocationSignal = signal === undefined ? generationSignal : AbortSignal.any([generationSignal, signal]);
-      let capture: BrowserClickDownloadCapture | undefined;
       if (captureDownload !== undefined) {
         // Let Playwright resolve and position the actual target before observing
         // downloads. A delayed locator should not collect earlier background work.
         await raceAgainstAbort(page.locator(safeAction.selector).click({ trial: true }), invocationSignal);
         invocationSignal.throwIfAborted();
         this.#leases.assert(fence);
-        const documentId = this.documentIdForPage(page);
-        if (documentId !== undefined) {
-          capture = { page, documentId, signal: invocationSignal, handler: captureDownload, pending: [] };
-        }
       }
       let watch!: (page: Page, id: string, dialog: Dialog) => void;
       const observed = new Promise<{ readonly id: string; readonly dialog: Dialog }>((resolve) => {
         watch = (source, id, dialog) => { if (source === page) resolve({ id, dialog }); };
       });
-      this.#watchClickDialog = watch;
-      this.#clickDownloadCapture = capture;
-      const completion = clickBrowserLocator(page, safeAction).then(async () => {
-        if (!generationSignal.aborted) await this.emit({ at: Date.now(), type: "action", pageId: safePageId, detail: "click" });
-      });
-      let pending: { readonly id: string; readonly dialog: Dialog } | undefined;
-      try {
-        try { pending = await Promise.race([observed, completion.then(() => undefined)]); }
-        finally { if (this.#watchClickDialog === watch) this.#watchClickDialog = undefined; }
-        if (pending === undefined && capture !== undefined) {
-          await wait(CLICK_DOWNLOAD_GRACE_MILLISECONDS, undefined, { signal: invocationSignal });
-        }
-      } finally {
-        if (this.#clickDownloadCapture === capture) this.#clickDownloadCapture = undefined;
-      }
-      if (pending === undefined) {
-        const pageResult = await this.pageState(page);
-        if (capture === undefined || capture.pending.length === 0) return { page: pageResult };
-        const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-        const waiting = AbortSignal.any([invocationSignal, timeout]);
+      let downloadsPending = false;
+      const observer = captureDownload && { handler: captureDownload, signal: invocationSignal, onPending: () => { downloadsPending = true; } };
+      let completion!: Promise<void>;
+      const pending = await this.observeActionDownloads(page, fence, observer, async () => {
+        this.#watchClickDialog = watch;
         try {
-          await raceAgainstAbort(Promise.all(capture.pending), waiting);
-        } catch (error) {
-          invocationSignal.throwIfAborted();
-          if (!timeout.aborted) throw error;
-          return { page: pageResult, downloadsPending: true };
-        }
-        return { page: pageResult };
+          completion = clickBrowserLocator(page, safeAction).then(async () => {
+            if (!generationSignal.aborted) await this.emit({ at: Date.now(), type: "action", pageId: safePageId, detail: "click" });
+          });
+          return await Promise.race([observed, completion.then(() => undefined)]);
+        } finally { if (this.#watchClickDialog === watch) this.#watchClickDialog = undefined; }
+      }, result => result !== undefined);
+      if (pending === undefined) {
+        return { page: await this.pageState(page), ...(downloadsPending ? { downloadsPending: true as const } : {}) };
       }
       const { id, dialog } = pending;
       let timer: ReturnType<typeof setTimeout>;
@@ -2283,7 +2312,8 @@ export class BrowserProvider {
     pageId: string,
     lease: BrowserLeaseFence,
     source: string,
-    timeoutMs = 10_000
+    timeoutMs = 10_000,
+    downloads?: BrowserActionDownloads
   ): Promise<unknown> {
     const fence = copyAgentFence(lease);
     const safePageId = validatePublicPageId(pageId);
@@ -2292,7 +2322,9 @@ export class BrowserProvider {
     return this.withAgentControl(fence, async () => {
       const page = this.requirePageNow(safePageId);
       assertBrowserPageContentReadable(page);
-      const value = await withTimeout(page.evaluate(readVisiblePage, plan), safeTimeout, "Browser evaluate timed out.");
+      const read = () => withTimeout(page.evaluate(readVisiblePage, plan), safeTimeout, "Browser evaluate timed out.");
+      // Wait predicates and recipe probes are passive reads.
+      const value = downloads ? await this.observeActionDownloads(page, fence, downloads, read) : await read();
       return boundedModelValue(value);
     });
   }
@@ -2779,13 +2811,18 @@ export class BrowserProvider {
         await download.cancel().catch(() => undefined);
         return;
       }
-      if (this.#options.canDownload?.() === false) {
+      const capture = this.#actionDownloadCapture;
+      const observed = capture?.page === page && !capture.signal.aborted
+        && capture.documentId === this.documentIdForPage(page) && capture.pending.length < MAXIMUM_ACTION_DOWNLOADS;
+      if (this.#options.canDownload?.() === false
+        || this.#targetMode === "sidebar" && !observed && this.#takeovers.current()?.pageId !== pageId) {
         await download.cancel().catch(() => undefined);
         await this.emit({ at: Date.now(), type: "download", pageId, detail: "A browser download was blocked by host policy." });
         return;
       }
       const assertCurrent = () => {
         if (!isCurrent() || this.#options.canDownload?.() === false) throw new Error("Browser download is no longer authorized.");
+        if (observed) this.assertDownloadCapture(capture);
       };
       const fileName = sanitizeBrowserFileName(download.suggestedFilename());
       const stage = async () => {
@@ -2796,9 +2833,8 @@ export class BrowserProvider {
       };
       let outcome: "completed" | "cancelled" = "completed";
       const source = { pageId, generation, fileName, assertCurrent, stage, cancel: () => download.cancel() };
-      const capture = this.#clickDownloadCapture;
-      if (capture?.page === page && !capture.signal.aborted
-        && capture.documentId === this.documentIdForPage(page) && capture.pending.length < MAXIMUM_CLICK_DOWNLOADS) {
+      if (observed) {
+        assertCurrent();
         const ingest = capture.handler(source);
         capture.pending.push(ingest.then(() => undefined, () => undefined));
         outcome = await ingest;
@@ -3193,7 +3229,8 @@ function validateAndCopyBrowserAction(action: BrowserAction): BrowserAction {
     return {
       type: action.type,
       selector: validateSelector(action.selector),
-      text: validateBoundedString(action.text, "Browser fill text", MAXIMUM_ACTION_TEXT_LENGTH, true)
+      text: validateBoundedString(action.text, "Browser fill text", MAXIMUM_ACTION_TEXT_LENGTH, true),
+      ...(action.submit === undefined ? {} : { submit: validateOptionalBoolean(action.submit, "Browser fill submit") })
     };
   case "press":
     return {

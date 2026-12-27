@@ -287,12 +287,12 @@ export class OperationalBrowserState implements BrowserTransferRepository {
     return page;
   }
 
-  supportsClickDownloads(sessionId: string): boolean {
+  supportsActionDownloads(sessionId: string): boolean {
     const session = this.#store.getSession(sessionId).descriptor;
     return session.remoteWorkspace === undefined && this.#store.getBackend(session.backendId).descriptor.adapterKind === "pi";
   }
 
-  attachClickDownloads(authority: BrowserPageAuthority,
+  attachActionDownloads(authority: BrowserPageAuthority,
     input: { readonly id: string; readonly runId: string; readonly attemptId: string },
     transferIds: readonly string[], assertCurrent: () => void
   ): readonly { readonly transferId: string; readonly blob: BlobRef }[] {

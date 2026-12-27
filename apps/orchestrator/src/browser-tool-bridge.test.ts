@@ -2,6 +2,8 @@ import { BrowserPageGuardError, type BrowserLease, type BrowserPageState, type B
 import { runInNewContext } from "node:vm";
 import { randomBytes } from "node:crypto";
 import sharp from "sharp";
+import { create } from "@bufbuild/protobuf";
+import { BrowserTransferSchema, BrowserTransferState } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserUserKnowledgeStore } from "./browser-user-knowledge-store.js";
@@ -262,7 +264,7 @@ function fixture(
   const bridge = new BrowserToolBridgeProvider({
     browser,
     transfers,
-    artifacts: { get, ingestBytes } as unknown as ArtifactStore,
+    artifacts: { get, ingestBytes, maximumBlobBytes: 1024 } as unknown as ArtifactStore,
     ...(options.adapterFetch === undefined ? {} : { adapterFetch: options.adapterFetch }),
     ...(options.state === undefined ? {} : { state: options.state }),
     ...(options.setBackend === undefined ? {} : { setBackend: options.setBackend }),
@@ -278,6 +280,7 @@ function fixture(
   return {
     bridge,
     knowledge: userKnowledge,
+    transfers,
     browser,
     start,
     actions,
@@ -1840,14 +1843,14 @@ function exampleReadRecipe() {
   };
 }
 
-function browserBridgeAuthorityStore(): OperationalStore {
+function browserBridgeAuthorityStore(adapterKind = "fixture"): OperationalStore {
   const store = new OperationalStore(":memory:");
   store.upsertBackend({
     id: "pi",
     displayName: "Pi",
     version: "test",
     health: "healthy",
-    adapterKind: "fixture",
+    adapterKind,
     instanceGeneration: 0,
     installationState: "installed",
     authenticationState: "authenticated",
@@ -1903,6 +1906,58 @@ function browserBridgeContext(
 }
 
 describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => {
+  it.each(["complete", "later failure", "retired document", "no queue"] as const)(
+    "delivers bounded sidebar downloads only to their original batch (%s)", async mode => {
+      const store = browserBridgeAuthorityStore("pi");
+      knowledgeStores.add(store);
+      const state = new OperationalBrowserState(store);
+      state.recordHumanPage({ browserProviderId: "browser", pageId: "page-1", generation: 6, sessionId: "session-a",
+        targetId: "target-a", bindingGeneration: 1, url: "https://example.test/", title: "Test", updatedAt: 1 }, { active: true });
+      const { bridge, browser, transfers } = fixture(undefined, undefined, { state });
+      Object.assign(browser, { targetMode: "sidebar" });
+      let current = true;
+      const assertCurrent = () => { if (!current) throw new Error("Document retired."); };
+      let count = 0;
+      const inputQueueItem = { id: "input", runId: "run", attemptId: "attempt" };
+      Object.assign(transfers, {
+        onDownload: (async (source, remember) => {
+          source.assertCurrent();
+          remember?.(create(BrowserTransferSchema, {
+            browserTransferId: "transfer-" + ++count, browserProviderId: "browser", pageId: "page-1",
+            state: BrowserTransferState.COMPLETED, blob: { fileName: source.fileName, byteSize: 3n }
+          }));
+          return "completed";
+        }) satisfies BrowserTransferCoordinator["onDownload"]
+      });
+      const attach = vi.spyOn(state, "attachActionDownloads").mockImplementation((authority, input, ids, assertActive) => {
+        assertActive();
+        expect(authority).toMatchObject({ pageId: "page-1", browserGeneration: 6, sessionId: "session-a", bindingGeneration: 1 });
+        expect(input).toBe(inputQueueItem);
+        return ids.map(transferId => ({ transferId, blob: {
+          id: transferId, fileName: transferId + ".csv", mimeType: "text/csv", sha256: "a".repeat(64), byteLength: 3
+        } }));
+      });
+      vi.mocked(browser.evaluatePage).mockImplementation(async (pageId, lease, _source, _timeout, observer) => {
+        if (observer) {
+          await observer.handler({ pageId, generation: lease.generation, fileName: "report.csv", assertCurrent,
+            stage: async () => "unused", cancel: async () => {} });
+          if (mode === "retired document") current = false;
+        }
+        return "bounded report";
+      });
+      if (mode === "later failure") vi.mocked(browser.act).mockRejectedValueOnce(new Error("Page closed"));
+      const read = { action: "act", request: { kind: "evaluate", fn: "() => document.title" } };
+      const result = await bridge.callTool("browser", { action: "batch", targetId: "page-1",
+        steps: [read, mode === "later failure" ? { action: "act", request: { kind: "press", key: "Enter" } } : read] },
+      undefined, { ...browserBridgeContext("a", "session-a", "target-a", 1, 6), localProductScope: true,
+        assertCurrent: () => {}, ...(mode === "no queue" ? {} : { inputQueueItem }) });
+      const ids = mode === "complete" ? ["transfer-1", "transfer-2"] : mode === "later failure" ? ["transfer-1"] : [];
+      expect(result.hostArtifacts?.map(item => item.blob.id) ?? []).toEqual(ids);
+      expect(attach).toHaveBeenCalledTimes(ids.length);
+      expect(result.isError).toBe(mode === "later failure" || mode === "retired document");
+    }
+  );
+
   it("runs whitelisted cdp commands with afterSnapshot and rejects disallowed CDP domains", async () => {
     const { bridge, browser } = fixture();
     await expect(bridge.callTool("browser", {

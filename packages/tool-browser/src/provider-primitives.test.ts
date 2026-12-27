@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { BrowserContext, Page, Response } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
 
-import { BrowserProvider, type BrowserAction, type BrowserProviderOptions } from "./provider.js";
+import { BrowserProvider, type BrowserAction, type BrowserDownloadSource, type BrowserProviderOptions } from "./provider.js";
 
 vi.mock("./public-network.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./public-network.js")>();
@@ -228,7 +228,7 @@ interface PrimitiveFixture {
 
 async function primitiveFixture(
   limits: Pick<BrowserProviderOptions,
-    "maximumScreenshotBytes" | "maximumPdfBytes" | "maximumConsoleMessages" | "maximumHttpRequestSummaries" | "canUpload"> = {}
+    "maximumScreenshotBytes" | "maximumPdfBytes" | "maximumConsoleMessages" | "maximumHttpRequestSummaries" | "canUpload" | "onDownload" | "canDownload"> = {}
 ): Promise<PrimitiveFixture> {
   const root = await mkdtemp(join(tmpdir(), "joko-browser-primitives-"));
   const context = new PrimitiveContext();
@@ -262,6 +262,106 @@ async function primitiveFixture(
     }
   };
 }
+
+function nativeDownload(name: string) {
+  return {
+    suggestedFilename: () => name, cancel: vi.fn(async () => {}), delete: vi.fn(async () => {}),
+    failure: async () => null
+  };
+}
+
+describe("sidebar Browser download ownership", () => {
+  it.concurrent.each([
+    { type: "clickCoords", x: 23, y: 29 },
+    { type: "select", selector: "#export", values: ["report"] },
+    { type: "press", selector: "#export", key: "Enter" },
+    { type: "hotkey", key: "e", modifiers: ["Control"] },
+    { type: "type", selector: "#name", text: "Report", submit: true },
+    { type: "fill", selector: "#name", text: "Report", submit: true },
+    { type: "evaluate" }
+  ] as const)("returns only the file from the original $type document", async action => {
+    const unclaimed = vi.fn(async () => "completed" as const);
+    const value = await primitiveFixture({ onDownload: unclaimed });
+    try {
+      const page = value.context.page;
+      page.forceUrl("https://example.test/export");
+      const handler = vi.fn(async (source: BrowserDownloadSource) => {
+        source.assertCurrent();
+        return "completed" as const;
+      });
+      const unrelated = nativeDownload("unrelated.csv");
+      const original = nativeDownload("original.csv");
+      const trigger = action.type === "fill" || action.type === "type" ? "press" : action.type;
+      const push = page.operations.push.bind(page.operations);
+      vi.spyOn(page.operations, "push").mockImplementation((...operations) => {
+        for (const operation of operations) {
+          if (operation.kind === "fill") page.emit("download", unrelated);
+          if (operation.kind === trigger) page.emit("download", original);
+        }
+        return push(...operations);
+      });
+      if (action.type === "evaluate") {
+        await expect(value.provider.evaluatePage(value.pageId, value.lease, "() => document.title", 10_000, { handler }))
+          .resolves.toEqual(page.evaluateResult);
+      } else {
+        await value.provider.act(value.pageId, value.lease, action, { handler });
+      }
+      expect(handler).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fileName: "original.csv", pageId: value.pageId }));
+      expect(original.delete).toHaveBeenCalledOnce();
+      expect(unclaimed).not.toHaveBeenCalled();
+      if (action.type === "type" || action.type === "fill") expect(unrelated.cancel).toHaveBeenCalledOnce();
+      const after = nativeDownload("late.csv");
+      page.emit("download", after);
+      await vi.waitFor(() => expect(after.cancel).toHaveBeenCalledOnce());
+      expect(handler).toHaveBeenCalledOnce();
+      expect(unclaimed).not.toHaveBeenCalled();
+    } finally { await value.cleanup(); }
+  });
+
+  it.each(["replacement", "abort", "permission"] as const)("retires an in-flight sidebar download on %s", async change => {
+    let allowed = true;
+    const value = await primitiveFixture({ canDownload: () => allowed });
+    try {
+      const page = value.context.page;
+      page.forceUrl("https://example.test/report");
+      const abort = new AbortController();
+      let check: (() => void) | undefined;
+      const file = nativeDownload("original.csv");
+      let settle!: () => void;
+      const pending = new Promise<"cancelled">(resolve => { settle = () => resolve("cancelled"); });
+      vi.spyOn(page.keyboard, "press").mockImplementation(async () => { page.emit("download", file); });
+      const action = value.provider.act(value.pageId, value.lease, { type: "press", key: "Enter" }, {
+        signal: abort.signal, handler: source => { check = source.assertCurrent; return pending; }
+      });
+      try {
+        await vi.waitFor(() => expect(check).toBeDefined());
+        check!();
+        if (change === "replacement") page.emit("framenavigated", page.mainFrame());
+        if (change === "permission") allowed = false;
+        if (change === "abort") abort.abort();
+        expect(() => check!()).toThrow();
+      } finally {
+        settle();
+        abort.abort();
+        await action.catch(() => undefined);
+      }
+    } finally { await value.cleanup(); }
+  });
+
+  it("never treats a passive page download as a sidebar task or a human takeover", async () => {
+    const handler = vi.fn(async () => "completed" as const);
+    const value = await primitiveFixture({ onDownload: handler });
+    try {
+      const page = value.context.page;
+      page.forceUrl("https://example.test/");
+      const download = nativeDownload("without-action.csv");
+      page.emit("download", download);
+      await vi.waitFor(() => expect(download.delete).toHaveBeenCalledOnce());
+      expect(handler).not.toHaveBeenCalled();
+      expect(download.cancel).toHaveBeenCalledOnce();
+    } finally { await value.cleanup(); }
+  });
+});
 
 describe("BrowserProvider action primitives", () => {
   it("dispatches every bounded BrowserAction through the fenced page surface", async () => {

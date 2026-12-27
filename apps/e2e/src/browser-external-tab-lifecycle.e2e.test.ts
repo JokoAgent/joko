@@ -255,8 +255,8 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
     }
   });
 
-it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
-  "returns a one-time native Browser POST download to the original Pi tool and Run after switching tasks",
+for (const trigger of ["click", "fill", "evaluate", "batch-press"] as const) it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
+  "returns a one-time native Browser POST download to the original Pi tool and Run after switching tasks (" + trigger + ")",
   { timeout: 120_000 }, async () => {
     const fileName = "pi-browser-original.csv";
     const bytes = Buffer.from("name,count\noriginal Browser download,42\n");
@@ -266,7 +266,14 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
     const server = createServer((request, response) => {
       if (request.url === "/") {
         response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        response.end('<form method="POST" action="/export"><button>Export original report</button></form>');
+        const form = '<form method="POST" action="/export"><input id="report" name="report"><button>Export original report</button></form>';
+        // A page may start work while its visible output is being read.
+        // The Agent supplies only a supported read expression.
+        const report = trigger === "evaluate" ? '<p id="ready">Report is ready</p><script>'
+          + 'const ready = document.getElementById("ready");'
+          + 'Object.defineProperty(ready, "innerText", { get() { document.forms[0].requestSubmit(); return ready.textContent; } });'
+          + '</script>' : "";
+        response.end(form + report);
         return;
       }
       if (request.url !== "/export") {
@@ -299,10 +306,15 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
         providerResponder: ({ requestNumber }) => {
           if (requestNumber === 1) return { kind: "tool", name: toolName, callId: "original-browser-page",
             arguments: { name: "browser", args: { action: "open", url: `http://127.0.0.1:${address.port}/` } } };
-          if (requestNumber === 2) return { kind: "tool", name: toolName, callId,
-            arguments: { name: "browser", args: { action: "act", request: {
-              kind: "click", query: { role: "button", name: "Export original report" }
-            } } } };
+          if (requestNumber === 2) {
+            const request = trigger === "evaluate" ? { kind: "evaluate", fn: '() => document.querySelector("#ready").innerText' }
+              : trigger === "fill" ? { kind: "fill", selector: "#report", text: "original", submit: true }
+              : trigger === "batch-press" ? { kind: "press", selector: "#report", key: "Enter" }
+              : { kind: "click", query: { role: "button", name: "Export original report" } };
+            const action = { action: "act", request };
+            return { kind: "tool", name: toolName, callId,
+              arguments: { name: "browser", args: trigger === "batch-press" ? { action: "batch", steps: [action] } : action } };
+          }
           return { kind: "text", text: "The original Browser export finished." };
         } });
       const provider = fixture.application.browser;
@@ -368,6 +380,7 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
       if (tool?.payload.type !== "tool_result") throw new Error("The Browser download has no original Pi ToolCall.");
       expect(tool.payload.isError).toBe(false);
       expect(tool.payload.output).toContain(fileName);
+      if (trigger === "evaluate") expect(tool.payload.output).toContain("Report is ready");
       const outputs = tool.payload.parts?.filter(part => part.kind === "artifact");
       expect(outputs).toHaveLength(1);
       const blob = outputs?.[0]?.blob;
