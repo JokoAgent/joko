@@ -90,6 +90,8 @@ import {
   type MessagingNotificationOriginKind,
   type MessagingNotificationReplyRecord,
   type MessagingRouteRecord,
+  type MessagingChatSettingsRecord,
+  type PutMessagingChatSettingsInput,
   type OperationalStore,
   type PutMessagingRouteInput,
   type QueueItemRecord
@@ -874,7 +876,7 @@ export class MessagingManager {
           sender = `${partner.name} (${config.appId})`;
           senderScope = partner.identity;
         } else {
-          const route = this.#store.resolveMessagingRoute(connection.id);
+          const route = this.#store.resolveMessagingRoute(connection.id, conversation);
           if (route.scopeKey !== conversation.routeScopeKey || route.targetId !== session.targetId || route.backendId !== session.backendId) continue;
           senderScope = operationBodyHash([binding?.revision ?? 0, route.scopeKey, route.revision]);
         }
@@ -1128,6 +1130,31 @@ export class MessagingManager {
       if (route !== undefined) routes.push(route);
     }
     return routes;
+  }
+
+  listChatSettings(): MessagingChatSettingsRecord[] {
+    this.#assertReady();
+    const chats: MessagingChatSettingsRecord[] = [];
+    for (const connection of this.#store.listMessagingConnections()) {
+      if (!chatSettingsChannel(connection.channel) || this.#partnerRuntime?.binding(connection.id).partnerId) continue;
+      const seen = new Set<string>();
+      for (const conversation of this.#store.listMessagingConversations({
+        connectionId: connection.id, statuses: ["active", "observed"]
+      })) {
+        if (conversation.partnerId || conversation.channelGeneration !== connection.generation) continue;
+        const key = JSON.stringify([conversation.conversationKind, conversation.providerConversationId]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        chats.push(this.#store.getMessagingChatSettings(conversation));
+      }
+    }
+    return chats;
+  }
+
+  putChatSettings(input: PutMessagingChatSettingsInput): MessagingChatSettingsRecord {
+    this.#assertReady();
+    if (this.#partnerRuntime?.binding(input.connectionId).partnerId) throw invalid("This connection belongs to a Partner.");
+    return this.#store.putMessagingChatSettings(input);
   }
 
   createTelegramConnection(input: {
@@ -3742,7 +3769,7 @@ export class MessagingManager {
       return await this.#stopOwnedMessagingTurn(conversation, interactionId, signal, assertOwner);
     }
     if (command.kind === "settings") {
-      const route = this.#store.resolveMessagingRoute(connection.id);
+      const route = this.#store.resolveMessagingRoute(connection.id, conversation);
       const session = conversation.sessionId ? this.#store.findSession(conversation.sessionId)?.descriptor : undefined;
       const targetId = session?.targetId ?? route.targetId;
       const target = this.#store.findTarget(targetId)?.descriptor;
@@ -3845,7 +3872,7 @@ export class MessagingManager {
     ) {
       throw invalid("The requested local task is unavailable or archived.");
     }
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const existingTakeover = this.#readSharedImTakeover(conversation.id);
     const previousSessionId = existingTakeover !== undefined && conversation.sessionId === existingTakeover.attachedSessionId
       ? existingTakeover.previousSessionId
@@ -3902,7 +3929,7 @@ export class MessagingManager {
     if (takeover === undefined || conversation.sessionId !== takeover.attachedSessionId) {
       return { notice: "This chat is not currently attached to a local task." };
     }
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const previous = takeover.previousSessionId ? this.#store.findSession(takeover.previousSessionId) : undefined;
     if (previous !== undefined && !previous.descriptor.archived && previous.descriptor.deletedAt === undefined) {
       this.#store.transaction((store) => {
@@ -3980,7 +4007,7 @@ export class MessagingManager {
     assertOwner: () => void,
     settle: (store: OperationalStore, result: MessagingTaskCommandResult) => void
   ): Promise<MessagingTaskCommandResult | undefined> {
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const localTargets = this.#store
       .listTargets(route.backendId)
       .filter((record) => record.descriptor.remoteWorkspace === undefined);
@@ -4081,11 +4108,11 @@ export class MessagingManager {
       return { notice: "The original Partner context is restarting. History remains available." };
     }
     const previousId = conversation.sessionId;
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const assertLane = () => {
       assertOwner();
       const liveConversation = this.#store.getMessagingConversation(conversation.id);
-      const currentRoute = this.#store.resolveMessagingRoute(connection.id);
+      const currentRoute = this.#store.resolveMessagingRoute(connection.id, conversation);
       if (liveConversation.revision !== conversation.revision || liveConversation.status === "retired"
         || liveConversation.sessionId !== previousId
         || currentRoute.scopeKey !== route.scopeKey || currentRoute.revision !== route.revision) {
@@ -4105,7 +4132,7 @@ export class MessagingManager {
     }
     const group = conversation.conversationKind === "group";
     const permissionMode = group && (channel === "feishu" || channel === "lark")
-      ? decodeFeishuConnection(connection).groupPermissionMode
+      ? this.#store.getMessagingChatSettings(conversation).overrides.permissionMode ?? decodeFeishuConnection(connection).groupPermissionMode
       : route.permissionMode;
     await this.#sessionHost.createServiceSession({
       operationId: `messaging-new-session-${interactionId}`,
@@ -4335,7 +4362,7 @@ export class MessagingManager {
       || this.#store.listInteractions({ sessionId: conversation.sessionId, status: "open", limit: 1 }).length > 0) {
       throw invalid("Stop or finish the active task before starting a new Slack conversation.");
     }
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const created = await this.#sessionHost.createServiceSession({
       operationId: `messaging-new-session-${interactionId}`,
       serviceKind: "messaging",
@@ -4561,11 +4588,11 @@ export class MessagingManager {
     if (conversation.partnerId !== undefined || (connection.channel !== "telegram" && connection.channel !== "discord")) {
       throw invalid("The original message task is no longer available.");
     }
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const assertLane = () => {
       assertOwner();
       const current = this.#store.getMessagingConversation(conversation.id);
-      const currentRoute = this.#store.resolveMessagingRoute(connection.id);
+      const currentRoute = this.#store.resolveMessagingRoute(connection.id, conversation);
       if (current.revision !== conversation.revision || current.status === "retired" || current.sessionId !== previousId
         || this.#partnerRuntime?.binding(connection.id).partnerId !== undefined
         || currentRoute.scopeKey !== route.scopeKey || currentRoute.revision !== route.revision) {
@@ -4754,11 +4781,11 @@ export class MessagingManager {
       || this.#store.listInteractions({ sessionId: conversation.sessionId, status: "open", limit: 1 }).length > 0) {
       throw invalid("Stop or finish the active task before starting a new WeChat conversation.");
     }
-    const route = this.#store.resolveMessagingRoute(connection.id);
+    const route = this.#store.resolveMessagingRoute(connection.id, conversation);
     const assertLane = () => {
       scope.assertCurrent();
       const current = this.#store.getMessagingConversation(conversation.id);
-      const currentRoute = this.#store.resolveMessagingRoute(connection.id);
+      const currentRoute = this.#store.resolveMessagingRoute(connection.id, conversation);
       if (current.revision !== conversation.revision || current.status !== "active" || current.sessionId !== conversation.sessionId
         || current.partnerId !== undefined || this.#partnerRuntime?.binding(connection.id).partnerId !== undefined
         || currentRoute.scopeKey !== route.scopeKey || currentRoute.revision !== route.revision) {
@@ -4845,6 +4872,36 @@ export class MessagingManager {
   ): Promise<void> {
     const conversation = card ? this.#store.getMessagingConversation(card.conversationId)
       : this.#ensureConversation(connection, event.address, event.occurredAt);
+    const personalGroup = !card && chatSettingsChannel(connection.channel) && conversation.conversationKind !== "direct"
+      && !conversation.partnerId && !this.#partnerRuntime?.binding(connection.id).partnerId;
+    const owner = event.speaker.isOwner && event.speaker.providerUserId === connection.ownerProviderUserId;
+    const member = personalGroup && !owner;
+    const chat = personalGroup ? this.#store.getMessagingChatSettings(conversation) : undefined;
+    const memberAllowed = () => {
+      if (!member) return true;
+      if (event.speaker.isBot || event.speaker.isOwner || !connection.ownerProviderUserId
+        || this.#partnerRuntime?.binding(connection.id).partnerId) return false;
+      const live = this.#store.getMessagingConversation(conversation.id);
+      if (live.channelGeneration !== connection.generation || live.status === "retired" || live.partnerId) return false;
+      const settings = this.#store.getMessagingChatSettings(live);
+      const allowed = settings.overrides.members ?? (connection.channel === "telegram" ||
+        connection.channel === "dingtalk" && (decodeDingTalkConnection(connection).groupActivation[live.providerConversationId] ?? "disabled") !== "disabled");
+      if (!allowed || settings.membersPaused || settings.revision !== chat?.revision || this.#store.messagingMemberQueueFull(live.id)) return false;
+      // Check the actual session first. A changed default never grants a guest
+      // authority over an existing session that cannot enforce ask per turn.
+      const selected = live.sessionId ? this.#store.getSession(live.sessionId).descriptor
+        : this.#store.resolveMessagingRoute(connection.id, live);
+      const permissionMode = !live.sessionId && (connection.channel === "feishu" || connection.channel === "lark")
+        ? settings.overrides.permissionMode ?? decodeFeishuConnection(connection).groupPermissionMode : selected.permissionMode;
+      if (permissionMode === "ask") return true;
+      const capabilities = this.#store.getBackend(selected.backendId).descriptor.capabilities;
+      const modes = capabilities.get("permission.modes");
+      return capabilities.get("permission.change")?.supported === true && modes?.supported === true && modes.options?.includes("ask") === true;
+    };
+    if (!memberAllowed()) {
+      await acknowledge?.();
+      return;
+    }
     if (connection.channel === "imessage") {
       const previous = this.#store.findMessagingInboundRequestByProviderId({
         connectionId: connection.id, channelGeneration: connection.generation, providerRequestId: event.providerRequestIds[0]!
@@ -4982,6 +5039,7 @@ export class MessagingManager {
     };
     const onAdmitted: NonNullable<EnqueueServiceInput["onAdmitted"]> = (store, admitted) => {
       if (topic) quote?.assertCurrent();
+      if (!memberAllowed()) throw invalid("Messaging group access changed.");
       card?.admitted();
       let admittedRequest = store.getMessagingInboundRequest(request.id);
       for (const { index, artifactId } of quote?.staged ?? []) {
@@ -5005,6 +5063,18 @@ export class MessagingManager {
       // request-to-Queue binding, before a delayed first provider event.
       const handled = store.findInboxHandling(admitted.sessionId);
       if (handled?.messagingBinding) store.reopenHandledInboxTask(admitted.sessionId, handled.handledAt);
+      if (personalGroup && !activeConversation.partnerId && store.noteMessagingChatSpeaker(activeConversation, owner)) {
+        const payload = {
+          format: 1, address: addressFor(connection, activeConversation),
+          text: "Group member requests are paused. The owner can send a message or resume in chat settings.\n群成员请求已暂停，所有者可发言或在会话设置中恢复。",
+          replyToMessageId: event.messageId,
+          ...(connection.channel === "wecom" ? { callbackMessageId: event.messageId } : {})
+        };
+        store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
+          conversationId: activeConversation.id, dedupeKey: `request:${request.id}:member-pause`, kind: "notice",
+          partIndex: 0, partCount: 1, payloadHash: operationBodyHash(payload), payload,
+          availableAt: this.#now(), createdAt: this.#now() });
+      }
       if (connection.channel === "wechat" && !admittedRequest.protectedContent) rememberWeChatQuestion(store, request.id, event.text);
       if (connection.channel === "telegram" && groupHistory.messageIds.length > 0) {
         groupHistory.selections = this.#rememberTelegramHistorySelection(connection, request.id, event,
@@ -5077,6 +5147,15 @@ export class MessagingManager {
           await this.#sessionHost.prepareMessagingWorktree(task.id, assertLane, signal);
         } else if (task.worktree.state !== "active") throw invalid("The original task checkout cannot be restored.");
         assertLane();
+      }
+      if (!memberAllowed()) {
+        quote?.release();
+        const live = this.#store.getMessagingInboundRequest(request.id);
+        if (live.status === "preparing") this.#store.updateMessagingInboundRequestStatus({
+          requestId: live.id, expectedRevision: live.revision, status: "cancelled", updatedAt: this.#now()
+        });
+        await acknowledge?.();
+        return;
       }
       quote?.assertCurrent();
       artifacts.push(...(quote?.staged.map(({ artifactId }) => this.#store.getArtifact(artifactId).blob) ?? []));
@@ -5402,19 +5481,25 @@ export class MessagingManager {
     if (partnerConversation) return partnerConversation;
     if (conversation.partnerId) throw invalid('The original Partner channel binding is no longer available.');
     if (conversation.status === "active" && conversation.sessionId !== undefined) return conversation;
-    const route = this.#store.resolveMessagingRoute(conversation.connectionId);
+    const route = this.#store.resolveMessagingRoute(conversation.connectionId, conversation);
     const connection = this.#store.getMessagingConnection(conversation.connectionId);
     const permissionMode = conversation.conversationKind !== "direct"
       && (connection.channel === "feishu" || connection.channel === "lark")
-      ? decodeFeishuConnection(connection).groupPermissionMode
+      ? this.#store.getMessagingChatSettings(conversation).overrides.permissionMode ?? decodeFeishuConnection(connection).groupPermissionMode
       : route.permissionMode;
     const channelName = channelDisplayName(connection.channel);
     const title = conversation.conversationKind === "direct"
       ? `${channelName} · ${event.speaker.displayName}`
       : `${channelName} group · ${conversation.providerConversationId}`;
     const execution = await this.#sessionHost.createServiceSession({
-      operationId: `messaging-session-${conversation.id}`,
+      operationId: `messaging-session-${conversation.id}-${route.revision}`,
       serviceKind: "messaging",
+      assertServiceScope: () => {
+        const current = this.#store.getMessagingConversation(conversation.id);
+        const live = this.#store.resolveMessagingRoute(current.connectionId, current);
+        if (current.revision !== conversation.revision || live.scopeKey !== route.scopeKey || live.revision !== route.revision
+          || this.#partnerRuntime?.binding(current.connectionId).partnerId) throw invalid("Messaging chat or route changed.");
+      },
       targetId: route.targetId,
       title: title.slice(0, 200),
       providerId: route.providerId,
@@ -5435,6 +5520,7 @@ export class MessagingManager {
       sessionId: session.descriptor.id,
       expectedSessionGeneration: session.descriptor.binding.generation,
       routeScopeKey: route.scopeKey,
+      expectedRouteRevision: route.revision,
       expectedPermissionMode: permissionMode,
       updatedAt: this.#now()
     });
@@ -5806,6 +5892,8 @@ export class MessagingManager {
       const configuration = decodeWeComConnection(connection);
       return this.#createWeComTransport({
         botId: configuration.botId,
+        allowGroupMembers: chatId => !this.#partnerRuntime?.binding(connection.id).partnerId
+          && this.#store.messagingGroupMembersEnabled(connection.id, connection.generation, chatId),
         botSecret: token,
         connectionId: connection.id,
         generation: connection.generation,
@@ -5830,6 +5918,8 @@ export class MessagingManager {
     const configuration = decodeFeishuConnection(connection);
     return this.#createFeishuTransport({
       appId: configuration.appId,
+      allowGroupMembers: chatId => !this.#partnerRuntime?.binding(connection.id).partnerId
+        && this.#store.messagingGroupMembersEnabled(connection.id, connection.generation, chatId),
       appSecret: token,
       service: connection.channel,
       connectionId: connection.id,
@@ -8671,6 +8761,10 @@ function isSupportedMessagingChannel(value: string): value is SupportedMessaging
 function requiredSupportedMessagingChannel(value: string): SupportedMessagingChannel {
   if (!isSupportedMessagingChannel(value)) throw unavailableChannel();
   return value;
+}
+
+function chatSettingsChannel(channel: string): boolean {
+  return ["telegram", "discord", "dingtalk", "wecom", "feishu", "lark"].includes(channel);
 }
 
 function channelDisplayName(value: string): string {

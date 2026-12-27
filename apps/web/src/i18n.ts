@@ -7734,6 +7734,20 @@ const en = {
   ,"messaging.connectionChanged": "The Messaging connection changed. Review the refreshed settings and try again."
   ,"messaging.defaultRoute": "Default route"
   ,"messaging.connectionRoute": "Connection route"
+  ,"messaging.chatSettings": "Chat settings"
+  ,"messaging.chatScope": "Chat"
+  ,"messaging.chatHelp": "Topics in a chat share these settings. Project, model and permission changes apply to new tasks."
+  ,"messaging.chatDirect": "Direct"
+  ,"messaging.chatGroup": "Group"
+  ,"messaging.chatChannel": "Channel"
+  ,"messaging.chatMembers": "Member requests"
+  ,"messaging.chatLimit": "Consecutive member requests"
+  ,"messaging.chatUnlimited": "Unlimited"
+  ,"messaging.chatLimitHelp": "Member requests always require approval for sensitive actions. Up to five can wait in the queue. An owner message resets the count."
+  ,"messaging.chatPaused": "Member requests paused"
+  ,"messaging.chatResume": "Resume member requests on save"
+  ,"messaging.chatReset": "Restore inherited settings"
+  ,"messaging.chatChanged": "This chat or its route changed. Reopen chat settings before saving."
   ,"messaging.routeBody": "Choose the workspace, model, and execution policy used only when a new conversation creates its task."
   ,"messaging.routeNewOnly": "Route changes affect new conversations only; existing Messaging tasks keep their original execution binding."
   ,"messaging.setRoute": "Set route"
@@ -13547,6 +13561,20 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.connectionChanged": "消息连接已发生变化。请检查刷新的设置后重试。",
     "messaging.defaultRoute": "默认路由",
     "messaging.connectionRoute": "连接路由",
+    "messaging.chatSettings": "会话设置",
+    "messaging.chatScope": "会话",
+    "messaging.chatHelp": "同一会话的话题共用设置。项目、模型和权限变更对新任务生效。",
+    "messaging.chatDirect": "私聊",
+    "messaging.chatGroup": "群聊",
+    "messaging.chatChannel": "频道",
+    "messaging.chatMembers": "成员发言",
+    "messaging.chatLimit": "连续成员请求上限",
+    "messaging.chatUnlimited": "不限",
+    "messaging.chatLimitHelp": "成员请求中的敏感操作始终需要审批。最多可排队五条，所有者发言后重新计数。",
+    "messaging.chatPaused": "成员发言已暂停",
+    "messaging.chatResume": "保存时恢复成员发言",
+    "messaging.chatReset": "恢复继承设置",
+    "messaging.chatChanged": "会话或路由已变化，请重新打开会话设置再保存。",
     "messaging.routeBody": "选择新会话创建任务时使用的工作区、模型和执行策略。",
     "messaging.routeNewOnly": "路由修改只影响新会话；现有消息任务保留原来的执行绑定。",
     "messaging.setRoute": "设置路由",

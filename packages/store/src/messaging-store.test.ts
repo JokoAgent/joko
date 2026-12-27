@@ -22,6 +22,117 @@ afterEach(() => {
 });
 
 describe("OperationalStore messaging", () => {
+  it("counts exactly five waiting member requests without consuming an owner slot", () => {
+    const { store, sessionId, connectionId, generation, conversationId } = createActiveFixture({ kind: "group" });
+    for (let i = 0; i <= 5; ++i) {
+      const suffix = `chat-queue-${i}`;
+      const { request } = store.createMessagingInboundRequest({ connectionId, expectedChannelGeneration: generation,
+        conversationId, providerRequestIds: [`provider-${i}`], bodyHash: operationBodyHash({ text: suffix }),
+        protectedContent: false, occurredAt: 20 + i, receivedAt: 20 + i });
+      seedQueueLineage(store, sessionId, suffix, suffix, 20 + i, i !== 0);
+      store.bindMessagingInboundAdmission({ requestId: request.id, expectedRevision: request.revision, conversationId,
+        operationId: `operation-${suffix}`, runId: `run-${suffix}`, attemptId: `attempt-${suffix}`,
+        queueItemId: `queue-${suffix}`, updatedAt: 20 + i });
+      expect(store.messagingMemberQueueFull(conversationId)).toBe(i === 5);
+      expect(store.messagingMemberQueueFull("another-chat")).toBe(false);
+    }
+  });
+
+  it.each([undefined, 0, 30, 50, 100])("pauses group members at the inclusive limit %s and resumes only on owner speech or explicit reset", memberLimit => {
+    const f = createActiveFixture({ kind: "group" });
+    const { connectionId, generation, conversationId } = f;
+    const chat = f.store.getMessagingConversation(conversationId);
+    const draft = { connectionId, conversationId, expectedGeneration: generation,
+      expectedRouteRevision: f.store.getMessagingRoute("global").revision, overrides: { fastMode: false, members: true, memberLimit } };
+    const initial = f.store.putMessagingChatSettings(draft);
+    const enabled = () => f.store.messagingGroupMembersEnabled(connectionId, generation, chat.providerConversationId);
+    expect(enabled()).toBe(true);
+    expect(f.store.messagingGroupMembersEnabled(connectionId, generation + 1, chat.providerConversationId)).toBe(false);
+    expect(f.store.messagingGroupMembersEnabled(connectionId, generation, "-199")).toBe(false);
+    if (memberLimit === 0) {
+      for (let i = 0; i < 101; ++i) expect(f.store.noteMessagingChatSpeaker(chat, false)).toBe(false);
+      expect(f.store.getMessagingChatSettings(chat)).toEqual(initial);
+      return;
+    }
+    const count = memberLimit ?? 10;
+    for (let i = 1; i < count; ++i) expect(f.store.noteMessagingChatSpeaker(chat, false)).toBe(false);
+    expect(f.store.noteMessagingChatSpeaker(chat, true)).toBe(false);
+    for (let i = 1; i < count; ++i) expect(f.store.noteMessagingChatSpeaker(chat, false)).toBe(false);
+    expect(f.store.getMessagingChatSettings(chat).revision).toBe(initial.revision);
+    expect(f.store.noteMessagingChatSpeaker(chat, false)).toBe(true);
+    f.reopen();
+    expect(enabled()).toBe(false);
+    expect(() => f.store.noteMessagingChatSpeaker(chat, false)).toThrow(/paused/);
+    expect(() => f.store.putMessagingChatSettings({ ...draft, expectedRevision: initial.revision, resumeMembers: true })).toThrow();
+    f.store.noteMessagingChatSpeaker(chat, true);
+    expect(enabled()).toBe(true);
+    for (let i = 0; i < count; ++i) f.store.noteMessagingChatSpeaker(chat, false);
+    const paused = f.store.getMessagingChatSettings(chat);
+    const edited = f.store.putMessagingChatSettings({ ...draft, expectedRevision: paused.revision,
+      overrides: { ...draft.overrides, planMode: true } });
+    expect(edited.membersPaused).toBe(true);
+    expect(f.store.putMessagingChatSettings({ ...draft, expectedRevision: edited.revision, resumeMembers: true }).membersPaused).toBe(false);
+  });
+
+  it("shares chat overrides across topics, fences stale edits and preserves the bound task", () => {
+    const f = createActiveFixture({ kind: "group" });
+    const { connectionId, generation, conversationId } = f;
+    const original = f.store.getMessagingConversation(conversationId);
+    const topic = (id: string, chat: string) => f.store.ensureMessagingConversation({
+      id, connectionId, expectedChannelGeneration: generation, providerConversationId: chat,
+      providerThreadId: id, conversationKind: "group", observedAt: 17
+    });
+    const sibling = topic("second", "-100"), other = topic("third", "-101");
+    f.store.upsertTarget({ id: "target-2", backendId: "backend-1", displayName: "Other",
+      workspaceRoot: "D:/other", trusted: true, managed: false });
+    const expectedRouteRevision = f.store.resolveMessagingRoute(connectionId).revision;
+    const draft = { connectionId, conversationId, expectedGeneration: generation, expectedRouteRevision,
+      overrides: { targetId: "target-2", providerId: "p", modelId: "m", effort: "high", fastMode: "ultrafast" as const,
+        permissionMode: "acceptEdits" as const, planMode: true, members: true, memberLimit: 30 } };
+    const saved = f.store.putMessagingChatSettings(draft);
+    expect(() => f.store.putMessagingChatSettings({ ...draft, conversationId: sibling.id })).toThrow();
+    expect(() => f.store.putMessagingChatSettings({ ...draft, expectedGeneration: generation + 1 })).toThrow(StaleGenerationError);
+    expect(() => f.store.putMessagingChatSettings({ ...draft, conversationId: other.id,
+      overrides: { fastMode: false, memberLimit: 1 } })).toThrow(/member policy/);
+    f.reopen();
+    expect(f.store.getMessagingChatSettings(sibling)).toEqual({ ...saved, conversationId: sibling.id });
+    expect(f.store.resolveMessagingRoute(connectionId, sibling)).toMatchObject({
+      targetId: "target-2", modelId: "m", providerId: "p", effort: "high", fastMode: "ultrafast",
+      permissionMode: "acceptEdits", planMode: true, revision: saved.revision
+    });
+    expect(f.store.getMessagingConversation(original.id)).toEqual(original);
+    expect(f.store.resolveMessagingRoute(connectionId, other)).toEqual(f.store.getMessagingRoute("global"));
+    const base = f.store.putMessagingRoute({ connectionId, targetId: "target-1", providerId: "new", modelId: "model",
+      fastMode: true, permissionMode: "ask", planMode: false });
+    expect(() => f.store.putMessagingChatSettings({ ...draft, expectedRevision: saved.revision })).toThrow();
+    const reset = f.store.putMessagingChatSettings({ ...draft, expectedRouteRevision: base.revision,
+      expectedRevision: saved.revision, overrides: { fastMode: false } });
+    expect(f.store.resolveMessagingRoute(connectionId, sibling)).toEqual({ ...base, revision: reset.revision });
+    const current = f.store.getMessagingConnection(connectionId);
+    const changed = f.store.replaceMessagingConfiguration({ connectionId, expectedRevision: current.revision,
+      expectedGeneration: generation, configuration: {}, ownerProviderUserId: "99" });
+    expect(f.store.getMessagingChatSettings(f.store.getMessagingConversation(sibling.id)).revision).toBeUndefined();
+    expect(() => f.store.resolveMessagingRoute(connectionId, sibling)).toThrow(/no longer current/);
+    const fresh = f.store.putMessagingChatSettings({ ...draft, expectedGeneration: changed.generation,
+      expectedRouteRevision: base.revision });
+    expect(fresh.overrides).toEqual(draft.overrides);
+    f.store.replaceMessagingCredential({ connectionId, expectedGeneration: changed.generation, expectedRevision: changed.revision,
+      credentialReferenceId: "second-ref", credentialGeneration: "2".repeat(64), enable: true });
+    expect(f.store.getMessagingChatSettings(sibling).revision).toBeUndefined();
+    expect(() => f.store.putMessagingChatSettings({ ...draft, expectedGeneration: changed.generation + 1 })).toThrow(/current/);
+  });
+
+  it("does not grant member access on a direct chat or accept a foreign chat id", () => {
+    const f = createActiveFixture();
+    const expectedRouteRevision = f.store.getMessagingRoute("global").revision;
+    const input = { connectionId: f.connectionId, conversationId: f.conversationId,
+      expectedGeneration: f.generation, expectedRouteRevision, overrides: { members: true, fastMode: false } };
+    expect(() => f.store.putMessagingChatSettings(input)).toThrow(/member policy/);
+    const other = f.store.createMessagingConnection({ id: "other", channel: "telegram", configuration: {} });
+    expect(() => f.store.putMessagingChatSettings({ ...input, connectionId: other.id,
+      expectedGeneration: other.generation, overrides: { fastMode: false } })).toThrow(/current/);
+  });
+
   it("paginates inbound requests with equal timestamps without losing earlier rows", () => {
     const fixture = createActiveFixture();
     for (const id of ["request-a", "request-c", "request-b"]) {
@@ -1499,7 +1610,8 @@ function seedQueueLineage(
   sessionId: string,
   suffix: string,
   text: string,
-  at: number
+  at: number,
+  member = false
 ): void {
   const operationId = `operation-${suffix}`;
   const runId = `run-${suffix}`;
@@ -1524,6 +1636,7 @@ function seedQueueLineage(
     disposition: "prompt",
     body,
     bodyHash: operationBodyHash(body),
+    ...(member ? { executionOverrides: { permissionMode: "ask" as const } } : {}),
     createdAt: at
   });
 }

@@ -6547,6 +6547,7 @@ export function useAppController(): AppController {
     ),
     testMessagingConnection: (connectionId, signal) => gateway().testMessagingConnection(connectionId, signal),
     putMessagingRoute: (draft, signal) => gateway().putMessagingRoute(draft, signal),
+    putMessagingChatSettings: (draft, signal) => gateway().putMessagingChatSettings(draft, signal),
     ...remoteHostApi,
     ...mcpApi,
     updatePiSettings: (backendId, patch) => gateway().updatePiSettings(backendId, patch),

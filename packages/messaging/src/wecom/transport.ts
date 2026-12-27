@@ -38,6 +38,7 @@ export interface WeComTransportOptions {
   readonly botId: string;
   readonly botSecret: string;
   readonly ownerUserId: string | null;
+  readonly allowGroupMembers?: (chatId: string) => boolean;
   readonly initialCursor?: string | null;
   readonly maximumMessageAgeMs?: number;
   readonly handshakeTimeoutMs?: number;
@@ -61,10 +62,12 @@ export class WeComTransport {
   readonly #media = new Map<string, WeComTransientMediaCoordinate>();
   readonly #downloads = new AbortController();
   #ownerUserId: string | null;
+  readonly #allowGroupMembers: WeComTransportOptions["allowGroupMembers"];
   #probed = false;
   #closed = false;
 
   constructor(options: WeComTransportOptions) {
+    this.#allowGroupMembers = options.allowGroupMembers;
     this.connectionId = requiredWeComIdentifier(options.connectionId, "connection", 256);
     this.generation = requiredGeneration(options.generation);
     this.#botId = requiredWeComIdentifier(options.botId, "bot", 512);
@@ -99,6 +102,7 @@ export class WeComTransport {
       connectionId: this.connectionId,
       botId: this.#botId,
       ownerUserId: this.#ownerUserId,
+      allowGroupMembers: this.#allowGroupMembers,
       now: this.#now,
       ...(this.#maximumMessageAgeMs === undefined ? {} : { maximumMessageAgeMs: this.#maximumMessageAgeMs })
     });

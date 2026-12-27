@@ -3284,7 +3284,32 @@ CREATE INDEX operations_task_list_creation_idx
   ON operations(json_extract(response_json, '$.sessionId'), created_at, id)
   WHERE ${TASK_LIST_CREATION_RECEIPTS};
 `;
-export const BASELINE_SCHEMA = schemaBeforeTaskListOrigins + taskListOriginSchema;
+const schemaBeforeChatSettings = schemaBeforeTaskListOrigins + taskListOriginSchema;
+const messagingChatSettingsSchema = `
+CREATE TABLE messaging_chat_settings (
+  connection_id TEXT NOT NULL REFERENCES messaging_channels(id) ON DELETE CASCADE,
+  conversation_kind TEXT NOT NULL CHECK (conversation_kind IN ('direct', 'group', 'channel')),
+  provider_conversation_id TEXT NOT NULL CHECK (length(provider_conversation_id) BETWEEN 1 AND 512),
+  target_id TEXT REFERENCES targets(id) ON DELETE RESTRICT,
+  provider_id TEXT,
+  model_id TEXT,
+  effort TEXT,
+  fast_mode INTEGER NOT NULL CHECK (fast_mode IN (0, 1, 2)),
+  permission_mode TEXT CHECK (permission_mode IN ('ask', 'acceptEdits', 'auto', 'bypassPermissions')),
+  plan_mode INTEGER CHECK (plan_mode IN (0, 1)),
+  members INTEGER CHECK (members IN (0, 1)),
+  member_limit INTEGER CHECK (member_limit IN (0, 10, 30, 50, 100)),
+  members_paused INTEGER NOT NULL CHECK (members_paused IN (0, 1)),
+  member_streak INTEGER NOT NULL CHECK (member_streak BETWEEN 0 AND 100),
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  PRIMARY KEY (connection_id, conversation_kind, provider_conversation_id),
+  CHECK ((provider_id IS NULL) = (model_id IS NULL)),
+  CHECK (model_id IS NOT NULL OR (effort IS NULL AND fast_mode = 0)),
+  CHECK (conversation_kind <> 'direct' OR
+    (members IS NULL AND member_limit IS NULL AND members_paused = 0 AND member_streak = 0))
+) STRICT;
+`;
+export const BASELINE_SCHEMA = schemaBeforeChatSettings + messagingChatSettingsSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3299,7 +3324,8 @@ export const additiveSchemaBaselines = Object.freeze({
   beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup),
   beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles),
   beforeWorktreeReservations: baselineId(schemaBeforeReservations),
-  beforeTaskListOrigins: baselineId(schemaBeforeTaskListOrigins)
+  beforeTaskListOrigins: baselineId(schemaBeforeTaskListOrigins),
+  beforeChatSettings: baselineId(schemaBeforeChatSettings)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3427,7 +3453,8 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
     const previous = row?.["baseline_id"];
-    const hasReservations = previous === additiveSchemaBaselines.beforeTaskListOrigins;
+    const hasTaskOrigins = previous === additiveSchemaBaselines.beforeChatSettings;
+    const hasReservations = hasTaskOrigins || previous === additiveSchemaBaselines.beforeTaskListOrigins;
     const hasProfiles = hasReservations || previous === additiveSchemaBaselines.beforeWorktreeReservations;
     const hasSessionLookup = hasProfiles || previous === additiveSchemaBaselines.beforeSparseProfiles;
     const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts
@@ -3443,7 +3470,8 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
       database.exec("BEGIN IMMEDIATE");
       try {
         database.exec(upgrade + (hasSessionLookup ? "" : sessionCreationLookupSchema)
-          + (hasProfiles ? "" : worktreeSparseProfilesSchema) + (hasReservations ? "" : worktreeReservationSchema) + taskListOriginSchema);
+          + (hasProfiles ? "" : worktreeSparseProfilesSchema) + (hasReservations ? "" : worktreeReservationSchema)
+          + (hasTaskOrigins ? "" : taskListOriginSchema) + messagingChatSettingsSchema);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");

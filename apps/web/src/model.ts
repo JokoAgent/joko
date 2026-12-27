@@ -5620,7 +5620,38 @@ export interface MessagingRouteDraftView {
   readonly planMode: boolean;
 }
 
+export interface MessagingChatOverridesView {
+  readonly targetId?: string;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly effort?: string;
+  readonly fastMode: boolean | "ultrafast";
+  readonly permissionMode?: PermissionMode;
+  readonly planMode?: boolean;
+  readonly members?: boolean;
+  readonly memberLimit?: number;
+}
+
+export interface MessagingChatView {
+  readonly connectionId: string;
+  readonly conversationId: string;
+  readonly channelGeneration: bigint;
+  readonly providerConversationId: string;
+  readonly kind: "direct" | "group" | "channel";
+  readonly overrides: MessagingChatOverridesView;
+  readonly membersPaused: boolean;
+  readonly revision?: bigint;
+}
+
+export interface MessagingChatDraftView {
+  readonly original: MessagingChatView;
+  readonly expectedRouteRevision?: bigint;
+  readonly overrides: MessagingChatOverridesView;
+  readonly resumeMembers: boolean;
+}
+
 export interface MessagingSettingsView {
+  readonly chats?: readonly MessagingChatView[];
   readonly connections: readonly MessagingConnectionView[];
   readonly routes: readonly MessagingRouteView[];
   readonly channels: readonly {
@@ -7657,6 +7688,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     ownerAddress: string, configuration: IMessageMessagingConfigurationView, signal?: AbortSignal): Promise<MessagingConnectionView>;
   testMessagingConnection(connectionId: string, signal?: AbortSignal): Promise<MessagingConnectionTestResultView>;
   putMessagingRoute(draft: MessagingRouteDraftView, signal?: AbortSignal): Promise<MessagingRouteView>;
+  putMessagingChatSettings(draft: MessagingChatDraftView, signal?: AbortSignal): Promise<MessagingChatView>;
   getPartnerDirectory(signal?: AbortSignal): Promise<PartnerDirectoryView>;
   listPartners(lifecycle?: PartnerLifecycleView, signal?: AbortSignal): Promise<PartnerListView>;
   partnerRoutineApi(partnerId: string, ownerKey: string): import("@joko/contracts").PartnerRoutineApi;

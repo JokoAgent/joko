@@ -230,6 +230,8 @@ import type {
   MessagingNotificationOriginRecord,
   MessagingNotificationReplyRecord,
   MessagingRouteRecord,
+  MessagingChatSettingsRecord,
+  PutMessagingChatSettingsInput,
   MessageEmbeddingJob,
   MessageEmbeddingStatus,
   MergeCollaborationDispatchesInput,
@@ -6628,6 +6630,9 @@ export class OperationalStore {
         : input.ownerProviderUserId === null
           ? null
           : messagingIdentity(input.ownerProviderUserId, "owner user ID", 512);
+      if (owner !== (current.ownerProviderUserId ?? null)) {
+        this.database.prepare("DELETE FROM messaging_chat_settings WHERE connection_id = ?").run(current.id);
+      }
       const at = Math.max(current.createdAt, messagingTimestamp(
         input.updatedAt ?? this.now(),
         "connection configuration time"
@@ -6858,13 +6863,161 @@ export class OperationalStore {
     return route;
   }
 
-  resolveMessagingRoute(connectionId: string): MessagingRouteRecord {
-    this.getMessagingConnection(connectionId);
-    const scoped = this.findMessagingRoute(`connection:${connectionId}`);
-    if (scoped !== undefined) return scoped;
-    const global = this.findMessagingRoute("global");
-    if (global === undefined) throw new StoreError("A Messaging route has not been configured.");
-    return global;
+  resolveMessagingRoute(connectionId: string, conversation?: MessagingConversationRecord): MessagingRouteRecord {
+    const connection = this.getMessagingConnection(connectionId);
+    const base = this.findMessagingRoute(`connection:${connectionId}`) ?? this.findMessagingRoute("global");
+    if (!base) throw new StoreError("A Messaging route has not been configured.");
+    if (!conversation) return base;
+    if (conversation.connectionId !== connectionId || conversation.channelGeneration !== connection.generation
+      || conversation.status === "retired") throw new StoreError("Messaging chat is no longer current.");
+    if (conversation.partnerId) return base;
+    const settings = this.getMessagingChatSettings(conversation);
+    if (settings.revision === undefined) return base;
+    const patch = settings.overrides;
+    const target = patch.targetId ? this.getTarget(patch.targetId).descriptor : undefined;
+    const changeModel = patch.modelId !== undefined || (target && target.backendId !== base.backendId);
+    return {
+      ...base,
+      targetId: target?.id ?? base.targetId,
+      backendId: target?.backendId ?? base.backendId,
+      ...(changeModel ? {
+        providerId: patch.providerId, modelId: patch.modelId, effort: patch.effort, fastMode: patch.fastMode
+      } : {}),
+      permissionMode: patch.permissionMode ?? base.permissionMode,
+      planMode: patch.planMode ?? base.planMode,
+      revision: settings.revision > base.revision ? settings.revision : base.revision
+    };
+  }
+
+  getMessagingChatSettings(conversation: MessagingConversationRecord): MessagingChatSettingsRecord {
+    this.assertOpen();
+    const { id, connectionId, channelGeneration, conversationKind, providerConversationId } = conversation;
+    const row = this.database.prepare(`
+      SELECT * FROM messaging_chat_settings
+      WHERE connection_id = ? AND conversation_kind = ? AND provider_conversation_id = ?
+    `).get(connectionId, conversationKind, providerConversationId) as Row | undefined;
+    const identity = { conversationId: id, connectionId, channelGeneration, conversationKind, providerConversationId };
+    if (!row) return { ...identity, overrides: { fastMode: false }, membersPaused: false, memberStreak: 0 };
+    return {
+      ...identity,
+      overrides: {
+        ...optionalString("targetId", row["target_id"]),
+        ...optionalString("providerId", row["provider_id"]),
+        ...optionalString("modelId", row["model_id"]),
+        ...optionalString("effort", row["effort"]),
+        fastMode: speedValue(row["fast_mode"]),
+        ...(row["permission_mode"] === null ? {} : {
+          permissionMode: enumValue(row["permission_mode"], ["ask", "acceptEdits", "auto", "bypassPermissions"] as const)
+        }),
+        ...(row["plan_mode"] === null ? {} : { planMode: booleanValue(row["plan_mode"]) }),
+        ...(row["members"] === null ? {} : { members: booleanValue(row["members"]) }),
+        ...(row["member_limit"] === null ? {} : { memberLimit: numberValue(row["member_limit"]) })
+      },
+      membersPaused: booleanValue(row["members_paused"]),
+      memberStreak: numberValue(row["member_streak"]),
+      revision: toBigInt(row["revision"])
+    };
+  }
+
+  putMessagingChatSettings(input: PutMessagingChatSettingsInput): MessagingChatSettingsRecord {
+    return this.write(() => {
+      const connection = this.getMessagingConnection(input.connectionId);
+      assertMessagingGeneration(connection, input.expectedGeneration);
+      const conversation = this.getMessagingConversation(input.conversationId);
+      if (!["telegram", "discord", "feishu", "lark", "dingtalk", "wecom"].includes(connection.channel)
+        || conversation.connectionId !== connection.id || conversation.channelGeneration !== connection.generation
+        || conversation.status === "retired" || conversation.partnerId !== undefined) {
+        throw new StoreError("Messaging chat settings require a current personal conversation.");
+      }
+      const current = this.getMessagingChatSettings(conversation);
+      if (current.revision !== input.expectedRevision) {
+        throw new RevisionConflictError("Messaging chat", conversation.id, input.expectedRevision ?? 0n, current.revision ?? 0n);
+      }
+      const base = this.findMessagingRoute(`connection:${connection.id}`) ?? this.findMessagingRoute("global");
+      if (input.expectedRouteRevision !== base?.revision) {
+        throw new RevisionConflictError("Messaging route", connection.id, input.expectedRouteRevision ?? 0n, base?.revision ?? 0n);
+      }
+      const o = input.overrides;
+      if (o.targetId !== undefined) this.getTarget(o.targetId);
+      if (o.modelId === undefined && (o.effort !== undefined || o.fastMode !== false)) {
+        throw new StoreError("Chat effort and speed require an explicit model.");
+      }
+      const model = normalizeMessagingRoute({
+        ...o, permissionMode: o.permissionMode ?? "ask", planMode: o.planMode ?? false
+      });
+      if (conversation.conversationKind === "direct" && (o.members !== undefined || o.memberLimit !== undefined || input.resumeMembers)
+        || o.memberLimit !== undefined && ![0, 10, 30, 50, 100].includes(o.memberLimit)) {
+        throw new StoreError("Invalid messaging group member policy.");
+      }
+      const reset = input.resumeMembers || o.members !== current.overrides.members || o.memberLimit !== current.overrides.memberLimit;
+      this.database.prepare(`
+        INSERT INTO messaging_chat_settings (
+          connection_id, conversation_kind, provider_conversation_id, target_id, provider_id, model_id,
+          effort, fast_mode, permission_mode, plan_mode, members, member_limit, members_paused, member_streak, revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(connection_id, conversation_kind, provider_conversation_id) DO UPDATE SET
+          target_id = excluded.target_id, provider_id = excluded.provider_id, model_id = excluded.model_id,
+          effort = excluded.effort, fast_mode = excluded.fast_mode, permission_mode = excluded.permission_mode,
+          plan_mode = excluded.plan_mode, members = excluded.members, member_limit = excluded.member_limit,
+          members_paused = excluded.members_paused, member_streak = excluded.member_streak, revision = excluded.revision
+      `).run(connection.id, conversation.conversationKind, conversation.providerConversationId,
+        o.targetId ?? null, model.providerId ?? null, model.modelId ?? null, model.effort ?? null, speedInt(model.fastMode),
+        o.permissionMode ?? null, o.planMode === undefined ? null : Number(o.planMode),
+        o.members === undefined ? null : Number(o.members), o.memberLimit ?? null,
+        !reset && current.membersPaused ? 1 : 0, reset ? 0 : current.memberStreak, asSqlInteger(this.requireActiveRevision()));
+      return this.getMessagingChatSettings(conversation);
+    });
+  }
+
+  // Used by transports whose default is owner-only. A new credential or
+  // owner clears these rows before any callback can reach a successor.
+  messagingGroupMembersEnabled(connectionId: string, generation: number, providerConversationId: string): boolean {
+    this.assertOpen();
+    return this.database.prepare(`
+      SELECT 1 FROM messaging_chat_settings s JOIN messaging_channels c ON c.id = s.connection_id
+      WHERE c.id = ? AND c.generation = ? AND c.enabled = 1 AND c.owner_provider_user_id IS NOT NULL
+        AND s.conversation_kind = 'group' AND s.provider_conversation_id = ?
+        AND s.members = 1 AND s.members_paused = 0
+    `).get(connectionId, generation, providerConversationId) !== undefined;
+  }
+
+  messagingMemberQueueFull(conversationId: string): boolean {
+    this.assertOpen();
+    // Personal group inputs from guests always carry a per-turn ask override.
+    // Owner prompts, other chats, and already dispatched turns do not count.
+    return this.database.prepare(`
+      SELECT 1 FROM messaging_inbound_requests r JOIN queue_items q ON q.id = r.queue_item_id
+      WHERE r.conversation_id = ? AND r.status = 'queued' AND q.state = 'accepted'
+        AND json_extract(q.execution_overrides_json, '$.permissionMode') = 'ask'
+      LIMIT 1 OFFSET 4
+    `).get(conversationId) !== undefined;
+  }
+
+  // Called within the same transaction that binds an inbound admission.
+  // Only a pause or resume changes the user-visible settings revision.
+  noteMessagingChatSpeaker(conversation: MessagingConversationRecord, owner: boolean): boolean {
+    return this.write(() => {
+      const current = this.getMessagingConversation(conversation.id);
+      if (current.conversationKind === "direct" || current.partnerId || current.status !== "active"
+        || current.channelGeneration !== conversation.channelGeneration || current.sessionId !== conversation.sessionId) {
+        throw new StoreError("Messaging member admission no longer belongs to this task.");
+      }
+      const { memberStreak, membersPaused, overrides } = this.getMessagingChatSettings(current);
+      const limit = overrides.memberLimit ?? 10;
+      if (!owner && (membersPaused || overrides.members === false)) throw new StoreError("Messaging group members are paused.");
+      if (owner ? !membersPaused && !memberStreak : limit === 0) return false;
+      const pause = !owner && memberStreak + 1 >= limit;
+      this.database.prepare(`
+        INSERT INTO messaging_chat_settings (
+          connection_id, conversation_kind, provider_conversation_id, fast_mode, member_streak, members_paused, revision
+        ) VALUES (?, ?, ?, 0, ?, ?, ?)
+        ON CONFLICT(connection_id, conversation_kind, provider_conversation_id) DO UPDATE SET
+          member_streak = excluded.member_streak, members_paused = excluded.members_paused,
+          revision = CASE WHEN members_paused <> excluded.members_paused THEN excluded.revision ELSE revision END
+      `).run(current.connectionId, current.conversationKind, current.providerConversationId,
+        owner || pause ? 0 : memberStreak + 1, Number(pause), asSqlInteger(this.requireActiveRevision()));
+      return pause;
+    });
   }
 
   ensureMessagingConversation(
@@ -7009,9 +7162,10 @@ export class OperationalStore {
       if (current.channelGeneration !== connection.generation) {
         throw new StaleGenerationError(current.channelGeneration, connection.generation);
       }
-      const route = this.getMessagingRoute(input.routeScopeKey);
-      if (route.connectionId !== undefined && route.connectionId !== current.connectionId) {
-        throw new StoreError("Messaging route belongs to another connection.");
+      const route = this.resolveMessagingRoute(current.connectionId, current);
+      if (route.scopeKey !== input.routeScopeKey
+        || input.expectedRouteRevision !== undefined && route.revision !== input.expectedRouteRevision) {
+        throw new StoreError("Messaging route changed before the session could be bound.");
       }
       const session = this.getSession(input.sessionId);
       if (session.descriptor.archived || session.descriptor.deletedAt !== undefined) {
@@ -7023,6 +7177,7 @@ export class OperationalStore {
       const expectedPermissionMode = input.expectedPermissionMode ?? route.permissionMode;
       if (
         expectedPermissionMode !== "ask" &&
+        expectedPermissionMode !== "acceptEdits" &&
         expectedPermissionMode !== "auto" &&
         expectedPermissionMode !== "bypassPermissions"
       ) {
@@ -7091,6 +7246,7 @@ export class OperationalStore {
 
   /** Binds a fresh task to the existing address and retains prior task history. */
   rebindMessagingConversationSession(input: {
+    readonly expectedRouteRevision?: bigint;
     readonly conversationId: string;
     readonly expectedRevision: bigint;
     readonly expectedChannelGeneration: number;
@@ -7127,9 +7283,10 @@ export class OperationalStore {
         || this.listInteractions({ sessionId: current.sessionId, status: "open", limit: 1 }).length > 0) {
         throw new StoreError("Messaging cannot start a new conversation while the prior task is active.");
       }
-      const route = this.getMessagingRoute(input.routeScopeKey);
-      if (route.connectionId !== undefined && route.connectionId !== current.connectionId) {
-        throw new StoreError("Messaging route belongs to another connection.");
+      const route = this.resolveMessagingRoute(current.connectionId, current);
+      if (route.scopeKey !== input.routeScopeKey
+        || input.expectedRouteRevision !== undefined && route.revision !== input.expectedRouteRevision) {
+        throw new StoreError("Messaging route changed before the session could be rebound.");
       }
       const session = this.getSession(input.sessionId);
       if (session.descriptor.archived || session.descriptor.deletedAt !== undefined
@@ -7485,6 +7642,7 @@ export class OperationalStore {
   }
 
   private retireMessagingConversationsForConnection(connectionId: string, at: number): void {
+    this.database.prepare("DELETE FROM messaging_chat_settings WHERE connection_id = ?").run(connectionId);
     this.database.prepare(`
       UPDATE messaging_conversations
       SET status = 'retired', retired_at = ?, updated_at = ?, revision = ?
@@ -7939,7 +8097,7 @@ export class OperationalStore {
       const status = messagingInboundRequestStatus(input.status);
       const permitted = current.status === "queued"
         ? ["completed", "failed", "cancelled", "dispatch_unknown"].includes(status)
-        : current.status === "preparing" && status === "dispatch_unknown";
+        : current.status === "preparing" && (status === "dispatch_unknown" || status === "cancelled");
       if (!permitted) {
         throw new InvalidStateTransitionError("Messaging inbound request", current.status, status);
       }
@@ -14658,7 +14816,7 @@ export class OperationalStore {
       const operation = this.getOperation(input.operationId);
       const conversation = this.getMessagingConversation(input.conversation.id);
       const connection = this.getMessagingConnection(conversation.connectionId);
-      const route = this.resolveMessagingRoute(connection.id);
+      const route = this.resolveMessagingRoute(connection.id, conversation);
       const sessionId = input.source.descriptor.id;
       const session = this.getSession(sessionId);
       const operationKind = channel === "discord" ? "restart_discord_conversation" : "restart_wechat_conversation";
@@ -28524,7 +28682,7 @@ function normalizeMessagingRequestIds(values: readonly string[]): readonly strin
   return [...normalized].sort((left, right) => left.localeCompare(right, "en"));
 }
 
-function normalizeMessagingRoute(input: PutMessagingRouteInput): Pick<
+function normalizeMessagingRoute(input: Omit<PutMessagingRouteInput, "targetId">): Pick<
   MessagingRouteRecord,
   "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "planMode"
 > {

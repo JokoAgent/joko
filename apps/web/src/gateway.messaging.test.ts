@@ -9,6 +9,7 @@ import {
   FeishuGroupActivation,
   FeishuReplyQuoteMode,
   MessagingChannel,
+  MessagingChatKind,
   MessagingConnectionRuntimeStatus,
   MessagingConnectionTestFailure,
   PermissionMode,
@@ -29,6 +30,24 @@ afterEach(() => {
 });
 
 describe("Messaging gateway", () => {
+  it("uses the current generation, chat and inherited route for a change and rejects a different receipt", async () => {
+    const fixture = await mount();
+    fixture.includeChat = true;
+    const original = (await fixture.gateway.getMessagingSettings()).chats![0]!;
+    expect(original).toMatchObject({ kind: "group", revision: 12n, channelGeneration: 3n,
+      membersPaused: true, overrides: { fastMode: "ultrafast", memberLimit: 10 } });
+    const draft = { original, expectedRouteRevision: 15n, resumeMembers: true,
+      overrides: { fastMode: false, members: true, memberLimit: 0, permissionMode: "ask" as const, planMode: false } };
+    const saved = await fixture.gateway.putMessagingChatSettings(draft);
+    expect(saved).toMatchObject({ ...original, revision: 16n, membersPaused: false, overrides: draft.overrides });
+    expect(fixture.requests.at(-1)?.input).toMatchObject({ connectionId: "telegram-one", conversationId: "root-one",
+      expectedGeneration: 3n, expectedRevision: { value: 12n }, expectedRouteRevision: { value: 15n }, resumeMembers: true,
+      overrides: { permissionMode: PermissionMode.ASK, planMode: false, members: true, memberLimit: 0 } });
+    fixture.wrongChat = true;
+    await expect(fixture.gateway.putMessagingChatSettings(draft)).rejects.toThrow(/receipt/);
+    fixture.gateway.disconnect();
+  });
+
   it("maps the complete settings surface and sends bot tokens only through the fenced upload ticket", async () => {
     const fixture = await mount();
     const uploaded: string[] = [];
@@ -42,6 +61,7 @@ describe("Messaging gateway", () => {
     const signal = new AbortController().signal;
 
     await expect(fixture.gateway.getMessagingSettings(signal)).resolves.toEqual({
+      chats: [],
       connections: [
         expect.objectContaining({
           id: "telegram-one",
@@ -561,8 +581,13 @@ describe("Messaging gateway", () => {
 });
 
 async function mount() {
+  const chat = { connectionId: "telegram-one", conversationId: "root-one", channelGeneration: 3n,
+    providerConversationId: "-100", kind: MessagingChatKind.GROUP, revision: { value: 12n }, membersPaused: true,
+    overrides: { providerId: "p", modelId: "m", ultrafastMode: true, members: true, memberLimit: 10 } };
   const requests: Array<{ readonly method: string; readonly input: any; readonly signal?: AbortSignal }> = [];
   const fixture = {
+    includeChat: false,
+    wrongChat: false,
     gateway: undefined as unknown as ReturnType<typeof createOrchestratorGateway>,
     requests,
     duplicateCapabilities: false,
@@ -598,6 +623,7 @@ async function mount() {
               ...(fixture.includeSlack ? [slackConnection(fixture.invalidSlackConfiguration)] : [])
             ],
             routes: [route()],
+            chats: fixture.includeChat ? [chat] : [],
             channels: fixture.duplicateCapabilities ? [...channels, channels[0]] : channels
           };
           break;
@@ -640,6 +666,8 @@ async function mount() {
           break;
         }
         case "putMessagingRoute": value = { route: route({ connectionId: "telegram-one", scopeKey: "connection:telegram-one" }) }; break;
+        case "putMessagingChatSettings": value = { chat: { ...chat, overrides: input.overrides,
+          revision: { value: 16n }, membersPaused: false, providerConversationId: fixture.wrongChat ? "-300" : "-100" } }; break;
         case "createMessagingConnection": value = {
           connection: input.channel === MessagingChannel.DISCORD ? discordConnection()
             : input.channel === MessagingChannel.DINGTALK ? dingTalkConnection()

@@ -1024,6 +1024,40 @@ export interface PutMessagingRouteInput {
 export type MessagingConversationStatus = "observed" | "active" | "retired";
 export type MessagingConversationKind = "direct" | "group" | "channel";
 
+export interface MessagingChatOverrides {
+  readonly targetId?: TargetId;
+  readonly providerId?: string;
+  readonly modelId?: string;
+  readonly effort?: string;
+  readonly fastMode: boolean | "ultrafast";
+  readonly permissionMode?: MessagingRouteRecord["permissionMode"];
+  readonly planMode?: boolean;
+  readonly members?: boolean;
+  readonly memberLimit?: number;
+}
+
+export interface MessagingChatSettingsRecord {
+  readonly connectionId: string;
+  readonly conversationId: string;
+  readonly channelGeneration: number;
+  readonly providerConversationId: string;
+  readonly conversationKind: MessagingConversationKind;
+  readonly overrides: MessagingChatOverrides;
+  readonly membersPaused: boolean;
+  readonly memberStreak: number;
+  readonly revision?: bigint;
+}
+
+export interface PutMessagingChatSettingsInput {
+  readonly connectionId: string;
+  readonly conversationId: string;
+  readonly expectedGeneration: number;
+  readonly expectedRevision?: bigint;
+  readonly expectedRouteRevision?: bigint;
+  readonly overrides: MessagingChatOverrides;
+  readonly resumeMembers?: boolean;
+}
+
 export interface MessagingConversationRecord {
   readonly partnerId?: string;
   readonly partnerBindingRevision?: number;
@@ -1116,6 +1150,7 @@ export interface EnsureMessagingConversationInput {
 }
 
 export interface BindMessagingConversationInput {
+  readonly expectedRouteRevision?: bigint;
   readonly conversationId: string;
   readonly expectedRevision: bigint;
   readonly expectedChannelGeneration: number;

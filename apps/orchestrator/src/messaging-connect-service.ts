@@ -7,6 +7,7 @@ import type { CredentialManager } from "./credential-manager.js";
 import type {
   MessagingChannel as NativeMessagingChannel,
   MessagingConnectionRecord,
+  MessagingChatSettingsRecord,
   MessagingRouteRecord
 } from "@joko/store";
 
@@ -86,6 +87,7 @@ export function createMessagingConnectService(
       return create(contract.GetMessagingSettingsResponseSchema, {
         connections: owner.listConnections().map(toProtoConnection),
         routes: owner.listRoutes().map(toProtoRoute),
+        chats: owner.listChatSettings().map(toProtoChatSettings),
         partnerBindings: options.partnerRuntime?.listBindings().map(toProtoPartnerBinding) ?? [],
         channels: CHANNELS.map((channel) => create(contract.MessagingChannelCapabilitySchema, {
           channel: toProtoChannel(channel),
@@ -573,6 +575,27 @@ export function createMessagingConnectService(
       const client = authenticate(context), runtime = partnerRuntime(options);
       return create(contract.RetryPartnerMessagingRestartResponseSchema, { restart: toProtoPartnerRestart(await runtime.retry(request.operationId, runtime.clientOwner(client.connectionId))) });
     }),
+    putMessagingChatSettings: async (request, context) => messagingRpc(async () => {
+      authenticate(context);
+      const o = request.overrides;
+      if (!o) throw new ConnectError("Chat overrides are required.", Code.InvalidArgument);
+      const chat = requireManager(manager).putChatSettings({
+        connectionId: request.connectionId,
+        conversationId: request.conversationId,
+        expectedGeneration: generationNumber(request.expectedGeneration),
+        expectedRevision: request.expectedRevision && fromProtoRevision(request.expectedRevision, "expected_revision"),
+        expectedRouteRevision: request.expectedRouteRevision && fromProtoRevision(request.expectedRouteRevision, "expected_route_revision"),
+        overrides: {
+          targetId: o.targetId, providerId: o.providerId, modelId: o.modelId, effort: o.effort,
+          fastMode: contract.decodeModelSpeed(o),
+          permissionMode: o.permissionMode === undefined ? undefined : fromProtoPermissionMode(o.permissionMode),
+          planMode: o.planMode, members: o.members, memberLimit: o.memberLimit
+        },
+        resumeMembers: request.resumeMembers
+      });
+      return create(contract.PutMessagingChatSettingsResponseSchema, { chat: toProtoChatSettings(chat) });
+    }),
+
     putMessagingRoute: async (request, context) => messagingRpc(async () => {
       authenticate(context);
       const route = requireManager(manager).putRoute({
@@ -1072,6 +1095,22 @@ function toProtoConnection(value: MessagingConnectionRecord): contract.Messaging
     createdAt: toProtoTimestamp(value.createdAt),
     updatedAt: toProtoTimestamp(value.updatedAt),
     revision: toProtoRevision(value.revision)
+  });
+}
+
+function toProtoChatSettings(value: MessagingChatSettingsRecord): contract.MessagingChatSettings {
+  const o = value.overrides;
+  return create(contract.MessagingChatSettingsSchema, {
+    connectionId: value.connectionId, conversationId: value.conversationId,
+    channelGeneration: BigInt(value.channelGeneration), providerConversationId: value.providerConversationId,
+    kind: value.conversationKind === "direct" ? contract.MessagingChatKind.DIRECT
+      : value.conversationKind === "group" ? contract.MessagingChatKind.GROUP : contract.MessagingChatKind.CHANNEL,
+    overrides: {
+      ...o, ...contract.encodeModelSpeed(o.fastMode),
+      permissionMode: o.permissionMode === undefined ? undefined : toProtoPermissionMode(o.permissionMode)
+    },
+    membersPaused: value.membersPaused,
+    revision: value.revision === undefined ? undefined : toProtoRevision(value.revision)
   });
 }
 

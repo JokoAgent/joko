@@ -2993,7 +2993,7 @@ export class SessionHost {
         this.assertSessionResetIdle(sessionId, store);
         const current = store.getSession(sessionId);
         const currentConversation = store.getMessagingConversation(input.conversation.id);
-        const currentRoute = store.resolveMessagingRoute(connection.id);
+        const currentRoute = store.resolveMessagingRoute(connection.id, currentConversation);
         if (channel === "wechat" && store.listMessagingConversations({ statuses: ["active"] })
           .some(candidate => candidate.sessionId === sessionId && candidate.id !== input.conversation.id)) {
           throw new StoreError("The original WeChat task belongs to another message conversation.");

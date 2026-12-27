@@ -16,6 +16,7 @@ export interface FeishuNormalizationOptions {
   readonly appId: string;
   readonly botOpenId: string;
   readonly ownerUserId: string | null;
+  readonly allowGroupMembers?: (chatId: string) => boolean;
   /** Only explicit chat IDs authorize group traffic. */
   readonly groupActivation: Readonly<Record<string, "mention" | "always" | "disabled">>;
   readonly now?: () => number;
@@ -133,7 +134,7 @@ export function normalizeFeishuUpdates(
         attachmentNames: attachments.map((attachment) => attachment.fileName)
       });
       const mentioned = message.mentions.some((mention) => mention.openId === options.botOpenId);
-      if (effectiveOwner === null || !isOwner) {
+      if (effectiveOwner === null || (!isOwner && !options.allowGroupMembers?.(message.chatId))) {
         ignored.push({
           providerRequestId: update.callbackId,
           reason: "unauthorized",

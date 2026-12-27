@@ -588,6 +588,8 @@ import {
   type McpServerDescriptor,
   type MessagingConnection as ProtoMessagingConnection,
   type MessagingRoute as ProtoMessagingRoute,
+  type MessagingChatSettings as ProtoMessagingChatSettings,
+  MessagingChatKind,
   type DingTalkMessagingConfiguration as ProtoDingTalkMessagingConfiguration,
   type DiscordMessagingConfiguration as ProtoDiscordMessagingConfiguration,
   type FeishuMessagingConfiguration as ProtoFeishuMessagingConfiguration,
@@ -825,6 +827,8 @@ import type {
   MessagingConnectionTestResultView,
   MessagingConnectionView,
   MessagingRouteDraftView,
+  MessagingChatView,
+  MessagingChatDraftView,
   MessagingRouteView,
   MessagingSettingsView,
   DingTalkMessagingConfigurationView,
@@ -10879,6 +10883,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return {
       connections: response.connections.map(mapMessagingConnection),
       routes: response.routes.map(mapMessagingRoute),
+      chats: response.chats.map(mapMessagingChat),
       channels
     };
   }
@@ -11286,6 +11291,28 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       displayName: response.displayName,
       ...(response.username === undefined ? {} : { username: response.username })
     };
+  }
+
+  async putMessagingChatSettings(draft: MessagingChatDraftView, signal?: AbortSignal): Promise<MessagingChatView> {
+    const scope = this.captureActionScope(signal);
+    const { original, overrides: o } = draft;
+    const response = await createClient(MessagingService, scope.transport).putMessagingChatSettings({
+      connectionId: original.connectionId,
+      conversationId: original.conversationId,
+      expectedGeneration: original.channelGeneration,
+      ...(original.revision === undefined ? {} : { expectedRevision: { value: original.revision } }),
+      ...(draft.expectedRouteRevision === undefined ? {} : { expectedRouteRevision: { value: draft.expectedRouteRevision } }),
+      overrides: { ...o, ...encodeModelSpeed(o.fastMode),
+        permissionMode: o.permissionMode === undefined ? undefined : protoPermission(o.permissionMode) },
+      resumeMembers: draft.resumeMembers
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const saved = mapMessagingChat(response.chat);
+    if (saved.connectionId !== original.connectionId || saved.channelGeneration !== original.channelGeneration
+      || saved.conversationId !== original.conversationId || saved.kind !== original.kind
+      || saved.providerConversationId !== original.providerConversationId || saved.revision === undefined
+      || saved.revision <= (original.revision ?? 0n)) throw new GatewayError("Messaging chat receipt does not match the edited conversation.");
+    return saved;
   }
 
   async putMessagingRoute(
@@ -27147,6 +27174,26 @@ function mapMessagingConnection(value: ProtoMessagingConnection | undefined): Me
       : { lastConnectedAt: requiredMessagingTimestamp(value.lastConnectedAt, "last_connected_at") }),
     createdAt,
     updatedAt
+  };
+}
+
+function mapMessagingChat(value?: ProtoMessagingChatSettings): MessagingChatView {
+  const o = value?.overrides;
+  const kind = value?.kind === MessagingChatKind.DIRECT ? "direct"
+    : value?.kind === MessagingChatKind.GROUP ? "group" : value?.kind === MessagingChatKind.CHANNEL ? "channel" : undefined;
+  if (!value || !o || !kind || !value.connectionId.trim() || !value.conversationId.trim() || !value.providerConversationId.trim()
+    || value.channelGeneration < 1n || (value.revision && value.revision.value < 1n)
+    || (o.providerId === undefined) !== (o.modelId === undefined)
+    || kind === "direct" && (o.members !== undefined || o.memberLimit !== undefined || value.membersPaused)
+    || o.memberLimit !== undefined && ![0, 10, 30, 50, 100].includes(o.memberLimit)) {
+    throw new GatewayError("Orchestrator returned invalid messaging chat settings.");
+  }
+  return {
+    connectionId: value.connectionId, conversationId: value.conversationId, channelGeneration: value.channelGeneration,
+    providerConversationId: value.providerConversationId, kind, membersPaused: value.membersPaused, revision: value.revision?.value,
+    overrides: { targetId: o.targetId, providerId: o.providerId, modelId: o.modelId, effort: o.effort,
+      fastMode: decodeModelSpeed(o), permissionMode: o.permissionMode === undefined ? undefined : uiPermission(o.permissionMode),
+      planMode: o.planMode, members: o.members, memberLimit: o.memberLimit }
   };
 }
 

@@ -24,6 +24,38 @@ afterEach(async () => {
 });
 
 describe("MessagingService", () => {
+  it("projects one chat per original conversation and round-trips optional chat overrides through v1", async () => {
+    const { manager, store } = await createFixture();
+    const service = createMessagingConnectService(manager, () => ({ connectionId: "desktop-one" }));
+    const context = {} as HandlerContext;
+    const connection = manager.createTelegramConnection({ ownerProviderUserId: "42" });
+    for (const id of ["thread-a", "thread-b"]) {
+      store.ensureMessagingConversation({ id, connectionId: connection.id, expectedChannelGeneration: connection.generation,
+        conversationKind: "group", providerConversationId: "-123", providerThreadId: id, observedAt: 1 });
+    }
+    const settings = () => service.getMessagingSettings(create(contract.GetMessagingSettingsRequestSchema), context);
+    const chats = (await settings()).chats!;
+    expect(chats).toHaveLength(1);
+    const chat = chats[0]!;
+    expect(chat).toMatchObject({ connectionId: connection.id, kind: contract.MessagingChatKind.GROUP, providerConversationId: "-123" });
+    const request = create(contract.PutMessagingChatSettingsRequestSchema, {
+      connectionId: connection.id, conversationId: chat.conversationId, expectedGeneration: chat.channelGeneration,
+      overrides: { modelId: "m", providerId: "p", ultrafastMode: true,
+        planMode: false, permissionMode: contract.PermissionMode.ASK, members: false, memberLimit: 0 }
+    });
+    const { chat: saved } = await service.putMessagingChatSettings(request, context);
+    expect(saved?.overrides).toMatchObject({ modelId: "m", providerId: "p", ultrafastMode: true,
+      planMode: false, permissionMode: contract.PermissionMode.ASK, members: false, memberLimit: 0 });
+    expect((await settings()).chats).toEqual([saved]);
+    await expect(service.putMessagingChatSettings(request, context)).rejects.toThrow();
+    const cleared = await service.putMessagingChatSettings(create(contract.PutMessagingChatSettingsRequestSchema, {
+      connectionId: request.connectionId, conversationId: request.conversationId,
+      expectedGeneration: request.expectedGeneration, expectedRevision: saved!.revision, overrides: {}
+    }), context);
+    expect(cleared.chat?.overrides?.modelId).toBeUndefined();
+    expect(cleared.chat?.overrides?.members).toBeUndefined();
+  });
+
   it("binds credential upload to the authenticated client and projects safe Telegram and Discord settings", async () => {
     const fixture = await createFixture();
     let clientConnectionId = "desktop-one";

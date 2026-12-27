@@ -286,6 +286,54 @@ message GetMessagingSettingsResponse {
   repeated MessagingRoute routes = 2;
   repeated MessagingChannelCapability channels = 3;
   repeated PartnerMessagingBinding partner_bindings = 4;
+  repeated MessagingChatSettings chats = 5;
+}
+
+enum MessagingChatKind {
+  MESSAGING_CHAT_KIND_UNSPECIFIED = 0;
+  MESSAGING_CHAT_KIND_DIRECT = 1;
+  MESSAGING_CHAT_KIND_GROUP = 2;
+  MESSAGING_CHAT_KIND_CHANNEL = 3;
+}
+
+// Omitted fields inherit from the current connection or node. Topics share
+// policy but keep their separate conversation, approval and task bindings.
+message MessagingChatOverrides {
+  optional string target_id = 1;
+  optional string provider_id = 2;
+  optional string model_id = 3;
+  optional string effort = 4;
+  bool fast_mode = 5;
+  bool ultrafast_mode = 6;
+  optional PermissionMode permission_mode = 7;
+  optional bool plan_mode = 8;
+  optional bool members = 9;
+  optional uint32 member_limit = 10;
+}
+
+message MessagingChatSettings {
+  string connection_id = 1;
+  string conversation_id = 2;
+  uint64 channel_generation = 3;
+  string provider_conversation_id = 4;
+  MessagingChatKind kind = 5;
+  MessagingChatOverrides overrides = 6;
+  bool members_paused = 7;
+  optional Revision revision = 8;
+}
+
+message PutMessagingChatSettingsRequest {
+  string connection_id = 1;
+  string conversation_id = 2;
+  uint64 expected_generation = 3;
+  optional Revision expected_revision = 4;
+  MessagingChatOverrides overrides = 5;
+  bool resume_members = 6;
+  optional Revision expected_route_revision = 7;
+}
+
+message PutMessagingChatSettingsResponse {
+  MessagingChatSettings chat = 1;
 }
 
 message PartnerMessagingBinding {

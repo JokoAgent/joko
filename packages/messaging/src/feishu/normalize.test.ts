@@ -99,6 +99,21 @@ describe("normalizeFeishuUpdates", () => {
     ]));
   });
 
+  it("admits a guest only in an opted-in addressed group without owner or direct-message authority", () => {
+    const incoming = ["oc_allowed", "oc_other", "oc_direct"].map(chatId => update(message({
+      messageId: chatId, chatId, chatType: chatId === "oc_direct" ? "p2p" : "group",
+      senderOpenId: "ou_member", threadId: "omt_topic", text: "@_user_1 hello",
+      mentions: [{ key: "@_user_1", openId: "ou_bot", name: "Joko" }]
+    })));
+    const config = options({ ownerUserId: "ou_owner", groupActivation: { oc_allowed: "mention", oc_other: "mention" },
+      allowGroupMembers: chatId => chatId !== "oc_other" });
+    expect(normalizeFeishuUpdates(incoming, config).events).toMatchObject([{
+      messageId: "oc_allowed", speaker: { isOwner: false }, address: { providerThreadId: "omt_topic" }
+    }]);
+    expect(normalizeFeishuUpdates(incoming, { ...config, allowGroupMembers: () => false }).events).toEqual([]);
+    expect(normalizeFeishuUpdates(incoming.slice(0, 1), { ...config, ownerUserId: null }).events).toEqual([]);
+  });
+
   it("admits only owner card actions and keeps the embedded topic address", () => {
     const address = {
       channel: "lark" as const,

@@ -986,6 +986,56 @@ describe("MessagingManager", () => {
     expect(deliveries().map(({ attempts }) => attempts)).toEqual([2, 1]);
   });
 
+  it.each([[true, true], [false, true], [true, false]] as const)(
+    "applies the selected group route before creating a task (members %s, per-turn approval %s)", async (members, canAsk) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    class HeldTransport extends FakeTelegramTransport {
+      override async poll(input: Parameters<FakeTelegramTransport["poll"]>[0]) {
+        await gate;
+        return super.poll(input);
+      }
+    }
+    const chat = { id: -100555, type: "supergroup" as const };
+    const date = Math.floor(Date.now() / 1000), mention = "@joko_test_bot";
+    const groupActivation = { [String(chat.id)]: "mention" } as const;
+    const transport = new HeldTransport(normalizeTelegramUpdates([{ update_id: 9, message: {
+      message_id: 77, from: { id: 99, first_name: "Guest", is_bot: false }, chat, date,
+      text: mention + " review the changes", entities: [{ type: "mention", offset: 0, length: mention.length }]
+    } }], { connectionId: "placeholder", ownerUserId: "42", bot: { id: 9001, username: "joko_test_bot", displayName: "Joko" }, groupActivation }));
+    const adapter = new ControlledReplyAdapter({ ...PI_LIKE_PROFILE, capabilities: [
+      { key: "permission.change", supported: canAsk },
+      ...PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+        ? { ...capability, options: PI_LIKE_PROFILE.permissionModes } : capability)
+    ] });
+    const fixture = await createFixture(() => transport, () => adapter);
+    const connection = await enableTelegramReply(fixture, "telegram-chat-settings", groupActivation);
+    const observed = fixture.store.ensureMessagingConversation({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
+      providerConversationId: String(chat.id), conversationKind: "group", observedAt: Date.now() });
+    fixture.manager.putChatSettings({ connectionId: connection.id, conversationId: observed.id, expectedGeneration: connection.generation,
+      expectedRouteRevision: fixture.store.getMessagingRoute("global").revision,
+      overrides: { fastMode: false, permissionMode: "bypassPermissions", members, memberLimit: 10 } });
+    release();
+    await vi.waitFor(() => {
+      const current = fixture.store.getMessagingConnection(connection.id);
+      expect({ cursor: current.cursor, status: current.runtimeStatus, code: current.errorCode, detail: current.errorSummary,
+        requests: fixture.store.listMessagingInboundRequests({ connectionId: current.id }).map(r => r.status) })
+        .toMatchObject({ cursor: "10", status: "connected" });
+    });
+    const sessionId = fixture.store.getMessagingConversation(observed.id).sessionId;
+    if (!members || !canAsk) {
+      expect(sessionId).toBeUndefined();
+      expect(fixture.store.listMessagingInboundRequests({ connectionId: connection.id })).toHaveLength(0);
+      expect(adapter.context).toBeUndefined();
+      return;
+    }
+    await vi.waitFor(() => expect(adapter.context?.inputQueueItemId).toBeDefined());
+    expect(fixture.store.getSession(sessionId!).descriptor.permissionMode).toBe("bypassPermissions");
+    expect(fixture.store.getQueueItem(adapter.context!.inputQueueItemId!).executionOverrides).toMatchObject({ permissionMode: "ask" });
+    expect(fixture.store.getMessagingChatSettings(observed).memberStreak).toBe(1);
+    await adapter.finish("Reviewed.");
+  });
+
   it("admits a pure Telegram group summon with context and does not run for a bare display name", async () => {
     const from = { id: 99, first_name: "Guest", is_bot: false };
     const chat = { id: -100555, type: "supergroup" as const };

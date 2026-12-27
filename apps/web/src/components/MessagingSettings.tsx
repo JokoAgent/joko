@@ -27,6 +27,9 @@ import type {
   MessagingChannelView,
   MessagingConnectionTestResultView,
   MessagingConnectionView,
+  MessagingChatView,
+  MessagingChatDraftView,
+  MessagingChatOverridesView,
   MessagingRouteView,
   MessagingSettingsView,
   PermissionMode,
@@ -89,6 +92,8 @@ type MessagingDialog =
   | { readonly kind: "configuration"; readonly connectionId: string; readonly baseline: MessagingConnectionView;
       readonly readOwner: AppController["getMessagingSettings"] }
   | { readonly kind: "clear"; readonly connectionId: string }
+  | { readonly kind: "chats"; readonly connectionId: string; readonly chats: readonly MessagingChatView[];
+      readonly route?: MessagingRouteView; readonly readOwner: AppController["getMessagingSettings"]; readonly ownerKey: string }
   | { readonly kind: "wechatAuthorization"; readonly connectionId: string; readonly ownerKey: string }
   | { readonly kind: "route"; readonly connectionId?: string };
 
@@ -724,6 +729,7 @@ export function MessagingSettings({ controller, snapshot, t }: {
       : <div className="messaging-connections">
           {settings!.connections.map((connection) => {
             const route = settings!.routes.find((candidate) => candidate.connectionId === connection.id);
+            const chats = settings!.chats?.filter(chat => chat.connectionId === connection.id && chat.channelGeneration === connection.generation);
             const pending = busy?.endsWith(connection.id) === true;
             return <article className="messaging-connection-card" key={connection.id}>
               <header>
@@ -798,6 +804,16 @@ export function MessagingSettings({ controller, snapshot, t }: {
                 <div><strong>{t("messaging.connectionRoute")}</strong><RouteSummary route={route} fallback={globalRoute} snapshot={snapshot} t={t} compact /></div>
                 <Button tone="ghost" onClick={() => setDialog({ kind: "route", connectionId: connection.id })}>{t("common.edit")}</Button>
               </div>
+              {chats && chats.length > 0 && <div className="messaging-connection-card__route">
+                <div><strong>{t("messaging.chatSettings")} · {chats.length}</strong>
+                  {chats.some(chat => chat.membersPaused) && <p className="messaging-form__warning">{t("messaging.chatPaused")}</p>}
+                </div>
+                <Button tone="ghost" disabled={pending} onClick={() => {
+                  setError(undefined);
+                  setDialog({ kind: "chats", connectionId: connection.id, chats, route: route ?? globalRoute,
+                    readOwner: getMessagingSettings, ownerKey });
+                }}>{t("messaging.chatSettings")}</Button>
+              </div>}
               <PartnerMessagingPanel key={`${ownerKey}:${connection.id}`} controller={controller} ownerKey={ownerKey} connectionId={connection.id} />
 
               <footer>
@@ -927,6 +943,21 @@ export function MessagingSettings({ controller, snapshot, t }: {
       onClose={() => setDialog(undefined)}
       onConfirm={() => { void clearCredential(connectionForDialog); }}
     />}
+    {dialog?.kind === "chats" && dialog.ownerKey === ownerKey && dialog.readOwner === getMessagingSettings
+      && connectionForDialog && <MessagingChatDialog
+        dialog={dialog} snapshot={snapshot} settings={settings!} t={t} busy={busy !== undefined} error={error}
+        onClose={() => setDialog(undefined)}
+        onSubmit={draft => { void (async () => {
+          const saved = await run(`chats:${dialog.connectionId}`, () => controller.putMessagingChatSettings(draft));
+          if (saved) {
+            setSettings(previous => previous && ({ ...previous, chats: previous.chats?.map(chat =>
+              chat.connectionId === saved.connectionId && chat.channelGeneration === saved.channelGeneration
+                && chat.providerConversationId === saved.providerConversationId && chat.kind === saved.kind
+                && (chat.revision ?? 0n) < (saved.revision ?? 0n) ? saved : chat) }));
+            setDialog(current => current === dialog ? undefined : current);
+          }
+        })(); }}
+      />}
     {dialog?.kind === "route" && <MessagingRouteDialog
       open
       connectionId={dialog.connectionId}
@@ -1664,6 +1695,130 @@ function ClearCredentialDialog({ open, connection, busy, t, onClose, onConfirm }
       : appSecret ? "messaging.appSecretClearCredential" : "messaging.clearCredential";
   return <Modal danger open={open} title={t(title)} description={t(connection.channel === "wechat" ? "messaging.wechatClearBody" : connection.channel === "slack" ? "messaging.slackClearBody" : connection.channel === "imessage" ? "messaging.imessageClearBody" : "messaging.clearBody")} closeLabel={t("common.close")} onClose={onClose} dialogRole="alertdialog">
     <div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="danger" disabled={busy} onClick={onConfirm}>{busy ? <Spinner /> : null}{t(action)}</Button></div>
+  </Modal>;
+}
+
+function MessagingChatDialog({ dialog, settings, snapshot, busy, error, t, onClose, onSubmit }: {
+  readonly dialog: Extract<MessagingDialog, { kind: "chats" }>;
+  readonly settings: MessagingSettingsView;
+  readonly snapshot: AppSnapshot;
+  readonly busy: boolean;
+  readonly error?: string;
+  readonly t: Translator;
+  readonly onClose: () => void;
+  readonly onSubmit: (draft: MessagingChatDraftView) => void;
+}): JSX.Element {
+  const [original, setOriginal] = useState(dialog.chats[0]!);
+  const [draft, setDraft] = useState(original.overrides);
+  const [resume, setResume] = useState(false);
+  const update = (patch: Partial<MessagingChatOverridesView>) => setDraft(value => ({ ...value, ...patch }));
+  const live = settings.chats?.find(chat => chat.connectionId === original.connectionId && chat.kind === original.kind
+    && chat.providerConversationId === original.providerConversationId);
+  const route = settings.routes.find(value => value.connectionId === original.connectionId)
+    ?? settings.routes.find(value => value.connectionId === undefined);
+  const stale = !live || live.revision !== original.revision || live.channelGeneration !== original.channelGeneration
+    || route?.revision !== dialog.route?.revision || route?.scopeKey !== dialog.route?.scopeKey
+    || !settings.connections.some(c => c.id === original.connectionId && c.generation === original.channelGeneration);
+  const targets = snapshot.targets.filter(item => !item.archived);
+  const target = targets.find(item => item.id === (draft.targetId ?? dialog.route?.targetId));
+  const models = snapshot.models.filter(item => item.backendId === target?.backendId && item.available && item.routingEnabled !== false);
+  const model = models.find(item => item.providerId === draft.providerId && item.modelId === draft.modelId);
+  const edits = snapshot.backends.find(item => item.id === target?.backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits");
+  const unavailable = (!!draft.targetId && !target) || (!!draft.modelId && !model)
+    || (!!draft.effort && !model?.efforts.includes(draft.effort)) || draft.permissionMode === "acceptEdits" && !edits;
+  const inherited = t("messaging.inherited");
+  const defaultModel = { modelId: undefined, providerId: undefined, effort: undefined, fastMode: false } as const;
+  const booleanOptions = <>
+    <option value="">{inherited}</option>
+    <option value="true">{t("common.on")}</option>
+    <option value="false">{t("common.off")}</option>
+  </>;
+  return <Modal open title={t("messaging.chatSettings")} description={t("messaging.chatHelp")} size="large"
+    closeLabel={t("common.close")} onClose={onClose} showClose>
+    <form className="messaging-form messaging-form--grid" onSubmit={event => {
+      event.preventDefault();
+      if (busy || stale || unavailable) return;
+      onSubmit({ original, expectedRouteRevision: dialog.route?.revision, overrides: draft, resumeMembers: resume });
+    }}>
+      <label className="messaging-form__wide"><span>{t("messaging.chatScope")}</span>
+        <SelectControl value={original.conversationId} disabled={busy} onChange={event => {
+          const next = dialog.chats.find(chat => chat.conversationId === event.target.value);
+          if (next) { setOriginal(next); setDraft(next.overrides); setResume(false); }
+        }}>{dialog.chats.map(chat => <option key={chat.conversationId} value={chat.conversationId}>
+          {t(chat.kind === "direct" ? "messaging.chatDirect" : chat.kind === "group" ? "messaging.chatGroup" : "messaging.chatChannel")} · {chat.providerConversationId}
+        </option>)}</SelectControl>
+      </label>
+      <label><span>{t("messaging.target")}</span>
+        <SelectControl disabled={busy} value={draft.targetId ?? ""} onChange={event => update({
+          targetId: event.target.value || undefined, ...defaultModel
+        })}>
+          <option value="">{inherited}</option>
+          {draft.targetId && !target && <option disabled value={draft.targetId}>{t("common.unavailable")}</option>}
+          {targets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </SelectControl>
+      </label>
+      <label><span>{t("messaging.model")}</span>
+        <SelectControl disabled={busy} value={modelSelectionKey(draft.providerId, draft.modelId)} onChange={event => {
+          const selected = models.find(item => modelSelectionKey(item.providerId, item.modelId) === event.target.value);
+          update({ ...defaultModel, providerId: selected?.providerId, modelId: selected?.modelId });
+        }}>
+          <option value="">{target && target.backendId !== dialog.route?.backendId ? t("messaging.backendDefaultModel") : inherited}</option>
+          {draft.modelId && !model && <option disabled value={modelSelectionKey(draft.providerId, draft.modelId)}>{draft.modelId} · {t("common.unavailable")}</option>}
+          {models.map(item => <option key={modelSelectionKey(item.providerId, item.modelId)}
+            value={modelSelectionKey(item.providerId, item.modelId)}>{item.providerName} · {item.name}</option>)}
+        </SelectControl>
+      </label>
+      <label><span>{t("messaging.effort")}</span>
+        <SelectControl value={draft.effort ?? ""} disabled={busy || !model?.efforts.length}
+          onChange={event => update({ effort: event.target.value || undefined })}>
+          <option value="">{t("common.none")}</option>
+          {model?.efforts.map(value => <option key={value} value={value}>{value}</option>)}
+        </SelectControl>
+      </label>
+      <label><span>{t("messaging.permission")}</span>
+        <SelectControl value={draft.permissionMode ?? ""} disabled={busy}
+          onChange={event => update({ permissionMode: (event.target.value || undefined) as PermissionMode | undefined })}>
+          <option value="">{inherited}</option>
+          <option value="ask">{t("messaging.permissionAsk")}</option>
+          {(edits || draft.permissionMode === "acceptEdits") && <option value="acceptEdits" disabled={!edits}>{t("permission.edits")}</option>}
+          <option value="auto">{t("messaging.permissionAuto")}</option>
+          <option value="bypassPermissions">{t("messaging.permissionBypass")}</option>
+        </SelectControl>
+      </label>
+      <ModelSpeedControl className="messaging-choice-row" value={draft.fastMode}
+        supportsFast={model?.supportsFast === true} supportsUltrafast={model?.supportsUltrafast}
+        onChange={fastMode => update({ fastMode: resolveModelSpeed(model, fastMode) })} disabled={busy || !model} t={t} />
+      <label><span>{t("messaging.planMode")}</span>
+        <SelectControl disabled={busy} value={draft.planMode?.toString() ?? ""}
+          onChange={event => update({ planMode: event.target.value === "" ? undefined : event.target.value === "true" })}>{booleanOptions}</SelectControl>
+      </label>
+      {original.kind !== "direct" && <>
+        <label><span>{t("messaging.chatMembers")}</span>
+          <SelectControl disabled={busy} value={draft.members?.toString() ?? ""}
+            onChange={event => update({ members: event.target.value === "" ? undefined : event.target.value === "true" })}>{booleanOptions}</SelectControl>
+        </label>
+        <label><span>{t("messaging.chatLimit")}</span>
+          <SelectControl disabled={busy || draft.members === false} value={draft.memberLimit?.toString() ?? ""}
+            onChange={event => update({ memberLimit: event.target.value === "" ? undefined : Number(event.target.value) })}>
+            <option value="">{inherited} · 10</option>
+            {[10, 30, 50, 100, 0].map(value => <option value={value} key={value}>{value || t("messaging.chatUnlimited")}</option>)}
+          </SelectControl>
+        </label>
+        <p className="messaging-form__hint messaging-form__wide">{t("messaging.chatLimitHelp")}</p>
+        {original.membersPaused && <label className="messaging-choice-row messaging-form__wide">
+          <CheckboxControl aria-label={t("messaging.chatResume")} checked={resume} disabled={busy} onChange={event => setResume(event.target.checked)} />
+          <span>{t("messaging.chatPaused")} · {t("messaging.chatResume")}</span>
+        </label>}
+      </>}
+      {(error || stale || unavailable) && <p role="alert" className="messaging-form__warning messaging-form__wide">
+        {stale ? t("messaging.chatChanged") : unavailable ? t("common.unavailable") : error}
+      </p>}
+      <div className="modal__actions messaging-form__wide">
+        <Button type="button" disabled={busy} onClick={() => { setDraft({ fastMode: false }); setResume(false); }}>{t("messaging.chatReset")}</Button>
+        <Button type="button" onClick={onClose}>{t("common.cancel")}</Button>
+        <Button tone="primary" type="submit" disabled={busy || stale || unavailable}>{busy && <Spinner />}{t("common.save")}</Button>
+      </div>
+    </form>
   </Modal>;
 }
 

@@ -44,6 +44,7 @@ export interface FeishuTransportOptions {
   readonly connectionId: string;
   readonly generation: number;
   readonly ownerUserId: string | null;
+  readonly allowGroupMembers?: FeishuNormalizationOptions["allowGroupMembers"];
   readonly groupActivation: FeishuNormalizationOptions["groupActivation"];
   readonly initialCursor?: string | null;
   readonly maximumMessageAgeMs?: number;
@@ -81,10 +82,12 @@ export class FeishuTransport {
   readonly #stream: FeishuStreamClient;
   readonly #attachments = new Map<string, AttachmentCoordinate>();
   #ownerUserId: string | null;
+  readonly #allowGroupMembers: FeishuTransportOptions["allowGroupMembers"];
   #botOpenId: string | null = null;
   #probed = false;
 
   constructor(options: FeishuTransportOptions) {
+    this.#allowGroupMembers = options.allowGroupMembers;
     this.channel = options.service;
     this.connectionId = requiredFeishuIdentifier(options.connectionId, "connection", 256);
     this.generation = requiredGeneration(options.generation);
@@ -167,6 +170,7 @@ export class FeishuTransport {
       botOpenId: this.#botOpenId!,
       ownerUserId: this.#ownerUserId,
       groupActivation: this.#groupActivation,
+      allowGroupMembers: this.#allowGroupMembers,
       now: this.#now,
       ...(this.#maximumMessageAgeMs === undefined ? {} : { maximumMessageAgeMs: this.#maximumMessageAgeMs })
     });

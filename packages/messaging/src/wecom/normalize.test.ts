@@ -28,6 +28,20 @@ function body(input: Partial<BaseMessage> & Pick<BaseMessage, "msgid" | "msgtype
 }
 
 describe("WeCom normalization", () => {
+  it("admits a group guest only under the current chat grant and never as owner", () => {
+    const batch = ["g1", "g2", "direct"].map((id, i) => update(body({
+      msgid: id, msgtype: "text", chattype: id === "direct" ? "single" : "group", chatid: id,
+      from: { userid: "member" }, text: { content: "help" }
+    }), i));
+    const config = { connectionId: "connection-1", botId: "bot-1", ownerUserId: "owner", now: () => NOW,
+      allowGroupMembers: (chat: string) => chat !== "g2" };
+    expect(normalizeWeComUpdates(batch, config).events).toMatchObject([{
+      messageId: "g1", speaker: { isOwner: false, providerUserId: "member" }
+    }]);
+    expect(normalizeWeComUpdates(batch, { ...config, allowGroupMembers: () => false }).events).toEqual([]);
+    expect(normalizeWeComUpdates(batch.slice(0, 1), { ...config, ownerUserId: null }).events).toEqual([]);
+  });
+
   it("claims the first direct sender and only admits that owner in groups", () => {
     const result = normalizeWeComUpdates([
       update(body({ msgid: "m1", msgtype: "text", text: { content: "claim" } }), 1),

@@ -12,6 +12,8 @@ import {
   emptySnapshot,
   type AppSnapshot,
   type MessagingConnectionView,
+  type MessagingChatDraftView,
+  type MessagingChatView,
   type MessagingRouteView,
   type MessagingSettingsView,
   type WeChatAuthorizationAttemptView
@@ -33,6 +35,42 @@ afterEach(async () => {
 });
 
 describe("Messaging settings", () => {
+  it("edits one chat, preserves its draft on rejection and keeps direct chats free of member controls", async () => {
+    const connection = telegramConnection();
+    const original: MessagingChatView = {
+      connectionId: connection.id, conversationId: "first-topic", kind: "group", providerConversationId: "-100",
+      channelGeneration: connection.generation, revision: 11n, membersPaused: true,
+      overrides: { members: true, fastMode: false, memberLimit: 10 }
+    };
+    const settings = { ...messagingSettings([connection]), routes: [messagingRoute()], chats: [original, {
+      ...original, kind: "direct" as const, conversationId: "dm-one", providerConversationId: "42",
+      overrides: { fastMode: false }, membersPaused: false
+    }] };
+    const put = vi.fn(async (draft: MessagingChatDraftView) => ({ ...draft.original, overrides: draft.overrides, membersPaused: false, revision: 12n }))
+      .mockRejectedValueOnce(new Error("Chat save failed"));
+    const container = await renderSettings(controllerFixture(settings, { putMessagingChatSettings: put }), snapshot());
+    await act(async () => button(container, "Chat settings").click());
+    const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    const selectOption = (value: string) => required(Array.from(dialog.querySelectorAll("option")).find(option => option.value === value)?.closest("select"));
+    await change(selectOption("dm-one"), "dm-one");
+    expect(dialog.textContent).not.toContain("Member requests");
+    await change(selectOption("first-topic"), "first-topic");
+    await change(selectOption("target-one"), "target-one");
+    await change(selectOption(JSON.stringify(["provider-one", "model-one"])), JSON.stringify(["provider-one", "model-one"]));
+    await change(selectOption("auto"), "auto");
+    await change(selectOption("30"), "30");
+    await act(async () => required(dialog.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="Resume member requests on save"]')).click());
+    await act(async () => button(dialog, "Save").click());
+    expect(put).toHaveBeenCalledWith(expect.objectContaining({ original, expectedRouteRevision: 1n, resumeMembers: true,
+      overrides: expect.objectContaining({ targetId: "target-one", providerId: "provider-one", modelId: "model-one",
+        permissionMode: "auto", members: true, memberLimit: 30 }) }));
+    expect(dialog.textContent).toContain("Chat save failed");
+    expect(selectOption("30").value).toBe("30");
+    await act(async () => button(dialog, "Restore inherited settings").click());
+    await act(async () => button(dialog, "Save").click());
+    expect(put.mock.calls[1]?.[0]).toEqual({ original, expectedRouteRevision: 1n, overrides: { fastMode: false }, resumeMembers: false });
+  });
+
   it("shows and saves an existing Accept edits route without relabeling it as Full or Ask", async () => {
     const route: MessagingRouteView = { ...messagingRoute(), permissionMode: "acceptEdits" };
     const settings = { ...messagingSettings([]), routes: [route] }, current = snapshot();

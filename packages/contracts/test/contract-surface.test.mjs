@@ -798,6 +798,30 @@ test("WeChat messaging exposes only an empty configuration and a fenced QR autho
   assert.equal(input.qrCodeUrl, "https://ilinkai.weixin.qq.com/qr/example");
 });
 
+test("chat policy preserves inheritance and fences the original connection and route without accepting arbitrary addresses", () => {
+  assert.equal(methodNames(contract.MessagingService).has("putMessagingChatSettings"), true);
+  assert.equal(field(contract.GetMessagingSettingsResponseSchema, "chats").number, 5);
+  assert.deepEqual([...fieldNames(contract.PutMessagingChatSettingsRequestSchema)], [
+    "connection_id", "conversation_id", "expected_generation", "expected_revision", "overrides",
+    "resume_members", "expected_route_revision"
+  ]);
+  const inherited = roundTrip(contract.MessagingChatOverridesSchema, {});
+  assert.equal(inherited.members, undefined);
+  assert.equal(inherited.memberLimit, undefined);
+  assert.equal(inherited.planMode, undefined);
+  const draft = roundTrip(contract.PutMessagingChatSettingsRequestSchema, {
+    connectionId: "connection-one", conversationId: "topic-one", expectedGeneration: 3n,
+    expectedRevision: { value: 7n }, expectedRouteRevision: { value: 11n },
+    overrides: { members: false, memberLimit: 0, planMode: false }
+  });
+  assert.equal(draft.expectedGeneration, 3n);
+  assert.equal(draft.expectedRevision.value, 7n);
+  assert.equal(draft.expectedRouteRevision.value, 11n);
+  assert.equal(draft.overrides.members, false);
+  assert.equal(draft.overrides.memberLimit, 0);
+  assert.equal(draft.overrides.planMode, false);
+});
+
 test("Slack messaging exposes one non-secret channel configuration and fenced update", () => {
   assert.deepEqual([...fieldNames(contract.SlackMessagingConfigurationSchema)], [
     "lifecycle_announcements", "emoji_reactions", "group_activation_rules"

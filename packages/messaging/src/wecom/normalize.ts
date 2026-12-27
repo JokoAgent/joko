@@ -19,6 +19,7 @@ export interface WeComNormalizationOptions {
   readonly connectionId: string;
   readonly botId: string;
   readonly ownerUserId: string | null;
+  readonly allowGroupMembers?: (chatId: string) => boolean;
   readonly now?: () => number;
   readonly maximumMessageAgeMs?: number;
 }
@@ -71,7 +72,8 @@ export function normalizeWeComUpdates(
       ownerUserId = body.from.userid;
       ownerClaimProviderUserId = body.from.userid;
     }
-    if (ownerUserId === null || body.from.userid !== ownerUserId) {
+    const isOwner = body.from.userid === ownerUserId;
+    if (ownerUserId === null || (!isOwner && !(group && body.chatid && options.allowGroupMembers?.(body.chatid)))) {
       ignored.push(ignoredEntry(update.callbackId, "unauthorized", body.chatid ?? body.from.userid, body.from.userid));
       continue;
     }
@@ -90,7 +92,7 @@ export function normalizeWeComUpdates(
       displayName: body.from.userid,
       username: null,
       isBot: false,
-      isOwner: true
+      isOwner
     };
     const attachments = content.attachments.map((part, index) => attachmentOf(body.msgid, part, index));
     const message: MessagingInboundMessage = {
