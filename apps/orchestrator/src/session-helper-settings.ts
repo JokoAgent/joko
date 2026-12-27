@@ -18,9 +18,11 @@ import { commitPiSettings, readPiCompaction, reconcilePiSettings, type PiSetting
 import { captureNodeToggle, commitNodeToggle, isNodeToggle, NODE_TOGGLE_DEFAULTS, readNodeToggle,
   type NodeToggleServices } from "./node-toggle-settings.js";
 import type { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
+import { checkMemoryPatch, commitHelperMemory, readMemoryPreferences, type MemorySettingsProjection } from "./session-helper-memory-settings.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  memory: z.strictObject({ maker: z.boolean(), claudeCode: z.boolean(), codex: z.boolean() }).partial(),
   "codex-compaction": toggle,
   builtinTools: z.strictObject({ docs: z.boolean(), ssh: z.boolean(), collab: z.boolean() }).partial(),
   lsp: toggle,
@@ -39,6 +41,9 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  memory: { title: "Memory switches", zh: "记忆开关",
+    effect: "Joko memory overrides native memory. Set maker to false to change native preferences. Local runtimes adopt changes at launch or when idle. Resetting switches keeps saved memories.",
+    zhEffect: "开启 Joko 记忆会停用原生记忆。请将 maker 设为 false 后再改原生记忆偏好。本机后端在启动或空闲时应用。恢复默认开关不会删除已有记忆。", defaults: undefined },
   "codex-compaction": { title: "Codex server compaction", zh: "Codex 服务器压缩",
     effect: "New local Codex tasks using the native ChatGPT account can use server compaction. Turning it off uses the same model for summaries. Existing threads and managed or remote routes keep their current protocol.",
     zhEffect: "新建的本机 Codex 原生 ChatGPT 账号任务可使用服务器压缩。关闭后，Codex 仍调用同一模型生成摘要。已有线程、受管模型和远程任务保持其原有协议。",
@@ -79,10 +84,11 @@ const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
 const policyRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const read = z.strictObject({ section });
 const reset = z.discriminatedUnion("section", [
-  z.strictObject({ section: section.exclude(["builtinTools"]), expectedRevision: revision }),
-  z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision })
+  z.strictObject({ section: section.exclude(["builtinTools", "memory"]), expectedRevision: revision }),
+  z.strictObject({ section: z.enum(["builtinTools", "memory"]), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("memory"), expectedRevision: policyRevision, patch: patches.memory }),
   z.strictObject({ section: z.literal("codex-compaction"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision, patch: patches.builtinTools }),
   z.strictObject({ section: z.literal("lsp"), expectedRevision: revision, patch: toggle }),
@@ -114,6 +120,7 @@ export const HELPER_SETTINGS_TOOLS = [
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  memory?: () => MemorySettingsProjection;
   toolPolicies?: () => ToolPolicySettingsRepository;
   governance: RuntimeGovernanceSettingsRepository;
   archive: () => TaskArchiveManager | undefined;
@@ -152,6 +159,7 @@ export class SessionHelperSettings {
   constructor(private readonly services: Services) {}
 
   available(id: string): boolean {
+    if (id === "memory") return !!this.services.memory;
     if (id === "builtinTools") return !!Object.keys(this.services.toolPolicies?.().builtinDefaults().defaults ?? {}).length;
     if (isNodeToggle(id)) return !!captureNodeToggle(this.services, id);
     if (id === "task-management") return !!this.services.archive();
@@ -166,6 +174,7 @@ export class SessionHelperSettings {
   }
 
   #defaults(id: Section) {
+    if (id === "memory") return this.#memory().defaults;
     if (id === "builtinTools") return this.services.toolPolicies?.().builtinDefaults().defaults;
     return id === "piCompaction" ? { piAutoCompactPct: this.#pi().defaultThreshold } : entries[id].defaults;
   }
@@ -177,8 +186,15 @@ export class SessionHelperSettings {
       canUpdate, canReset: canUpdate, requiresOwnerApproval: true };
   }
 
+  #memory() {
+    const target = this.services.memory?.();
+    if (!target) throw new SessionHelperError("HOST_NOT_READY", "Memory settings are unavailable.");
+    return readMemoryPreferences(this.services.store, target);
+  }
+
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (id === "memory") return this.#memory();
     if (id === "builtinTools") {
       const current = this.services.toolPolicies?.().builtinDefaults();
       if (!current || !Object.keys(current.defaults).length) throw new SessionHelperError("HOST_NOT_READY", "Built-in tool defaults are unavailable.");
@@ -217,13 +233,19 @@ export class SessionHelperSettings {
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
     if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
-    const shape = id === "builtinTools" ? z.strictObject(Object.fromEntries(Object.keys(snapshot.value).map(key => [key, z.boolean().optional()]))) : patches[id];
+    const shape = id === "builtinTools" || id === "memory"
+      ? z.strictObject(Object.fromEntries(Object.keys(snapshot.value).map(key => [key, z.boolean().optional()]))) : patches[id];
     return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(shape),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
   #commit(change: Change, piPatch?: PiSettingsPatch) {
     const { governance } = this.services;
+    if (change.section === "memory") {
+      const target = this.services.memory?.();
+      if (!target) throw changed();
+      return commitHelperMemory(this.services.store, target, change.patch);
+    }
     if (change.section === "builtinTools") {
       const policies = this.services.toolPolicies?.();
       if (!policies) throw changed();
@@ -306,6 +328,7 @@ export class SessionHelperSettings {
       const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };
       let approved = false;
+      let projectMemory: ReturnType<typeof commitHelperMemory> | undefined;
       const target = isNodeToggle(change.section) ? captureNodeToggle(this.services, change.section) : undefined;
       const pi = change.section === "piCompaction" ? this.#pi() : undefined;
       const piPatch = pi && change.section === "piCompaction" ? create(PiSettingsPatchSchema, {
@@ -316,7 +339,9 @@ export class SessionHelperSettings {
         if (isNodeToggle(change.section) && !target) throw new SessionHelperError("HOST_NOT_READY", "The requested setting is unavailable.");
         const before = this.#snapshot(change.section);
         if (before.revision !== change.expectedRevision) throw changed();
-        if (change.section === "builtinTools" && change.patch && Object.keys(change.patch).some(key => !Object.hasOwn(before.value, key))) throw invalid();
+        if ((change.section === "builtinTools" || change.section === "memory") && change.patch
+          && Object.keys(change.patch).some(key => !Object.hasOwn(before.value, key))) throw invalid();
+        if (change.section === "memory" && change.patch) checkMemoryPatch(this.#memory().value, change.patch);
         const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
         const next = change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section);
         if (change.section === "collaboration" && change.patch) {
@@ -338,13 +363,14 @@ export class SessionHelperSettings {
         assertCurrent();
         if (!approved) return { approved: false as const };
         if (pi && !pi.isCurrent() || target && !target.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
-        this.#commit(change, piPatch);
+        projectMemory = this.#commit(change, piPatch);
         return { approved: true as const, ...this.#snapshot(change.section) };
       });
       const saved = execution.value;
       if (!saved.approved) throw denied();
-      let liveProjection: "applied" | "partial" | undefined;
+      let liveProjection: "applied" | "partial" | "deferred" | undefined;
       if (!execution.replayed) {
+        if (projectMemory) liveProjection = await projectMemory(assertCurrent);
         if (target?.apply) {
           liveProjection = await target.apply(() => {
             assertCurrent();

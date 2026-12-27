@@ -15,6 +15,8 @@ import { createConnectServices } from "./connect-services.js";
 import { SessionHost } from "./session-host.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { SessionHelperSettings } from "./session-helper-settings.js";
+import { MakerMemoryController } from "./maker-memory.js";
+import { readMemoryPreferences, type MemorySettingsProjection } from "./session-helper-memory-settings.js";
 import { commitPiSettings, readPiCompaction } from "./pi-runtime-settings.js";
 import { commitNodeToggle, readNodeToggle } from "./node-toggle-settings.js";
 import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
@@ -92,7 +94,13 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   const declarations = ["joko-document-tools-policy", "joko-remote-host-policy", "joko-collaboration-tools", "joko-contacts-tools"]
     .map(id => ({ id, displayName: "tool", description: "tool settings", productDefaultEnabled: id !== "joko-remote-host-policy" }));
   const policies = new ToolPolicySettingsRepository({ store: f.store, catalog: () => declarations });
+  const project = vi.fn(async () => {});
+  const memory = new MakerMemoryController({ store: f.store, onSettingsChanged: project });
+  onTestFinished(() => memory.dispose());
+  const memoryTarget = { memory, native: {} as MemorySettingsProjection["native"], hold: vi.fn(),
+    refresh: vi.fn(async (_id: string) => false) };
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
+    memory: () => memoryTarget,
     locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies,
     codex: () => codex.ready ? { isCurrent: () => codex.current } : undefined });
   const helper = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.host, appSettings, taskHistory: { serverId: "node:abc-3" } });
@@ -103,8 +111,86 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project };
 }
+
+it("reviews the active memory switches together, suppresses conflicting native edits and never resets entries or unlisted Backends", async () => {
+  const f = await settingsFixture(), section = "memory";
+  const { memory, native, hold, refresh } = f.memoryTarget;
+  const backend = (id: string, instanceGeneration: number, options: string[]) => f.store.upsertBackend({
+    ...f.store.getBackend(f.adapter.id).descriptor, id, instanceGeneration,
+    capabilities: new Map([["memory.native", { key: "memory.native", supported: true, options }]])
+  }).descriptor;
+  native.codex = backend("codex", 1, ["live_local"]);
+  const entry = memory.personal.write({ name: "private", title: "Hidden text", kind: "user", description: "Personal",
+    body: "Do not include this in a settings result." });
+  memory.commitPreferences(memory.patchedSettings({ backendId: "pi-digest", backendEnabled: false }));
+  const request = () => ({ section, expectedRevision: readMemoryPreferences(f.store, f.memoryTarget).revision });
+  const initial = await f.call("get_app_settings", { section });
+  expect(initial).toMatchObject({ data: { defaults: { maker: true, codex: true }, runtime: { maker: true }, overrides: {} } });
+  expect(initial).not.toHaveProperty("data.patchSchema.properties.claudeCode");
+  expect(JSON.stringify(initial)).not.toMatch(/pi-digest|Personal|Hidden text|Do not include/u);
+  for (const patch of [{ maker: false, claudeCode: true }, { codex: false }, { maker: true, codex: true }, { pi: false },
+    { maker: false, resetEntries: true }]) {
+    expect(await f.call("update_app_settings", { ...request(), patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(f.approve).not.toHaveBeenCalled();
+  native.claudeCode = backend("claude-code", 1, ["default_disabled"]);
+  const update = () => ({ ...request(), patch: { maker: false, claudeCode: true, codex: false } });
+  f.approve.mockImplementationOnce(async () => {
+    const current = native.codex!;
+    const successor = f.store.reserveBackendInstanceGeneration({ backendId: current.id, adapterKind: current.adapterKind });
+    expect(f.store.publishBackendInstanceDescriptor({ descriptor: { ...current, instanceGeneration: successor.generation },
+      expectedCurrentGeneration: current.instanceGeneration }).status).toBe("published");
+    native.codex = f.store.getBackend(current.id).descriptor;
+    return true;
+  });
+  expect(await f.call("update_app_settings", update(), f.owner(1))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(memory.available).toBe(true);
+  expect(hold).not.toHaveBeenCalled();
+  refresh.mockResolvedValueOnce(true);
+  const saved = update();
+  for (const replayed of [false, true]) {
+    expect(await f.call("update_app_settings", saved, f.owner(2))).toMatchObject({
+      ok: true, data: { value: saved.patch, runtime: { maker: false }, replayed, ...(!replayed && { liveProjection: "deferred" }) }
+    });
+  }
+  expect(hold.mock.calls).toEqual([["codex"]]);
+  expect(refresh.mock.calls).toEqual([["codex"]]);
+  expect(hold.mock.invocationCallOrder[0]).toBeLessThan(f.project.mock.invocationCallOrder[0]!);
+  expect(f.project).toHaveBeenCalledTimes(1);
+  expect(memory.nativeEnabledForBackend("claude-code", false)).toBe(true);
+  expect(memory.nativeEnabledForBackend("codex")).toBe(false);
+  refresh.mockRejectedValueOnce(new Error("projection offline"));
+  expect(await f.call("update_app_settings", { ...request(), patch: { codex: true } }, f.owner(3))).toMatchObject({
+    ok: true, data: { value: { ...saved.patch, codex: true }, liveProjection: "partial" }
+  });
+  expect(memory.nativeEnabledForBackend("codex")).toBe(true);
+  expect(await f.call("reset_app_settings", request(), f.owner(4))).toMatchObject({
+    ok: true, data: { value: { maker: true, claudeCode: false, codex: true }, overrides: {}, liveProjection: "applied" }
+  });
+  expect(memory.nativeEnabledForBackend("codex")).toBe(false);
+  expect(memory.personal.list()).toEqual([entry]);
+  expect(memory.settings()).toEqual({ format: 1, makerEnabled: true, backendEnabled: { "pi-digest": false } });
+  expect(JSON.stringify(f.approve.mock.calls)).not.toMatch(/pi-digest|Personal|Hidden text|Do not include/u);
+});
+
+it("rejects a reviewed memory patch after a settings client writes and restores defaults during approval", async () => {
+  const f = await settingsFixture(), section = "memory";
+  const services = createConnectServices({ ...f.application, makerMemory: f.memoryTarget.memory });
+  const api = createClient(OperationService, createRouterTransport(router => router.service(OperationService, services.operation)));
+  const submit = (operationId: string, restoreDefaults: boolean) => api.submitOperation({
+    operationId, connectionId: f.who.connection.id, mutation: { payload: { case: "updateMemorySettings",
+      value: restoreDefaults ? { restoreDefaults } : { patch: { makerEnabled: false } } } }
+  }, f.options);
+  const expectedRevision = readMemoryPreferences(f.store, f.memoryTarget).revision;
+  f.approve.mockImplementationOnce(async () => { await submit("memory-save", false); await submit("memory-reset", true); return true; });
+  expect(await f.call("update_app_settings", { section, expectedRevision, patch: { maker: false } }, f.owner(1)))
+    .toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(readMemoryPreferences(f.store, f.memoryTarget).revision).not.toBe(expectedRevision);
+  expect(f.memoryTarget.memory.settings()).toEqual({ format: 1, makerEnabled: true, backendEnabled: {} });
+  expect(f.project).toHaveBeenCalledTimes(2);
+});
 
 it("shares the Codex compaction choice with the authenticated settings operation, including explicit false and replay", async () => {
   const f = await settingsFixture(), section = "codex-compaction";

@@ -20,7 +20,7 @@ export const INDEPENDENT_CONTROLS: readonly Control[] = [
     "更新 升级 版本 测试版 update beta", "Settings > About"),
   surface("application.memory", "application", "Memory settings",
     "Review memory for Joko and its Backends separately from any Partner's stored memories.",
-    "记忆 全局记忆 memory", "Settings > Personalization"),
+    "记忆 全局记忆 memory", "Settings > Personalization", settings("memory")),
   surface("host.diagnostics", "application", "Diagnostics and logs",
     "Inspect diagnostic level, retention and operational diagnostics on the original node.",
     "诊断 日志 保留时限 diagnostics logs", "Settings > About > Diagnostics"),

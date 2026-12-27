@@ -515,7 +515,7 @@ import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-brid
 import { codexCompactionPreference, commitNodeToggle, type CodexCompactionOwner } from "./node-toggle-settings.js";
 import {
   backendMemoryRole,
-  MAKER_MEMORY_SETTING_KEY,
+  commitMemoryPreferences,
   NATIVE_MEMORY_CONFIRMATION_PENDING,
   type MakerMemoryBackendRole,
   type MakerMemoryController
@@ -24028,7 +24028,7 @@ async function dispatchMutation(
           kind: payload.case,
           body: mutation,
           commit: (store) => {
-            store.deleteSetting("service", "orchestrator", MAKER_MEMORY_SETTING_KEY);
+            commitMemoryPreferences(store);
             return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
           },
           afterCommit: committed => {
@@ -24097,7 +24097,7 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         commit: (store) => {
-          store.setSetting("service", "orchestrator", MAKER_MEMORY_SETTING_KEY, nextSettings!);
+          commitMemoryPreferences(store, nextSettings!);
           return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
         },
         afterCommit: committed => {

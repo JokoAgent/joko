@@ -155,6 +155,14 @@ export interface StoredMemorySettings {
   readonly backendEnabled: Readonly<Record<string, boolean>>;
 }
 
+const memoryResetKey = "preference-reset." + MAKER_MEMORY_SETTING_KEY;
+
+/** Resetting after a concurrent edit must not revive an earlier review of the defaults. */
+export function commitMemoryPreferences(store: OperationalStore, value?: StoredMemorySettings, scopeId = "orchestrator"): void {
+  if (value) store.setSetting("service", scopeId, MAKER_MEMORY_SETTING_KEY, value);
+  else if (store.deleteSetting("service", scopeId, MAKER_MEMORY_SETTING_KEY)) store.setSetting("service", scopeId, memoryResetKey, true);
+}
+
 export interface MakerMemorySnapshot {
   readonly makerEnabled: boolean;
   readonly customized: boolean;
@@ -309,6 +317,15 @@ export class MakerMemoryController {
     return stored === undefined ? defaults() : validateStoredSettings(stored.value);
   }
 
+  settingsRevision(): bigint {
+    return this.#store.findSetting("service", this.#scopeId, MAKER_MEMORY_SETTING_KEY)?.revision
+      ?? this.#store.findSetting("service", this.#scopeId, memoryResetKey)?.revision ?? 0n;
+  }
+
+  commitPreferences(value?: StoredMemorySettings): void {
+    commitMemoryPreferences(this.#store, value, this.#scopeId);
+  }
+
   patchedSettings(patch: MakerMemorySettingsPatch, current = this.settings()): StoredMemorySettings {
     if (patch.makerEnabled === undefined && patch.backendEnabled === undefined) {
       throw new Error("Memory settings patch is empty.");
@@ -378,13 +395,13 @@ export class MakerMemoryController {
     const next = this.patchedSettings(patch);
     // Persist before refreshing any Adapter generation. A failed refresh never
     // loses the owner's durable choice; active runtimes retain their snapshot.
-    this.#store.setSetting("service", this.#scopeId, MAKER_MEMORY_SETTING_KEY, next);
+    this.commitPreferences(next);
     await this.reconcileSettingsChange();
     return this.snapshot(Object.keys(next.backendEnabled).map((backendId) => ({ backendId, role: "compaction_digest" })));
   }
 
   async restoreDefaults(): Promise<MakerMemorySnapshot> {
-    this.#store.deleteSetting("service", this.#scopeId, MAKER_MEMORY_SETTING_KEY);
+    this.commitPreferences();
     await this.reconcileSettingsChange();
     return this.snapshot([]);
   }

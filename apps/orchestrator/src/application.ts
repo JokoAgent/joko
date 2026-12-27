@@ -11,6 +11,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
+  ClaudeCodeAdapter,
   createClaudeCodeAdapter,
   readClaudeWorkflowProgressFromProfile,
   CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT,
@@ -930,6 +931,13 @@ export async function createOrchestratorApplication(
     if (failures.length > 0) throw new AggregateError(failures, "Personal development owners could not finish shutdown.");
   })();
   let deferredBackendRestarts: DeferredBackendRestartCoordinator | undefined;
+  const refreshNativeMemory = async (backendId: string): Promise<boolean> => {
+    // afterCommit installed the reason synchronously. Its scheduled idle
+    // application may already have completed while the other Memory owners
+    // reconciled; do not manufacture a second replacement in that case.
+    await deferredBackendRestarts!.apply(backendId);
+    return deferredBackendRestarts!.state(backendId, "native_memory").pending;
+  };
   const subagentModels = new SubagentModelSettings({
     store,
     smartRoutingState: (backendId) => {
@@ -1553,6 +1561,17 @@ export async function createOrchestratorApplication(
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       toolPolicies: () => toolPolicies,
       codex: codexCompactionOwner,
+      memory: () => ({
+        memory: makerMemory,
+        native: {
+          ...(backendInstances.adapter(codexBackendId) instanceof CodexBackendAdapter
+            && { codex: backendInstances.get(codexBackendId).descriptor }),
+          ...(backendInstances.adapter(claudeCodeBackendId) instanceof ClaudeCodeAdapter
+            && { claudeCode: backendInstances.get(claudeCodeBackendId).descriptor })
+        },
+        hold: id => deferredBackendRestarts!.request(id, "native_memory"),
+        refresh: refreshNativeMemory
+      }),
       pi: () => {
         const adapter = backendInstances.adapter(piBackendId), host = sessionHostForHelperTools;
         if (!(adapter instanceof PiBackendAdapter) || !host) return;
@@ -3544,13 +3563,6 @@ export async function createOrchestratorApplication(
         });
       } catch { /* The Store may already be closed. */ }
     }
-  };
-  const refreshNativeMemory = async (backendId: string): Promise<boolean> => {
-    // afterCommit installed the reason synchronously. Its scheduled idle
-    // application may already have completed while the other Memory owners
-    // reconciled; do not manufacture a second replacement in that case.
-    await deferredBackendRestarts!.apply(backendId);
-    return deferredBackendRestarts!.state(backendId, "native_memory").pending;
   };
   // Provisioning restores the durable preference before any recovered task can
   // create a native thread. Status queries remain observations only.
