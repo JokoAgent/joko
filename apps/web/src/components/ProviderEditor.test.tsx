@@ -82,6 +82,55 @@ describe("Provider runtime editor", () => {
     expect(button("Save").disabled).toBe(true);
   });
 
+  it("keeps a missing window unset, focuses that model and parses only whole tokens on the original runtime", async () => {
+    const { saveProvider } = await render(provider());
+    const input = () => control<HTMLInputElement>("Context window tokens", "input");
+    expect(input().value).toBe("");
+    await act(async () => button("Edit context window").click());
+    expect(document.activeElement).toBe(input());
+    await act(async () => button("Save").click());
+    expect(saveProvider.mock.calls[0]?.[0].runtimes.map(runtime => runtime.models[0]?.contextWindowTokens)).toEqual([0, 0]);
+    for (const invalid of ["999", "0.00101K", "12.00001万", "1e5", "100.000001M"]) {
+      await fill(input(), invalid);
+      expect(input().getAttribute("aria-invalid")).toBe("true");
+      expect(button("Save").disabled).toBe(true);
+    }
+    await act(async () => button("Beta runtime").click());
+    expect(input().value).toBe("");
+    expect(button("Save").disabled).toBe(true);
+    await fill(input(), "12.3456万");
+    await act(async () => button("Alpha runtime").click());
+    expect(input().value).toBe("100.000001M");
+    await fill(input(), "1.048576M");
+    expect(input().getAttribute("aria-invalid")).not.toBe("true");
+    await act(async () => button("Save").click());
+    const saved = saveProvider.mock.calls[1]?.[0];
+    expect(saved?.runtimes.map(runtime => runtime.models[0]?.contextWindowTokens)).toEqual([1_048_576, 123_456]);
+    expect(JSON.stringify(saved, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain("contextWindowInput");
+    await fill(input(), "");
+    await act(async () => button("Save").click());
+    expect(saveProvider.mock.calls[2]?.[0].runtimes[0]?.models[0]?.contextWindowTokens).toBe(0);
+  });
+
+  it("flags an estimated discovery without turning it into an override until the owner edits it", async () => {
+    const initial = provider();
+    const inheritedFields = ["name", "contextWindowTokens", "maximumOutputTokens"] as const;
+    const { saveProvider } = await render({ ...initial, runtimes: initial.runtimes.map((runtime, index) => ({ ...runtime,
+      models: runtime.models.map(model => ({ ...model, inheritedFields, contextWindowTokens: 128_000, contextWindowVerified: index === 1 })) })) });
+    expect(document.body.textContent).toContain("Context window unverified");
+    await act(async () => button("Save").click());
+    expect(saveProvider.mock.calls[0]?.[0].runtimes[0]?.models[0]?.inheritedFields).toEqual(inheritedFields);
+    await act(async () => button("Beta runtime").click());
+    expect(document.body.textContent).not.toContain("Context window unverified");
+    await act(async () => button("Alpha runtime").click());
+    await fill(control("Context window tokens", "input"), "128K");
+    expect(document.body.textContent).not.toContain("Context window unverified");
+    await act(async () => button("Save").click());
+    expect(saveProvider.mock.calls[1]?.[0].runtimes[0]?.models[0]).toMatchObject({
+      contextWindowTokens: 128_000, inheritedFields: ["name", "maximumOutputTokens"]
+    });
+  });
+
   it("preserves discovery inheritance on an unchanged save and overrides only the edited model field", async () => {
     const initial = provider();
     const inheritedFields = ["name", "contextWindowTokens", "maximumOutputTokens", "inputModalities", "reasoning", "thinkingLevels", "supportsFastMode", "supportsTools"] as const;

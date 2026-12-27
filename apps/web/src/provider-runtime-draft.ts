@@ -90,9 +90,15 @@ export function retainCatalogInterfacesForProviderRoute(previous: ProviderRuntim
 }
 
 export function emptyProviderModel(backend: BackendView): ProviderModelConfigurationView {
-  return { modelId: "", name: "", reasoning: false, inputModalities: ["text"], contextWindowTokens: supportsProviderField(backend, "modelLimits") ? 128_000 : 0, maximumOutputTokens: supportsProviderField(backend, "modelLimits") ? 8_192 : 0,
+  return { modelId: "", name: "", reasoning: false, inputModalities: ["text"], contextWindowTokens: 0, maximumOutputTokens: supportsProviderField(backend, "modelLimits") ? 8_192 : 0,
     inputCostMicrosPerMillion: 0, outputCostMicrosPerMillion: 0, cacheReadCostMicrosPerMillion: 0, cacheWriteCostMicrosPerMillion: 0,
     thinkingLevels: [], supportsFastMode: false };
+}
+
+/** Older discovery snapshots can carry a runtime fallback without a source. */
+export function hasUnverifiedProviderContext(model: ProviderModelConfigurationView): boolean {
+  return model.contextWindowTokens === 0 || model.contextWindowVerified === false
+    || model.contextWindowVerified === undefined && model.inheritedFields?.includes("contextWindowTokens") === true;
 }
 
 export function updateProviderModelMetadata(model: ProviderModelConfigurationView, patch: Partial<ProviderModelConfigurationView>): ProviderModelConfigurationView {
@@ -106,6 +112,9 @@ export function updateProviderModelMetadata(model: ProviderModelConfigurationVie
     ...(model.catalogInterfaceId && (changedIdentity || changedRoute) ? { catalogInterfaceId: "" } : {}),
     ...(model.inheritedFields === undefined ? {} : { inheritedFields: changedIdentity ? []
       : model.inheritedFields.filter(field => !Object.hasOwn(patch, field)) }),
+    ...(patch.contextWindowTokens !== undefined ? { contextWindowVerified: undefined, contextWindowInput: patch.contextWindowInput }
+      : changedIdentity && (hasUnverifiedProviderContext(model) || model.inheritedFields?.includes("contextWindowTokens"))
+        ? { contextWindowVerified: undefined, contextWindowTokens: 0, contextWindowInput: undefined } : {}),
     ...(changedIdentity ? { contextWindowMaxTokens: undefined } : {}) };
 }
 
@@ -177,7 +186,11 @@ function transferModels(source: ProviderRuntimeConfigurationView, target: Provid
     result.push(updateProviderModelMetadata(retained, {
       modelId: model.modelId, name: model.name,
       mode: model.mode,
-      ...(allowed("modelLimits") ? { contextWindowTokens: model.contextWindowTokens, maximumOutputTokens: model.maximumOutputTokens } : {}),
+      ...(allowed("modelLimits") ? {
+        // An estimated limit belongs to the source Backend, never the destination's declarations.
+        ...(model.contextWindowTokens > 0 && hasUnverifiedProviderContext(model) ? {} : { contextWindowTokens: model.contextWindowTokens }),
+        maximumOutputTokens: model.maximumOutputTokens
+      } : {}),
       ...(allowed("modelCosts") ? { inputCostMicrosPerMillion: model.inputCostMicrosPerMillion, outputCostMicrosPerMillion: model.outputCostMicrosPerMillion,
         cacheReadCostMicrosPerMillion: model.cacheReadCostMicrosPerMillion, cacheWriteCostMicrosPerMillion: model.cacheWriteCostMicrosPerMillion } : {}),
       ...(allowed("modelInputModalities") ? { inputModalities: model.inputModalities } : {}),

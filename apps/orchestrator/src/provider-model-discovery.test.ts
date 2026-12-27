@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
-import { publicDiscoveryDefaults, refreshDiscoveredModel, withPresetCapacity } from "./provider-model-metadata.js";
+import { publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration, withPresetCapacity } from "./provider-model-metadata.js";
 
 import {
   ProviderModelDiscoveryError,
@@ -28,6 +28,19 @@ describe("Provider model discovery", () => {
     expect(publicDiscoveryDefaults(edited, endpoint, "pi", api)).toMatchObject({
       contextWindow: 96_000, maxTokens: 7_000, input: ["text"]
     });
+  });
+
+  it("restores discovery after clearing a manual window without promoting the last runtime estimate", () => {
+    const estimate = refreshDiscoveredModel({ id: "my-model" }, {});
+    expect(estimate).toMatchObject({ contextWindow: 128_000, contextWindowSource: "estimated" });
+    const manual = saveDiscoveredModelConfiguration(estimate, { id: estimate.id, contextWindow: 256_000,
+      metadataOverrides: ["contextWindow", "name"], name: "Mine" });
+    expect(manual).toMatchObject({ contextWindow: 256_000, contextWindowSource: "declared" });
+    const restored = saveDiscoveredModelConfiguration(manual, { id: estimate.id, name: "Mine" });
+    expect(restored).toMatchObject({ contextWindow: 128_000, contextWindowSource: "estimated" });
+    expect(restored.metadataOverrides).not.toContain("contextWindow");
+    expect(refreshDiscoveredModel(restored, { contextWindow: 524_288, name: "Upstream" }))
+      .toMatchObject({ contextWindow: 524_288, contextWindowSource: "declared", name: "Mine" });
   });
 
   it("binds a read-only preset ceiling to the original API, model and exact product without replacing live facts", () => {

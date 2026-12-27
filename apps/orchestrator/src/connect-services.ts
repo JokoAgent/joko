@@ -12709,6 +12709,7 @@ function mapProviderModelConfiguration(item: PiManagedModel, catalogInterfaceUna
     contextWindowMaxTokens: item.contextWindowMax === undefined ? undefined : BigInt(item.contextWindowMax),
     inputModalities: (item.input ?? ["text"]).map((value) => value === "image" ? contract.ModelInputModality.IMAGE : contract.ModelInputModality.TEXT),
     contextWindowTokens: item.contextWindow === undefined ? 0n : BigInt(item.contextWindow),
+    contextWindowVerified: item.contextWindow !== undefined && item.contextWindowSource !== "estimated",
     maximumOutputTokens: item.maxTokens === undefined ? 0n : BigInt(item.maxTokens),
     inputCostMicrosPerMillion: costToMicros(item.cost?.input),
     outputCostMicrosPerMillion: costToMicros(item.cost?.output),

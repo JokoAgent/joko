@@ -1060,12 +1060,20 @@ describe("mounted Provider configuration", () => {
     await editor.locator('input[type="password"]').fill("alpha-mounted-secret");
     await editor.getByLabel("Model ID").fill("alpha-model");
     await editor.getByLabel("Display name").last().fill("Alpha model");
+    const contextField = editor.getByLabel("Context window tokens", { exact: true });
+    expect(await contextField.inputValue()).toBe("");
+    await editor.getByRole("button", { name: "Edit context window · alpha-model" }).click();
+    expect(await contextField.evaluate(element => element === document.activeElement)).toBe(true);
+    await contextField.fill("1.2345678M");
+    expect(await editor.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
+    await contextField.fill("1.048576M");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
     await editor.waitFor({ state: "hidden", timeout: 20_000 });
     const read = async () => (await inspector.clients.settings.getSettings({})).settings!.providers.find((item) => item.providerId === "mounted-route")!;
     const firstSaved = await read();
     expect(firstSaved.runtimes.map((item) => item.backendId)).toEqual([alphaId]);
     expect(firstSaved.runtimes[0]!.credentialReferenceId).toBeTruthy();
+    expect(firstSaved.runtimes[0]!.models[0]).toMatchObject({ contextWindowTokens: 1_048_576n, contextWindowVerified: true });
     expect(fixture.application.credentials!.resolve(firstSaved.runtimes[0]!.credentialReferenceId)).toBe("alpha-mounted-secret");
 
     await first.locator(".provider-master-row", { hasText: "Mounted Route" }).dblclick();
@@ -1083,6 +1091,7 @@ describe("mounted Provider configuration", () => {
     const beta = independent.runtimes.find((item) => item.backendId === betaId)!;
     expect(alpha.endpoint).toBe("https://alpha.example.test/v1");
     expect(beta.endpoint).toBe("https://beta.example.test/v1");
+    expect(beta.models[0]).toMatchObject({ contextWindowTokens: 0n, contextWindowVerified: false });
     expect(beta.credentialReferenceId).not.toBe(alpha.credentialReferenceId);
     expect(fixture.application.credentials!.resolve(beta.credentialReferenceId)).toBe("beta-mounted-secret");
 
@@ -1095,6 +1104,8 @@ describe("mounted Provider configuration", () => {
     await second.locator(".provider-master-row", { hasText: "Mounted Route" }).dblclick();
     const staleEditor = second.locator(".provider-editor-modal");
     await staleEditor.getByRole("tab", { name: "Beta runtime" }).click();
+    await staleEditor.getByRole("button", { name: "Edit context window · beta-model" }).waitFor({ state: "visible" });
+    expect(await staleEditor.getByLabel("Context window tokens", { exact: true }).inputValue()).toBe("");
     await staleEditor.locator('input[type="password"]').fill("stale-mounted-secret");
 
     await first.locator(".provider-master-row", { hasText: "Mounted Route" }).dblclick();
@@ -1118,6 +1129,7 @@ describe("mounted Provider configuration", () => {
     expect(copiedBeta.endpoint).toBe(alpha.endpoint);
     expect(copiedBeta.models.map((model) => model.modelId)).toEqual(alpha.models.map((model) => model.modelId));
     expect(copiedBeta.credentialReferenceId).toBe(alpha.credentialReferenceId);
+    expect(copiedBeta.models[0]).toMatchObject({ contextWindowTokens: 1_048_576n, contextWindowVerified: true });
 
     await second.setViewportSize({ width: 390, height: 844 });
     expect(await overflow(second)).toBeLessThanOrEqual(1);

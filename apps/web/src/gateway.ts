@@ -23675,6 +23675,7 @@ function mapProviderModelConfiguration(model: ProviderModelConfiguration): Provi
     contextWindowTokens: numberValue(model.contextWindowTokens),
     maximumOutputTokens: numberValue(model.maximumOutputTokens),
     ...(model.inheritedFields.length === 0 ? {} : { inheritedFields: model.inheritedFields.map(providerModelInheritedField) }),
+    ...(model.contextWindowVerified === undefined ? {} : { contextWindowVerified: model.contextWindowVerified }),
     ...(model.contextWindowMaxTokens === undefined ? {} : { contextWindowMaxTokens: numberValue(model.contextWindowMaxTokens) }),
     inputCostMicrosPerMillion: numberValueSigned(model.inputCostMicrosPerMillion),
     outputCostMicrosPerMillion: numberValueSigned(model.outputCostMicrosPerMillion),

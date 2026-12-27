@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type JSX, type SetStateAction } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type JSX, type SetStateAction } from "react";
 import { CirclePlus, Trash2 } from "lucide-react";
 import { capabilityNames, isGeminiChatEndpoint, isProviderLoopbackHost } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
-import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
+import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, hasUnverifiedProviderContext, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainCatalogInterfacesForProviderRoute, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
 import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
+import { contextTokens } from "./context-token-input.js";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
 import { Button, CheckboxControl, ErrorBanner, IconButton, Modal, SelectControl, SwitchControl, cx } from "./ui.js";
@@ -94,7 +95,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
         && (model.endpoint === undefined || supportsProviderField(owner, "modelEndpoint") && providerEndpointOrigin(model.endpoint) === origin)
         && (model.compatibility === undefined || owner.providerRuntimeSupport!.protocols.includes(model.compatibility))
         && model.inputModalities.every((modality) => modality === "text" || modality === "image")
-        && (!modelUsesTokenLimits(model) || !supportsProviderField(owner, "modelLimits") || model.contextWindowTokens > 0 && model.maximumOutputTokens > 0))
+        && (!modelUsesTokenLimits(model) || !supportsProviderField(owner, "modelLimits") || model.contextWindowTokens >= 0 && model.maximumOutputTokens > 0))
       && (value.keyless || !!value.credentialId || !!secrets[value.backendId]?.trim() || value.headers.length > 0)
       && (!value.credentialId || value.environmentName.trim() !== "")
       && value.headers.every((header) => header.headerName.trim() && header.credentialId && header.environmentName.trim())
@@ -102,7 +103,8 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
       && (!(value.credentialId || value.headers.length) || value.credentialOrigin === origin || !!secrets[value.backendId]?.trim() && value.headers.length === 0);
   };
   const preparedRuntimes = draft.runtimes.map(prepareRuntime);
-  const valid = draft.id.trim() !== "" && draft.name.trim() !== "" && preparedRuntimes.length > 0 && preparedRuntimes.every(runtimeValid);
+  const invalidContext = draft.runtimes.some(item => item.models.some(invalidContextInput));
+  const valid = !invalidContext && draft.id.trim() !== "" && draft.name.trim() !== "" && preparedRuntimes.length > 0 && preparedRuntimes.every(runtimeValid);
   const submit = async (): Promise<void> => {
     const owner = scope.current;
     if (!valid || retired || owner === undefined || owner.pending || owner.abort.signal.aborted) return;
@@ -129,9 +131,16 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
         setDraft(prepared); setSecrets((values) => ({ ...values, [value.backendId]: "" }));
       }
       if (!current()) return;
-      await api.saveProvider(provider === undefined ? { ...prepared,
-        runtimes: prepared.runtimes.map(value => applyFreshProviderPresetDefaults(value, freshSeeds))
-      } : prepared, owner.abort.signal);
+      // Keep raw text and host facts in the retry draft. Only send declarations,
+      // after applying recommendations tied to the untouched preset objects.
+      const runtimes = prepared.runtimes.map(value => {
+        const runtime = provider === undefined ? applyFreshProviderPresetDefaults(value, freshSeeds) : value;
+        return { ...runtime, models: runtime.models.map(model => {
+          const { contextWindowInput, contextWindowVerified: _readOnly, ...saved } = model;
+          return contextWindowInput !== undefined && !modelUsesTokenLimits(model) ? { ...saved, contextWindowTokens: 0 } : saved;
+        }) };
+      });
+      await api.saveProvider({ ...prepared, runtimes }, owner.abort.signal);
       if (current()) { setSecrets({}); onSaved(); }
     } catch { if (current()) setSaveError(t(credentialSaved ? "settings.customProvider.credentialSaved" : "settings.customProvider.saveFailed")); }
     finally { if (current()) { owner.pending = false; setSaving(false); } }
@@ -164,7 +173,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
             if (configured !== undefined) setDraft((current) => ({ ...current, runtimes: [...current.runtimes, configured] }));
           }}>{t("settings.runtimeEditor.configure", { runtime: backend.name })}</Button>}
           {backend !== undefined && runtime !== undefined && <section role="tabpanel" aria-label={backend.name}>
-            <div className="provider-editor__models-heading"><p>{t("settings.runtimeEditor.independent")}</p><Button disabled={available.length < 2} onClick={() => setTransfer({ draft, backendId: activeId, descriptorKey, secrets, savedRevision: provider?.revision })}>{t("settings.runtimeTransfer.open")}</Button>
+            <div className="provider-editor__models-heading"><p>{t("settings.runtimeEditor.independent")}</p><Button disabled={available.length < 2 || invalidContext} onClick={() => setTransfer({ draft, backendId: activeId, descriptorKey, secrets, savedRevision: provider?.revision })}>{t("settings.runtimeTransfer.open")}</Button>
               <Button onClick={() => { setDraft((current) => ({ ...current, runtimes: current.runtimes.filter((item) => item.backendId !== activeId) })); setSecret(""); }}>{t("settings.runtimeEditor.remove")}</Button></div>
             <label className="field"><span>{t("settings.customProvider.protocol")}</span><SelectControl value={runtime.compatibility} onChange={(event) => updateRuntime((value) => ({ ...value, compatibility: event.target.value as ProviderCompatibilityView,
               authHeader: supportsProviderField(backend, "authHeader") && event.target.value !== "anthropic" }))}>{providerCompatibilityOptions(backend)}</SelectControl></label>
@@ -285,7 +294,7 @@ function ProviderModelPreview({ backend, runtime, catalogId, secret, preview, up
       mode: model.mode,
       supportsTools: selected?.defaults?.supportsToolCalls ?? model.supportsTools,
       inputModalities: supportsProviderField(backend, "modelInputModalities") && supportsImages ? ["text", "image"] : ["text"],
-      contextWindowTokens: supportsProviderField(backend, "modelLimits") ? model.contextWindowTokens || defaults.contextWindowTokens : 0,
+      contextWindowTokens: supportsProviderField(backend, "modelLimits") && !hasUnverifiedProviderContext(model) ? model.contextWindowTokens : 0,
       maximumOutputTokens: supportsProviderField(backend, "modelLimits") ? model.maximumOutputTokens || defaults.maximumOutputTokens : 0,
       reasoning: thinking && model.reasoning,
       thinkingLevels: thinking ? model.thinkingLevels : [],
@@ -328,15 +337,47 @@ function ProviderHeaderFields({ runtime, setRuntime, credentials, t }: { readonl
   </fieldset>;
 }
 
+function invalidContextInput(model: ProviderModelConfigurationView): boolean {
+  const input = model.contextWindowInput?.trim();
+  if (!input || !modelUsesTokenLimits(model)) return false;
+  const tokens = contextTokens(input);
+  return tokens === undefined || tokens < 1_000 || tokens > 100_000_000;
+}
+
+function ProviderContextField({ model, t, onChange }: { readonly model: ProviderModelConfigurationView; readonly t: Translator;
+  readonly onChange: (patch: Partial<ProviderModelConfigurationView>) => void }): JSX.Element {
+  const input = useRef<HTMLInputElement>(null);
+  const description = useId();
+  const invalid = invalidContextInput(model);
+  const unverified = !invalid && !!model.modelId.trim() && hasUnverifiedProviderContext(model);
+  return <div className="provider-model-context">
+    <label className="field"><span>{t("settings.contextWindow")}</span>
+      <input ref={input} type="text" maxLength={32} placeholder="128K" aria-invalid={invalid}
+        aria-describedby={invalid || unverified ? description : undefined}
+        value={model.contextWindowInput ?? (model.contextWindowTokens || "")}
+        onChange={event => {
+          const value = event.target.value;
+          onChange({ contextWindowInput: value, contextWindowTokens: contextTokens(value) ?? 0 });
+        }} />
+    </label>
+    {invalid && <small id={description} role="alert" className="danger-text">{t("settings.modelAdvanced.contextInvalid", { min: "1,000" })}</small>}
+    {unverified && <>
+      <small id={description} role="status">{t("settings.customProvider.contextUnverified")}</small>
+      <Button tone="ghost" aria-label={t("settings.customProvider.editContext") + " · " + model.modelId}
+        onClick={() => { input.current?.focus(); input.current?.select(); }}>{t("settings.customProvider.editContext")}</Button>
+    </>}
+  </div>;
+}
+
 function ProviderRuntimeModels({ draft, setDraft, backend, t }: { readonly draft: ProviderRuntimeConfigurationView;
   readonly setDraft: Dispatch<SetStateAction<ProviderRuntimeConfigurationView>>; readonly backend: BackendView; readonly t: Translator }): JSX.Element {
   const updateModel = (index: number, patch: Partial<ProviderModelConfigurationView>): void => setDraft((current) => ({ ...current, models: current.models.map((model, position) => position === index ? updateProviderModelMetadata(model, patch) : model) }));
-  return <>      <section className="provider-editor__models"><div className="provider-editor__models-heading"><span><strong>{t("settings.modelsRequired")}</strong><small>{t("settings.customProvider.modelsBody")}</small></span><Button onClick={() => setDraft((current) => ({ ...current, models: [...current.models, emptyProviderModel(backend)] }))}><CirclePlus aria-hidden="true" />{t("settings.addModel")}</Button></div><div className="provider-editor__model-list">{draft.models.map((model, index) => <article className="provider-model-card" key={`model:${index}`}><div className="provider-model-card__heading"><span className="provider-catalog-icon" aria-hidden="true">{modelMonogram(model.name || model.modelId || "M")}</span><span><strong>{model.name || model.modelId || t("settings.newModel")}</strong><small>{model.modelId || t("settings.customProvider.modelRequired")}</small></span>{draft.models.length > 1 && <IconButton className="danger-text" label={t("settings.removeModel")} onClick={() => setDraft((current) => ({ ...current, models: current.models.filter((_, position) => position !== index) }))}><Trash2 aria-hidden="true" /></IconButton>}</div><div className="settings-form__grid"><label className="field"><span>{t("settings.modelId")}</span><input required value={model.modelId} onChange={(event) => updateModel(index, { modelId: event.target.value })} placeholder="model-id" /></label><label className="field"><span>{t("settings.displayName")}</span><input required value={model.name} onChange={(event) => updateModel(index, { name: event.target.value })} /></label>{modelUsesTokenLimits(model) && supportsProviderField(backend, "modelLimits") && <label className="field"><span>{t("settings.contextWindow")}</span><input required min={1} type="number" value={model.contextWindowTokens} onChange={(event) => updateModel(index, { contextWindowTokens: numericInput(event.target.value) })} /></label>}{modelUsesTokenLimits(model) && supportsProviderField(backend, "modelLimits") && <label className="field"><span>{t("settings.maximumOutput")}</span><input required min={1} type="number" value={model.maximumOutputTokens} onChange={(event) => updateModel(index, { maximumOutputTokens: numericInput(event.target.value) })} /></label>}</div><details className="provider-model-card__advanced"><summary>{t("settings.customProvider.advancedModelOptions")}</summary><label className="field"><span>{t("settings.modelPurpose")}</span><SelectControl value={model.mode ?? ""} onChange={event => updateModel(index, { mode: event.target.value || undefined })}><option value="" disabled>{t("settings.unspecified")}</option><option value="chat">{t("settings.modelPurposeChat")}</option><option value="audio_speech">{t("settings.modelPurposeSpeech")}</option><option value="realtime">{t("settings.modelPurposeRealtime")}</option><option value="xai_video">{t("settings.modelPurposeVideo")}</option>{model.mode !== undefined && !["chat", "audio_speech", "realtime", "xai_video"].includes(model.mode) && <option value={model.mode}>{model.mode}</option>}</SelectControl></label>{(supportsProviderField(backend, "modelCompatibility") || supportsProviderField(backend, "modelEndpoint")) && <label className="field"><span>{t("settings.apiOverride")}</span><SelectControl value={model.compatibility ?? ""} onChange={(event) => updateModel(index, { compatibility: event.target.value === "" ? undefined : event.target.value as ProviderCompatibilityView })}><option value="">{t("settings.inheritProvider")}</option>{providerCompatibilityOptions(backend)}</SelectControl></label>}{supportsProviderField(backend, "modelEndpoint") && <label className="field"><span>{t("settings.modelEndpoint")}</span><input type="url" value={model.endpoint ?? ""} onChange={(event) => updateModel(index, { endpoint: event.target.value || undefined })} /><small>{t("settings.runtimeEditor.sameOrigin")}</small></label>}{supportsProviderField(backend, "modelInputModalities") && <fieldset className="provider-modalities"><legend>{t("settings.inputModalities")}</legend>{(["text", "image"] as const).map((modality) => <label key={modality}><CheckboxControl checked={model.inputModalities.includes(modality)} onChange={(event) => updateModel(index, { inputModalities: toggleModality(model.inputModalities, modality, event.target.checked) })} />{modality}</label>)}</fieldset>}<div className="settings-form__toggles">{supportsProviderField(backend, "modelThinkingLevels") && <label><CheckboxControl checked={model.reasoning} onChange={(event) => updateModel(index, { reasoning: event.target.checked })} />{t("settings.reasoning")}</label>}{supportsProviderField(backend, "modelFastMode") && <label><CheckboxControl checked={model.supportsFastMode} onChange={(event) => updateModel(index, { supportsFastMode: event.target.checked })} />{t("settings.fastSupported")}</label>}</div>{supportsProviderField(backend, "modelThinkingLevels") && <label className="field"><span>{t("settings.effortMappings")}</span><input value={model.thinkingLevels.map((level) => level.nativeLevel === undefined ? level.effortId : `${level.effortId}:${level.nativeLevel}`).join(", ")} onChange={(event) => updateModel(index, { thinkingLevels: thinkingLevels(event.target.value) })} placeholder="low:low, medium:medium, high:high" /><small>{t("settings.runtimeEditor.effortMappingHelp")}</small></label>}{supportsProviderField(backend, "modelCosts") && <div className="provider-cost-grid">{(["inputCostMicrosPerMillion", "outputCostMicrosPerMillion", "cacheReadCostMicrosPerMillion", "cacheWriteCostMicrosPerMillion"] as const).map((field) => <label className="field" key={field}><span>{t(`settings.${field}`)}</span><input type="number" min={0} value={model[field]} onChange={(event) => updateModel(index, { [field]: numericInput(event.target.value) })} /></label>)}</div>}</details></article>)}</div></section>
+  return <>      <section className="provider-editor__models"><div className="provider-editor__models-heading"><span><strong>{t("settings.modelsRequired")}</strong><small>{t("settings.customProvider.modelsBody")}</small></span><Button onClick={() => setDraft((current) => ({ ...current, models: [...current.models, emptyProviderModel(backend)] }))}><CirclePlus aria-hidden="true" />{t("settings.addModel")}</Button></div><div className="provider-editor__model-list">{draft.models.map((model, index) => <article className="provider-model-card" key={`model:${index}`}><div className="provider-model-card__heading"><span className="provider-catalog-icon" aria-hidden="true">{modelMonogram(model.name || model.modelId || "M")}</span><span><strong>{model.name || model.modelId || t("settings.newModel")}</strong><small>{model.modelId || t("settings.customProvider.modelRequired")}</small></span>{draft.models.length > 1 && <IconButton className="danger-text" label={t("settings.removeModel")} onClick={() => setDraft((current) => ({ ...current, models: current.models.filter((_, position) => position !== index) }))}><Trash2 aria-hidden="true" /></IconButton>}</div><div className="settings-form__grid"><label className="field"><span>{t("settings.modelId")}</span><input required value={model.modelId} onChange={(event) => updateModel(index, { modelId: event.target.value })} placeholder="model-id" /></label><label className="field"><span>{t("settings.displayName")}</span><input required value={model.name} onChange={(event) => updateModel(index, { name: event.target.value })} /></label>{modelUsesTokenLimits(model) && supportsProviderField(backend, "modelLimits") && <ProviderContextField model={model} t={t} onChange={patch => updateModel(index, patch)} />}{modelUsesTokenLimits(model) && supportsProviderField(backend, "modelLimits") && <label className="field"><span>{t("settings.maximumOutput")}</span><input required min={1} type="number" value={model.maximumOutputTokens} onChange={(event) => updateModel(index, { maximumOutputTokens: numericInput(event.target.value) })} /></label>}</div><details className="provider-model-card__advanced"><summary>{t("settings.customProvider.advancedModelOptions")}</summary><label className="field"><span>{t("settings.modelPurpose")}</span><SelectControl value={model.mode ?? ""} onChange={event => updateModel(index, { mode: event.target.value || undefined })}><option value="" disabled>{t("settings.unspecified")}</option><option value="chat">{t("settings.modelPurposeChat")}</option><option value="audio_speech">{t("settings.modelPurposeSpeech")}</option><option value="realtime">{t("settings.modelPurposeRealtime")}</option><option value="xai_video">{t("settings.modelPurposeVideo")}</option>{model.mode !== undefined && !["chat", "audio_speech", "realtime", "xai_video"].includes(model.mode) && <option value={model.mode}>{model.mode}</option>}</SelectControl></label>{(supportsProviderField(backend, "modelCompatibility") || supportsProviderField(backend, "modelEndpoint")) && <label className="field"><span>{t("settings.apiOverride")}</span><SelectControl value={model.compatibility ?? ""} onChange={(event) => updateModel(index, { compatibility: event.target.value === "" ? undefined : event.target.value as ProviderCompatibilityView })}><option value="">{t("settings.inheritProvider")}</option>{providerCompatibilityOptions(backend)}</SelectControl></label>}{supportsProviderField(backend, "modelEndpoint") && <label className="field"><span>{t("settings.modelEndpoint")}</span><input type="url" value={model.endpoint ?? ""} onChange={(event) => updateModel(index, { endpoint: event.target.value || undefined })} /><small>{t("settings.runtimeEditor.sameOrigin")}</small></label>}{supportsProviderField(backend, "modelInputModalities") && <fieldset className="provider-modalities"><legend>{t("settings.inputModalities")}</legend>{(["text", "image"] as const).map((modality) => <label key={modality}><CheckboxControl checked={model.inputModalities.includes(modality)} onChange={(event) => updateModel(index, { inputModalities: toggleModality(model.inputModalities, modality, event.target.checked) })} />{modality}</label>)}</fieldset>}<div className="settings-form__toggles">{supportsProviderField(backend, "modelThinkingLevels") && <label><CheckboxControl checked={model.reasoning} onChange={(event) => updateModel(index, { reasoning: event.target.checked })} />{t("settings.reasoning")}</label>}{supportsProviderField(backend, "modelFastMode") && <label><CheckboxControl checked={model.supportsFastMode} onChange={(event) => updateModel(index, { supportsFastMode: event.target.checked })} />{t("settings.fastSupported")}</label>}</div>{supportsProviderField(backend, "modelThinkingLevels") && <label className="field"><span>{t("settings.effortMappings")}</span><input value={model.thinkingLevels.map((level) => level.nativeLevel === undefined ? level.effortId : `${level.effortId}:${level.nativeLevel}`).join(", ")} onChange={(event) => updateModel(index, { thinkingLevels: thinkingLevels(event.target.value) })} placeholder="low:low, medium:medium, high:high" /><small>{t("settings.runtimeEditor.effortMappingHelp")}</small></label>}{supportsProviderField(backend, "modelCosts") && <div className="provider-cost-grid">{(["inputCostMicrosPerMillion", "outputCostMicrosPerMillion", "cacheReadCostMicrosPerMillion", "cacheWriteCostMicrosPerMillion"] as const).map((field) => <label className="field" key={field}><span>{t(`settings.${field}`)}</span><input type="number" min={0} value={model[field]} onChange={(event) => updateModel(index, { [field]: numericInput(event.target.value) })} /></label>)}</div>}</details></article>)}</div></section>
     {(supportsProviderField(backend, "modelSampling") || supportsProviderField(backend, "modelCompatibility")) && <AdvancedProviderModels models={draft.models} backend={backend} t={t} onChange={updateModel} />}
   </>;
 }
 function modelUsesTokenLimits(model: ProviderModelConfigurationView): boolean {
-  return !["audio_speech", "realtime", "audio_realtime", "xai_video"].includes(model.mode ?? "");
+  return model.mode === undefined || model.mode === "chat" || model.mode === "responses";
 }
 function modelMonogram(name: string): string { return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? "·"; }
 const PROVIDER_COMPATIBILITY_BOOLEAN_FIELDS = [

@@ -40,6 +40,17 @@ describe("Provider runtime draft transfer", () => {
     expect(original.models[0]?.mode).toBeUndefined();
   });
 
+  it.each([undefined, false])("keeps a copied discovery estimate off the destination declaration (%s)", verified => {
+    const initial = route(sourceBackend);
+    const source = { ...initial, models: [{ ...initial.models[0]!, contextWindowTokens: 128_000,
+      contextWindowVerified: verified, inheritedFields: ["contextWindowTokens"] as const }] };
+    const target = route(sourceBackend, { models: [{ ...initial.models[0]!, contextWindowTokens: 512_000 }] });
+    const copied = transferProviderRuntime(source, target, sourceBackend, sourceBackend, ["models"]);
+    expect(copied.models[0]?.contextWindowTokens).toBe(512_000);
+    const fresh = transferProviderRuntime(source, { ...target, models: [] }, sourceBackend, sourceBackend, ["models"]);
+    expect(fresh.models[0]?.contextWindowTokens).toBe(0);
+  });
+
   it("copies selected model facts as explicit values while preserving untouched inheritance in the destination", () => {
     const source = route(sourceBackend);
     const target = route(sourceBackend, { models: [{ ...source.models[0]!, name: "Old", inheritedFields: ["name", "contextWindowTokens", "supportsFastMode"] }] });

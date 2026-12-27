@@ -23,6 +23,11 @@
 .provider-transfer-row small { color: var(--text-soft); }
 .provider-transfer-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; font-size: var(--text-11); color: var(--text-soft); }
 .provider-transfer-values > span { overflow-wrap: anywhere; }
+.provider-model-context { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.provider-model-context > small { overflow-wrap: anywhere; }
+.provider-model-context > [role="status"] { color: var(--text-soft); }
+.provider-model-context > .button { justify-self: start; height: auto; white-space: normal; }
+
 @media (max-width: 600px) {
   .provider-transfer-values { grid-template-columns: minmax(0, 1fr); }
   .provider-editor [role="tabpanel"] > .provider-editor__models-heading > button { flex: 1 1 100%; }

@@ -229,6 +229,9 @@ message ProviderModelConfiguration {
   optional string catalog_interface_id = 23;
   // Read only. The saved interface currently has no usable route on this Backend.
   optional bool catalog_interface_unavailable = 24;
+  // Read only. An explicit or reported context is distinct from a runtime
+  // estimate. Absent on older hosts. Never accepted as a model declaration.
+  optional bool context_window_verified = 25;
 }
 
 enum ProviderModelInheritedField {
