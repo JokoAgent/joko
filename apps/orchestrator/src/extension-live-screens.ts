@@ -21,6 +21,10 @@ const SCOPE_REFRESH_MS = 1_000;
 const SCREEN_ID = /^[a-zA-Z0-9._:-]{1,128}$/u;
 const LEASE_ID = /^extension_screen_[0-9a-f]{32}$/u;
 const MAX_TOUCHES = 10;
+const LIST_TIMEOUT_MS = 5_000;
+const LIST_BACKOFF_MS = 30_000;
+const MAX_LIST_BACKOFF_MS = 300_000;
+const LIST_TIMEOUT_LIMIT = 3;
 
 export interface ExtensionLiveScreenProvider {
   readonly extensionId: string;
@@ -56,6 +60,29 @@ interface Lease {
   timer?: NodeJS.Timeout;
 }
 
+interface DiscoveryFailure {
+  readonly count: number;
+  readonly consecutiveTimeouts: number;
+  readonly failedAt: number;
+  readonly retryAt: number;
+}
+
+interface Discovery {
+  readonly requests: Map<string, { readonly result: Promise<unknown>; readonly cancel: AbortController; readers: number }>;
+  failures: Map<string, DiscoveryFailure>;
+}
+
+async function waitForScreenRead(result: Promise<unknown>, signal: AbortSignal): Promise<unknown> {
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+  try { return await Promise.race([cancelled, result]); }
+  finally { signal.removeEventListener("abort", abort); }
+}
+
 /** Owns virtual-screen leases separately from native desktop capture and input. */
 export class ExtensionLiveScreens {
   readonly #leases = new Map<string, Lease>();
@@ -63,27 +90,99 @@ export class ExtensionLiveScreens {
   readonly #shutdown = new AbortController();
   readonly #opening = new Set<Promise<void>>();
   readonly #closing = new Map<string, { connectionId: string; screenKey: string; done: Promise<void> }>();
+  readonly #discovery = new WeakMap<AbortSignal, Discovery>();
 
   constructor(private readonly store: OperationalStore, private readonly providers: (sessionId: string) => readonly ExtensionLiveScreenProvider[]) {}
 
   async list(sessionId: string, caller: LiveScreenCaller, signal: AbortSignal): Promise<ExtensionLiveScreen[]> {
-    const fence = this.#taskFence(sessionId, caller);
-    const found = await Promise.allSettled(this.providers(sessionId).slice(0, 64).map(async provider => {
-      const result = await provider.invoke("list", { sessionId }, AbortSignal.any([signal, provider.signal, this.#shutdown.signal, AbortSignal.timeout(5_000)]));
+    const { fence, taskKey } = this.#taskFence(sessionId, caller);
+    const revoked = new AbortController();
+    const unregister = caller.onRevoked(() => revoked.abort());
+    const scope = AbortSignal.any([signal, revoked.signal, this.#shutdown.signal]);
+    try {
+      scope.throwIfAborted();
+      const found = await Promise.allSettled(this.providers(sessionId).slice(0, 64).map(async provider => ({
+        provider, result: await this.#discover(provider, taskKey, sessionId, scope)
+      })));
+      scope.throwIfAborted();
       fence();
-      provider.assertCurrent();
-      return screensForTask(result, sessionId, provider);
-    }));
+      return found.flatMap(outcome => {
+        if (outcome.status !== "fulfilled") return [];
+        const { provider, result } = outcome.value;
+        // A faster provider may have lost its grant while another was running.
+        try { provider.signal.throwIfAborted(); provider.assertCurrent(); } catch { return []; }
+        return screensForTask(result, sessionId, provider);
+      }).slice(0, 64);
+    } finally { unregister(); }
+  }
+
+  // Only passive discovery shares a read. Opening, watching and input always
+  // recheck task ownership directly with the original plugin.
+  async #discover(provider: ExtensionLiveScreenProvider, taskKey: string, sessionId: string, signal: AbortSignal): Promise<unknown> {
     signal.throwIfAborted();
-    fence();
-    return found.flatMap(outcome => outcome.status === "fulfilled" ? outcome.value : []).slice(0, 64);
+    provider.signal.throwIfAborted();
+    provider.assertCurrent();
+    const state: Discovery = this.#discovery.get(provider.signal) ?? { requests: new Map(), failures: new Map() };
+    this.#discovery.set(provider.signal, state);
+    const key = JSON.stringify([provider.extensionId, provider.revision.toString(), taskKey]);
+    const failure = state.failures.get(key), now = Date.now();
+    if (failure && (failure.consecutiveTimeouts >= LIST_TIMEOUT_LIMIT
+      || (now >= failure.failedAt && now < failure.retryAt))) return undefined;
+    let request = state.requests.get(key);
+    if (!request) {
+      const cancel = new AbortController();
+      const result = this.#readScreens(provider, sessionId, key, state.failures, cancel.signal)
+        .finally(() => { if (state.requests.get(key)?.cancel === cancel) state.requests.delete(key); });
+      request = { cancel, result, readers: 0 };
+      state.requests.set(key, request);
+    }
+    request.readers++;
+    try { return await waitForScreenRead(request.result, signal); }
+    finally {
+      if (--request.readers === 0 && state.requests.get(key) === request) {
+        state.requests.delete(key);
+        request.cancel.abort();
+      }
+    }
+  }
+
+  async #readScreens(provider: ExtensionLiveScreenProvider, sessionId: string, key: string,
+    failures: Map<string, DiscoveryFailure>, cancelled: AbortSignal): Promise<unknown> {
+    const timeout = AbortSignal.timeout(LIST_TIMEOUT_MS);
+    const scope = AbortSignal.any([cancelled, provider.signal, this.#shutdown.signal, timeout]);
+    try {
+      const result = await waitForScreenRead(provider.invoke("list", { sessionId }, scope), scope);
+      scope.throwIfAborted();
+      provider.assertCurrent();
+      failures.delete(key);
+      return result;
+    } catch (error) {
+      if (cancelled.aborted || provider.signal.aborted || this.#shutdown.signal.aborted) throw error;
+      provider.assertCurrent();
+      const previous = failures.get(key);
+      const count = (previous?.count ?? 0) + 1, failedAt = Date.now();
+      const timedOut = timeout.aborted || error instanceof Error && error.name === "TimeoutError"
+        || error instanceof ConnectError && error.code === Code.DeadlineExceeded;
+      const consecutiveTimeouts = timedOut ? (previous?.consecutiveTimeouts ?? 0) + 1 : 0;
+      const delay = Math.min(MAX_LIST_BACKOFF_MS, LIST_BACKOFF_MS * 2 ** (count - 1));
+      failures.delete(key);
+      if (failures.size >= 128) failures.delete(failures.keys().next().value!);
+      failures.set(key, { count, failedAt, consecutiveTimeouts, retryAt: failedAt + delay });
+      throw error;
+    }
+  }
+
+  #interacted(provider: ExtensionLiveScreenProvider): void {
+    // Replace the map so an older pending read cannot reinstate the failure.
+    const state = this.#discovery.get(provider.signal);
+    if (state) state.failures = new Map();
   }
 
   async open(request: { readonly sessionId: string; readonly extensionId: string; readonly revision: bigint;
     readonly screenId: string; readonly control: boolean; readonly expectedSessionGeneration: bigint;
     readonly video?: { readonly fps: number; readonly quality: string } },
     caller: LiveScreenCaller, signal: AbortSignal): Promise<ExtensionLiveScreenLease> {
-    const fence = this.#taskFence(request.sessionId, caller, request.expectedSessionGeneration);
+    const { fence } = this.#taskFence(request.sessionId, caller, request.expectedSessionGeneration);
     const video = request.video;
     if (video && (![30, 60].includes(video.fps) || !["auto", "saver", "hd"].includes(video.quality))) {
       throw new ConnectError("Unsupported plugin screen video settings.", Code.InvalidArgument);
@@ -144,6 +243,7 @@ export class ExtensionLiveScreens {
       };
       this.#leases.set(leaseId, lease);
       this.#scheduleExpiration(lease);
+      this.#interacted(provider);
       return receipt;
     } catch (error) {
       unregister?.();
@@ -220,6 +320,7 @@ export class ExtensionLiveScreens {
     lease.input = delivery;
     try {
       await delivery;
+      if (input.some(event => event.kind !== "release")) this.#interacted(lease.provider);
       lease.expiresAt = Date.now() + LEASE_IDLE_MS;
       return sequence;
     } catch {
@@ -248,17 +349,19 @@ export class ExtensionLiveScreens {
     return task && !task.derivationOrigin?.sideChat && !this.store.findCollaborationWorkerBySession(sessionId) ? task : undefined;
   }
 
-  #taskFence(sessionId: string, caller: LiveScreenCaller, generation?: bigint): () => void {
+  #taskFence(sessionId: string, caller: LiveScreenCaller, generation?: bigint) {
     caller.assertCurrent();
     if (this.#shutdown.signal.aborted || !/^[a-zA-Z0-9._:-]{1,256}$/u.test(sessionId)) throw unavailable();
     const original = this.#localTask(sessionId);
     if (!original || generation !== undefined && BigInt(original.binding.generation) !== generation) throw unavailable();
-    return () => {
+    const { createdAt, targetId, binding: { generation: runtimeGeneration } } = original;
+    const fence = () => {
       caller.assertCurrent();
       const task = this.#localTask(sessionId);
-      if (this.#shutdown.signal.aborted || !task || task.createdAt !== original.createdAt || task.targetId !== original.targetId
-        || task.binding.generation !== original.binding.generation) throw unavailable();
+      if (this.#shutdown.signal.aborted || !task || task.createdAt !== createdAt || task.targetId !== targetId
+        || task.binding.generation !== runtimeGeneration) throw unavailable();
     };
+    return { fence, taskKey: JSON.stringify([sessionId, createdAt.toString(), targetId, runtimeGeneration.toString()]) };
   }
 
   #owned(id: string, caller: LiveScreenCaller): Lease {
