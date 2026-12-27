@@ -9,7 +9,7 @@
 .app:has(.inspector-dock-group[data-edge="left"]),
 .app:has(.inspector-dock-placeholder[data-edge="left"]) { --dock-left: var(--joko-dock-left-size, min(360px, 28vw)); }
 .app:has(.inspector-dock-group[data-edge="right"]),
-.app:has(.inspector-dock-placeholder[data-edge="right"]) { --dock-right: var(--joko-dock-right-size, min(420px, 35vw)); }
+.app:has(.inspector-dock-placeholder[data-edge="right"]) { --dock-right: min(var(--joko-dock-right-size, min(420px, 35vw)), max(0px, 100vw - var(--dock-navigation) - 280px)); }
 .app:has(.inspector-dock-group[data-edge="top"]) { --dock-top: var(--joko-dock-top-size, min(280px, 35vh)); }
 .app:has(.inspector-dock-group[data-edge="bottom"]) { --dock-bottom: var(--joko-dock-bottom-size, min(280px, 35vh)); }
 .app:has(.inspector-dock-group[data-edge="left"]):has(.inspector-dock-group[data-edge="right"]) { --dock-left: min(var(--joko-dock-left-size, 360px), max(0px, (100vw - var(--dock-navigation) - 280px) / 2)); --dock-right: min(var(--joko-dock-right-size, 420px), max(0px, (100vw - var(--dock-navigation) - 280px) / 2)); }

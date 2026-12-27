@@ -117,6 +117,49 @@ describe("main window right Inspector width", () => {
     expect(window.bounds.width).toBe(1_300);
   });
 
+  it("attributes manual widths to the outgoing task, partner and group without jumping on a live switch", () => {
+    const { window, geometry, normal } = fixture();
+    geometry.setWidth(400);
+    window.bounds.width = 1_644;
+    geometry.setWidth(300, "partner");
+    expect(window.bounds.width).toBe(1_644);
+    window.bounds.width = 1_508;
+    window.emit("resize");
+    geometry.setWidth(280, "group");
+    expect(window.bounds.width).toBe(1_508);
+    window.bounds.width = 1_434;
+    geometry.setWidth(0);
+    expect(window.bounds).toEqual(normal);
+    for (const [scope, expected] of [["group", 1_434], ["default", 1_644], ["partner", 1_508]] as const) {
+      geometry.setWidth(150, scope);
+      expect(window.bounds.width).toBe(expected);
+      expect(geometry.persistenceView.getBounds()).toEqual(normal);
+      geometry.setWidth(0);
+    }
+    expect(() => geometry.setWidth(100, "other")).toThrow();
+    geometry.reset();
+    geometry.setWidth(160, "partner");
+    expect(window.bounds.width).toBe(1_300);
+  });
+
+  it("keeps the first expanded width with its original scope and ignores non-normal resize events", () => {
+    const { window, geometry } = fixture();
+    geometry.setWidth(400, "partner");
+    geometry.setWidth(300, "group");
+    window.mode = "maximized";
+    window.bounds.width = 1_920;
+    window.emit("resize");
+    geometry.setWidth(0);
+    window.bounds.width = 1_600;
+    window.mode = "normal";
+    window.emit("unmaximize");
+    geometry.setWidth(240, "group");
+    expect(window.bounds.width).toBe(1_400);
+    geometry.setWidth(0);
+    geometry.setWidth(160, "partner");
+    expect(window.bounds.width).toBe(1_600);
+  });
+
   it("uses only right-hand room and restores onto the new display after a move", () => {
     const { window, geometry } = fixture();
     window.bounds.x = 700;

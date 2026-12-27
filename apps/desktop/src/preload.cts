@@ -414,7 +414,7 @@ const desktopCapabilities = Object.freeze([
   "hardware.dedicatedInput",
   ...(nativeGamepadDocumentOccurrence === undefined ? [] : ["hardware.nativeGamepad" as const]),
   "layout.reset",
-  ...(mainDocumentOccurrence === undefined ? [] : ["layout.inspectorWidth" as const]),
+  ...(mainDocumentOccurrence === undefined ? [] : ["layout.inspectorWidth" as const, "layout.inspectorWidthScope" as const]),
   ...((process.platform === "win32" || process.platform === "linux") ? ["window.mainCloseBehavior" as const] : []),
   "microphone.lifecycle",
   "notifications.session",
@@ -877,9 +877,10 @@ const desktopApi = Object.freeze({
   }),
   layout: Object.freeze({
     ...(mainDocumentOccurrence === undefined ? {} : {
-      setInspectorWidth: async (cssPixels: number): Promise<void> => {
+      setInspectorWidth: async (cssPixels: number, scope?: "default" | "partner" | "group"): Promise<void> => {
         if (!Number.isSafeInteger(cssPixels) || cssPixels < 0 || cssPixels > 2_048) throw new TypeError("Invalid right Inspector width.");
-        await ipcRenderer.invoke(DESKTOP_CHANNELS.layoutInspectorWidth, mainDocumentOccurrence, cssPixels);
+        if (scope !== undefined && scope !== "default" && scope !== "partner" && scope !== "group") throw new TypeError("Invalid right Inspector scope.");
+        await ipcRenderer.invoke(DESKTOP_CHANNELS.layoutInspectorWidth, mainDocumentOccurrence, cssPixels, ...(scope === undefined ? [] : [scope]));
       }
     }),
     reset: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.layoutReset),

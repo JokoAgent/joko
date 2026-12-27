@@ -10077,9 +10077,9 @@ function registerIpc(): void {
     destroyRuntimeProcessMonitorWindow(false);
   });
   ipcMain.handle(DESKTOP_CHANNELS.layoutInspectorWidth, (event, ...parameters: unknown[]) => {
-    if (parameters.length !== 2) throw new TypeError("Inspector layout requires a document and width.");
+    if (parameters.length !== 2 && parameters.length !== 3) throw new TypeError("Inspector layout requires a document and width.");
     assertCurrentMainApplicationDocumentSender(event, parameters[0]);
-    if (mainWindow !== undefined && !quitting) inspectorGeometry.get(mainWindow)?.setWidth(parameters[1]);
+    if (mainWindow !== undefined && !quitting) inspectorGeometry.get(mainWindow)?.setWidth(parameters[1], parameters[2]);
   });
   ipcMain.handle(DESKTOP_CHANNELS.layoutReset, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

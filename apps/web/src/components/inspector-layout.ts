@@ -9,10 +9,16 @@ export interface InspectorPluginPlacement {
   readonly edge: InspectorEdge;
   readonly open: boolean;
 }
+export type InspectorWidthScope = "default" | "partner" | "group";
+type InspectorSizeKey = InspectorEdge | "rightPartner" | "rightGroup";
+export function inspectorSizeKey(edge: InspectorEdge, scope: InspectorWidthScope): InspectorSizeKey {
+  if (edge !== "right" || scope === "default") return edge;
+  return scope === "partner" ? "rightPartner" : "rightGroup";
+}
 export interface InspectorLayoutPreferences {
   readonly groups: Readonly<Record<string, InspectorEdge>>;
   readonly plugins: Readonly<Record<string, InspectorPluginPlacement>>;
-  readonly sizes?: Readonly<Partial<Record<InspectorEdge, number>>>;
+  readonly sizes?: Readonly<Partial<Record<InspectorSizeKey, number>>>;
   readonly taskViews?: readonly InspectorTaskViewPlacement[];
 }
 export interface InspectorTaskViewPlacement {
@@ -73,11 +79,11 @@ export function parseInspectorLayout(raw: string | null): InspectorLayoutPrefere
         || typeof plugin.open !== "boolean") return EMPTY;
       Object.defineProperty(plugins, key, { value: { extensionId: plugin.extensionId, mode: plugin.mode as InspectorOpenMode, edge: plugin.edge, open: plugin.open }, enumerable: true, configurable: true, writable: true });
     }
-    const sizes: Partial<Record<InspectorEdge, number>> = {};
+    const sizes: Partial<Record<InspectorSizeKey, number>> = {};
     if (value.sizes !== undefined) {
-      if (!record(value.sizes) || Object.keys(value.sizes).length > 4) return EMPTY;
+      if (!record(value.sizes) || Object.keys(value.sizes).length > 6) return EMPTY;
       for (const [edge, size] of Object.entries(value.sizes)) {
-        if (!inspectorEdge(edge) || typeof size !== "number" || !Number.isFinite(size) || size < 100 || size > 2_048) return EMPTY;
+        if ((!inspectorEdge(edge) && edge !== "rightPartner" && edge !== "rightGroup") || typeof size !== "number" || !Number.isFinite(size) || size < 100 || size > 2_048) return EMPTY;
         sizes[edge] = size;
       }
     }

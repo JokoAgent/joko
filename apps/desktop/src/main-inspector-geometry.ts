@@ -1,6 +1,11 @@
 import type { BrowserWindow, Rectangle } from "electron";
 
+type InspectorScope = "default" | "partner" | "group";
+
 interface Expansion {
+  readonly initialScope: InspectorScope;
+  activeScope: InspectorScope;
+  observedWidth: number;
   readonly normal: Rectangle;
   readonly applied: Rectangle;
   readonly contained: boolean;
@@ -23,11 +28,12 @@ export function ordinaryWindowBounds(win: BrowserWindow): Rectangle | undefined 
     && normal.width > 0 && normal.height > 0) return normal;
 }
 
-/** One main window, two widths. Position and height follow the user's latest move/resize. */
+/** Ordinary window geometry survives each expansion. Only explicit resizes follow the active conversation type. */
 export class MainInspectorGeometry {
   private expanded: Expansion | undefined;
   private expandingFrom: Rectangle | undefined;
-  private lastWidth: number | undefined;
+  private readonly widths = new Map<InspectorScope, number>();
+  private scope: InspectorScope = "default";
   private requested = 0;
   readonly persistenceView: BrowserWindow;
 
@@ -42,6 +48,7 @@ export class MainInspectorGeometry {
       }
     });
     const restored = () => this.reconcile();
+    window.on("resize", () => this.observeWidth());
     window.on("restore", restored);
     window.on("unmaximize", restored);
     window.on("leave-full-screen", restored);
@@ -50,12 +57,28 @@ export class MainInspectorGeometry {
   reset(): void {
     this.requested = 0;
     this.expanded = undefined;
-    this.lastWidth = undefined;
+    this.scope = "default";
+    this.widths.clear();
   }
 
-  setWidth(cssPixels: unknown): void {
+  private observeWidth(): void {
+    const current = this.expanded;
+    if (!current || this.expandingFrom || this.window.isDestroyed() || nonNormal(this.window)) return;
+    const width = this.window.getBounds().width;
+    if (width === current.observedWidth) return;
+    current.observedWidth = width;
+    this.widths.set(current.activeScope, width);
+  }
+
+  setWidth(cssPixels: unknown, scope: unknown = "default"): void {
+    if (scope !== "default" && scope !== "partner" && scope !== "group") throw new TypeError("Invalid right Inspector scope.");
     if (typeof cssPixels !== "number" || !Number.isSafeInteger(cssPixels) || cssPixels < 0 || cssPixels > 2_048) {
       throw new TypeError("Invalid right Inspector width.");
+    }
+    this.observeWidth();
+    if (cssPixels > 0) {
+      this.scope = scope;
+      if (this.expanded) this.expanded.activeScope = scope;
     }
     this.requested = cssPixels;
     this.reconcile();
@@ -69,8 +92,9 @@ export class MainInspectorGeometry {
       if (!current) return;
       const live = win.getBounds();
       const target = this.standaloneBounds() ?? current.normal;
-      if (live.width !== current.applied.width || (this.lastWidth === undefined && live.width > current.normal.width)) {
-        this.lastWidth = live.width;
+      this.observeWidth();
+      if (current.applied.width > current.normal.width && !this.widths.has(current.initialScope)) {
+        this.widths.set(current.initialScope, current.applied.width);
       }
       this.expanded = undefined;
       if (live.width !== target.width || live.height !== target.height || live.x !== target.x || live.y !== target.y) {
@@ -82,7 +106,8 @@ export class MainInspectorGeometry {
     const normal = win.getBounds();
     const area = this.workArea(normal);
     const zoom = win.webContents.getZoomFactor();
-    const desired = this.lastWidth ?? normal.width + Math.ceil(this.requested * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1));
+    const initialScope = this.scope;
+    const desired = this.widths.get(initialScope) ?? normal.width + Math.ceil(this.requested * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1));
     const width = Math.min(desired, area.x + area.width - normal.x);
     if (width > normal.width) {
       // Electron can synchronously publish resize while setBounds is still running.
@@ -91,7 +116,8 @@ export class MainInspectorGeometry {
       finally { this.expandingFrom = undefined; }
     }
     if (win.isDestroyed()) return;
-    this.expanded = { normal, applied: win.getBounds(), contained: contains(area, normal) };
+    const applied = win.getBounds();
+    this.expanded = { normal, applied, contained: contains(area, normal), initialScope, activeScope: this.scope, observedWidth: applied.width };
     if (this.requested === 0) this.reconcile();
   }
 

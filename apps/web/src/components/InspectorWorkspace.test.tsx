@@ -41,6 +41,48 @@ describe("Inspector workspace production integration", () => {
     expect(h.setInspectorWidth.mock.calls).toEqual([[332], [0], [332]]);
   });
 
+  it("remembers right dock and main window width separately for tasks, partners and group pages", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, this.dataset.edge === "right" ? 320 : 250, 600);
+    });
+    const extension = samplePlugin();
+    const h = await fixture([], ["layout.inspectorWidth", "layout.inspectorWidthScope"], [extension]);
+    await act(async () => openInspectorExtension(extension.id, "sidebar", h.owner));
+    const key = async (value: string) => {
+      await act(async () => { h.host.querySelector(".inspector-dock-resize")!.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true })); });
+    };
+    const width = () => h.host.style.getPropertyValue("--joko-dock-right-size");
+    await key("ArrowRight");
+    expect(width()).toBe("336px");
+    await h.render("two", true, "partner");
+    expect(width()).not.toBe("336px");
+    await key("ArrowLeft");
+    expect(width()).toBe("304px");
+    const grip = h.host.querySelector(".inspector-dock-resize")!;
+    await act(async () => { grip.dispatchEvent(new MouseEvent("pointerdown", { clientX: 440, bubbles: true })); });
+    await h.render("one", false, "group");
+    await act(async () => {
+      document.dispatchEvent(new MouseEvent("pointermove", { clientX: 390 }));
+      document.dispatchEvent(new MouseEvent("pointerup"));
+    });
+    expect(width()).not.toBe("370px");
+    await act(async () => {
+      grip.dispatchEvent(new MouseEvent("pointerdown", { clientX: 440, bubbles: true }));
+      document.dispatchEvent(new MouseEvent("pointermove", { clientX: 400 }));
+      document.dispatchEvent(new MouseEvent("pointerup"));
+    });
+    expect(width()).toBe("360px");
+    await h.render("one");
+    expect(width()).toBe("336px");
+    await h.render("two", true, "partner");
+    expect(width()).toBe("304px");
+    expect(h.setInspectorWidth.mock.calls).toEqual([[320], [320, "partner"], [320, "group"], [320], [320, "partner"]]);
+    expect(readInspectorLayout(h.owner).sizes).toEqual({ right: 336, rightPartner: 304, rightGroup: 360 });
+    await act(async () => { await resetClientLayout("node"); });
+    expect(readInspectorLayout(h.owner).sizes).toBeUndefined();
+    expect(readInspectorLayout(h.owner).plugins[inspectorExtensionIdentity(extension)]?.open).toBe(true);
+  });
+
   it("never requests main window width for a left dock", async () => {
     window.localStorage.setItem("joko.session.inspectorSide", "left");
     const h = await fixture([], ["layout.inspectorWidth"]);
@@ -266,7 +308,7 @@ function child(index: string) {
 async function fixture(children: readonly ReturnType<typeof child>[] = [], capabilities: readonly string[] = ["inspector.detach", "inspector.tabs"], extensions: ExtensionCatalogEntryView[] = [], maximumTerminals = 8) {
   const snapshot = { ...emptySnapshot(), sessions: [task("one"), task("two")], extensions } as AppSnapshot & { sessions: SessionView[]; extensions: ExtensionCatalogEntryView[] };
   const state = { activeProfile: { id: "profile", deviceId: "device", serverId: "node", name: "Node", origin: "http://127.0.0.1:4315" }, connectionGeneration: 1,
-    ready: false, connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES, effectiveLocale: "en", snapshot, route: { kind: "session", sessionId: "one" } };
+    ready: false, connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES, effectiveLocale: "en", snapshot, route: { kind: "session", sessionId: "one" } as AppController["state"]["route"] };
   const createTerminal = vi.fn(async (sessionId: string, _requestId: string, _shellId: string, _columns: number, _rows: number, _palette: TerminalPaletteView) => terminal(sessionId, "created")),
     closeTerminal = vi.fn(async (_sessionId: string, _terminalId: string, _generation: bigint) => undefined);
   const taskViewWatchers: Array<{ focusedSessionId?: string; signal: AbortSignal; onOpen: (event: ExtensionTaskViewOpenView) => void }> = [];
@@ -292,7 +334,9 @@ async function fixture(children: readonly ReturnType<typeof child>[] = [], capab
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => { callback(0); return 1; });
   const host = document.body.appendChild(document.createElement("div")); host.className = "app";
   const root = createRoot(host); roots.push(root);
-  const render = async (id: string, open = true): Promise<void> => { state.route.sessionId = id; await act(async () => root.render(<InspectorWorkspace controller={controller} snapshot={snapshot} session={snapshot.sessions.find(session => session.id === id)} timeline={[]} open={open} t={t} runAction={(_key, action) => { void action().catch(() => undefined); }} onClose={() => undefined} onSelectionQuote={() => undefined} />)); await settle(); };
+  const render = async (id: string, open = true, scope: "default" | "partner" | "group" = "default"): Promise<void> => {
+    state.route = scope === "group" ? { kind: "partners", groupId: "room" } : { kind: "session", sessionId: id, ...(scope === "partner" ? { partnerId: "person" } : {}) };
+    await act(async () => root.render(<InspectorWorkspace controller={controller} snapshot={snapshot} session={scope === "group" ? undefined : snapshot.sessions.find(session => session.id === id)} timeline={[]} open={open} t={t} runAction={(_key, action) => { void action().catch(() => undefined); }} onClose={() => undefined} onSelectionQuote={() => undefined} />)); await settle(); };
   await render("one");
   return { host, render, snapshot, createTerminal, closeTerminal, navigate, openExtensionTaskView, openExtensionMainView, taskViewWatchers, onClosed, setInspectorWidth,
     owner: inspectorLayoutOwner(state.activeProfile)!, notifyClosed: (occurrence: string, reason: "user" | "child-failure") => { for (const listener of listeners) listener({ occurrence, reason }); } };

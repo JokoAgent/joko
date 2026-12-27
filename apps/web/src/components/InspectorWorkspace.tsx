@@ -6,7 +6,7 @@ import { Inspector, type InspectorProps } from "./Inspector.js";
 import { InspectorDock, InspectorTabContribution, moveInspectorMount, type InspectorDockTab } from "./inspector-layout-context.js";
 import { INSPECTOR_EDGES, INSPECTOR_EXTENSION_OPEN_EVENT, INSPECTOR_TAB_DRAG_TYPE, inspectorDropEdge, inspectorExtensionIdentity,
   acknowledgeInspectorExtensionRequest, drainInspectorExtensionRequests, inspectorLayoutOwner, inspectorLayoutKey, inspectorTaskViewKey,
-  readInspectorLayout, updateInspectorLayout, type InspectorEdge, type InspectorLayoutPreferences, type InspectorOpenMode } from "./inspector-layout.js";
+  inspectorSizeKey, readInspectorLayout, updateInspectorLayout, type InspectorWidthScope, type InspectorEdge, type InspectorLayoutPreferences, type InspectorOpenMode } from "./inspector-layout.js";
 import { detachedInspectorHostAlive, initializeDetachedInspectorHost, inspectorDetachAvailable, openDetachedInspectorWindow,
   syncDetachedInspectorDocument, type DetachedInspectorHost } from "./inspector-detach.js";
 import { ExtensionMainViewPage, extensionMainViewReady, extensionTaskViewReady } from "./ExtensionMainViewPage.js";
@@ -38,6 +38,11 @@ export function InspectorWorkspace(props: Props): JSX.Element | null {
 function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX.Element {
   const { controller, snapshot, session, t, open } = props;
   const sourceConversation = usePartnerConversation();
+  const route = controller.state.route;
+  const inGroup = route.kind === "partners" && route.groupId !== undefined || session?.listOrigin?.groupAssistant;
+  const inPartner = route.kind === "session" && route.partnerId || session?.listOrigin?.partnerId
+    || sourceConversation?.kind === "partner" && sourceConversation.sessionId === session?.id;
+  const widthScope: InspectorWidthScope = inGroup ? "group" : inPartner ? "partner" : "default";
   const [defaultSide, setDefaultSide] = useState<InspectorEdge>(() => { try { return window.localStorage.getItem("joko.session.inspectorSide") === "left" ? "left" : "right"; } catch { return "right"; } });
   const [dock] = useState(() => { const value = new InspectorDock(); value.focusedGroup = defaultSide; return value; });
   const revision = useSyncExternalStore(dock.subscribe, dock.snapshot);
@@ -293,7 +298,7 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
         setDefaultSide("right");
         pendingWindowKeys.current.clear();
         for (const identity of Object.keys(preferencesRef.current.plugins)) attemptedWindows.current.add(identity);
-        commit(value => ({ ...value, groups: {}, plugins: Object.fromEntries(Object.entries(value.plugins).map(([identity, placement]) => {
+        commit(({ sizes: _sizes, ...value }) => ({ ...value, groups: {}, plugins: Object.fromEntries(Object.entries(value.plugins).map(([identity, placement]) => {
           const extension = plugin(identity);
           return [identity, { ...placement, mode: extension?.mainView?.open ?? "page", edge: extension?.mainView?.side ?? "right" }];
         })) }));
@@ -321,12 +326,14 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
   useLayoutEffect(() => {
     const app = document.querySelector<HTMLElement>(".app"); if (app === null) return;
     for (const edge of INSPECTOR_EDGES) {
-      const value = preferences.sizes?.[edge];
-      if (value === undefined) app.style.removeProperty(`--joko-dock-${edge}-size`);
+      const value = preferences.sizes?.[inspectorSizeKey(edge, widthScope)];
+      if (value === undefined && edge === "right" && widthScope !== "default") {
+        app.style.setProperty("--joko-dock-right-size", "calc((100vw - var(--dock-navigation)) / 2)");
+      } else if (value === undefined) app.style.removeProperty(`--joko-dock-${edge}-size`);
       else app.style.setProperty(`--joko-dock-${edge}-size`, `${value}px`);
     }
     return () => { for (const edge of INSPECTOR_EDGES) app.style.removeProperty(`--joko-dock-${edge}-size`); };
-  }, [preferences.sizes]);
+  }, [preferences.sizes, widthScope]);
   useLayoutEffect(() => {
     let moved = false;
     for (const tab of dock.tabs.values()) if (!dock.windows.has(tab.key) && !visibleTabs().includes(tab) && parking.current !== null) {
@@ -409,7 +416,7 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
   }
   const nativeSessionIds = new Set([...retainedSessions.current.keys(), ...(session === undefined ? [] : [session.id])]);
   const group = (place: string, tabs: readonly InspectorDockTab[], edge?: InspectorEdge, entry?: TabWindow): JSX.Element => <DockGroup
-    key={place} {...{ dock, place, tabs, edge, entry, t, activate, drop, canDetach }}
+    key={place} {...{ dock, place, tabs, edge, entry, t, activate, drop, canDetach }} widthScope={edge === "right" ? widthScope : "default"}
     onMove={(key, side, before) => guardedPlacement([key], () => move(key, side, before))} onWindow={(keys, target, before) => guardedPlacement(keys, () => createWindow(keys, target, before))} onClose={keys => { void closeTabs(keys); }}
     onCollapse={entry === undefined && open && session !== undefined
       && (tabs.length === 0 || tabs.some(tab => tab.sessionId === session.id)) ? props.onClose : undefined}
@@ -420,7 +427,7 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
       action(); }}
     actions={[...(dock.actions.get(dock.sessionOwners.get(entry?.sessionId ?? session?.id ?? "") ?? "") ?? [])]}
     shortcutOverrides={controller.state.preferences.appShortcutOverrides}
-    onResize={(side, size) => commit(value => ({ ...value, sizes: { ...value.sizes, [side]: size } }))}
+    onResize={(side, size) => commit(value => ({ ...value, sizes: { ...value.sizes, [inspectorSizeKey(side, widthScope)]: size } }))}
     windows={windows}
     onDragStart={(event, key) => { const nonce = randomUuid(); drag.current = { key, nonce, cancelled: false }; event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData(INSPECTOR_TAB_DRAG_TYPE, JSON.stringify({ owner, key, nonce })); }}
     onDragEnd={event => {
@@ -487,7 +494,8 @@ function Workspace({ owner, ...props }: Props & { readonly owner: string }): JSX
   </div>;
 }
 
-function DockGroup({ dock, place, tabs, edge, entry, t, activate, drop, canDetach, onMove, onWindow, onClose, onCollapse, onMerge, onAdd, actions, windows, onDragStart, onDragEnd, shortcutOverrides, onResize }: {
+function DockGroup({ dock, place, tabs, edge, entry, widthScope, t, activate, drop, canDetach, onMove, onWindow, onClose, onCollapse, onMerge, onAdd, actions, windows, onDragStart, onDragEnd, shortcutOverrides, onResize }: {
+  readonly widthScope: InspectorWidthScope;
   readonly dock: InspectorDock; readonly place: string; readonly tabs: readonly InspectorDockTab[]; readonly edge?: InspectorEdge; readonly entry?: TabWindow; readonly t: Translator;
   readonly activate: (tab: InspectorDockTab, place: string) => void; readonly drop: (event: DragEvent, edge?: InspectorEdge, windowId?: string, before?: string) => void;
   readonly canDetach: boolean; readonly onMove: (key: string, edge: InspectorEdge, before?: string) => void; readonly onWindow: (keys: readonly string[], target?: string, before?: string) => void;
@@ -499,6 +507,8 @@ function DockGroup({ dock, place, tabs, edge, entry, t, activate, drop, canDetac
   readonly onResize: (edge: InspectorEdge, size: number) => void;
 }): JSX.Element {
   const body = useRef<HTMLDivElement>(null), root = useRef<HTMLElement>(null);
+  const releaseWidth = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => { releaseWidth.current?.(); releaseWidth.current = undefined; }, [edge, entry]);
   useEffect(() => {
     const desktop = window.jokoDesktop;
     if (edge !== "right" || entry !== undefined || !desktop?.capabilities?.includes("layout.inspectorWidth")) return;
@@ -508,12 +518,16 @@ function DockGroup({ dock, place, tabs, edge, entry, t, activate, drop, canDetac
     const resize = desktop.layout?.setInspectorWidth;
     const width = Math.ceil(panel.getBoundingClientRect().width);
     if (!resize || width <= 0) return;
-    void resize(Math.min(width, 2_048)).catch(() => undefined);
-    return () => { void resize(0).catch(() => undefined); };
-  }, [edge, entry]);
+    const scoped = desktop.capabilities.includes("layout.inspectorWidthScope");
+    if (releaseWidth.current && !scoped) return;
+    const pixels = Math.min(width, 2_048);
+    void (scoped && widthScope !== "default" ? resize(pixels, widthScope) : resize(pixels)).catch(() => undefined);
+    // A scope handoff must not close and immediately reopen the native frame.
+    releaseWidth.current = () => { void resize(0).catch(() => undefined); };
+  }, [edge, entry, widthScope]);
   const addTrigger = useRef<HTMLButtonElement>(null), actionsTrigger = useRef<HTMLButtonElement>(null);
   const resizeCleanup = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => () => resizeCleanup.current?.(), []);
+  useLayoutEffect(() => () => { resizeCleanup.current?.(); resizeCleanup.current = undefined; }, [edge, widthScope]);
   const [menu, setMenu] = useState(false), [adding, setAdding] = useState(false), [maximized, setMaximized] = useState(false);
   const selected = dock.selected.get(place), active = tabs.find(tab => tab.kind === "extension-task" && tab.preferred)
     ?? tabs.find(tab => tab.key === selected) ?? tabs.find(tab => tab.preferred) ?? tabs[0];
