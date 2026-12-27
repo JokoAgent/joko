@@ -270,6 +270,7 @@ import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
 import { localHelperModels } from "./session-helper-models.js";
+import type { HelperDeletionExecutor } from "./session-helper-deletion.js";
 import { DeferredBackendRestartCoordinator } from "./deferred-backend-restart.js";
 import { VisionBridgeToolProvider } from "./vision-bridge-tool-provider.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
@@ -529,6 +530,7 @@ export function composeCodeHostProviders(
 export interface OrchestratorApplication {
   readonly taskSharingHome?: TaskSharingHome;
   readonly attachTaskSharingHost?: (host: TaskSharingHost) => void;
+  readonly attachHelperTaskDeletion?: (execute: HelperDeletionExecutor) => void;
   readonly partnerIdentity?: PartnerIdentityDirectory;
   readonly config: OrchestratorConfig;
   readonly store: OperationalStore;
@@ -1510,6 +1512,7 @@ export async function createOrchestratorApplication(
   const phoneDiagnostics = new PhoneDiagnosticRequests({ store, connections, artifacts,
     host: () => sessionHostForHelperTools, computerName: contactSyncDisplayName() });
   let taskSharingHost: TaskSharingHost | undefined;
+  let helperTaskDeletion: HelperDeletionExecutor | undefined;
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
     store,
@@ -1518,6 +1521,32 @@ export async function createOrchestratorApplication(
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
     taskControl: createTaskControlCapture(devicePeers),
+    taskDeletion: () => helperTaskDeletion && ({
+      execute: helperTaskDeletion,
+      approve: async (request, signal) => {
+        const host = sessionHostForHelperTools;
+        if (!host) return false;
+        const revoked = new AbortController();
+        const unlisten = connections.onRevoked(request.connectionId, () => revoked.abort());
+        try {
+          const zh = persistedLocale(store) === "zh-CN";
+          const task = credentials.redactText(request.title).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 144);
+          const summary = [
+            zh ? "停止运行并关闭终端。删除后无法恢复任务。保留原生会话记录和产物文件。"
+              : "Stop work and close terminals. Deleting the task is irreversible. Keep native history and artifact files.",
+            request.dependentSideChats && (zh ? `同时删除 ${request.dependentSideChats} 个关联侧聊。`
+              : `Also delete ${request.dependentSideChats} dependent side chats.`),
+            request.releaseWorktree && (zh ? "将释放隔离工作区。" : "Release the isolated workspace."),
+            task, request.sessionId
+          ].filter(Boolean).join("\n");
+          return await host.requestOwnerToolApproval({
+            id: "helper-delete-permission-" + randomUUID(), queueId: request.queueId, connectionId: request.connectionId,
+            generation: request.generation, tool: "delete_session", risk: "high", assertCurrent: request.assertCurrent,
+            title: zh ? "永久删除这个任务？" : "Permanently delete this task?", summary
+          }, signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal);
+        } finally { unlisten(); }
+      }
+    }),
     historyRewind: () => historyChangesForHelper && workspaceServiceForExternalImport && ({
       changes: historyChangesForHelper, workspaces: workspaceServiceForExternalImport,
       approve: async (request, signal) => {
@@ -4739,6 +4768,7 @@ export async function createOrchestratorApplication(
     config,
     taskSharingHome,
     attachTaskSharingHost: host => { taskSharingHost = host; },
+    attachHelperTaskDeletion: execute => { helperTaskDeletion = execute; },
     store,
     connections,
     phoneDiagnostics,

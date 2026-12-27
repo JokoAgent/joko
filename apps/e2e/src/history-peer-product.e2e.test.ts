@@ -543,6 +543,75 @@ it.each(["local", "paired"])("requires the original device every time before a r
   } finally { await Promise.all([fixture.close(), remote?.close()]); }
 });
 
+it("confirms every local and paired Pi task deletion on the original device and never retries a lost reply", { timeout: 150_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  const targets: string[] = [];
+  const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content));
+      const id = targets[replies.length];
+      return id ? tool("delete_session", { session_id: id }) : { kind: "text", text: "Checked each result." };
+    } });
+  let remote: RealPiSystemFixture | undefined;
+  try {
+    const target = remote = await RealPiSystemFixture.start({ workspaceTrusted: true });
+    await withPairedHistory(local, target, async (owner, writer, peer) => {
+      const other = authorizeDesktop(local, "A different desktop");
+      const caller = await createTask(owner, "Deletion controller"), here = await createTask(owner, sameTitle);
+      const there = await createTask(writer, sameTitle), late = await createTask(writer, "Private late result");
+      const q = (id: string) => peer.deviceId + "::" + id;
+      targets.push(here, here, q(there), q(there), q(late));
+      const controller = local.application.store, store = target.application.store;
+      const peers = local.application.devicePeers!;
+      const dispatch = peers.dispatch.bind(peers);
+      const issued: string[] = [];
+      vi.spyOn(peers, "dispatch").mockImplementation(async (authority, input) => {
+        const reply = await dispatch(authority, input);
+        if (input.capability === "task_control") {
+          issued.push(input.requestId!);
+          if (store.getSession(late).descriptor.deletedAt !== undefined) await setPeerAccess(owner, create(OperationMutationSchema, {
+            payload: { case: "setDeviceControlTargetEnabled", value: { enabled: false, targetDeviceId: peer.deviceId } }
+          }));
+        }
+        return reply;
+      });
+      const task = await owner.clients.session.getSession({ sessionId: caller });
+      const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(caller, task.session!.nativeBinding!.runtimeGeneration, "Ask me separately before deleting each task.")));
+      const answered = new Set<string>();
+      for (const [index, id] of targets.entries()) {
+        const open = await waitFor(async () => controller.listInteractions({ sessionId: caller, runId, status: "open" })[0],
+          request => !!request && !answered.has(request.id), "an independent high-risk deletion permission for " + id, 35_000);
+        expect(open!.payload).toMatchObject({ kind: "permission", toolName: "delete_session", risk: "high",
+          summary: expect.stringContaining(id), choices: ["allow_once", "deny_once"] });
+        answered.add(open!.id);
+        const answer = (device: PairedClient, value: PermissionDecisionKind) => submit(device.clients.operation, device.connectionId,
+          resolvePermissionMutation({ connectionId: device.connectionId, generation: BigInt(open!.generation), interactionId: open!.id, decision: value }));
+        await expect(answer(other, PermissionDecisionKind.ALLOW_ONCE)).rejects.toMatchObject({ code: Code.Unauthenticated });
+        expect(controller.getInteraction(open!.id).status).toBe("open");
+        expect(controller.getSession(here).descriptor.deletedAt !== undefined).toBe(index >= 2);
+        expect(store.getSession(there).descriptor.deletedAt !== undefined).toBe(index >= 4);
+        expect(store.getSession(late).descriptor.deletedAt).toBeUndefined();
+        expect(store.listInteractions({ status: "open" })).toHaveLength(0);
+        const decision = index === 0 || index === 2 ? PermissionDecisionKind.DENY_ONCE : PermissionDecisionKind.ALLOW_ONCE;
+        expect((await answer(owner, decision)).state).toBe(OperationState.SUCCEEDED);
+      }
+      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "deletion results", 35_000);
+      expect(replies).toMatchObject([
+        { ok: false, errorCode: "PERMISSION_DENIED" }, { ok: true, data: { session_id: here, status: "deleted" } },
+        { ok: false, errorCode: "PERMISSION_DENIED" }, { ok: true, data: { session_id: q(there), status: "deleted" } },
+        { ok: false, errorCode: "REMOTE_RESULT_UNKNOWN" }
+      ]);
+      expect(JSON.stringify(replies)).not.toContain("Private late result");
+      expect(issued).toHaveLength(5);
+      expect(new Set(issued).size).toBe(5);
+      expect(store.getSession(late).descriptor.deletedAt).toBeDefined();
+      expect(controller.getSession(caller).descriptor.deletedAt).toBeUndefined();
+    });
+  } finally { await Promise.all([local.close(), remote?.close()]); }
+});
+
 it("follows a real Pi helper search to the exact operation schema without performing the suggested action", { timeout: 90_000 }, async () => {
   type Instruction = { server: string; tool: string; args: Record<string, unknown> };
   type Reply = { ok: boolean; data?: { items?: { key: string; next: Instruction }[];

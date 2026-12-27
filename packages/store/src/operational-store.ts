@@ -19760,6 +19760,11 @@ export class OperationalStore {
       if (scheduleDeletion !== undefined) throw new OperationInProgressError(scheduleDeletion.operationId);
       const deleteNativeSession = input.disposition === "delete" && (input.deleteNativeSession ?? false);
       const deleteArtifacts = input.disposition === "delete" && (input.deleteArtifacts ?? false);
+      const owner = this.findOperation(operationId);
+      if (owner?.kind === "deleteSession" && owner.connectionId === undefined
+        && !ownsPeerTaskDeletion(owner, { operationId, sessionId, disposition: input.disposition, deleteNativeSession, deleteArtifacts })) {
+        throw new AuthorizationError("The original confirmed task deletion is required.");
+      }
       const releaseWorktree = input.releaseWorktree ?? false;
       const cleanupGitSafety = input.disposition === "delete" && (input.cleanupGitSafety ?? false);
       this.database.prepare(`
@@ -19815,8 +19820,33 @@ export class OperationalStore {
   private sideChatLifecycleChildren(cleanup: SessionLifecycleCleanupRecord): StoredSession[] {
     if (cleanup.disposition !== "delete" || cleanup.state !== "pending") return [];
     const operation = this.findOperation(cleanup.operationId);
-    if (operation?.kind !== "deleteSession" || operation.completionMode !== "external_effect" || operation.connectionId === undefined) return [];
-    const parent = this.getSession(cleanup.sessionId).descriptor;
+    if (operation?.kind !== "deleteSession" || operation.completionMode !== "external_effect"
+      || (operation.connectionId === undefined && !ownsPeerTaskDeletion(operation, cleanup))) return [];
+    return this.dependentSideChats(this.getSession(cleanup.sessionId).descriptor);
+  }
+
+  /** One review covers exactly the ordinary deletion's parent, side chats
+   * and work. A new input during the prompt invalidates that review. */
+  reviewSessionDeletion(sessionId: string) {
+    const stored = this.getSession(sessionId);
+    const { descriptor: task } = stored;
+    const children = this.dependentSideChats(task);
+    const work = this.database.prepare(`
+      SELECT MAX(revision) AS latest, COUNT(*) AS count FROM runs WHERE session_id = ?
+      UNION ALL SELECT MAX(revision), COUNT(*) FROM queue_items WHERE session_id = ?
+      UNION ALL SELECT MAX(revision), COUNT(*) FROM interactions WHERE session_id = ?
+    `);
+    const proof = operationBodyHash({
+      project: String(this.getTarget(task.targetId).revision),
+      backend: String(this.getBackend(task.backendId).revision),
+      tasks: [stored, ...children].map(({ descriptor: { id }, revision }) => ({
+        id, revision: String(revision), work: work.all(id, id, id)
+      }))
+    });
+    return { proof, dependentSideChats: children.length, releaseWorktree: [stored, ...children].some(row => !!row.descriptor.worktree) };
+  }
+
+  private dependentSideChats(parent: SessionDescriptor): StoredSession[] {
     if (parent.hidden || parent.derivationOrigin?.sideChat || parent.remoteWorkspace || parent.worktree) return [];
     const rows = this.database.prepare(`
       SELECT id FROM product_sessions
@@ -19967,7 +19997,7 @@ export class OperationalStore {
       if (input.recoveredOperationResponse !== undefined) {
         const operation = this.getOperation(operationId);
         if (
-          operation.connectionId === undefined
+          (operation.connectionId === undefined && !ownsPeerTaskDeletion(operation, cleanup))
           || operation.completionMode !== "external_effect"
           || operation.kind !== (cleanup.disposition === "archive" ? "archiveSession" : "deleteSession")
         ) throw new StoreError("Recovered Session lifecycle cleanup does not own a compatible client operation.");
@@ -27199,6 +27229,19 @@ function nativeCatalogAdoptionFromRow(row: Row): NativeCatalogAdoptionRecord {
     updatedAt: numberValue(row["updated_at"]),
     revision: toBigInt(row["revision"])
   };
+}
+
+/** A confirmed deletion can recover its lifecycle cleanup without a borrowed
+ * client credential. It never grants native-history or artifact deletion. */
+function ownsPeerTaskDeletion(operation: OperationRecord, cleanup: Pick<SessionLifecycleCleanupRecord,
+  "operationId" | "sessionId" | "disposition" | "deleteNativeSession" | "deleteArtifacts">): boolean {
+  const { body } = operation;
+  return operation.connectionId === undefined && operation.kind === "deleteSession" && operation.completionMode === "external_effect"
+    && cleanup.disposition === "delete" && !cleanup.deleteNativeSession && !cleanup.deleteArtifacts
+    && isRecord(body) && Object.keys(body).length === 3 && typeof body["peerHistoryOwner"] === "string" && /^[a-f0-9]{64}$/u.test(body["peerHistoryOwner"])
+    && typeof body["peerDeleteToken"] === "string" && /^[a-f0-9]{64}$/u.test(body["peerDeleteToken"])
+    && operation.id === "peer-delete-" + body["peerDeleteToken"] && operation.id === cleanup.operationId
+    && body["sessionId"] === cleanup.sessionId && operationBodyHash(body) === operation.bodyHash;
 }
 
 function dependentSideChatCleanupId(operationId: string, sessionId: string): string {

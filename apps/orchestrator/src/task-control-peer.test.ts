@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod, TaskControlPeerFailure, TaskControlPeerReceiptSchema,
+  TaskControlPeerDeleteSchema,
   TaskControlPeerForkSchema, TaskControlPeerRewindSchema, TaskControlPeerRequestSchema, type DevicePeerCommand, type TaskControlPeerRequest
 } from "@joko/contracts";
 import type { ConnectionRecord } from "@joko/store";
@@ -46,6 +47,27 @@ it("captures a single authorized route and checks it on every task even when ano
   await expect(remote.apply("next", archive)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
   expect(f.methods.dispatch).toHaveBeenCalledTimes(1);
   expect(f.methods.capture).toHaveBeenCalledTimes(1);
+});
+
+it("rejects malformed, crossed or revoked deletion requests and unrelated deletion receipts without resending", async () => {
+  const f = route(), remote = f.open().deletion!;
+  const ownerScope = "a".repeat(64), token = randomUUID();
+  const preview = create(TaskControlPeerDeleteSchema, { ownerScope, action: { case: "preview", value: true } });
+  const confirm = create(TaskControlPeerDeleteSchema, { ownerScope, action: { case: "confirm", value: token } });
+  await expect(remote.preview("task", confirm)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(remote.confirm("task", preview)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(remote.confirm("task", create(TaskControlPeerDeleteSchema,
+    { ownerScope, action: { case: "confirm", value: "invalid" } }))).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  await expect(remote.confirm("other::task", confirm)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+  expect(f.methods.dispatch).not.toHaveBeenCalled();
+  f.response.mockImplementation(original => toBinary(TaskControlPeerReceiptSchema, create(TaskControlPeerReceiptSchema, {
+    original, result: { case: "deletedSessionId", value: "other" }
+  })));
+  await expect(remote.preview("task", preview)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  await expect(remote.confirm("task", confirm)).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  f.revoke();
+  await expect(remote.confirm("task", confirm)).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(2);
 });
 
 it("requires a live remote control route, independent of history, generic agent and local desktop rights", () => {

@@ -4,7 +4,8 @@ import {
   DevicePeerCapabilityKind, DevicePeerCommandSchema, DevicePeerEffectKind, DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod,
   TaskControlPeerChangeSchema, TaskControlPeerFailure as Failure, TaskControlPeerReceiptSchema, TaskControlPeerRequestSchema,
   type TaskControlPeerChange, type TaskControlPeerFork, type TaskControlPeerForkReceipt, type TaskControlPeerReceipt, type TaskControlPeerRequest,
-  type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime
+  type TaskControlPeerRewind, type TaskControlPeerRewindPreview, type TaskControlPeerRewindReceipt, type TaskControlPeerRuntime,
+  type TaskControlPeerDelete, type TaskControlPeerDeletePreview
 } from "@joko/contracts";
 import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { ConnectionRecord } from "@joko/store";
@@ -14,7 +15,7 @@ import { validRuntimePatch, validRuntimeReceipt, type RuntimeCommand } from "./t
 const required = ["task_control"] as const;
 const requestLimit = 32 * 1024, responseLimit = 256 * 1024;
 export type PeerTaskCommand = Exclude<TaskControlPeerRequest["change"], { case: undefined }>;
-export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" } | RuntimeCommand>;
+export type TaskChange = Exclude<PeerTaskCommand, { case: "fork" | "rewind" | "deleteTask" } | RuntimeCommand>;
 export type OrganizerChange = Exclude<TaskChange, { case: "archived" | "complete" }>;
 export type SnoozeChange = Exclude<OrganizerChange, { case: "pinned" }>;
 export type TaskChangeResult = TaskControlPeerReceipt["result"];
@@ -30,6 +31,11 @@ export type CaptureTaskControl = (connection: ConnectionRecord, deviceId: string
   apply(id: string, change: TaskChange, signal?: AbortSignal): Promise<TaskControlPeerChange>;
   runtime?(id: string, change: RuntimeCommand, signal?: AbortSignal): Promise<TaskControlPeerRuntime>;
   fork?(id: string, input: TaskControlPeerFork, signal?: AbortSignal): Promise<TaskControlPeerForkReceipt>;
+  deletion?: {
+    assertCurrent(): void;
+    preview(id: string, input: TaskControlPeerDelete, signal?: AbortSignal): Promise<TaskControlPeerDeletePreview>;
+    confirm(id: string, input: TaskControlPeerDelete, signal?: AbortSignal): Promise<string>;
+  };
   rewind?: {
     assertCurrent(): void;
     preview(id: string, input: TaskControlPeerRewind, signal?: AbortSignal): Promise<TaskControlPeerRewindPreview>;
@@ -108,6 +114,9 @@ function validRequest(request: TaskControlPeerRequest): request is TaskControlPe
     && (change.case === "archived" || change.case === "pinned"
       || change.case === "fork" && validFork(change.value)
       || change.case === "rewind" && validRewind(change.value)
+      || change.case === "deleteTask" && !change.value.$unknown?.length && /^[a-f0-9]{64}$/u.test(change.value.ownerScope)
+        && (change.value.action.case === "preview" && change.value.action.value
+          || change.value.action.case === "confirm" && uuid.test(change.value.action.value))
       || change.case === "readRuntime" && change.value
       || change.case === "setRuntime" && validRuntimePatch(change.value)
       || (change.case === "complete" || change.case === "snoozedIndefinitely" || change.case === "wake") && change.value
@@ -122,6 +131,12 @@ function validResult(request: TaskControlPeerRequest & { change: PeerTaskCommand
   if (request.change.case === "fork") return result.case === "forked" && !result.value.$unknown?.length
     && localTask(result.value.sessionId) && result.value.sessionId !== request.sessionId
     && result.value.historyHandoff === !!request.change.value.target;
+  if (request.change.case === "deleteTask") {
+    return request.change.value.action.case === "preview"
+      ? result.case === "deletePreview" && !result.value.$unknown?.length && uuid.test(result.value.token)
+        && result.value.title.length <= 8192 && !result.value.title.includes("\0")
+      : result.case === "deletedSessionId" && result.value === request.sessionId;
+  }
   if (request.change.case === "rewind") {
     const action = request.change.value;
     if (action.action.case === "preview") return result.case === "rewindPreview" && !result.value.$unknown?.length
@@ -192,6 +207,10 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
         throw failure(Failure.RESULT_UNKNOWN);
       }
     };
+    const assertCurrent = () => {
+      try { authority.assertCurrent(required); }
+      catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
+    };
     return {
       async apply(id, change, signal) {
         const result = await send(id, change, signal);
@@ -208,11 +227,23 @@ export function createTaskControlCapture(peers: DevicePeerOwner): CaptureTaskCon
         if (result.case !== "forked") throw failure(Failure.RESULT_UNKNOWN);
         return result.value;
       },
-      rewind: {
-        assertCurrent() {
-          try { authority.assertCurrent(required); }
-          catch { throw new TaskControlError("REMOTE_ACCESS_REVOKED"); }
+      deletion: {
+        assertCurrent,
+        async preview(id, value, signal) {
+          if (value.action.case !== "preview") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "deleteTask", value }, signal);
+          if (result.case !== "deletePreview") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
         },
+        async confirm(id, value, signal) {
+          if (value.action.case !== "confirm") throw new TaskControlError("INVALID_ARGS");
+          const result = await send(id, { case: "deleteTask", value }, signal);
+          if (result.case !== "deletedSessionId") throw failure(Failure.RESULT_UNKNOWN);
+          return result.value;
+        }
+      },
+      rewind: {
+        assertCurrent,
         async preview(id, value, signal) {
           if (value.action.case !== "preview") throw new TaskControlError("INVALID_ARGS");
           const result = await send(id, { case: "rewind", value }, signal);

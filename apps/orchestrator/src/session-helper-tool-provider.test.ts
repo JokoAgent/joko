@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { TaskControlPeerFailure, TaskControlPeerRewindSchema, type TaskControlPeerRewind } from "@joko/contracts";
+import { TaskControlPeerDeleteSchema, TaskControlPeerFailure, TaskControlPeerRewindSchema, type TaskControlPeerRewind } from "@joko/contracts";
 import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,10 +19,11 @@ import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD } from "./native-history.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
-import { PeerHistoryAuthority } from "./history-operation-authority.js";
+import { PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { TaskControlError, type PeerTaskOrigin } from "./task-control-peer.js";
 import { runtimeCommand, type RuntimeCommand } from "./task-control-runtime.js";
 import type { HelperRewindServices } from "./session-helper-rewind.js";
+import type { HelperDeletionServices } from "./session-helper-deletion.js";
 import { serviceSessionIdForOperation, SessionHost, type EnqueueServiceInput } from "./session-host.js";
 
 const NOW = Date.UTC(2026, 7, 25, 8, 0, 0);
@@ -39,10 +40,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(61);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(61);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(62);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(62);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(32);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(33);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -55,7 +56,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(overview).toEqual({
       categories: [
         { name: "product", tool_count: 3 },
-        { name: "control", tool_count: 32 },
+        { name: "control", tool_count: 33 },
         { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -90,6 +91,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       "complete_sessions",
       "archive_sessions",
       "unarchive_sessions",
+      "delete_session",
       "pin_sessions",
       "unpin_sessions",
       "snooze_sessions",
@@ -508,6 +510,92 @@ describe("SessionHelperToolBridgeProvider", () => {
       expect(input.assertNativeRoot).toHaveBeenCalled();
       expect(authority).toHaveBeenCalled();
     } finally { await sessions.dispose(); }
+  });
+
+  it("requires a fresh root owner approval for one explicit, unchanged task and never deletes the caller", async () => {
+    const { store, hostState } = fixture();
+    const connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop", authKeyDigest: "test", pairedAt: NOW });
+    const input = { ...context("session-b", "target-b"), localProductScope: true as const, assertCurrent: vi.fn(),
+      inputQueueItem: { id: "owner-input", runId: "current", attemptId: "attempt" }, assertNativeRoot: vi.fn() };
+    const authorize = vi.fn();
+    const approve = vi.fn<HelperDeletionServices["approve"]>(async () => false);
+    const execute = vi.fn<HelperDeletionServices["execute"]>(async request => request.assertCurrent());
+    const host = { ...hostState, captureOwnerInputConnection: () => ({ connection, assertCurrent: authorize }) };
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, taskDeletion: () => ({ approve, execute }) });
+    const remove = (args = {}, owner: BridgeToolCallContext = input) =>
+      callNested(provider, "delete_session", { session_id: "local::session-a", ...args }, owner);
+    for (const bad of [{ session_id: "session-b" }, { session_id: "local::session-b" }, { session_id: "local::peer::session-a" },
+      { session_id: ["session-a"] }, { delete_artifacts: true }, { confirmed: true }]) {
+      expect(errorData(await remove(bad))).toMatchObject({ errorCode: "INVALID_ARGS" });
+    }
+    expect(errorData(await remove({}, { ...input, assertNativeRoot: undefined }))).toMatchObject({ errorCode: "ROOT_REQUIRED" });
+    expect(errorData(await remove({}, { ...input, inputQueueItem: undefined }))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).not.toHaveBeenCalled();
+    expect(errorData(await remove())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "session-a", title: "Session A",
+      dependentSideChats: 0, releaseWorktree: false, generation: 7, queueId: "owner-input", connectionId: connection.id }), undefined);
+    approve.mockImplementationOnce(async () => {
+      store.updateSession("session-a", { title: "Changed after approval" }, store.getSession("session-a").revision);
+      return true;
+    });
+    expect(errorData(await remove())).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    approve.mockImplementationOnce(async () => { authorize.mockImplementationOnce(() => { throw new Error("owner revoked"); }); return true; });
+    expect(errorData(await remove())).toMatchObject({ errorCode: "PERMISSION_DENIED" });
+    expect(execute).not.toHaveBeenCalled();
+    approve.mockResolvedValueOnce(true);
+    expect(resultData(await remove())).toEqual({ session_id: "session-a", status: "deleted" });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "session-a", connection }));
+    expect(approve).toHaveBeenCalledTimes(4);
+  });
+
+  it("binds a one-use deletion preview to the original route, controller, task and work without borrowing a local credential", async () => {
+    const { store, hostState } = fixture();
+    const origin = { serverId: "home", controllerDeviceId: "desktop", signal: new AbortController().signal,
+      route: new AbortController().signal };
+    const execute = vi.fn<HelperDeletionServices["execute"]>(async request => request.assertCurrent());
+    const approve = vi.fn();
+    let allowed = true;
+    const host = { ...hostState, isOwnerInboxToolTask: () => allowed };
+    const remote = new SessionHelperToolBridgeProvider({ store, host: () => host as unknown as SessionHost, taskDeletion: () => ({ approve, execute }) });
+    const ownerScope = "a".repeat(64);
+    const query = { case: "deleteTask" as const, value: create(TaskControlPeerDeleteSchema, { ownerScope, action: { case: "preview", value: true } }) };
+    const preview = async () => {
+      const request = new AbortController();
+      const result = await remote.executeRemoteTaskChange("session-a", query, vi.fn(), { ...origin, signal: request.signal });
+      request.abort();
+      if (result.case !== "deletePreview") throw new Error("Missing deletion preview.");
+      return result.value.token;
+    };
+    const confirm = (token: string, id = "session-a", scope = ownerScope, source: PeerTaskOrigin = origin) =>
+      remote.executeRemoteTaskChange(id, { case: "deleteTask",
+        value: create(TaskControlPeerDeleteSchema, { ownerScope: scope, action: { case: "confirm", value: token } }) }, vi.fn(), source);
+    const rejected = { case: "failure", value: TaskControlPeerFailure.PRECONDITION_FAILED };
+    const denied = { case: "failure", value: TaskControlPeerFailure.PERMISSION_DENIED };
+    expect(await remote.executeRemoteTaskChange("session-a", query, vi.fn())).toEqual(denied);
+    allowed = false;
+    expect(await remote.executeRemoteTaskChange("session-a", query, vi.fn(), origin)).toEqual(denied);
+    allowed = true;
+    const changed = await preview();
+    store.updateSession("session-a", { pinned: true }, store.getSession("session-a").revision);
+    expect(await confirm(changed)).toEqual(rejected);
+    expect(await confirm(changed)).toEqual(rejected);
+    const token = await preview();
+    expect(await confirm(token, "session-b")).toEqual(rejected);
+    expect(await confirm(token, "session-a", "b".repeat(64))).toEqual(rejected);
+    for (const other of [{ controllerDeviceId: "other" }, { serverId: "other" }, { route: new AbortController().signal }]) {
+      expect(await confirm(token, "session-a", ownerScope, { ...origin, ...other })).toEqual(rejected);
+    }
+    expect(execute).not.toHaveBeenCalled();
+    const [first, concurrent] = await Promise.all([confirm(token), confirm(token)]);
+    expect(first).toEqual({ case: "deletedSessionId", value: "session-a" });
+    expect(concurrent).toEqual(rejected);
+    expect(await confirm(token)).toEqual(rejected);
+    expect(execute).toHaveBeenCalledTimes(1);
+    const { connection } = execute.mock.calls[0]![0];
+    expect(connection).toBeInstanceOf(PeerDeletionAuthority);
+    expect(connection).not.toHaveProperty("authKeyDigest");
+    expect(JSON.stringify(connection)).not.toContain(token);
+    expect(approve).not.toHaveBeenCalled();
   });
 
   it("uses only the issuing owner and the remote runtime generation for task selection and drops stale replies", async () => {

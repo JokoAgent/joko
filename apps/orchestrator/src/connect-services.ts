@@ -599,6 +599,7 @@ import { SessionCodeHostLogin } from "./session-code-host-login.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { matchesRemoteWorktreeTargetRevision, recordSshWorktreeDisplayRename } from "./ssh-worktree-rename-authority.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
+import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
 import {
@@ -1670,6 +1671,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
   }
   scheduleDeletionRetryDisposed.delete(application.store);
   sessionLifecycleRetryDisposed.delete(application.store);
+  application.attachHelperTaskDeletion?.(async ({ sessionId, connection, assertCurrent }) => {
+    assertCurrent();
+    const operationId = connection instanceof PeerDeletionAuthority ? connection.operationId : "helper-delete-" + randomUUID();
+    const body = connection instanceof PeerDeletionAuthority ? connection.body
+      : createProtoMessage(contract.OperationMutationSchema, { payload: { case: "deleteSession", value: { sessionId } } });
+    await executeSessionDeletion(dependencies, {
+      sessionId, connection, operationId, body, deleteNativeSession: false, deleteArtifacts: false, assertCurrent
+    });
+  });
   application.registerServiceCleanup?.(() => {
     cancelPendingScheduleDeletionRetries(application.store);
     cancelPendingSessionLifecycleRetries(application.store);
@@ -8050,6 +8060,50 @@ async function cleanupScheduleGeneratedSessionsWithRetry(
     if (failures.length === 0) break;
   }
   return { completedSessionIds: [...completed], failures };
+}
+
+/** Keep helper and client deletions on the same admission fence, durable
+ * cleanup and recovery path. Once admitted, recovery finishes that one
+ * cleanup even when its caller did not receive a result. */
+async function executeSessionDeletion(dependencies: ConnectServiceDependencies, request: {
+  readonly sessionId: string;
+  readonly operationId: string;
+  readonly connection: ConnectionRecord | PeerDeletionAuthority;
+  readonly body: unknown;
+  readonly deleteNativeSession: boolean;
+  readonly deleteArtifacts: boolean;
+  readonly assertCurrent?: () => void;
+}) {
+  const { operationId, sessionId, connection, body, assertCurrent } = request;
+  const releaseWorktree = dependencies.store.getSession(sessionId).descriptor.worktree !== undefined;
+  const now = dependencies.now ?? Date.now;
+  try {
+    return await dependencies.sessionHost.mutate({
+      operationId, connection, kind: "deleteSession", body, sessionLifecycleFenceId: sessionId,
+      preconditionScope: "claim",
+      precondition: store => {
+        assertCurrent?.();
+        if (store.findSessionLifecycleCleanup(operationId) === undefined) assertNotActiveCollaborationWorkerSession(store, sessionId);
+      },
+      effect: async () => {
+        assertCurrent?.();
+        const cleanup = dependencies.store.findSessionLifecycleCleanup(operationId)
+          ?? dependencies.store.prepareSessionLifecycleCleanup({
+            operationId, sessionId, disposition: "delete", deleteNativeSession: request.deleteNativeSession,
+            deleteArtifacts: request.deleteArtifacts, releaseWorktree, cleanupGitSafety: dependencies.gitSafety !== undefined, at: now()
+          });
+        await advanceSessionLifecycleCleanup(dependencies, cleanup);
+      },
+      commit: store => sessionLifecycleOperationOutcome(store.finalizeSessionLifecycleCleanup({ operationId, at: now() })),
+      preserveClaimOnEffectFailure: () => dependencies.store.findSessionLifecycleCleanup(operationId)?.state === "pending"
+    });
+  } catch (error) {
+    if (dependencies.store.findSessionLifecycleCleanup(operationId)?.state === "pending") {
+      schedulePendingSessionLifecycleRetry(dependencies, operationId);
+      throw new OperationInProgressError(operationId);
+    }
+    throw error;
+  }
 }
 
 function sessionLifecycleOperationOutcome(
@@ -21083,58 +21137,17 @@ async function dispatchMutation(
       return presented(execution);
     }
     case "deleteSession": {
-      const existing = dependencies.store.getSession(payload.value.sessionId);
+      const { sessionId, provisionalDraftId, deleteNativeSession, deleteArtifacts } = payload.value;
+      dependencies.store.getSession(sessionId);
       if (payload.value.provisionalDraftId) host.assertProvisionalDiscard(payload.value.sessionId, connection, payload.value.provisionalDraftId);
       if (readPersonalDevelopmentPurpose(dependencies.store, payload.value.sessionId) !== undefined) {
         if (dependencies.assertPersonalDevelopmentLocalConnection === undefined) throw new ConnectError("A local Desktop connection is required.", Code.PermissionDenied);
         dependencies.assertPersonalDevelopmentLocalConnection(connection);
       }
-      const releaseWorktree = existing.descriptor.worktree !== undefined;
-      try {
-        const execution = await host.mutate({
-          operationId,
-          connection,
-          kind: payload.case,
-          body: mutation,
-          sessionLifecycleFenceId: payload.value.sessionId,
-          precondition: (store) => {
-            if (store.findSessionLifecycleCleanup(operationId) === undefined) {
-              assertNotActiveCollaborationWorkerSession(store, payload.value.sessionId);
-            }
-          },
-          effect: async () => {
-            if (payload.value.provisionalDraftId) host.assertProvisionalDiscard(payload.value.sessionId, connection, payload.value.provisionalDraftId);
-            let cleanup = dependencies.store.findSessionLifecycleCleanup(operationId)
-              ?? dependencies.store.prepareSessionLifecycleCleanup({
-                operationId,
-                sessionId: payload.value.sessionId,
-                disposition: "delete",
-                deleteNativeSession: payload.value.deleteNativeSession,
-                deleteArtifacts: payload.value.deleteArtifacts,
-                releaseWorktree,
-                cleanupGitSafety: dependencies.gitSafety !== undefined,
-                at: (dependencies.now ?? Date.now)()
-              });
-            cleanup = await advanceSessionLifecycleCleanup(dependencies, cleanup);
-          },
-          commit: (store) => {
-            const completed = store.finalizeSessionLifecycleCleanup({
-              operationId,
-              at: (dependencies.now ?? Date.now)()
-            });
-            return sessionLifecycleOperationOutcome(completed);
-          },
-          preserveClaimOnEffectFailure: () =>
-            dependencies.store.findSessionLifecycleCleanup(operationId)?.state === "pending"
-        });
-        return presented(execution);
-      } catch (error) {
-        if (dependencies.store.findSessionLifecycleCleanup(operationId)?.state === "pending") {
-          schedulePendingSessionLifecycleRetry(dependencies, operationId);
-          throw new OperationInProgressError(operationId);
-        }
-        throw error;
-      }
+      return presented(await executeSessionDeletion(dependencies, {
+        sessionId, connection, operationId, body: mutation, deleteNativeSession, deleteArtifacts,
+        ...(provisionalDraftId && { assertCurrent: () => host.assertProvisionalDiscard(sessionId, connection, provisionalDraftId) })
+      }));
     }
     case "openSideChat": {
       const expected = mutation.preconditions.find((value) => value.entity?.kind === contract.EntityKind.SESSION

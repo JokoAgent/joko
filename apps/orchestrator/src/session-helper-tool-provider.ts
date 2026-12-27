@@ -50,6 +50,7 @@ import { helperModelDirectory, type HelperModelFacts } from "./session-helper-mo
 import { SessionHelperError } from "./session-helper-error.js";
 import { forkHistoryTask, forkPeerHistoryTask, receivePeerFork, forkSessionInput, forkSessionSchema, rewindSessionInput, rewindSessionSchema } from "./session-helper-history-control.js";
 import { receivePeerRewind, rewindPeerHistoryTask } from "./session-helper-peer-rewind.js";
+import { deleteHelperTask, receivePeerDeletion, type HelperDeletionServices } from "./session-helper-deletion.js";
 import { rewindHistoryTask, type HelperRewindServices, type RewindConfirmation } from "./session-helper-rewind.js";
 import type { ExternalSessionImportManager } from "./external-session-import.js";
 import { IMPORT_SOURCE_IDS, type ImportJobView } from "@joko/agent-import";
@@ -550,6 +551,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     false
   ),
   nestedTool(
+    "delete_session",
+    "control",
+    "Permanently delete one other Joko task and its dependent side chats. Use deviceId::sessionId for one authorized computer. This stops work and closes terminals. The owner must confirm every deletion, even in bypass mode. Unarchive cannot undo deletion. After REMOTE_RESULT_UNKNOWN check state and never automatically resend.",
+    objectSchema({ session_id: TASK_BATCH_SCHEMA.items }, ["session_id"]),
+    false
+  ),
+  nestedTool(
     "pin_sessions",
     "control",
     "Pin 1–50 tasks, including this task. Existing pins keep their order. Choose one computer and use deviceId::sessionId for remote tasks. Stops at the first failure. Check changed, failed_session_id and remaining_session_ids and re-read pinned after REMOTE_RESULT_UNKNOWN.",
@@ -853,7 +861,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session"],
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session"],
     nativeRootRemoteSessionActions: ["get_session_runtime", "set_session_runtime"],
     description: "Invoke a nested tool after discovery with list_tools. For task creation, merge one select from send_to_session create_options with message.",
     inputSchema: objectSchema({
@@ -961,6 +969,7 @@ export interface SessionHelperToolProviderOptions {
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly taskControl?: CaptureTaskControl;
   readonly historyRewind?: () => HelperRewindServices | undefined;
+  readonly taskDeletion?: () => HelperDeletionServices | undefined;
   readonly localModels?: () => HelperModelCatalog | undefined;
   readonly modelFacts?: HelperModelFacts;
   readonly refreshPinnedSummary?: (id: string) => void;
@@ -1049,6 +1058,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #taskControl: CaptureTaskControl | undefined;
   readonly #historyRewind: SessionHelperToolProviderOptions["historyRewind"];
+  readonly #taskDeletion: SessionHelperToolProviderOptions["taskDeletion"];
   readonly #localModels: SessionHelperToolProviderOptions["localModels"];
   readonly #modelFacts: HelperModelFacts | undefined;
   readonly #refreshPinnedSummary: SessionHelperToolProviderOptions["refreshPinnedSummary"];
@@ -1077,6 +1087,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#taskControl = options.taskControl;
     this.#historyRewind = options.historyRewind;
+    this.#taskDeletion = options.taskDeletion;
     this.#localModels = options.localModels;
     this.#modelFacts = options.modelFacts;
     this.#refreshPinnedSummary = options.refreshPinnedSummary;
@@ -1657,6 +1668,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "hibernate_task_worktree": return this.#hibernateWorktree(input, caller, context, signal);
       case "fork_session": return this.#forkSession(input, caller, context, signal);
       case "rewind_session": return this.#rewindSession(input, caller, context, signal);
+      case "delete_session": return this.#deleteSession(input, caller, context, signal);
       case "complete_sessions": return this.#completeInboxTasks(input, caller, context, signal);
       case "archive_sessions": return this.#setArchived(input, caller, true, context, signal);
       case "unarchive_sessions": return this.#setArchived(input, caller, false, context, signal);
@@ -2233,6 +2245,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         if (tool.name === "get_shared_task_state") return localOwner;
         if (tool.name.includes("import")) return !!this.#externalSessionImport() && localOwner;
         if (tool.name === "hibernate_task_worktree") return localOwner && !!this.#host()?.hibernateTaskWorktree;
+        if (tool.name === "delete_session") return localOwner && !caller.planMode && !!context.inputQueueItem
+          && !!this.#host()?.captureOwnerInputConnection && !!this.#taskDeletion?.();
         if (tool.name === "fork_session" || tool.name === "rewind_session") return localOwner && !caller.planMode && !!context.inputQueueItem
           && !!this.#host()?.captureOwnerInputConnection && (tool.name === "fork_session" ? !!this.#host()?.deriveSession
             : !!this.#historyRewind && !!this.#host()?.messageRewindBoundary);
@@ -2840,6 +2854,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         catch { return reject(PeerFailure.RESULT_UNKNOWN); }
         return { case: "runtime", value: appliedRuntime(id, result) };
       }
+      if (change.case === "deleteTask") {
+        if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
+        const services = this.#taskDeletion?.();
+        if (!services) return reject(PeerFailure.HOST_NOT_READY);
+        return await receivePeerDeletion(this.#store, services.execute, id, change.value, origin,
+          check, () => this.#assertDeletionTarget(host, id));
+      }
       if (change.case === "fork") {
         if (!origin) return reject(PeerFailure.PERMISSION_DENIED);
         return await receivePeerFork(this.#store, host, this.#taskHistory, id, change.value, origin, () => {
@@ -2971,6 +2992,30 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       catch { throw deny(); }
     };
     return { host, connection: owner.connection, assertCurrent };
+  }
+
+  #assertDeletionTarget(host: HelperHost, id: string) {
+    const target = this.#store.getSession(id);
+    if (!host.isOwnerInboxToolTask?.(target) || this.#taskHistory.partnerLink?.(id) || this.#isPartnerCanonicalTask(id)
+      || target.descriptor.worktree?.remote
+      || this.#store.getBackend(target.descriptor.backendId).descriptor.capabilities.get("model.remote_execution")?.supported) {
+      throw new SessionHelperError("PERMISSION_DENIED", "Choose an ordinary task on the selected computer.");
+    }
+  }
+
+  #deleteSession(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal) {
+    assertKeys(input, ["session_id"]);
+    const { ids, device } = inboxBatchIds([input["session_id"]], true);
+    const id = ids[0]!;
+    if (device === "local" && caller.id === id) throw new SessionHelperError("INVALID_ARGS", "The current task cannot delete itself.");
+    const { host, connection, assertCurrent } = this.#taskControlOwner(caller, context, signal);
+    const services = this.#taskDeletion?.();
+    if (!services) throw new SessionHelperError("HOST_NOT_READY", "Task deletion is unavailable.");
+    return deleteHelperTask(this.#store, services, this.#taskControl, device, id, caller.id, connection,
+      assertCurrent, () => this.#assertDeletionTarget(host, id), (request, check) => services.approve({
+        ...request, assertCurrent: check, queueId: context.inputQueueItem!.id,
+        connectionId: connection.id, generation: caller.binding.generation
+      }, signal), signal);
   }
 
   #assertHistoryTarget(host: HelperHost, id: string) {

@@ -49,6 +49,12 @@ const GROUPS: readonly Control[] = [
     terms: "归档 取消归档 恢复归档 置顶 取消置顶 稍后处理 取回 提醒 任务 会话 pinning pinned"
   },
   {
+    key: "tasks.delete", domain: "tasks", title: "Delete a task",
+    summary: "Permanently delete one other task after an explicit owner confirmation. This cannot be undone.",
+    names: ["delete_session"],
+    terms: "删除任务 删除会话 永久删除 delete remove task"
+  },
+  {
     key: "tasks.history", domain: "tasks", title: "Search and read task history",
     summary: "Find past conversations by task, time, content or teammate and read the selected messages.",
     names: ["search_chat_history", "list_sessions", "get_chat_history"],

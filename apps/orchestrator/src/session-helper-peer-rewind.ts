@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import { create } from "@bufbuild/protobuf";
 import {
   TaskControlPeerRewindSchema, TaskControlPeerRewindPreviewSchema, TaskControlPeerRewindReceiptSchema,
@@ -9,35 +7,13 @@ import { operationBodyHash, type ConnectionRecord, type OperationalStore } from 
 
 import { historyScopeDigest, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { SessionHelperError } from "./session-helper-error.js";
+import { peerReviews } from "./session-helper-peer-review.js";
 import { rewindSessionInput, type RewindInput } from "./session-helper-history-control.js";
 import { prepareHistoryRewind, type HelperRewindServices, type RewindConfirmation, type RewindProof } from "./session-helper-rewind.js";
 import { TaskControlError, type CaptureTaskControl, type PeerTaskOrigin } from "./task-control-peer.js";
 
-interface PendingRewind {
-  readonly request: string;
-  readonly proof: RewindProof;
-  readonly expires: number;
-}
-
-// The original port owns the preview. Neither a fresh route nor a replay can redeem it.
-const pending = new WeakMap<AbortSignal, Map<string, PendingRewind>>();
 const stale = () => new SessionHelperError("PRECONDITION_FAILED", "Review the task and request a new rewind preview.");
-
-function remember(route: AbortSignal, request: string, proof: RewindProof) {
-  route.throwIfAborted();
-  let entries = pending.get(route);
-  if (!entries) {
-    entries = new Map();
-    pending.set(route, entries);
-    route.addEventListener("abort", () => pending.delete(route), { once: true });
-  }
-  if (entries.size >= 64) throw new SessionHelperError("TASK_BUSY", "Wait for pending reviews to expire.");
-  const token = randomUUID();
-  const ttl = 120_000;
-  entries.set(token, { request, proof, expires: Date.now() + ttl });
-  setTimeout(() => pending.get(route)?.delete(token), ttl).unref();
-  return token;
-}
+const reviews = peerReviews<RewindProof>(stale);
 
 export async function receivePeerRewind(store: OperationalStore, host: Parameters<typeof prepareHistoryRewind>[1],
   services: HelperRewindServices, id: string, input: TaskControlPeerRewind, origin: PeerTaskOrigin, check: () => void) {
@@ -54,18 +30,16 @@ export async function receivePeerRewind(store: OperationalStore, host: Parameter
     const plan = await prepareHistoryRewind(store, host, services, parsed.data, authority, authority.assertCurrent, origin.signal);
     plan.assertCurrent();
     const { title, emittedAt, stop, fileCount } = plan.confirmation;
-    const token = remember(route, request, plan.proof);
+    const token = reviews.remember(route, request, plan.proof);
     return { case: "rewindPreview" as const, value: create(TaskControlPeerRewindPreviewSchema, {
       token, title, emittedAtMs: BigInt(emittedAt), stop, fileCount
     }) };
   }
   if (input.action.case !== "confirm") throw stale();
   const token = input.action.value;
-  const entries = pending.get(route);
-  const review = entries?.get(token);
-  if (!entries || !review || review.request !== request || !entries.delete(token) || review.expires <= Date.now()) throw stale();
+  const proof = reviews.consume(route, request, token);
   const plan = await prepareHistoryRewind(store, host, services, parsed.data, authority, authority.assertCurrent, origin.signal,
-    { token, proof: review.proof });
+    { token, proof });
   const result = await plan.execute();
   return { case: "rewound" as const, value: create(TaskControlPeerRewindReceiptSchema, {
     sessionId: result.session_id, stopped: result.stopped, filesRestored: result.files_restored

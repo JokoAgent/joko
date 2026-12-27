@@ -75,6 +75,7 @@ message TaskControlPeerRequest {
     TaskControlPeerRewind rewind = 10;
     bool read_runtime = 11;
     TaskControlPeerRuntimePatch set_runtime = 12;
+    TaskControlPeerDelete delete_task = 13;
   }
 }
 
@@ -87,6 +88,8 @@ message TaskControlPeerReceipt {
     TaskControlPeerRewindPreview rewind_preview = 5;
     TaskControlPeerRewindReceipt rewound = 6;
     TaskControlPeerRuntime runtime = 7;
+    TaskControlPeerDeletePreview delete_preview = 8;
+    string deleted_session_id = 9;
   }
 }
 
@@ -141,6 +144,23 @@ message TaskControlPeerRewindReceipt {
   string session_id = 1;
   bool stopped = 2;
   uint32 files_restored = 3;
+}
+
+// A single owner approval allows deleting this Joko task and its dependent
+// side chats. Native history and artifact files are always retained.
+message TaskControlPeerDelete {
+  string owner_scope = 1;
+  oneof action {
+    bool preview = 2;
+    string confirm = 3;
+  }
+}
+
+message TaskControlPeerDeletePreview {
+  string token = 1;
+  string title = 2;
+  uint32 dependent_side_chats = 3;
+  bool release_worktree = 4;
 }
 
 message TaskControlPeerChange {

@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
 import { createConnectServices } from "./connect-services.js";
+import { claimHistoryEffect, PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { PartnerManager } from "./partner-manager.js";
 import { savePersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import type { SessionHost } from "./session-host.js";
@@ -246,6 +247,48 @@ describe("durable task lifecycle cleanup", () => {
     expect(fixture.releaseWorktree).toHaveBeenCalledTimes(2);
     expect(fixture.store.getSessionLifecycleCleanup(operationId).state).toBe("completed");
     expect(fixture.store.getSession(fixture.sessionId).descriptor.deletedAt).toBeDefined();
+  });
+
+  it("recovers only an admitted peer task deletion and its dependent Side Chat without a client credential", async () => {
+    const fixture = createFixture(), { store } = fixture;
+    const { worktree: _worktree, ...base } = store.getSession(fixture.sessionId).descriptor;
+    const parent = store.createSession({ ...base, id: "parent", binding: { opaqueRef: "native/parent", generation: 1 } }).descriptor;
+    const before = store.reviewSessionDeletion(parent.id);
+    const anchor = store.appendEvent({ sessionId: parent.id, backendId: parent.backendId, targetId: parent.targetId, generation: 1,
+      traceId: "parent-completion", payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Parent reply" }] } });
+    const child = store.createSession({ ...parent, id: "dependent", binding: { opaqueRef: "native/dependent", generation: 1 },
+      derivationOrigin: { kind: "fork", sourceSessionId: parent.id, sourceMessageId: anchor.id, sourceEventId: anchor.id, sideChat: true }
+    }).descriptor;
+    const after = store.reviewSessionDeletion(parent.id);
+    expect(after.dependentSideChats).toBe(1);
+    expect(after.proof).not.toBe(before.proof);
+    const route = new AbortController();
+    const origin = { serverId: "server", controllerDeviceId: "desktop", signal: route.signal, route: route.signal };
+    const scope = "a".repeat(64);
+    const connection = new PeerDeletionAuthority(origin, scope, vi.fn(), parent.id, "reviewed-token");
+    const { operationId, body } = connection;
+    const claim = { kind: "deleteSession", id: operationId, body };
+    expect(() => claimHistoryEffect(store, new PeerHistoryAuthority(origin, scope, vi.fn()), claim)).toThrow();
+    expect(() => claimHistoryEffect(store, connection, { ...claim, kind: "forkSession" })).toThrow();
+    expect(() => claimHistoryEffect(store, connection, { ...claim, body: { ...body, sessionId: child.id } })).toThrow();
+    expect(() => claimHistoryEffect(store, connection, { ...claim, id: "another" })).toThrow();
+    expect(claimHistoryEffect(store, connection, claim).claimed).toBe(true);
+    expect(store.getOperation(operationId).connectionId).toBeUndefined();
+    for (const extra of [{ sessionId: child.id }, { deleteNativeSession: true }, { deleteArtifacts: true }]) {
+      expect(() => store.prepareSessionLifecycleCleanup({ operationId, disposition: "delete", sessionId: parent.id, ...extra }))
+        .toThrow("The original confirmed task deletion is required.");
+      expect(store.findSessionLifecycleCleanup(operationId)).toBeUndefined();
+    }
+    store.prepareSessionLifecycleCleanup({ operationId, disposition: "delete", sessionId: parent.id });
+    expect(store.findPendingSessionLifecycleCleanup(child.id)).toBeDefined();
+    route.abort();
+    servicesFor(fixture);
+    await vi.waitFor(() => expect(store.getOperation(operationId).status).toBe("completed"));
+    expect(store.getSession(parent.id).descriptor.deletedAt).toBeDefined();
+    expect(store.getSession(child.id).descriptor.deletedAt).toBe(store.getSession(parent.id).descriptor.deletedAt);
+    expect(store.getSession(fixture.sessionId).descriptor.deletedAt).toBeUndefined();
+    expect(fixture.closeTerminals.mock.calls).toEqual([[child.id], [parent.id]]);
+    expect(fixture.deleteNativeSession).not.toHaveBeenCalled();
   });
 
   it("retires only dependent Side Chats with the original parent deletion after service recovery", async () => {
