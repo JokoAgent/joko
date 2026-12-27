@@ -1,5 +1,5 @@
 import { clone, create } from "@bufbuild/protobuf";
-import { NativeSessionBindingSchema, ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
+import { NativeSessionBindingSchema, ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionPairedWorkerOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import {
@@ -127,6 +127,21 @@ describe("mobile Home presentation", () => {
         .flatMap(section => section.items.map(item => item.session.sessionId))).not.toContain("aside");
     }
     expect(input.sessions.find(session => session.sessionId === "aside")?.hidden).toBe(false);
+  });
+
+  it("shows released paired Worker history by title or body only in all-status search", () => {
+    const input = create(SnapshotSchema, { ...snapshot, sessions: [true, false].map(released => ({
+      ...snapshot.sessions[1]!, sessionId: released ? "released" : "active", displayName: "Review worker",
+      collaborationWorker: true, archived: false, pairedWorkerOrigin: create(SessionPairedWorkerOriginSchema, { released })
+    })) });
+    for (const statusFilter of ["active", "archived", "all"] as const) {
+      const ids = (query: string) => buildMobileHomeSections({ snapshot: input, statusFilter, query, labels,
+        ...(query === "body" && { messageSessionIds: new Set(["released", "active"]) }) })
+        .flatMap(section => section.items.map(item => item.session.sessionId));
+      expect(ids(" ")).toEqual([]);
+      expect(ids("review")).toEqual(statusFilter === "all" ? ["released"] : []);
+      expect(ids("body")).toEqual(statusFilter === "all" ? ["released"] : []);
+    }
   });
 
   it("keeps an archived collaboration Worker searchable only as history outside ordinary navigation and the inbox", () => {

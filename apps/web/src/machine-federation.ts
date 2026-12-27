@@ -1,3 +1,4 @@
+import { matchesTaskListStatus } from "@joko/contracts";
 import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineScheduleCacheView, MachineSessionCacheView, PermissionMode, ScheduleRunHistoryView, ScheduleView, SessionMessageSearchCollectionOptions, SessionMessageSearchMatchView, SessionMessageSearchResultView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
 import { hasPartnerTaskIdentity, liveInboxSources } from "./task-inbox-sources.js";
 
@@ -173,7 +174,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
     ...(cursor === undefined ? {} : { cursor }),
     ...(schedules.length === 0 ? {} : { schedules }),
     sessions: [...snapshot.sessions]
-      .filter((session) => !session.hidden && !session.derivationOrigin?.sideChat && (!session.collaborationWorker || session.archived) && safeIdentifier(session.id))
+      .filter((session) => !session.hidden && !session.derivationOrigin?.sideChat && matchesTaskListStatus(session, "all", "search") && safeIdentifier(session.id))
       .sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
       .slice(0, MAX_CACHED_SESSIONS)
       .map((session) => {
@@ -196,7 +197,8 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
             ? { id: project.id, name: projectName, ...(project.pinned && navigationTargets.has(project.id) ? { pinned: true as const } : {}) } : null,
           pinned: session.pinned,
           archived: session.archived,
-          ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
+          ...(session.collaborationWorker || session.pairedWorkerOrigin ? { collaborationWorker: true } : {}),
+          ...(session.pairedWorkerOrigin?.released ? { pairedWorkerOrigin: { released: true as const } } : {}),
           lastActivityAt: session.updatedAt,
           ...(source && typeof session.inboxSnoozeAllowed === "boolean" && safeIdentifier(session.backendId)
             && safeIdentifier(session.targetId) && cacheTime(session.updatedAt) && session.generation > 0n ? {
@@ -325,7 +327,11 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   const record = value as Record<string, unknown>;
   const required = ["archived", "id", "lastActivityAt", "name", "pinned", "state", "taskTags"];
   const allowed = new Set([...required, "attentionKind", "attentionUnread", "interactionKind", "targetName", "backendId", "backendName",
-    "automationLabel", "teammateTask", "project", "inbox", "collaborationWorker"]);
+    "automationLabel", "teammateTask", "project", "inbox", "collaborationWorker", "pairedWorkerOrigin"]);
+  const origin = record["pairedWorkerOrigin"];
+  if (Object.hasOwn(record, "pairedWorkerOrigin") && (record["collaborationWorker"] !== true
+    || !origin || typeof origin !== "object" || Array.isArray(origin) || Object.keys(origin).length !== 1
+    || !("released" in origin) || origin.released !== true)) return undefined;
   if (required.some((key) => !Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.has(key)) ||
     !safeIdentifier(record["id"]) || !SESSION_STATES.has(record["state"] as MachineSessionCacheView["state"]) ||
     boundedText(record["name"], MAX_NAME_LENGTH) === "" || boundedText(record["name"], MAX_NAME_LENGTH) !== record["name"] || typeof record["pinned"] !== "boolean" ||
@@ -378,6 +384,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
     pinned: record["pinned"],
     archived: record["archived"],
     ...(record["collaborationWorker"] === true ? { collaborationWorker: true } : {}),
+    ...(origin ? { pairedWorkerOrigin: { released: true as const } } : {}),
     lastActivityAt,
     ...(hasAttentionKind
       ? { attentionKind: attentionKind as NonNullable<MachineSessionCacheView["attentionKind"]>, attentionUnread: record["attentionUnread"] as boolean }

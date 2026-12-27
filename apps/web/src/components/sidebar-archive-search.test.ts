@@ -16,6 +16,16 @@ describe("sidebar archive search scope", () => {
     expect(sessionsForSidebarStatus([active, archived], "all").map((item) => item.id)).toEqual(["active", "archived"]);
   });
 
+  it("shows released paired Worker history only during all-status search", () => {
+    const active = { ...session("incoming", false), collaborationWorker: true,
+      pairedWorkerOrigin: { deviceName: "Lead node", leadTitle: "Assignment", released: false } };
+    const released = { ...active, id: "released", pairedWorkerOrigin: { ...active.pairedWorkerOrigin, released: true } };
+    for (const status of ["active", "archived", "all"] as const) {
+      expect(sessionsForSidebarStatus([active, released], status)).toEqual([]);
+      expect(sessionsForSidebarStatus([active, released], status, "search")).toEqual(status === "all" ? [released] : []);
+    }
+  });
+
   it("keeps an archived collaboration Worker in search only and never offers the active Worker", () => {
     const worker = { ...session("worker", false), collaborationWorker: true };
     const archived = { ...worker, id: "history", archived: true };

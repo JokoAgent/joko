@@ -7,7 +7,7 @@ import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js"
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
+import { matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
 import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
 import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-task-inbox.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
@@ -3274,7 +3274,7 @@ export function sessionsForSidebarStatus(sessions: readonly SessionView[], statu
 }
 
 function visibleSidebarSession(session: SessionView, status: SidebarLayout["status"], surface: "list" | "search"): boolean {
-  return !session.hidden && !session.derivationOrigin?.sideChat && matchesTaskStatus(session, status, surface);
+  return !session.hidden && !session.derivationOrigin?.sideChat && matchesTaskListStatus(session, status, surface);
 }
 
 interface SidebarRemoteSearchProject {
@@ -3403,7 +3403,8 @@ function liveRemoteSessionToCacheView(
       : null,
     pinned: session.pinned,
     archived: session.archived,
-    ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
+    ...(session.collaborationWorker || session.pairedWorkerOrigin ? { collaborationWorker: true } : {}),
+    ...(session.pairedWorkerOrigin?.released ? { pairedWorkerOrigin: { released: true } } : {}),
     taskTags: session.taskTags ?? [],
     lastActivityAt: session.updatedAt
   };
@@ -3479,6 +3480,7 @@ export function projectRemoteMachineSearchResults(
     const liveSession = live !== undefined && (expectedServerId === undefined || live.source.profile.serverId === expectedServerId) && base !== undefined
       ? live.sessionsById.get(base.id)
       : undefined;
+    if (live && base?.pairedWorkerOrigin && !liveSession?.pairedWorkerOrigin?.released) return;
     if (liveSession && !visibleSidebarSession(liveSession, "all", "search")) return;
     const mergedBase = liveSession !== undefined && live !== undefined
       ? liveRemoteSessionToCacheView(liveSession, live.targetsById)
@@ -3499,7 +3501,7 @@ export function projectRemoteMachineSearchResults(
       const key = federatedSessionSearchKey(cache.profileId, rawSession.id);
       if (filters.deletedKeys?.has(key)) continue;
       const session = resolveEffectiveRemoteSession(cache.profileId, cache.serverId, rawSession);
-      if (session === undefined || !matchesTaskStatus(session, filters.status, "search")) continue;
+      if (session === undefined || !matchesTaskListStatus(session, filters.status, "search")) continue;
       if (!inScope(cache.profileId, session.id)) continue;
       if (cutoff !== undefined && (session.lastActivityAt === undefined || session.lastActivityAt < cutoff)) continue;
       const explicitMatch = parsed.explicit ? matchExplicitConversationSearchText(session.name, parsed) : null;
@@ -3548,6 +3550,7 @@ export function projectRemoteMachineSearchResults(
     const liveSession = liveEntry?.source.profile.serverId === trustedServerId
       ? liveEntry.sessionsById.get(contentMatch.match.sessionId)
       : undefined;
+    if (liveEntry && cachedSession?.pairedWorkerOrigin && !liveSession?.pairedWorkerOrigin?.released) continue;
     if (liveSession && !visibleSidebarSession(liveSession, "all", "search")) continue;
     const baseSession: MachineSessionCacheView | undefined = liveSession !== undefined && liveEntry !== undefined
       ? liveRemoteSessionToCacheView(liveSession, liveEntry.targetsById)
@@ -3556,7 +3559,7 @@ export function projectRemoteMachineSearchResults(
     const candidateForStatus = baseSession === undefined
       ? (patch === undefined ? undefined : { archived: patch.archived ?? (filters.status === "archived") })
       : (patch === undefined ? baseSession : { ...baseSession, ...patch });
-    if (candidateForStatus !== undefined && !matchesTaskStatus(candidateForStatus, filters.status, "search")) continue;
+    if (candidateForStatus !== undefined && !matchesTaskListStatus(candidateForStatus, filters.status, "search")) continue;
     const activityAt = baseSession?.lastActivityAt ?? patch?.lastActivityAt ?? Math.max(previous?.activityAt ?? Number.NEGATIVE_INFINITY, contentMatch.match.createdAt);
     const fallbackSession: MachineSessionCacheView = baseSession ?? {
       id: contentMatch.match.sessionId,
@@ -7611,12 +7614,7 @@ function sidebarTaskPinned(session: { readonly pinned: boolean; readonly archive
 }
 
 export function remoteSessionMatchesSidebarStatus(session: MachineSessionCacheView, status: SidebarLayout["status"]): boolean {
-  return matchesTaskStatus(session, status, "list");
-}
-
-function matchesTaskStatus(session: Pick<SessionView, "archived" | "collaborationWorker">, status: SidebarLayout["status"], surface: "list" | "search"): boolean {
-  if (session.collaborationWorker && (surface !== "search" || !session.archived)) return false;
-  return status === "all" || session.archived === (status === "archived");
+  return matchesTaskListStatus(session, status, "list");
 }
 
 function sidebarRightStatusLabel(status: SidebarRightStatus, t: Translator): string {

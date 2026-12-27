@@ -193,7 +193,7 @@ import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL, type OrdinaryMemoryIndex } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import { assignedPartner, PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
-import { isCollaborationWorkerSession, sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
+import { isCollaborationWorkerSession, sessionPairedWorkerOrigin, sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-tool-provider.js";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
@@ -5030,7 +5030,14 @@ export class SessionHost {
     }
   }
 
+  private assertWorkerRuntimeWritable(sessionId: string): void {
+    if (sessionPairedWorkerOrigin(this.#store, sessionId)?.released) {
+      throw new StoreError("A released cross-computer Worker is read-only history.");
+    }
+  }
+
   assertArchivedSessionSendRestorable(sessionId: string): void {
+    this.assertWorkerRuntimeWritable(sessionId);
     const session = this.#store.getSession(sessionId).descriptor;
     if (session.deletedAt !== undefined) throw new StoreError("Archived or deleted tasks cannot accept input or activate a native runtime.");
     if (!session.archived && session.worktree?.state !== "preserved") return;
@@ -9703,6 +9710,7 @@ export class SessionHost {
     readonly assertSettingsAuthority?: (session: StoredSession) => void;
   } = {}): Promise<NativeSessionState | undefined> {
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtime settings are immutable.");
+    this.assertWorkerRuntimeWritable(sessionId);
     if (fields.permissionMode !== undefined && this.hasLocalAgentVisibleRuntime(sessionId)) {
       throw turnOverrideError(
         "SESSION_PERMISSION_MODE_LOCKED",
@@ -10342,6 +10350,7 @@ export class SessionHost {
   }
 
   assertInputCapabilities(sessionId: string, prompt: PromptInput): void {
+    this.assertWorkerRuntimeWritable(sessionId);
     assertPersonalDevelopmentInput(this.#store, sessionId);
     this.assertPartnerPolicyReady(sessionId);
     const stored = this.#store.getSession(sessionId);
@@ -17868,6 +17877,7 @@ export class SessionHost {
   ): Promise<ActiveSession> {
     this.#assertOpen();
     assertAdmission?.();
+    this.assertWorkerRuntimeWritable(sessionId);
     if (this.#partnerPolicyRetirements.has(sessionId) || this.#partnerSessionPolicy(sessionId)?.status === "error") {
       throw new StoreError("The Partner permission runtime requires confirmed recovery.");
     }
@@ -17876,6 +17886,7 @@ export class SessionHost {
       throw new StoreError("The task's native handoff must be resolved before activating its runtime.");
     }
     await this.adoptPendingNativeSessionDerivationForSession(sessionId);
+    this.assertWorkerRuntimeWritable(sessionId);
     const session = this.#store.getSession(sessionId);
     this.assertSessionProviderAuthenticationAvailable(session, providerAuthenticationRouteId);
     if (session.descriptor.deletedAt !== undefined || session.descriptor.archived) {

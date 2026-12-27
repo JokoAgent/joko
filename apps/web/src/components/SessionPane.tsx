@@ -8,7 +8,7 @@ import { richMediaWorkspacePath, decodeModelSpeed, memorySearchLabels, type Save
 import { MemorySearchDialog } from "./MemorySearchDialog.js";
 import { ExtensionCardTimelineProvider } from "./ExtensionCard.js";
 import { ExtensionMailReaderProvider } from "./ExtensionMailReader.js";
-import { selectableTaskModelGroupConfig } from "@joko/contracts";
+import { isWorkerHistory, selectableTaskModelGroupConfig } from "@joko/contracts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import {
@@ -224,11 +224,12 @@ export type SessionPanePresentation = "standard" | "filesRail";
 
 export function SessionPane(props: Parameters<typeof SessionPaneContent>[0]): JSX.Element {
   const conversation = usePartnerConversation();
-  if (conversation?.sessionId === props.session.id) return <SessionPaneContent {...props} />;
+  const content = <SessionPaneContent {...props} reviewReadOnly={props.reviewReadOnly || isWorkerHistory(props.session)} />;
+  if (conversation?.sessionId === props.session.id) return content;
   const route = props.controller.state.route;
   return <PartnerConversationProvider controller={props.controller} session={props.session}
     active={route?.kind === "session" && route.sessionId === props.session.id} t={props.t}>
-    <SessionPaneContent {...props} />
+    {content}
   </PartnerConversationProvider>;
 }
 

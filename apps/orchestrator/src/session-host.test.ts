@@ -459,6 +459,23 @@ it("keeps an actual Schedule Run's slot through stall cancellation and beyond ab
   await eventually(() => scheduler.runtimeSnapshot().slotsInUse === 0);
 });
 
+it("keeps released paired Worker history read-only across admission, reactivation and settings", async () => {
+  const f = await createFixture();
+  const sessionId = (await f.host.createSession({ operationId: "history-create", connection: f.connection,
+    targetId: "target-one", title: "Assigned review", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+  await f.host.closeIfActive(sessionId);
+  f.store.setSetting("service", sessionId, "paired-worker-execution-v1", "binding");
+  f.store.setSetting("service", "paired-worker-executions-v1", "binding", { sessionId, state: "released" });
+  expect(() => f.store.runOperation({ id: "late-input", kind: "send_input", body: {} }, store =>
+    f.host.commitQueuedInput(store, { sessionId, operationId: "late-input", restoreArchived: true,
+      prompt: { text: "Resume work", images: [], files: [], mentions: [], disposition: "prompt" } }))).toThrow(/read-only history/);
+  await expect(f.host.resume(sessionId)).rejects.toThrow(/read-only history/);
+  await expect(f.host.applySessionSettings(sessionId, { permissionMode: "auto" })).rejects.toThrow(/read-only history/);
+  expect(f.store.listQueueItems({ sessionId })).toHaveLength(0);
+  expect(f.store.getSession(sessionId).descriptor).toMatchObject({ archived: false, permissionMode: "ask" });
+  expect(f.host.isSessionActive(sessionId)).toBe(false);
+});
+
 it("restores an ordinary archived owner task atomically with its first queued input and replays the original receipt", async () => {
   const f = await createFixture();
   const sessionId = (await f.host.createSession({ operationId: "archived-send-create", connection: f.connection,

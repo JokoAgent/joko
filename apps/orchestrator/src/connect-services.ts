@@ -297,7 +297,7 @@ import {
   clearProviderRateLimit,
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
-import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
+import { isCollaborationWorkerSession, sessionPairedWorkerOrigin } from "./paired-worker-binding.js";
 import { incomingPairedWorker, isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import {
   PROVIDER_ACCOUNT_USAGE_CAPABILITY,
@@ -3277,7 +3277,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
         includeArchived: request.archived ?? true,
         includeDeleted: false,
         excludeHidden: true
-      }).filter((item) => item.descriptor.archived || !isCollaborationWorkerSession(dependencies.store, item.descriptor.id));
+      }).filter((item) => item.descriptor.archived || !isCollaborationWorkerSession(dependencies.store, item.descriptor.id)
+        || (request.archived === undefined && request.searchQuery.trim() !== ""
+          && sessionPairedWorkerOrigin(dependencies.store, item.descriptor.id)?.released === true));
       if (request.backendId !== "") records = records.filter((item) => item.descriptor.backendId === request.backendId);
       if (request.archived !== undefined) records = records.filter((item) => item.descriptor.archived === request.archived);
       if (request.searchQuery !== "") {

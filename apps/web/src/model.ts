@@ -48,6 +48,8 @@ export interface MachineSessionCacheView {
   readonly pinned: boolean;
   readonly archived: boolean;
   readonly collaborationWorker?: boolean;
+  /** Cache only the retirement bit. Paired device and Lead labels stay on the original node. */
+  readonly pairedWorkerOrigin?: { readonly released: true };
   readonly lastActivityAt: number;
   readonly attentionKind?: SessionAttentionView["kind"];
   readonly attentionUnread?: boolean;

@@ -179,6 +179,19 @@ describe("machine federation cache", () => {
     });
   });
 
+  it("caches only the release bit for released paired Worker history and rejects forged labels", () => {
+    const origin = { deviceName: "Private device", leadTitle: "Private Lead", released: true };
+    const cache = machineCacheFromSnapshot(profiles[1]!, { ...emptySnapshot(), sessions: [
+      { ...session("finished", 2), collaborationWorker: true, pairedWorkerOrigin: origin },
+      { ...session("working", 3), collaborationWorker: true, pairedWorkerOrigin: { ...origin, released: false } }
+    ] }, 42);
+    expect(cache.sessions).toMatchObject([{ id: "finished", collaborationWorker: true }]);
+    expect(cache.sessions[0]?.pairedWorkerOrigin).toEqual({ released: true });
+    expect(normalizeMachineCache(cache)).toEqual(cache);
+    expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0], pairedWorkerOrigin: origin }] })).toBeUndefined();
+    expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0], collaborationWorker: false }] })).toBeUndefined();
+  });
+
   it("caches bounded schedule summaries and validates them on normalization", () => {
     const snapshot: AppSnapshot = {
       ...emptySnapshot(),

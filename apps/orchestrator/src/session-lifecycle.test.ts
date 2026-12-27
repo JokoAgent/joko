@@ -400,6 +400,50 @@ describe("durable task lifecycle cleanup", () => {
     expect(fixture.store.getSession(fixture.sessionId).descriptor.deletedAt).toBeUndefined();
   });
 
+  it("searches released paired Worker history only in all-status titles and messages on its original execution node", async () => {
+    const fixture = createFixture();
+    const services = servicesFor(fixture);
+    const { store, sessionId } = fixture;
+    const binding = (state: string, id = sessionId, openingRejected = false) => {
+      store.setSetting("service", "paired-worker-executions-v1", "binding", { sessionId: id, state, openingRejected });
+    };
+    store.setSetting("service", sessionId, "paired-worker-execution-v1", "binding");
+    store.appendEvent({
+      id: "inbound-worker-message", sessionId, backendId: "backend", targetId: "target", generation: 0,
+      traceId: "incoming-history", payload: { type: "message_complete", role: "assistant",
+        blocks: [{ kind: "text", text: "pairedworkerwitness" }] }
+    });
+    const titles = async (searchQuery: string, archived?: boolean) =>
+      (await services.session.listSessions(create(contract.ListSessionsRequestSchema, {
+        searchQuery, ...(archived !== undefined && { archived })
+      }), context())).sessions ?? [];
+    const messages = (sessionStatus?: "active" | "archived", query = "pairedworkerwitness") =>
+      store.searchSessionMessages({ scope: { owner: true }, query, ...(sessionStatus && { filters: { sessionStatus } }) }).matches;
+    for (const [state, id, rejected] of [["ready", sessionId, false], ["released", "different", false],
+      ["released", sessionId, true]] as const) {
+      binding(state, id, rejected);
+      expect(await titles("Lifecycle")).toEqual([]);
+      expect(messages()).toEqual([]);
+    }
+    for (const state of ["released", "archived"]) {
+      binding(state);
+      expect(await titles("Lifecycle")).toMatchObject([{ sessionId, archived: false, collaborationWorker: true,
+        pairedWorkerOrigin: { released: true } }]);
+      expect(await titles("")).toEqual([]);
+      expect(await titles(" ")).toEqual([]);
+      for (const archived of [false, true]) {
+        expect(await titles("Lifecycle", archived)).toEqual([]);
+        expect(messages(archived ? "archived" : "active")).toEqual([]);
+      }
+      expect(messages()).toMatchObject([{ sessionId }]);
+      expect(messages(undefined, '"pairedworkerwitness"')).toMatchObject([{ sessionId }]);
+      expect(store.searchSessionMessages({ scope: { targetId: "target" }, query: "pairedworkerwitness" }).matches)
+        .toMatchObject([{ sessionId }]);
+    }
+    binding("ready");
+    expect(messages()).toEqual([]);
+  });
+
   it("refuses ordinary unarchive for archived collaboration Worker sessions while allowing ordinary archived tasks", async () => {
     const fixture = createFixture();
     const services = servicesFor(fixture);

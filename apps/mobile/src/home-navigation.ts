@@ -1,6 +1,6 @@
 import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, partnerGlanceTasks,
-  taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
+  matchesTaskListStatus, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 import { mobileSessionAttention } from "./mobile-session-attention";
 
@@ -112,12 +112,11 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const nested = !normalizedQuery && options.projectId === undefined && inboxLabels === undefined
     ? new Map(options.nestedPartnerTasks?.map(row => [row.sessionId, row])) : undefined;
   const items = snapshot.sessions.flatMap((session): MobileHomeSessionItem[] => {
-    if (session.hidden || session.derivationOrigin?.sideChat || (session.collaborationWorker && (!normalizedQuery || !session.archived))) return [];
+    if (session.hidden || session.derivationOrigin?.sideChat
+      || !matchesTaskListStatus(session, inboxLabels === undefined ? options.statusFilter : "all", normalizedQuery ? "search" : "list")) return [];
     const partnerTask = nested?.get(session.sessionId);
     if (partnerTask && !session.pinned && !session.archived && partnerTask.targetId === session.targetId
       && partnerTask.generation === session.nativeBinding?.runtimeGeneration) return [];
-    if (inboxLabels === undefined && options.statusFilter === "active" && session.archived) return [];
-    if (inboxLabels === undefined && options.statusFilter === "archived" && !session.archived) return [];
     if (inboxLabels !== undefined && session.provisionalDraftId) return [];
     const projectId = session.projectId;
     const target = projectId === undefined ? undefined : targets.get(projectId);

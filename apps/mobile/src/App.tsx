@@ -40,7 +40,7 @@ import {
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
-import { inboxCompletionView, inboxCompletionTime, localizeWorktreeRestoreMessage, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
+import { isWorkerHistory, inboxCompletionView, inboxCompletionTime, localizeWorktreeRestoreMessage, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
@@ -5403,7 +5403,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const session = state.detail?.sessions.find((item) => item.sessionId === state.selectedId)
     || (state.taskSource?.kind === "joined" ? undefined : state.owner?.sessions.find((item) => item.sessionId === state.selectedId));
   const headerSourceKey = client.taskHeaderSourceKey();
-  const headerRole = useMobileTaskHeaderRole(client, headerSourceKey);
+  const observedRole = useMobileTaskHeaderRole(client, headerSourceKey);
+  const headerRole = session && isWorkerHistory(session) ? { ...observedRole, role: "worker" as const } : observedRole;
   const workerReadOnly = headerRole.role === "worker";
   const taskMetadataContext = useRef({ sourceKey: headerSourceKey, role: headerRole.role, partner: !!partnerIdentity.partner });
   taskMetadataContext.current = { sourceKey: headerSourceKey, role: headerRole.role, partner: !!partnerIdentity.partner };

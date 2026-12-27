@@ -148,6 +148,28 @@ describe("remote machine sidebar search", () => {
     }
   });
 
+  it("withdraws released paired Worker history for an absent, replaced or still active live binding", () => {
+    const east = caches[0]!;
+    const profile = { id: east.profileId, deviceId: "paired", origin: east.origin, serverId: "server-east", name: east.name };
+    const stale = { ...east.sessions[0]!, collaborationWorker: true, pairedWorkerOrigin: { released: true as const } };
+    const current = { ...localResult(stale.id, now).session, name: stale.name, collaborationWorker: true, archived: false,
+      pairedWorkerOrigin: { released: true, deviceName: "Node", leadTitle: "Title" } };
+    const project = (sessions: Array<ReturnType<typeof localResult>["session"]>, status: "active" | "all" | "archived" = "all") =>
+      projectRemoteMachineSearchResults([{ ...east, sessions: [stale] }], { east: "online" }, "release", filters({
+        status, profiles: [profile], liveSources: [{ profile, epoch: 1, snapshot: { ...emptySnapshot(), sessions } }],
+        messageMatches: [liveMatch("east", profile.serverId, stale.id, "event", "release")]
+      }), now);
+    expect(project([current])).toMatchObject([{ titleMatched: true, session: { collaborationWorker: true, archived: false },
+      hits: [{ eventId: "event" }] }]);
+    expect(project([current], "active")).toEqual([]);
+    expect(project([current], "archived")).toEqual([]);
+    expect(project([])).toEqual([]);
+    expect(project([{ ...current, id: "other-session" }])).toEqual([]);
+    expect(project([localResult(stale.id, now).session])).toEqual([]);
+    expect(project([{ ...current, pairedWorkerOrigin: { ...current.pairedWorkerOrigin, released: false } }])).toEqual([]);
+    expect(remoteSessionMatchesSidebarStatus(stale, "all")).toBe(false);
+  });
+
   it("rechecks an archived collaboration Worker against the original live source for both cached and body hits", () => {
     const east = caches[0]!;
     const profile = { id: east.profileId, deviceId: "paired", origin: east.origin, serverId: "server-east", name: east.name };
