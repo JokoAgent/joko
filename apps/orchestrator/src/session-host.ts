@@ -265,7 +265,7 @@ import {
   sessionRuntimeRecoveryDelayMs
 } from "./session-runtime-recovery.js";
 import { SessionSilentStop, SILENT_STOP_ATTEMPTS, type SilentStopObservation } from "./session-silent-stop.js";
-import type { ObserveSleepDecision } from "./sleep-aware.js";
+import type { ObserveSleepDecision, SleepWorkHeld } from "./sleep-aware.js";
 
 const MAXIMUM_APPEND_SYSTEM_PROMPT_CHARACTERS = 8_000;
 const MAXIMUM_SESSION_REFERENCES = 8;
@@ -299,6 +299,7 @@ const DEFAULT_BACKEND_RETIREMENT_TIMEOUT_MS = 10_000;
 const NATIVE_DERIVATION_CLEANUP_TIMEOUT_MS = 10_000;
 const REWIND_CATALOG_WAIT_MS = 2_000;
 const RUN_SILENCE_WATCHDOG_SLICE_MS = 60_000;
+const SLEEP_RECHECK_MS = 1_500;
 const RUN_SILENCE_SUSPEND_GAP_MS = 30_000;
 const SESSION_RUNTIME_USAGE_SOURCE_ID = "session-runtime";
 const PI_REQUEST_USAGE_CURSOR_KEY = "usage.pi_request_cursor";
@@ -1430,6 +1431,7 @@ export class SessionHost {
   readonly #sessionRuntimeRecoveryDelayMs: (attempt: number) => number;
   readonly #silentStop: SessionSilentStop;
   readonly #observeSleepDecision?: ObserveSleepDecision;
+  readonly #sleepWorkHeld?: SleepWorkHeld;
   readonly #backendDispatchBlocked: (backendId: string) => boolean;
   readonly #onBackendMayBeIdle: ((backendId: string) => void) | undefined;
   readonly #onUserInputAdmitted: ((store: OperationalStore, result: EnqueueResult) => void) | undefined;
@@ -1626,6 +1628,7 @@ export class SessionHost {
       readonly sessionRuntimeRecoveryDelayMs?: (attempt: number) => number;
       readonly silentStopAutoResumeEnabled?: () => boolean;
       readonly observeSleepDecision?: ObserveSleepDecision;
+      readonly sleepWorkHeld?: SleepWorkHeld;
       /** Desired spawn-time changes hold accepted work before durable claim. */
       readonly backendDispatchBlocked?: (backendId: string) => boolean;
       /** Content-free settle signal for an external deferred replacement owner. */
@@ -1715,6 +1718,7 @@ export class SessionHost {
     this.#sessionRuntimeRecoveryDelayMs = options.sessionRuntimeRecoveryDelayMs
       ?? sessionRuntimeRecoveryDelayMs;
     this.#observeSleepDecision = options.observeSleepDecision;
+    this.#sleepWorkHeld = options.sleepWorkHeld;
     this.#silentStop = new SessionSilentStop(
       options.silentStopAutoResumeEnabled ?? (() => true),
       Date.now,
@@ -9590,6 +9594,12 @@ export class SessionHost {
       maximumAttempts: maxConsecutiveAttempts,
       error
     };
+    this.#sessionRuntimeRecoveries.set(sessionId, state);
+    this.#armSessionRuntimeRecovery(sessionId, runId, state, token, delayMs);
+    this.#publishSessionRuntimeRecovery(sessionId, state, "waiting");
+  }
+
+  #armSessionRuntimeRecovery(sessionId: string, runId: string, state: SessionRuntimeRecoveryState, token: number, delayMs: number): void {
     state.timer = setTimeout(() => {
       if (this.#sessionRuntimeRecoveries.get(sessionId) !== state || state.token !== token) return;
       state.timer = undefined;
@@ -9601,8 +9611,6 @@ export class SessionHost {
           }
         });
     }, delayMs);
-    this.#sessionRuntimeRecoveries.set(sessionId, state);
-    this.#publishSessionRuntimeRecovery(sessionId, state, "waiting");
   }
 
   async #dispatchSessionRuntimeRecovery(sessionId: string, failedRunId: string, token: number): Promise<void> {
@@ -9633,6 +9641,17 @@ export class SessionHost {
       this.#clearSessionRuntimeRecovery(sessionId);
       return;
     }
+    // Keep ownership and the same reserved attempt while the local host wakes.
+    // Automatic children inherit the original operation's sharing boundary.
+    const deferForSleep = () => {
+      if (!this.#sleepWorkHeld) return false;
+      const root = state.rootRunId === failedRunId ? source
+        : this.#store.findQueueItemByRunId(sessionId, state.rootRunId, { includeCleared: true });
+      if (!root || !this.#sleepWorkHeld(sessionId, root.operationId)) return false;
+      this.#armSessionRuntimeRecovery(sessionId, failedRunId, state, token, SLEEP_RECHECK_MS);
+      return true;
+    };
+    if (deferForSleep()) return;
     let bindGroup: (() => void) | undefined;
     if (assertGroupInputCurrent) {
       const assertCurrent = () => {
@@ -9662,7 +9681,8 @@ export class SessionHost {
     const unavailableDeviceId = failedDecision?.action === "switch" && failedDecision.cause === "unavailable"
       ? this.#providerGroups?.directory.sources().find(source => source.backendId === stored.descriptor.backendId && source.kind !== "local")?.nodeId
       : undefined;
-    const routeChanged = bindGroup !== undefined || !sameGroup && !catalog && (state.episodeAttempts >= 2 || unavailableDeviceId !== undefined)
+    const routeChanged = state.current?.routeChanged === true || bindGroup !== undefined
+      || !sameGroup && !catalog && (state.episodeAttempts >= 2 || unavailableDeviceId !== undefined)
       && await this.#applyAutomaticSessionRuntimeFallback(sessionId, unavailableDeviceId);
     if (this.#sessionRuntimeRecoveries.get(sessionId) !== state || state.token !== token) return;
     const evidence = contextRecoveryEvidence(this.#store, sessionId, failedRunId);
@@ -9671,6 +9691,10 @@ export class SessionHost {
       this.#clearSessionRuntimeRecovery(sessionId, "cancelled");
       return;
     }
+    // A native fallback may already have committed during an async handoff.
+    // Group bindings commit together with admission below.
+    if (routeChanged && !bindGroup) continuation.routeChanged = true;
+    if (deferForSleep()) return;
     const acpTransient = isAcpTransientRecoveryError(failedError);
     if (evidence.hasExternalDispatchOwner || acpTransient && !evidence.hasRecoverableSessionContext
       && (!catalog || !canReplayFreshCatalogInput(this.#store, source, state.rootRunId))) {

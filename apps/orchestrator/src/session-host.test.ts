@@ -3844,6 +3844,58 @@ describe("SessionHost", () => {
       .map((event) => event.payload.type === "runtime_recovery" ? event.payload.recoveryId : undefined)));
   });
 
+  it.each(["awake", "superseded"] as const)("holds automatic model recovery through local sleep and rechecks ownership when %s", async outcome => {
+    vi.useFakeTimers();
+    try {
+      let held = false;
+      const adapter = new RuntimeRecoveryFakeAdapter();
+      const select = adapter.setModel.bind(adapter);
+      vi.spyOn(adapter, "setModel").mockImplementation(async (providerId, ...args) => {
+        const result = await select(providerId, ...args);
+        if (providerId === "provider-b") held = true;
+        return result;
+      });
+      const sleepWorkHeld = vi.fn((_sessionId: string, _operationId?: string) => held);
+      const fixture = await createFixture(adapter, {
+        sessionRuntimeFallbackEnabled: () => true,
+        sessionRuntimeFallbackContext: () => ({ availableProviderIds: new Set(["provider-a", "provider-b"]) }),
+        sessionRuntimeRecoveryDelayMs: attempt => { if (attempt === 2) held = true; return 250; },
+        sleepWorkHeld
+      });
+      const sessionId = (await fixture.host.createSession({
+        operationId: "create-sleep-model", connection: fixture.connection, targetId: "target-one", title: "Runtime recovery",
+        providerId: "provider-a", modelId: "reasoner", effort: "medium", fastMode: false, permissionMode: "ask", planMode: false
+      })).value.sessionId;
+      const send = (text: string) => fixture.host.enqueueInput({
+        operationId: text, connection: fixture.connection, sessionId,
+        prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" }
+      });
+      send("original");
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(sleepWorkHeld).toHaveBeenLastCalledWith(sessionId, "original");
+      expect(adapter.prompts).toEqual(["original", "original"]);
+      expect(fixture.host.getSessionRuntimeControl(sessionId).effective?.providerId).toBe("provider-a");
+      if (outcome === "superseded") send("replacement");
+      held = false;
+      await vi.advanceTimersByTimeAsync(4_000);
+      if (outcome === "superseded") {
+        expect(adapter.prompts).toEqual(["original", "original", "replacement"]);
+        expect(fixture.host.getSessionRuntimeControl(sessionId).effective?.providerId).toBe("provider-a");
+        return;
+      }
+      // The Mac slept again while the native fallback was committing.
+      expect(adapter.prompts).toEqual(["original", "original"]);
+      expect(fixture.host.getSessionRuntimeControl(sessionId).effective?.providerId).toBe("provider-b");
+      held = false;
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(adapter.prompts).toEqual(["original", "original", "original"]);
+      expect(adapter.modelSelections.filter(item => item.providerId === "provider-b")).toHaveLength(1);
+      const events = fixture.store.listEvents({ sessionId, order: "asc", limit: 1_000 });
+      expect(events.flatMap(event => event.payload.type === "runtime_recovery" ? [event.payload.state] : []))
+        .toEqual(["waiting", "running", "failed", "waiting", "running", "succeeded"]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("uses a service-owned model chain while ordinary runtime fallback is disabled", async () => {
     const adapter = new RuntimeRecoveryFakeAdapter();
     const fixture = await createFixture(adapter, {
@@ -21362,6 +21414,7 @@ async function createFixture(
       readonly explicitDefault?: { readonly providerId: string; readonly modelId: string };
     };
     readonly sessionRuntimeRecoveryDelayMs?: (attempt: number) => number;
+    readonly sleepWorkHeld?: (sessionId: string, operationId?: string) => boolean;
     readonly backendDispatchBlocked?: (backendId: string) => boolean;
     readonly prepareManagedProviderRuntime?: (context: AdapterContext) => Promise<void>;
     readonly resolveModelWorkingContext?: (target: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly sessionId?: string }) => number | undefined;

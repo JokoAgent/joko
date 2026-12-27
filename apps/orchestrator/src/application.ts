@@ -2540,6 +2540,7 @@ export async function createOrchestratorApplication(
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
     observeSleepDecision: sleepAware.observe,
+    ...(sleepAware.mode === "enforce" && { sleepWorkHeld }),
     partnerLearning: {
       captureNativeMemory: source => partnerLearning?.captureNativeMemory(source),
       captureSource: source => partnerLearning?.captureSource(source) ?? false,
