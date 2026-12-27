@@ -304,6 +304,68 @@ function instantiateMailRuntime(options: {
   return factory(joko, navigator, fetchStub, globalThis.crypto, DOMParser).register(options.adapter);
 }
 
+it.each([false, true])("reconciles removing an original attachment during upload without losing the new file or repeating upload (changed original: %s)", async changed => {
+  const f = await fixture(), manager = f.makeManager();
+  const callId = manager.registerCall(f.extensionId, f.authority.key, "task", "tool-attachment");
+  const account = { ok: true, accountId: "acct-1", accountEmail: "owner@example.test" };
+  const makeFile = (key: string) => ({ key, filename: key + ".txt", bytes: 42, mimeType: "text/plain", contentId: "" });
+  const a = makeFile("a"), b = makeFile("b"), c = makeFile("c");
+  let remote = {
+    status: "read_back", draftId: "draft-1", fingerprint: "fp-1", locator: { id: "draft-1" },
+    headers: { from: "owner@example.test", to: "team@example.test", cc: "", bcc: "", subject: "Report" },
+    editor: { editable: true, format: "html", body: "Report", quote: "", bodyHtml: "<p>Report</p>", quoteHtml: "" },
+    attachments: [a, b]
+  };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const writes: { keep: string[]; added: number }[] = [];
+  const compose = instantiateMailRuntime({ manager, extensionId: f.extensionId, authorityKey: f.authority.key, adapter: {
+    providerName: "FixtureMail", draftStorage: "server", richText: true,
+    selectAccount: async () => account,
+    readDraft: async () => ({ ok: true, data: { readBack: structuredClone(remote) } }),
+    writeDraft: async ({ fields, attachments }: { fields: Record<string, string>; attachments: unknown[] }) => {
+      expect(fields).not.toHaveProperty("attachmentBase");
+      const keep = JSON.parse(fields.attachmentItems!) as (typeof a)[];
+      writes.push({ keep: keep.map(file => file.key), added: attachments.length });
+      if (attachments.length) await gate;
+      remote = { ...remote, fingerprint: "saved-" + writes.length,
+        attachments: attachments.length ? [changed ? { ...a, bytes: 84 } : a, b, c] : keep };
+      return { ok: true, data: { readBack: structuredClone(remote) } };
+    }
+  } });
+  expect(await compose.present({ callId }, account, structuredClone(remote))).toBe(true);
+  const read = () => readMailCard(manager.get("task", callId).card.html)!;
+  const { fields, key } = read();
+  const displayed = Object.fromEntries(fields.map(field => [field.name, field.value]));
+  expect(fields.find(field => field.name === "attachmentBase")?.kind).toBe("hidden");
+  for (const name of ["attachmentBase", "attachmentItems"]) {
+    expect(await manager.dispatchAction({ sessionId: "task", cardId: callId, actionId: "mail:change:" + key, prompt: "",
+      formValues: { ...displayed, [name]: "invalid" }, change: true }, () => {})).toEqual({ accepted: false });
+  }
+  const sync = () => compose.beforeTool({ operation: "get", account: account.accountId, draftId: remote.draftId, readOnly: false });
+  await compose.handleCard({ callId, actionId: "mail:attach:" + key, formValues: displayed, mailAttachment: { filename: c.filename, bytes: c.bytes } });
+  const saving = sync();
+  try {
+    await vi.waitFor(() => expect(writes).toEqual([{ keep: ["a", "b"], added: 1 }]));
+    await compose.handleCard({ callId, actionId: "mail:change:" + key, change: true, formValues: { ...displayed, attachmentItems: JSON.stringify([b]) } });
+  } finally { release(); }
+  await saving;
+  if (changed) {
+    expect(await sync()).toMatchObject({ data: { conflicts: ["attachmentItems"] } });
+    expect(writes).toHaveLength(1);
+    expect(read().state).toBe("error");
+  } else {
+    expect(writes).toEqual([{ keep: ["a", "b"], added: 1 }, { keep: ["b", "c"], added: 0 }]);
+    // The old displayed form may still be in the delivery queue.
+    await compose.handleCard({ callId, actionId: "mail:change:" + key, change: true,
+      formValues: { ...displayed, attachmentItems: JSON.stringify([b]), subject: "Final report" } });
+    await sync();
+    expect(writes.at(-1)).toEqual({ keep: ["b", "c"], added: 0 });
+    expect(remote.attachments.map(item => item.key)).toEqual(["b", "c"]);
+  }
+  expect(displayed.attachmentBase).toBe(displayed.attachmentItems);
+});
+
 it("guards oversized raw baseValues after HTML normalization and preserves formatted baseline across restart 3-way merge", async () => {
   const f = await fixture();
   const manager = f.makeManager();

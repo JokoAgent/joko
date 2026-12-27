@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import type { ExtensionCardProjection } from "@joko/core";
-import { parseExtensionCardFormValues, parseExtensionCardModelSelection, readExtensionCardForm, readExtensionCardModelPickers, readExtensionCardPendingLabel, readMailCard,
+import { parseMailAttachmentItems, parseExtensionCardFormValues, parseExtensionCardModelSelection, readExtensionCardForm, readExtensionCardModelPickers, readExtensionCardPendingLabel, readMailCard,
   type AppDefaultModelRouteValue, type ExtensionCardModelSelection, type ExtensionCardPendingView, type TaskModelGroupSelection } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "../credential-vault.js";
@@ -269,6 +269,8 @@ export class ExtensionCardsManager {
     if (hasValues && (!form || form.some(field => !Object.hasOwn(values!, field.name)) || Object.keys(values).some(name => !form.some(field => field.name === name)))) return { accepted: false };
     if (form && (input.change || hasValues)) {
       const mail = readMailCard(scope.html);
+      if (mail && (values.attachmentBase !== undefined && !parseMailAttachmentItems(values.attachmentBase)
+        || values.attachmentItems !== undefined && !parseMailAttachmentItems(values.attachmentItems))) return { accepted: false };
       if (mail?.supersededBy || mail && !["draft", "syncing", "error"].includes(mail.state) && input.change) return { accepted: false };
     }
     const declarations = cardDeclarations(scope.html);
