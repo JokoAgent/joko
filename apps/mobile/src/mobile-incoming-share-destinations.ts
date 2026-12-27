@@ -80,7 +80,7 @@ export function mobileIncomingShareTaskDestinations(
   }
   return owner.sessions.filter((session) => {
     if (!session.sessionId || sessionCounts.get(session.sessionId) !== 1 || session.archived || session.hidden
-      || session.provisionalDraftId || session.derivationOrigin?.sideChat || session.collaborationWorker) return false;
+      || session.provisionalDraftId || session.derivationOrigin?.sideChat || session.collaborationWorker || session.pairedWorkerOrigin) return false;
     const targets = owner.targets.filter((target) => target.targetId === session.targetId);
     const backends = owner.backends.filter((backend) => backend.backendId === session.backendId);
     if (targets.length !== 1 || backends.length !== 1) return false;

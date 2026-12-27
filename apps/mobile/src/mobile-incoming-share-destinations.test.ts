@@ -20,6 +20,8 @@ describe("mobile incoming-share task destinations", () => {
         { sessionId: "ready", targetId: "active", backendId: "text" },
         { sessionId: "archived", targetId: "active", backendId: "text", archived: true },
         { sessionId: "worker", targetId: "active", backendId: "text", collaborationWorker: {} },
+        { sessionId: "incoming", targetId: "active", backendId: "text", pairedWorkerOrigin: { released: false } },
+        { sessionId: "released", targetId: "active", backendId: "text", pairedWorkerOrigin: { released: true } },
         { sessionId: "hidden", targetId: "active", backendId: "text", hidden: true },
         { sessionId: "draft", targetId: "active", backendId: "text", provisionalDraftId: "pending" },
         { sessionId: "aside", targetId: "active", backendId: "text", derivationOrigin: { sideChat: true } },
@@ -44,6 +46,7 @@ describe("mobile incoming-share task destinations", () => {
 
     expect(mobileIncomingShareTaskDestinations(owner).map((session) => session.sessionId)).toEqual(["ready"]);
     expect(mobileIncomingShareTaskDestinations(undefined)).toEqual([]);
+    expect(mobileIncomingShareOrderedTasks(owner).map(session => session.sessionId)).toEqual(["ready"]);
   });
 
   it("orders tasks pinned-first then by recent activity and excludes partner canonical tasks when requested", () => {
@@ -115,6 +118,11 @@ describe("mobile incoming-share task destinations", () => {
     ] as unknown as MobilePartnerRosterShard[];
 
     const result = mobileIncomingSharePartnerDestinations(shards, owner, "p-bound", "bound");
+    for (const released of [false, true]) {
+      const changed = { ...owner, sessions: [{ ...owner.sessions[0], pairedWorkerOrigin: { released } }] } as DestinationOwner;
+      expect(mobileIncomingSharePartnerDestinations(shards, changed, "p-bound", "bound")[0])
+        .toEqual({ partnerId: "ready-1", displayName: "Ada", online: false, updatedAt: 500, reason: "unavailable" });
+    }
     expect(mobileIncomingSharePartnerDestinations(shards, owner, "p-bound", "replacement")).toEqual([]);
     expect(mobileIncomingSharePartnerDestinations([shards[1]!, ...shards], owner, "p-bound", "bound")).toEqual([]);
     expect(mobileIncomingSharePartnerDestinations(shards, owner, "p-other", "other")).toEqual([]);
