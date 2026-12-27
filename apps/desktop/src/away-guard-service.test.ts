@@ -324,6 +324,26 @@ async function cover() {
   return { guard: service, overlay: state.overlay! };
 }
 
+it("locks an active cover only on durable disable and keeps failed locks covered through owner denial", async () => {
+  const { guard } = await cover();
+  await guard.setEnabled(true);
+  state.write.mockRejectedValueOnce(new Error("read only"));
+  await expect(guard.setEnabled(false)).rejects.toThrow("SAVE_FAILED");
+  expect(state.lock).not.toHaveBeenCalled();
+  expect(guard.isCoverUp()).toBe(true);
+  state.lock.mockRejectedValueOnce(new Error("unavailable"));
+  state.verify.mockResolvedValueOnce("denied");
+  await expect(guard.setEnabled(false)).resolves.toMatchObject({ enabled: false });
+  await vi.waitFor(() => expect(state.rearm).toHaveBeenCalledOnce());
+  expect(state.lock).toHaveBeenCalledOnce();
+  expect(state.verify).toHaveBeenCalledOnce();
+  expect(state.stop).not.toHaveBeenCalled();
+  expect(guard.isCoverUp()).toBe(true);
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  expect(guard.isCoverUp()).toBe(false);
+});
+
 it("keeps local protection after a failed remote privacy lock until verified or locked", async () => {
   state.verify.mockResolvedValueOnce("denied");
   state.rearm.mockResolvedValue(undefined);

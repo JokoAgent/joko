@@ -11,6 +11,12 @@ import {
   type AwayGuardDeps
 } from "./away-guard.js";
 
+function pendingCover() {
+  let resolve!: () => void, reject!: (error: Error) => void;
+  const promise = new Promise<void>((complete, fail) => { resolve = complete; reject = fail; });
+  return { promise, resolve, reject };
+}
+
 function createController(overrides: Partial<AwayGuardDeps> = {}) {
   let now = 100_000;
   let enabled = true;
@@ -142,16 +148,71 @@ describe("AwayGuardController", () => {
     expect(f.controller.masked).toBe(false);
   });
 
-  it("activates manually via global shortcut without forcing display awake when auto-guard is disabled", async () => {
+  it("keeps a requested privacy screen awake independently of auto-guard until the system locks", async () => {
     const f = createController();
     f.setEnabled(false);
     await f.controller.activate();
     expect(f.controller.inputShielded).toBe(true);
-    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
-
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
     await f.controller.tick();
     expect(f.controller.inputShielded).toBe(true);
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
+    f.controller.screenLockedNow();
     expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(["late success", "late failure"])("isolates a replacement cover from a retired manual request and pending disable on %s", async outcome => {
+    const first = pendingCover();
+    const show = vi.fn<() => Promise<void>>().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+    const f = createController({ showMasks: show });
+    const old = f.controller.activate();
+    await Promise.resolve();
+    const disable = f.controller.lockCover("disabled");
+    f.controller.screenLockedNow();
+    f.setEnabled(false);
+    await f.controller.activate();
+    expect(show).toHaveBeenCalledTimes(2);
+    if (outcome === "late success") first.resolve();
+    else first.reject(new Error("old monitor"));
+    await expect(old).rejects.toThrow("DESKTOP_PRIVACY_UNAVAILABLE");
+    expect(await disable).toBe(false);
+    expect(f.keepDisplayAwake).toHaveBeenLastCalledWith(true);
+    f.advance(AWAY_GUARD_PREVIEW_MS + 1);
+    await f.controller.tick();
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.lockAndHideMasks).not.toHaveBeenCalled();
+    expect(f.notifyFailure).not.toHaveBeenCalled();
+  });
+
+  it("does not grant a retiring preview the new cover or reset it on the stale preview deadline", async () => {
+    const first = pendingCover();
+    const show = vi.fn<() => Promise<void>>().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+    const f = createController({ showMasks: show });
+    const old = f.controller.preview();
+    await Promise.resolve();
+    f.controller.masksEnded();
+    await f.controller.coverRemoteExit();
+    first.resolve();
+    expect(await old).toBe(false);
+    f.advance(AWAY_GUARD_PREVIEW_MS + 1);
+    await f.controller.tick();
+    expect(f.controller.inputShielded).toBe(true);
+    expect(f.hideMasks).not.toHaveBeenCalled();
+  });
+
+  it("waits for the original cover to finish before locking on disable, once", async () => {
+    const pending = pendingCover();
+    const f = createController({ showMasks: () => pending.promise });
+    const preview = f.controller.preview();
+    await Promise.resolve();
+    const disabled = f.controller.lockCover("disabled");
+    expect(f.lockAndHideMasks).not.toHaveBeenCalled();
+    pending.resolve();
+    await preview;
+    expect(await disabled).toBe(true);
+    expect(f.lockAndHideMasks).toHaveBeenCalledOnce();
+    expect(f.controller.masked).toBe(false);
+    expect(await f.controller.lockCover("disabled")).toBe(false);
   });
 
   it("deduplicates failure notifications and backs off retries for 60s", async () => {

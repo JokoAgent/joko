@@ -335,7 +335,7 @@ export async function createDesktopAwayGuardService(
       try {
         await overlay.show(() => !stopped && current === showGeneration && (!ownerCurrent || ownerCurrent()));
       } catch (error) {
-        restoreFront();
+        if (!stopped && current === showGeneration) restoreFront();
         throw error;
       }
     },
@@ -435,6 +435,7 @@ export async function createDesktopAwayGuardService(
       if (!stopped && change.enabled !== undefined) {
         syncShortcut();
         options.setPrivacyKeepAwake(next.enabled);
+        if (!next.enabled && controller?.masked) void controller.lockCover("disabled");
         void controller?.tick();
       }
     });
@@ -665,6 +666,8 @@ export async function createDesktopAwayGuardService(
   const dispose = (): void => {
     if (stopped) return;
     stopped = true;
+    showGeneration++;
+    controller?.masksEnded();
     stopObservingLockShortcut?.();
     releaseLockShortcut?.();
     releaseLockShortcut = undefined;
