@@ -34,6 +34,44 @@ function apiFixture() {
   return { formScope, get: vi.fn(async () => create(ExtensionCardServiceGetResponseSchema, { card: card(), interactive: true })),
     dispatch: vi.fn(async () => ({ accepted: true })), authorizeLink: vi.fn(async () => ({ authorized: true })) } as unknown as ExtensionCardApi & { get: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
 }
+it("recovers a failed prompt only after refreshing its original card and waits for the pending click", async () => {
+  const f = mount(), api = apiFixture(), owner = controller(api);
+  const value = create(ExtensionCardSchema, { ...card(), html: '<button data-joko-action="run" data-joko-prompt="Reason">Run</button>' });
+  const result = () => create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true });
+  api.get.mockResolvedValue(result());
+  await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={owner}><ExtensionCard card={value} t={t} /></ExtensionCardTimelineProvider>));
+  const frame = f.element.querySelector("iframe")!, doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.getAttribute("srcdoc")!); doc.close();
+  const intercept = vi.spyOn(doc, "addEventListener");
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const bridge = intercept.mock.calls.find(([type]) => type === "click")![1] as EventListener;
+  await act(async () => bridge.call(doc, { isTrusted: true, target: doc.querySelector("[data-joko-action]"), preventDefault() {} } as unknown as Event));
+  const input = () => document.querySelector<HTMLTextAreaElement>(".extension-card__prompt");
+  const submit = () => input()!.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input(), "  Keep draft  ");
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const refresh = Promise.withResolvers<ReturnType<typeof result>>();
+  api.get.mockReturnValueOnce(refresh.promise);
+  api.dispatch.mockRejectedValueOnce(new Error("Delivery failed"));
+  await act(async () => submit().click());
+  expect(input()).toBeNull();
+  expect(api.dispatch).toHaveBeenCalledOnce();
+  vi.useFakeTimers();
+  await act(async () => refresh.resolve(create(ExtensionCardServiceGetResponseSchema, { ...result(),
+    pending: create(ExtensionCardPendingStateSchema, { clickId: "click_original", actionId: "run", label: "Running", phase: ExtensionCardPendingPhase.SLOW }) })));
+  expect(input()?.value).toBe("  Keep draft  ");
+  expect(submit().disabled).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(submit().disabled).toBe(false);
+  expect(api.dispatch).toHaveBeenCalledOnce();
+  await act(async () => submit().click());
+  expect(api.dispatch).toHaveBeenCalledTimes(2);
+  expect(api.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ actionId: "run", prompt: "Keep draft" }), expect.anything());
+  expect(input()).toBeNull();
+});
+
 it("retains a settled height for the same card revision and never shrinks on an unresolved image", async () => {
   const f = mount(), api = apiFixture(), owner = controller(api, "height-source");
   const value = create(ExtensionCardSchema, { ...card(), html: "<div>original height</div>", cardId: "height-card" });

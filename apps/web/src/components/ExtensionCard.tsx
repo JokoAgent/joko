@@ -132,7 +132,8 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   const [copyStatus, setCopyStatus] = useState<"copied" | "failed">();
   const [localClick, setLocalClick] = useState<ExtensionCardLocalClick | null>(null);
   const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
-  const [link, setLink] = useState<string>(), [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string }>();
+  const [link, setLink] = useState<string>(), [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string; html: string }>();
+  const recoveringPrompt = useRef<typeof prompt>(undefined);
   const [picker, setPicker] = useState<ExtensionCardModelPicker>();
   const [groups, setGroups] = useState<{ picker: ExtensionCardModelPicker; api: TaskModelGroupsApi; config: TaskModelGroupConfig }>();
   const [retryAttachment, setRetryAttachment] = useState<{ file: File; inline: boolean }>();
@@ -156,7 +157,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   const hostPendingRef = useRef(hostPending); hostPendingRef.current = hostPending;
   const busyState = resolveExtensionCardBusy(localClick, hostPending);
   const pendingNotice = busyState ? null : extensionCardPendingNotice(hostPending);
-  const locked = busy || busyState !== null;
+  const locked = busy || busyState !== null || Boolean(recoveringPrompt.current);
   const inlineImages = useMemo(() => extensionCardInlineImages([...(mail?.images ?? []), ...mailPreviewImages(model.values)], media), [mail, model.values.attachmentItems, media]);
   const readOnly = !canAct || Boolean(mail && (mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state)));
   useEffect(() => {
@@ -188,8 +189,20 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   useEffect(() => {
     if (!api || !visible || actions.readOnly) return;
     const abort = new AbortController();
+    const recovery = recoveringPrompt.current;
     void api.get({ sessionId: card.sessionId, cardId: card.cardId }, { signal: abort.signal }).then(async result => {
       if (!abort.signal.aborted && result.card?.cardId === card.cardId && result.card.sessionId === card.sessionId) {
+        // A pre-dispatch read cannot settle an uncertain delivery. Reopen
+        // only after a fresh read of the same owner's unchanged declaration.
+        if (recovery === recoveringPrompt.current) {
+          recoveringPrompt.current = undefined;
+          const source = result.card;
+          setPrompt(current => {
+            const draft = current ?? recovery;
+            return result.interactive && !result.hostAuthorization && source.extensionId === card.extensionId
+              && draft?.html === source.html ? draft : undefined;
+          });
+        }
         setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, authorizationPhase: result.authorizationPhase, authorizationClientConfigured: result.authorizationClientConfigured, pending: extensionCardPendingFromProto(result.pending) }); setFailed(false);
         const resolved = await resolveExtensionCardMedia(result.mediaUris ?? [], async uri => (await api.readMedia({ sessionId: card.sessionId, cardId: card.cardId, uri }, { signal: abort.signal })).dataUrl, abort.signal, mediaCache.current);
         if (!abort.signal.aborted) { mediaCache.current = resolved; setMedia(resolved); }
@@ -230,6 +243,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   }, [activePicker, groupApi]);
   const act = async (actionId: string, promptText = "", choice?: { picker: ExtensionCardModelPicker; model?: AppDefaultModelRouteValue; group?: { groupId: string; expectedRevision: bigint } }, pendingLabel?: string): Promise<void> => {
     if (!api || !canAct || locked) return;
+    const owner = lifetime.current;
     setBusy(true);
     const click: ExtensionCardLocalClick | null = snapshot?.hostAuthorization || choice ? null : {
       actionId,
@@ -243,7 +257,8 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     if (snapshot?.hostAuthorization) authorizationOperation.current = operation;
     try {
       if (!await tail.current) throw new Error("Card edits are pending.");
-      lifetime.current.signal.throwIfAborted();
+      owner.signal.throwIfAborted();
+      if (promptText && prompt?.html !== current.current.html) throw new Error("The card prompt changed.");
       if (choice) {
         const declaration = readExtensionCardModelPickers(current.current.html).get(choice.picker.actionId);
         if (!declaration || JSON.stringify(declaration) !== JSON.stringify(choice.picker)) throw new Error("Card model action changed.");
@@ -271,6 +286,10 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       if (click && inFlightClick.current === click) inFlightClick.current = null;
       if (!lifetime.current.signal.aborted) {
         if (click) setLocalClick(existing => existing === click ? null : existing);
+        if (promptText && prompt && !mail && !owner.signal.aborted && prompt.html === current.current.html) {
+          recoveringPrompt.current = prompt;
+          retry(value => value + 1);
+        }
         setFailed(true);
       }
     }
@@ -365,7 +384,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       }
       const pendingLabel = normalizeExtensionCardPendingLabel(element.getAttribute(EXTENSION_CARD_PENDING_LABEL_ATTR));
       const placeholder = element.getAttribute("data-joko-prompt");
-      if (placeholder !== null) setPrompt({ action: actionId, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) });
+      if (placeholder !== null) setPrompt({ action: actionId, html, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) });
       else void act(actionId, "", undefined, pendingLabel);
     } else if (url) setLink(url);
   };
@@ -402,7 +421,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       : !api?.canAuthorizeAccount ? <p>{t("extensions.oauth.desktopRequired")}</p> : null)}
     {snapshot?.hostAuthorization && busy && <Button onClick={() => authorizationOperation.current?.abort()}>{t("common.cancel")}</Button>}
     {(failed || attachmentFailed) && <div className="extension-card__failure" role="alert"><span>{t("extensionCards.failed")}</span>
-      <Button disabled={busy} onClick={() => { if (attachmentFailed && retryAttachment) { tail.current = Promise.resolve(true); attach(retryAttachment.file, retryAttachment.inline); } else if (readExtensionCardFormChange(html) && !readOnly) save(values.current); else retry(value => value + 1); }}>{t("common.retry")}</Button></div>}
+      <Button disabled={busy} onClick={() => { if (recoveringPrompt.current) retry(value => value + 1); else if (attachmentFailed && retryAttachment) { tail.current = Promise.resolve(true); attach(retryAttachment.file, retryAttachment.inline); } else if (readExtensionCardFormChange(html) && !readOnly) save(values.current); else retry(value => value + 1); }}>{t("common.retry")}</Button></div>}
     {attachmentFailed && retryAttachment && <Button disabled={busy} onClick={() => { if (scope) releaseExtensionCardFormDelivery(scope, attachmentDeliveryKey); setRetryAttachment(undefined); setAttachmentFailed(false); }}>{t("common.cancel")}</Button>}
     {!expanded && content}
     {preview && api && <ExtensionCardMediaPreview key={preview.uri} api={api} sessionId={card.sessionId} cardId={card.cardId} initial={preview.uri} sources={preview.gallery} initialIndex={preview.index} ownerKey={actions.ownerKey} t={t} onClose={() => setPreview(undefined)} />}
@@ -428,9 +447,9 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       }}>{t("common.confirm")}</Button></div>
     </Modal>
     <Modal open={Boolean(prompt)} title={t("extensionCards.prompt")} size="small" showClose onClose={() => setPrompt(undefined)}>
-      <form onSubmit={event => { event.preventDefault(); if (!prompt) return; const captured = prompt; setPrompt(undefined); void act(captured.action, captured.value, undefined, captured.pendingLabel); }}>
+      <form onSubmit={event => { event.preventDefault(); if (!prompt?.value.trim() || locked || !canAct) return; setPrompt(undefined); void act(prompt.action, prompt.value.trim(), undefined, prompt.pendingLabel); }}>
         <textarea className="extension-card__prompt" autoFocus maxLength={2000} aria-label={t("extensionCards.prompt")} placeholder={prompt?.placeholder} value={prompt?.value ?? ""} onChange={event => setPrompt(previous => previous ? { ...previous, value: event.target.value } : previous)} />
-        <div className="modal__actions"><Button onClick={() => setPrompt(undefined)}>{t("common.cancel")}</Button><Button tone="primary" type="submit">{t("common.confirm")}</Button></div>
+        <div className="modal__actions"><Button onClick={() => setPrompt(undefined)}>{t("common.cancel")}</Button><Button tone="primary" type="submit" disabled={!canAct || locked || !prompt?.value.trim()}>{t("common.confirm")}</Button></div>
       </form>
     </Modal>
   </article>;

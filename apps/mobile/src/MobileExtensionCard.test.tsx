@@ -216,6 +216,28 @@ it("pauses the mobile countdown while hidden, stops at zero, and dispatches Undo
   expect(active.size).toBe(0);
 });
 
+it("restores the original mobile prompt on delivery failure and discards it when the task changes", async () => {
+  const value = card("Draft", '<button data-joko-action="explain" data-joko-prompt="Reason">Explain</button>');
+  const api = apiFixture(value);
+  await render(api, "owner", value);
+  const original = poster();
+  await message(original.props, original.id, { type: "action", action: "explain", prompt: "Reason" });
+  const input = () => Array.from(element.querySelectorAll("input")).find(field => field.getAttribute("aria-label") !== "Subject");
+  const submit = () => Array.from(element.querySelectorAll("button")).at(-1)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "  Reason  ");
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  api.dispatch.mockRejectedValueOnce(new Error("Delivery failed"));
+  await act(async () => submit().click());
+  expect(input()?.value).toBe("  Reason  ");
+  expect(api.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: "Reason", actionId: "explain" }), expect.anything());
+  const next = create(ExtensionCardSchema, { ...value, sessionId: "another" });
+  await render(apiFixture(next), "owner", next);
+  expect(input()).toBeUndefined();
+  expect(api.dispatch).toHaveBeenCalledOnce();
+});
+
 it("fences stale native documents and background actions while preserving the active task's form", async () => {
   const api = apiFixture(); await render(api); const old = poster();
   await message(old.props, old.id, { type: "action", action: "run" }); expect(api.dispatch).toHaveBeenCalledOnce();

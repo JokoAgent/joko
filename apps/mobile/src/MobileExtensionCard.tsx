@@ -46,7 +46,7 @@ type Colors = MobileInteractionSheetColors & { readonly dark: boolean };
 interface Props { readonly card: ExtensionCard; readonly colors: Colors; readonly locale: MobileSupportedLocale; readonly enabled: boolean; readonly readOnly: boolean }
 export function MobileExtensionCard(props: Props) {
   const host = useContext(Context);
-  return <CardBody key={`${host.ownerKey}:${props.card.cardId}:${props.enabled}:${props.readOnly}`} {...props} host={host} />;
+  return <CardBody key={JSON.stringify([host.ownerKey, props.card.sessionId, props.card.extensionId, props.card.cardId, props.enabled, props.readOnly])} {...props} host={host} />;
 }
 function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }: Props & { host: Host }) {
   const previewMail = useMobileMailLink();
@@ -56,7 +56,8 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const [localClick, setLocalClick] = useState<ExtensionCardLocalClick | null>(null);
   const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
   const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; pending: ExtensionCardPendingView | null }>();
-  const [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string }>();
+  const [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string; html: string }>();
+  const recoveringPrompt = useRef<typeof prompt>(undefined);
   const [retryAttachment, setRetryAttachment] = useState<boolean>();
   const [attachmentFailed, setAttachmentFailed] = useState(false);
   const [media, setMedia] = useState<Record<string, string>>({}), mediaCache = useRef<Record<string, string>>({});
@@ -72,7 +73,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   const htmlRef = useRef(html); htmlRef.current = html;
   const busyState = resolveExtensionCardBusy(localClick, hostPending);
   const pendingNotice = busyState ? null : extensionCardPendingNotice(hostPending);
-  const locked = busy || busyState !== null;
+  const locked = busy || busyState !== null || Boolean(recoveringPrompt.current);
   const inlineImages = useMemo(() => extensionCardInlineImages([...(mail?.images ?? []), ...mailPreviewImages(model.values)], media), [mail, model.values.attachmentItems, media]);
   const readOnly = !canAct || Boolean(mail && (mail.supersededBy || !["draft", "syncing", "error"].includes(mail.state)));
   const picker = !readOnly && pickedAction?.html === html ? pickers.get(pickedAction.action) : undefined;
@@ -101,8 +102,20 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   useEffect(() => {
     if (!api || !foreground) return;
     const abort = new AbortController();
+    const recovery = recoveringPrompt.current;
     void api.get({ sessionId: card.sessionId, cardId: card.cardId }, { signal: abort.signal }).then(async result => {
       if (!abort.signal.aborted && result.card?.cardId === card.cardId && result.card.sessionId === card.sessionId) {
+        // A pre-dispatch read cannot settle an uncertain delivery. Reopen
+        // only after a fresh read of the same owner's unchanged declaration.
+        if (recovery === recoveringPrompt.current) {
+          recoveringPrompt.current = undefined;
+          const source = result.card;
+          setPrompt(current => {
+            const draft = current ?? recovery;
+            return result.interactive && !result.hostAuthorization && source.extensionId === card.extensionId
+              && draft?.html === source.html ? draft : undefined;
+          });
+        }
         setSnapshot({ html: result.card.html, animatedHtml: result.animatedHtml, working: result.working, interactive: result.interactive, hostAuthorization: result.hostAuthorization, pending: extensionCardPendingFromProto(result.pending) }); setFailed(false);
         const resolved = await resolveExtensionCardMedia(result.mediaUris ?? [], async uri => (await api.readMedia({ sessionId: card.sessionId, cardId: card.cardId, uri }, { signal: abort.signal })).dataUrl, abort.signal, mediaCache.current);
         if (!abort.signal.aborted) { mediaCache.current = resolved; setMedia(resolved); }
@@ -131,6 +144,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
   };
   const act = async (actionId: string, text = "", modelAction?: { selection?: MobileNewTaskSourceSelection; group?: MobileTaskModelGroupChoice }, pendingLabel?: string) => {
     if (!api || !canAct || locked || AppState.currentState !== "active") return;
+    const owner = lifetime.current;
     setBusy(true);
     const click: ExtensionCardLocalClick | null = modelAction ? null : {
       actionId,
@@ -145,7 +159,8 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     }
     try {
       if (!await tail.current) throw new Error("Card edits are pending.");
-      lifetime.current.signal.throwIfAborted();
+      owner.signal.throwIfAborted();
+      if (text && prompt?.html !== htmlRef.current) throw new Error("The card prompt changed.");
       let selection = modelAction?.selection;
       const group = modelAction?.group;
       if (group) {
@@ -183,6 +198,10 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
       if (click && inFlightClick.current === click) inFlightClick.current = null;
       if (!lifetime.current.signal.aborted) {
         if (click) setLocalClick(existing => existing === click ? null : existing);
+        if (text && prompt && !mail && !owner.signal.aborted && prompt.html === htmlRef.current) {
+          recoveringPrompt.current = prompt;
+          retry(value => value + 1);
+        }
         setFailed(true);
       }
     }
@@ -217,7 +236,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     {fields.length > 0 && <MobileExtensionCardFields fields={fields} values={model.values} colors={colors} copy={copy} disabled={readOnly || locked} onChange={save} foreground={foreground} images={inlineImages} onAttachment={api?.pickAttachment ? attach : undefined} />}
     {foreground && <Poster html={extensionCardPosterMedia(fields.length ? omitExtensionCardFormPreview(html) : snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} colors={colors} height={card.height} disabled={!canAct || locked} busyState={busyState} pendingSend={mail?.pendingSend && busyState?.actionId !== `mail:now:${mail.key}` ? mail.pendingSend : null} audioLabel={mobileMessage(locale, "preview.mediaPlay")}
       onAction={(action, placeholder, pendingLabel) => { if (!canAct || locked) return; if (pickers.has(action)) setPickedAction({ action, html });
-        else if (placeholder !== undefined) setPrompt({ action, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) }); else void act(action, "", undefined, pendingLabel); }} onLink={url => {
+        else if (placeholder !== undefined) setPrompt({ action, html, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) }); else void act(action, "", undefined, pendingLabel); }} onLink={url => {
         if (!canAct || locked || lifetime.current.signal.aborted || AppState.currentState !== "active") return;
         const target = parseExtensionCardSessionLink(url);
         if (target) {
@@ -244,7 +263,7 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{copy.readOnly}</Text>}
     {snapshot?.hostAuthorization && <Text style={[styles.notice, { color: colors.muted }]}>{locale === "zh-CN" ? "请在 Joko 电脑端连接此账户。" : "Open Joko Desktop to connect this account."}</Text>}
     {(failed || attachmentFailed) && <View style={styles.failure}><Text accessibilityRole="alert" style={[styles.failureText, { color: colors.negative }]}>{copy.failed}</Text>
-      <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (attachmentFailed && retryAttachment !== undefined) { tail.current = Promise.resolve(true); attach(retryAttachment); } else if (readExtensionCardFormChange(html) && !readOnly) save(values.current); else retry(value => value + 1); }}><Text style={{ color: colors.accent }}>{copy.retry}</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (recoveringPrompt.current) retry(value => value + 1); else if (attachmentFailed && retryAttachment !== undefined) { tail.current = Promise.resolve(true); attach(retryAttachment); } else if (readExtensionCardFormChange(html) && !readOnly) save(values.current); else retry(value => value + 1); }}><Text style={{ color: colors.accent }}>{copy.retry}</Text></Pressable>
       {attachmentFailed && <Pressable accessibilityRole="button" disabled={busy} style={styles.control} onPress={() => { if (scope) releaseExtensionCardFormDelivery(scope, attachmentDeliveryKey); setRetryAttachment(undefined); setAttachmentFailed(false); }}><Text style={{ color: colors.muted }}>{copy.cancel}</Text></Pressable>}
     </View>}
     {!expanded && content}
@@ -271,7 +290,10 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
         <Pressable accessibilityRole="button" style={styles.control} onPress={() => setPrompt(undefined)}><Text style={{ color: colors.accent }}>{copy.cancel}</Text></Pressable></View>
         <TextInput autoFocus multiline maxLength={2000} accessibilityLabel={copy.prompt} placeholder={prompt?.placeholder} placeholderTextColor={colors.muted}
           value={prompt?.value ?? ""} style={[styles.prompt, { color: colors.ink, borderColor: colors.border }]} onChangeText={value => setPrompt(previous => previous ? { ...previous, value } : previous)} />
-        <Pressable accessibilityRole="button" style={styles.control} onPress={() => { const captured = prompt; setPrompt(undefined); if (captured) void act(captured.action, captured.value, undefined, captured.pendingLabel); }}><Text style={{ color: colors.accent }}>{copy.confirm}</Text></Pressable>
+        <Pressable accessibilityRole="button" style={styles.control} disabled={!canAct || locked || !prompt?.value.trim()} onPress={() => {
+          if (!prompt?.value.trim() || locked || !canAct || AppState.currentState !== "active") return;
+          setPrompt(undefined); void act(prompt.action, prompt.value.trim(), undefined, prompt.pendingLabel);
+        }}><Text style={{ color: colors.accent }}>{copy.confirm}</Text></Pressable>
       </SafeAreaView>
     </Modal>
   </View>;
