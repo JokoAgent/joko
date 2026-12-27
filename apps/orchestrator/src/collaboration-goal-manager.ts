@@ -467,6 +467,10 @@ export class CollaborationGoalManager {
     if (isExtensionTaskControlled(this.#store, leadSessionId)) {
       return resolveExtensionWorkerPermissionMode(this.#store, leadSessionId) ?? leadPermission;
     }
+    return this.#projectPermission(targetId);
+  }
+
+  #projectPermission(targetId: string): PermissionMode {
     const saved = this.#readSettings().defaultWorkerPermissionMode;
     if (!saved) return "ask";
     const target = this.#store.findTarget(targetId);
@@ -477,7 +481,47 @@ export class CollaborationGoalManager {
     return saved;
   }
 
+  async previewWorkerProject(lead: import("@joko/contracts").CollaborationDraftLead, targetId: string,
+    request: WorkerWorkspaceRequest, signal: AbortSignal) {
+    const current = this.captureDraftLeadForExecutionDevice(lead);
+    const target = this.#store.getTarget(targetId);
+    if (isTargetDeleted(target)) throw new AuthorizationError("The Worker project is unavailable.");
+    const plan = await planWorkerWorkspace({ store: this.#store, target: target.descriptor, request, signal });
+    current();
+    return this.#workerProjectReview(lead.targetId, plan);
+  }
+
+  #workerProjectReview(leadTargetId: string, plan?: WorkerWorkspacePlan) {
+    if (!plan) throw new StoreError("Choose a local Worker project before continuing.");
+    assertWorkerWorkspacePlan(this.#store, plan);
+    const describe = (id: string) => {
+      const target = this.#store.getTarget(id);
+      const backend = this.#store.getBackend(target.descriptor.backendId).descriptor;
+      if (isTargetDeleted(target) || !target.descriptor.trusted || target.descriptor.remoteWorkspace || backend.health === "unavailable") {
+        throw new AuthorizationError("The reviewed project or Backend is unavailable.");
+      }
+      return { targetId: id, targetRevision: target.revision.toString(), backendId: backend.id, backendGeneration: backend.instanceGeneration };
+    };
+    const project = describe(plan.targetId);
+    const defaultPermissionMode = this.#projectPermission(plan.targetId);
+    const projectFingerprint = operationBodyHash({
+      version: 1, lead: describe(leadTargetId), project, defaultPermissionMode,
+      savedPermission: this.#readSettings().defaultWorkerPermissionMode ?? null,
+      root: plan.projectRoot, directory: plan.realDirectory, checkout: plan.worktreeRoot ?? null,
+      sourceRef: plan.sourceRef ?? null, commit: plan.sourceCommit ?? null
+    });
+    return { ...project, defaultPermissionMode, projectFingerprint, workingDirectory: plan.realDirectory,
+      ...(plan.sourceCommit && { sourceCommit: plan.sourceCommit }) };
+  }
+
+  #assertWorkerReview(leadTargetId: string, plan: WorkerWorkspacePlan | undefined, fingerprint: unknown) {
+    if (fingerprint !== undefined && this.#workerProjectReview(leadTargetId, plan).projectFingerprint !== fingerprint) {
+      throw new AuthorizationError("The Worker project, source revision or permission default changed. Review the member again.");
+    }
+  }
+
   async createWorker(input: {
+    readonly expectedProjectFingerprint?: string;
     readonly partner?: SelectedPartner;
     readonly inheritPartnerSpeed?: true;
     readonly operationId: string;
@@ -577,6 +621,7 @@ export class CollaborationGoalManager {
           captureLead: () => this.#sessionHost.captureToolWorkspace!({ sessionId: lead.id, targetId: lead.targetId, generation: lead.binding.generation })
         }) });
       assertCurrent();
+      this.#assertWorkerReview(lead.targetId, workspace, input.expectedProjectFingerprint);
       const workerId = collaborationId("worker", this.#idFactory());
       const lease = await this.#capacity.acquire(goal.id, workerId);
       let reserved = false;
@@ -593,6 +638,7 @@ export class CollaborationGoalManager {
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
             assertWorkerPermission();
             assertWorkerHost();
+            this.#assertWorkerReview(lead.targetId, workspace, input.expectedProjectFingerprint);
             const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
             const currentPartner = capturePartner();
             if (currentPartner) store.setSetting("service", workerId, COLLABORATION_PARTNER_KEY, partnerSnapshot(currentPartner));
@@ -1660,6 +1706,7 @@ export class CollaborationGoalManager {
           throw new AuthorizationError("The Worker no longer has its original Lead and trusted project.");
         }
         if (workspace) assertWorkerWorkspacePlan(this.#store, workspace);
+        if (isRecord(operation.body)) this.#assertWorkerReview(lead.targetId, workspace, operation.body["expectedProjectFingerprint"]);
         if (selection) this.#capturePartner(selection, lead.id, current.targetId);
         if (taskModelGroupId !== undefined && (project.descriptor.remoteWorkspace || project.descriptor.backendId !== current.backendId)) {
           throw new AuthorizationError("The Worker model group requires its original local project Backend.");
@@ -2501,6 +2548,7 @@ function servicePrompt(text: string, images: PromptInput["images"] = []): Prompt
 }
 
 function createWorkerOperationBody(input: {
+  readonly expectedProjectFingerprint?: string;
   readonly partner?: SelectedPartner;
   readonly inheritPartnerSpeed?: true;
   readonly goalId: string;

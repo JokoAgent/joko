@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,6 +28,8 @@ import { createCollaborationConnectService } from "./collaboration-connect-servi
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { toProtoRevision } from "./proto-mapper.js";
 import { SessionHost } from "./session-host.js";
+import { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import { WorkspaceService } from "./workspace-service.js";
 import { JokoError, type AdapterContext, type NativeTurnOwner, type PromptInput } from "@joko/core";
 import { mkdtempSync } from "./test-paths.js";
 
@@ -495,6 +498,47 @@ describe("CollaborationGoalManager", () => {
     await expect(manager.createWorker({ ...draft, operationId: "ssh-group", taskModelGroupId: "group" })).rejects.toThrow("SSH");
     expect(store.findCollaborationWorkerByCreateOperation("ssh-plugin")).toBeUndefined();
     expect(store.findCollaborationWorkerByCreateOperation("ssh-group")).toBeUndefined();
+  });
+
+  it("previews a draft Worker without creating a Goal and fences its checkout, permission and project before reservation", async () => {
+    const settings = { ...DEFAULT_COLLABORATION_SETTINGS, defaultWorkerPermissionMode: "ask" as "ask" | "auto" };
+    const { manager, store, leadSessionId, leadGeneration } = await createFixture(settings, undefined, true);
+    const client = createClient(CollaborationService, createRouterTransport(router => {
+      router.service(CollaborationService, createCollaborationConnectService(manager, () => undefined));
+    }));
+    const target = store.getTarget("target-one"), { backendId, workspaceRoot, id: targetId } = target.descriptor;
+    const lead = { targetId, backendId, expectedTargetRevision: toProtoRevision(target.revision),
+      expectedBackendGeneration: BigInt(store.getBackend(backendId).descriptor.instanceGeneration) };
+    const preview = (workspace = { createWorktree: false }) => client.previewCollaborationWorkerProject({ lead, targetId, workspace });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "commit.gpgSign=false", ...args], { cwd: workspaceRoot, stdio: "pipe" });
+    git("init");
+    const commit = () => git("-c", "user.name=Worker", "-c", "user.email=worker@example.invalid", "commit", "--allow-empty", "-m", "source");
+    commit();
+    const base = await preview(), branch = await preview({ createWorktree: true });
+    expect(base).toMatchObject({ targetId, backendId, defaultPermissionMode: PermissionMode.ASK });
+    expect(branch.sourceCommit).toMatch(/^[a-f0-9]{40,64}$/u);
+    expect(store.listCollaborationGoals({ leadSessionId })).toHaveLength(0);
+    expect(store.listSessions({ includeArchived: true, includeDeleted: true })).toHaveLength(1);
+    await expect(client.previewCollaborationWorkerProject({ lead, targetId,
+      workspace: { createWorktree: false, workingDirectory: dirname(workspaceRoot) } })).rejects.toBeDefined();
+    const { goal } = manager.createGoal({ operationId: "draft-goal", leadSessionId, expectedSessionGeneration: leadGeneration,
+      title: "Team", objective: "Check the reviewed project." });
+    const open = (operationId: string, expectedProjectFingerprint: string, createWorktree = false) => client.createCollaborationWorker({
+      operationId, expectedProjectFingerprint, workspace: { createWorktree }, goalId: goal.id, callerLeadSessionId: leadSessionId,
+      expectedGoalRevision: toProtoRevision(goal.revision), targetId, label: "Draft", role: "builder", permissionMode: PermissionMode.ASK
+    });
+    commit();
+    await expect(open("stale-branch", branch.projectFingerprint, true)).rejects.toBeDefined();
+    settings.defaultWorkerPermissionMode = "auto";
+    await expect(open("stale-permission", base.projectFingerprint)).rejects.toBeDefined();
+    settings.defaultWorkerPermissionMode = "ask";
+    const created = await open("exact-worker", base.projectFingerprint);
+    expect(created.worker?.sessionId).toBeTruthy();
+    expect((await open("exact-worker", base.projectFingerprint)).worker?.workerId).toBe(created.worker?.workerId);
+    store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
+    await expect(preview()).rejects.toBeDefined();
+    await expect(open("stale-project", base.projectFingerprint)).rejects.toBeDefined();
+    for (const id of ["stale-permission", "stale-branch", "stale-project"]) expect(store.findOperation(id)).toBeUndefined();
   });
 
   it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {
@@ -1794,7 +1838,7 @@ describe("CollaborationGoalManager", () => {
   });
 });
 
-async function createFixture(settings = DEFAULT_COLLABORATION_SETTINGS, adapter = new FakeBackendAdapter(PI_LIKE_PROFILE)) {
+async function createFixture(settings = DEFAULT_COLLABORATION_SETTINGS, adapter = new FakeBackendAdapter(PI_LIKE_PROFILE), withWorkspace = false) {
   const directory = mkdtempSync(join(tmpdir(), "joko-collaboration-goal-"));
   const store = new OperationalStore(join(directory, "operational.db"));
   const artifacts = new ArtifactStore({
@@ -1803,7 +1847,10 @@ async function createFixture(settings = DEFAULT_COLLABORATION_SETTINGS, adapter 
     ingestRoots: [directory]
   });
   await artifacts.initialize();
-  const host = new SessionHost(store, artifacts, [adapter]);
+  const workspaces = withWorkspace ? new WorkspaceService() : undefined;
+  const worktrees = workspaces && new SessionWorktreeCoordinator({ store, workspaces, storageRoot: join(directory, "worktrees") });
+  const host = new SessionHost(store, artifacts, [adapter], { worktrees });
+  await worktrees?.initialize();
   await host.initialize();
   await host.registerTarget({
     id: "target-one",
@@ -1834,6 +1881,8 @@ async function createFixture(settings = DEFAULT_COLLABORATION_SETTINGS, adapter 
   cleanups.push(async () => {
     for (const current of [...managers].reverse()) await current.close().catch(() => undefined);
     await host.dispose();
+    worktrees?.dispose();
+    await workspaces?.close();
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });

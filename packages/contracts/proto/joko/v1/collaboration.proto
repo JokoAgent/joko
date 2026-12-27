@@ -220,6 +220,26 @@ message ListCollaborationExecutionTargetsResponse {
   bool supports_worker_directory = 3;
 }
 
+// Read-only project inspection before the Lead's first input. No Goal,
+// Session, workspace or permission is created by a preview.
+message PreviewCollaborationWorkerProjectRequest {
+  CollaborationDraftLead lead = 1;
+  string target_id = 2;
+  CollaborationWorkerWorkspaceRequest workspace = 3;
+}
+
+message PreviewCollaborationWorkerProjectResponse {
+  string target_id = 1;
+  Revision target_revision = 2;
+  string backend_id = 3;
+  uint64 backend_generation = 4;
+  string working_directory = 5;
+  optional string source_commit = 6;
+  PermissionMode default_permission_mode = 7;
+  // A comparison value only. The caller still needs the original authority.
+  string project_fingerprint = 8;
+}
+
 enum CollaborationGoalStatus {
   COLLABORATION_GOAL_STATUS_UNSPECIFIED = 0;
   COLLABORATION_GOAL_STATUS_ACTIVE = 1;
@@ -485,6 +505,9 @@ message CreateCollaborationWorkerRequest {
   optional string task_model_group_id = 18;
   // With no explicit model or group, use this profile's primary route.
   CollaborationPartner partner = 19;
+  // If supplied, recheck the Lead, project, Backend, directory, source
+  // revision and permission default before the Worker can be reserved.
+  optional string expected_project_fingerprint = 20;
 }
 
 message CreateCollaborationWorkerResponse {

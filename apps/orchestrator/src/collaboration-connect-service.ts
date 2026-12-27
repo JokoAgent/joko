@@ -110,6 +110,14 @@ export function createCollaborationConnectService<Actor>(
       if (!forward) throw new ConnectError("Paired Workers are unavailable.", Code.Unimplemented);
       return collaborationRpc(() => forward(actor, request, context.signal));
     },
+    previewCollaborationWorkerProject: (request, context) => collaborationRpc(() => withCaller(context, async (_actor, _check, signal) => {
+      if (!request.lead || !request.targetId) throw new ConnectError("Choose a Lead and Worker project.", Code.InvalidArgument);
+      const review = await owner().previewWorkerProject(request.lead, request.targetId, request.workspace ?? { createWorktree: false }, signal);
+      return create(contract.PreviewCollaborationWorkerProjectResponseSchema, {
+        ...review, targetRevision: toProtoRevision(BigInt(review.targetRevision)), backendGeneration: BigInt(review.backendGeneration),
+        defaultPermissionMode: toProtoPermissionMode(review.defaultPermissionMode)
+      });
+    })),
     listCollaborationExecutionTargets: (request, context) => {
       if (!executionTargets) { authenticate(context); throw new ConnectError("Execution computer discovery is unavailable.", Code.Unimplemented); }
       return collaborationRpc(() => withCaller(context, (actor, assertCaller, signal) => {
@@ -188,6 +196,7 @@ export function createCollaborationConnectService<Actor>(
     createCollaborationWorker: async (request, context) => {
       return collaborationRpc(() => withCaller(context, async (_actor, assertCaller, signal) => {
         const result = await owner().createWorker({
+          ...(request.expectedProjectFingerprint !== undefined && { expectedProjectFingerprint: request.expectedProjectFingerprint }),
           ...(request.partner && { partner: partnerSelection(request.partner),
             ...(request.fastMode === undefined && !request.ultrafastMode && { inheritPartnerSpeed: true as const }) }),
           operationId: request.operationId,
