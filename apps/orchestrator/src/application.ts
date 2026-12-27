@@ -118,6 +118,7 @@ import { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import { createProviderGroupHostedEndpoint } from "./provider-group-hosted.js";
 import { createHostedNativeTextInference } from "./hosted-native-text-inference.js";
 import { DesktopVoiceConversationManager } from "./voice-conversation/manager.js";
+import { desktopTaskVoiceTarget } from "./voice-conversation/desktop-task.js";
 import { SpeechModelCatalog } from "./voice-conversation/models.js";
 import { createSpeechFetch } from "./voice-conversation/fetch.js";
 import { realtimeDial } from "./voice-conversation/realtime-session.js";
@@ -2719,8 +2720,11 @@ export async function createOrchestratorApplication(
   let hostedAgentAutoReview: ReturnType<typeof createHostedAgentAutoReviewer> | undefined;
   desktopVoiceConversation = new DesktopVoiceConversationManager({ store, host: sessionHost, models: new SpeechModelCatalog(store, modelRoutes),
     dictationActive: connectionId => voiceInput.hasActiveSession(connectionId),
-    companion: sessionId => {
+    companion: (sessionId, desktop) => {
       const link = partnerStore.getSessionLink(sessionId);
+      if (!link && desktop && !providerGroups?.taskModels.savedSelection(sessionId)) {
+        return desktopTaskVoiceTarget({ store, sessionHost, hostedAgentSources }, sessionId, desktop.deviceId);
+      }
       if (!link || link.role !== "canonical") throw new Error("Voice companion is unavailable.");
       const profile = partnerStore.getPartner(link.partnerId);
       if (profile.lifecycle !== "active" || profile.canonicalSessionId !== sessionId || profile.initializationState !== "ready") throw new Error("Voice companion is unavailable.");

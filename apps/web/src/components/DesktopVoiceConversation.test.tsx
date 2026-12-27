@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopRealtimeCaptureState as CaptureState, DesktopVoiceConversationAction as Action,
-  DesktopVoiceConversationPreferenceSchema, type ControlDesktopVoiceConversationRequest } from '@joko/contracts';
+  DesktopVoiceConversationPreferenceSchema, type ControlDesktopVoiceConversationRequest, type DesktopSpeakerPcm } from '@joko/contracts';
 import { expect, it, vi } from 'vitest';
 import type { AppController } from '../controller.js';
 import type { SessionView } from '../model.js';
@@ -51,6 +51,7 @@ it('keeps the original save operation after a lost reply and restores focus when
 });
 
 it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['buffered turn', 'openai-realtime'], ['button', 'glm-realtime'],
+  ['pending speaker verdict across reconnect', 'openai-realtime'],
   ['missing gap receipt', 'openai-realtime'], ['mismatched gap receipt', 'openai-realtime']])('handles %s on the original %s capture and playback lease', async (trigger, protocol) => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const desktop = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
@@ -87,7 +88,20 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
   const requests: ControlDesktopVoiceConversationRequest[] = [];
   let callId = '', release = () => {}, finishRead = () => {};
   const detach = vi.fn();
+  const gated = trigger === 'pending speaker verdict across reconnect';
+  const held: DesktopSpeakerPcm[] = [];
+  const speaker = {
+    begin: vi.fn(async () => ({ mode: 'active', id: 'original-gate' })),
+    cancel: vi.fn(async () => {}),
+    push: vi.fn(async (id: string, chunk: DesktopSpeakerPcm) => {
+      expect(id).toBe('original-gate');
+      if (chunk.audio[0] === 44) { held.push(chunk); return { chunks: [] }; }
+      if (chunk.audio[0] === 45) return { chunks: [] };
+      return { chunks: [...held.splice(0), chunk] };
+    })
+  };
   Object.defineProperty(window, 'jokoDesktop', { configurable: true, value: {
+    ...(gated ? { voiceSpeaker: speaker } : {}),
     microphone: { onRelease: (listener: () => void) => { release = listener; return detach; } },
     voiceConversation: { control: async (node: string, bytes: Uint8Array) => {
       expect(node).toBe('original');
@@ -98,7 +112,8 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
       if (request.action === Action.REALTIME_READ && !firstAudio) await new Promise<void>(resolve => { finishRead = resolve; });
       const speechStarted = trigger === 'speech start' && request.action === Action.REALTIME_READ && request.audioSequence === 2n;
       const buffering = trigger === 'buffered turn' && request.action === Action.REALTIME_READ;
-      const gapFrame = trigger === 'button' && protocol === 'openai-realtime' && request.action === Action.REALTIME_INPUT && request.audioSequence === 2n;
+      const gapFrame = (gated || trigger === 'button') && protocol === 'openai-realtime' && request.action === Action.REALTIME_INPUT && request.audioSequence === 2n;
+      const reconnect = gated && request.action === Action.REALTIME_READ && request.audioSequence === 2n;
       const badReceipt = trigger.endsWith('gap receipt') && request.action === Action.REALTIME_INPUT;
       return toBinary(ControlDesktopVoiceConversationResponseSchema, create(ControlDesktopVoiceConversationResponseSchema, {
         preference, realtimeModels: [{ ...selection, protocolLocked: true, displayName: 'Realtime', providerName: 'My key' }],
@@ -107,7 +122,7 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
         ...(buffering && request.audioSequence === 2n ? { pcm } : {}),
         ...(buffering && request.audioSequence === 3n ? { pcm, realtimePlayback: { itemId: 'next-turn', contentIndex: 0, sampleOffset: 0 } } : {}),
         ...(speechStarted ? { audioInterrupted: true, interruptThroughResponse: 1 } : {}), sampleRate: 24_000, accepted: !gapFrame && !badReceipt,
-        ...(gapFrame || badReceipt && trigger === 'mismatched gap receipt' ? { realtimeReconnecting: true } : {})
+        ...(gapFrame || reconnect || badReceipt && trigger === 'mismatched gap receipt' ? { realtimeReconnecting: true } : {})
       }));
     } }
   } });
@@ -119,7 +134,7 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
     return match!;
   };
   try {
-    await act(async () => root.render(<DesktopVoiceConversationPanel controller={{ state: { effectiveLocale: 'en' } } as unknown as AppController}
+    await act(async () => root.render(<DesktopVoiceConversationPanel controller={{ state: { effectiveLocale: 'en', activeProfile: { id: 'original-profile' } } } as unknown as AppController}
       session={{ id: 'owner-task', generation: 4n, name: 'Partner' } as SessionView} serverId="original" onClose={() => {}} />));
     await act(async () => button('Start call').click());
     expect(getUserMedia).toHaveBeenCalledOnce(); expect(capture).toHaveBeenCalledOnce();
@@ -133,6 +148,23 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
     expect(Array.from(input.microphonePcm)).toEqual([42, 0]);
     expect(allocateBuffer).toHaveBeenCalledWith(1, 2400, 24_000);
     expect(decoded[0]).toBe(0.5); expect(output.start).toHaveBeenCalledOnce();
+    if (gated) {
+      const publish = (byte: number) => capture.mock.calls[0]![1]({ audio: Uint8Array.of(byte, 0), voiced: true, durationMs: 1 });
+      const sent = () => requests.filter(row => row.action === Action.REALTIME_INPUT)
+        .map(row => [row.callId, row.audioSequence, row.microphonePcm[0]]);
+      await act(async () => { publish(44); });
+      await act(async () => finishRead());
+      await act(async () => { publish(45); });
+      expect(sent()).toEqual([[callId, 1n, 42]]);
+      await act(async () => { publish(46); });
+      expect(sent()).toEqual([[callId, 1n, 42], [callId, 2n, 44], [callId, 3n, 46]]);
+      expect(speaker.begin).toHaveBeenCalledExactlyOnceWith('original-profile');
+      expect(speaker.cancel).not.toHaveBeenCalled();
+      expect(getUserMedia).toHaveBeenCalledOnce();
+      await act(async () => release());
+      expect(speaker.cancel).toHaveBeenCalledExactlyOnceWith('original-gate');
+      return;
+    }
     if (trigger === 'buffered turn') {
       audioTime = 0.1;
       output.onended!();

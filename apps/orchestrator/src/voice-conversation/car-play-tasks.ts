@@ -4,7 +4,8 @@ import { CarPlayTaskSchema, type CarPlayTask, type ReadCarPlayConclusionRequest 
 import { TaskShareStore, type OperationalStore, type StoredSession } from "@joko/store";
 import type { OrchestratorApplication } from "../application.js";
 
-export type CarPlayHost = Pick<OrchestratorApplication, "store" | "hostedAgentSources"> & {
+export type CarPlayHost = Pick<OrchestratorApplication, "store"> & {
+  hostedAgentSources?: Pick<NonNullable<OrchestratorApplication["hostedAgentSources"]>, "sourceKind">;
   sessionHost?: Pick<OrchestratorApplication["sessionHost"], "canSyncOrdinaryComposerDraft" | "canSyncPartnerComposerDraft">;
 };
 
@@ -46,7 +47,7 @@ export function needsPhone(store: OperationalStore, sessionId: string): boolean 
     || store.listRuns({ sessionId, states: ["waiting"], limit: 1 }).length > 0;
 }
 
-function taskMode(host: CarPlayHost, session: StoredSession, shared: ReadonlySet<string>): "voice" | "listen" | undefined {
+export function taskVoiceMode(host: CarPlayHost, session: StoredSession, shared: ReadonlySet<string> = sharedTasks(host)): "voice" | "listen" | undefined {
   const { id, archived, deletedAt, hidden, backendId, targetId, remoteWorkspace } = session.descriptor;
   if (!host.sessionHost || archived || deletedAt !== undefined || hidden || host.store.findPendingSessionLifecycleCleanup(id)) return;
   if (!host.sessionHost.canSyncOrdinaryComposerDraft(session)) {
@@ -69,7 +70,7 @@ export function carPlayTasks(host: CarPlayHost): CarPlayTask[] {
     const session = host.store.getSession(sessionId);
     const title = carPlayText(session.descriptor.title, 26);
     if (!title) continue;
-    const mode = taskMode(host, session, shared);
+    const mode = taskVoiceMode(host, session, shared);
     if (!mode) continue;
     result.push(create(CarPlayTaskSchema, {
       sessionId, title, revision: session.revision, sessionGeneration: BigInt(session.descriptor.binding.generation),
@@ -92,7 +93,7 @@ export function assertCarPlayTask(host: CarPlayHost, sessionId: string, generati
   // An unrelated task becoming more recent must not redirect or retire a live call.
   const current = host.store.findSession(sessionId);
   if (!current || generation !== BigInt(current.descriptor.binding.generation) || !carPlayText(current.descriptor.title, 26)
-    || needsPhone(host.store, sessionId) || taskMode(host, current, sharedTasks(host)) !== "voice") throw changed();
+    || needsPhone(host.store, sessionId) || taskVoiceMode(host, current) !== "voice") throw changed();
 }
 
 export function carPlayConclusion(host: CarPlayHost, request: ReadCarPlayConclusionRequest): string {

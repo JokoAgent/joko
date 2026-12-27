@@ -42,16 +42,26 @@ const MessageReadAloudContext = createContext<{
 
 export function useDesktopMessageReadAloud() { return useContext(MessageReadAloudContext); }
 
-export function useDesktopPartnerVoiceTarget(controller: AppController, session: SessionView) {
+export function useDesktopVoiceTarget(controller: AppController, session: SessionView) {
   const companion = usePartnerConversation();
   const host = window.jokoDesktop?.voiceConversation;
   const { activeProfile: profile, managedOrchestratorStatus: managed, connectionState, connectionGeneration } = controller.state;
   if (!host || !profile?.managedLocal || managed?.state !== 'ready' || connectionState !== 'connected'
-    || managed.connection.serverId !== profile.serverId || companion?.kind !== 'partner' || !companion.confirmed
-    || companion.partner?.canonicalSessionId !== session.id || companion.partner.lifecycle !== 'active'
+    || managed.connection.serverId !== profile.serverId || !companion?.confirmed || companion.sessionId !== session.id
     || session.remoteWorkspace !== undefined) return undefined;
-  return { host, serverId: profile.serverId, key: JSON.stringify([
-    profile.id, profile.serverId, connectionGeneration, session.id, String(session.generation), companion.partner.id
+  const task = companion.kind === 'task';
+  const source = session.model?.source?.kind;
+  if (task) {
+    const target = controller.state.snapshot.targets.find(row => row.id === session.targetId);
+    if (!target?.trusted || target.remoteWorkspace || target.archived || session.archived || session.hidden
+      || !session.composerDraftSync || session.collaborationWorker || session.pairedWorkerOrigin || session.provisionalDraftId
+      || session.derivationOrigin?.sideChat || controller.state.sessionAccess?.role === 'guest'
+      || (controller.state.taskSource?.kind ?? 'own') !== 'own' || source !== 'local' && source !== 'share') return undefined;
+  } else if (companion.kind !== 'partner' || companion.partner?.canonicalSessionId !== session.id
+    || companion.partner.lifecycle !== 'active') return undefined;
+  return { host, serverId: profile.serverId, realtimeOnly: task && source === 'share', editable: task || companion.editable, key: JSON.stringify([
+    profile.id, profile.serverId, connectionGeneration, session.id, String(session.generation),
+    task ? ['task', session.targetId, session.backendId, session.model?.providerId, session.model?.modelId, source] : companion.partner?.id
   ]) };
 }
 
@@ -62,8 +72,8 @@ export function DesktopMessageReadAloudProvider({ controller, session, enabled, 
   readonly items: readonly TimelineItemView[];
   readonly children: ReactNode;
 }): JSX.Element {
-  const target = useDesktopPartnerVoiceTarget(controller, session);
-  const editable = usePartnerConversation()?.editable === true;
+  const target = useDesktopVoiceTarget(controller, session);
+  const editable = target?.editable && !target.realtimeOnly;
   const host = target?.host, serverId = target?.serverId, scope = target?.key;
   const owner = useMemo<PlaybackOwner | undefined>(() => enabled && editable && host && serverId ? {
     client: new DesktopVoiceClient(host, serverId, session.id, session.generation),

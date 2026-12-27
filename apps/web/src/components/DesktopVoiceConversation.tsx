@@ -14,7 +14,7 @@ import { ContinuousVoiceListener, DesktopSpeechPlayer, DesktopVoiceClient, spoke
 import { currentVoiceQuestionTarget, type VoiceQuestionTarget } from '../voice-question-bridge.js';
 import { DesktopRealtimeAudio } from '../desktop-realtime-audio.js';
 import { Button, CheckboxControl, IconButton, SelectControl } from './ui.js';
-import { useDesktopMessageReadAloud, useDesktopPartnerVoiceTarget } from './DesktopMessageReadAloud.js';
+import { useDesktopMessageReadAloud, useDesktopVoiceTarget } from './DesktopMessageReadAloud.js';
 import './desktop-voice-conversation.css';
 
 const en = { title: 'Voice conversation', body: 'Talk in a separate call context. Work is handed to this task and follows its permissions.',
@@ -53,7 +53,7 @@ const protocols = ['openai', 'elevenlabs', 'minimax', 'qwen-tts', 'dashscope-tts
 const key = (value: Pick<DesktopSpeechSelection, 'backendId' | 'providerId' | 'modelId'>) => JSON.stringify([value.backendId, value.providerId, value.modelId]);
 
 type OpenVoiceTask = (offer: DesktopVoiceTaskNavigation, signal: AbortSignal) => Promise<boolean>;
-interface VoicePanelOwner { readonly scope: string; readonly serverId: string; readonly session: SessionView; }
+interface VoicePanelOwner { readonly scope: string; readonly serverId: string; readonly session: SessionView; readonly realtimeOnly: boolean; }
 interface MountedVoicePanel extends VoicePanelOwner { readonly connection: string; readonly keptOnNavigation?: boolean; }
 const VoicePanelContext = createContext<{
   readonly scope?: string;
@@ -105,7 +105,7 @@ export function DesktopVoiceConversationHost({ controller, children }: { readonl
 
   return <VoicePanelContext.Provider value={{ scope: live?.scope, open, release }}>
     {children}
-    {live && <DesktopVoiceConversationPanel key={live.scope} controller={controller} session={live.session} serverId={live.serverId} onClose={close} onOpenTask={openTask} />}
+    {live && <DesktopVoiceConversationPanel key={live.scope} controller={controller} session={live.session} serverId={live.serverId} realtimeOnly={live.realtimeOnly} onClose={close} onOpenTask={openTask} />}
   </VoicePanelContext.Provider>;
 }
 
@@ -114,7 +114,7 @@ export function DesktopVoiceConversationEntry({ controller, session, disabled }:
   readonly controller: AppController; readonly session: SessionView; readonly disabled: boolean;
 }): JSX.Element | null {
   const [openScope, setOpenScope] = useState<string>();
-  const target = useDesktopPartnerVoiceTarget(controller, session);
+  const target = useDesktopVoiceTarget(controller, session);
   const host = useContext(VoicePanelContext);
   const release = host?.release;
   const setPanelOpen = useDesktopMessageReadAloud()?.setPanelOpen;
@@ -130,13 +130,14 @@ export function DesktopVoiceConversationEntry({ controller, session, disabled }:
   }, [open, setPanelOpen]);
   if (!target) return null;
   return <><IconButton label={text.open} disabled={disabled} onClick={() => {
-    if (host) host.open({ scope: target.key, serverId: target.serverId, session });
+    if (host) host.open({ scope: target.key, serverId: target.serverId, session, realtimeOnly: target.realtimeOnly });
     else setOpenScope(target.key);
   }}><Phone aria-hidden="true" /></IconButton>
-    {!host && open && <DesktopVoiceConversationPanel key={scope} controller={controller} session={session} serverId={target.serverId} onClose={() => setOpenScope(undefined)} />}</>;
+    {!host && open && <DesktopVoiceConversationPanel key={scope} controller={controller} session={session} serverId={target.serverId} realtimeOnly={target.realtimeOnly} onClose={() => setOpenScope(undefined)} />}</>;
 }
 
-export function DesktopVoiceConversationPanel({ controller, session, serverId, onClose, onOpenTask }: {
+export function DesktopVoiceConversationPanel({ controller, session, serverId, onClose, onOpenTask, realtimeOnly = false }: {
+  readonly realtimeOnly?: boolean;
   readonly controller: AppController; readonly session: SessionView; readonly serverId: string; readonly onClose: () => void; readonly onOpenTask?: OpenVoiceTask;
 }): JSX.Element {
   const text = controller.state.effectiveLocale === 'zh-CN' ? zh : en;
@@ -499,7 +500,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
       <Button aria-label={text.close} onClick={() => { void stop(); onClose(); }}>{text.close}</Button>
     </header>
     <div className="desktop-voice-conversation__actions">
-      <Button disabled={busy || active || blocked} tone="primary" onClick={() => void action(() => start(false, realtime ?? conversation))}>{text.start}</Button>
+      <Button disabled={busy || active || blocked} tone="primary" onClick={() => void action(() => start(false, realtimeOnly ? realtime : realtime ?? conversation))}>{text.start}</Button>
       {active && <><Button disabled={busy} onClick={() => { void stop().then(read); }}>{text.end}</Button>
         {current.current.kind === 'realtime' && <Button aria-pressed={mic} disabled={busy || blocked} onClick={() => void action(async () => {
           const audio = realtimeAudio.current;
@@ -554,15 +555,19 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
               onChange={event => { changed(); setRealtime({ ...realtime, speed: event.target.valueAsNumber }); }} />
             <span aria-hidden="true">{realtime.speed ?? OPENAI_REALTIME_SPEED.default}×</span></label>}
           {realtime.protocol === 'glm-realtime' && <datalist id={realtimeVoiceList}>{GLM_REALTIME_VOICES.map(id => <option key={id} value={id} />)}</datalist>}
-          <Button disabled={active || !realtime.voice.trim() || !value.realtimeModels.some(model => key(model) === key(realtime))}
-            onClick={() => playText(text.previewText, realtime)}>{text.preview}</Button></>}
+          {!realtimeOnly && <Button disabled={active || !realtime.voice.trim() || !value.realtimeModels.some(model => key(model) === key(realtime))}
+            onClick={() => playText(text.previewText, realtime)}>{text.preview}</Button>}</>}
       </fieldset>}
-      {!value?.models.length && <p>{text.empty}</p>}
-      <SpeechChoice title={text.conversation} value={conversation} models={value?.models ?? []} client={client} disabled={busy || blocked} language={controller.state.effectiveLocale}
-        onChange={next => { changed(); setConversation(next); }} onPreview={selection => playText(text.previewText, selection)} />
-      <SpeechChoice title={text.playback} value={playback} models={value?.models ?? []} client={client} disabled={busy || blocked} language={controller.state.effectiveLocale}
-        onChange={next => { changed(); setPlayback(next); }} onPreview={selection => playText(text.previewText, selection)} />
-      <label className="desktop-voice-conversation__check"><CheckboxControl checked={sentence} disabled={busy} onChange={event => { changed(); setSentence(event.target.checked); }} />{text.sentence}</label>
+      {realtimeOnly ? <p>{controller.state.effectiveLocale === 'zh-CN'
+        ? '此任务使用共享供应商。请选择本机的双向实时语音模型。'
+        : 'This task uses a shared provider. Choose a local two-way realtime voice model.'}</p> : <>
+        {!value?.models.length && <p>{text.empty}</p>}
+        <SpeechChoice title={text.conversation} value={conversation} models={value?.models ?? []} client={client} disabled={busy || blocked} language={controller.state.effectiveLocale}
+          onChange={next => { changed(); setConversation(next); }} onPreview={selection => playText(text.previewText, selection)} />
+        <SpeechChoice title={text.playback} value={playback} models={value?.models ?? []} client={client} disabled={busy || blocked} language={controller.state.effectiveLocale}
+          onChange={next => { changed(); setPlayback(next); }} onPreview={selection => playText(text.previewText, selection)} />
+        <label className="desktop-voice-conversation__check"><CheckboxControl checked={sentence} disabled={busy} onChange={event => { changed(); setSentence(event.target.checked); }} />{text.sentence}</label>
+      </>}
       <div className="desktop-voice-conversation__actions"><Button disabled={busy} onClick={() => save(false)}>{text.save}</Button><Button disabled={busy} onClick={() => save(true)}>{text.reset}</Button></div>
     </div>}
     {call && <section className="desktop-voice-conversation__transcript" aria-label={text.title} aria-live="polite">
@@ -586,7 +591,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
       <div className="desktop-voice-conversation__actions"><Button type="submit" disabled={busy || !message.trim()}>{text.send}</Button><Button disabled={busy || !message.trim()} onClick={() => send(true)}>{text.handoff}</Button></div>
     </form>}
     {!active && microphoneLost && message && <label>{text.unsentMessage}<textarea readOnly value={message} /></label>}
-    {!active && <form onSubmit={event => { event.preventDefault(); playText(reading); }} className="desktop-voice-conversation__input">
+    {!active && !realtimeOnly && <form onSubmit={event => { event.preventDefault(); playText(reading); }} className="desktop-voice-conversation__input">
       <label>{text.readText}<textarea value={reading} maxLength={32_000} onChange={event => setReading(event.target.value)} /></label>
       <Button type="submit" disabled={busy || !reading.trim()}>{text.read}</Button>
     </form>}

@@ -201,6 +201,37 @@ describe("canonical Partner conversation header", () => {
 });
 
 describe("canonical Partner message read aloud", () => {
+  it.each(["local", "share", "device"] as const)("limits ordinary task voice controls to the matching %s source", async source => {
+    const host = installReadAloudHost();
+    const view = await mountReadAloud([reply("first", "First exact reply")], source);
+    const call = view.host.querySelector<HTMLButtonElement>("button[aria-label='Open voice conversation']");
+    if (source === "device") {
+      expect(call).toBeNull();
+      expect(readAloudButton(view.host, "first")).toBeNull();
+      return;
+    }
+    if (source === "local") {
+      await act(async () => { required(readAloudButton(view.host, "first")).click(); await settle(); });
+      expect(host.requests.find(row => row.action === Action.START)).toMatchObject({ sessionId: "ordinary", playbackOnly: true });
+    } else {
+      expect(readAloudButton(view.host, "first")).toBeNull();
+    }
+    await act(async () => { required(call).click(); await settle(); });
+    const button = (label: string) => required([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(row => row.textContent === label));
+    await act(async () => { button("Speech settings").click(); await settle(); });
+    const dialog = required(document.querySelector('[role="dialog"]'));
+    if (source === "share") {
+      expect(dialog.textContent).toContain("Choose a local two-way realtime voice model.");
+      expect(dialog.querySelector("textarea")).toBeNull();
+      expect(host.requests.some(row => row.action === Action.START)).toBe(false);
+    } else {
+      expect(dialog.textContent).toContain("Read aloud");
+    }
+    await view.render(controller());
+    expect(view.host.querySelector("button[aria-label='Open voice conversation']")).toBeNull();
+  });
+
   it("reads the completed reply as bounded prose and plays PCM through the existing client", async () => {
     const host = installReadAloudHost();
     const long = `First ${"x".repeat(493)}😀 follows [guide](https://example.invalid/private).\n\n~~~ts\ncodeNeverSpoken()\n~~~\n\nhttps://example.invalid/bare`;
@@ -320,14 +351,19 @@ function readAloudButton(host: HTMLElement, id: string, label = "Read aloud") {
   return host.querySelector<HTMLButtonElement>(`[data-speech-row='${id}'] button[aria-label='${label}']`);
 }
 
-async function mountReadAloud(items: readonly TimelineItemView[]) {
+async function mountReadAloud(items: readonly TimelineItemView[], source?: "local" | "share" | "device") {
   const app = controller();
+  const task = source ? session({ id: "ordinary", composerDraftSync: true,
+    model: { ...app.state.snapshot.models[0]!, source: { kind: source, displayName: "Original", nodeId: "owner-one",
+      nodeName: "Desktop", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false } } }) : session();
   const local = { ...app, state: { ...app.state, effectiveLocale: "en" as const,
+    snapshot: { ...app.state.snapshot, targets: [{ id: task.targetId, backendId: task.backendId, trusted: true,
+      revision: 1n, name: "Home", workspaceId: "home", workspaceName: "Home", pinned: false, archived: false }] },
     activeProfile: { ...app.state.activeProfile!, managedLocal: true },
     managedOrchestratorStatus: { state: "ready" as const, connection: {
       profileId: "owner-one", serverId: "owner-one", deviceId: "desktop", name: "Local Desktop", origin: "http://127.0.0.1"
     } } } };
-  return mount(local, session(), (current, task) => <DesktopMessageReadAloudProvider controller={current} session={task} items={items} enabled>
+  return mount(local, task, (current, task) => <DesktopMessageReadAloudProvider controller={current} session={task} items={items} enabled>
     {items.map(item => <div key={item.id} data-speech-row={item.id}><MessageActions ownerKey="test" sessionId={task.id} sessionName={task.name}
       item={item} text={item.text ?? ""} align="left" locale="en" t={translate} forking={false} editable={false} /></div>)}
     <DesktopVoiceConversationEntry controller={current} session={task} disabled={false} />

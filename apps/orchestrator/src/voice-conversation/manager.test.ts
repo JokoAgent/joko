@@ -18,6 +18,7 @@ import { SessionHost } from '../session-host.js';
 import type { ModelRouteCatalog } from '../personalization-inference.js';
 import { createDesktopVoiceConversationService } from './connect-service.js';
 import { assertCarPlayTask, carPlayTasks } from './car-play-tasks.js';
+import { desktopTaskVoiceTarget } from './desktop-task.js';
 import { createMobilePartnerVoiceService } from './mobile-service.js';
 import { DesktopVoiceConversationManager } from './manager.js';
 import { SpeechModelCatalog } from './models.js';
@@ -43,7 +44,12 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
       api: 'openai-completions', baseUrl: speechBaseUrl, authorization: 'Bearer private-speech-key', headers: {}, supportsImages: false } : undefined };
   const infer = vi.fn<ConstructorParameters<typeof DesktopVoiceConversationManager>[0]['infer']>(async () => '{"say":"Hello from the call."}');
   const fetcher = vi.fn<typeof fetch>(async () => new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'content-type': 'audio/pcm' } }));
-  const companion = () => ({ identity: 'My companion', token: 'original-profile' });
+  let taskHost: Parameters<typeof desktopTaskVoiceTarget>[0] | undefined;
+  const companion: ConstructorParameters<typeof DesktopVoiceConversationManager>[0]['companion'] = (sessionId, desktop) => {
+    if (!taskHost) return { identity: 'My companion', token: 'original-profile' };
+    if (!desktop) throw new Error('Desktop proof required.');
+    return desktopTaskVoiceTarget(taskHost, sessionId, desktop.deviceId);
+  };
   let manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, infer, fetch: fetcher, reconnectDelays });
   let submitVoiceOperation: ServiceImpl<typeof contract.OperationService>["submitOperation"] | undefined;
   const rpc = () => createClient(contract.DesktopVoiceConversationService, createRouterTransport(router => router.service(contract.DesktopVoiceConversationService,
@@ -55,6 +61,9 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
   const start = (callId = 'call-one', playbackOnly = false) => control(contract.DesktopVoiceConversationAction.START,
     { callId, operationId: `start-${callId}`, selection: speech, playbackOnly });
   return { root, store, connections, desktop, host, adapter, reference, headers, base, speech, infer, fetcher, control, start, rpc, manager,
+    useOrdinaryTask: (sources?: Parameters<typeof desktopTaskVoiceTarget>[0]['hostedAgentSources']) => {
+      taskHost = { store, sessionHost: host, hostedAgentSources: sources };
+    },
     submitTaskOperations: (submit: typeof submitVoiceOperation) => { submitVoiceOperation = submit; },
     rotate: () => { credentialGeneration = 'replacement'; }, disable: () => { enabled = false; },
     speechRoute: (baseUrl: string) => { speechBaseUrl = baseUrl; credentialGeneration = randomUUID(); },
@@ -118,6 +127,77 @@ async function localRealtimeCall(delays?: readonly number[], handshakeAllowed?: 
     await new Promise<void>(resolve => server.close(() => resolve()));
   } };
 }
+
+it('allows a private Desktop task to speak and retires its live lease when that task becomes shared', async () => {
+  const f = await fixture(), A = contract.DesktopVoiceConversationAction;
+  const { sessionId } = f.base;
+  try {
+    f.useOrdinaryTask();
+    expect((await f.start('ordinary-playback', true)).call?.kind).toBe('playback');
+    await f.control(A.END, { callId: 'ordinary-playback' });
+    expect((await f.start('ordinary-call')).call?.kind).toBe('conversation');
+    const request = { callId: 'ordinary-call', inputId: 'original', text: 'Do the work.', forceHandoff: true };
+    await f.control(A.SUBMIT, request); await f.control(A.SUBMIT, request);
+    expect(f.store.listQueueItems({ sessionId }).map(row => row.body.text)).toEqual([request.text]);
+    new TaskShareStore(f.store).create({ shareId: 'ordinary-shared', sessionId, invitationSha256Hex: 'a'.repeat(64) });
+    await expect(f.control(A.SUBMIT, { ...request, inputId: 'late' })).rejects.toBeDefined();
+    await expect(f.start('shared-preview', true)).rejects.toBeDefined();
+    expect(f.store.listQueueItems({ sessionId })).toHaveLength(1);
+    await vi.waitFor(() => {
+      const saved = f.store.findSetting<{ record: { endedAt?: number } }>('session', sessionId, 'runtime.desktop-voice-call:ordinary-call');
+      expect(saved?.value.record.endedAt).toBeDefined();
+    }, { timeout: 3000 });
+  } finally { await f.close(); }
+});
+
+it('lets only a received Provider share use local duplex credentials and rejects a replaced grant on that call', async () => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  const { sessionId } = f.base;
+  let source: 'device' | 'share' | undefined, grant = 1, closed = false;
+  const capture = vi.fn(() => {
+    const at = grant;
+    return () => { if (grant !== at) throw new Error('Provider grant changed.'); };
+  });
+  const headers: (string | undefined)[] = [];
+  f.server.on('connection', (peer, request) => {
+    headers.push(request.headers.authorization);
+    peer.on('close', () => { closed = true; });
+    peer.on('message', raw => {
+      if (JSON.parse(raw.toString()).type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+    });
+  });
+  try {
+    const backend = f.store.getBackend(f.adapter.id).descriptor;
+    f.store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set('model.remote_execution',
+      { key: 'model.remote_execution', supported: true }) });
+    f.useOrdinaryTask({ sourceKind: () => source, captureCardModelTarget: capture });
+    const selection = { ...f.speech, protocol: 'openai-realtime' }, callId = 'received-provider';
+    const start = () => f.control(A.START, { callId, operationId: 'start-received', selection });
+    await expect(start()).rejects.toBeDefined();
+    source = 'device';
+    await expect(start()).rejects.toBeDefined();
+    expect(capture).not.toHaveBeenCalled(); expect(headers).toEqual([]);
+    source = 'share';
+    await expect(f.start('shared-speech')).rejects.toBeDefined();
+    await expect(f.start('shared-playback', true)).rejects.toBeDefined();
+    await expect(f.control(A.START, { callId, operationId: 'shared-preview', selection, playbackOnly: true })).rejects.toBeDefined();
+    await expect(f.control(A.VOICES, { selection: f.speech })).rejects.toBeDefined();
+    const voice = await f.control(A.SAVE_PREFERENCE, { operationId: 'save-received',
+      preference: { conversation: f.speech, playback: f.speech, realtime: selection } });
+    expect(voice.preference?.conversation).toBeUndefined(); expect(voice.preference?.playback).toBeUndefined();
+    expect((await start()).call?.kind).toBe('realtime');
+    expect(capture).toHaveBeenCalledWith(f.adapter.id, f.reference.providerId, PI_LIKE_PROFILE.models[0]!.modelId, f.desktop.connection.deviceId);
+    expect(headers).toEqual(['Bearer private-speech-key']);
+    await expect(f.control(A.START, { callId: 'other', operationId: 'another-start', selection, windowId: 'another-window' }))
+      .rejects.toMatchObject({ code: Code.ResourceExhausted });
+    grant++;
+    await expect(f.control(A.SUBMIT, { callId, inputId: 'late', text: 'No dispatch', forceHandoff: true })).rejects.toBeDefined();
+    await vi.waitFor(() => expect(closed).toBe(true));
+    expect(f.store.listQueueItems({ sessionId })).toHaveLength(0);
+    f.store.updateSession(sessionId, { hidden: true });
+    await expect(f.control(A.SNAPSHOT)).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
 
 it('orders eight visible car tasks by recency, respects listening-only shares and never reuses a hidden target', async () => {
   const f = await fixture();
