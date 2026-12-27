@@ -153,6 +153,7 @@ import { editImageAttachment } from "../image-attachment.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { HomeUsageDashboard } from "./HomeUsageDashboard.js";
 import { HomeSuggestionList } from "./HomeSuggestionList.js";
+import { ExtensionControlReview, needsExtensionControlReview } from "./ExtensionControlReview.js";
 import { useNewSessionExtensionSuggestions } from "./use-new-session-extension-suggestions.js";
 import { ComposerPastedTextDialog, type ComposerPastedTextDialogTarget } from "./ComposerPastedTextDialog.js";
 import { ComposerRichTextEditor, type ComposerRichTextEditorHandle } from "./ComposerRichTextEditor.js";
@@ -748,6 +749,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const applicableExtensionSuggestions = useMemo(() => backend === undefined ? [] : extensionSuggestions.extensions.filter((entry) =>
     extensionSuggestionApplicable(entry, { backendId: backend.id, ...(selected === undefined ? {} : { targetId: selected.id }), resources: snapshot.resources })
   ), [extensionSuggestions.extensions, backend?.id, selected?.id, snapshot.resources]);
+  const hostUiReview = applicableExtensionSuggestions.find(needsExtensionControlReview);
   useLayoutEffect(() => {
     recommendationFlightRef.current = undefined;
     setRecommendationBusy(false);
@@ -3571,6 +3573,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           team={team} onChange={setTeam} disabled={submitting || voice.active}
           providerId={selectedModel?.providerId ?? ""} modelId={selectedModel?.modelId ?? ""} />}
         <div className="new-task-composer-wrap">
+          {hostUiReview && suggestionContextKey && hydrated && hydratedProfileScope === profileScope && startKind === "fresh"
+            && (selection?.kind === "dialogue" || selected?.trusted && !selected.remoteWorkspace)
+            && <ExtensionControlReview proactive controller={controller} t={t} extension={hostUiReview}
+              scope={suggestionContextKey} disabled={submitting || voice.active} />}
           {taskQueue && queuedCreations.length > 0 && <section className="new-task-outbox" aria-label={t("newTask.outbox.title")}>
             <ul>
               {queuedCreations.map(item => <li key={item.operationId}>

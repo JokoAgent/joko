@@ -1,3 +1,20 @@
+.extension-controls-review {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.extension-controls-review--prompt {
+  padding: 8px var(--conversation-gutter, 16px);
+}
+
+.extension-controls-review strong {
+  flex: 1 1 180px;
+}
+
 .extension-host-slot {
   min-width: 0;
   -webkit-app-region: no-drag;

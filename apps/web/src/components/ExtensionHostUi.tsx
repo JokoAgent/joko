@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type CSSPropert
 import type { ExtensionHostUiPosition, ExtensionTaskPage } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { InteractionView, ExtensionCatalogEntryView, ExtensionHostPresentation, ExtensionHostUiOpenView, ExtensionHostUiOptionView, ExtensionHostUiView, SessionView } from "../model.js";
+import { ExtensionControlReview, needsExtensionControlReview } from "./ExtensionControlReview.js";
 import { ExtensionMainViewPage } from "./ExtensionMainViewPage.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, Pill } from "./ui.js";
@@ -28,6 +29,7 @@ const HostUiContext = createContext<{
   readonly owner: string;
   readonly session?: SessionView;
   readonly entries: readonly CatalogItem[];
+  readonly review?: ExtensionCatalogEntryView;
   readonly selected?: Selection;
   readonly select: (next: Selection | undefined) => void;
 } | undefined>(undefined);
@@ -82,10 +84,11 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   const current = useRef(controller);
   current.current = controller;
   const active = enabled && sessionAccess?.role !== "guest" && !!activeProfile && connectionState === "connected"
-    && !session?.archived && !session?.remoteWorkspace && snapshot.extensions.some(approvedHostUi);
+    && !session?.archived && !session?.remoteWorkspace
+    && snapshot.extensions.some(entry => approvedHostUi(entry) || !!session && needsExtensionControlReview(entry));
   const owner = JSON.stringify([activeProfile?.id, activeProfile?.serverId, activeProfile?.deviceId, activeProfile?.origin,
     activeProfile?.endpointPublicKey, connectionGeneration, session?.id, session?.generation.toString(10), snapshot.extensionCatalogRevision.toString(10)]);
-  const [verified, setVerified] = useState<{ owner: string; entries: readonly CatalogItem[] }>();
+  const [verified, setVerified] = useState<{ owner: string; entries: readonly ExtensionCatalogEntryView[] }>();
   const [selected, select] = useState<Selection>();
   const [pending, setPending] = useState<readonly PendingTool[]>([]);
   const duringTool = async <T,>(id: string, revision: bigint, invoke: () => Promise<T>) => {
@@ -99,13 +102,14 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
     if (!active || !sessionId) return;
     const abort = new AbortController();
     void current.current.listExtensions({ sessionId, installed: true, signal: abort.signal }).then(catalog => {
-      if (!abort.signal.aborted) setVerified({ owner, entries: catalog.extensions.filter(approvedHostUi) });
+      if (!abort.signal.aborted) setVerified({ owner, entries: catalog.extensions });
     }).catch(() => undefined);
     return () => abort.abort();
   }, [active, owner, sessionId]);
   // Retire selection and in-flight reads on the same render that changes ownership.
-  const entries = !active ? [] : sessionId === undefined ? snapshot.extensions.filter(approvedHostUi)
-    : verified?.owner === owner ? verified.entries : [];
+  const candidates = !active ? [] : sessionId === undefined ? snapshot.extensions : verified?.owner === owner ? verified.entries : [];
+  const entries = candidates.filter(approvedHostUi);
+  const review = sessionId === undefined ? undefined : candidates.find(needsExtensionControlReview);
   const selectedExtension = selected?.owner === owner
     ? entries.find(entry => entry.id === selected.extensionId && entry.revision === selected.revision) : undefined;
   const choice = selectedExtension?.hostUi.contributions.find(item => item.contributionId === selected?.contributionId);
@@ -114,7 +118,7 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   useEffect(() => {
     if (!active || selected && selected.owner !== owner) select(undefined);
   }, [active, owner, selected]);
-  return <HostUiContext.Provider value={{ controller, owner, session, entries, selected: selection, select, pending, duringTool }}>
+  return <HostUiContext.Provider value={{ controller, owner, session, entries, review, selected: selection, select, pending, duringTool }}>
     {children}
     {selection && choice && selectedExtension && !opensInline(choice) && <Modal open showClose title={choice.title} onClose={close}
       ownerDocument={selection.document}
@@ -129,6 +133,12 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
 function approvedHostUi(entry: ExtensionCatalogEntryView): entry is CatalogItem {
   return entry.hostUi !== undefined && entry.owner.kind === "resource" && entry.installed && entry.enabled
     && (entry.installState === "installed" || entry.installState === "updateAvailable") && entry.setup.state === "ready";
+}
+
+export function ExtensionControlPrompt({ t }: { t: Translator }) {
+  const scope = useContext(HostUiContext);
+  return scope?.review && <ExtensionControlReview controller={scope.controller} t={t} extension={scope.review}
+    proactive scope={scope.owner} disabled={scope.pending.length > 0} />;
 }
 
 export function ExtensionHostTaskPages({ t }: { readonly t: Translator }) {

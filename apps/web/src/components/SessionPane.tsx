@@ -104,7 +104,7 @@ import {
 } from "../usage-limit-recovery.js";
 import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
 import { TaskLiveScreens } from "./TaskLiveScreens.js";
-import { ExtensionComposerLayer, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
+import { ExtensionComposerLayer, ExtensionControlPrompt, ExtensionHostUiScope, ExtensionHostUiSlot, ExtensionWorkspaceMenu } from "./ExtensionHostUi.js";
 import { SessionHeaderActionsMenu } from "./SessionHeaderActionsMenu.js";
 import { SessionPullRequestAssociations } from "./SessionPullRequestAssociations.js";
 import { PartnerConversationHeader } from "./PartnerConversationHeader.js";
@@ -3448,6 +3448,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           : <InteractionDialog key={interaction === undefined ? "interaction:none" : `${interaction.sessionId}:${interaction.id}`} controller={controller} interaction={interaction} workspaceRoot={workspace?.serverPath} remaining={remainingInteractions} inline t={t} runAction={runAction} />}
       </InteractionPromptHost>
       {!guest && <TaskActivityBanner sessionId={session.id} />}
+      {!interaction && !guest && <ExtensionControlPrompt t={t} />}
       {currentPendingMessageEdit !== undefined && <div role="status">
         <span>{t("timeline.editResultUnknown")}</span>
         <Button disabled={controller.state.connectionState !== "connected"}

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import type { InteractionView, SessionView } from "../model.js";
-import { ExtensionComposerLayer, ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
+import { ExtensionComposerLayer, ExtensionControlPrompt, ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 
 const t = (key: Parameters<typeof translate>[1]) => translate("en", key);
 const roots: Root[] = [];
@@ -28,6 +28,43 @@ function fixture(run: NonNullable<AppController["runExtensionHostUi"]>) {
   return async (generation: bigint) => act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t}
     session={{ id: "task", generation } as SessionView}><ExtensionHostUiSlot position="composer.header" t={t} /></ExtensionHostUiScope>));
 }
+it("reviews plugin controls only on a verified task, cancels stale confirmation and checks the original decision after loss", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const review = { ...entry, hostUi: undefined, hostUiPromptDeferred: false,
+    setup: { state: "ready", attemptId: "completed", fields: [{ id: "extension-host-ui", kind: "confirmation" }] },
+    permissions: [{ id: "extension-host-ui", granted: false, description: "Adds a task button" }] };
+  let retained = false;
+  const reviewHostUi = vi.fn(async () => { retained = true; throw new Error("Uncertain"); });
+  const checkOriginal = vi.fn(async () => ({ state: "succeeded" }));
+  const render = async (sessionId: string, guest = false, visible = true) => {
+    const controller = { state: { activeProfile: { id: "profile", serverId: "server" }, connectionState: "connected", connectionGeneration: 1,
+      sessionAccess: { role: guest ? "guest" : "owner" }, snapshot: { extensionCatalogRevision: 3n, extensions: [review] } },
+      extensionSettingsApi: () => ({ reviewHostUi, checkOriginal, pending: async () => retained
+        ? { kind: "reviewExtensionHostUi", operationId: "original-review" } : undefined }),
+      listExtensions: vi.fn(async () => ({ extensions: visible ? [review] : [] })) } as unknown as AppController;
+    await act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t}
+      session={{ id: sessionId, generation: 1n } as SessionView}><ExtensionControlPrompt t={t} /></ExtensionHostUiScope>));
+  };
+  const button = (label: string) => Array.from(document.querySelectorAll("button")).find(item => item.textContent === label);
+  await render("shared", true);
+  expect(button("Enable controls")).toBeUndefined();
+  await render("excluded", false, false);
+  expect(button("Enable controls")).toBeUndefined();
+  await render("original");
+  await act(async () => button("Enable controls")!.click());
+  expect(document.body.textContent).toContain("Adds a task button");
+  expect(document.activeElement).toBe(button("Cancel"));
+  await render("replacement");
+  expect(button("Confirm")).toBeUndefined();
+  expect(reviewHostUi).not.toHaveBeenCalled();
+  await act(async () => button("Later")!.click());
+  expect(reviewHostUi).toHaveBeenCalledWith(review, "defer", expect.anything());
+  await act(async () => button("Check original result")!.click());
+  expect(checkOriginal).toHaveBeenCalledWith(expect.objectContaining({ operationId: "original-review" }), expect.anything());
+  expect(reviewHostUi).toHaveBeenCalledOnce();
+});
+
 it("offers only explicit plugin choices and invokes the displayed item on the verified original task", async () => {
   const run = vi.fn<NonNullable<AppController["runExtensionHostUi"]>>(async input => input.list ? choices : undefined);
   await fixture(run)(7n);

@@ -19,7 +19,7 @@ import { withLocalReceiptLock } from "./local-state.js";
 import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
-import { extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
+import { extensionHostUiPermission, extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
   parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationKind } from "./extension-settings-operation.js";
 import { ProjectArchiveBlocker, readSessionArchivePreview, type GetProjectArchivePreviewResponse } from "@joko/contracts";
 import { scheduleCheckDetails, scheduleCheckSucceeded, schedulePullRequestSkipReason,
@@ -7894,12 +7894,51 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (JSON.stringify(record.profile) !== extensionSettingsProfileKey(profile)) throw new GatewayError("The plugin settings operation belongs to another node connection.");
       const response = await api.getExtension({ extensionId: record.extensionId }, { signal }); current(); signal.throwIfAborted();
       const owner = response.extension ? mapExtensionCatalogEntry(response.extension).owner : undefined;
-      if (response.extension?.extensionId !== record.extensionId || !response.extension.installed || !response.extension.settings || owner?.kind !== "resource" || owner.resourceId !== record.resourceId
+      if (response.extension?.extensionId !== record.extensionId || !response.extension.installed || record.kind !== "reviewExtensionHostUi" && !response.extension.settings
+        || owner?.kind !== "resource" || owner.resourceId !== record.resourceId
         || owner.resourceRevision.toString() !== record.resourceRevision || owner.discoveredRevision !== record.discoveredRevision) {
         throw new GatewayError("The original plugin settings Resource installation changed.");
       }
     };
+    const observe = (extension: ExtensionCatalogEntryView, kind: ExtensionSettingsOperationKind, active: AbortSignal,
+      observeReceipt?: import("./extension-settings-operation.js").ExtensionSettingsOperationObserver) => {
+      let terminalConfirmed = false;
+      return async (operationId: string, operation?: Operation) => {
+        current(); active.throwIfAborted();
+        if (!observeReceipt) throw new GatewayError("The original plugin settings operation journal is unavailable.");
+        const record = pendingExtensionSettingsOperation(profile, extension, kind, operationId);
+        const receipt = operation === undefined ? undefined : extensionSettingsOperationReceipt(record, operation, profile);
+        if (terminalConfirmed) {
+          if (!receipt || receipt.state === "pending") throw new GatewayError("The plugin settings operation regressed after its terminal receipt.");
+          return;
+        }
+        if (receipt !== undefined) await originalResource(record, active);
+        await observeReceipt(record, receipt); terminalConfirmed = receipt !== undefined && receipt.state !== "pending";
+        current(); active.throwIfAborted();
+        if (receipt?.state === "failed") throw new ExtensionSettingsRejected("rejected");
+      };
+    };
     return {
+      reviewHostUi: async (extension, decision, signal, observeReceipt) => {
+        const active = combined(signal);
+        current(); active.throwIfAborted();
+        if (this.#taskSharing || !observeReceipt || extension.owner.kind !== "resource") throw new GatewayError("The plugin controls owner is unavailable.");
+        const { extension: detail } = await api.getExtension({ extensionId: extension.id }, { signal: active });
+        current(); active.throwIfAborted();
+        const original = detail && mapExtensionCatalogEntry(detail);
+        const permission = original && extensionHostUiPermission(original);
+        if (!original || !permission || !original.setup.attemptId || original.setup.attemptId !== extension.setup.attemptId
+          || original.id !== extension.id || original.revision !== extension.revision || original.owner.kind !== "resource"
+          || original.owner.resourceId !== extension.owner.resourceId || original.owner.resourceRevision !== extension.owner.resourceRevision
+          || original.owner.discoveredRevision !== extension.owner.discoveredRevision || original.hostUiPromptDeferred !== extension.hostUiPromptDeferred
+          || decision === "defer" && original.hostUiPromptDeferred || permission.granted !== (decision === "disable")
+          || permission.granted !== extensionHostUiPermission(extension)?.granted)
+          throw new GatewayError("The original plugin controls decision changed.");
+        await this.submit({ case: "reviewExtensionHostUi", value: { extensionId: original.id,
+          expectedRevision: { value: original.revision }, attemptId: original.setup.attemptId,
+          decision: decision === "defer" ? { case: "deferPrompt", value: true } : { case: "enabled", value: decision === "enable" }
+        } }, true, [], active, observe(original, "reviewExtensionHostUi", active, observeReceipt), undefined, true);
+      },
       open: async (extensionId, expectedRevision, signal) => {
         const active = combined(signal); current();
         const response = await api.openExtensionSettings({ extensionId, expectedRevision: { value: expectedRevision }, mobile: false }, { signal: active }); current();
@@ -7923,26 +7962,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       },
       call: async (surface, call, host, signal, observeReceipt) => {
         const active = combined(signal); current(); const original = await fresh(surface, active);
-        const observe = (extension: ExtensionCatalogEntryView, kind: ExtensionSettingsOperationKind) => {
-          let terminalConfirmed = false;
-          return async (operationId: string, operation?: Operation) => {
-            current(); active.throwIfAborted();
-            if (!observeReceipt) throw new GatewayError("The original plugin settings operation journal is unavailable.");
-            const record = pendingExtensionSettingsOperation(profile, extension, kind, operationId);
-            const receipt = operation === undefined ? undefined : extensionSettingsOperationReceipt(record, operation, profile);
-            if (terminalConfirmed) {
-              if (!receipt || receipt.state === "pending") throw new GatewayError("The plugin settings operation regressed after its terminal receipt.");
-              return;
-            }
-            if (receipt !== undefined) await originalResource(record, active);
-            await observeReceipt(record, receipt); terminalConfirmed = receipt !== undefined && receipt.state !== "pending";
-            current(); active.throwIfAborted();
-            if (receipt?.state === "failed") throw new ExtensionSettingsRejected("rejected");
-          };
-        };
         const submitSettings = async (extension: ExtensionCatalogEntryView, payload: MutationPayload, requestSignal = active) => {
           const kind = payload.case as ExtensionSettingsOperationKind;
-          return this.submit(payload, true, [], requestSignal, observe(extension, kind), undefined, true);
+          return this.submit(payload, true, [], requestSignal, observe(extension, kind, active, observeReceipt), undefined, true);
         };
         if (call.kind === "oauth.connect") {
           const authorization = this.extensionOAuthApi();
@@ -7970,7 +7992,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
             extensionId: extension.id, expectedRevision: { value: extension.revision }, attemptId: extension.setup.attemptId ?? "", fieldId,
             value: typeof value === "boolean" ? { case: "confirmed", value } : { case: "text", value }
           } }).then(() => undefined)),
-          secret: (extension, fieldId, value) => after(() => this.saveExtensionSetupCredential(extension.id, extension.setup.attemptId ?? "", fieldId, "headerSecret", value, extension.revision, active, observe(extension, "commitExtensionSetupCredential"), true)),
+          secret: (extension, fieldId, value) => after(() => this.saveExtensionSetupCredential(extension.id, extension.setup.attemptId ?? "", fieldId, "headerSecret", value, extension.revision, active, observe(extension, "commitExtensionSetupCredential", active, observeReceipt), true)),
           complete: extension => after(() => submitSettings(extension, { case: "completeExtensionSetup", value: { extensionId: extension.id, expectedRevision: { value: extension.revision }, attemptId: extension.setup.attemptId ?? "" } }).then(() => undefined))
         }, call, host, active);
       }
@@ -22192,6 +22214,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
     ...(mainView === undefined ? {} : { mainView }),
     ...(taskView === undefined ? {} : { taskView }),
     ...(hostUi === undefined ? {} : { hostUi }),
+    ...(extension.hostUiPromptDeferred === undefined ? {} : { hostUiPromptDeferred: extension.hostUiPromptDeferred }),
     ...(library === undefined ? {} : { library }),
     ...(settings === undefined ? {} : { settings }),
     sidebarSupported: extension.sidebarSupported,

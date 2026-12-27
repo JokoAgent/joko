@@ -1,9 +1,9 @@
-import { OperationState, type Operation } from "@joko/contracts";
+import { EXTENSION_HOST_UI_PERMISSION, OperationState, type Operation } from "@joko/contracts";
 import { extensionSettingsReadOnly } from "@joko/connection-transport";
 import type { ConnectionProfile, ExtensionCatalogEntryView, ExtensionSettingsApi } from "./model.js";
 
 export const extensionSettingsOperationKinds = ["setExtensionSettingsRoutingData", "clearExtensionSetupCredential", "pickExtensionDirectory",
-  "beginExtensionSetup", "submitExtensionSetupInteraction", "commitExtensionSetupCredential", "completeExtensionSetup"] as const;
+  "beginExtensionSetup", "submitExtensionSetupInteraction", "commitExtensionSetupCredential", "completeExtensionSetup", "reviewExtensionHostUi"] as const;
 export type ExtensionSettingsOperationKind = typeof extensionSettingsOperationKinds[number];
 export interface PendingExtensionSettingsOperation {
   readonly operationId: string; readonly kind: ExtensionSettingsOperationKind; readonly extensionId: string;
@@ -81,6 +81,15 @@ export function extensionSettingsOperationReceipt(record: PendingExtensionSettin
     : [OperationState.FAILED, OperationState.CONFLICT, OperationState.CANCELLED].includes(operation.state) ? "failed" : "pending" };
 }
 
+export function extensionHostUiPermission(extension: ExtensionCatalogEntryView) {
+  if (extension.hostUiPromptDeferred === undefined || !extension.enabled || !extension.installed || extension.owner.kind !== "resource"
+    || extension.installState !== "installed" && extension.installState !== "updateAvailable" || extension.setup.state !== "ready"
+    || !extension.setup.attemptId || extension.permissions.some(item => item.required && !item.granted)
+    || !extension.setup.fields.some(field => field.id === EXTENSION_HOST_UI_PERMISSION && field.kind === "confirmation" && !field.required))
+    return undefined;
+  return extension.permissions.find(permission => permission.id === EXTENSION_HOST_UI_PERMISSION && !permission.required);
+}
+
 interface OperationJournal {
   readExtensionSettingsOperation(profile: ConnectionProfile, extensionId: string): Promise<PendingExtensionSettingsOperation | undefined>;
   claimExtensionSettingsOperation(profile: ConnectionProfile, record: PendingExtensionSettingsOperation): Promise<void>;
@@ -90,18 +99,25 @@ interface OperationJournal {
 /** The controller captures one original gateway. A cold journal is queried; it never supplies a new mutation. */
 export function bindExtensionSettingsOperationJournal(api: ExtensionSettingsApi, local: OperationJournal, profile: ConnectionProfile,
   current: () => void): ExtensionSettingsApi {
+  const observer = (signal: AbortSignal): ExtensionSettingsOperationObserver => async (record, receipt) => {
+    current(); signal.throwIfAborted();
+    if (receipt === undefined) await local.claimExtensionSettingsOperation(profile, record);
+    else if (receipt.state !== "pending") await local.finishExtensionSettingsOperation(profile, record);
+    current(); signal.throwIfAborted();
+  };
   return { ...api,
+    ...(api.reviewHostUi && { reviewHostUi: async (extension, decision, signal) => {
+      current(); signal.throwIfAborted();
+      if (await local.readExtensionSettingsOperation(profile, extension.id)) throw new Error("Check the original plugin operation first.");
+      current(); signal.throwIfAborted();
+      return api.reviewHostUi!(extension, decision, signal, observer(signal));
+    } }),
     pending: async (extensionId, signal) => { current(); signal.throwIfAborted(); const result = await local.readExtensionSettingsOperation(profile, extensionId); current(); signal.throwIfAborted(); return result; },
     call: async (surface, call, host, signal) => {
       current(); signal.throwIfAborted();
       if (!extensionSettingsReadOnly(call.kind) && await local.readExtensionSettingsOperation(profile, surface.extensionId)) throw new Error("Check the original plugin settings operation before starting another change.");
       current(); signal.throwIfAborted();
-      return api.call(surface, call, host, signal, async (record, receipt) => {
-        current(); signal.throwIfAborted();
-        if (receipt === undefined) await local.claimExtensionSettingsOperation(profile, record);
-        else if (receipt.state !== "pending") await local.finishExtensionSettingsOperation(profile, record);
-        current(); signal.throwIfAborted();
-      });
+      return api.call(surface, call, host, signal, observer(signal));
     },
     checkOriginal: async (record, signal) => {
       current(); signal.throwIfAborted();

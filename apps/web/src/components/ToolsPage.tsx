@@ -62,6 +62,7 @@ import type { RunAction, Translator } from "./types.js";
 import { Button, CheckboxControl, EmptyState, IconButton, Modal, Pill, StatusDot, cx, formatRelativeTime, SelectControl } from "./ui.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
 import { ExtensionMainViewPage, extensionMainViewReady } from "./ExtensionMainViewPage.js";
+import { ExtensionControlReview } from "./ExtensionControlReview.js";
 import { ExtensionLibrarySection } from "./ExtensionLibrarySection.js";
 import { ExtensionNetworkSection } from "./ExtensionNetworkSection.js";
 import { ExtensionOAuthSection } from "./ExtensionOAuthSection.js";
@@ -1656,6 +1657,8 @@ function ExtensionDetail({ controller, extension, oauthRevision, projectSelected
     </section>}
     <ExtensionDetailSection title={t("extensions.commands")} empty={t("extensions.noCommands")} items={extension.commands.map((command) => <div className="extension-capability-row" key={`${command.sessionId}\u0000${command.name}`}><span><strong>/{command.name}</strong><small>{command.description}</small></span><Button tone="primary" disabled={busy || !extension.enabled || projectSelected && (!projectReady || !projectEnabled)} onClick={() => onUse(command)}><Play aria-hidden="true" />{extension.setup.state === "ready" || extension.setup.state === "notRequired" ? t("extensions.use") : t("extensions.configureToUse")}</Button></div>)} />
     <ExtensionDetailSection title={t("extensions.tools")} empty={t("extensions.noTools")} items={extension.tools.map((tool) => <div className="extension-capability-row" key={tool.name}><span><strong>{tool.name}</strong><small>{tool.description}</small></span>{tool.requiresPermission && <Pill tone="warning">{t("extensions.permissionRequired")}</Pill>}</div>)} />
+    <ExtensionControlReview controller={controller} t={t} extension={extension} scope="settings"
+      disabled={busy || projectSelected && (!projectReady || !projectEnabled)} refresh={onNetworkChanged} />
     <ExtensionDetailSection title={t("extensions.permissions")} empty={t("extensions.noPermissions")} items={extension.permissions.map((permission) => <div className="extension-capability-row" key={permission.id}><span><strong>{permission.label}</strong><small>{permission.description}</small></span><Pill tone={permission.granted ? "success" : permission.required ? "warning" : "neutral"}>{permission.granted ? t("extensions.granted") : permission.required ? t("extensions.required") : t("extensions.optional")}</Pill></div>)} />
   </article>;
 }

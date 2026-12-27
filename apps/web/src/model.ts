@@ -4737,6 +4737,7 @@ export interface ExtensionCatalogEntryView {
   readonly library?: { readonly schemaVersion: 1 };
   readonly taskView?: { readonly title?: string };
   readonly hostUi?: ExtensionHostUiView;
+  readonly hostUiPromptDeferred?: boolean;
   readonly settings?: { readonly title?: string; readonly height: number; readonly mobileCustom: boolean };
   readonly sidebarSupported: boolean;
   readonly sidebarVisible: boolean;
@@ -4871,7 +4872,11 @@ export interface ExtensionMainViewSurfaceView {
   readonly mobileSettings?: true;
 }
 
+export type ExtensionHostUiDecision = "enable" | "disable" | "defer";
+
 export interface ExtensionSettingsApi {
+  reviewHostUi?(extension: ExtensionCatalogEntryView, decision: ExtensionHostUiDecision, signal: AbortSignal,
+    observeReceipt?: import("./extension-settings-operation.js").ExtensionSettingsOperationObserver): Promise<void>;
   open(extensionId: string, expectedRevision: bigint, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   close(surfaceId: string): Promise<boolean>;
   call(surface: ExtensionMainViewSurfaceView, call: import("@joko/contracts").ExtensionSettingsCall,
