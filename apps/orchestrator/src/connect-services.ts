@@ -6441,7 +6441,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { lease: await screens.open({
         sessionId: request.sessionId, extensionId: request.extensionId,
         revision: fromProtoRevision(request.expectedRevision, "open_extension_live_screen.expected_revision"),
-        screenId: request.screenId, control: request.control, expectedSessionGeneration: request.expectedSessionGeneration
+        screenId: request.screenId, control: request.control, expectedSessionGeneration: request.expectedSessionGeneration,
+        ...(request.video ? { video: request.video } : {})
       }, caller, context.signal) };
     },
     watchExtensionLiveScreen: async function* (request, context) {
@@ -6451,7 +6452,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     sendExtensionLiveScreenInput: async (request, context) => {
       const { screens, caller } = liveScreens(context);
-      return { sequence: await screens.input(request.leaseId, request.sequence, request.events, caller, context.signal) };
+      return { sequence: await screens.input(request.leaseId, request.sequence, request.events, caller, context.signal, request.geometryRevision) };
     },
     closeExtensionLiveScreen: async (request, context) => {
       const { screens, caller } = liveScreens(context);

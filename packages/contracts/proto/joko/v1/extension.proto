@@ -895,6 +895,13 @@ message ExtensionLiveScreenButton {
   string icon = 3;
 }
 
+message ExtensionLiveScreenVideo {
+  // Requested capture rate (30 or 60). Transport and decoding apply backpressure.
+  uint32 fps = 1;
+  // auto, saver, or hd. This only affects the plugin's virtual screen.
+  string quality = 2;
+}
+
 message ExtensionLiveScreenLease {
   string lease_id = 1;
   string session_id = 2;
@@ -906,6 +913,8 @@ message ExtensionLiveScreenLease {
   bool keyboard = 8;
   repeated ExtensionLiveScreenButton buttons = 9;
   bool control = 10;
+  // Present only if video settings and geometry-bound input were negotiated.
+  ExtensionLiveScreenVideo video = 11;
 }
 
 message ExtensionLiveScreenTouch {

@@ -46,6 +46,8 @@ interface Lease {
   readonly signal: AbortController;
   readonly unregister: () => void;
   sequence: bigint;
+  geometry: string;
+  geometryRevision: number;
   input: Promise<void> | undefined;
   watch: boolean;
   nextScopeCheck: number;
@@ -78,9 +80,14 @@ export class ExtensionLiveScreens {
   }
 
   async open(request: { readonly sessionId: string; readonly extensionId: string; readonly revision: bigint;
-    readonly screenId: string; readonly control: boolean; readonly expectedSessionGeneration: bigint },
+    readonly screenId: string; readonly control: boolean; readonly expectedSessionGeneration: bigint;
+    readonly video?: { readonly fps: number; readonly quality: string } },
     caller: LiveScreenCaller, signal: AbortSignal): Promise<ExtensionLiveScreenLease> {
     const fence = this.#taskFence(request.sessionId, caller, request.expectedSessionGeneration);
+    const video = request.video;
+    if (video && (![30, 60].includes(video.fps) || !["auto", "saver", "hd"].includes(video.quality))) {
+      throw new ConnectError("Unsupported plugin screen video settings.", Code.InvalidArgument);
+    }
     const provider = this.providers(request.sessionId).find(item => item.extensionId === request.extensionId && item.revision === request.revision);
     if (!provider || !SCREEN_ID.test(request.screenId)) throw unavailable();
     const key = this.#screenKey(provider, request.screenId);
@@ -122,16 +129,17 @@ export class ExtensionLiveScreens {
       if (!screen) throw unavailable();
       // The original plugin receives a stable lease even if its response is lost.
       opened = true;
-      const result = await provider.invoke("open", { ...selector, leaseId, control: request.control }, scope);
+      const settings = video && { fps: video.fps, quality: video.quality };
+      const result = await provider.invoke("open", { ...selector, leaseId, control: request.control, ...settings }, scope);
       current();
       scope.throwIfAborted();
       const receipt = create(ExtensionLiveScreenLeaseSchema, {
-        leaseId, sessionId, screen, control: request.control, ...parseGeometry(result)
+        leaseId, sessionId, screen, control: request.control, ...parseGeometry(result), ...(settings ? { video: settings } : {})
       });
       current();
       const lease: Lease = {
         receipt, provider, screenKey: key, connectionId: caller.connectionId, assertCurrent: current, signal: lifetime, sequence: 0n,
-        input: undefined, watch: false, nextScopeCheck: Date.now() + SCOPE_REFRESH_MS, checking: undefined,
+        geometry: "", geometryRevision: 0, input: undefined, watch: false, nextScopeCheck: Date.now() + SCOPE_REFRESH_MS, checking: undefined,
         expiresAt: Date.now() + LEASE_IDLE_MS, unregister
       };
       this.#leases.set(leaseId, lease);
@@ -154,6 +162,8 @@ export class ExtensionLiveScreens {
     if (lease.watch) throw new ConnectError("This plugin screen is already being watched.", Code.AlreadyExists);
     lease.watch = true;
     const scope = AbortSignal.any([signal, lease.signal.signal, lease.provider.signal]);
+    const video = lease.receipt.video;
+    const interval = video ? Math.ceil(1_000 / video.fps) : FRAME_INTERVAL_MS;
     try {
       while (!scope.aborted) {
         lease.assertCurrent();
@@ -161,12 +171,20 @@ export class ExtensionLiveScreens {
         await this.#checkScreenScope(lease, false);
         scope.throwIfAborted();
         const value = await lease.provider.invoke("frame", this.#selector(lease), AbortSignal.any([scope, AbortSignal.timeout(5_000)]));
-        const frame = value === null ? undefined : await parseFrame(value);
+        const frame = value === null ? undefined : await parseFrame(value, video?.quality);
         scope.throwIfAborted();
         lease.assertCurrent();
         lease.expiresAt = Date.now() + LEASE_IDLE_MS;
-        if (frame) yield frame;
-        await delay(Math.max(0, FRAME_INTERVAL_MS - (Date.now() - startedAt)), undefined, { signal: scope });
+        if (frame) {
+          const { rotation, ...output } = frame;
+          const geometry = [frame.width, frame.height, rotation].join("/");
+          if (video && geometry !== lease.geometry) {
+            lease.geometry = geometry;
+            lease.geometryRevision++;
+          }
+          yield { ...output, geometryRevision: lease.geometryRevision };
+        }
+        await delay(Math.max(0, interval - (Date.now() - startedAt)), undefined, { signal: scope });
       }
     } catch {
       if (!scope.aborted) throw unavailable();
@@ -176,9 +194,16 @@ export class ExtensionLiveScreens {
     }
   }
 
-  async input(leaseId: string, sequence: bigint, events: readonly ExtensionLiveScreenInput[], caller: LiveScreenCaller, signal: AbortSignal): Promise<bigint> {
+  async input(leaseId: string, sequence: bigint, events: readonly ExtensionLiveScreenInput[], caller: LiveScreenCaller, signal: AbortSignal,
+    geometryRevision = 0): Promise<bigint> {
     const lease = this.#owned(leaseId, caller);
     if (!lease.receipt.control || !lease.watch) throw new ConnectError("This plugin screen is view-only.", Code.PermissionDenied);
+    const checkGeometry = () => {
+      if (geometryRevision !== lease.geometryRevision || lease.receipt.video && !geometryRevision) {
+        throw new ConnectError("The plugin screen geometry has changed.", Code.FailedPrecondition);
+      }
+    };
+    checkGeometry();
     if (sequence !== lease.sequence + 1n || lease.input) throw new ConnectError("The live-screen input sequence changed.", Code.FailedPrecondition);
     const input = parseInput(events, lease.receipt);
     signal.throwIfAborted();
@@ -187,6 +212,7 @@ export class ExtensionLiveScreens {
     const delivery = (async () => {
       await this.#checkScreenScope(lease, true);
       scope.throwIfAborted();
+      checkGeometry();
       await lease.provider.invoke("input", { ...this.#selector(lease), events: input }, scope);
       scope.throwIfAborted();
       lease.assertCurrent();
@@ -358,17 +384,29 @@ interface ScreenFrame {
   readonly mediaType: string;
   readonly width: number;
   readonly height: number;
+  readonly geometryRevision: number;
 }
 
-async function parseFrame(value: unknown): Promise<ScreenFrame> {
+async function parseFrame(value: unknown, quality?: string): Promise<Omit<ScreenFrame, "geometryRevision"> & { rotation: number }> {
   const item = object(value), raw = item?.base64, mediaType = item?.mediaType;
+  const rotation = item?.rotation ?? 0;
+  if (!integer(rotation, 0, 3)) throw unavailable();
   if (typeof raw !== "string" || !raw.length || raw.length > 4 * Math.ceil(MAX_FRAME_BYTES / 3)
     || !/^[a-zA-Z0-9+/]+={0,2}$/u.test(raw) || (mediaType !== "image/png" && mediaType !== "image/jpeg")) throw unavailable();
   const frame = Buffer.from(raw, "base64");
   if (frame.length > MAX_FRAME_BYTES || frame.toString("base64") !== raw || sniffMediaMime(frame, mediaType) !== mediaType) throw unavailable();
-  const image = await sharp(frame, { limitInputPixels: MAX_FRAME_PIXELS, pages: 1, failOn: "warning" }).metadata();
+  const source = sharp(frame, { limitInputPixels: MAX_FRAME_PIXELS, pages: 1, failOn: "warning" });
+  const image = await source.metadata();
   if (!image.width || !image.height || image.width * image.height > MAX_FRAME_PIXELS || (image.pages ?? 1) > 1) throw unavailable();
-  return { frame: Uint8Array.from(frame), mediaType, width: image.width, height: image.height };
+  if (!item?.upright && (rotation || quality === "saver")) {
+    if (rotation) source.rotate(rotation * 90);
+    if (quality === "saver") source.resize({ width: 960, height: 960, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 60 });
+    const output = await source.toBuffer({ resolveWithObject: true });
+    if (output.data.byteLength > MAX_FRAME_BYTES) throw unavailable();
+    return { frame: Uint8Array.from(output.data), mediaType: quality === "saver" ? "image/jpeg" : mediaType,
+      width: output.info.width, height: output.info.height, rotation };
+  }
+  return { frame: Uint8Array.from(frame), mediaType, width: image.width, height: image.height, rotation };
 }
 
 function parseInput(events: readonly ExtensionLiveScreenInput[], lease: ExtensionLiveScreenLease): readonly Readonly<Record<string, unknown>>[] {

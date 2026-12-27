@@ -24,6 +24,7 @@ interface ScreenStream {
   frameReady: boolean;
   writing: boolean;
   sequence: bigint;
+  geometryRevision: number;
 }
 
 export function MobileExtensionLiveScreen({ source, screen, locale, colors, onClose }: {
@@ -34,8 +35,9 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
   readonly onClose: () => void;
 }) {
   const zh = locale.startsWith("zh");
-  const [settings, setSettings] = useState({ control: false, attempt: 0 });
-  const [display, setDisplay] = useState<{ lease: ExtensionLiveScreenLease; uri: string; ratio: number }>();
+  const [settings, setSettings] = useState({ control: false, attempt: 0, fps: 30, quality: "auto" });
+  const [showSettings, setShowSettings] = useState(false);
+  const [display, setDisplay] = useState<{ lease: ExtensionLiveScreenLease; uri: string; ratio: number; geometryRevision: number }>();
   const [failed, setFailed] = useState(false);
   const [layout, setLayout] = useState<LayoutRectangle>();
   const [typed, setTyped] = useState("");
@@ -49,7 +51,7 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
   useEffect(() => {
     const owner = identity.current.source, selection = identity.current.screen;
     const active: ScreenStream = {
-      controller: new AbortController(), source: owner, pending: [], frameReady: false, writing: false, sequence: 0n
+      controller: new AbortController(), source: owner, pending: [], frameReady: false, writing: false, sequence: 0n, geometryRevision: 0
     };
     const { signal } = active.controller;
     const previous = closing.current;
@@ -66,12 +68,13 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
         const { lease } = await owner.api.openExtensionLiveScreen({
           sessionId: owner.sessionId, expectedSessionGeneration: owner.generation,
           extensionId: selection.extensionId, expectedRevision: selection.extensionRevision,
-          screenId: selection.screenId, control: settings.control
+          screenId: selection.screenId, control: settings.control, video: { fps: settings.fps, quality: settings.quality }
         }, { signal, timeoutMs: 16_000 });
         active.lease = lease;
         current();
         if (!lease?.screen || lease.sessionId !== owner.sessionId || lease.control !== settings.control
-          || mobileLiveScreenKey(lease.screen) !== key || lease.width < 16 || lease.height < 16) throw new Error("The live-screen receipt changed.");
+          || mobileLiveScreenKey(lease.screen) !== key || lease.width < 16 || lease.height < 16
+          || lease.video && (lease.video.fps !== settings.fps || lease.video.quality !== settings.quality)) throw new Error("The live-screen receipt changed.");
         const firstFrame = setTimeout(() => {
           if (!signal.aborted && !active.frameReady) {
             setFailed(true);
@@ -82,10 +85,17 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
           for await (const frame of owner.api.watchExtensionLiveScreen({ leaseId: lease.leaseId }, { signal })) {
             current();
             if (!frame.frame.length || frame.frame.length > 2 * 1024 * 1024 || !frame.width || !frame.height
-              || (frame.mediaType !== "image/jpeg" && frame.mediaType !== "image/png")) continue;
+              || frame.width * frame.height > 16_777_216 || (frame.mediaType !== "image/jpeg" && frame.mediaType !== "image/png")) continue;
+            const geometryRevision = lease.video ? frame.geometryRevision : 0;
+            if (lease.video && (!geometryRevision || geometryRevision < active.geometryRevision)) throw new Error("Invalid screen geometry.");
+            if (geometryRevision !== active.geometryRevision) {
+              active.geometryRevision = geometryRevision;
+              active.pending.length = 0;
+              touches.current.clear();
+            }
             clearTimeout(firstFrame);
             active.frameReady = true;
-            setDisplay({ lease, uri: "data:" + frame.mediaType + ";base64," + encodeMobileBase64(frame.frame), ratio: frame.width / frame.height });
+            setDisplay({ lease, geometryRevision, uri: "data:" + frame.mediaType + ";base64," + encodeMobileBase64(frame.frame), ratio: frame.width / frame.height });
           }
         } finally {
           clearTimeout(firstFrame);
@@ -112,16 +122,19 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
     };
   }, [source.ownerKey, key, settings]);
 
-  const restart = (control: boolean) => {
+  const restart = (control: boolean, video?: { fps?: number; quality?: string }) => {
+    stream.current?.controller.abort();
     setDisplay(undefined);
     setFailed(false);
     setTyped("");
-    setSettings(previous => ({ control, attempt: previous.attempt + 1 }));
+    setShowSettings(false);
+    setSettings(previous => ({ ...previous, ...video, control, attempt: previous.attempt + 1 }));
   };
   const send = (input: ScreenEvent, motion = false) => {
     const active = stream.current;
     const signal = active?.controller.signal;
-    if (!active?.lease?.control || !active.frameReady || !signal || signal.aborted) return;
+    if (!active?.lease?.control || !active.frameReady || !signal || signal.aborted
+      || display?.lease !== active.lease || display.geometryRevision !== active.geometryRevision) return;
     if (motion && active.pending.length >= 4) return;
     if (active.pending.length >= 24) {
       active.controller.abort();
@@ -140,7 +153,8 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
           active.source.assertCurrent();
           const events = active.pending.splice(0, 16);
           const sequence = active.sequence + 1n;
-          const receipt = await active.source.api.sendExtensionLiveScreenInput({ leaseId, sequence, events }, { signal, timeoutMs: 6_000 });
+          const receipt = await active.source.api.sendExtensionLiveScreenInput({ leaseId, sequence, events,
+            geometryRevision: active.geometryRevision }, { signal, timeoutMs: 6_000 });
           if (receipt.sequence !== sequence) throw new Error("The live-screen input receipt changed.");
           active.sequence = sequence;
         }
@@ -183,8 +197,18 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, onCl
           <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: colors.ink }]}>{screen.name}</Text>
           <Text numberOfLines={1} style={{ color: colors.muted }}>{screen.extensionName}</Text>
         </View>
+        {lease?.video && action(zh ? "显示设置" : "Display settings", () => setShowSettings(value => !value))}
         {action(zh ? "完成" : "Done", onClose)}
       </View>
+      {lease?.video && showSettings && <View style={[styles.controls, { borderColor: colors.border }]}>
+        <Text style={{ color: colors.ink }}>{zh ? "帧率" : "Frame rate"}</Text>
+        {action("30 FPS", () => restart(lease.control, { fps: 30 }), settings.fps === 30)}
+        {action("60 FPS", () => restart(lease.control, { fps: 60 }), settings.fps === 60)}
+        <Text style={{ color: colors.ink }}>{zh ? "画质" : "Quality"}</Text>
+        {action(zh ? "自动" : "Auto", () => restart(lease.control, { quality: "auto" }), settings.quality === "auto")}
+        {action(zh ? "省流" : "Data saver", () => restart(lease.control, { quality: "saver" }), settings.quality === "saver")}
+        {action(zh ? "高清" : "HD", () => restart(lease.control, { quality: "hd" }), settings.quality === "hd")}
+      </View>}
       <View style={styles.viewport} onLayout={event => setLayout(event.nativeEvent.layout)}>
         {display ? <View collapsable={false} onTouchStart={event => touch("down", event)}
           onTouchMove={event => touch("move", event)} onTouchEnd={event => touch("up", event)} onTouchCancel={event => touch("cancel", event)}

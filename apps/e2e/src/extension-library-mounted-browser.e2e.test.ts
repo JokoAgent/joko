@@ -320,6 +320,45 @@ describe("mounted Extension Library main-view bridge", () => {
       await expect(other.clients.extension.openExtensionLiveScreen(request)).rejects.toMatchObject({ code: Code.Unauthenticated });
     } finally { revokedStop.abort(); }
 
+    const video = { fps: 60, quality: "hd" };
+    await expect(api.openExtensionLiveScreen({ ...request, video: { ...video, fps: 100 } })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(api.openExtensionLiveScreen({ ...request, video: { ...video, quality: "custom" } })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const avc = (await api.openExtensionLiveScreen({ ...request, control: true, video })).lease!;
+    const videoStop = new AbortController();
+    try {
+      expect(avc.video).toMatchObject(video);
+      const stream = watching(avc.leaseId, videoStop.signal);
+      const next = async () => {
+        const frame = await stream.next();
+        if (frame.done) throw new Error("AVC playback stopped.");
+        return frame.value;
+      };
+      const press = (sequence: bigint, geometryRevision: number) => api.sendExtensionLiveScreenInput({
+        leaseId: avc.leaseId, sequence, geometryRevision, events: [{ event: { case: "buttonId", value: "home" } }]
+      });
+      const key = await next();
+      expect(key).toMatchObject({ mediaType: "image/jpeg", width: 32, height: 24, geometryRevision: 1 });
+      await expect(press(1n, 0)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(press(1n, key.geometryRevision)).resolves.toMatchObject({ sequence: 1n });
+      const delta = await next();
+      expect(delta).toMatchObject({ mediaType: "image/jpeg", width: 32, height: 24, geometryRevision: 1 });
+      expect(delta.frame).not.toEqual(key.frame);
+      await press(2n, delta.geometryRevision);
+      const rotated = await next();
+      expect(rotated).toMatchObject({ mediaType: "image/jpeg", width: 24, height: 32, geometryRevision: 2 });
+      await expect(press(3n, delta.geometryRevision)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(press(3n, rotated.geometryRevision)).resolves.toMatchObject({ sequence: 3n });
+      expect((await api.closeExtensionLiveScreen({ leaseId: avc.leaseId })).closed).toBe(true);
+    } finally { videoStop.abort(); }
+
+    const saver = (await api.openExtensionLiveScreen({ ...request, video: { fps: 30, quality: "saver" } })).lease!;
+    const saverStop = new AbortController();
+    try {
+      const frame = (await watching(saver.leaseId, saverStop.signal).next()).value;
+      expect(frame).toMatchObject({ mediaType: "image/jpeg", width: 32, height: 24, geometryRevision: 1 });
+      expect((await api.closeExtensionLiveScreen({ leaseId: saver.leaseId })).closed).toBe(true);
+    } finally { saverStop.abort(); }
+
     const controlled = (await api.openExtensionLiveScreen({ ...request, control: true })).lease!;
     const controlStop = new AbortController();
     try {

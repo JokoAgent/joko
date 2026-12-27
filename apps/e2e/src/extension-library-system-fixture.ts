@@ -429,6 +429,33 @@ const canvas = document.createElement('canvas');
 canvas.width = 32;
 canvas.height = 24;
 const paint = canvas.getContext('2d');
+async function encodedPictures() {
+  const encoded = [];
+  let description, failure;
+  const encoder = new VideoEncoder({
+    error: error => { failure = error; },
+    output: (chunk, metadata) => {
+      if (metadata.decoderConfig?.description) description = btoa(String.fromCharCode(...new Uint8Array(metadata.decoderConfig.description)));
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      encoded.push({ mediaType: 'video/avc', kind: chunk.type, base64: btoa(String.fromCharCode(...data)) });
+    }
+  });
+  try {
+    encoder.configure({ codec: 'avc1.42001f', width: 32, height: 24, bitrate: 300000, framerate: 30,
+      avc: { format: 'avc' }, latencyMode: 'realtime', hardwareAcceleration: 'prefer-software' });
+    for (let i = 0; i < 2; i++) {
+      paint.fillStyle = i ? '#245dad' : '#db7230';
+      paint.fillRect(0, 0, canvas.width, canvas.height);
+      const frame = new VideoFrame(canvas, { timestamp: i * 33333 });
+      encoder.encode(frame, { keyFrame: !i });
+      frame.close();
+    }
+    await encoder.flush();
+  } finally { if (encoder.state !== 'closed') encoder.close(); }
+  if (failure || !description || encoded[0]?.kind !== 'key' || encoded[1]?.kind !== 'delta') throw new Error('AVC fixture failed');
+  return [{ mediaType: 'video/avc', kind: 'description', base64: description }, ...encoded];
+}
 joko.liveScreens.register('list', ({ sessionId }) => {
   owner ??= sessionId;
   return { screens: [
@@ -437,15 +464,45 @@ joko.liveScreens.register('list', ({ sessionId }) => {
     { id: 'desktop', name: 'Not virtual', platform: 'windows', state: 'running', taskIds: [owner] }
   ] };
 });
-joko.liveScreens.register('open', ({ sessionId, screenId, leaseId, control }) => {
+joko.liveScreens.register('open', async ({ sessionId, screenId, leaseId, control, fps, quality }) => {
   if (sessionId !== owner || screenId !== 'phone' || lease) throw new Error('The previous screen must close');
-  lease = { id: leaseId, control };
+  lease = { id: leaseId, control, fps, quality, index: 0, requests: 0 };
+  if (quality === 'hd') lease.frames = await encodedPictures();
   inputCount = 0;
   return { width: 32, height: 24, cornerRadius: 0.1, maxTouches: 2, keyboard: true,
     buttons: [{ id: 'home', label: 'Home', icon: 'home' }] };
 });
-joko.liveScreens.register('frame', ({ leaseId }) => {
+joko.liveScreens.register('control', ({ leaseId, keyframe }) => {
+  if (lease?.id !== leaseId || !keyframe) throw new Error('Wrong key frame request');
+  lease.requests++;
+});
+joko.liveScreens.register('frame', ({ leaseId, fps, quality, keyframe }) => {
   if (lease?.id !== leaseId) throw new Error('Wrong screen lease');
+  if (lease.frames) {
+    if (fps !== 60 || quality !== 'hd' || lease.fps !== fps || lease.quality !== quality) throw new Error('Wrong video settings');
+    const [description, key, delta] = lease.frames;
+    switch (lease.index) {
+      case 0: lease.index++; return description;
+      case 1: lease.index++; return { ...delta, sequence: 0 };
+      case 2:
+        if (!keyframe) throw new Error('Missing key frame request');
+        lease.index++;
+        return { ...key, sequence: 1 };
+      case 3:
+        if (inputCount < 1) return null;
+        lease.index++;
+        return { ...delta, sequence: 2 };
+      case 4:
+        if (inputCount < 2) return null;
+        lease.index++;
+        return { ...delta, sequence: 4 };
+      case 5:
+        if (!keyframe || lease.requests < 3) throw new Error('Missing gap recovery');
+        lease.index++;
+        return { ...key, rotation: 1, sequence: 5 };
+      default: return null;
+    }
+  }
   paint.fillStyle = inputCount ? '#245dad' : '#db7230';
   paint.fillRect(0, 0, canvas.width, canvas.height);
   return { mediaType: 'image/png', base64: canvas.toDataURL('image/png').split(',')[1] };

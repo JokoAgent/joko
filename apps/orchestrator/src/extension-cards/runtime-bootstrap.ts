@@ -1,3 +1,5 @@
+import { LIVE_SCREEN_STREAM } from "./live-screen-stream.js";
+
 // The isolated page receives literal JavaScript, independent of Node/TS loaders.
 export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities) => {
   const target = window;
@@ -9,6 +11,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     return transport(JSON.parse(serialized));
   };
   const handlers = new Map(), listeners = [], calls = new Map(), hooks = new Map(), liveScreens = new Map();
+  const screenStream = capabilities.liveScreens ? (${LIVE_SCREEN_STREAM})() : null;
   const workerRequest = (type, { callId, ...payload } = {}) => request({ type, callId, payload });
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
@@ -19,7 +22,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
       hooks.set(name, handler);
     } }) } : {}),
     ...(capabilities.liveScreens ? { liveScreens: Object.freeze({ register: (name, handler) => {
-      if (!["list", "open", "frame", "input", "close"].includes(name) || typeof handler !== "function" || liveScreens.has(name)) {
+      if (!["list", "open", "frame", "input", "control", "close"].includes(name) || typeof handler !== "function" || liveScreens.has(name)) {
         throw new Error("Invalid live-screen handler.");
       }
       liveScreens.set(name, handler);
@@ -58,11 +61,11 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
   target.__jokoRuntime = {
     async liveScreen({ callId, type, ...input }) {
       const handler = liveScreens.get(type);
-      if (!handler) throw new Error("Live-screen handler unavailable.");
+      if (!handler || !screenStream) throw new Error("Live-screen handler unavailable.");
       const controller = new AbortController();
       calls.set(callId, controller);
       try {
-        const result = await handler({ ...input, signal: controller.signal });
+        const result = await screenStream(type, input, handler, liveScreens.get("control"), controller.signal);
         controller.signal.throwIfAborted();
         const serialized = JSON.stringify(result);
         if (serialized === undefined || serialized.length > 3 * 1024 * 1024) throw new Error("Live-screen response is too large.");
