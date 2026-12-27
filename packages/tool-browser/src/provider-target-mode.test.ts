@@ -134,6 +134,7 @@ async function targetFixture(input: {
   readonly profileDisplayName?: string;
   readonly headlessExecutablePath?: string;
   readonly onLaunch?: (executable?: string) => void;
+  readonly onLaunchArgs?: (args: readonly string[]) => void;
   readonly temporaryPageFocusError?: Error;
   readonly onActivity?: NonNullable<BrowserProviderOptions["onActivity"]>;
 }): Promise<TargetFixture> {
@@ -156,6 +157,7 @@ async function targetFixture(input: {
     uploadRoots: [root],
     launchPersistentContext: async (profileDirectory, options) => {
       input.onLaunch?.(options.executablePath);
+      input.onLaunchArgs?.(options.args ?? []);
       launches.push({ profileDirectory, headless: options.headless ?? false });
       const context = new TargetContext(input.initialPageCount ?? 1, browser);
       contexts.push(context);
@@ -177,7 +179,9 @@ async function targetFixture(input: {
 
 describe("BrowserProvider target modes", () => {
   it("binds macOS handoff to the external generation and blocks explicitly opened or leased pages", async () => {
-    const value = await targetFixture({ targetMode: "external", initialPageCount: 0 });
+    const launches: (readonly string[])[] = [];
+    const value = await targetFixture({ targetMode: "external", initialPageCount: 0,
+      onLaunchArgs: args => launches.push(args) });
     const install = vi.spyOn(macHandoff, "startMacBrowserHandoff").mockResolvedValue(true);
     vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
     try {
@@ -202,6 +206,8 @@ describe("BrowserProvider target modes", () => {
       await value.provider.setTargetMode("sidebar");
       await value.provider.start();
       expect(install).toHaveBeenCalledOnce();
+      expect(launches[0]).toContain("--enable-automation");
+      expect(launches[1]).not.toContain("--enable-automation");
     } finally { vi.unstubAllGlobals(); install.mockRestore(); await value.cleanup(); }
   });
 

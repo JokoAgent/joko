@@ -22,7 +22,7 @@ it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("attaches to the exact Chromium 
     });
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing browser test address");
-    const context = await chromium.launchPersistentContext(profile, { executablePath: executable, headless: true });
+    const context = await chromium.launchPersistentContext(profile, { executablePath: executable, headless: true, args: ["--enable-automation"] });
     try {
       const current = context.pages()[0]!;
       const origin = "http://127.0.0.1:" + address.port;

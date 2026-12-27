@@ -970,7 +970,12 @@ export class BrowserProvider {
         headless: this.#targetMode === "sidebar",
         acceptDownloads: true,
         downloadsPath: this.#options.downloadDirectory,
-        args: [...(this.#options.launchArgs ?? []), ...buildBrowserProxyLaunchArgs(route)]
+        // Chromium permits Browser.getBrowserCommandLine only for an explicitly automated instance.
+        // Never relax the handoff's executable, pipe or profile checks when the launcher omits this flag.
+        args: [...(this.#options.launchArgs ?? []),
+          ...(process.platform === "darwin" && this.#targetMode === "external" && executablePath
+            && !this.#options.launchArgs?.includes("--enable-automation") ? ["--enable-automation"] : []),
+          ...buildBrowserProxyLaunchArgs(route)]
       });
     } catch (error) {
       preparedSnapshot?.discard?.();
