@@ -40,6 +40,7 @@ const INSTALL_HARD_TIMEOUT_MS = 30 * 60_000;
 const POST_INSTALL_STATUS_ATTEMPTS = 4;
 const POST_INSTALL_STATUS_INTERVAL_MS = 2_000;
 const WINDOWS_INSTALL_IDLE_TIMEOUT_MS = INSTALL_HARD_TIMEOUT_MS;
+const WINDOWS_INSTALL_DESCENDANT_LIMIT = 16;
 const PERMISSION_GRANT_SETTLE_MS = 750;
 const PERMISSION_GRANT_REUSE_MS = 15_000;
 const MAC_PERMISSION_SETTINGS = Object.freeze({
@@ -131,6 +132,7 @@ export interface ComputerExplicitActionResult {
 interface ComputerExplicitRunOptions extends ComputerExplicitActionOptions {
   readonly idleTimeoutMs?: number;
   readonly activityPollMs?: number;
+  readonly maximumDescendantProcesses?: number;
   readonly sampleProcessActivity?: (
     processId: number,
     signal: AbortSignal
@@ -182,6 +184,7 @@ export class ComputerRuntimeActionError extends Error {
       | "unsupported_platform"
       | "not_installed"
       | "install_failed"
+      | "install_process_limit"
       | "permission_grant_failed"
       | "permission_settings_failed"
       | "no_verified_update"
@@ -424,6 +427,7 @@ export class ComputerRuntime {
         timeoutMs: options.timeoutMs ?? INSTALL_HARD_TIMEOUT_MS,
         idleTimeoutMs: this.#platform === "win32" ? WINDOWS_INSTALL_IDLE_TIMEOUT_MS : INSTALL_IDLE_TIMEOUT_MS,
         activityPollMs: this.#platform === "win32" ? 2_000 : 1_000,
+        ...(this.#platform === "win32" ? { maximumDescendantProcesses: WINDOWS_INSTALL_DESCENDANT_LIMIT } : {}),
         sampleProcessActivity: (processId, signal) => activity.sample(processId, signal),
         onProcessActivity: (sample) => {
           if (sample.phase === undefined) return;
@@ -437,7 +441,9 @@ export class ComputerRuntime {
       });
     } catch (error) {
       if (isAbortError(error)) throw error;
-      if (error instanceof ComputerProcessError) throw new ComputerRuntimeActionError("install_failed", error.result);
+      if (error instanceof ComputerProcessError) {
+        throw new ComputerRuntimeActionError(error.kind === "descendant_limit" ? "install_process_limit" : "install_failed", error.result);
+      }
       throw error;
     }
     if (result.exitCode !== 0) throw new ComputerRuntimeActionError("install_failed", result);
@@ -812,6 +818,7 @@ export class ComputerRuntime {
       maximumStderrBytes: 256 * 1024,
       ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
       ...(options.activityPollMs === undefined ? {} : { activityPollMs: options.activityPollMs }),
+      ...(options.maximumDescendantProcesses === undefined ? {} : { maximumDescendantProcesses: options.maximumDescendantProcesses }),
       ...(options.sampleProcessActivity === undefined ? {} : { sampleProcessActivity: options.sampleProcessActivity }),
       ...(options.onProcessActivity === undefined ? {} : { onProcessActivity: options.onProcessActivity }),
       ...(options.killProcessTree === undefined ? {} : { killProcessTree: options.killProcessTree }),
@@ -1499,6 +1506,7 @@ function abortableDelay(milliseconds: number, signal: AbortSignal | undefined): 
 function actionErrorMessage(code: ComputerRuntimeActionError["code"]): string {
   if (code === "unsupported_platform") return "Computer automation is unavailable on this platform.";
   if (code === "not_installed") return "Computer automation runtime is not installed.";
+  if (code === "install_process_limit") return "The Windows installer stopped because it created too many child processes.";
   if (code === "install_failed") return "Computer automation runtime installation failed.";
   if (code === "permission_grant_failed") return "Computer automation permission grant failed.";
   if (code === "permission_settings_failed") return "Computer system permission settings could not be opened.";

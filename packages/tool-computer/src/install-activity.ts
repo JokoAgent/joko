@@ -47,8 +47,11 @@ export class ComputerInstallActivitySampler {
   }
 
   async sample(rootPid: number, signal: AbortSignal): Promise<ComputerProcessActivitySample | undefined> {
-    const rows = await this.#readProcesses(rootPid, signal);
+    const processes = await this.#readProcesses(rootPid, signal);
     signal.throwIfAborted();
+    const descendants = this.#platform === "win32" && processes.some(row => row.pid === rootPid)
+      ? descendantProcessIds(processes, rootPid) : undefined;
+    const rows = this.#platform === "win32" ? processes.filter(row => descendants?.has(row.pid)) : processes;
     const commandPaths = rows
       .map((row) => extractInstallDownloadPath(row.command))
       .filter((value): value is string => value !== undefined);
@@ -81,6 +84,7 @@ export class ComputerInstallActivitySampler {
     if (fingerprint === "" && phase === undefined) return undefined;
     return {
       fingerprint,
+      ...(descendants === undefined ? {} : { descendantCount: descendants.size - 1 }),
       ...(phase === undefined ? {} : { phase }),
       ...(phase !== "downloading"
         ? {}
@@ -160,7 +164,7 @@ async function readInstallProcesses(
       "-Command",
       script
     ], 5_000, signal);
-    return windowsProcessTree(output, rootPid);
+    return windowsProcesses(output);
   }
   const output = await captureCommand("ps", [
     "-ax",
@@ -191,7 +195,7 @@ function posixProcessTree(output: string, rootPid: number): readonly ProcessActi
   return rows.filter((row) => row.processGroup === rootPid || descendants.has(row.pid));
 }
 
-function windowsProcessTree(output: string, rootPid: number): readonly ProcessActivityRow[] {
+function windowsProcesses(output: string): readonly ProcessActivityRow[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(output.trim());
@@ -212,8 +216,7 @@ function windowsProcessTree(output: string, rootPid: number): readonly ProcessAc
       command: typeof value["CommandLine"] === "string" ? value["CommandLine"] : ""
     });
   }
-  const descendants = descendantProcessIds(rows, rootPid);
-  return rows.filter((row) => descendants.has(row.pid));
+  return rows;
 }
 
 function descendantProcessIds(rows: readonly ProcessActivityRow[], rootPid: number): ReadonlySet<number> {

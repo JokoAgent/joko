@@ -21,12 +21,14 @@ export interface ComputerCommandRequest {
   ) => Promise<ComputerProcessActivitySample | undefined>;
   readonly onProcessActivity?: (sample: ComputerProcessActivitySample) => void;
   readonly killProcessTree?: boolean;
+  readonly maximumDescendantProcesses?: number;
   /** A system Win32 probe has no dependency on installed tools or user modules. */
   readonly systemPowerShellOnly?: true;
 }
 
 export interface ComputerProcessActivitySample {
   readonly fingerprint: string;
+  readonly descendantCount?: number;
   readonly phase?: "downloading" | "installing";
   readonly downloadedBytes?: number | null;
   readonly totalBytes?: number | null;
@@ -61,14 +63,16 @@ export interface BoundedCommandRunnerOptions {
 
 export class ComputerProcessError extends Error {
   constructor(
-    readonly kind: "spawn" | "timeout" | "idle_timeout",
+    readonly kind: "spawn" | "timeout" | "idle_timeout" | "descendant_limit",
     readonly result: ComputerCommandResult
   ) {
     super(kind === "spawn"
       ? "Computer runtime command could not start."
       : kind === "idle_timeout"
         ? "Computer runtime command stopped making progress."
-        : "Computer runtime command timed out.");
+        : kind === "descendant_limit"
+          ? "Computer runtime command exceeded its descendant process limit."
+          : "Computer runtime command timed out.");
     this.name = "ComputerProcessError";
   }
 }
@@ -131,6 +135,7 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
       }
 
       let settled = false;
+      let exited = false;
       let idleTimer: NodeJS.Timeout | undefined;
       let activityTimer: NodeJS.Timeout | undefined;
       let lastActivityAt = Date.now();
@@ -151,7 +156,7 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
       };
       const stop = (): void => {
         if (request.killProcessTree === true) {
-          stopComputerProcessTree(child, this.#platform);
+          if (this.#platform !== "win32" || !exited) stopComputerProcessTree(child, this.#platform, this.#spawn);
           return;
         }
         try {
@@ -187,7 +192,7 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
       };
       const pollActivity = (): void => {
         if (
-          settled
+          settled || exited
           || child.pid === undefined
           || request.sampleProcessActivity === undefined
           || request.activityPollMs === undefined
@@ -195,7 +200,15 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
         activityTimer = setTimeout(() => {
           void request.sampleProcessActivity!(child.pid!, activityAbort.signal)
             .then((sample) => {
-              if (settled || sample === undefined) return;
+              if (settled || exited || sample === undefined) return;
+              if (request.maximumDescendantProcesses !== undefined && sample.descendantCount !== undefined
+                && sample.descendantCount > request.maximumDescendantProcesses) {
+                finish(() => {
+                  stop();
+                  reject(new ComputerProcessError("descendant_limit", commandResult(stdout, stderr, null, null)));
+                });
+                return;
+              }
               if (sample.fingerprint !== lastActivityFingerprint) {
                 lastActivityFingerprint = sample.fingerprint;
                 markActivity();
@@ -222,6 +235,12 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
         } catch {
           // Observability callbacks must not change process lifecycle semantics.
         }
+      });
+      // Exit can precede stdio close. Never target a recycled Windows PID from an outstanding sample.
+      child.once("exit", () => {
+        exited = true;
+        activityAbort.abort();
+        if (activityTimer !== undefined) clearTimeout(activityTimer);
       });
       child.once("error", () => finish(() => {
         reject(new ComputerProcessError("spawn", commandResult(stdout, stderr, null, null)));
@@ -343,6 +362,11 @@ function validateCommandRequest(request: ComputerCommandRequest): void {
       throw new TypeError("Computer runtime activity polling requires a sampler.");
     }
   }
+  if (request.maximumDescendantProcesses !== undefined
+    && (!Number.isSafeInteger(request.maximumDescendantProcesses) || request.maximumDescendantProcesses < 0
+      || request.killProcessTree !== true || request.activityPollMs === undefined)) {
+    throw new RangeError("A descendant process limit requires tree cleanup and activity polling.");
+  }
   safeComputerExtraEnvironment(request.extraEnvironment);
 }
 
@@ -376,7 +400,7 @@ function validComputerExtraEnvironmentEntry(key: string, value: string): boolean
   }
 }
 
-function stopComputerProcessTree(child: ChildProcess, platform: NodeJS.Platform): void {
+function stopComputerProcessTree(child: ChildProcess, platform: NodeJS.Platform, spawn: ComputerSpawn): void {
   const pid = child.pid;
   const stopDirectChild = (): void => {
     try {
@@ -391,7 +415,7 @@ function stopComputerProcessTree(child: ChildProcess, platform: NodeJS.Platform)
   }
   if (platform === "win32") {
     try {
-      const killer = nodeSpawn("taskkill.exe", ["/pid", String(pid), "/T", "/F"], {
+      const killer = spawn("taskkill.exe", ["/pid", String(pid), "/T", "/F"], {
         stdio: "ignore",
         shell: false,
         windowsHide: true

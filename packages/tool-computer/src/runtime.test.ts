@@ -461,6 +461,17 @@ describe("ComputerRuntime explicit actions", () => {
     }));
   });
 
+  it("reports a stopped Windows installer without exposing its process output in the public reason", async () => {
+    const runner = queuedRunner([new ComputerProcessError("descendant_limit", result("untrusted-output", "private-path", null))]);
+    const runtime = new ComputerRuntime({ platform: "win32", runner,
+      installPlan: () => ({ command: "installer.exe", arguments: [] }) });
+    await expect(runtime.install()).rejects.toMatchObject({
+      code: "install_process_limit",
+      message: "The Windows installer stopped because it created too many child processes."
+    });
+    expect(runner.run).toHaveBeenCalledOnce();
+  });
+
   it("returns a typed failure with bounded command output metadata", async () => {
     const failure = result("partial", "failed", 9, true, true);
     const runner = queuedRunner([failure]);
@@ -482,6 +493,7 @@ describe("ComputerRuntime explicit actions", () => {
       timeoutMs: 30 * 60_000,
       idleTimeoutMs: 30 * 60_000,
       activityPollMs: 2_000,
+      maximumDescendantProcesses: 16,
       killProcessTree: true
     }));
   });

@@ -133,6 +133,64 @@ describe("BoundedCommandRunner", () => {
     }
   });
 
+  it("terminates only the original Windows installer tree after more than 16 descendants despite progress", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = new FakeChild();
+      const terminate = new FakeChild();
+      const spawn = vi.fn<ComputerSpawn>((command) => {
+        if (command === "installer") return child as unknown as ChildProcess;
+        queueMicrotask(() => terminate.emit("close", 0, null));
+        return terminate as unknown as ChildProcess;
+      });
+      const runner = new BoundedCommandRunner({ platform: "win32", spawn });
+      let descendants = 15;
+      const sample = vi.fn(async () => ({ fingerprint: String(++descendants), descendantCount: descendants }));
+      const progress = vi.fn();
+      const pending = runner.run({ command: "installer", timeoutMs: 5_000, idleTimeoutMs: 2_000, activityPollMs: 100,
+        sampleProcessActivity: sample, onProcessActivity: progress, killProcessTree: true, maximumDescendantProcesses: 16 });
+      const result = pending.catch(error => error);
+      child.emit("spawn");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(progress).toHaveBeenCalledWith({ fingerprint: "16", descendantCount: 16 });
+      child.stdout.write("progress");
+      await vi.advanceTimersByTimeAsync(100);
+      child.emit("close", 0, null);
+      expect(await result).toMatchObject({ kind: "descendant_limit", result: { stdout: "progress" } });
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn).toHaveBeenLastCalledWith("taskkill.exe", ["/pid", String(child.pid), "/T", "/F"],
+        expect.objectContaining({ shell: false, windowsHide: true }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(progress).toHaveBeenCalledOnce();
+      expect(sample).toHaveBeenCalledTimes(2);
+      expect(child.killed).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("ignores an overdue descendant sample after its Windows installer exits", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = new FakeChild();
+      const spawn = vi.fn<ComputerSpawn>(() => child as unknown as ChildProcess);
+      const runner = new BoundedCommandRunner({ platform: "win32", spawn });
+      let deliver!: () => void;
+      const pending = runner.run({ command: "installer", timeoutMs: 5_000, activityPollMs: 100,
+        sampleProcessActivity: () => new Promise(resolve => {
+          deliver = () => resolve({ fingerprint: "late", descendantCount: 17 });
+        }), killProcessTree: true, maximumDescendantProcesses: 16 });
+      child.emit("spawn");
+      await vi.advanceTimersByTimeAsync(100);
+      child.emit("exit", 0, null);
+      deliver();
+      await vi.advanceTimersByTimeAsync(100);
+      child.emit("close", 0, null);
+      await expect(pending).resolves.toMatchObject({ exitCode: 0 });
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(child.killed).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("treats changing process-tree or file fingerprints as installer activity", async () => {
     vi.useFakeTimers();
     try {
@@ -251,6 +309,8 @@ class FakeChild extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly pid = 4242;
   killed = false;
+
+  unref(): void {}
 
   kill(): boolean {
     this.killed = true;
