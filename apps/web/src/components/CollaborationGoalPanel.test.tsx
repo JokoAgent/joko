@@ -703,6 +703,36 @@ describe("CollaborationGoalPanel", () => {
     expect(field("controls.effort").value).toBe("");
   });
 
+  it.each(["default", "withdrawn"] as const)("never substitutes the first model for an inherited ACP %s selection", async modelId => {
+    const backendId = "plugin-acp-" + "a".repeat(32);
+    const original = workerModel({ backendId, providerId: backendId, modelId, routingEnabled: false });
+    const allowed = workerModel({ backendId, providerId: backendId, modelId: "approved" });
+    const view = controller({ state: { snapshot: { ...emptySnapshot(), targets: [{ ...target(), backendId }] } } as unknown as AppController["state"] });
+    const lead = session({ backendId, model: original, effort: "high" });
+    await render(panel(view, "owner-" + modelId, undefined, lead, true, [allowed, original]));
+    const { form, model } = await fillWorkerDraft();
+    expect(model.value).toBe(backendId + "\u0000" + modelId);
+    expect(button("collaboration.addWorker", form).disabled).toBe(true);
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).not.toHaveBeenCalled();
+    await act(async () => { changeSelect(model, backendId + "\u0000approved"); });
+    await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
+    expect(view.createCollaborationWorker).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      targetId: "target-one", providerId: backendId, modelId: "approved"
+    }), expect.any(AbortSignal));
+  });
+
+  it("keeps local plugin projects out of an SSH Lead's Worker picker", async () => {
+    const remoteWorkspace = { kind: "ssh" as const, hostId: "ssh", hostTargetId: "target-one", workspaceRoot: "/src" };
+    const view = controller({ state: { snapshot: { ...emptySnapshot(), targets: [
+      { ...target(), remoteWorkspace }, { ...target(), id: "local-plugin", backendId: "plugin-acp-" + "a".repeat(32) }
+    ] } } as unknown as AppController["state"] });
+    await render(panel(view, "owner-ssh", undefined, session({ remoteWorkspace }), true, [workerModel()]));
+    const { form } = await fillWorkerDraft();
+    expect(form.querySelector('option[value="local-plugin"]')).toBeNull();
+    expect(form.querySelector('option[value="target-one"]')).not.toBeNull();
+  });
+
   it("keeps a withdrawn Lead project out of Worker admission until an explicit trusted replacement", async () => {
     const view = controller({ state: { snapshot: { ...emptySnapshot(), targets: [
       { ...target(), trusted: false }, { ...target(), id: "replacement" }

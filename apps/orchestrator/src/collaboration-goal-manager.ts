@@ -548,6 +548,15 @@ export class CollaborationGoalManager {
       if (goal.leadSessionId !== input.callerLeadSessionId || lead.binding.generation !== goal.sessionGeneration) {
         throw new AuthorizationError("The worker must be created by the current Goal lead.");
       }
+      const assertWorkerHost = () => {
+        const project = this.#store.getTarget(input.route.targetId).descriptor;
+        const ssh = lead.remoteWorkspace?.kind === "ssh" || this.#store.getTarget(lead.targetId).descriptor.remoteWorkspace?.kind === "ssh"
+          || project.remoteWorkspace?.kind === "ssh";
+        if (ssh && (input.partner || input.taskModelGroupId || this.#store.getBackend(project.backendId).descriptor.adapterKind === "plugin-acp")) {
+          throw new AuthorizationError("An SSH Worker cannot use a local plugin, Partner or model group.");
+        }
+      };
+      assertWorkerHost();
       const capturePartner = () => input.partner && this.#capturePartner(input.partner, lead.id, target.descriptor.id);
       const partner = capturePartner();
       const usePartnerModel = partner && input.taskModelGroupId === undefined
@@ -583,6 +592,7 @@ export class CollaborationGoalManager {
             assertCurrent();
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
             assertWorkerPermission();
+            assertWorkerHost();
             const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
             const currentPartner = capturePartner();
             if (currentPartner) store.setSetting("service", workerId, COLLABORATION_PARTNER_KEY, partnerSnapshot(currentPartner));

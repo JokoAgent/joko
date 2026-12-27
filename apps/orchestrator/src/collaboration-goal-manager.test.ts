@@ -452,6 +452,26 @@ describe("CollaborationGoalManager", () => {
     expect(b.host.isSessionActive(worker.sessionId)).toBe(false);
   });
 
+  it("blocks plugin and model group Worker routes for an SSH Lead before claiming a creation", async () => {
+    const { manager, store, leadSessionId, leadGeneration } = await createFixture();
+    const { goal } = manager.createGoal({ operationId: "ssh-goal", leadSessionId, expectedSessionGeneration: leadGeneration,
+      title: "SSH", objective: "Keep SSH execution on the selected runtime." });
+    const original = store.getTarget(goal.targetId);
+    const engine = "plugin-acp-" + "a".repeat(32);
+    const backend = store.getBackend(original.descriptor.backendId).descriptor;
+    store.upsertBackend({ ...backend, id: engine, adapterKind: "plugin-acp" });
+    store.upsertTarget({ ...original.descriptor, id: "plugin-project", backendId: engine }, original.metadata);
+    store.upsertTarget({ ...original.descriptor, remoteWorkspace: { kind: "ssh", hostTargetId: goal.targetId,
+      hostId: "ssh-lead", workspaceRoot: "/project" } }, original.metadata);
+    const draft = workerInput(goal.id, goal.revision, leadSessionId, {
+      operationId: "ssh-plugin", label: "Reviewer", role: "review", assignment: ""
+    });
+    await expect(manager.createWorker({ ...draft, route: { ...draft.route, targetId: "plugin-project" } })).rejects.toThrow("SSH");
+    await expect(manager.createWorker({ ...draft, operationId: "ssh-group", taskModelGroupId: "group" })).rejects.toThrow("SSH");
+    expect(store.findCollaborationWorkerByCreateOperation("ssh-plugin")).toBeUndefined();
+    expect(store.findCollaborationWorkerByCreateOperation("ssh-group")).toBeUndefined();
+  });
+
   it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {
     const { manager, store, leadSessionId, leadGeneration } = await createFixture();
     const { goal } = manager.createGoal({ operationId: "catalog-goal", leadSessionId, expectedSessionGeneration: leadGeneration,

@@ -1,7 +1,7 @@
 import { randomUuid } from "../web-crypto.js";
 import { advertisedPermissionModes } from "./backend-control-capabilities.js";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
+import { ErrorInfoSchema, isPluginAcpBackend, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
 import {
   Archive,
   Bot,
@@ -126,7 +126,10 @@ export function CollaborationGoalPanel({
   const [actionError, setActionError] = useState<string>();
   const [actionNotice, setActionNotice] = useState<string>();
   const [goalDraft, setGoalDraft] = useState<GoalDraft>(EMPTY_GOAL_DRAFT);
-  const targets = controller.state.snapshot.targets.filter((candidate) => candidate.trusted && !candidate.archived);
+  const sshLead = session.remoteWorkspace?.kind === "ssh"
+    || controller.state.snapshot.targets.find(target => target.id === session.targetId)?.remoteWorkspace?.kind === "ssh";
+  const targets = controller.state.snapshot.targets.filter(candidate => candidate.trusted && !candidate.archived
+    && (!(sshLead || candidate.remoteWorkspace?.kind === "ssh") || !isPluginAcpBackend(candidate.backendId)));
   const picker = useModelPickerOwnerPreferences(modelPreferenceOwnerId(controller.state.activeProfile?.serverId));
   const workerModels = useMemo(() => models.filter(isRoutableConversationModel), [models]);
   const visibleModel = (model: ModelView) => isModelVisible(picker, model.backendId, model.providerId, model.modelId, model.defaultVisible);
@@ -382,7 +385,7 @@ export function CollaborationGoalPanel({
   const validPermission = permissions.includes(workerDraft.permissionMode);
   const draftModels = workerModels.filter((candidate) => candidate.backendId === draftTarget?.backendId);
   const draftModel = modelForKey(draftModels, workerDraft.modelKey);
-  const localProject = draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
+  const localProject = !sshLead && draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
   const canSelectGroup = localProject && draftTarget.trusted && controller.state.snapshot.settings?.workerModelGroupsAvailable === true;
   const partners = roster?.owner === ownerKey && !collaborationReadOnly ? roster.partners : [];
   const partnerPicker = (label: string, value: CollaborationPartnerView | undefined, change: (partner?: CollaborationPartnerView) => void) =>
@@ -402,10 +405,12 @@ export function CollaborationGoalPanel({
 
   const missingModel = workerDraft.modelKey !== "" && !draftModel;
   const needsSource = !draftModel && !workerDraft.taskModelGroupId && !workerDraft.partner
-    && models.some(candidate => candidate.backendId === draftTarget?.backendId) && !draftModels.some(visibleModel);
+    && (!!draftTarget && isPluginAcpBackend(draftTarget.backendId)
+      || models.some(candidate => candidate.backendId === draftTarget?.backendId) && !draftModels.some(visibleModel));
   const missingEffort = workerDraft.effort !== "" && !draftModel?.efforts.includes(workerDraft.effort);
   const validWorkerDraft = draftTarget !== undefined && validPermission && speedSupported
-    && !missingModel && !needsSource && !missingEffort && (!workerDraft.taskModelGroupId || canSelectGroup);
+    && !missingModel && !needsSource && !missingEffort && (!workerDraft.taskModelGroupId || canSelectGroup)
+    && (!workerDraft.partner || localProject);
 
   const createGoal = (event: FormEvent): void => {
     event.preventDefault();
@@ -883,14 +888,18 @@ function initialWorkerDraft(
   const availableModels = models.filter(candidate => candidate.backendId === backendId);
   const canUseGroup = Boolean(saved?.taskModelGroupId && workerModelGroupsAvailable && target?.trusted && target.remoteWorkspace === undefined && session.remoteWorkspace === undefined);
   const savedKey = !canUseGroup && (!saved?.modelBackendId || saved.modelBackendId === backendId) ? saved?.modelKey : undefined;
-  const leadModel = session.model && session.backendId === backendId ? modelForKey(availableModels, modelKey(session.model)) : undefined;
+  const leadKey = session.model && session.backendId === backendId ? modelKey(session.model) : undefined;
+  const leadModel = leadKey ? modelForKey(availableModels, leadKey) : undefined;
+  // A restricted plugin default or a withdrawn engine model is still the
+  // Lead's selection. Do not silently dispatch a different concrete model.
+  const inheritedKey = isPluginAcpBackend(backendId) ? leadKey : undefined;
   const initialModel = leadModel ?? availableModels.find(visibleModel);
   // A remembered selection belongs to its original Provider, even if the
   // catalog is still loading. Reconnect it only when that exact route returns.
-  const key = canUseGroup ? "" : savedKey ?? (initialModel ? modelKey(initialModel) : "");
+  const key = canUseGroup ? "" : savedKey ?? inheritedKey ?? (initialModel ? modelKey(initialModel) : "");
   const chosenModel = modelForKey(availableModels, key);
-  const requestedEffort = savedKey ? saved?.effort : leadModel ? session.effort : undefined;
-  const effort = requestedEffort && (!chosenModel || chosenModel.efforts.includes(requestedEffort)) ? requestedEffort : "";
+  const requestedEffort = canUseGroup ? undefined : savedKey ? saved?.effort : leadModel || inheritedKey ? session.effort : undefined;
+  const effort = requestedEffort && (isPluginAcpBackend(backendId) || !chosenModel || chosenModel.efforts.includes(requestedEffort)) ? requestedEffort : "";
   const fastMode = resolveSavedFastMode(savedKey ? saved?.fastMode : leadModel ? session.fastMode : false, chosenModel);
   const preferredPermission = saved?.permissionMode ?? defaultWorkerPermissionMode ?? "ask";
   const permissionMode = workerPermissions(backend).includes(preferredPermission) ? preferredPermission : "ask";
