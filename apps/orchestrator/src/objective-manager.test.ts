@@ -4,10 +4,12 @@ import { join } from "node:path";
 
 import { publicNativeTurnError } from "@joko/adapter-codex";
 import type { PublicError, PromptInput, UsageSnapshot } from "@joko/core";
-import { OperationalStore, type OperationExecution } from "@joko/store";
+import { OperationalStore, TaskShareStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ObjectiveManager } from "./objective-manager.js";
+import { createSleepWorkGate, type SleepState, type SleepWorkHeld } from "./sleep-aware.js";
+import { sessionBindingKey } from "./paired-worker-binding.js";
 import { providerRateLimitSettingKey } from "./provider-rate-limit.js";
 import type { EnqueueResult, SessionHost } from "./session-host.js";
 import { mkdtempSync } from "./test-paths.js";
@@ -20,6 +22,83 @@ afterEach(async () => {
 });
 
 describe("ObjectiveManager", () => {
+  it("holds only enforced local work and excludes paired workers, remote workspaces and shared input authors", () => {
+    const { store, sessionId } = createFixture();
+    for (const mode of ["off", "shadow"] as const) {
+      expect(createSleepWorkGate({ mode, getState: () => "asleep" }, store)(sessionId)).toBe(false);
+    }
+    let state: SleepState = "awake";
+    const held = createSleepWorkGate({ mode: "enforce", getState: () => state }, store);
+    expect(held(sessionId)).toBe(false);
+    state = "asleep";
+    expect(held(sessionId)).toBe(true);
+    state = "waking";
+    new TaskShareStore(store).recordAuthor("guest-input", { sessionId, shareId: "share-1", shareGeneration: 1,
+      memberId: "member-1", memberGeneration: 1, displayName: "Guest" });
+    expect(held(sessionId, "guest-input")).toBe(false);
+    expect(held(sessionId, "own-input")).toBe(true);
+    const local = store.getSession(sessionId);
+    vi.spyOn(store, "findSession").mockReturnValueOnce({ ...local, descriptor: { ...local.descriptor,
+      remoteWorkspace: { hostId: "host" } as NonNullable<typeof local.descriptor.remoteWorkspace> } });
+    expect(held(sessionId)).toBe(false);
+    store.setSetting("service", sessionId, sessionBindingKey, "paired-worker");
+    expect(held(sessionId)).toBe(false);
+  });
+
+  it.each(["NETWORK_ERROR", "UPSTREAM_OVERLOADED"])("preserves the original local Objective allowance across sleep-interrupted %s and restart", async code => {
+    vi.useFakeTimers();
+    let held = true;
+    const value = createFixture({ sleepWorkHeld: () => held });
+    await value.manager.set({ ...setInput("sleep-first", value), maximumTurns: 1 });
+    const first = value.host.admissions[0]!;
+    expect(first).toBeDefined();
+    failRun(value.store, first, { ...overloadError(), code });
+    const settled = value.manager.onRunSettled({ sessionId: value.sessionId, runId: first.runId, outcome: "failed" });
+    held = false;
+    await settled;
+    const paused = value.store.getObjective(value.sessionId);
+    expect(paused).toMatchObject({ status: "usage_limited", turnsUsed: 0, dispatchRejections: 0,
+      lastReason: "provider connection interrupted during desktop sleep" });
+    held = true;
+    await value.manager.close();
+    const restarted = new ObjectiveManager({ store: value.store, sessionHost: value.host, sleepWorkHeld: () => held });
+    value.managers.push(restarted);
+    await restarted.initialize();
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(value.host.admissions).toHaveLength(1);
+    expect(value.store.getObjective(value.sessionId).revision).toBe(paused.revision);
+    held = false;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(value.host.admissions).toHaveLength(2);
+    const second = value.host.admissions[1]!;
+    expect(second.runId).not.toBe(first.runId);
+    expect(value.store.getObjective(value.sessionId)).toMatchObject({ status: "active", pendingRunId: second.runId, turnsUsed: 0 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(value.host.admissions).toHaveLength(2);
+  });
+
+  it.each(["wake", "pause", "close"] as const)("rechecks the active Objective owner after a held continuation and %s", async action => {
+    vi.useFakeTimers();
+    let held = false;
+    const value = createFixture({ sleepWorkHeld: () => held });
+    await value.manager.set(setInput("auto-first", value));
+    const pending = value.host.admissions[0]!;
+    makeRunning(value.store, pending);
+    settleRun(value.store, pending, "completed", verdict("continue", "More steps"));
+    held = true;
+    await value.manager.onRunSettled({ sessionId: value.sessionId, runId: pending.runId, outcome: "completed" });
+    await vi.advanceTimersByTimeAsync(4_500);
+    const still = value.store.getObjective(value.sessionId);
+    expect(still).toMatchObject({ status: "active", turnsUsed: 1, dispatchRejections: 0 });
+    expect(value.host.admissions).toHaveLength(1);
+    if (action === "pause") await value.manager.pause({ operationId: "hold-stop", sessionId: value.sessionId,
+      expectedOwnerGeneration: still.ownerGeneration, expectedRevision: still.revision });
+    if (action === "close") await value.manager.close();
+    held = false;
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(value.host.admissions).toHaveLength(action === "wake" ? 2 : 1);
+  });
+
   it("resumes only the existing quota wait after its account is freshly proven restored", async () => {
     const fixture = createFixture(), original = fixture.store.putObjective({ sessionId: fixture.sessionId, text: "Continue the existing work" });
     fixture.store.updateObjective({ sessionId: fixture.sessionId, expectedRevision: original.revision, expectedOwnerGeneration: original.ownerGeneration,
@@ -676,6 +755,7 @@ describe("ObjectiveManager", () => {
 });
 
 interface FixtureOptions {
+  readonly sleepWorkHeld?: SleepWorkHeld;
   readonly now?: () => number;
   readonly adapterKind?: string;
 }
@@ -723,7 +803,8 @@ function createFixture(options: FixtureOptions = {}) {
     updatedAt: options.now?.() ?? Date.now()
   });
   const host = new FakeObjectiveHost(store);
-  const manager = new ObjectiveManager({ store, sessionHost: host, ...(options.now === undefined ? {} : { now: options.now }) });
+  const manager = new ObjectiveManager({ store, sessionHost: host, sleepWorkHeld: options.sleepWorkHeld,
+    ...(options.now === undefined ? {} : { now: options.now }) });
   const managers = [manager];
   cleanups.push(async () => {
     for (const current of [...managers].reverse()) await current.close().catch(() => undefined);

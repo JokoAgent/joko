@@ -712,6 +712,8 @@ export function managedOrchestratorEnvironment(source: NodeJS.ProcessEnv): NodeJ
     const value = boundedManagedAbsolutePath(source[name]);
     if (value !== undefined) environment[name] = value;
   }
+  const sleepMode = source["JOKO_SLEEP_AWARE_MODE"];
+  if (sleepMode === "enforce" || sleepMode === "off") environment["JOKO_SLEEP_AWARE_MODE"] = sleepMode;
   const codexProfile = boundedManagedText(source["CODEX_PROFILE"], 256);
   if (codexProfile !== undefined) environment["CODEX_PROFILE"] = codexProfile;
   const adbServerPort = source["ANDROID_ADB_SERVER_PORT"];

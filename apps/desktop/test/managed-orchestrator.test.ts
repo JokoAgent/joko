@@ -516,6 +516,15 @@ describe("managed local Orchestrator", () => {
     expect(readCrossServerKey).not.toHaveBeenCalled();
   });
 
+  it("forwards only explicit bounded Desktop sleep mode overrides to the managed host", () => {
+    for (const mode of ["off", "enforce"]) {
+      expect(managedOrchestratorEnvironment({ JOKO_SLEEP_AWARE_MODE: mode })).toEqual({ JOKO_SLEEP_AWARE_MODE: mode });
+    }
+    for (const mode of ["shadow", "Enforce", "enforce\n", "enforce --trace-warnings", ""]) {
+      expect(managedOrchestratorEnvironment({ JOKO_SLEEP_AWARE_MODE: mode })).toEqual({});
+    }
+  });
+
   it("allowlists child environment values instead of inheriting tokens or Node injection", () => {
     const snapshot = encodeManagedOutboundProxySnapshot({
       "android-platform-tools-linux": "http://proxy.example:8080"

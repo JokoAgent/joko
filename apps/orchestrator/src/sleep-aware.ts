@@ -7,8 +7,11 @@ import {
   type SleepAwareDeps,
   type SleepState
 } from "@joko/contracts/desktop-sleep";
+import { TaskShareStore, type OperationalStore } from "@joko/store";
+import { sessionBindingKey } from "./paired-worker-binding.js";
 
 export {
+  resolveSleepAwareMode,
   SLEEP_WAKE_STABLE_MS,
   type ObserveSleepDecision,
   type SleepDecision,
@@ -21,6 +24,22 @@ export interface HostWakeRecovery extends DesktopWakeRecovery {
 }
 
 export type ReadHostWake = () => HostWakeRecovery | undefined;
+
+export type SleepWorkHeld = (sessionId: string, operationId?: string) => boolean;
+
+/** Only this Mac's work follows its power state. A remote task may still be making progress. */
+export function createSleepWorkGate(sleep: Pick<SleepAwareController, "mode" | "getState">,
+  store: OperationalStore): SleepWorkHeld {
+  return (sessionId, operationId) => {
+    if (sleep.mode !== "enforce" || sleep.getState() === "awake") return false;
+    const session = store.findSession(sessionId)?.descriptor;
+    if (!session || session.remoteWorkspace || session.worktree?.remote
+      || store.findSetting("service", sessionId, sessionBindingKey)) return false;
+    const target = store.findTarget(session.targetId)?.descriptor;
+    if (!target || target.remoteWorkspace) return false;
+    return !operationId || new TaskShareStore(store).getAuthorForOperation(operationId) === undefined;
+  };
+}
 
 /** Admit one delayed timer at a time. Newly due work keeps its normal scheduling semantics. */
 export function createSchedulerWakeGate(read: ReadHostWake) {

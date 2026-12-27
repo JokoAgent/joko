@@ -25,6 +25,7 @@ import {
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
 import type { EnqueueResult, SessionHost } from "./session-host.js";
+import type { SleepWorkHeld } from "./sleep-aware.js";
 import { DEFAULT_GOAL_SETTINGS, type GoalSettings } from "./runtime-governance-settings.js";
 
 const EVENT_PAGE_SIZE = 1_000;
@@ -34,6 +35,9 @@ const DISPATCH_REJECTION_MAX_DELAY_MS = 4_000;
 const OVERLOAD_RESUME_DELAY_MS = 60_000;
 const OVERLOAD_MAXIMUM = 3;
 const OVERLOAD_WAIT_REASON = "upstream capacity is temporarily unavailable";
+const SLEEP_WAIT_REASON = "provider connection interrupted during desktop sleep";
+const SLEEP_RECHECK_MS = 1_500;
+const SLEEP_RECOVERY_BACKOFF_MS = 15_000;
 const DEFAULT_NO_PROGRESS_TURN_LIMIT = 3;
 // Match the persisted Objective counters and keep numbered turn receipts unique.
 const MAXIMUM_STORED_TURNS = 10_000;
@@ -45,6 +49,7 @@ type ObjectiveSessionHost = Pick<
 >;
 
 export interface ObjectiveManagerOptions {
+  readonly sleepWorkHeld?: SleepWorkHeld;
   readonly readGoalDefaults?: () => GoalSettings;
   readonly store: OperationalStore;
   readonly sessionHost: ObjectiveSessionHost;
@@ -98,6 +103,7 @@ interface TurnEvidence {
 
 /** Single-Session autonomous Objective owner. Collaboration Goals are not part of this lifecycle. */
 export class ObjectiveManager {
+  readonly #sleepWorkHeld?: SleepWorkHeld;
   readonly #readGoalDefaults: () => GoalSettings;
   readonly #store: OperationalStore;
   readonly #sessionHost: ObjectiveSessionHost;
@@ -110,6 +116,7 @@ export class ObjectiveManager {
   #closed = false;
 
   constructor(options: ObjectiveManagerOptions) {
+    this.#sleepWorkHeld = options.sleepWorkHeld;
     this.#readGoalDefaults = options.readGoalDefaults ?? (() => DEFAULT_GOAL_SETTINGS);
     this.#store = options.store;
     this.#sessionHost = options.sessionHost;
@@ -159,6 +166,7 @@ export class ObjectiveManager {
 
   async set(input: SetObjectiveInput): Promise<ObjectiveRecord> {
     let abortRunId: string | undefined;
+    let firstRevision: bigint | undefined;
     await this.#withLock(input.sessionId, async () => {
       this.#assertOpen();
       input.assertCaller?.();
@@ -225,6 +233,7 @@ export class ObjectiveManager {
             this.#now()
           );
           abortRunId = pending?.abortRunId;
+          firstRevision = objective.revision;
           return { sessionId: objective.sessionId };
         }
       );
@@ -232,7 +241,7 @@ export class ObjectiveManager {
     });
     if (abortRunId !== undefined) await this.#abortOwned(input.sessionId, abortRunId);
     this.#publish(input.sessionId);
-    await this.#reconcile(input.sessionId, true);
+    await this.#reconcile(input.sessionId, true, firstRevision);
     return this.#store.getObjective(input.sessionId);
   }
 
@@ -562,8 +571,12 @@ export class ObjectiveManager {
     this.#listeners.clear();
   }
 
-  async #reconcile(sessionId: string, activate: boolean): Promise<void> {
+  async #reconcile(sessionId: string, activate: boolean, firstRevision?: bigint): Promise<void> {
     if (this.#closed) return;
+    // The failed turn may be observed just before wake and reconciled just
+    // after it. Keep that evidence tied only to this already-terminal Run.
+    const observed = this.#sleepWorkHeld?.(sessionId) ? this.#store.findObjective(sessionId)?.pendingRunId : undefined;
+    const interrupted = observed && this.#store.findRun(observed)?.descriptor.state === "failed" ? observed : undefined;
     let kick = false;
     await this.#withLock(sessionId, async () => {
       const current = this.#store.findObjective(sessionId);
@@ -597,13 +610,13 @@ export class ObjectiveManager {
         return;
       }
       if (pending.run === undefined || !terminalRunState(pending.run.descriptor.state)) return;
-      kick = this.#settlePending(current, pending.run);
+      kick = this.#settlePending(current, pending.run, interrupted === pending.run.descriptor.id);
     });
     this.#publish(sessionId);
-    if (kick) await this.#kick(sessionId, true);
+    if (kick) await this.#kick(sessionId, true, firstRevision);
   }
 
-  #settlePending(snapshot: ObjectiveRecord, run: StoredRun): boolean {
+  #settlePending(snapshot: ObjectiveRecord, run: StoredRun, interrupted: boolean): boolean {
     const current = this.#store.findObjective(snapshot.sessionId);
     if (current === undefined || current.pendingRunId !== run.descriptor.id) return false;
     // A Stop can pause the same owner before the native terminal event. Account
@@ -635,7 +648,7 @@ export class ObjectiveManager {
       return updated.status === "active" && updated.pendingRunId === undefined;
     }
 
-    const turnsUsed = Math.min(MAXIMUM_STORED_TURNS, current.turnsUsed + 1);
+    let turnsUsed = Math.min(MAXIMUM_STORED_TURNS, current.turnsUsed + 1);
     const evidence = readTurnEvidence(this.#store, current.sessionId, run, current.pendingAttemptId);
     const tokensUsed = Math.min(Number.MAX_SAFE_INTEGER, current.tokensUsed + evidence.tokens);
     const verdict = parseObjectiveVerdict(evidence.assistantText);
@@ -652,7 +665,15 @@ export class ObjectiveManager {
       const error = run.descriptor.error;
       const limit = error === undefined ? undefined : providerRateLimitFromError(error, this.#now());
       const overload = error !== undefined && isOverload(error);
-      if (limit !== undefined) {
+      if ((overload || error?.code === "NETWORK_ERROR") && (interrupted || this.#sleepWorkHeld?.(current.sessionId))) {
+        // Continue from the durable timeline after wake. Preserve measured
+        // tokens and never spend a turn or a capacity retry on sleep.
+        status = "usage_limited";
+        reason = SLEEP_WAIT_REASON;
+        usageResetAt = this.#now() + SLEEP_RECOVERY_BACKOFF_MS;
+        turnsUsed = current.turnsUsed;
+        dispatchRejections = current.dispatchRejections;
+      } else if (limit !== undefined) {
         status = "usage_limited";
         reason = "usage limit reached";
         usageResetAt = limit.resetsAt ?? null;
@@ -718,7 +739,7 @@ export class ObjectiveManager {
     return updated.status === "active";
   }
 
-  async #kick(sessionId: string, activate: boolean): Promise<void> {
+  async #kick(sessionId: string, activate: boolean, firstRevision?: bigint): Promise<void> {
     if (this.#closed) return;
     let admitted = false;
     await this.#withLock(sessionId, async () => {
@@ -738,6 +759,12 @@ export class ObjectiveManager {
           });
           appendObjectiveLifecycle(store, updated, "paused", this.#now(), updated.lastReason);
         });
+        return;
+      }
+      // Only a freshly requested first turn may start immediately. Reopening,
+      // replaying an operation and all automatic continuations observe sleep.
+      if (!(firstRevision === current.revision && current.turnsUsed === 0) && this.#sleepWorkHeld?.(sessionId)) {
+        this.#scheduleDispatchRetry(current, SLEEP_RECHECK_MS);
         return;
       }
       const providerLimit = objectiveProviderLimit(this.#store, sessionId, this.#now());
@@ -839,7 +866,8 @@ export class ObjectiveManager {
           });
           if (blocked) appendObjectiveLifecycle(store, updated, "blocked", this.#now(), updated.lastReason);
         });
-        if (!blocked) this.#scheduleDispatchRetry(sessionId, attempts);
+        if (!blocked) this.#scheduleDispatchRetry(this.#store.getObjective(sessionId), Math.min(
+          DISPATCH_REJECTION_MAX_DELAY_MS, DISPATCH_REJECTION_BASE_DELAY_MS * (2 ** (attempts - 1))));
       }
     });
     this.#publish(sessionId);
@@ -855,7 +883,8 @@ export class ObjectiveManager {
     const existing = this.#usageTimers.get(sessionId);
     if (existing?.at === usageResetAt && existing.ownerGeneration === ownerGeneration) return;
     if (existing !== undefined) clearTimeout(existing.timer);
-    const delay = Math.max(0, Math.min(2_147_483_647, usageResetAt - this.#now()));
+    const delay = Math.max(this.#sleepWorkHeld?.(sessionId) ? SLEEP_RECHECK_MS : 0,
+      Math.min(2_147_483_647, usageResetAt - this.#now()));
     const timer = setTimeout(() => {
       if (this.#usageTimers.get(sessionId)?.timer !== timer) return;
       this.#usageTimers.delete(sessionId);
@@ -874,7 +903,7 @@ export class ObjectiveManager {
         current === undefined || current.status !== "usage_limited" ||
         current.ownerGeneration !== ownerGeneration || current.usageResetAt !== resetAt
       ) return;
-      if (resetAt > this.#now()) {
+      if (resetAt > this.#now() || this.#sleepWorkHeld?.(sessionId)) {
         this.#scheduleUsageResume(current);
         return;
       }
@@ -899,7 +928,9 @@ export class ObjectiveManager {
             status: "active",
             usageResetAt: null,
             noProgressTurns: 0,
-            lastReason: owner.lastReason === OVERLOAD_WAIT_REASON
+            lastReason: owner.lastReason === SLEEP_WAIT_REASON
+              ? "desktop awake; resuming objective"
+              : owner.lastReason === OVERLOAD_WAIT_REASON
               ? "upstream capacity wait ended; resuming objective"
               : "usage limit reset; resuming objective",
             advanceOwnerGeneration: true,
@@ -916,15 +947,14 @@ export class ObjectiveManager {
     await this.#kick(sessionId, true);
   }
 
-  #scheduleDispatchRetry(sessionId: string, attempts: number): void {
+  #scheduleDispatchRetry(objective: ObjectiveRecord, delay: number): void {
+    const { sessionId } = objective;
     this.#cancelDispatchTimer(sessionId);
-    const delay = Math.min(
-      DISPATCH_REJECTION_MAX_DELAY_MS,
-      DISPATCH_REJECTION_BASE_DELAY_MS * (2 ** Math.max(0, attempts - 1))
-    );
     const timer = setTimeout(() => {
       if (this.#dispatchTimers.get(sessionId) !== timer) return;
       this.#dispatchTimers.delete(sessionId);
+      const current = this.#store.findObjective(sessionId);
+      if (current?.ownerGeneration !== objective.ownerGeneration || current.revision !== objective.revision) return;
       this.#runInBackground(this.#kick(sessionId, true));
     }, delay);
     timer.unref();

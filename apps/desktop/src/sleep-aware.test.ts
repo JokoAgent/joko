@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SLEEP_CLOCK_FALLBACK_MS,
   SLEEP_CANCEL_INPUT_GRACE_MS,
@@ -310,6 +310,25 @@ describe("sleep-aware tracker", () => {
     expect(h.controller.getRecovery()?.confirmedAt).toBe(1_984_000);
     h.controller.dispose();
     expect(h.isSampling()).toBe(false);
+  });
+
+  it.each([
+    ["darwin", "enforce", true, false], ["darwin", "off", false, false],
+    ["darwin", "unknown", true, true], ["win32", "enforce", false, false]
+  ] as const)("applies explicit %s sleep mode %s only to the installed Desktop tracker", (platform, requested, enabled, shadow) => {
+    vi.stubEnv("JOKO_SLEEP_AWARE_MODE", requested);
+    const handlers = new Map<SleepEvent, () => void>();
+    const log = vi.fn();
+    const uninstall = installSleepAware({ platform, log, now: () => 1_000,
+      subscribe(event, listener) { handlers.set(event, listener); return () => handlers.delete(event); },
+      getSystemIdleTime: () => 60, startSampling: () => () => {} });
+    try {
+      expect(handlers.has("suspend")).toBe(enabled);
+      handlers.get("suspend")?.();
+      log.mockClear();
+      observeSleepDecision("would-hold", { dueCount: 1 });
+      expect(log).toHaveBeenCalledTimes(shadow ? 1 : 0);
+    } finally { uninstall(); vi.unstubAllEnvs(); }
   });
 
   it("exposes singleton installSleepAware / observeSleepDecision lifecycle", () => {

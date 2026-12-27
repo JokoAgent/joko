@@ -144,7 +144,7 @@ jobs:
         run: |
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts src/process-runner.test.ts src/install-activity.test.ts src/recovery.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts src/computer-tool-bridge.test.ts src/computer-automation-settings.test.ts
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator.test.ts -t 'authorizes driver maintenance'
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator.test.ts -t 'authorizes driver maintenance|forwards only explicit bounded Desktop sleep mode|allowlists child'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/desktop-notification.test.ts
       - name: Check portable settings owners and previews
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
@@ -1287,6 +1287,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/sleep-aware.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/objective-manager.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/sleep-aware.test.ts src/provider-sharing-continuity.test.ts src/schedule-coordinator-gate-log.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'confirmed wake releases a late timer|claims due schedules durably'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/native-auth-recovery.test.ts -t 'recovers a signed runner without an OS process API'

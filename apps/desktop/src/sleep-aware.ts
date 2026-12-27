@@ -1,5 +1,6 @@
 import {
   createSleepAware,
+  resolveSleepAwareMode,
   type DesktopWakeRecovery,
   type ObserveSleepDecision,
   type SleepAwareController,
@@ -23,7 +24,8 @@ export {
 let activeSleepAware: SleepAwareController | undefined;
 
 export function installSleepAware(deps: SleepAwareDeps): () => void {
-  const tracker = createSleepAware(deps);
+  const tracker = createSleepAware({ ...deps,
+    mode: deps.mode ?? resolveSleepAwareMode(deps.platform, process.env["JOKO_SLEEP_AWARE_MODE"]) });
   activeSleepAware = tracker;
   return () => {
     tracker.dispose();

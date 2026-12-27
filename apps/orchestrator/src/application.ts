@@ -394,7 +394,7 @@ import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { GithubReadService } from "./github-read-service.js";
-import { createSleepAware } from "./sleep-aware.js";
+import { createSleepAware, createSleepWorkGate, resolveSleepAwareMode } from "./sleep-aware.js";
 import { createStorePrMergedAutoSync, type PrMergedAutoSync } from "./pr-merged-auto-sync.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ScheduleScriptGithub } from "./schedule-script-github.js";
@@ -1096,6 +1096,7 @@ export async function createOrchestratorApplication(
   const readHostWake = () => nativeInputHandoff?.desktopWakeRecovery();
   const sleepAware = createSleepAware({
     platform: process.platform,
+    mode: resolveSleepAwareMode(process.platform, process.env["JOKO_SLEEP_AWARE_MODE"]),
     desktopState: () => nativeInputHandoff?.desktopSleepState(),
     now: Date.now,
     startSampling(listener, intervalMs) {
@@ -1118,6 +1119,7 @@ export async function createOrchestratorApplication(
       }
     }
   });
+  const sleepWorkHeld = createSleepWorkGate(sleepAware, store);
   const sshKeys = dependencies.sshKeys ?? new SshKeyManager();
   const pairedRoutes = new DeviceSshTunnelRoutes();
   const pairedKeys = new SshKeyManager({ directory: join(config.dataDirectory, "device-ssh-identities") });
@@ -2938,7 +2940,7 @@ export async function createOrchestratorApplication(
         nativeAccount
       ]);
     }, (session, desired) => sessionHost.peekCodexContext(session, desired));
-  objectives = new ObjectiveManager({ store, sessionHost, readGoalDefaults: () => runtimeGovernance.goalSnapshot().value });
+  objectives = new ObjectiveManager({ store, sessionHost, sleepWorkHeld, readGoalDefaults: () => runtimeGovernance.goalSnapshot().value });
   providerAccountResets = new ProviderAccountResets({ store,
     redactText: value => credentials.redactText(value),
     warn: () => { if (!closed) store.appendDiagnostic({ severity: "warning", component: "provider-account",
