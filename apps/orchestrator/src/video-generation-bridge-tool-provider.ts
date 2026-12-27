@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { BlobRef } from "@joko/core";
+import { JokoError, type BlobRef } from "@joko/core";
 import { OperationInProgressError, OperationPreviouslyFailedError, TaskShareStore, type OperationalStore, type QueueItemRecord } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import type { ProviderCatalogManager, ProviderInferenceRoute } from "./credential-manager.js";
@@ -232,9 +232,10 @@ export class VideoGenerationBridgeToolProvider implements BridgeToolProvider {
       if (operation === undefined) throw error;
       const rejected = error instanceof VideoGenerationRejected;
       const code = rejected ? "VIDEO_SUBMISSION_REJECTED" : "VIDEO_SUBMISSION_UNKNOWN";
-      try { store.failEffectOperation(operation.id, operation.bodyHash, { code, message: rejected
+      try { store.failEffectOperation(operation.id, operation.bodyHash, new JokoError({ code, message: rejected
         ? "The provider rejected the video request." : "The video provider may have accepted the original request.",
-        retryable: false, phase: "dispatch", stateMayHaveChanged: !rejected }); } catch { /* The original claim remains recoverable. */ }
+        recovery: rejected ? "Check the selected model, credentials and input." : "Verify the original video request before retrying.",
+        retryable: false, phase: "dispatch", stateMayHaveChanged: !rejected })); } catch { /* The original claim remains recoverable. */ }
       owner.assertCurrent();
       return videoResult(receipt, rejected ? "failed" : "submission_unknown");
     }

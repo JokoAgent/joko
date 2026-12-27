@@ -17,6 +17,8 @@ it("keeps configured video requests, frames, cancellation and clip recovery tied
   const providerTaskId = "controlled-video-job";
   const grok15 = "grok-imagine-video-1.5";
   const lostReplyPrompt = "The provider accepts the request and loses its reply.";
+  const rejectedPrompt = "The provider explicitly rejects this request.";
+  let rejections = 0;
   const cancelledPrompt = "Hold the reply until the owner stops the original turn.";
   const clip = Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex");
   const submissions: { authenticated: boolean; body: unknown }[] = [];
@@ -31,6 +33,12 @@ it("keeps configured video requests, frames, cancellation and clip recovery tied
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { readonly model?: string; readonly prompt?: string };
+        if (body.prompt === rejectedPrompt) {
+          rejections++;
+          response.writeHead(422, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: "Private upstream diagnostic" }));
+          return;
+        }
         submissions.push({ authenticated: request.headers.authorization === `Bearer ${fixtureKey}`, body });
         if (body.prompt === lostReplyPrompt) { response.destroy(); return; }
         if (body.prompt === cancelledPrompt) {
@@ -222,6 +230,19 @@ it("keeps configured video requests, frames, cancellation and clip recovery tied
     expect((await invoke(sessionId, "video_generate", lostOperation)).output).toBe(unknown.output);
     expect(JSON.parse((await tool(sessionId, "video_status", { receipt: pendingSubmission.receipt })).output)).toEqual(pendingSubmission);
     expect(submissions).toHaveLength(3);
+    expect(polls).toHaveLength(3);
+
+    const refusedId = randomUUID();
+    const refused = await tool(sessionId, "video_generate", { ...arguments_, prompt: rejectedPrompt }, refusedId);
+    const failure = JSON.parse(refused.output) as { receipt: string; status: string };
+    expect(failure.status).toBe("failed");
+    expect(refused.output).not.toContain("Private upstream diagnostic");
+    expect(fixture.application.store.getOperation(failure.receipt).error).toMatchObject({
+      code: "VIDEO_SUBMISSION_REJECTED", retryable: false, stateMayHaveChanged: false
+    });
+    expect((await invoke(sessionId, "video_generate", refusedId)).output).toBe(refused.output);
+    expect(JSON.parse((await tool(sessionId, "video_status", { receipt: failure.receipt })).output)).toEqual(failure);
+    expect(rejections).toBe(1);
     expect(polls).toHaveLength(3);
 
     const closingPixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==", "base64");
