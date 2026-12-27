@@ -17,6 +17,7 @@ import {
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { Code } from "@connectrpc/connect";
+import { chooseUsageComputer, readUsageChoice, usageComputerKey, type UsageChoice } from "./mobile-usage-choice";
 import { mobileComputerUsage, mobileQuotaAccess, mobileUsageTokenCard, type MobileQuotaAccess } from "./mobile-computer-usage";
 import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
@@ -72,7 +73,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "readProviderShares" | "readPiReleaseSettings" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "usageChoice" | "rememberUsageChoice" | "readComputerUsage" | "readProviderShares" | "readPiReleaseSettings" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -873,6 +874,7 @@ function mobileLocaleLabel(language: MobileSupportedLocale, locale: MobileLocale
 function usageCopy(locale: MobileSupportedLocale) {
   return locale === "zh-CN" ? {
     title: "用量与配额", choose: "选择已配对的电脑查看今日用量，不会切换当前连接。",
+    automatic: "自动选择电脑", automaticHint: "比较已配对电脑近七天的用量和可用账户。常用电脑离线时，临时显示其他电脑。", away: "暂时代替",
     all: "所有已配对电脑", singleLedger: "Token 只显示一台电脑最新的当日快照，不跨电脑相加。", offline: "电脑离线或暂时无法访问。",
     empty: "没有可用的配对电脑。", loading: "正在核对这台电脑的用量…", failed: "无法核实用量。请检查电脑是否在线且仍已配对。",
     source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
@@ -881,6 +883,7 @@ function usageCopy(locale: MobileSupportedLocale) {
     cancel: "取消读取", refresh: "快照已过期，请重新选择电脑。"
   } : {
     title: "Usage and quotas", choose: "Choose paired computers to see today’s usage without switching your connection.",
+    automatic: "Choose automatically", automaticHint: "Compare the last seven days of usage and available accounts across paired computers. If your usual computer is offline, show another one temporarily.", away: "Standing in for",
     all: "All paired computers", singleLedger: "Tokens come from one computer’s latest snapshot for today, not a sum.", offline: "Offline or unreachable.",
     empty: "No paired computers available.", loading: "Checking usage on this computer…", failed: "Couldn’t verify usage. Check that the computer is online and still paired.",
     source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
@@ -901,11 +904,13 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
 }) {
   type Result = Awaited<ReturnType<MobileClient["readComputerUsage"]>>;
   const copy = usageCopy(language);
-  type Read = { client: MobileSettingsClient; route: string; all: boolean; controller: AbortController;
+  type Automatic = { previous?: UsageChoice };
+  type Read = { client: MobileSettingsClient; route: string; all: boolean; automatic?: Automatic; controller: AbortController;
     result?: Result; error?: "failed" | "refresh" | "offline" };
   const controllers = useRef<AbortController[]>([]);
   const running = useRef(new Map<AbortController, string>());
   const started = useRef(new WeakSet<AbortController>());
+  const remembered = useRef(new WeakMap<Automatic, UsageChoice>());
   const [reads, setReads] = useState<Read[]>([]);
   // Keep only host decisions for this foreground owner. Expiring or replacing
   // a computer's receipt must never make an older grant visible again.
@@ -922,9 +927,21 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
     if (result && !result.isCurrent()) return [];
     return [{ read, profile, result }];
   });
-  const tokenCard = mobileUsageTokenCard(visible.map(row => row.result?.tokenCard), now);
-  const tokenSource = visible.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
-  const shareReceipts = visible.flatMap(({ result }) => result?.sharedQuota ? [result.sharedQuota] : []);
+  const automatic = visible[0]?.read.automatic;
+  const waiting = automatic && visible.some(row => !row.read.result && !row.read.error);
+  const selection = automatic && !waiting ? chooseUsageComputer(readUsageChoice(remembered.current.get(automatic) ?? automatic.previous, profiles),
+    visible.flatMap(({ profile, result }) => result && (result.tokenCard || result.quotas.length || result.sharedQuota?.snapshot.shared?.length)
+      ? [{ key: usageComputerKey(profile), receivedAt: result.receivedAt, tokens: result.weekTokens, accounts: result.quotas.length }] : []), now) : undefined;
+  const usual = profiles.find(profile => usageComputerKey(profile) === selection?.choice.key);
+  const displayed = automatic ? visible.filter(row => usageComputerKey(row.profile) === selection?.shown.key) : visible;
+  useEffect(() => {
+    if (!automatic || !selection || remembered.current.has(automatic)) return;
+    remembered.current.set(automatic, selection.choice);
+    client.rememberUsageChoice?.(selection.choice);
+  }, [automatic, client, selection]);
+  const tokenCard = mobileUsageTokenCard(displayed.map(row => row.result?.tokenCard), now);
+  const tokenSource = displayed.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
+  const shareReceipts = displayed.flatMap(({ result }) => result?.sharedQuota ? [result.sharedQuota] : []);
   const { quotas: sharedQuotas } = mobileComputerUsage(shareReceipts.map(row => row.computer),
     new Map(shareReceipts.map(row => [row.computer.profileId, row.snapshot])), now, undefined,
     access?.client === client ? access.decisions : undefined);
@@ -973,13 +990,13 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   }, [onBack]);
 
   // A click freezes route identities. Roster changes may retire rows, never enqueue replacements.
-  const load = (selected: readonly SavedMobileConnection[], all: boolean) => {
+  const load = (selected: readonly SavedMobileConnection[], all: boolean, automatic?: Automatic) => {
     if (!foreground || !client.readComputerUsage) return;
     stop();
     setReads(selected.map(profile => {
       const controller = new AbortController();
       controllers.current.push(controller);
-      return { client, route: usageRoute(profile), all, controller };
+      return { client, route: usageRoute(profile), all, automatic, controller };
     }));
   };
   const cancel = (read: Read) => {
@@ -1004,7 +1021,8 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       };
       void (async () => {
         try {
-          const value = await client.readComputerUsage!(profile.profileId, signal);
+          const value = read.automatic ? await client.readComputerUsage!(profile.profileId, signal, "automatic")
+            : await client.readComputerUsage!(profile.profileId, signal);
           if (signal.aborted) return;
           const received = Date.now();
           if (value.profileId !== profile.profileId || value.tokenCard && value.tokenCard.profileId !== profile.profileId
@@ -1040,6 +1058,8 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{copy.title}</Text>
       <Text style={[styles.description, { color: colors.muted }]}>{profiles.length ? copy.choose : copy.empty}</Text>
     </View>
+    {foreground && profiles.length > 1 && <NavigationRow colors={colors} label={copy.automatic} description={copy.automaticHint}
+      onPress={() => load(profiles, false, { previous: client.usageChoice })} />}
     {foreground && profiles.length > 1 && <NavigationRow colors={colors} label={copy.all} description={copy.singleLedger}
       onPress={() => load(profiles, true)} />}
     {foreground && profiles.map(profile => <NavigationRow key={profile.profileId} colors={colors}
@@ -1053,7 +1073,17 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
         + tokenSource.profile.origin + " · " + new Date(tokenCard.generatedAt).toLocaleString(language)} colors={colors} />}
       <Text style={[styles.caption, { color: colors.muted }]}>{copy.singleLedger}</Text>
     </View>}
-    {visible.map(({ read, profile, result }) => {
+    {automatic && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <Text style={[styles.label, { color: colors.ink }]}>{copy.automatic}</Text>
+      {waiting ? <>
+        <Notice text={copy.loading} colors={colors} />
+        <Button label={copy.cancel} onPress={() => { stop(); setReads([]); }} colors={colors} />
+      </> : !selection ? <ErrorNotice text={visible.some(row => row.read.error === "refresh" || row.read.result && !row.result)
+        ? copy.refresh : visible.every(row => row.read.error === "offline") ? copy.offline : copy.failed} colors={colors} />
+        : usual && selection.shown.key !== selection.choice.key && <InformationRow label={copy.away}
+          value={usual.displayName + " · " + usual.origin} colors={colors} />}
+    </View>}
+    {displayed.map(({ read, profile, result }) => {
       const label = (result?.name || profile.displayName) + " · " + profile.origin;
       const shares = sharedQuotas.filter(row => row.profileId === profile.profileId);
       return <View key={read.route} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>

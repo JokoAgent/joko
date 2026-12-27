@@ -6554,6 +6554,25 @@ describe("explicit saved-computer usage reads", () => {
     await expect(receipt.verifyInvitation({ ...invitation!, link: substitute }, signal)).rejects.toThrow();
   });
 
+  it("compares seven days in one automatic usage read while keeping the original model breakdown and connection", async () => {
+    const { app, saved, remote, history, network } = await fixture();
+    const active = app.state.owner, selected = app.state.selectedId;
+    for (let date = 10; date < 16; date++) {
+      const day = "2026-03-" + date;
+      history.days.push({ ...history.days[0]!, day });
+      history.modelDaily.push({ ...history.modelDaily[0]!, day });
+    }
+    const result = await app.readComputerUsage(remote.profileId, new AbortController().signal, "automatic");
+    expect(network.getHomeUsage).toHaveBeenCalledExactlyOnceWith(remote, expect.any(AbortSignal), 7);
+    expect(network.readOwner).toHaveBeenCalledTimes(2);
+    expect(result.weekTokens).toBe((7n * 9_007_199_254_740_999n).toString());
+    expect(result.tokenCard).toMatchObject({ day: "2026-03-16", totalTokens: 9_007_199_254_740_999n,
+      modelBreakdown: [{ model: { modelId: "Original" }, totalTokens: 9_007_199_254_740_999n }] });
+    expect(app.state.owner).toBe(active);
+    expect(app.state.selectedId).toBe(selected);
+    expect(saved.storage.saveAutomaticProfile).not.toHaveBeenCalled();
+  });
+
   it("only inspects the chosen profile, checks it twice and leaves the active task and automatic pairing alone", async () => {
     const { app, network, saved, remote } = await fixture();
     const active = app.state.owner, selected = app.state.selectedId;

@@ -250,7 +250,7 @@ export interface MobileNetwork {
   extensionCardApi?(credential: PairedCredential): import("./mobile-extension-card-api").MobileExtensionCardApi;
   getProviderUsage?(credential: PairedCredential, backendId: string, providerId: string,
     signal?: AbortSignal): Promise<import("@joko/contracts").ProviderAccountUsageSnapshot | undefined>;
-  getHomeUsage?(credential: PairedCredential, signal: AbortSignal): Promise<import("@joko/contracts").UsageHistory | undefined>;
+  getHomeUsage?(credential: PairedCredential, signal: AbortSignal, days?: 1 | 7): Promise<import("@joko/contracts").UsageHistory | undefined>;
   listReceivedProviderShares?(credential: PairedCredential, signal: AbortSignal): Promise<readonly ProviderSharingReceived[]>;
   providerSharingOwner?(credential: PairedCredential, check: () => void, lifetime: AbortSignal): MobileProviderSharingApi;
   getReceivedProviderShareQuota?(credential: PairedCredential, joinId: string, signal: AbortSignal): Promise<ProviderSharingInsights | undefined>;
@@ -1975,8 +1975,8 @@ export const mobileNetwork: MobileNetwork = {
     if (result.accountUsage && result.accountUsage.providerId !== providerId) throw new Error("The account usage Provider changed.");
     return result.accountUsage;
   },
-  async getHomeUsage(credential, signal) {
-    const result = await createClient(BackendService, credentialTransport(credential)).getUsageHistory({ days: 1 }, options(signal));
+  async getHomeUsage(credential, signal, days = 1) {
+    const result = await createClient(BackendService, credentialTransport(credential)).getUsageHistory({ days }, options(signal));
     signal.throwIfAborted();
     return result.history;
   },

@@ -4,6 +4,7 @@ import {
   type MobilePlainStorageDriver,
   type MobileSecureStorageDriver
 } from "./connection-storage";
+import { usageComputerKey } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
 import { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
 import { MobileTaskOutboxStore } from "./mobile-task-outbox";
@@ -240,6 +241,26 @@ describe("current-v1 mobile connection storage", () => {
     await expect(storage.loadConnectionIndex()).resolves.toEqual({ profiles: [] });
     await expect(storage.loadCredential(first.profileId)).resolves.toBeUndefined();
     await expect(storage.loadSelection(first.profileId)).resolves.toBeUndefined();
+  });
+
+  it("stores an automatic usage score privately for the exact route without moving the automatic connection", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    await storage.saveConnection(first);
+    await storage.saveConnection(second);
+    await storage.saveAutomaticProfile(second.profileId);
+    const choice = { key: usageComputerKey(first), accounts: 4, tokens: "9922448822", receivedAt: Date.now(),
+      checkedOn: 20260316, behindDays: 2 };
+    await storage.saveUsageChoice!(choice);
+    expect([...memory.plainValues.values()].join(" ")).not.toContain(choice.tokens);
+    const reopened = createMobileStorage(memory.plain, memory.secure);
+    expect(await reopened.loadUsageChoice!()).toEqual(choice);
+    await expect(reopened.saveUsageChoice!({ ...choice, key: usageComputerKey({ ...first, entryId: "different" }) })).rejects.toThrow();
+    await expect(reopened.saveUsageChoice!({ ...choice, tokens: "-1" })).rejects.toThrow();
+    await reopened.deleteCredential(first.profileId);
+    expect(await reopened.loadUsageChoice!()).toBeUndefined();
+    expect([...memory.secureValues.values()].join(" ")).not.toContain(choice.tokens);
+    expect((await reopened.loadConnectionIndex()).automaticProfileId).toBe(second.profileId);
   });
 
   it("keeps multiple exact profiles, credentials, selections, and one exact automatic target", async () => {

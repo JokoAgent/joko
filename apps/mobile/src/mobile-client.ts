@@ -499,6 +499,7 @@ import { removeMobileOwnerTask, type MobileOfflineCache, type MobileOfflineCache
 import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
 import { ProviderSharingInsightsSchema, SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { PhoneDiagnosticDecision, type PhoneDiagnosticRequest } from "@joko/contracts";
+import { readUsageChoice, usageWeek, type UsageChoice } from "./mobile-usage-choice";
 import { mobileComputerUsage, mobileUsageGrantIdentity, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 import { applyShareAction, checkInvitation, readShareDirectory, sameProvider,
   type MobileShareDirectory, type MobileShareReceipt, type MobileProviderSharingApi } from "./mobile-provider-sharing";
@@ -1186,6 +1187,7 @@ export class MobileClient {
   private get network(): MobileNetwork { return this.#joinedTask?.network ?? this.ownerNetwork; }
   #profiles: MobileConnectionProfile[] = [];
   #automaticProfileId?: string;
+  #usageChoice?: UsageChoice;
   #activeProfileId?: string;
   #allPending: PendingOperation[] = [];
   #offlineInboxFlight?: AbortSignal;
@@ -4883,8 +4885,19 @@ export class MobileClient {
     });
   }
 
+  get usageChoice(): UsageChoice | undefined {
+    return readUsageChoice(this.#usageChoice, this.#profiles);
+  }
+
+  rememberUsageChoice(choice: UsageChoice): void {
+    if (!this.#foreground || this.#disposed || this.#joinedTask || !readUsageChoice(choice, this.#profiles)) return;
+    this.#usageChoice = choice;
+    // Storage failure can lose a preference, never a pairing or the current receipt.
+    void this.storage.saveUsageChoice?.(choice).catch(() => undefined);
+  }
+
   /** A foreground, single-computer read. The active task stays on its current connection. */
-  async readComputerUsage(profileId: string, signal: AbortSignal) {
+  async readComputerUsage(profileId: string, signal: AbortSignal, mode?: "automatic") {
     return this.#withSavedComputer(profileId, signal, async ({ network, request, isCurrent, check, prove: proveOwner }) => {
       const read = async <T>(effect: () => Promise<T> | undefined) => {
         check();
@@ -4910,7 +4923,8 @@ export class MobileClient {
         return { credential, name: node.displayName, key, providers, receivedShares };
       };
       const before = await prove();
-      const history = await read(() => network.getHomeUsage?.(before.credential, request));
+      const ledger = await read(() => mode === "automatic"
+        ? network.getHomeUsage?.(before.credential, request, 7) : network.getHomeUsage?.(before.credential, request));
       const providers: { backendId: string; providerId: string; usage: ProviderAccountUsageSnapshot }[] = [];
       for (let offset = 0; offset < before.providers.length; offset += 4) {
         const batch = await Promise.all(before.providers.slice(offset, offset + 4).map(async ({ backendId, providerId }) => {
@@ -4937,6 +4951,8 @@ export class MobileClient {
       check();
       if (before.key !== after.key) throw new CredentialIdentityError();
       const receivedAt = this.now();
+      const week = mode === "automatic" ? usageWeek(ledger, receivedAt) : undefined;
+      const history = week?.today ?? ledger;
       const { tokenCard, quotas } = mobileComputerUsage([{ profileId, source: { key: after.key, providers: after.providers } }],
         new Map([[profileId, { sourceKey: before.key, receivedAt, history, providers }]]), receivedAt, profileId);
       const fresh = quotas.filter(quota => !quota.stale && (quota.observedAt ?? 0) + 5 * 60_000 > receivedAt);
@@ -4948,6 +4964,7 @@ export class MobileClient {
         snapshot: { sourceKey: before.key, receivedAt, shared } satisfies MobileComputerUsageSnapshot
       } : undefined;
       return { profileId, name: after.name, receivedAt, expiresAt, tokenCard, isCurrent: () => isCurrent() && this.now() < expiresAt,
+        ...(week ? { weekTokens: week.tokens } : {}),
         ...(sharedQuota ? { sharedQuota } : {}),
         partial: fresh.length !== after.providers.length || shared.length !== shares.length
           || shared.some(row => row.insights.quotaStatus !== "ready" && row.insights.visibility?.quota !== false), quotas: fresh.map(quota => {
@@ -5202,6 +5219,8 @@ export class MobileClient {
       this.#cancelTimelinePreviewLease();
       next = { ...next, timelinePreview: undefined };
     }
+    if (patch.saved && this.#usageChoice) this.#usageChoice = readUsageChoice(this.#usageChoice, patch.saved.filter(profile =>
+      !["missing", "identity-conflict"].includes(profile.credentialState)));
     this.#state = next;
     // A transient loss of the original authority must not give an old button back its grant.
     if (this.#newTaskPreflight && !this.#newTaskPreflight.current()) this.#newTaskPreflight = undefined;
@@ -5821,8 +5840,8 @@ export class MobileClient {
   async start(): Promise<void> {
     const epoch = this.#retire();
     try {
-      const [index, pending] = await Promise.all([
-        this.storage.loadConnectionIndex(), this.storage.loadPending()
+      const [index, pending, choice] = await Promise.all([
+        this.storage.loadConnectionIndex(), this.storage.loadPending(), this.storage.loadUsageChoice?.().catch(() => undefined)
       ]);
       await this.#taskOutbox?.load();
       for (const record of [...(this.#taskOutbox?.records ?? [])]) {
@@ -5843,6 +5862,7 @@ export class MobileClient {
       const automaticProfile = index.profiles.find((profile) => profile.profileId === index.automaticProfileId);
       if (!this.#current(epoch, this.platform === "ios" && automaticProfile !== undefined)) return;
       this.#profiles = [...index.profiles];
+      this.#usageChoice = readUsageChoice(choice, this.#profiles);
       this.#automaticProfileId = index.automaticProfileId;
       this.#allPending = pending;
       this.#set({

@@ -2,7 +2,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ProbeTargetWorktreeRequestSchema, ProbeTargetWorktreeResponseSchema, WorktreeEligibility } from "@joko/contracts";
 import { ListTaskModelGroupsResponseSchema, PreviewTaskModelGroupRequestSchema, PreviewTaskModelGroupResponseSchema } from "@joko/contracts";
 import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
-import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, JOKO_API_VERSION,
+import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, GetUsageHistoryRequestSchema, GetUsageHistoryResponseSchema, JOKO_API_VERSION,
   StreamEventsRequestSchema, StreamEventsResponseSchema, UnregisterMobilePushRequestSchema, UnregisterMobilePushResponseSchema } from "@joko/contracts";
 import { GetReceivedProviderShareInsightsRequestSchema, GetReceivedProviderShareInsightsResponseSchema, ListProviderSharesResponseSchema } from "@joko/contracts";
 import { GetHostedAgentCatalogRequestSchema, GetHostedAgentCatalogResponseSchema, RevokeProviderShareLinkRequestSchema,
@@ -203,6 +203,25 @@ it("reports decoded Owner stream readiness and preserves the original event curs
 });
 
 describe("Mobile account usage network", () => {
+  it("requests seven days only for automatic usage on the authorized computer", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server",
+      deviceId: "phone", connectionId: "home", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const calls: number[] = [];
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("https://node.example/joko.v1.BackendService/GetUsageHistory");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-only");
+      const request = fromBinary(GetUsageHistoryRequestSchema, new Uint8Array(init?.body as Uint8Array));
+      calls.push(request.days);
+      return new Response(toBinary(GetUsageHistoryResponseSchema, create(GetUsageHistoryResponseSchema, { history: {} })),
+        { headers: { "content-type": "application/proto" } });
+    });
+    try {
+      const signal = new AbortController().signal;
+      await mobileNetwork.getHomeUsage!(credential, signal);
+      await mobileNetwork.getHomeUsage!(credential, signal, 7);
+      expect(calls).toEqual([1, 7]);
+    } finally { fetcher.mockRestore(); }
+  });
   it("reads the exact generated Backend Provider route and rejects foreign account snapshots", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server", deviceId: "phone", connectionId: "connection",
       origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };

@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { usageComputerKey } from "./mobile-usage-choice";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1416,6 +1417,52 @@ describe("MobileSettingsScreen", () => {
       homeProfileId: profile.profileId, joined: create(JoinedTaskShareSchema) } } });
     expect(view.container.textContent).not.toContain("Account sharing");
     expect(view.container.textContent).not.toContain("Original plan");
+  });
+
+  it.each(["en", "zh-CN"] as const)("shows automatic usage from one live ledger, marks the temporary computer and retires a late read (%s)", async locale => {
+    const zh = locale === "zh-CN";
+    const now = Date.parse("2026-03-16T13:00:00Z");
+    vi.useFakeTimers({ now });
+    try {
+      const usual = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example", displayName: "Office" };
+      const rememberUsageChoice = vi.fn();
+      let offline = false;
+      const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => {
+        const office = profileId === usual.profileId;
+        if (office && offline) throw new ConnectError("Offline", Code.Unavailable);
+        return { profileId, name: office ? "Primary" : "Spare", receivedAt: now, expiresAt: now + 60_000, isCurrent: () => !signal.aborted,
+          partial: false, weekTokens: office ? "92003" : "72101", quotas: [], tokenCard: { profileId, day: "2026-03-16",
+            totalTokens: office ? 111n : 222n, generatedAt: office ? now - 1000 : now, receivedAt: now } };
+      });
+      const client = mobileClient({ readComputerUsage: read, rememberUsageChoice });
+      const view = mount({ state: mobileState({ saved: [profile, usual] }), client, locale: { ...readyLocale, effectiveLocale: locale } });
+      act(() => button(view.container, zh ? "用量与配额" : "Usage and quotas").click());
+      expect(read).not.toHaveBeenCalled();
+      const choose = () => button(view.container, zh ? "自动选择电脑" : "Choose automatically").click();
+      await act(async () => choose());
+      expect(read.mock.calls.map(call => call[2])).toEqual(["automatic", "automatic"]);
+      expect(view.container.textContent).toContain("111 · 2026-03-16 UTC");
+      expect(view.container.textContent).not.toContain("222 ·");
+      expect(view.container.textContent).not.toContain("92003");
+      expect(rememberUsageChoice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: usageComputerKey(usual), tokens: "92003" }));
+      Object.assign(client, { usageChoice: rememberUsageChoice.mock.calls[0]![0] });
+      offline = true;
+      await act(async () => choose());
+      expect(view.container.textContent).toContain(zh ? "暂时代替" : "Standing in for");
+      expect(view.container.textContent).toContain("222 · 2026-03-16 UTC");
+      expect(view.container.textContent).not.toContain("111 ·");
+      expect(rememberUsageChoice.mock.calls[1]![0].key).toBe(usageComputerKey(usual));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(view.container.textContent).not.toContain("222 ·");
+      expect(view.container.textContent).toContain(zh ? "快照已过期" : "Snapshot expired");
+      offline = false;
+      act(choose);
+      act(() => button(view.container, zh ? "取消读取" : "Cancel read").click());
+      await act(async () => {});
+      expect(read.mock.calls.slice(-2).every(call => call[1].aborted)).toBe(true);
+      expect(view.container.textContent).not.toContain("111 ·");
+      expect(rememberUsageChoice).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
   });
 
   it("only reads the tapped saved computer from Settings and clears its single-source tokens and quotas on replacement", async () => {

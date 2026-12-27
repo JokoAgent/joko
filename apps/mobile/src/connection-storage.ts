@@ -1,3 +1,4 @@
+import { readUsageChoice, type UsageChoice } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
 import { ScheduleRunViewJournal, scheduleRunViewProfilePrefix, ViewedPartnerReplyJournal, viewedPartnerReplyProfilePrefix,
   ViewedPartnerConversationJournal, viewedPartnerConversationProfilePrefix, ViewedTaskAttentionJournal, viewedTaskAttentionProfilePrefix } from "@joko/contracts";
@@ -122,6 +123,8 @@ export interface MobileStorage {
   saveConnection(credential: PairedCredential): Promise<void>;
   deleteCredential(profileId: string): Promise<void>;
   deleteConnection(profileId: string): Promise<void>;
+  loadUsageChoice?(): Promise<UsageChoice | undefined>;
+  saveUsageChoice?(choice: UsageChoice): Promise<void>;
   saveAutomaticProfile(profileId?: string): Promise<void>;
   loadPending(): Promise<PendingOperation[]>;
   savePending(items: readonly PendingOperation[]): Promise<void>;
@@ -150,6 +153,7 @@ export class MobileCredentialStorageError extends Error {
 }
 
 const profilesKey = "joko.mobile.connection-profiles.v1";
+const usageChoiceKey = "joko.mobile.usage-choice.v1";
 const automaticTargetKey = "joko.mobile.automatic-target.v1";
 const connectionMutationIntentKey = "joko.mobile.connection-mutation-intent.v1";
 const credentialPrefix = "joko.mobile.connection-credential.v1.";
@@ -366,6 +370,12 @@ export function createMobileStorage(
             viewedPartnerReplies(owner, () => false).key, viewedPartnerConversations(owner, () => false).key] : [];
         for (const key of viewKeys) await plain.removeItem(key);
         if (owner) {
+          const choice = await secure.getItem(usageChoiceKey);
+          if (choice) {
+            let remove = true;
+            try { remove = !!readUsageChoice(JSON.parse(choice), [owner]); } catch { /* discard a damaged preference */ }
+            if (remove) await secure.removeItem(usageChoiceKey);
+          }
           const joined = (await readPending(true)).flatMap(operation =>
             operation.connectionId === owner.connectionId && operation.taskJoinId ? [operation.taskJoinId] : []);
           await taskOutbox?.clearProfile(owner.profileId);
@@ -547,6 +557,18 @@ export function createMobileStorage(
 
     deleteConnection: (profileId) => serialized(() => deleteStoredCredential(profileId, "delete-connection")),
 
+    loadUsageChoice: () => serialized(async () => {
+      const raw = await readProtectedConnection(usageChoiceKey);
+      if (!raw) return;
+      const profiles = await readProfiles();
+      try { return readUsageChoice(JSON.parse(raw), profiles); } catch { return; }
+    }),
+    saveUsageChoice: choice => serialized(async () => {
+      const checked = readUsageChoice(choice, await readProfiles());
+      if (!checked) throw new Error("The usage source is no longer paired.");
+      await secureAvailable();
+      await secure.setItem(usageChoiceKey, JSON.stringify(checked));
+    }),
     saveAutomaticProfile: (profileId) => serialized(async () => {
       if (profileId === undefined) {
         await plain.removeItem(automaticTargetKey);
