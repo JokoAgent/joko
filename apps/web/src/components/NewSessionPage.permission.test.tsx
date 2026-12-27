@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { emptySnapshot, type AppSnapshot, type ComposerDraft, type NewSessionLocalDraft } from "../model.js";
-import type { DelayedNewSessionDraft } from "../new-session-flow.js";
+import type { DelayedNewSessionDraft, NewSessionSubmissionOwner } from "../new-session-flow.js";
+import type { TeamRecord } from "../new-task-team.js";
 import { NewSessionPage } from "./NewSessionPage.js";
 
 vi.mock("./ComposerRichTextEditor.js", () => ({
@@ -46,6 +47,51 @@ afterEach(async () => {
 });
 
 describe("NewSessionPage Full Access confirmation", () => {
+  it("reviews a Worker before submission and reapplies a template without copying the assignment or its review", async () => {
+    const base = snapshot();
+    const current: AppSnapshot = { ...base, models: [{ backendId: "backend-1", providerId: "source", modelId: "model",
+      providerName: "Provider", name: "Model", available: true, supportsImages: false, inputModalities: ["text"], outputModalities: ["text"],
+      supportsFast: false, efforts: [], contextWindow: 8192, maximumOutputTokens: 1024, currencyCode: "USD" }] };
+    const original = controller(current);
+    const saved: TeamRecord[] = [];
+    const ctrl: AppController = { ...original, state: { ...original.state, route: { kind: "newSession" }, connectionGeneration: 1,
+      activeProfile: { id: "owner", deviceId: "device", serverId: "server", name: "Work", origin: "https://work.example" } },
+      taskTeams: { read: async () => undefined, save: async value => { saved.push(value); }, remove: vi.fn(), observe: vi.fn() },
+      readNewSessionDraft: async () => ({ ...draft(), providerId: "source", modelId: "model" }),
+      previewCollaborationWorkerProject: vi.fn(async () => ({ targetId: "target-1", backendId: "backend-1", targetRevision: 1n,
+        backendGeneration: 1n, workingDirectory: "/project", defaultPermissionMode: "ask" as const, projectFingerprint: "sha256:" + "1".repeat(64) })) };
+    const onSubmit = vi.fn(async (_session: DelayedNewSessionDraft, _input: ComposerDraft, _owner?: NewSessionSubmissionOwner) => undefined);
+    const { container } = await renderPage(ctrl, onSubmit);
+    const panel = required(container.querySelector(".new-task-team"));
+    const click = async (label: string) => act(async () => { buttonWithText(panel, label).click(); });
+    const fill = async (selector: string, value: string) => act(async () => {
+      const field = required(panel.querySelector(selector));
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("collaboration.addWorker");
+    await fill(".new-task-team__fields > label:nth-child(1) input", "Analyst");
+    await fill(".new-task-team__fields > label:nth-child(2) input", "review");
+    await fill("textarea", "Only for this task");
+    await click("Review member");
+    expect(panel.textContent).toContain("/project");
+    await fill('input[aria-label="Template name"]', "Reviewers");
+    await click("Save team template");
+    expect(saved).toHaveLength(1);
+    expect(JSON.stringify(saved[0])).not.toContain("Only for this task");
+    expect(JSON.stringify(saved[0])).not.toContain("sha256:");
+    await click("Remove member");
+    await act(async () => setSelect(required(panel.querySelector<HTMLSelectElement>('select[aria-label="Team templates"]')), "Reviewers"));
+    await click("Apply");
+    expect(panel.textContent).toContain("Review required");
+    expect(panel.querySelector("textarea")?.value).toBe("");
+    await fill("textarea", "New assignment");
+    await click("Review member");
+    await act(async () => sendButton(container).click()); await flush();
+    expect(onSubmit.mock.calls[0]?.[2]?.team?.members).toMatchObject([{ label: "Analyst", role: "review", assignment: "New assignment",
+      targetId: "target-1", permissionMode: "ask", review: { directory: "/project" } }]);
+  });
+
   it("sends the advertised Accept edits mode unchanged without a Full Access confirmation", async () => {
     const base = snapshot(), current = { ...base, backends: base.backends.map(backend => ({ ...backend, capabilities: new Map([
       ...backend.capabilities, ["permission.modes", { name: "permission.modes", supported: true, options: ["ask", "acceptEdits", "auto"] }]

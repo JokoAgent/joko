@@ -96,6 +96,8 @@ import type {
 } from "../model.js";
 import type { TargetDraft } from "../model.js";
 import type { DelayedNewSessionDraft, FirstInputAcceptance, FirstInputDisposition, NewSessionSubmissionOwner, RegionCaptureTaskAttachment } from "../new-session-flow.js";
+import { invalidTeam, teamLead, type NewTaskTeamDraft } from "../new-task-team.js";
+import { NewTaskTeamEditor } from "./NewTaskTeamEditor.js";
 import type { QueuedTaskCreationView } from "../offline-task-creation.js";
 import { applyProjectConfiguration, inspectProjectConfiguration, localProjectConversion,
   type ProjectConversionCandidate, type ProjectConversionPlanner } from "../project-configuration-conversion.js";
@@ -294,6 +296,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const remoteProjectConnectionEpochRef = useRef(0);
   const projectBrowseEpochRef = useRef(0);
   const [startKind, setStartKind] = useState<"fresh" | "attach">("fresh");
+  const [team, setTeam] = useState<NewTaskTeamDraft>();
   const [nativeSessions, setNativeSessions] = useState<readonly NativeSessionCandidateView[]>([]);
   const [nativeReference, setNativeReference] = useState("");
   const [nativeLoading, setNativeLoading] = useState(false);
@@ -1446,6 +1449,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         return next;
       });
       setStartKind(draft?.nativeStart.kind ?? "fresh");
+      setTeam(draft?.team);
       setTaskModelGroupId(initialModel === undefined ? draft?.taskModelGroupId : undefined);
       setNativeReference(draft?.nativeStart.kind === "attach" ? draft.nativeStart.reference : "");
       setNativeSelectionWarning(undefined);
@@ -1783,7 +1787,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (resolveModelSpeed(selectedModel, fastMode) !== fastMode) setFastMode(false);
   }, [modelKey, selectedModel?.modelId, selectedModel?.providerId, selectedModel?.supportsFast, selectedModel?.supportsUltrafast, fastMode]);
 
-  const pairedEligible = !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
+  const pairedEligible = !team && !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
     && !controller.state.sessionAccess && !controller.state.partnerWindowOwner && controller.state.taskSource?.kind !== "joined"
     && !contactsDraft && !recommendationNonce && !regionCaptureAttachment && !recommendationBusy && startKind === "fresh"
     && !personalDevelopmentLaunch && !objectiveDialog && !composerBuiltInCommand(text, commandOptions)
@@ -1793,6 +1797,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (queuedEmptyDocumentRef.current === editorDocument && attachments.length === 0 && browserComments.length === 0) return;
     const linkedCheckout = wtExistingWorktree ?? linkedCheckoutToRestore;
     const draft: NewSessionLocalDraft = {
+      ...(team && { team }),
       ...(taskModelGroupId === undefined || !taskModelGroupsAllowed ? {} : { taskModelGroupId }),
       ...(contactsDialogueRef.current === undefined ? {} : { contactsDialogue: contactsDialogueRef.current }),
       ...(preparationRef.current === undefined ? {} : { preparation: preparationRef.current }),
@@ -1840,7 +1845,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, preparationOwner, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
+  }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, preparationOwner, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId, team,
     attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, linkedCheckoutToRestore, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, onDemand, worktreeSourceRef, sparseProfile, wtExistingWorktree?.worktreeKey, wtExistingWorktree?.branch]);
 
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
@@ -1855,7 +1860,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? backend !== undefined && unavailableDialogueBackend === undefined
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
       && (startKind === "fresh" || nativeSelectionReady);
-  const canQueueCreation = (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
+  const canQueueCreation = !team && (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
     && preparation?.adoptOperationId === undefined && !linkedCheckoutToRestore && !onDemandUnavailable && !worktreePreferenceSaving && !worktreeSourceMissing && !worktreeProfileMissing
     && !builtinSkillIntentForText(text, builtinSkillIntentRef.current)
     && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
@@ -1869,6 +1874,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && contactsTrust !== undefined && contactsTrust.connectionGeneration === controller.state.connectionGeneration
     && contactsTrust.backendId === backend?.id);
   const groupCatalogReady = !taskModelGroupsAllowed || !taskModelGroupId || groupRevision !== undefined;
+  const teamTarget = startKind === "fresh" && contactsDraft === undefined && !recommendationNonce && !regionCaptureAttachment
+    && !controller.state.partnerWindowOwner && controller.taskTeams && selected && teamLead(snapshot, selected.id);
   const canCreateTask = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && groupCatalogReady && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
   const canFinishVoiceSend = (canCreateTask || canQueueCreation && hydrated && modelRouteReady && groupCatalogReady && !submitting
     && fullAccessConfirmation === undefined) && !externalHistorySelected && attachmentsAllowed && mentionsAllowed;
@@ -1943,6 +1950,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     return () => { retired = true; window.clearTimeout(timer); if (reconcile !== undefined) window.clearInterval(reconcile); };
   }, [hydrated, hydratedProfileScope, profileScope, submitting, controller.state.connectionState, hasInput, text, voice.active, prewarmConfiguration, provisionalTask, preparation, prewarmInputIntent, conversionScope]);
   const submissionScope = useMemo(() => ({}), [
+    team,
     profileScope,
     controller.state.connectionGeneration,
     contactsReady,
@@ -2766,7 +2774,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         groupId: selectedGroupId, expectedRevision: groupRevision,
         hasImages: sourceAttachments.some(attachment => attachment.kind === "image") || sourceBrowserComments.length > 0
       } : undefined;
-    const canStageOrdinaryTask = useComposer && !firstInputDisposition && !beforeFirstInput && groupCatalogReady
+    if (team && (!teamTarget || queueOffline || personalCommand || firstInputDisposition || importing || capture
+      || sourceInput.builtinSkillIntent || !sourceInput.text.trim() || sourceInput.text.trim().length > 32_000)) {
+      const error = invalidTeam(controller);
+      setDraftError(error.message);
+      if (options.propagateError) throw error;
+      return;
+    }
+    const canStageOrdinaryTask = !team && useComposer && !firstInputDisposition && !beforeFirstInput && groupCatalogReady
       && !sourceInput.builtinSkillIntent && !composerBuiltInCommand(sourceText, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
     const stagedDraft: DelayedNewSessionDraft | undefined = selection === undefined ? undefined : {
       selection, expectedTargetRevision: selected?.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
@@ -2830,6 +2845,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     let sourceStaged = false;
     const contactsDialogue = contactsDraft === undefined ? undefined : contactsDialogueRef.current;
     const owner: NewSessionSubmissionOwner = {
+      ...(team && { team }),
       ownerDocument,
       signal: request.signal,
       ...(capture || importing && (hasInput || extraDirectoryIds.length > 0) ? { preserveSourceDraft: true as const } : {}),
@@ -3546,6 +3562,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           </>}
         </section>}
 
+        {hydrated && hydratedProfileScope === profileScope && (team || teamTarget) && <NewTaskTeamEditor
+          key={profileScope} controller={controller} t={t} lead={teamTarget || undefined}
+          team={team} onChange={setTeam} disabled={submitting || voice.active}
+          providerId={selectedModel?.providerId ?? ""} modelId={selectedModel?.modelId ?? ""} />}
         <div className="new-task-composer-wrap">
           {taskQueue && queuedCreations.length > 0 && <section className="new-task-outbox" aria-label={t("newTask.outbox.title")}>
             <ul>

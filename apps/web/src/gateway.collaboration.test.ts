@@ -6,6 +6,7 @@ import {
   CollaborationInterruptStopOutcome,
   CollaborationSessionRole,
   CollaborationWorkerStatus,
+  PairedWorkerOperationState,
   PermissionMode,
   QueueDeliveryMode,
   QueueItemState,
@@ -17,6 +18,70 @@ import { createOrchestratorGateway } from "./gateway.js";
 
 describe("Collaboration gateway", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("uses a read-only draft project before the Lead exists and binds creation to the selected review and operation", async () => {
+    const requests: Array<{ method: string; input: any }> = [];
+    const fingerprint = "sha256:" + "1".repeat(64);
+    let targetId = "target-one";
+    const gateway = connectedGateway(collaborationTransport(method => {
+      if (method === "previewCollaborationWorkerProject") return { targetId, targetRevision: revision(3n), backendId: "backend-one",
+        backendGeneration: 2n, workingDirectory: "/project", projectFingerprint: fingerprint, defaultPermissionMode: PermissionMode.ASK };
+      if (method === "listCollaborationExecutionTargets") return { devices: [] };
+      return collaborationResponse(method);
+    }, requests));
+    await gateway.connect();
+    try {
+      const signal = new AbortController().signal;
+      const lead = { targetId, backendId: "backend-one", expectedTargetRevision: 3n, expectedBackendGeneration: 2n };
+      await gateway.listCollaborationExecutionTargets!(lead, undefined, signal);
+      expect(requests.find(r => r.method === "listCollaborationExecutionTargets")!.input).toMatchObject({
+        draftLead: { targetId, expectedTargetRevision: { value: 3n }, expectedBackendGeneration: 2n }
+      });
+      const read = () => gateway.previewCollaborationWorkerProject!(lead, "target-one", { createWorktree: false }, signal);
+      const preview = await read();
+      expect(preview).toMatchObject({ targetId, targetRevision: 3n, defaultPermissionMode: "ask", projectFingerprint: fingerprint });
+      targetId = "different";
+      await expect(read()).rejects.toThrow("does not match");
+      expect(requests.some(r => r.method.startsWith("create"))).toBe(false);
+      const { goal } = await gateway.getCollaborationGoal("goal-one", "lead-session");
+      const result = await gateway.createCollaborationWorker(goal, {
+        targetId: "target-one", label: "Worker one", role: "Verifier", assignment: "Validate the lifecycle",
+        providerId: "provider-one", modelId: "model-one", fastMode: true, effort: "high", permissionMode: "ask", planMode: false,
+        expectedProjectFingerprint: fingerprint, workspace: { createWorktree: false }
+      }, signal, "draft-worker");
+      expect(result.admittedWorkerId).toBe("worker-one");
+      expect(requests.find(r => r.method === "createCollaborationWorker")!.input).toMatchObject({
+        expectedProjectFingerprint: fingerprint, operationId: "draft-worker", targetId: "target-one"
+      });
+    } finally { gateway.disconnect(); }
+  });
+
+  it("reconciles an unconfirmed paired assignment only through the original digest without resending the message", async () => {
+    const requests: Array<{ method: string; input: any }> = [];
+    const paired = { workerId: "remote-worker", sessionId: "remote-session", revision: { value: 4n }, deviceId: "peer",
+      state: "ready", executionDeviceReachable: true, executionTurnRunning: false, lastQueueItemId: "prior" };
+    let state = PairedWorkerOperationState.PENDING;
+    const gateway = connectedGateway(collaborationTransport(method => {
+      if (method === "getPairedWorkerOperation") return { state, workerId: paired.workerId, operationId: "assignment", queueItemId: "prior" };
+      if (method === "getCollaborationGoal") return { tree: { ...activeTree(), pairedWorkers: [paired] } };
+      return collaborationResponse(method);
+    }, requests));
+    await gateway.connect();
+    try {
+      const signal = new AbortController().signal;
+      const { goal, pairedWorkers } = await gateway.getCollaborationGoal("goal-one", "lead-session", signal);
+      const recover = () => gateway.managePairedWorker!(goal, "assignment", { kind: "send", worker: pairedWorkers![0]!, message: "private" }, signal, true);
+      await expect(recover()).rejects.toThrow("not confirmed");
+      state = PairedWorkerOperationState.APPLIED;
+      await expect(recover()).resolves.toMatchObject({ admittedWorkerId: paired.workerId });
+      const reads = requests.filter(r => r.method === "getPairedWorkerOperation");
+      expect(reads).toHaveLength(2);
+      expect(reads[0]!.input.requestDigest).toMatch(/^sha256:[a-f0-9]{64}$/u);
+      expect(reads[0]!.input).toEqual(reads[1]!.input);
+      expect(JSON.stringify(reads)).not.toContain("private");
+      expect(requests.some(r => r.method === "managePairedWorker")).toBe(false);
+    } finally { gateway.disconnect(); }
+  });
 
   it("keeps a stop-only receipt after refreshing the original paired Worker and rejects a replacement queue id", async () => {
     const requests: Array<{ method: string; input: any }> = [];
@@ -320,19 +385,19 @@ function connectedGateway(transport: Transport) {
 }
 
 function collaborationTransport(
-  value: (method: string) => object,
+  value: (method: string, input: any) => object,
   requests: Array<{ readonly method: string; readonly input: any; readonly signal?: AbortSignal }> = []
 ): Transport {
   return {
     unary: vi.fn(async (method: any, signal: AbortSignal | undefined, _timeout: unknown, _headers: unknown, input: any) => {
       requests.push({ method: method.localName, input, signal });
-      return response(method, create(method.output, value(method.localName)));
+      return response(method, create(method.output, value(method.localName, input)));
     }),
     stream: vi.fn(async (method: any) => response(method, idleStream(), true))
   } as unknown as Transport;
 }
 
-function collaborationResponse(method: string): object {
+function collaborationResponse(method: string, input?: { operationId: string }): object {
   if (method === "getSnapshot") return { snapshot: {} };
   if (method === "listCollaborationGoals") return {
     access: [{ goal: goal(), role: CollaborationSessionRole.LEAD }]
@@ -363,7 +428,8 @@ function collaborationResponse(method: string): object {
     const archived = worker({ revision: revision(8n), status: CollaborationWorkerStatus.ARCHIVED, focused: false, runtimeReleased: true });
     return { tree: activeTree({ workers: [archived], focusedWorkerId: undefined }), worker: archived };
   }
-  if (method === "sendCollaborationWorkerMessage") return { tree: activeTree(), dispatch: dispatch(0) };
+  if (method === "sendCollaborationWorkerMessage") return { tree: activeTree({ queue: [queueEntry(0, { operationId: input!.operationId }), queueEntry(1)] }),
+    dispatch: dispatch(0, { operationId: input!.operationId }) };
   if (method === "interruptCollaborationWorker") {
     return { tree: activeTree(), dispatch: dispatch(0), stopOutcome: CollaborationInterruptStopOutcome.UNCONFIRMED };
   }

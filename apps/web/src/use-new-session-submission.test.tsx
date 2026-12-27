@@ -7,6 +7,8 @@ import type { ComposerDraft, ObjectiveView } from "./model.js";
 import { emptySnapshot } from "./model.js";
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { useNewSessionSubmission } from "./use-new-session-submission.js";
+import { inspectTeamMember, newTeamMember, type TeamRecord, type TeamRun } from "./new-task-team.js";
+import { continueTaskTeam } from "./new-task-team-run.js";
 
 let root: Root | undefined;
 beforeAll(() => { (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; });
@@ -67,6 +69,91 @@ async function mount(controller: AppController, onFirstInputAccepted?: Parameter
   await render(controller);
   return { render, submit: (...args: Parameters<typeof submit>) => submit(...args), error: () => error, busy: () => busy };
 }
+
+it.each(["ok", "stale", "rejected", "lost"])("checks team drafts before Lead creation, then releases each initial assignment after acceptance (%s)", async mode => {
+  const original = api(), steps: string[] = [];
+  const snapshot = original.state.snapshot!;
+  Object.assign(snapshot, {
+    backends: [{ id: "backend", health: "healthy", instanceGeneration: 1, capabilities: new Map() }],
+    models: [{ backendId: "backend", providerId: "provider", modelId: "model", available: true, outputModalities: ["text"], efforts: [] }]
+  });
+  let stored: TeamRun | undefined;
+  const goal = { id: "goal", leadSessionId: "created", sessionGeneration: 4n, targetId: "target", status: "active", revision: 1n };
+  const workers: { id: string; sessionId: string; revision: bigint; sessionGeneration: bigint; status: string }[] = [];
+  const queue: { dispatch: { operationId: string; workerId: string; message: string; queueItemId: string; status: string } }[] = [];
+  const tree = () => ({ goal: { ...goal }, workers: [...workers], queue: [...queue] });
+  let fingerprint = "first", lose = mode === "lost";
+  Object.assign(original, {
+    taskTeams: {
+      save: async (run: TeamRecord) => {
+        if (run.kind !== "run") throw new Error("Missing progress.");
+        expect(run.revision).toBe((stored?.revision ?? 0) + 1);
+        stored = structuredClone(run);
+      },
+      remove: async () => { stored = undefined; }
+    },
+    previewCollaborationWorkerProject: async () => ({ targetId: "target", targetRevision: 1n, backendId: "backend",
+      backendGeneration: 1n, workingDirectory: "/project", defaultPermissionMode: "ask", projectFingerprint: fingerprint }),
+    createCollaborationGoal: async () => { steps.push("goal"); return tree(); },
+    getCollaborationGoal: async () => tree(),
+    createCollaborationWorker: async (_goal: unknown, form: { label: string; assignment: string }, _signal: unknown, id: string) => {
+      expect(form.assignment).toBe("");
+      expect(stored?.members.some(row => row.createId === id && !!row.expectedGoalRevision)).toBe(true);
+      steps.push("create-" + form.label);
+      workers.push({ id, sessionId: "session-" + id, revision: 5n, sessionGeneration: 2n, status: "idle" });
+      goal.revision++;
+      return { ...tree(), admittedWorkerId: id };
+    },
+    send: vi.fn(async () => { steps.push("lead"); if (mode === "rejected") throw new Error("lead rejected"); }),
+    readTeamOperation: async (id: string) => {
+      steps.push("check-original");
+      expect(queue.some(item => item.dispatch.operationId === id)).toBe(true);
+      return "confirmed";
+    },
+    sendCollaborationWorkerMessage: async (_goal: unknown, worker: { id: string }, message: string, _signal: unknown, id: string) => {
+      expect(stored?.accepted).toBe(true);
+      expect(stored?.members.some(row => row.assignmentId === id && row.assignmentStarted)).toBe(true);
+      if (!queue.some(item => item.dispatch.operationId === id)) {
+        steps.push("assign-" + message);
+        queue.push({ dispatch: { operationId: id, workerId: worker.id, message, queueItemId: "queue-" + id, status: "queued" } });
+      }
+      if (lose) { lose = false; throw new Error("lost receipt"); }
+      return tree();
+    }
+  });
+  const signal = new AbortController().signal;
+  const members = await Promise.all(["A", "B"].map(async label => {
+    const form = { ...newTeamMember(snapshot, "target", "provider", "model"), label, role: "review", assignment: label };
+    return { ...form, review: (await inspectTeamMember(original, "target", form, signal)).review };
+  }));
+  if (mode === "stale") fingerprint = "changed";
+  const mounted = await mount(original);
+  const submit = () => mounted.submit(draft, input, { ownerDocument: document, signal, isCurrent: () => true, team: { version: 1, members } });
+  if (mode === "ok") await act(async () => submit());
+  else await act(async () => { await expect(submit()).rejects.toThrow(); });
+  if (mode === "stale") {
+    expect(original.createSession).not.toHaveBeenCalled();
+    expect(original.clearNewSessionDraft).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+    return;
+  }
+  const before = ["goal", "create-A", "create-B", "lead"];
+  if (mode === "rejected") {
+    expect(steps).toEqual(before);
+    expect(original.restoreFirstInputDraft).toHaveBeenCalledExactlyOnceWith("created", input);
+    expect(stored?.accepted).toBeUndefined();
+    return;
+  }
+  if (mode === "lost") {
+    expect(steps).toEqual([...before, "assign-A"]);
+    await continueTaskTeam(() => original, stored!, signal);
+  }
+  expect(steps).toEqual([...before, "assign-A", ...(mode === "lost" ? ["check-original"] : []), "assign-B"]);
+  expect(stored).toBeUndefined();
+  expect(original.restoreFirstInputDraft).not.toHaveBeenCalled();
+  expect(original.send).toHaveBeenCalledOnce();
+  expect(queue).toHaveLength(2);
+});
 
 it("sends the screenshot input to a new task while retaining the originating draft", async () => {
   const original = api();

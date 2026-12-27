@@ -516,6 +516,7 @@ export interface AppController extends OperationApi {
   readNewSessionDraft(): Promise<NewSessionLocalDraft | undefined>;
   saveNewSessionDraft(draft: NewSessionLocalDraft, paired?: PairedNewDraftOrigin): Promise<void>;
   clearNewSessionDraft(): Promise<void>;
+  readonly taskTeams?: import("./new-task-team.js").TeamStorage;
   readonly queuedTaskCreations?: {
     canQueue(selection: NewSessionDraftSelection): boolean;
     canStart?(selection: NewSessionDraftSelection): boolean;
@@ -4585,6 +4586,8 @@ export function useAppController(): AppController {
       })();
     return {
       queuedTaskCreations,
+      taskTeams: profile && draftStore && !state.sessionAccess && state.taskSource?.kind !== "joined"
+        ? draftStore.taskTeams(profile) : undefined,
       readNewSessionDraft: async (): Promise<NewSessionLocalDraft | undefined> => {
         const selectedScope = draftScope();
         await newTaskDraftOperationTailsRef.current.get(selectedScope);
@@ -6320,17 +6323,27 @@ export function useAppController(): AppController {
       gateway().getCollaborationGoal(goalId, viewerSessionId, signal),
     createCollaborationGoal: (...args) => gateway().createCollaborationGoal(...args),
     setCollaborationGoalStatus: (goal, status, signal) => gateway().setCollaborationGoalStatus(goal, status, signal),
+    previewCollaborationWorkerProject: (...args) => {
+      const current = gateway();
+      if (!current.previewCollaborationWorkerProject) return Promise.reject(new Error("Worker project preview is unavailable."));
+      return current.previewCollaborationWorkerProject(...args);
+    },
     listCollaborationExecutionTargets: (goal, device, signal) => {
       const current = gateway();
       if (!current.listCollaborationExecutionTargets) return Promise.reject(new Error("Worker execution computers are unavailable."));
       return current.listCollaborationExecutionTargets(goal, device, signal);
     },
-    managePairedWorker: (goal, operationId, action, signal) => {
+    readTeamOperation: (operationId, signal) => {
+      const current = gateway();
+      if (!current.readTeamOperation) return Promise.reject(new Error("Worker receipts are unavailable."));
+      return current.readTeamOperation(operationId, signal);
+    },
+    managePairedWorker: (goal, operationId, action, signal, recover) => {
       const current = gateway();
       if (!current.managePairedWorker) return Promise.reject(new Error("Paired Workers are unavailable."));
-      return current.managePairedWorker(goal, operationId, action, signal);
+      return current.managePairedWorker(goal, operationId, action, signal, recover);
     },
-    createCollaborationWorker: (goal, draft, signal) => gateway().createCollaborationWorker(goal, draft, signal),
+    createCollaborationWorker: (...args) => gateway().createCollaborationWorker(...args),
     updateCollaborationWorker: (goal, worker, patch, signal) =>
       gateway().updateCollaborationWorker(goal, worker, patch, signal),
     focusCollaborationWorker: (goal, worker, signal) => gateway().focusCollaborationWorker(goal, worker, signal),
@@ -6338,8 +6351,7 @@ export function useAppController(): AppController {
     stopCollaborationWorker: (goal, worker, signal) => gateway().stopCollaborationWorker(goal, worker, signal),
     releaseCollaborationWorker: (goal, worker, signal) => gateway().releaseCollaborationWorker(goal, worker, signal),
     archiveCollaborationWorker: (goal, worker, signal) => gateway().archiveCollaborationWorker(goal, worker, signal),
-    sendCollaborationWorkerMessage: (goal, worker, message, signal) =>
-      gateway().sendCollaborationWorkerMessage(goal, worker, message, signal),
+    sendCollaborationWorkerMessage: (...args) => gateway().sendCollaborationWorkerMessage(...args),
     interruptCollaborationWorker: (goal, worker, message, signal) =>
       gateway().interruptCollaborationWorker(goal, worker, message, signal),
     editCollaborationDispatch: (dispatch, queueItem, message, signal) =>

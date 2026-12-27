@@ -45,6 +45,7 @@ import { CollaborationExecutionTargets, PairedWorkerRow, type WorkerDestination 
 import type { Translator } from "./types.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
+import { TaskTeamRecovery } from "./TaskTeamRecovery.js";
 import { PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
 import "./collaboration-goal-panel.css";
@@ -515,6 +516,7 @@ export function CollaborationGoalPanel({
     }}>{t("common.retry")}</Button></div>}
     {actionError !== undefined && <div className="collaboration-panel__notice is-error" role="alert"><span>{actionError}</span><IconButton label={t("common.dismiss")} onClick={() => setActionError(undefined)}><X aria-hidden="true" /></IconButton></div>}
     {actionNotice !== undefined && <p className="collaboration-panel__notice" role="status">{actionNotice}</p>}
+    {!collaborationReadOnly && controller.taskTeams && <TaskTeamRecovery controller={controller} session={session} refresh={() => triggerLoad(true)} />}
     {loading && tree === undefined && <div className="collaboration-panel__loading"><Spinner label={t("collaboration.loading")} />{t("collaboration.loading")}</div>}
 
     {!loading && tree === undefined && loadError === undefined && <form className="collaboration-panel__empty" onSubmit={createGoal}>

@@ -11,6 +11,8 @@ import {
 import { recentProjectForTarget } from "./recent-projects.js";
 import { contactsDraftOwnerMatches } from "./contacts-draft.js";
 import { isSessionApplicationWindow } from "./session-window-navigation.js";
+import { checkNewTaskTeam, invalidTeam, type TeamRun } from "./new-task-team.js";
+import { continueTaskTeam, stageTeamRun } from "./new-task-team-run.js";
 
 interface SubmissionView {
   observe(controller: AppController): void;
@@ -153,11 +155,34 @@ export function useNewSessionSubmission(
       original.navigate({ kind: "session", sessionId: distillationSessionId });
     };
     try {
+      const { team } = owner;
+      const leadTarget = draft.selection.kind === "target" ? draft.selection.targetId : undefined;
+      let run: TeamRun | undefined;
+      if (team) {
+        if (!leadTarget || !original.taskTeams || owner.queueFirstInput || draft.importHistoryOnly
+          || draft.nativeStart.kind !== "fresh" || !input.text.trim() || input.text.trim().length > 32_000) throw invalidTeam(original);
+        await checkNewTaskTeam(original, leadTarget, team, effectLifetime.signal);
+        if (!isCurrent()) throw new DOMException("The team draft changed.", "AbortError");
+      }
       if (owner.queueFirstInput) {
         await owner.queueFirstInput({ signal: effectLifetime.signal, created, accepted: sessionId => accepted({ kind: "sent", sessionId }) });
         return;
       }
       await createDelayedSessionFromFirstInput(original, draft, input, created, undefined, {
+        ...(team && leadTarget && {
+          team: {
+            stage: async (id, generation) => {
+              run = stageTeamRun(id, generation, leadTarget, team, input.text);
+              await original.taskTeams!.save(run);
+            },
+            prepare: async () => {
+              run = await continueTaskTeam(() => currentController.current, run!, effectLifetime.signal);
+            },
+            dispatch: async () => {
+              await continueTaskTeam(() => currentController.current, run!, effectLifetime.signal, true);
+            }
+          }
+        }),
         beforeFirstInput: owner.beforeFirstInput,
         disposition: owner.firstInputDisposition,
         signal: effectLifetime.signal,

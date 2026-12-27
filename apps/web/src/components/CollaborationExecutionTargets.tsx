@@ -10,7 +10,7 @@ import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
 
 export type WorkerDestination = Pick<Extract<PairedWorkerActionView, { kind: "open" }>, "device" | "serverId" | "project" | "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "workingDirectory" | "partner">;
 export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode, controller }: {
-  goal: CollaborationGoalView; load: NonNullable<OperationApi["listCollaborationExecutionTargets"]>; t: Translator;
+  goal: CollaborationGoalView | import("../model.js").CollaborationDraftLeadView; load: NonNullable<OperationApi["listCollaborationExecutionTargets"]>; t: Translator;
   choose?: (value: WorkerDestination | null | undefined) => void;
   defaultPermissionMode?: PermissionMode;
   controller?: AppController;

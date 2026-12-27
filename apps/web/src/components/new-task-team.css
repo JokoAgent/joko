@@ -1,0 +1,66 @@
+.new-task-team {
+  width: min(100%, var(--chat-input, 934px));
+  margin: 0 auto 10px;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-12);
+}
+.new-task-team summary,
+.new-task-team__bar,
+.new-task-team .choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.new-task-team summary {
+  width: fit-content;
+  min-height: 30px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-soft);
+}
+.new-task-team summary::-webkit-details-marker { display: none; }
+.new-task-team summary svg { width: 15px; height: 15px; stroke-width: 1.5; }
+.new-task-team[open] summary svg:last-child { transform: rotate(180deg); }
+.new-task-team fieldset,
+.new-task-team__fields,
+.new-task-team__fields > section {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+.new-task-team fieldset {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+.new-task-team__fields,
+.new-task-team__fields > section { grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr)); }
+.new-task-team__fields {
+  padding-block: 10px;
+  border-block: 1px solid var(--line);
+}
+.new-task-team__fields > section,
+.new-task-team__fields .wide { grid-column: 1 / -1; }
+.new-task-team__fields > section { align-items: end; }
+.new-task-team label:not(.choice) { display: grid; min-width: 0; gap: 4px; }
+.new-task-team :is(input:not([type=checkbox]), textarea, select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-raised);
+  color: inherit;
+  font: inherit;
+}
+.new-task-team .button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.new-task-team .button[aria-pressed=true] { border-color: var(--accent); }
+.new-task-team p { margin: 0; overflow-wrap: anywhere; line-height: 1.5; color: var(--text-soft); }
+.new-task-team [role=alert] { color: var(--danger); }
+.new-task-team-recovery { display: grid; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: var(--text-12); }
+.new-task-team-recovery ul { margin: 0; padding-inline-start: 18px; overflow-wrap: anywhere; }

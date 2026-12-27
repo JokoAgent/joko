@@ -1,5 +1,6 @@
 import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
+import { ManagePairedWorkerRequestSchema, pairedWorkerRequestBody, PairedWorkerOperationState } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment, renderImageInput } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
@@ -945,6 +946,8 @@ import type {
   CollaborationGoalTreeView,
   CollaborationGoalView,
   CollaborationPartnerView,
+  CollaborationDraftLeadView,
+  CollaborationWorkerProjectReviewView,
   CollaborationExecutionView,
   PairedWorkerActionView,
   PairedWorkerView,
@@ -11873,10 +11876,31 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return { path: response.path, text: response.text, truncated: response.truncated };
   }
 
-  async listCollaborationExecutionTargets(goal: CollaborationGoalView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView> {
+  async previewCollaborationWorkerProject(lead: CollaborationDraftLeadView, targetId: string,
+    workspace: NonNullable<CollaborationWorkerDraftView["workspace"]>, signal: AbortSignal): Promise<CollaborationWorkerProjectReviewView> {
     const scope = this.captureActionScope(signal);
-    const response = await createClient(CollaborationService, scope.transport).listCollaborationExecutionTargets({ goalId: goal.id,
-      callerLeadSessionId: goal.leadSessionId, ...(device ? { device: devicePeerRouteMessage(device) } : {}) }, { signal: scope.signal });
+    const result = await createClient(CollaborationService, scope.transport).previewCollaborationWorkerProject({
+      lead: { ...lead, expectedTargetRevision: { value: lead.expectedTargetRevision } }, targetId, workspace
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (result.$unknown?.length || result.targetId !== targetId || !result.targetRevision?.value
+      || !validCollaborationOwnedIdentity(result.backendId) || !result.workingDirectory || /[\0\n\r]/u.test(result.workingDirectory)
+      || workspace.createWorktree !== (result.sourceCommit !== undefined)
+      || result.sourceCommit !== undefined && !/^[a-f0-9]{40,64}$/u.test(result.sourceCommit)
+      || !/^sha256:[a-f0-9]{64}$/u.test(result.projectFingerprint)) {
+      throw new GatewayError("The Worker project review does not match the selection.");
+    }
+    return { targetId, targetRevision: result.targetRevision.value, backendId: result.backendId, backendGeneration: result.backendGeneration,
+      workingDirectory: result.workingDirectory, sourceCommit: result.sourceCommit, projectFingerprint: result.projectFingerprint,
+      defaultPermissionMode: collaborationPermission(result.defaultPermissionMode) };
+  }
+
+  async listCollaborationExecutionTargets(goal: CollaborationGoalView | CollaborationDraftLeadView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(CollaborationService, scope.transport).listCollaborationExecutionTargets({
+      ...("id" in goal ? { goalId: goal.id, callerLeadSessionId: goal.leadSessionId }
+        : { draftLead: { ...goal, expectedTargetRevision: { value: goal.expectedTargetRevision } } }),
+      ...(device ? { device: devicePeerRouteMessage(device) } : {}) }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     const devices = response.devices.map(mapDevicePeer);
     if (devices.some(item => !item.capabilities.includes("collaboration_workers") || !item.capabilities.includes("native_agents"))
@@ -11970,12 +11994,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     objective: string,
     maximumWorkers?: number,
     signal?: AbortSignal,
-    leadPartner?: CollaborationPartnerView
+    leadPartner?: CollaborationPartnerView,
+    operationId = randomUuid()
   ): Promise<CollaborationGoalTreeView> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(CollaborationService, scope.transport).createCollaborationGoal({
       ...(leadPartner && { leadPartner: collaborationPartnerSelection(leadPartner) }),
-      operationId: randomUuid(),
+      operationId,
       leadSessionId,
       expectedSessionGeneration,
       title,
@@ -12012,7 +12037,23 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return tree;
   }
 
-  async managePairedWorker(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal) {
+  async readTeamOperation(operationId: string, signal: AbortSignal): Promise<"missing" | "confirmed"> {
+    const scope = this.captureActionScope(signal);
+    try {
+      const { operation } = await createClient(OperationService, scope.transport).getOperation({ operationId }, { signal: scope.signal });
+      scope.signal.throwIfAborted();
+      if (operation?.operationId !== operationId || operation.state !== OperationState.SUCCEEDED) {
+        throw new GatewayError("The original team operation has not succeeded. Check its status before continuing.");
+      }
+      return "confirmed";
+    } catch (error) {
+      scope.signal.throwIfAborted();
+      if (error instanceof ConnectError && error.code === Code.NotFound) return "missing";
+      throw error;
+    }
+  }
+
+  async managePairedWorker(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal, recover = false) {
     const scope = this.captureActionScope(signal);
     const client = createClient(CollaborationService, scope.transport);
     const command = action.kind === "open" ? pairedWorkerOpenCommand({
@@ -12026,7 +12067,25 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         action.kind === "stop" ? { case: "stop" as const, value: true } :
         action.kind === "archive" ? { case: "archive" as const, value: true } :
         action.kind === "release" ? { case: "release" as const, value: true } : { case: "retry" as const, value: true } } };
-    const result = await client.managePairedWorker({ operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, command }, { signal: scope.signal });
+    const request = create(ManagePairedWorkerRequestSchema, { operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, command });
+    if (recover) {
+      const body = JSON.stringify(["string", pairedWorkerRequestBody(request)]);
+      const requestDigest = "sha256:" + sha256HexSync(new TextEncoder().encode(body));
+      const receipt = await client.getPairedWorkerOperation({
+        operationId, goalId: goal.id, callerLeadSessionId: goal.leadSessionId, requestDigest
+      }, { signal: scope.signal });
+      scope.signal.throwIfAborted();
+      if (receipt.operationId !== operationId || receipt.state !== PairedWorkerOperationState.APPLIED || !receipt.workerId
+        || (action.kind !== "open" && (action.kind !== "send" || action.worker.id !== receipt.workerId || !receipt.queueItemId))) {
+        throw new GatewayError("The execution computer has not confirmed the original assignment.");
+      }
+      const current = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
+      scope.signal.throwIfAborted();
+      const tree = mapOwnedCollaborationTree(current.tree, goal.id, goal.leadSessionId);
+      if (!tree.pairedWorkers?.some(worker => worker.id === receipt.workerId)) throw new GatewayError("The original Worker is unavailable.");
+      return { ...tree, admittedWorkerId: receipt.workerId };
+    }
+    const result = await client.managePairedWorker(request, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (!result.worker || action.kind !== "open" && result.worker.workerId !== action.worker.id) throw new GatewayError("The Worker receipt belongs to a different task.");
     if (action.kind === "interrupt" && (result.interruptReceipt?.operationId !== operationId || !result.interruptReceipt.queueItemId)) {
@@ -12038,20 +12097,27 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     const response = await client.getCollaborationGoal({ goalId: goal.id, viewerSessionId: goal.leadSessionId }, { signal: scope.signal });
     scope.signal.throwIfAborted();
-    return { ...mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId), openingRejected: result.worker.openingRejected,
+    const tree = mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId);
+    if (action.kind === "open" && !tree.pairedWorkers?.some(worker => worker.id === result.worker!.workerId
+      && worker.deviceId === action.device.targetDeviceId && worker.label === action.label && worker.role === action.role)) {
+      throw new GatewayError("The execution computer did not confirm the requested Worker.");
+    }
+    return { ...tree, ...(action.kind === "open" && { admittedWorkerId: result.worker.workerId }), openingRejected: result.worker.openingRejected,
       ...(result.interruptReceipt && { interruptOutcome: collaborationInterruptStopOutcome(result.interruptReceipt.stopOutcome) }) };
   }
 
   async createCollaborationWorker(
     goal: CollaborationGoalView,
     draft: CollaborationWorkerDraftView,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    operationId = randomUuid()
   ): Promise<CollaborationGoalTreeView> {
     const scope = this.captureActionScope(signal);
     const partnerDefault = !!draft.partner && !draft.taskModelGroupId && !draft.providerId && !draft.modelId;
     const response = await createClient(CollaborationService, scope.transport).createCollaborationWorker({
       ...(draft.partner && { partner: collaborationPartnerSelection(draft.partner) }),
-      operationId: randomUuid(),
+      ...(draft.expectedProjectFingerprint !== undefined && { expectedProjectFingerprint: draft.expectedProjectFingerprint }),
+      operationId,
       goalId: goal.id,
       callerLeadSessionId: goal.leadSessionId,
       expectedGoalRevision: { value: goal.revision },
@@ -12089,7 +12155,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         && candidate.route.modelId === worker.route.modelId)) {
       throw new GatewayError("Orchestrator returned a collaboration worker outside the requested Goal.");
     }
-    return tree;
+    return { ...tree, admittedWorkerId: worker.id };
   }
 
   async updateCollaborationWorker(
@@ -12212,12 +12278,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     goal: CollaborationGoalView,
     worker: CollaborationWorkerView,
     message: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    operationId = randomUuid()
   ): Promise<CollaborationGoalTreeView> {
     const scope = this.captureActionScope(signal);
     const generation = requiredCollaborationWorkerGeneration(worker);
     const response = await createClient(CollaborationService, scope.transport).sendCollaborationWorkerMessage({
-      operationId: randomUuid(),
+      operationId,
       goalId: goal.id,
       workerId: worker.id,
       callerLeadSessionId: goal.leadSessionId,
@@ -12228,7 +12295,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     scope.signal.throwIfAborted();
     const tree = mapOwnedCollaborationTree(response.tree, goal.id, goal.leadSessionId);
     const dispatch = mapCollaborationDispatch(response.dispatch);
-    if (dispatch.workerId !== worker.id || dispatch.message !== message
+    if (dispatch.operationId !== operationId || dispatch.workerId !== worker.id || dispatch.message !== message
       || !tree.queue.some((entry) => entry.dispatch.id === dispatch.id && entry.dispatch.revision === dispatch.revision)) {
       throw new GatewayError("Orchestrator returned a mismatched collaboration dispatch.");
     }

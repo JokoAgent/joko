@@ -32,6 +32,7 @@ export interface RegionCaptureTaskAttachment {
 
 /** The initiating draft activation; a later route with the same values is a new owner. */
 export interface NewSessionSubmissionOwner {
+  readonly team?: import("./new-task-team.js").NewTaskTeamDraft;
   readonly ownerDocument: Document;
   readonly signal: AbortSignal;
   readonly isCurrent: () => boolean;
@@ -48,6 +49,11 @@ export interface NewSessionSubmissionOwner {
 }
 
 export interface FirstInputLifecycle {
+  readonly team?: {
+    stage(sessionId: string, generation: bigint): Promise<void>;
+    prepare(): Promise<void>;
+    dispatch(): Promise<void>;
+  };
   readonly beforeFirstInput?: (sessionId: string) => Promise<void>;
   readonly disposition?: FirstInputDisposition;
   readonly signal?: AbortSignal;
@@ -134,24 +140,35 @@ export async function createSessionFromFirstInput(
   lifecycle?: FirstInputLifecycle
 ): Promise<string> {
   const disposition = lifecycle?.disposition ?? { kind: "send" };
+  if (lifecycle?.team && (disposition.kind !== "send" || session.nativeStart.kind !== "fresh")) {
+    throw new Error("A team requires an ordinary first message in a new Lead task.");
+  }
   assertFirstInputDisposition(api, disposition);
   const { sessionId, generation, creationGeneration } = await api.createSession(session);
   const revealBeforeAcceptance = disposition.kind !== "objective" || disposition.source === "slash";
   let presentationFailure: { readonly error: unknown } | undefined;
-  if (revealBeforeAcceptance) {
-    try {
-      await onCreated(sessionId);
-    } catch (error) {
-      presentationFailure = { error };
-    }
-  }
   let recoveryAttempted = false;
   let acceptance: FirstInputAcceptance;
   try {
+    if (lifecycle?.team && (creationGeneration === undefined || generation === creationGeneration)) {
+      await lifecycle.team.stage(sessionId, generation);
+    }
+    if (revealBeforeAcceptance) {
+      try {
+        await onCreated(sessionId);
+      } catch (error) {
+        presentationFailure = { error };
+      }
+    }
     if (creationGeneration !== undefined && generation !== creationGeneration) {
       throw new Error("The created task changed before its first input could be sent.");
     }
     await lifecycle?.beforeFirstInput?.(sessionId);
+    if (lifecycle?.team) {
+      lifecycle.signal?.throwIfAborted();
+      await lifecycle.team.prepare();
+      lifecycle.signal?.throwIfAborted();
+    }
     acceptance = await acceptFirstInput(
       api,
       session,
@@ -184,6 +201,9 @@ export async function createSessionFromFirstInput(
     }
   }
   try { lifecycle?.onAccepted?.(acceptance); } catch { /* Local presentation/history cannot undo accepted input. */ }
+  // The original input is already durable. A lost Worker receipt now belongs
+  // exclusively to the team's recovery record, never to the Lead composer.
+  await lifecycle?.team?.dispatch();
   if (presentationFailure !== undefined) throw presentationFailure.error;
   return sessionId;
 }

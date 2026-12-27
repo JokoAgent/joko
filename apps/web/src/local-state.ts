@@ -31,6 +31,7 @@ import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanc
   type DesktopAppearanceField, type DesktopAppearanceRequest, type DesktopAppearanceValues } from "@joko/contracts";
 import type { PendingTaskSharingAction } from "./task-sharing.js";
 import { extensionSettingsProfileKey, parsePendingExtensionSettingsOperation, sameExtensionSettingsOperation, type PendingExtensionSettingsOperation } from "./extension-settings-operation.js";
+import { validTaskTeam, validTeamRecord, type TeamRecord, type TeamStorage } from "./new-task-team.js";
 import { validSetupSkillOperation, type SetupSkillOperation } from "./setup-skill-migration.js";
 import { validSetupExtensionOperation, type SetupExtensionOperation } from "./setup-extension-migration.js";
 import { validSetupGitOperation, type SetupGitOperation } from "./setup-extension-git.js";
@@ -771,7 +772,7 @@ function removeProfileDrafts(store: IDBObjectStore, profile: ConnectionProfile):
     `task-sharing-operations\u0000${joined}`,
     `iroh-relay-request\u0000${arrayPrefix([profile.id])}`, `input-admission-v1:${settings}`, `task-creation-outbox-v1:${settings}`,
     ...["task-deletion-v1", "setup-settings-group", "setup-skill", "setup-extension", "setup-git", "setup-mcp",
-      "setup-provider", "extension-settings-operation", "memory-tidy", "setup-first-preview"].map(key => `${key}\u0000${settings}`)
+      "setup-provider", "extension-settings-operation", "memory-tidy", "setup-first-preview", "task-team"].map(key => `${key}\u0000${settings}`)
   ]) store.delete(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
   const scope = `${profile.serverId}\u0000${profile.id}`;
   for (const key of [newSessionDraftKey, recentProjectsKey, pendingExtensionUseKey, pendingExtensionSuggestionKey, recentExtensionSuggestionsKey]) {
@@ -852,6 +853,48 @@ function validSessionDraftSurface(surface: string): surface is SessionDraftSurfa
 }
 
 export class LocalState {
+  readonly #teamChanges = new EventTarget();
+
+  taskTeams(profile: ConnectionProfile): TeamStorage {
+    const owner = extensionSettingsProfileKey(profile);
+    const access = async (sessionId?: string, action?: "save" | "remove", value?: TeamRecord) => {
+      if (value && !validTeamRecord(value)) throw new Error("The team draft is invalid.");
+      const key = "task-team\u0000" + owner + "\u0000" + (sessionId ? "lead:" + sessionId : "templates");
+      const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], action ? "readwrite" : "readonly");
+      const done = transactionDone(tx), drafts = tx.objectStore(DRAFT_STORE);
+      const [current, saved] = await Promise.all([
+        requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+        requestResult<unknown>(drafts.get(key))
+      ]);
+      if (!current || extensionSettingsProfileKey(current) !== owner || saved !== undefined &&
+        (!validTeamRecord(saved) || (saved.kind === "run" ? saved.sessionId : undefined) !== sessionId)) {
+        await done;
+        throw new Error("The original team draft is unavailable.");
+      }
+      if (value && action) {
+        if (value.revision !== (saved?.revision ?? 0) + (action === "save" ? 1 : 0)
+          || value.kind === "run" && saved?.kind === "run" && saved.goalOperationId !== value.goalOperationId) {
+          await done;
+          throw new Error("The team changed in another window. Reload it before continuing.");
+        }
+        if (action === "save") drafts.put(value, key);
+        else drafts.delete(key);
+      }
+      await done;
+      if (action) this.#teamChanges.dispatchEvent(new Event("change"));
+      return saved;
+    };
+    return {
+      read: sessionId => access(sessionId),
+      save: async value => { await access(value.kind === "run" ? value.sessionId : undefined, "save", value); },
+      remove: async value => { await access(value.kind === "run" ? value.sessionId : undefined, "remove", value); },
+      observe: listener => {
+        this.#teamChanges.addEventListener("change", listener);
+        return () => this.#teamChanges.removeEventListener("change", listener);
+      }
+    };
+  }
+
   readonly pairedDraftChanges = new EventTarget();
   readonly #archiveChanges = new Set<() => void>();
   #archiveChannel?: BroadcastChannel;
@@ -2000,7 +2043,7 @@ export class LocalState {
     const normalized = normalizeNewSessionLocalDraft(draft);
     if (normalized === undefined) throw new Error("The new-task draft is invalid.");
     const key = newSessionDraftKey(scope), value = persistNewSessionLocalDraft(normalized);
-    if (!paired || normalized.nativeStart.kind !== "fresh" || normalized.contactsDialogue || normalized.builtinSkillIntent
+    if (!paired || normalized.team || normalized.nativeStart.kind !== "fresh" || normalized.contactsDialogue || normalized.builtinSkillIntent
       || normalized.extraDirectoryIds?.length || draft.browserComments?.length || draft.attachments.length !== normalized.attachments.length
       || !newDraftSelectionMatches(normalized, paired)) return this.put(DRAFT_STORE, key, value);
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx);
@@ -2763,7 +2806,10 @@ export function normalizeNewSessionLocalDraft(value: unknown): NewSessionLocalDr
   const dialogue = contactsDialogue !== null && typeof contactsDialogue === "object" && !Array.isArray(contactsDialogue)
     ? contactsDialogue as Record<string, unknown> : undefined;
   const taskModelGroupId = record["taskModelGroupId"];
+  const team = record["team"];
+  if (team !== undefined && !validTaskTeam(team)) return undefined;
   return {
+    ...(team && { team }),
     ...(preparation === undefined ? {} : { preparation }),
     ...(nativeStart.kind === "fresh" && validId(taskModelGroupId) && taskModelGroupId.length <= 96 ? { taskModelGroupId } : {}),
     ...(typeof dialogue?.["requestId"] === "string" && /^[a-f0-9-]{36}$/u.test(dialogue["requestId"])

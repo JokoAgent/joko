@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Plus, Users } from "lucide-react";
+import type { AppController } from "../controller.js";
+import type { CollaborationDraftLeadView, PermissionMode } from "../model.js";
+import {
+  inspectTeamMember, newTeamMember, selectTeamComputer, teamLead, teamModels, teamPermissionModes, teamScope,
+  type NewTaskTeamDraft, type TeamMember, type TeamTemplates
+} from "../new-task-team.js";
+import { randomUuid } from "../web-crypto.js";
+import { CollaborationExecutionTargets } from "./CollaborationExecutionTargets.js";
+import { ModelSpeedControl } from "./ModelSpeedControl.js";
+import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
+import { planModeSupported } from "./backend-control-capabilities.js";
+import type { Translator } from "./types.js";
+import { Button, CheckboxControl } from "./ui.js";
+import "./new-task-team.css";
+
+interface EditorProps {
+  controller: AppController;
+  t: Translator;
+  team?: NewTaskTeamDraft;
+  lead?: CollaborationDraftLeadView;
+  providerId: string;
+  modelId: string;
+  disabled: boolean;
+  onChange(team?: NewTaskTeamDraft): void;
+}
+
+const permissionLabels = { ask: "permission.ask", auto: "permission.auto", acceptEdits: "permission.edits", bypassPermissions: "permission.full" } as const;
+
+export function NewTaskTeamEditor({ controller, t, team, onChange, lead, disabled, providerId, modelId }: EditorProps) {
+  const { snapshot, activeProfile, connectionGeneration } = controller.state;
+  const zh = controller.state.effectiveLocale === "zh-CN";
+  const storage = controller.taskTeams;
+  const [active, select] = useState<string>(), [reviewing, setReviewing] = useState(false);
+  const [issue, setIssue] = useState<string>(), [templates, setTemplates] = useState<TeamTemplates>();
+  const [name, setName] = useState(""), [chosen, choose] = useState("");
+  const [confirmation, setConfirmation] = useState<"apply" | "replace" | "remove">();
+  const members = team?.members ?? [];
+  const member = members.find(item => item.id === active) ?? members[0];
+  const pending = useRef<AbortController | undefined>(undefined);
+  const entries = templates?.entries ?? [];
+  const template = entries.find(entry => entry.name === chosen);
+  const scope = JSON.stringify([connectionGeneration, lead?.targetId, String(lead?.expectedTargetRevision), lead?.backendId,
+    String(lead?.expectedBackendGeneration), String(snapshot?.settings.collaboration?.revision)]);
+  const update = (rows: readonly TeamMember[]) => {
+    setIssue(undefined); setConfirmation(undefined);
+    onChange(rows.length ? { version: 1, members: rows } : undefined);
+  };
+  useEffect(() => {
+    setReviewing(false);
+    return () => pending.current?.abort();
+  }, [scope, team]);
+  useEffect(() => {
+    if (!storage) return;
+    let live = true;
+    void storage.read().then(record => {
+      if (live) setTemplates(record?.kind === "templates" ? record : undefined);
+    }).catch(error => { if (live) setIssue(String(error)); });
+    return () => { live = false; };
+  }, [storage]);
+  if (!snapshot || !activeProfile) return null;
+  const confirmed = (item: TeamMember) => !!lead && !!item.review && teamScope(activeProfile, snapshot, lead, item) === item.review.scope;
+  const count = members.filter(confirmed).length;
+  const patch = (change: Partial<TeamMember>, keepReview = false) => update(members.map(item => item.id === member?.id
+    ? { ...item, review: keepReview ? item.review : undefined, ...change } : item));
+  const reset = (target: string) => {
+    const model = teamModels(snapshot, target)[0];
+    const next = newTeamMember(snapshot, target, model?.providerId ?? "", model?.modelId ?? "");
+    patch({ ...next, computer: undefined, taskModelGroupId: undefined, id: member!.id, label: member!.label,
+      role: member!.role, assignment: member!.assignment });
+  };
+  const modes: readonly PermissionMode[] = member ? teamPermissionModes(snapshot, member.targetId) : [];
+  const models = member ? teamModels(snapshot, member.targetId) : [];
+  const backend = snapshot.backends.find(b => b.id === snapshot.targets.find(target => target.id === member?.targetId)?.backendId);
+  const model = models.find(m => m.providerId === member?.providerId && m.modelId === member?.modelId);
+  const preferred = snapshot.settings.collaboration.defaultWorkerPermissionMode;
+  const effective = preferred && modes.includes(preferred) ? preferred : "ask";
+  const locked = disabled || reviewing;
+  async function review() {
+    if (!member || !lead) return;
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    setReviewing(true); setIssue(undefined);
+    try {
+      const current = member.followDefault ? { ...member, permissionMode: effective } : member;
+      const result = await inspectTeamMember(controller, lead.targetId, current, request.signal);
+      if (!request.signal.aborted) patch({ ...current, review: result.review });
+    } catch (error) {
+      if (!request.signal.aborted) {
+        patch({ review: undefined });
+        setIssue(error instanceof Error ? error.message : String(error));
+      }
+    } finally { if (!request.signal.aborted) setReviewing(false); }
+  }
+  async function write(next: TeamTemplates["entries"]) {
+    if (!storage || locked) return;
+    const value: TeamTemplates = { kind: "templates", revision: (templates?.revision ?? 0) + 1, entries: next };
+    try {
+      await storage.save(value);
+      setTemplates(value); setName(""); choose(""); setIssue(undefined); setConfirmation(undefined);
+    } catch (error) { setIssue(error instanceof Error ? error.message : String(error)); }
+  }
+  const cleanName = name.trim();
+  const collision = entries.some(entry => entry.name === cleanName);
+  const save = () => {
+    if (!team || !cleanName || count !== members.length) return;
+    if (collision && confirmation !== "replace") { setConfirmation("replace"); return; }
+    // A favorite preserves configuration only. Assignments and review results belong to a single task.
+    const copy: NewTaskTeamDraft = { version: 1, members: members.map(row => ({ ...row, review: undefined, assignment: "" })) };
+    void write([...entries.filter(entry => entry.name !== cleanName), { name: cleanName, team: copy }]);
+  };
+  const apply = () => {
+    if (!template) return;
+    if (members.length && confirmation !== "apply") { setConfirmation("apply"); return; }
+    const next = template.team.members.map(row => ({ ...row, id: randomUuid(), assignment: "", review: undefined }));
+    update(next); select(next[0]?.id);
+  };
+  const fieldKey = (provider: string, model: string) => JSON.stringify([provider, model]);
+  return <details className="new-task-team">
+    <summary><Users aria-hidden="true" />{zh ? "组建团队" : "Build a team"}
+      {members.length > 0 && <span>{count} / {members.length} {zh ? "已复核" : "reviewed"}</span>}<ChevronDown aria-hidden="true" /></summary>
+    <fieldset disabled={locked}>
+      {issue && <p role="alert">{issue}</p>}
+      <p>{zh ? "先复核成员。主任务收到首条消息后，系统才会逐个派发初始任务。" :
+        "Review the members before sending. Initial assignments start in order after the Lead accepts your first message."}</p>
+      <div className="new-task-team__bar">
+        <Button disabled={!lead || members.length >= snapshot.settings.collaboration.workerHardLimit} onClick={() => {
+          if (!lead) return;
+          const next = newTeamMember(snapshot, lead.targetId, providerId, modelId);
+          update([...members, next]); select(next.id);
+        }}><Plus aria-hidden="true" />{t("collaboration.addWorker")}</Button>
+        {members.map((item, index) => <Button key={item.id} aria-pressed={member?.id === item.id} onClick={() => { select(item.id); setIssue(undefined); }}>
+          {confirmed(item) && <Check aria-hidden="true" />}{item.label || (zh ? "成员 " : "Member ") + (index + 1)}
+        </Button>)}
+      </div>
+      {!lead && <p role="alert">{zh ? "请选择可信的本机项目或移除团队。" : "Choose a trusted local project or remove the team."}</p>}
+      {member && <div className="new-task-team__fields" key={member.id}>
+        <label>{t("collaboration.workerLabel")}<input maxLength={64} value={member.label} onChange={event => patch({ label: event.target.value }, true)} /></label>
+        <label>{t("collaboration.workerRole")}<input maxLength={128} value={member.role} onChange={event => patch({ role: event.target.value }, true)} /></label>
+        <label className="wide">{t("collaboration.workerInitialAssignment")}<textarea rows={2} maxLength={32_000}
+          value={member.assignment} onChange={event => patch({ assignment: event.target.value }, true)} /></label>
+        {lead && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets key={scope}
+          goal={lead} controller={controller} t={t} load={controller.listCollaborationExecutionTargets}
+          defaultPermissionMode={preferred} choose={destination => {
+            if (destination) patch(selectTeamComputer(member, destination));
+            else if (destination === undefined) reset(lead.targetId);
+            else patch({ computer: undefined, targetId: "", providerId: "", modelId: "" });
+          }} />}
+        {member.computer ? <p className="wide">{member.computer.device.targetDeviceId} · {member.computer.projectName} · {member.modelId} · {t(permissionLabels[member.permissionMode])}
+          {lead && <Button tone="ghost" onClick={() => reset(lead.targetId)}>{t("collaboration.useLocalComputer")}</Button>}</p> : member.targetId ? <>
+          <label>{t("subagents.target")}<select value={member.targetId} onChange={e => reset(e.target.value)}>
+            {!teamLead(snapshot, member.targetId) && <option value={member.targetId} disabled>{t("newTask.unavailable")}</option>}
+            {snapshot.targets.filter(target => teamLead(snapshot, target.id)).map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
+          </select></label>
+          <label>{t("controls.model")}<select disabled={!!member.taskModelGroupId} value={model ? fieldKey(model.providerId, model.modelId) : ""}
+            onChange={event => {
+              const next = models.find(item => fieldKey(item.providerId, item.modelId) === event.target.value);
+              if (next) patch({ providerId: next.providerId, modelId: next.modelId, effort: "", fastMode: false });
+            }}>
+            {!model && <option value="" disabled>{t("collaboration.chooseWorkerModel")}</option>}
+            {models.map(item => <option key={fieldKey(item.providerId, item.modelId)} value={fieldKey(item.providerId, item.modelId)}>{item.providerName} · {item.name}</option>)}
+          </select></label>
+          {snapshot.settings.workerModelGroupsAvailable && <SavedModelGroupSelect controller={controller} t={t} value={member.taskModelGroupId}
+            onChange={taskModelGroupId => patch({ taskModelGroupId, providerId: "", modelId: "", effort: "", fastMode: false })} />}
+          <label>{t("controls.permission")}<select value={member.followDefault ? "default" : member.permissionMode}
+            onChange={e => patch({ followDefault: e.target.value === "default", permissionMode: e.target.value === "default" ? effective : e.target.value as PermissionMode })}>
+            <option value="default">{zh ? "跟随默认" : "Use default"} · {t(permissionLabels[effective])}</option>
+            {!member.followDefault && !modes.includes(member.permissionMode) && <option disabled value={member.permissionMode}>{t("newTask.unavailable")}</option>}
+            {modes.map(mode => <option key={mode} value={mode}>{t(permissionLabels[mode])}</option>)}
+          </select></label>
+          <label>{t("controls.effort")}<select value={member.effort} onChange={event => patch({ effort: event.target.value })}>
+            <option value="">{t("common.none")}</option>
+            {model?.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+          </select></label>
+          <ModelSpeedControl value={member.fastMode} t={t} supportsFast={!!model?.supportsFast} supportsUltrafast={!!model?.supportsUltrafast}
+            onChange={fastMode => patch({ fastMode })} />
+          {planModeSupported(backend) && <label className="choice"><CheckboxControl checked={member.planMode} onChange={event => patch({ planMode: event.target.checked })} />{t("controls.plan")}</label>}
+          <label className="wide">{t("collaboration.workerDirectory")}<input maxLength={32_768} value={member.directory}
+            placeholder={t("collaboration.workerInheritDirectory")} onChange={e => patch({ directory: e.target.value })} /></label>
+          <label className="choice"><CheckboxControl checked={member.createWorktree} onChange={e => patch({ createWorktree: e.target.checked })} />{t("collaboration.workerWorktree")}</label>
+          {member.createWorktree && <label>{t("collaboration.workerSourceRef")}<input maxLength={1024} placeholder="HEAD" value={member.sourceRef}
+            onChange={e => patch({ sourceRef: e.target.value })} /></label>}
+        </> : lead && <Button onClick={() => reset(lead.targetId)}>{t("collaboration.useLocalComputer")}</Button>}
+        <div className="new-task-team__bar wide">
+          <Button tone="primary" disabled={!lead || !member.label.trim() || !member.role.trim()} onClick={() => void review()}>
+            {reviewing ? t("common.loading") : zh ? "复核成员" : "Review member"}
+          </Button>
+          <Button tone="ghost" onClick={() => { update(members.filter(item => item !== member)); select(undefined); }}>
+            {zh ? "移除成员" : "Remove member"}
+          </Button>
+        </div>
+        <p className="wide" role="status">{confirmed(member) ? [member.review!.directory, member.review!.commit?.slice(0, 12),
+          t(permissionLabels[member.permissionMode])].filter(Boolean).join(" · ") : zh ? "等待复核" : "Review required"}</p>
+      </div>}
+      <div className="new-task-team__bar">
+        <input aria-label={zh ? "模板名称" : "Template name"} placeholder={zh ? "模板名称" : "Template name"}
+          maxLength={64} value={name} onChange={e => { setName(e.target.value); setConfirmation(undefined); }} />
+        <Button disabled={!cleanName || !team || count !== members.length} onClick={save}>
+          {confirmation === "replace" ? (zh ? "确认覆盖" : "Confirm replacement") : zh ? "保存团队模板" : "Save team template"}
+        </Button>
+        {entries.length > 0 && <>
+          <select aria-label={zh ? "团队模板" : "Team templates"} value={chosen}
+            onChange={e => { choose(e.target.value); setName(e.target.value); setConfirmation(undefined); }}>
+            <option value="">{zh ? "选择模板" : "Select template"}</option>
+            {entries.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+          </select>
+          <Button disabled={!template} onClick={apply}>{confirmation === "apply" ? (zh ? "替换当前团队" : "Replace current team") : zh ? "套用" : "Apply"}</Button>
+          <Button disabled={!template || !cleanName || collision} onClick={() => void write(entries.map(item => item === template ? { ...item, name: cleanName } : item))}>
+            {zh ? "重命名" : "Rename"}
+          </Button>
+          <Button disabled={!template} tone="ghost" onClick={() => {
+            if (confirmation === "remove") void write(entries.filter(item => item !== template)); else setConfirmation("remove");
+          }}>{confirmation === "remove" ? (zh ? "确认删除" : "Confirm deletion") : zh ? "删除模板" : "Delete template"}</Button>
+        </>}
+      </div>
+      <p>{zh ? "模板只保存成员配置。初始任务仅保留在本次草稿。" : "Templates save member settings. Initial assignments stay in this draft."}</p>
+    </fieldset>
+  </details>;
+}
