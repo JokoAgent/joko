@@ -34,6 +34,12 @@ interface StoredIntent {
   request?: string; status: string; errorCode: string;
 }
 interface StoredJoin { value: string; readonly endpointPublicKey: string; credential?: EncryptedCredential; }
+interface ShutdownWatch {
+  readonly controller: AbortController;
+  readonly generation: bigint;
+  readonly credential: EncryptedCredential;
+  restarting: boolean;
+}
 const RECEIVED_NOTES = "provider-sharing.received-notes.v1";
 interface LocalNote { readonly hostServerId: string; readonly memberId: string; readonly shareId: string; readonly revision: number; readonly text: string; }
 interface HomeDisk { readonly format: 1; readonly serverId: string; readonly intents: readonly StoredIntent[]; readonly joined: readonly [string, StoredJoin][];
@@ -46,6 +52,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   readonly #reshareStates = new Map<string, ReadonlyMap<string, symbol>>();
   readonly #trustQueues = new Map<string, Promise<unknown>>();
   readonly #continuity: ProviderShareAuthorityContinuity;
+  readonly #shutdownWatches = new Map<string, ShutdownWatch>();
   #saveFlight = Promise.resolve(); #closed = false;
   constructor(readonly options: { readonly directory: string; readonly serverId: string; readonly vault: CredentialVault; readonly store: OperationalStore;
     readonly connect?: (options: ProviderSharingRemoteOptions) => ProviderSharingRemote;
@@ -158,6 +165,12 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     if (this.#closed) throw unavailable(); this.reconcileExpired(false); const row = this.get(identity.joinId);
     if (row.state !== "active" || row.shareId !== identity.shareId || row.memberId !== identity.memberId || Number(row.generation) !== identity.generation
       || row.hostServerId !== identity.hostServerId || row.nativeBackendId !== identity.nativeBackendId || row.providerId !== identity.providerId) throw denied();
+  }
+  providerRestarting(identity: ProviderSharingReceivedIdentity): boolean {
+    try { this.assertReceived(identity); } catch { return false; }
+    const watch = this.#shutdownWatches.get(identity.joinId);
+    return watch?.restarting === true && watch.generation === BigInt(identity.generation)
+      && this.#joins.get(identity.joinId)?.credential === watch.credential && this.#continuity.remainingMs(identity.joinId) > 0;
   }
   isTrustedForCredentials(identity: ProviderSharingReceivedIdentity): boolean {
     if (this.#closed) return false;
@@ -295,7 +308,11 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     if (!response.insights) throw invalid();
     return contract.projectProviderSharingInsights(response.insights);
   }
-  close(): Promise<void> { this.#closed = true; this.#continuity.stop(); this.#listeners.clear(); this.#reshareStates.clear(); return this.#saveFlight; }
+  close(): Promise<void> {
+    this.#closed = true;
+    for (const joinId of this.#shutdownWatches.keys()) this.stopShutdownWatch(joinId);
+    this.#continuity.stop(); this.#listeners.clear(); this.#reshareStates.clear(); return this.#saveFlight;
+  }
   private async recover(intent: StoredIntent, auth: ProviderSharingHomeAuthority): Promise<contract.ProviderSharingIntent> {
     this.check(auth); if (!["pending", "unknown", "prepared", "sent"].includes(intent.status)) return this.publicIntent(intent);
     const preview = this.intentPreview(intent), secret = this.options.vault.open(intent.requestCredential, this.reference(intent.joinId, preview) + ":request");
@@ -322,6 +339,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   private async refreshJoin(joinId: string, auth: ProviderSharingHomeAuthority): Promise<void> {
     this.check(auth); this.reconcileExpired(false); const stored = this.#joins.get(joinId)!; const before = this.parseReceived(stored.value); if (before.state === "removed" || !stored.credential) return;
     const credentialBefore = stored.credential;
+    const restarting = this.#shutdownWatches.get(joinId)?.restarting;
     const current = () => this.#joins.get(joinId) === stored && stored.credential === credentialBefore && this.parseReceived(stored.value).state !== "removed";
     const secret = this.options.vault.open(stored.credential, this.reference(joinId, before));
     const confirmedAt = this.#continuity.now();
@@ -350,6 +368,10 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
         state, models: provider?.models ?? [], visibility: share.visibility, accessRevision: share.accessRevision, trustedForCredentials });
       stored.value = toJsonString(contract.ProviderSharingReceivedSchema, value);
       if (value.generation !== before.generation || state !== "active") this.#reshareStates.delete(joinId);
+      if (value.generation !== before.generation || state !== "active" || restarting || !result.supportsShutdownNotice) {
+        this.stopShutdownWatch(joinId);
+      }
+      if (state === "active" && result.supportsShutdownNotice) this.startShutdownWatch(stored, value, credentialBefore);
     } catch (error) {
       this.check(auth);
       if (!current()) return;
@@ -361,11 +383,53 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
         return;
       } else {
         this.#continuity.clear(joinId);
+        this.stopShutdownWatch(joinId);
         stored.value = toJsonString(contract.ProviderSharingReceivedSchema, { ...latest, state: "unavailable" });
         this.#reshareStates.delete(joinId);
       }
     }
     await this.save(); this.changed();
+  }
+  private stopShutdownWatch(joinId: string): void {
+    const watch = this.#shutdownWatches.get(joinId);
+    this.#shutdownWatches.delete(joinId);
+    watch?.controller.abort();
+  }
+  private startShutdownWatch(stored: StoredJoin, row: contract.ProviderSharingReceived, credential: EncryptedCredential): void {
+    const { joinId, generation } = row;
+    if (this.#closed || this.#shutdownWatches.has(joinId)) return;
+    const watch: ShutdownWatch = { controller: new AbortController(), generation, credential, restarting: false };
+    const { signal } = watch.controller;
+    this.#shutdownWatches.set(joinId, watch);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (this.#closed || this.#shutdownWatches.get(joinId) !== watch || this.#joins.get(joinId) !== stored
+        || stored.credential !== credential || this.#continuity.remainingMs(joinId) <= 0) throw denied();
+      const current = this.parseReceived(stored.value);
+      if (current.state !== "active" || current.generation !== generation || current.memberId !== row.memberId
+        || current.hostServerId !== row.hostServerId || current.shareId !== row.shareId) throw denied();
+    };
+    // The pinned Home transport rechecks server identity before each request.
+    // A watch cannot refresh the grant, catalog, or credential trust deadline.
+    void (async () => {
+      const remote = this.remote({ origin: row.hostOrigin, endpointPublicKey: stored.endpointPublicKey,
+        serverId: row.hostServerId, assertCurrent,
+        authorization: () => { assertCurrent(); return `ProviderShareGuest ${this.options.vault.open(credential, this.reference(joinId, row))}`; } });
+      while (!signal.aborted) {
+        const startedAt = performance.now();
+        const result = await remote.guest.readProviderShare({ shareId: row.shareId, watchShutdownGeneration: generation },
+          { signal, timeoutMs: 32_000 });
+        assertCurrent();
+        if (!result.supportsShutdownNotice || result.share || result.member || result.catalog) return;
+        if (result.providerShutdownGeneration !== undefined) {
+          watch.restarting = result.providerShutdownGeneration === generation;
+          return;
+        }
+        if (performance.now() - startedAt < 20_000) return;
+      }
+    })().catch(() => { /* An interrupted watch carries no shutdown signal. */ }).finally(() => {
+      if (!watch.restarting && this.#shutdownWatches.get(joinId) === watch) this.stopShutdownWatch(joinId);
+    });
   }
   private reconcileExpired(notifySynchronously: boolean): void {
     if (this.#closed) return;
@@ -373,6 +437,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     if (expired.size === 0) return;
     let changed = false;
     for (const joinId of expired) {
+      this.stopShutdownWatch(joinId);
       const stored = this.#joins.get(joinId);
       if (!stored) { this.#continuity.clear(joinId); continue; }
       const row = this.parseReceived(stored.value);
@@ -390,6 +455,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   }
   private get(joinId: string): contract.ProviderSharingReceived { const row = this.#joins.get(id(joinId)); if (!row) throw denied(); return this.parseReceived(row.value); }
   private eraseMemberCredential(joinId: string): void {
+    this.stopShutdownWatch(joinId);
     this.options.store.deleteSetting("service", RECEIVED_NOTES, joinId);
     const join = this.#joins.get(joinId); if (join) delete join.credential;
     for (const intent of this.#intents.values()) if (intent.joinId === joinId) delete intent.memberCredential;

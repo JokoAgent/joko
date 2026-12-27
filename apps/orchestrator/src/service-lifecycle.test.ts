@@ -3,6 +3,22 @@ import { describe, expect, it, vi } from "vitest";
 import { OrchestratorServiceLifecycle, OrchestratorStartupInterruptedError } from "./service-lifecycle.js";
 
 describe("Orchestrator service startup lifecycle", () => {
+  it("drains explicit provider shutdown exactly once before retiring the public listener", async () => {
+    const events: string[] = [], fixture = createFixture(events), gate = deferred<void>();
+    const notifyShutdown = vi.fn(async () => { await gate.promise; });
+    const lifecycle = new OrchestratorServiceLifecycle({ ...fixture.application, providerSharing: { host: { notifyShutdown } } }, fixture.disposeBootstrap);
+    const external = lifecycle.registerPublicServer(server("public", events));
+    lifecycle.finishStartup();
+    const closing = lifecycle.requestShutdown("SIGTERM");
+    expect(lifecycle.requestShutdown("SIGTERM")).toBe(closing);
+    await Promise.resolve();
+    expect(notifyShutdown).toHaveBeenCalledOnce();
+    expect(external.close).not.toHaveBeenCalled();
+    gate.resolve();
+    await closing;
+    expect(external.close).toHaveBeenCalledOnce();
+  });
+
   it("closes a public server created after shutdown intent and waits for startup to settle", async () => {
     const events: string[] = [];
     const fixture = createFixture(events);

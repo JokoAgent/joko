@@ -19,6 +19,8 @@ export class ProviderSharingHost {
   readonly #batches = new Map<string, Batch>();
   readonly #completed = new Map<string, { id: string; count: number; digests: readonly string[]; touchedAt: number }>();
   readonly #listeners = new Set<() => void>();
+  readonly #shutdownWatches = new Map<string, { finish(shutdown: boolean): void; readonly signal: AbortSignal }>();
+  #shuttingDown = false;
   #closed = false;
   constructor(readonly options: { readonly store: OperationalStore; readonly serverId: string; readonly origin: string | (() => string); readonly endpointPublicKey: string;
     readonly native: HostedAgentRuntime; readonly now?: () => number; readonly closeNative?: (credentialDigest: string, runId: string) => Promise<void>;
@@ -162,6 +164,7 @@ export class ProviderSharingHost {
   read(shareId: string, authorization: string | undefined): Pick<contract.ReadProviderShareResponse, "share" | "member" | "catalog"> {
     this.#assertOpen(); const { share, member } = this.records.lookupCredential(guestCredential(authorization), true);
     if (share.id !== shareId) throw denied();
+    if (this.#shuttingDown) throw new ConnectError("The Provider is shutting down.", Code.Unavailable);
     let catalog: contract.GetHostedAgentCatalogResponse | undefined;
     if (member.status === "active") { try { const provider = this.options.native.shareableProvider(share.backendId, share.providerId);
       catalog = create(contract.GetHostedAgentCatalogResponseSchema, { format: 1, remoteControlEnabled: true,
@@ -169,6 +172,46 @@ export class ProviderSharingHost {
           manageableModels: [], models: item.models.filter(model => member.modelIds === undefined || member.modelIds.includes(model.key?.modelId ?? "")) })) }] });
     } catch {} }
     return { share: this.preview(share, member.status === "paused" ? "paused" : catalog ? "active" : "unavailable"), member: publicMember(member), catalog };
+  }
+  async watchShutdown(shareId: string, generation: bigint, authorization: string | undefined, signal: AbortSignal): Promise<boolean> {
+    this.#assertOpen();
+    signal.throwIfAborted();
+    const credentialDigest = guestCredential(authorization);
+    const { share, member } = this.records.lookupCredential(credentialDigest);
+    if (share.id !== shareId || BigInt(member.generation) !== generation) throw denied();
+    if (this.#shuttingDown) return true;
+    if (this.#shutdownWatches.has(credentialDigest)) throw new ConnectError("This member already has a shutdown watch.", Code.ResourceExhausted);
+    const proof = { shareId, memberId: member.id, generation: member.generation, credentialDigest };
+    return new Promise<boolean>((resolve, reject) => {
+      const finish = (shutdown: boolean) => {
+        if (!this.#shutdownWatches.delete(credentialDigest)) return;
+        off(); clearTimeout(timer); signal.removeEventListener("abort", cancel);
+        try {
+          this.records.authorize(proof);
+          resolve(shutdown);
+        } catch { reject(denied()); }
+      };
+      const cancel = () => finish(false);
+      const off = this.subscribe(() => { try { this.records.authorize(proof); } catch { cancel(); } });
+      const timer = setTimeout(cancel, 25_000); timer.unref();
+      this.#shutdownWatches.set(credentialDigest, { finish, signal });
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  }
+
+  /** Graceful process exit runs before the public transport closes. Each watch
+   * rechecks the exact credential and membership before its final response. */
+  async notifyShutdown(): Promise<void> {
+    this.#shuttingDown = true;
+    const active = [...this.#shutdownWatches.values()];
+    if (!active.length) return;
+    const deadline = AbortSignal.timeout(750);
+    await Promise.all(active.map(({ finish, signal }) => new Promise<void>(resolve => {
+      const done = AbortSignal.any([signal, deadline]);
+      if (done.aborted) resolve();
+      else done.addEventListener("abort", () => resolve(), { once: true });
+      finish(true);
+    })));
   }
   async readInsights(input: contract.ReadProviderShareInsightsRequest, authorization: string | undefined, signal: AbortSignal): Promise<contract.ProviderSharingInsights> {
     this.#assertOpen(); signal.throwIfAborted();
@@ -315,7 +358,10 @@ export class ProviderSharingHost {
     const share = this.records.list().find(row => row.id === owner.shareId), member = share?.members.find(row => row.id === owner.memberId);
     return !member || member.incarnation !== owner.incarnation || member.credentialDigest !== owner.cleanupKey || ["removed", "left"].includes(member.status);
   }
-  close(): void { this.#closed = true; this.#listeners.clear(); this.#batches.clear(); this.#completed.clear(); this.#issued.clear(); }
+  close(): void {
+    for (const watch of this.#shutdownWatches.values()) watch.finish(false);
+    this.#closed = true; this.#listeners.clear(); this.#batches.clear(); this.#completed.clear(); this.#issued.clear();
+  }
   #usage(share: ProviderSharingShareRecord, filter: Omit<ProviderGroupUsageQuery, "group">) {
     const query = { group: { backendId: share.backendId, providerId: share.providerId }, sharedModels: true, ...filter };
     return [...this.options.native.sharingUsage(query), ...(this.options.readGroupUsage?.(query) ?? [])];

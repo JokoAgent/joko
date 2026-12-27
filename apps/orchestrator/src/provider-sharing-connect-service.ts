@@ -66,7 +66,16 @@ export function createProviderSharingGuestConnectService(host: ProviderSharingHo
     submitProviderShareRequest: (request, context) => invoke(context, () => host.submit(request)),
     getProviderShareRequest: (request, context) => invoke(context, () => host.request(request.requestId, authorization(context))),
     withdrawProviderShareRequest: (request, context) => invoke(context, () => host.withdraw(request.operationId, request.requestId, authorization(context))),
-    readProviderShare: (request, context) => invoke(context, () => host.read(request.shareId, authorization(context))),
+    readProviderShare: (request, context) => invoke(context, async () => {
+      const generation = request.watchShutdownGeneration;
+      if (generation === undefined) {
+        return create(contract.ReadProviderShareResponseSchema, { ...host.read(request.shareId, authorization(context)), supportsShutdownNotice: true });
+      }
+      const shutdown = await host.watchShutdown(request.shareId, generation, authorization(context), context.signal);
+      return create(contract.ReadProviderShareResponseSchema, {
+        supportsShutdownNotice: true, ...(shutdown && { providerShutdownGeneration: generation })
+      });
+    }),
     readProviderShareInsights: (request, context) => invoke(context, async () => create(contract.ReadProviderShareInsightsResponseSchema, {
       insights: await host.readInsights(request, authorization(context), context.signal) })),
     leaveProviderShare: (request, context) => invoke(context, () => host.leave(request.operationId, request.shareId, authorization(context))),

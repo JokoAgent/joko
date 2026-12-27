@@ -1,6 +1,7 @@
 export interface OrchestratorLifecycleApplication {
   readonly lanDiscovery: { readonly stop: () => Promise<void> };
   readonly hostedAgentSources?: { readonly releaseTransportSessions: () => Promise<void> };
+  readonly providerSharing?: { readonly host: { readonly notifyShutdown: () => Promise<void> } };
   readonly close: () => Promise<void>;
 }
 
@@ -97,8 +98,9 @@ export class OrchestratorServiceLifecycle {
       this.#disposeBootstrapOnce();
       this.#stopPairingAnnouncements?.();
       this.#stopPairingAnnouncements = undefined;
-      if (this.#startupFinished && this.#application.hostedAgentSources) {
-        this.#releaseSourceSessions = this.#application.hostedAgentSources.releaseTransportSessions().catch(error => { this.#cleanupErrors.push(error); });
+      if (this.#startupFinished && (this.#application.hostedAgentSources || this.#application.providerSharing)) {
+        const drain = [this.#application.hostedAgentSources?.releaseTransportSessions(), this.#application.providerSharing?.host.notifyShutdown()];
+        this.#releaseSourceSessions = Promise.all(drain.map(task => task?.catch(error => { this.#cleanupErrors.push(error); }))).then(() => {});
       }
       for (const transport of this.#transports) this.#closeResource(transport, () => transport.close());
       this.#closeResource(this.#application.lanDiscovery, () => this.#application.lanDiscovery.stop());

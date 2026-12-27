@@ -20,6 +20,7 @@ export interface ProviderSharingDirectoryPort {
   listReceived(): readonly ProviderSharingReceivedEntry[];
   subscribe(listener: () => void): () => void;
   assertReceived(identity: ProviderSharingReceivedIdentity): void;
+  providerRestarting?(identity: ProviderSharingReceivedIdentity): boolean;
   canRelayToRecipient(identity: ProviderSharingReceivedIdentity, recipient: ProviderSharingRecipient): {
     readonly approved: boolean; readonly opaqueReshareKey: string; assertCurrent(): void;
   };

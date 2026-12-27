@@ -286,8 +286,21 @@ message GetProviderShareRequestRequest { string request_id = 1; }
 message GetProviderShareRequestResponse { ProviderSharingRequest request = 1; ProviderSharingMember member = 2; ProviderSharingPreview preview = 3; }
 message WithdrawProviderShareRequestRequest { string operation_id = 1; string request_id = 2; }
 message WithdrawProviderShareRequestResponse { ProviderSharingRequest request = 1; ProviderSharingMember member = 2; ProviderSharingPreview preview = 3; }
-message ReadProviderShareRequest { string share_id = 1; }
-message ReadProviderShareResponse { ProviderSharingPreview share = 1; ProviderSharingMember member = 2; GetHostedAgentCatalogResponse catalog = 3; }
+message ReadProviderShareRequest {
+  string share_id = 1;
+  // An authenticated member can hold one bounded request for the original
+  // provider's shutdown. This request never renews the catalog or grant.
+  optional uint64 watch_shutdown_generation = 2;
+}
+message ReadProviderShareResponse {
+  ProviderSharingPreview share = 1;
+  ProviderSharingMember member = 2;
+  GetHostedAgentCatalogResponse catalog = 3;
+  bool supports_shutdown_notice = 4;
+  // Only present on a watch response. The generation echoes the authenticated
+  // original member, and ordinary polling failures are never shutdown notices.
+  optional uint64 provider_shutdown_generation = 5;
+}
 message LeaveProviderShareRequest { string operation_id = 1; string share_id = 2; }
 message LeaveProviderShareResponse { ProviderSharingPreview share = 1; ProviderSharingMember member = 2; GetHostedAgentCatalogResponse catalog = 3; }
 message GetProviderShareLeaveReceiptRequest { string operation_id = 1; string share_id = 2; }

@@ -924,6 +924,49 @@ it("runs the published native SDK through an approved received Provider and read
   } finally { await adapter?.dispose(); await poller?.close(); await f.close(); modelServer.closeAllConnections(); await new Promise<void>(closed => modelServer.close(() => closed())); }
 });
 
+it("recognizes an authenticated shared provider shutdown only for the confirmed member's remaining grace", async () => {
+  let now = 15_000;
+  const f = await fixture({ clock: { wall: () => now, mono: () => now } });
+  try {
+    const watch = vi.spyOn(f.sharing, "watchShutdown");
+    const request = await f.apply(f.issue().link);
+    const share = await f.approve(request.request!.requestId);
+    await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+    expect(f.home().providerRestarting(share)).toBe(false);
+    await expect(f.sharing.watchShutdown(share.shareId, BigInt(share.generation + 1), f.secret(), signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(f.sharing.watchShutdown("other-share", BigInt(share.generation), f.secret(), signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    now += 60_000;
+    await f.sharing.notifyShutdown();
+    await vi.waitFor(() => expect(f.home().providerRestarting(share)).toBe(true));
+    expect(f.home().providerRestarting({ ...share, memberId: "replacement" })).toBe(false);
+    expect(f.home().providerRestarting({ ...share, generation: share.generation + 1 })).toBe(false);
+    await f.home().refresh(f.authority);
+    now += 59_999;
+    expect(f.home().providerRestarting(share)).toBe(true);
+    now++;
+    expect(f.home().providerRestarting(share)).toBe(false);
+    expect(f.home().received()[0]?.state).toBe("unavailable");
+    expect(() => f.home().assertReceived(share)).toThrow();
+  } finally { await f.close(); }
+});
+
+it.each(["pause", "remove", "cancel"] as const)("discards the original provider shutdown watch on %s", async action => {
+  const f = await fixture();
+  try {
+    const watch = vi.spyOn(f.sharing, "watchShutdown");
+    const request = await f.apply(f.issue().link);
+    const share = await f.approve(request.request!.requestId);
+    await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce());
+    const original = watch.mock.results[0]!.value;
+    if (action === "cancel") await f.restart();
+    else f.sharing.member(create(contract.SetProviderShareMemberRequestSchema, { operationId: "change-member",
+      shareId: share.shareId, memberId: share.memberId, generation: BigInt(share.generation), action }));
+    await f.sharing.notifyShutdown();
+    if (action !== "cancel") await expect(original).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(f.home().providerRestarting(share)).toBe(false);
+  } finally { await f.close(); }
+});
+
 it("keeps a received account across actual Mac sleep for only the remaining awake grace and always honors revocation", async () => {
   let wall = 100_000, mono = 1_000, suspended = 0;
   const f = await fixture({ clock: { wall: () => wall, mono: () => mono, suspendedMs: () => suspended } });

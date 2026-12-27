@@ -151,7 +151,9 @@ export class ProviderGroupRuntime {
       localNodeId: options.nodeId, ownerGeneration: options.ownerGeneration });
     this.router = new ProviderGroupRouter(this.store, this.directory, this.leases, now, this.remote);
     this.service = new ProviderGroupService({ router: this.router, sessions: options.sessions, ...(options.sharing ? { sharing: options.sharing } : {}),
-      providerRestarting: member => member.kind === "device" && options.sources.providerRestarting?.(member) === true,
+      providerRestarting: member => member.kind === "share"
+        ? !!member.received && options.sharing?.providerRestarting?.(member.received) === true
+        : member.kind === "device" && options.sources.providerRestarting?.(member) === true,
       ...(options.ownedRecipients ? { ownedRecipients: options.ownedRecipients } : {}), ...(options.log ? { log: options.log } : {}) });
     this.reporter = new ProviderGroupReporter({ groups: this.store, remote: this.remote, leases: this.leases, usage: this.usage, now });
   }
