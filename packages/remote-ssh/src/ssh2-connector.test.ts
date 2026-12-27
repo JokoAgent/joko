@@ -518,6 +518,80 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
     } finally { await connection.close(); }
   });
 
+  it("pipelines a bounded window of delayed SFTP delivery reads and reassembles short out-of-order replies", { timeout: 15_000 }, async () => {
+    const source = Buffer.alloc(512 * 1_024 + 13);
+    for (let i = 0; i < source.length; i++) source[i] = i % 251;
+    let active = 0, peak = 0;
+    let first: (() => void) | undefined;
+    const replies: number[] = [];
+    const server = await startSshServer({ deliveryFile: source, deliveryRead(offset, bytes, send) {
+      active++;
+      peak = Math.max(peak, active);
+      const deliver = () => {
+        replies.push(offset);
+        active--;
+        send(offset === 0 ? bytes.subarray(0, 713) : bytes);
+      };
+      if (offset === 0) first = deliver;
+      else setTimeout(() => {
+        deliver();
+        first?.();
+        first = undefined;
+      }, 40);
+    } });
+    const connection = await connect(server.port);
+    try {
+      const files = connection.files!, path = "/project/report.bin";
+      const expected = await files.stat(path);
+      const bytes = await files.read({ path, maximumBytes: source.length, delivery: { root: "/project", expected, assertCurrent() {} } });
+      expect(source.equals(bytes)).toBe(true);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(8);
+      expect(replies[0]).not.toBe(0);
+      expect(replies).toContain(713);
+      expect(replies.at(-1)).toBe(source.length);
+    } finally { await connection.close(); }
+  });
+
+  it("cancels a stalled SFTP delivery window and obtains a fresh subsystem", { timeout: 12_000 }, async () => {
+    const controller = new AbortController();
+    const source = Buffer.alloc(512 * 1_024);
+    let reads = 0;
+    const server = await startSshServer({ deliveryFile: source, deliveryRead() {
+      if (++reads === 8) controller.abort();
+    } });
+    const connection = await connect(server.port);
+    try {
+      const files = connection.files!, path = "/project/report.bin";
+      const expected = await files.stat(path);
+      await expect(files.read({ path, maximumBytes: source.length, signal: controller.signal,
+        delivery: { root: "/project", expected, assertCurrent() {} } })).rejects.toMatchObject({ code: "ABORTED" });
+      expect(reads).toBe(8);
+      expect((await files.stat(path)).size).toBe(source.length);
+    } finally { controller.abort(); await connection.close(); }
+  });
+
+  it.each(["retired", "truncated", "grown"])("discards a %s SFTP delivery without releasing partial bytes", { timeout: 12_000 }, async reason => {
+    const source = Buffer.alloc(512 * 1_024, 45);
+    let reads = 0;
+    const server = await startSshServer({ deliveryFile: source, deliveryRead(offset, bytes, send) {
+      reads++;
+      if (reason === "truncated" && offset === 0) send(Buffer.alloc(0));
+      else if (reason === "grown" && offset === source.length) send(Buffer.of(46));
+      else send(bytes);
+    } });
+    const connection = await connect(server.port);
+    try {
+      const files = connection.files!, path = "/project/report.bin";
+      const expected = await files.stat(path);
+      await expect(files.read({ path, maximumBytes: source.length, delivery: {
+        root: "/project", expected, assertCurrent() { if (reason === "retired" && reads) throw new Error("Authority retired"); }
+      } })).rejects.toMatchObject({ code: "FILE_TRANSFER_FAILED" });
+      expect(reads).toBeGreaterThan(0);
+      if (reason === "retired") expect(reads).toBeLessThanOrEqual(8);
+    } finally { await connection.close(); }
+  });
+
   it("uses a real SFTP subsystem for bounded atomic workspace file operations", { timeout: 15_000 }, async () => {
     const server = await startSshServer();
     const connection = await connect(server.port);
@@ -878,6 +952,8 @@ async function connect(port: number, options: Ssh2ResolvedAgentAuthConnectorOpti
   });
 }
 
+type DeliveryRead = (offset: number, bytes: Buffer, send: (bytes: Buffer) => void) => void;
+
 async function startSshServer(options: {
   allowedKey?: ReturnType<typeof parsedPrivateKey>;
   checkout?: (command: string, stream: ServerChannel) => void;
@@ -887,6 +963,7 @@ async function startSshServer(options: {
   holdSftpLstat?: (path: string) => boolean;
   onSftpRemove?: (path: string) => void;
   deliveryFile?: Buffer;
+  deliveryRead?: DeliveryRead;
 } = {}): Promise<TestSshServer> {
   const commands: string[] = [];
   const terminalChannels: ServerChannel[] = [];
@@ -984,7 +1061,8 @@ async function startSshServer(options: {
           }
           echoProcess(stream);
         });
-        session.on("sftp", (acceptSftp) => installMemorySftp(acceptSftp(), options.holdSftpLstat, options.onSftpRemove, options.deliveryFile));
+        session.on("sftp", (acceptSftp) => installMemorySftp(acceptSftp(), options.holdSftpLstat, options.onSftpRemove,
+          options.deliveryFile, options.deliveryRead));
       });
       client.on("tcpip", (acceptForward, reject, info) => {
         if (
@@ -1064,7 +1142,8 @@ interface MemoryHandle {
   sent?: boolean;
 }
 
-function installMemorySftp(sftp: SFTPWrapper, holdLstat?: (path: string) => boolean, onRemove?: (path: string) => void, deliveryFile?: Buffer): void {
+function installMemorySftp(sftp: SFTPWrapper, holdLstat?: (path: string) => boolean, onRemove?: (path: string) => void,
+  deliveryFile?: Buffer, deliveryRead?: DeliveryRead): void {
   const { OPEN_MODE, STATUS_CODE } = ssh2.utils.sftp;
   const files = new Map<string, MemoryFile>([[
     "/",
@@ -1114,6 +1193,11 @@ function installMemorySftp(sftp: SFTPWrapper, holdLstat?: (path: string) => bool
     if (!holdLstat?.(path)) sendStats(requestId, path);
   });
   sftp.on("STAT", sendStats);
+  sftp.on("FSTAT", (requestId: number, handle: Buffer) => {
+    const opened = resolveHandle(handle);
+    if (opened) sendStats(requestId, opened.path);
+    else failure(requestId);
+  });
   sftp.on("OPEN", (requestId: number, value: string, flags: number, attrs: Attributes) => {
     const path = memoryPath(value);
     if (path === undefined || !files.has(memoryParent(path))) {
@@ -1151,11 +1235,13 @@ function installMemorySftp(sftp: SFTPWrapper, holdLstat?: (path: string) => bool
       failure(requestId);
       return;
     }
-    if (offset >= entry.content.byteLength) {
-      sftp.status(requestId, STATUS_CODE.EOF);
-      return;
-    }
-    sftp.data(requestId, entry.content.subarray(offset, Math.min(offset + length, entry.content.byteLength)));
+    const send = (bytes: Buffer) => {
+      if (!bytes.length) sftp.status(requestId, STATUS_CODE.EOF);
+      else sftp.data(requestId, bytes);
+    };
+    const bytes = entry.content.subarray(offset, Math.min(offset + length, entry.content.byteLength));
+    if (deliveryRead && opened?.path === "/project/report.bin") deliveryRead(offset, bytes, send);
+    else send(bytes);
   });
   sftp.on("WRITE", (requestId: number, handle: Buffer, offset: number, data: Buffer) => {
     const opened = resolveHandle(handle);

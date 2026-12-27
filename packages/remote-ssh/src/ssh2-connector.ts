@@ -80,6 +80,10 @@ class SelectedKeyAgent extends BaseAgent {
 
 const MAXIMUM_FILE_TRANSFER_BYTES = 64 * 1_024 * 1_024;
 const MAXIMUM_FILE_DELIVERY_BYTES = 100 * 1_024 * 1_024;
+// Keep each range below ssh2's non-OpenSSH packet limit and cap speculative
+// reads at 240 KiB before rechecking the delivery grant.
+const DELIVERY_READ_BYTES = 30 * 1_024;
+const DELIVERY_READ_WINDOW = 8;
 const MAXIMUM_DIRECTORY_ENTRIES = 10_000;
 const MAXIMUM_DIRECTORY_DEPTH = 128;
 const MAXIMUM_PROCESS_ARGUMENT_BYTES = 256 * 1_024;
@@ -862,10 +866,15 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
         (info.size > maximumBytes && request.allowTruncated !== true)
       ) throw fileFailure();
       if (delivery) {
-        const current = statProjection(info);
-        if (current.size < 1 || current.size !== delivery.expected.size || current.modifiedAt !== delivery.expected.modifiedAt
-          || current.mode !== delivery.expected.mode || current.version !== delivery.expected.version) throw fileFailure();
+        const approved = verifyDeliveryStat(info, delivery.expected);
         delivery.assertCurrent();
+        const content = await readDelivery(sftp, path, approved, () => delivery.assertCurrent(), request.signal, this.#invalidate);
+        if (await this.realpath(delivery.root, request.signal) !== delivery.root || await this.realpath(path, request.signal) !== path) {
+          throw fileFailure();
+        }
+        verifyDeliveryStat(await callbackOperation<Stats>(request.signal, done => sftp.lstat(path, done), this.#invalidate), approved);
+        delivery.assertCurrent();
+        return content;
       }
       return new Promise<Uint8Array>((resolve, reject) => {
         const stream = sftp.createReadStream(path, request.allowTruncated === true
@@ -890,7 +899,7 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
         stream.on("data", (chunk: Buffer | string) => {
           const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           bytes += value.byteLength;
-          if (bytes > maximumBytes || delivery && bytes > info.size) {
+          if (bytes > maximumBytes) {
             fail(fileFailure());
             return;
           }
@@ -899,10 +908,6 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
         stream.once("error", fail);
         stream.once("end", () => {
           if (settled) return;
-          if (delivery) {
-            if (bytes !== info.size) { fail(fileFailure()); return; }
-            try { delivery.assertCurrent(); } catch { fail(fileFailure()); return; }
-          }
           settled = true;
           cleanup();
           resolve(Buffer.concat(chunks, bytes));
@@ -1039,6 +1044,63 @@ class Ssh2RemoteFileTransport implements RemoteFileTransportPort {
       if (isRemoteSshError(error)) throw error;
       throw fileFailure();
     }
+  }
+}
+
+function verifyDeliveryStat(info: Stats, expected: RemoteFileStat): RemoteFileStat {
+  const current = statProjection(info);
+  if (current.kind !== "file" || current.size < 1 || current.size !== expected.size || current.modifiedAt !== expected.modifiedAt
+    || current.mode !== expected.mode || current.version !== expected.version) throw fileFailure();
+  return current;
+}
+
+async function readDelivery(sftp: SFTPWrapper, path: string, approved: RemoteFileStat, assertCurrent: () => void,
+  signal: AbortSignal | undefined, invalidate: () => void): Promise<Buffer> {
+  let reading = true, retired = false;
+  const retire = () => {
+    if (retired) return;
+    retired = true;
+    invalidate();
+  };
+  const handle = await callbackOperation<Buffer>(signal, done => sftp.open(path, "r", done), retire);
+  const checkHandle = async () => {
+    const stats = await callbackOperation<Stats>(signal, done => sftp.fstat(handle, done), retire);
+    verifyDeliveryStat(stats, approved);
+    assertCurrent();
+  };
+  try {
+    await checkHandle();
+    const content = Buffer.alloc(approved.size);
+    const range = async (position: number, end: number) => {
+      while (reading && position < end) {
+        const length = end - position;
+        const count = await callbackOperation<number>(signal,
+          done => sftp.read(handle, content, position, length, position, done), retire);
+        if (!Number.isSafeInteger(count) || count < 1 || count > length) throw fileFailure();
+        position += count;
+        if (position < end) assertCurrent();
+      }
+    };
+    for (let offset = 0; offset < content.length;) {
+      const reads: Promise<void>[] = [];
+      while (offset < content.length && reads.length < DELIVERY_READ_WINDOW) {
+        const end = Math.min(content.length, offset + DELIVERY_READ_BYTES);
+        reads.push(range(offset, end));
+        offset = end;
+      }
+      await Promise.all(reads);
+      assertCurrent();
+    }
+    // Demand EOF at the approved length even if the handle still reports the old size.
+    const extra = await callbackOperation<number>(signal,
+      done => sftp.read(handle, Buffer.alloc(1), 0, 1, content.length, done), retire);
+    if (extra !== 0) throw fileFailure();
+    await checkHandle();
+    return content;
+  } finally {
+    reading = false;
+    if (signal?.aborted) retire();
+    else await callbackOperation<void>(signal, done => sftp.close(handle, done), retire);
   }
 }
 
