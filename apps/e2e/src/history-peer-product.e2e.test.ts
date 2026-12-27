@@ -9,7 +9,7 @@ import { PiBackendAdapter } from "@joko/adapter-pi";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema,
-  PermissionDecisionKind, PermissionMode, RunState, TaskModelGroupSchema, TaskModelGroupStrategy, WorkspaceKind, parseTaskShareInvitation } from "@joko/contracts";
+  PermissionDecisionKind, PermissionMode, RunState, SessionState, TaskModelGroupSchema, TaskModelGroupStrategy, WorkspaceKind, parseTaskShareInvitation } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { startServiceDevicePeerAgent } from "@joko/orchestrator";
@@ -816,6 +816,37 @@ it("sends a bounded ordinary Pi handoff to another computer with its original so
 it("confirms every local and paired Pi task deletion on the original device and never retries a lost reply", { timeout: 150_000 }, async () => {
   const replies: HistoryResult[] = [];
   const targets: string[] = [];
+  const recoveries: Array<() => Promise<void>> = [];
+  function recordDeletes(fixture: RealPiSystemFixture, client: PairedClient, expected: string[], retained: string[]) {
+    const store = fixture.application.store;
+    const cleanup = vi.spyOn(store, "prepareSessionLifecycleCleanup");
+    return () => {
+      const observed = cleanup.mock.calls.map(([{ sessionId, operationId }]) =>
+        ({ sessionId, operationId, deletedAt: store.getSession(sessionId).descriptor.deletedAt }));
+      expect(observed.map(item => item.sessionId)).toEqual(expected);
+      expect(new Set(observed.map(item => item.operationId)).size).toBe(expected.length);
+      for (const { deletedAt } of observed) expect(deletedAt).toBeDefined();
+      recoveries.push(async () => {
+        await fixture.close({ removeRoot: false });
+        const cold = await RealPiSystemFixture.start({ rootDirectory: fixture.rootDirectory, persistedProviderPort: fixture.providerPort,
+          workspaceTrusted: true, enableInternalServer: true });
+        try {
+          const restored = cold.application.store, { session } = cold.clients(client.authKey);
+          const visible = await session.listSessions({ targetId: "workspace-real-pi" });
+          expect(visible.sessions.map(row => row.sessionId)).toEqual(retained);
+          for (const { sessionId, operationId, deletedAt } of observed) {
+            expect(restored.getSession(sessionId).descriptor.deletedAt).toBe(deletedAt);
+            expect((await session.getSession({ sessionId })).session?.state).toBe(SessionState.CLOSED);
+            expect(restored.getOperation(operationId)).toMatchObject({ status: "completed", kind: "deleteSession" });
+            expect(restored.findSessionLifecycleCleanup(operationId)).toMatchObject({ sessionId, disposition: "delete", state: "completed",
+              deleteNativeSession: false, deleteArtifacts: false, closeCompleted: true });
+            expect(restored.findPendingSessionLifecycleCleanup(sessionId)).toBeUndefined();
+          }
+          expect(restored.listInteractions({ status: "open" })).toEqual([]);
+        } finally { await cold.close({ removeRoot: true }); }
+      });
+    };
+  }
   const local = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true,
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
@@ -832,6 +863,8 @@ it("confirms every local and paired Pi task deletion on the original device and 
       const there = await createTask(writer, sameTitle), late = await createTask(writer, "Private late result");
       const q = (id: string) => peer.deviceId + "::" + id;
       targets.push(here, here, q(there), q(there), q(late));
+      const localReceipt = recordDeletes(local, owner, [here], [caller]);
+      const remoteReceipt = recordDeletes(target, writer, [there, late], []);
       const controller = local.application.store, store = target.application.store;
       const peers = local.application.devicePeers!;
       const dispatch = peers.dispatch.bind(peers);
@@ -878,7 +911,11 @@ it("confirms every local and paired Pi task deletion on the original device and 
       expect(new Set(issued).size).toBe(5);
       expect(store.getSession(late).descriptor.deletedAt).toBeDefined();
       expect(controller.getSession(caller).descriptor.deletedAt).toBeUndefined();
+      localReceipt();
+      remoteReceipt();
     });
+    expect(recoveries).toHaveLength(2);
+    for (const verify of recoveries) await verify();
   } finally { await Promise.all([local.close(), remote?.close()]); }
 });
 
