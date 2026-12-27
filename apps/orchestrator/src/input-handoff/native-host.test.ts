@@ -56,6 +56,36 @@ it("uses ordered power observations only from the current authenticated macOS ho
   expect(sleep.getState()).toBe("awake");
 });
 
+it("freezes the work clock through waking and retires only the current authenticated host's hold", async () => {
+  const f = fixture();
+  let time = 10_000;
+  const mono = vi.spyOn(performance, "now").mockImplementation(() => time);
+  try {
+    const first = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+    const scope = { hostGeneration: first.hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+    const report = (sequence: bigint, state: contract.NativeDesktopSleepState) =>
+      f.client.reportNativeDesktopSleepState({ ...scope, sequence, state }, { headers: f.headers });
+    const { ASLEEP, WAKING, AWAKE } = contract.NativeDesktopSleepState;
+    expect(f.host.desktopWorkNow()).toBe(10_000);
+    await report(1n, ASLEEP);
+    time += 12_000;
+    await report(3n, WAKING);
+    expect((await report(2n, AWAKE)).accepted).toBe(false);
+    time += 2_500;
+    expect(f.host.desktopWorkNow()).toBe(10_000);
+    expect(f.host.desktopSuspendedMs()).toBe(0);
+    await report(4n, AWAKE);
+    time += 250;
+    expect(f.host.desktopWorkNow()).toBe(10_250);
+    await report(5n, ASLEEP);
+    time += 4_000;
+    await f.client.registerNativeInputHandoffHost({ ...f.registration, hostInstanceId: randomUUID() }, { headers: f.headers });
+    await expect(report(6n, ASLEEP)).rejects.toThrow();
+    time += 500;
+    expect(f.host.desktopWorkNow()).toBe(10_750);
+  } finally { mono.mockRestore(); }
+});
+
 it("counts only ordered current host power suspension and never credits earlier or replacement process uptime", async () => {
   const f = fixture();
   let time = 10_000;

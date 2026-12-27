@@ -26,18 +26,36 @@ export interface HostWakeRecovery extends DesktopWakeRecovery {
 export type ReadHostWake = () => HostWakeRecovery | undefined;
 
 export type SleepWorkHeld = (sessionId: string, operationId?: string) => boolean;
+export interface SleepTimeoutClock { now(): number; held(): boolean }
+export type SleepTimeoutGate = (sessionId: string, runIds: readonly string[]) => SleepTimeoutClock | undefined;
 
 /** Only this Mac's work follows its power state. A remote task may still be making progress. */
+function isLocalSleepSession(store: OperationalStore, sessionId: string): boolean {
+  const session = store.findSession(sessionId)?.descriptor;
+  if (!session || session.remoteWorkspace || session.worktree?.remote
+    || store.findSetting("service", sessionId, sessionBindingKey)) return false;
+  const target = store.findTarget(session.targetId)?.descriptor;
+  return target !== undefined && !target.remoteWorkspace;
+}
+
 export function createSleepWorkGate(sleep: Pick<SleepAwareController, "mode" | "getState">,
   store: OperationalStore): SleepWorkHeld {
   return (sessionId, operationId) => {
-    if (sleep.mode !== "enforce" || sleep.getState() === "awake") return false;
-    const session = store.findSession(sessionId)?.descriptor;
-    if (!session || session.remoteWorkspace || session.worktree?.remote
-      || store.findSetting("service", sessionId, sessionBindingKey)) return false;
-    const target = store.findTarget(session.targetId)?.descriptor;
-    if (!target || target.remoteWorkspace) return false;
+    if (sleep.mode !== "enforce" || sleep.getState() === "awake" || !isLocalSleepSession(store, sessionId)) return false;
     return !operationId || new TaskShareStore(store).getAuthorForOperation(operationId) === undefined;
+  };
+}
+
+export function createSleepTimeoutGate(sleep: Pick<SleepAwareController, "mode" | "getState">,
+  store: OperationalStore, now: () => number): SleepTimeoutGate {
+  return (sessionId, runIds) => {
+    if (sleep.mode !== "enforce" || !runIds.length || !isLocalSleepSession(store, sessionId)) return;
+    const shares = new TaskShareStore(store);
+    for (const runId of runIds) {
+      const source = store.findQueueItemByRunId(sessionId, runId);
+      if (!source || shares.getAuthorForOperation(source.operationId)) return;
+    }
+    return { now, held: () => sleep.getState() !== "awake" };
   };
 }
 

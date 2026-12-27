@@ -265,7 +265,7 @@ import {
   sessionRuntimeRecoveryDelayMs
 } from "./session-runtime-recovery.js";
 import { SessionSilentStop, SILENT_STOP_ATTEMPTS, type SilentStopObservation } from "./session-silent-stop.js";
-import type { ObserveSleepDecision, SleepWorkHeld } from "./sleep-aware.js";
+import type { ObserveSleepDecision, SleepTimeoutClock, SleepTimeoutGate, SleepWorkHeld } from "./sleep-aware.js";
 
 const MAXIMUM_APPEND_SYSTEM_PROMPT_CHARACTERS = 8_000;
 const MAXIMUM_SESSION_REFERENCES = 8;
@@ -454,6 +454,7 @@ interface RunSilenceWatchdog {
   readonly sessionId: string;
   readonly generation: number;
   readonly timeoutMs: number;
+  readonly clock?: SleepTimeoutClock;
   remainingMs: number;
   sliceStartedAt: number;
   progressAt?: number;
@@ -1435,6 +1436,7 @@ export class SessionHost {
   readonly #silentStop: SessionSilentStop;
   readonly #observeSleepDecision?: ObserveSleepDecision;
   readonly #sleepWorkHeld?: SleepWorkHeld;
+  readonly #sleepTimeoutGate?: SleepTimeoutGate;
   readonly #backendDispatchBlocked: (backendId: string) => boolean;
   readonly #onBackendMayBeIdle: ((backendId: string) => void) | undefined;
   readonly #onUserInputAdmitted: ((store: OperationalStore, result: EnqueueResult) => void) | undefined;
@@ -1632,6 +1634,7 @@ export class SessionHost {
       readonly silentStopAutoResumeEnabled?: () => boolean;
       readonly observeSleepDecision?: ObserveSleepDecision;
       readonly sleepWorkHeld?: SleepWorkHeld;
+      readonly sleepTimeoutGate?: SleepTimeoutGate;
       /** Desired spawn-time changes hold accepted work before durable claim. */
       readonly backendDispatchBlocked?: (backendId: string) => boolean;
       /** Content-free settle signal for an external deferred replacement owner. */
@@ -1722,6 +1725,7 @@ export class SessionHost {
       ?? sessionRuntimeRecoveryDelayMs;
     this.#observeSleepDecision = options.observeSleepDecision;
     this.#sleepWorkHeld = options.sleepWorkHeld;
+    this.#sleepTimeoutGate = options.sleepTimeoutGate;
     this.#silentStop = new SessionSilentStop(
       options.silentStopAutoResumeEnabled ?? (() => true),
       Date.now,
@@ -13725,8 +13729,10 @@ export class SessionHost {
     const runs = this.acceptedRunsAwaitingProgress(sessionId);
     if (!runs.length || this.runSilenceWatchdogPaused(sessionId, generation)) return;
     let timeoutMs = this.runSilenceTimeoutMs;
+    const codex = (this.#runSilenceTimeoutMs === undefined || this.#sleepTimeoutGate !== undefined)
+      && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
     // The standalone supervisor owns its declared stall policy, including zero.
-    if (this.#runSilenceTimeoutMs === undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex") {
+    if (this.#runSilenceTimeoutMs === undefined && codex) {
       const tools = this.#active.get(sessionId)?.codexToolCalls;
       const executing = tools?.generation === generation && tools.ids.size > 0
         && runs.some(run => run.descriptor.activeAttemptId === tools.attemptId);
@@ -13739,12 +13745,14 @@ export class SessionHost {
       if (persistent) timeoutMs = CODEX_PERSISTENT_SILENCE_MS;
       else if (!executing) timeoutMs = CODEX_UPSTREAM_SILENCE_MS;
     }
+    const clock = codex ? this.#sleepTimeoutGate?.(sessionId, runs.map(run => run.descriptor.id)) : undefined;
     const watchdog: RunSilenceWatchdog = {
       sessionId,
       generation,
       timeoutMs,
+      clock,
       remainingMs: timeoutMs,
-      sliceStartedAt: this.#monotonicNow()
+      sliceStartedAt: clock?.now() ?? this.#monotonicNow()
     };
     this.#runSilenceWatchdogs.set(sessionId, watchdog);
     this.armRunSilenceWatchdogSlice(watchdog);
@@ -13752,8 +13760,9 @@ export class SessionHost {
 
   private armRunSilenceWatchdogSlice(watchdog: RunSilenceWatchdog): void {
     if (this.#runSilenceWatchdogs.get(watchdog.sessionId) !== watchdog) return;
-    const sliceMs = Math.min(watchdog.remainingMs, RUN_SILENCE_WATCHDOG_SLICE_MS);
-    watchdog.sliceStartedAt = this.#monotonicNow();
+    const sliceMs = Math.min(RUN_SILENCE_WATCHDOG_SLICE_MS,
+      watchdog.clock?.held() ? Math.max(SLEEP_RECHECK_MS, watchdog.remainingMs) : watchdog.remainingMs);
+    watchdog.sliceStartedAt = watchdog.clock?.now() ?? this.#monotonicNow();
     watchdog.timer = setTimeout(() => {
       watchdog.timer = undefined;
       this.advanceRunSilenceWatchdog(watchdog, sliceMs);
@@ -13762,7 +13771,7 @@ export class SessionHost {
 
   private noteRunSilenceProgress(sessionId: string, generation: number): void {
     const watchdog = this.#runSilenceWatchdogs.get(sessionId);
-    if (watchdog?.generation === generation) watchdog.progressAt = this.#monotonicNow();
+    if (watchdog?.generation === generation) watchdog.progressAt = watchdog.clock?.now() ?? this.#monotonicNow();
   }
 
   private advanceRunSilenceWatchdog(watchdog: RunSilenceWatchdog, sliceMs: number): void {
@@ -13782,7 +13791,7 @@ export class SessionHost {
       this.clearRunSilenceWatchdog(watchdog.sessionId);
       return;
     }
-    const now = this.#monotonicNow();
+    const now = watchdog.clock?.now() ?? this.#monotonicNow();
     const elapsedMs = Math.max(0, now - watchdog.sliceStartedAt);
     // A suspended host cannot infer Backend silence from a single delayed
     // callback. Restart the complete window instead of killing a healthy run.
@@ -13790,12 +13799,14 @@ export class SessionHost {
       this.refreshRunSilenceWatchdog(watchdog.sessionId);
       return;
     }
-    if (watchdog.progressAt === undefined) watchdog.remainingMs -= Math.max(sliceMs, elapsedMs);
+    // A work clock can advance by less than the requested wall timer when
+    // suspend and wake both happened within this slice.
+    if (watchdog.progressAt === undefined) watchdog.remainingMs -= watchdog.clock ? elapsedMs : Math.max(sliceMs, elapsedMs);
     else {
       watchdog.remainingMs = watchdog.timeoutMs - Math.max(0, now - watchdog.progressAt);
       delete watchdog.progressAt;
     }
-    if (watchdog.remainingMs > 0) {
+    if (watchdog.remainingMs > 0 || watchdog.clock?.held()) {
       this.armRunSilenceWatchdogSlice(watchdog);
       return;
     }

@@ -394,7 +394,7 @@ import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { GithubReadService } from "./github-read-service.js";
-import { createSleepAware, createSleepWorkGate, resolveSleepAwareMode } from "./sleep-aware.js";
+import { createSleepAware, createSleepTimeoutGate, createSleepWorkGate, resolveSleepAwareMode } from "./sleep-aware.js";
 import { createStorePrMergedAutoSync, type PrMergedAutoSync } from "./pr-merged-auto-sync.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ScheduleScriptGithub } from "./schedule-script-github.js";
@@ -2540,7 +2540,10 @@ export async function createOrchestratorApplication(
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
     observeSleepDecision: sleepAware.observe,
-    ...(sleepAware.mode === "enforce" && { sleepWorkHeld }),
+    ...(sleepAware.mode === "enforce" && {
+      sleepWorkHeld,
+      sleepTimeoutGate: createSleepTimeoutGate(sleepAware, store, () => nativeInputHandoff?.desktopWorkNow() ?? performance.now())
+    }),
     partnerLearning: {
       captureNativeMemory: source => partnerLearning?.captureNativeMemory(source),
       captureSource: source => partnerLearning?.captureSource(source) ?? false,

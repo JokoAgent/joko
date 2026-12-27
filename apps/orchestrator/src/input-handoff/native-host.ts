@@ -57,6 +57,8 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   #host: Host | undefined; #generation = 0n; #closed = false;
   #power: { at: number; count: number; suspended: boolean } | undefined;
   #suspendedMs = 0;
+  #workHeldAt: number | undefined;
+  #workHeldMs = 0;
   #live: NativeInputHandoffLivePort | undefined;
   readonly #input = new NativeHandoffInputOwnership();
   readonly #sweep: ReturnType<typeof setInterval>;
@@ -132,6 +134,22 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
    * Never import a new Desktop process's past sleeps into a live grace window. */
   desktopSuspendedMs(): number {
     return this.#suspendedMs + (this.#power?.suspended ? Math.max(0, performance.now() - this.#power.at) : 0);
+  }
+
+  /** Local work stays paused through wake confirmation. The physical power
+   * counter above has a separate use for grace periods measured from resume. */
+  desktopWorkNow(): number {
+    if (this.#workHeldAt !== undefined && !this.desktopSleepState()) this.#observeWorkState(undefined);
+    return (this.#workHeldAt ?? performance.now()) - this.#workHeldMs;
+  }
+
+  #observeWorkState(state: SleepState | undefined): void {
+    if (state === "asleep" || state === "waking") {
+      this.#workHeldAt ??= performance.now();
+    } else if (this.#workHeldAt !== undefined) {
+      this.#workHeldMs += Math.max(0, performance.now() - this.#workHeldAt);
+      this.#workHeldAt = undefined;
+    }
   }
 
   #observePower(power: contract.NativeDesktopPowerSleep | undefined): void {
@@ -236,6 +254,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
             throw new ConnectError("Invalid Desktop suspension.", Code.InvalidArgument);
           }
           this.#observePower(power);
+          this.#observeWorkState(state);
           host.sleep = { sequence: request.sequence, state, recovery };
         }
         return create(contract.ReportNativeDesktopSleepStateResponseSchema, { accepted });
@@ -370,7 +389,11 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
   #retire(host: Host): void {
     this.#input.retireHost(host);
-    if (this.#host === host) { this.#observePower(undefined); this.#host = undefined; }
+    if (this.#host === host) {
+      this.#observePower(undefined);
+      this.#observeWorkState(undefined);
+      this.#host = undefined;
+    }
     host.unlisten(); host.poll?.();
     for (const command of host.pending.values()) this.#fail(host, command); host.receipts.clear();
   }

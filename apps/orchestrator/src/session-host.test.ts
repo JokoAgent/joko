@@ -139,6 +139,7 @@ import { readTaskDigest } from "./task-history-digest.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { mapRun } from "./connect-services.js";
 import { waitForStandaloneTurn } from "./standalone-task.js";
+import { createSleepTimeoutGate, type SleepState, type SleepTimeoutGate } from "./sleep-aware.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -11401,6 +11402,49 @@ describe("SessionHost", () => {
     } finally { vi.useRealTimers(); }
   }, 30_000);
 
+  it.each(["local", "progress", "guest", "shadow", "other"] as const)("counts only awake Codex silence for eligible local work (%s)", async scope => {
+    vi.useFakeTimers();
+    try {
+      const adapter = new RunSilenceFakeAdapter();
+      const describe = adapter.describe.bind(adapter);
+      if (scope !== "other") vi.spyOn(adapter, "describe").mockImplementation(async () => ({ ...await describe(), adapterKind: "codex" }));
+      let timeoutGate: SleepTimeoutGate | undefined;
+      const fixture = await createFixture(adapter, {
+        runSilenceTimeoutMs: 100, monotonicNow: Date.now, sleepTimeoutGate: (...args) => timeoutGate?.(...args)
+      });
+      let state: SleepState = "awake", heldAt = 0, suspended = 0;
+      timeoutGate = createSleepTimeoutGate({ mode: scope === "shadow" ? "shadow" : "enforce", getState: () => state },
+        fixture.store, () => (state === "awake" ? Date.now() : heldAt) - suspended);
+      const sessionId = (await fixture.host.createSession({ operationId: "create-sleep-watchdog", connection: fixture.connection,
+        targetId: "target-one", title: "Work time", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+      const operationId = "watchdog-input";
+      if (scope === "guest") new TaskShareStore(fixture.store).recordAuthor(operationId,
+        { sessionId, shareId: "share-1", shareGeneration: 1, memberId: "member-1", memberGeneration: 1, displayName: "Guest" });
+      const queued = fixture.host.enqueueInput({ operationId, connection: fixture.connection, sessionId,
+        prompt: { text: "work", images: [], files: [], mentions: [], disposition: "prompt" } });
+      await vi.advanceTimersByTimeAsync(40);
+      state = "asleep"; heldAt = Date.now();
+      await vi.advanceTimersByTimeAsync(60);
+      if (scope === "guest" || scope === "shadow" || scope === "other") {
+        expect(adapter.abortCalls).toBe(1);
+        return;
+      }
+      expect(adapter.abortCalls).toBe(0);
+      state = "waking";
+      if (scope === "progress") await adapter.delta();
+      await vi.advanceTimersByTimeAsync(1_480);
+      expect(adapter.abortCalls).toBe(0);
+      suspended = Date.now() - heldAt; state = "awake";
+      await vi.advanceTimersByTimeAsync(scope === "progress" ? 99 : 59);
+      expect(adapter.abortCalls).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(adapter.abortCalls).toBe(1);
+      expect(fixture.store.getRun(queued.value.runId).descriptor).toMatchObject({
+        state: "failed", error: { code: "BACKEND_RUN_SILENCE_TIMEOUT" }
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("extends the accepted watchdog on stream deltas without scanning all runs", async () => {
     vi.useFakeTimers();
     try {
@@ -21445,6 +21489,7 @@ async function createFixture(
     };
     readonly sessionRuntimeRecoveryDelayMs?: (attempt: number) => number;
     readonly sleepWorkHeld?: (sessionId: string, operationId?: string) => boolean;
+    readonly sleepTimeoutGate?: SleepTimeoutGate;
     readonly backendDispatchBlocked?: (backendId: string) => boolean;
     readonly prepareManagedProviderRuntime?: (context: AdapterContext) => Promise<void>;
     readonly resolveModelWorkingContext?: (target: { readonly backendId: string; readonly providerId: string; readonly modelId: string; readonly sessionId?: string }) => number | undefined;
