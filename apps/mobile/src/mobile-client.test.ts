@@ -65,6 +65,7 @@ import {
   SessionWorktreeSchema, SnapshotInvalidationReason, TargetState, TaskTagCatalogSchema, TaskTagColor, TaskTagDeletePreviewSchema, ToolCallOutputMode, WorkspaceKind, WorkspaceLocationSchema, capabilityNames, nativeSessionTreeWireFields
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as workspaceHtml from "./mobile-file-html-snapshot";
 import { MobileClient, type MobileStorage, type PendingOperation } from "./mobile-client";
 import { mobileSessionAttention } from "./mobile-session-attention";
 import { MobilePartnerCreationReceipts } from "./mobile-partner-creation-receipts";
@@ -18368,6 +18369,72 @@ describe("native current-task Files ownership", () => {
     expect(app.filesHtmlResourceOwnerKey(preview)).toBeUndefined(); expect(network.submit).not.toHaveBeenCalled();
   });
 
+  it("opens a paged Workspace HTML through its original owner and withdraws pending access on permission loss", async () => {
+    const rootBytes = new TextEncoder().encode("<!--" + "x".repeat(2_100_000) + "--><h1>Root</h1>");
+    const script = new TextEncoder().encode('document.title="local"');
+    const file = (path: string, bytes: Uint8Array, mediaType: string) => {
+      const digest = sha256Hex(bytes), byteSize = BigInt(bytes.length), fileName = path.split("/").at(-1)!;
+      const entry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: path, displayName: fileName,
+        kind: FileKind.REGULAR, mediaType, revision: { opaqueRevision: `sha256:${digest}:${byteSize}`, byteSize, sha256Hex: digest } });
+      return { entry, blob: create(BlobRefSchema, { blobId: "blob-" + fileName, fileName, byteSize, mediaType, sha256Hex: digest }) };
+    };
+    const page = file("docs/index.html", rootBytes, "text/html");
+    const asset = file("docs/assets/app.js", script, "text/javascript");
+    const network = fakeNetwork(); configureFiles(network, handoffSnapshot);
+    vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, parent) => ({
+      entries: parent === "docs" ? [page.entry] : parent === "docs/assets" ? [asset.entry] : [sourceDirectory], revision: "dir-" + parent }));
+    vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry: page.entry, truncated: true,
+      content: { case: "text", value: { utf8Text: "<!--", startByte: 0n, endByte: 4n, totalLines: 1 } } }));
+    const materialize = vi.mocked(network.materializeWorkspaceFileBlob).mockImplementation(async (_credential, _workspace, path) => {
+      if (path === page.entry.relativePath) return page;
+      if (path === asset.entry.relativePath) return asset;
+      throw new Error("Unrelated resource");
+    });
+    vi.mocked(network.downloadBlob).mockImplementation(async (_credential, blob) => ({
+      mediaType: blob.mediaType, bytes: blob.blobId === page.blob.blobId ? rootBytes : script }));
+    const observed = { file: { $typeName: "joko.v1.WorkspaceHtmlReference" as const, workspaceId: "workspace",
+      relativePath: page.entry.relativePath, expectedRevision: "workspace-html-source:" + "a".repeat(64) }, html: "" };
+    const inspect = vi.mocked(network.readWorkspaceHtmlSnapshot).mockResolvedValue(observed);
+    const startup = vi.spyOn(workspaceHtml, "startWorkspaceHtmlSnapshot").mockResolvedValue("http://127.0.0.1:55320/__joko/" + "a".repeat(48));
+    try {
+      const app = client(network, memoryStorage(credential).storage);
+      await app.start(); await app.openFiles(); await app.openFilesDirectory("docs");
+      await app.previewWorkspaceEntry(app.state.files.entries.find(entry => entry.relativePath === page.entry.relativePath)!);
+      const preview = app.state.files.preview;
+      if (preview?.kind !== "text" || !preview.pages) throw new Error("HTML pages unavailable.");
+      const controller = new AbortController();
+      await expect(app.prepareFilesHtmlSnapshot({ ...preview }, controller.signal, vi.fn())).rejects.toThrow();
+      const lease = await app.prepareFilesHtmlSnapshot(preview, controller.signal, vi.fn());
+      const [source, signal] = startup.mock.calls[0]!;
+      expect(source.entry.content).toBe(preview.pages);
+      expect(source.entry.sha256Hex).toBe(page.blob.sha256Hex);
+      await source.revalidate(signal);
+      expect(materialize).toHaveBeenLastCalledWith(credential, "workspace", page.entry.relativePath, page.entry.revision, signal);
+      const count = materialize.mock.calls.length;
+      await source.revalidate(signal);
+      expect(materialize).toHaveBeenCalledTimes(count);
+      expect(inspect).toHaveBeenLastCalledWith(credential, handoffSnapshot.sessions[0]!.sessionId, {
+        workspaceId: "workspace", relativePath: page.entry.relativePath, expectedRevision: observed.file.expectedRevision
+      }, signal, { sessionGeneration: handoffSnapshot.sessions[0]!.nativeBinding!.runtimeGeneration, byteSize: page.blob.byteSize });
+      await expect(source.resolve("../script.js", 100, signal)).rejects.toThrow();
+      await expect(source.resolve("assets/app.js", 1, signal)).rejects.toThrow();
+      const resource = await source.resolve("assets/app.js", 100, signal);
+      expect(materialize).toHaveBeenLastCalledWith(credential, "workspace", asset.entry.relativePath, asset.entry.revision, signal);
+      await expect(resource.download(signal)).resolves.toBe(script);
+      materialize.mockResolvedValueOnce({ ...asset, blob: { ...asset.blob, sha256Hex: "0".repeat(64) } });
+      await expect(source.resolve("assets/app.js", 100, signal)).rejects.toThrow();
+      inspect.mockResolvedValueOnce({ ...observed, file: { ...observed.file, expectedRevision: "workspace-html-source:" + "b".repeat(64) } });
+      await expect(source.revalidate(signal)).rejects.toThrow();
+      inspect.mockRejectedValueOnce(new ConnectError("Workspace no longer available.", Code.PermissionDenied));
+      await expect(source.revalidate(signal)).rejects.toThrow();
+      expect(signal.aborted).toBe(true);
+      expect(() => app.assertFilesHtmlResourcesCurrent(lease.leaseId)).toThrow();
+      expect(app.state.files.preview).toBeUndefined();
+      await expect(resource.download(signal)).rejects.toThrow();
+      expect(network.submit).not.toHaveBeenCalled();
+    } finally { startup.mockRestore(); }
+  });
+
   it("reads each requested HTML page through the original Workspace and retires its pending document on close", async () => {
     const originalHtml = '<a href="./details.html">Details</a>';
     const childHtml = "<h1>Current details</h1>";
@@ -18399,6 +18466,20 @@ describe("native current-task Files ownership", () => {
       { workspaceId: "workspace", relativePath: child.relativePath, expectedRevision: "" }, expect.any(AbortSignal));
     expect(() => app.assertFilesHtmlResourcesCurrent(page.leaseId)).not.toThrow();
     app.releaseFilesHtmlResources(page.leaseId);
+    const startup = vi.spyOn(workspaceHtml, "startWorkspaceHtmlSnapshot").mockImplementation(async (source, signal) => {
+      await source.revalidate(signal);
+      throw new Error("Unconfirmed source");
+    });
+    try {
+      const legacy = { ...childSnapshot, legacyInline: true as const, file: { ...childSnapshot.file, relativePath: original.relativePath } };
+      snapshot.mockResolvedValueOnce(legacy);
+      await expect(app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn())).rejects.toThrow();
+      snapshot.mockResolvedValueOnce({ ...legacy, html: originalHtml });
+      const inline = await app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn());
+      expect(inline.html).toBe(originalHtml);
+      expect(inline.snapshotUrl).toBeUndefined();
+      app.releaseFilesHtmlResources(inline.leaseId);
+    } finally { startup.mockRestore(); }
     snapshot.mockResolvedValueOnce({ ...childSnapshot, html: "Unmatched document bytes" });
     await expect(load(child.relativePath)).rejects.toThrow(/did not match the selected file/u);
     let finish!: (value: typeof childSnapshot) => void;

@@ -8,6 +8,7 @@ export const HTML_PREVIEW_CSP = [
     "font-src data:",
     "style-src 'unsafe-inline' data:",
     "script-src 'unsafe-inline' data:",
+    "worker-src 'none'",
     "connect-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
@@ -37,6 +38,12 @@ const DEVICE_SURFACE_GUARD = '<script>(function(){'
     + '}}catch(e){}});'
     + '}catch(e){}})();</scr' + 'ipt>';
 const CSP_PROLOG = `<!doctype html>${CSP_META}${DEVICE_SURFACE_GUARD}`;
+// Only the per-preview loopback origin can supply additional files. Neither the
+// node address nor a Workspace credential is visible to the document.
+export const HTML_SNAPSHOT_CSP = HTML_PREVIEW_CSP
+    .replace(/(img|media|font|style|script)-src /gu, "$1-src 'self' ")
+    .replace("connect-src 'none'", "connect-src 'self'");
+export const HTML_SNAPSHOT_PROLOG = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${HTML_SNAPSHOT_CSP}">${DEVICE_SURFACE_GUARD}`;
 export function withHtmlPreviewCsp(html: string, navigation?: { readonly token: string; readonly fragment: string }): string {
     const navigationScript = navigation ? htmlNavigationScript(navigation.token, navigation.fragment) : "";
     // A decoded transport BOM or leading XML declaration must not precede our doctype in string-based HTML loaders.

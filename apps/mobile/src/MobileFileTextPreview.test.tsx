@@ -18,11 +18,13 @@ import { workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-f
 
 const native = vi.hoisted(() => ({
   staticHtml: vi.fn<typeof import("./mobile-static-html").startStaticHtml>(),
+  goBack: vi.fn(), goForward: vi.fn(), reload: vi.fn(),
   scrollToIndex: vi.fn(), scrollToOffset: vi.fn(), inject: vi.fn(), openURL: vi.fn(async (_url: string) => undefined), canOpenURL: vi.fn(async () => true),
   platform: "android", currentState: "active", appListeners: new Set<(value: string) => void>(), pressureListeners: new Set<() => void>(),
   layout: undefined as ((event: { nativeEvent: { lines: { text: string; y: number }[] } }) => void) | undefined,
-  web: undefined as { source: { html: string; uri?: string }; originWhitelist: readonly string[]; onLoad?(event?: { nativeEvent: { url: string } }): void; onLoadEnd?(): void; onHttpError?(): void;
+  web: undefined as { source: { html: string; uri?: string }; originWhitelist: readonly string[]; onLoad?(event?: { nativeEvent: { url: string } }): void; onLoadEnd?(event?: { nativeEvent: { url: string } }): void; onHttpError?(): void;
     menuItems?: readonly { key: string; label: string }[];
+    onNavigationStateChange?(state: { url: string; canGoBack: boolean; canGoForward: boolean }): void;
     onMessage?(event: { nativeEvent: { data: string } }): void;
     onCustomMenuSelection?(event: { nativeEvent: { key: string; label: string; selectedText: string } }): void;
     onContentProcessDidTerminate?(): void; onRenderProcessGone?(): void; onShouldStartLoadWithRequest(request: { url: string }): boolean } | undefined,
@@ -36,7 +38,7 @@ vi.mock("./mobile-resource-pressure", () => ({ mobileResourcePressureSupported: 
   native.pressureListeners.add(listener); return { remove: () => native.pressureListeners.delete(listener) };
 } }));
 vi.mock("react-native-webview", () => ({ WebView: forwardRef((props: NonNullable<typeof native.web>, ref) => {
-  useImperativeHandle(ref, () => ({ injectJavaScript: native.inject })); native.web = props;
+  useImperativeHandle(ref, () => ({ injectJavaScript: native.inject, goBack: native.goBack, goForward: native.goForward, reload: native.reload })); native.web = props;
   return createElement("div", { "data-document": props.source.html });
 }) }));
 vi.mock("react-native", () => {
@@ -656,6 +658,64 @@ describe("native file reading", () => {
     await act(async () => { late({ ...descriptor, leaseId: "html-late" }); }); expect(client.releaseFilesHtmlResources).toHaveBeenCalledWith("html-late");
     expect(container.querySelector("[data-document]")).toBeNull();
     await act(async () => { root.unmount(); });
+  });
+
+  it("opens a paged Workspace HTML in the authenticated origin and retires native navigation on source switch", async () => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const body = "<!--" + "x".repeat(2_100_000) + "--><p>last page</p>";
+    const { props } = diagram("index.html", body);
+    const pages = await mobileTextDocument(new TextEncoder().encode(body), new AbortController().signal);
+    const preview = { ...props.preview, ...pages, mediaType: "text/html" };
+    const origin = "http://127.0.0.1:58431", snapshotUrl = origin + "/__joko/" + "a".repeat(48);
+    const prepareFilesHtmlSnapshot = vi.fn<MobileClient["prepareFilesHtmlSnapshot"]>().mockResolvedValue({
+      leaseId: "archive", snapshotUrl, html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0
+    });
+    const client = { ...props.client, prepareFilesHtmlSnapshot };
+    client.filesHtmlResourceOwnerKey.mockReturnValue("current");
+    const click = (name: string) => act(async () => host.querySelector<HTMLButtonElement>('[aria-label="' + name + '"]')!.click());
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview, client, workspaceHtmlNavigation: true })));
+      const reader = native.web!;
+      expect(reader.source).toEqual({ uri: snapshotUrl });
+      expect(reader).toMatchObject({ javaScriptEnabled: true, incognito: true, allowFileAccess: false, sharedCookiesEnabled: false,
+        javaScriptCanOpenWindowsAutomatically: false, mediaCapturePermissionGrantType: "deny" });
+      expect(reader).not.toHaveProperty("onMessage");
+      expect(client.prepareFilesHtmlResources).not.toHaveBeenCalled();
+      expect(reader.onShouldStartLoadWithRequest({ url: snapshotUrl })).toBe(true);
+      await act(async () => reader.onLoadEnd!());
+      const next = origin + "/examples/intro.htm#section";
+      expect(reader.onShouldStartLoadWithRequest({ url: next })).toBe(true);
+      for (const url of [snapshotUrl, origin + "/.hidden/page.htm", origin + "/image.svg", "https://example.invalid", "file:///private", "about:blank"]) {
+        expect(reader.onShouldStartLoadWithRequest({ url })).toBe(false);
+      }
+      await act(async () => reader.onNavigationStateChange!({ url: next, canGoBack: true, canGoForward: false }));
+      expect(native.address?.value).toBe("docs/examples/intro.htm#section");
+      await click("Previous page"); expect(native.goBack).toHaveBeenCalledOnce();
+      await act(async () => reader.onNavigationStateChange!({ url: origin + "/index.html", canGoBack: false, canGoForward: true }));
+      await click("Next page"); expect(native.goForward).toHaveBeenCalledOnce();
+      await click("Refresh"); expect(native.reload).toHaveBeenCalledOnce();
+      await act(async () => reader.onNavigationStateChange!({ url: next, canGoBack: true, canGoForward: false }));
+      await act(async () => native.address?.onChangeText("https://example.invalid/read"));
+      await click("Open");
+      expect(native.web?.source).toEqual({ uri: "https://example.invalid/read" });
+      expect(prepareFilesHtmlSnapshot.mock.calls[0]![1].aborted).toBe(true);
+      expect(native.inject).not.toHaveBeenCalled();
+      const restored = "http://127.0.0.1:58432";
+      prepareFilesHtmlSnapshot.mockResolvedValueOnce({ snapshotUrl: restored + "/__joko/" + "b".repeat(48), leaseId: "restored",
+        html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0 });
+      await click("Previous page");
+      const reloaded = native.web!;
+      expect(reloaded.onShouldStartLoadWithRequest({ url: next })).toBe(false);
+      await act(async () => reloaded.onLoadEnd!({ nativeEvent: { url: restored + "/index.html" } }));
+      expect(native.inject).toHaveBeenCalledExactlyOnceWith('location.replace("' + restored + '/examples/intro.htm#section");true;');
+      expect(reloaded.onShouldStartLoadWithRequest({ url: restored + "/examples/intro.htm#section" })).toBe(true);
+      await click("Source");
+      expect(prepareFilesHtmlSnapshot.mock.calls[1]![1].aborted).toBe(true);
+      expect(client.releaseFilesHtmlResources).toHaveBeenCalledWith("restored");
+      expect(client.releaseFilesHtmlResources).toHaveBeenCalledWith("archive");
+      expect(reader.onShouldStartLoadWithRequest({ url: next })).toBe(false);
+      expect(host.querySelector('[aria-label="Source"]')!.getAttribute("aria-pressed")).toBe("true");
+    } finally { await act(async () => root.unmount()); }
   });
 
   it("uses file-reader history and fresh reads, and opens a separate WebView on native address submission", async () => {

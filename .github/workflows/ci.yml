@@ -645,6 +645,8 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-file-share.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/composer-draft-store.test.ts src/new-task-draft-store.test.ts 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client-outbox.test.ts 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/workspace-html-snapshot.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.audit.test.ts -t 'cancels an in-flight HTML snapshot read'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.runtime-resource-command.test.tsx -t 'original retained input retry|measured message focus|releases only the located home body|reads newer history at the end|uses the initial task tail'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'locates the selected body event|releases new-task draft replay|queues the offline first message|rechecks a closed draft at the node upgrade deadline' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
@@ -2315,8 +2317,9 @@ jobs:
           JOKO_BROWSER_EXECUTABLE: ${{ steps.browser.outputs.executable }}
         run: |
           test -n "$JOKO_BROWSER_EXECUTABLE"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileFileTextPreview.test.tsx src/MobileMarkdownMessage.test.tsx src/MobileFilesPreviewPager.test.tsx src/mobile-text-pages.test.ts src/mobile-timeline-artifacts.test.ts src/mobile-paged-diagram.test.ts src/mobile-drawio-html.test.ts src/mobile-static-html.test.ts src/mobile-partner-group-media.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileFileTextPreview.test.tsx src/MobileMarkdownMessage.test.tsx src/MobileFilesPreviewPager.test.tsx src/mobile-text-pages.test.ts src/mobile-timeline-artifacts.test.ts src/mobile-paged-diagram.test.ts src/mobile-drawio-html.test.ts src/mobile-static-html.test.ts src/mobile-file-html-snapshot.test.ts src/mobile-file-html-resources.test.ts src/mobile-partner-group-media.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'quotes canonical selected file text|pages a large Workspace|pages a large Generated|pages a verified Workspace Mermaid|source-copies a canonical Generated|keeps the current Files window'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/network.test.ts -t 'complete Workspace HTML snapshot network|loads HTML resources from the canonical parent|reads each requested HTML page|opens a paged Workspace HTML|renders a current durable Timeline HTML'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/pdfjs-runtime-browser.test.ts src/mobile-pdf-viewer-runtime.test.ts src/MobilePdfViewer.test.tsx src/mobile-pdf-viewer.test.ts src/mobile-pdf-preview.test.ts src/mobile-pdf-transfer.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-pdf-reader.log"
 
       - name: Upload the affected Web chain logs

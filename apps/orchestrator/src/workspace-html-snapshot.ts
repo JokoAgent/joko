@@ -10,8 +10,7 @@ export interface WorkspaceHtmlSource {
   readonly expectedRevision: string;
 }
 
-/** The file remains a Workspace read, never a browser-owned filesystem read. */
-export async function readWorkspaceHtmlSnapshot(input: {
+interface WorkspaceHtmlRead {
   readonly store: OperationalStore;
   readonly workspaces: WorkspaceService;
   readonly sessionId: string;
@@ -20,7 +19,9 @@ export async function readWorkspaceHtmlSnapshot(input: {
   readonly signal?: AbortSignal;
   readonly authority?: WorkspacePreviewAuthority;
   readonly readSignal?: AbortSignal;
-}): Promise<WorkspaceHtmlSnapshot> {
+}
+
+function htmlSourceOwner(input: WorkspaceHtmlRead, sourceSessionGeneration?: bigint) {
   const { store, source } = input;
   const session = store.getSession(input.sessionId).descriptor;
   const target = store.getTarget(session.targetId);
@@ -30,13 +31,13 @@ export async function readWorkspaceHtmlSnapshot(input: {
   if (source.workspaceId !== workspaceId || !/\.(?:html?|xhtml)$/iu.test(source.relativePath)) {
     throw new WorkspaceFilePreviewError("The HTML file does not belong to this task workspace.", "invalid");
   }
-  let authority = input.authority;
-  const guard = (): void => {
+  const validate = (authority?: WorkspacePreviewAuthority): void => {
     input.signal?.throwIfAborted();
     input.assertConnection();
     authority?.assertCurrent();
     const current = store.getSession(session.id).descriptor;
-    if (current.targetId !== session.targetId || current.binding.generation !== session.binding.generation
+    if (sourceSessionGeneration !== undefined && sourceSessionGeneration !== BigInt(current.binding.generation)
+      || current.targetId !== session.targetId || current.binding.generation !== session.binding.generation
       || current.binding.opaqueRef !== session.binding.opaqueRef || current.worktree?.workspaceId !== session.worktree?.workspaceId
       || JSON.stringify(readWorkerWorkspaceBinding(store, current.id)) !== JSON.stringify(workerWorkspace)
       || current.archived || current.deletedAt !== undefined || store.findPendingSessionLifecycleCleanup(session.id) !== undefined
@@ -44,13 +45,44 @@ export async function readWorkspaceHtmlSnapshot(input: {
       throw new WorkspaceFilePreviewError("The HTML preview owner changed. Open the file again.", "stale");
     }
   };
-  guard();
+  validate(input.authority);
   const readSignal = input.signal === undefined ? input.readSignal : input.readSignal === undefined ? input.signal : AbortSignal.any([input.signal, input.readSignal]);
   readSignal?.throwIfAborted();
-  authority ??= await input.workspaces.capturePreviewAuthority(source.workspaceId, readSignal);
+  return { validate, readSignal, workspaceId, session, target };
+}
+
+/** Repeated subresource reads fence the original registration, SSH owner and
+ * file without creating another whole-document Blob for every request. */
+export async function inspectWorkspaceHtmlSource(input: WorkspaceHtmlRead, sourceSessionGeneration: bigint) {
+  const { validate, readSignal, workspaceId, session, target } = htmlSourceOwner(input, sourceSessionGeneration);
+  const { source } = input;
+  const reader = input.authority ?? await input.workspaces.capturePreviewAuthority(workspaceId, readSignal);
+  validate(reader);
+  readSignal?.throwIfAborted();
+  const preview = await reader.preview(source.relativePath, 1, undefined, readSignal);
+  validate(reader);
+  readSignal?.throwIfAborted();
+  if (preview.entry.path !== source.relativePath || !preview.entry.revision || !Number.isSafeInteger(preview.entry.size)
+    || preview.entry.size < 0 || preview.mediaType !== "text/html" && preview.mediaType !== "application/xhtml+xml") {
+    throw new WorkspaceFilePreviewError("The HTML source is unavailable.", "unsupported");
+  }
+  const identity = [session.id, session.binding.generation, session.binding.opaqueRef, target.descriptor.id, target.revision.toString(),
+    reader.identity, preview.entry.path, preview.entry.size, preview.mediaType, preview.entry.revision, preview.observedRevision];
+  const expectedRevision = "workspace-html-source:" + createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+  if (source.expectedRevision && source.expectedRevision !== expectedRevision) {
+    throw new WorkspaceFilePreviewError("The HTML source changed. Open the file again.", "stale");
+  }
+  return { file: { workspaceId, relativePath: source.relativePath, expectedRevision }, sourceByteSize: BigInt(preview.entry.size) };
+}
+
+/** The file remains a Workspace read, never a browser-owned filesystem read. */
+export async function readWorkspaceHtmlSnapshot(input: WorkspaceHtmlRead): Promise<WorkspaceHtmlSnapshot> {
+  const { source } = input;
+  const { validate, readSignal, workspaceId } = htmlSourceOwner(input);
+  const reader = input.authority ?? await input.workspaces.capturePreviewAuthority(workspaceId, readSignal);
+  const guard = () => validate(reader);
   guard();
   readSignal?.throwIfAborted();
-  const reader = authority;
   const preview = await reader.preview(source.relativePath, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, readSignal);
   guard();
   readSignal?.throwIfAborted();
@@ -68,7 +100,7 @@ export async function readWorkspaceHtmlSnapshot(input: {
     file: { workspaceId, relativePath: preview.entry.path, expectedRevision: revision }, html: preview.text, mediaType, assertCurrent: guard,
     reload: async (signal) => {
       guard(); signal.throwIfAborted();
-      const next = await readWorkspaceHtmlSnapshot({ ...input, authority, readSignal: signal, source: { ...source, expectedRevision: "" } });
+      const next = await readWorkspaceHtmlSnapshot({ ...input, authority: reader, readSignal: signal, source: { ...source, expectedRevision: "" } });
       guard(); signal.throwIfAborted();
       return next;
     },

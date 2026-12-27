@@ -5050,7 +5050,8 @@ describe("Connect security and protocol audit", () => {
     expect(automationTarget).not.toHaveBeenCalled();
   });
 
-  it.each(["request", "connection"] as const)("cancels an in-flight HTML snapshot read with its original %s and releases the subscription", async (cause) => {
+  it.each([["request", undefined], ["connection", undefined], ["request", 1n], ["connection", 1n]] as const)(
+    "cancels an in-flight HTML snapshot read with its original %s and releases the subscription (source generation %s)", async (cause, sourceSessionGeneration) => {
     const connections = revocableConnections();
     const unsubscribe = vi.fn();
     const onRevoked = connections.onRevoked;
@@ -5080,7 +5081,7 @@ describe("Connect security and protocol audit", () => {
       }) }
     }));
     const pending = invoke(services.workspace.readWorkspaceHtmlSnapshot, {
-      sessionId: "session-html", file: { workspaceId: "workspace-html", relativePath: "index.html", expectedRevision: "" }
+      sessionId: "session-html", file: { workspaceId: "workspace-html", relativePath: "index.html", expectedRevision: "" }, sourceSessionGeneration
     }, context(request.signal));
     const rejected = expect(pending).rejects.toThrow();
     await reading;

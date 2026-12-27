@@ -14,12 +14,18 @@ message WorkspaceHtmlReference {
 message ReadWorkspaceHtmlSnapshotRequest {
   string session_id = 1;
   WorkspaceHtmlReference file = 2;
+  // When present, check the owning task and file metadata for an on-demand
+  // preview. The caller verifies the complete bytes separately via a Blob.
+  optional uint64 source_session_generation = 3;
 }
 
-// Complete UTF-8 only. This response must not be persisted as a Browser URL.
+// This response must not be persisted as a Browser URL.
 message ReadWorkspaceHtmlSnapshotResponse {
   WorkspaceHtmlReference file = 1;
+  // Complete UTF-8 only. Always empty for a metadata check.
   string utf8_html = 2;
+  // Present only for a metadata check. Older servers cannot confirm one.
+  optional uint64 source_byte_size = 3;
 }
 
 enum WorkspaceKind {

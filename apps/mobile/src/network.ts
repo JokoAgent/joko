@@ -565,7 +565,9 @@ export interface MobileNetwork {
   watchWorkspace(credential: PairedCredential, workspaceId: string, signal: AbortSignal): AsyncIterable<WorkspaceFileChange>;
   readWorkspaceFile(credential: PairedCredential, workspaceId: string, relativePath: string, revision: FileRevision, signal?: AbortSignal): Promise<FilePreview>;
   readWorkspaceHtmlSnapshot(credential: PairedCredential, sessionId: string, file: Pick<WorkspaceHtmlReference, "workspaceId" | "relativePath" | "expectedRevision">,
-    signal?: AbortSignal): Promise<{ readonly file: WorkspaceHtmlReference; readonly html: string }>;
+    signal?: AbortSignal, source?: { readonly sessionGeneration: bigint; readonly byteSize: bigint }): Promise<{
+      readonly file: WorkspaceHtmlReference; readonly html: string; readonly legacyInline?: true;
+    }>;
   materializeWorkspaceFileBlob(credential: PairedCredential, workspaceId: string, relativePath: string, revision: FileRevision, signal?: AbortSignal): Promise<MaterializedWorkspaceBlob>;
   listSessionArtifacts(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<ArtifactCatalogSnapshot>;
   listRuntimeCommands(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<readonly RuntimeCommand[]>;
@@ -3363,16 +3365,27 @@ export const mobileNetwork: MobileNetwork = {
     }, options(signal));
     return assertMaterializedWorkspaceBlob(workspaceId, path, revision, response.preview);
   },
-  async readWorkspaceHtmlSnapshot(credential, sessionId, file, signal) {
+  async readWorkspaceHtmlSnapshot(credential, sessionId, file, signal, source) {
     const relativePath = canonicalWorkspacePath(file.relativePath);
-    if (!sessionId || !file.workspaceId || file.expectedRevision !== "" && !/^workspace-html:[0-9a-f]{64}$/u.test(file.expectedRevision)) {
+    const revision = source ? /^workspace-html-source:[0-9a-f]{64}$/u : /^workspace-html:[0-9a-f]{64}$/u;
+    if (!sessionId || !file.workspaceId || file.expectedRevision !== "" && !revision.test(file.expectedRevision)
+      || source && (source.sessionGeneration < 1n || source.byteSize < 0n)) {
       throw new Error("A current task and canonical HTML snapshot reference are required.");
     }
     const response = await createClient(WorkspaceService, credentialTransport(credential))
-      .readWorkspaceHtmlSnapshot({ sessionId, file: { ...file, relativePath } }, options(signal));
+      .readWorkspaceHtmlSnapshot({ sessionId, file: { ...file, relativePath }, sourceSessionGeneration: source?.sessionGeneration }, options(signal));
     signal?.throwIfAborted();
+    // Older nodes may return their ordinary full document for the first probe.
+    // It can only be used by the bounded inline reader, never as an authority receipt.
+    if (source && file.expectedRevision === "" && response.sourceByteSize === undefined
+      && response.file?.workspaceId === file.workspaceId && response.file.relativePath === relativePath
+      && /^workspace-html:[0-9a-f]{64}$/u.test(response.file.expectedRevision) && source.byteSize <= 2_097_152n
+      && BigInt(new TextEncoder().encode(response.utf8Html).byteLength) === source.byteSize) {
+      return { file: response.file, html: response.utf8Html, legacyInline: true };
+    }
     if (!response.file || response.file.workspaceId !== file.workspaceId || response.file.relativePath !== relativePath
-      || !/^workspace-html:[0-9a-f]{64}$/u.test(response.file.expectedRevision)
+      || !revision.test(response.file.expectedRevision)
+      || response.sourceByteSize !== source?.byteSize || source && response.utf8Html !== ""
       || file.expectedRevision !== "" && response.file.expectedRevision !== file.expectedRevision
       || new TextEncoder().encode(response.utf8Html).byteLength > 2_097_152) {
       throw new Error("The Joko node returned a mismatched complete HTML snapshot.");

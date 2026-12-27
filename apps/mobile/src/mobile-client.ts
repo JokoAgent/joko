@@ -10585,6 +10585,98 @@ export class MobileClient {
       && !this.#imageGallery ? JSON.stringify([owner, this.#filesEpoch, preview.sourceLabel, preview.revisionKey]) : undefined;
   }
 
+  async prepareFilesHtmlSnapshot(preview: Extract<MobileFilePreview, { kind: "text" }>, signal: AbortSignal,
+    onFailure: () => void): Promise<MobileFileHtmlDescriptor> {
+    signal.throwIfAborted();
+    const credential = this.#ready(), files = this.#filesContext(), owner = this.filesHtmlResourceOwnerKey(preview);
+    const root = preview.workspaceEntry;
+    const sessionId = files.authority.sessionId;
+    const sessionGeneration = (this.#state.detail ?? this.#state.owner)?.sessions.find(item => item.sessionId === sessionId)?.nativeBinding?.runtimeGeneration;
+    if (!owner || !sessionGeneration || this.#state.files.preview !== preview || !root?.revision || root.kind !== FileKind.REGULAR
+      || root.workspaceId !== files.authority.workspace.workspaceId || root.relativePath !== preview.sourceLabel
+      || root.relativePath !== preview.workspacePath || !isMobileHtmlDocumentPath(root.relativePath, root.relativePath)
+      || workspaceEntryRevisionKey(root.revision) !== preview.revisionKey || root.revision.byteSize !== preview.byteSize
+      || preview.pages && !/^[a-f0-9]{64}$/u.test(root.revision.sha256Hex)
+      || preview.byteSize > BigInt(MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES) || preview.startByte !== 0n
+      || !(preview.pages?.byteSize === preview.byteSize || mobileFileHtmlComplete(preview))) {
+      throw new Error("The current Workspace HTML document is unavailable.");
+    }
+    const { workspaceId, relativePath } = root;
+    let expectedRevision = "", legacyInline = false;
+    const base = workspaceParentPath(relativePath);
+    if (this.#filesHtmlDocument) this.releaseFilesHtmlResources(this.#filesHtmlDocument.id);
+    const navigation = { id: this.newId(), preview, path: relativePath, controller: new AbortController() };
+    this.#filesHtmlDocument = navigation;
+    const assertCurrent = (current?: AbortSignal) => {
+      current?.throwIfAborted();
+      if (this.#disposed || this.#credential !== credential || this.#filesHtmlDocument !== navigation
+        || this.filesHtmlResourceOwnerKey(preview) !== owner) throw new Error("The HTML file source changed.");
+    };
+    const read = async <T>(current: AbortSignal, request: () => Promise<T>) => {
+      assertCurrent(current);
+      const result = await this.#readWorkspacePreviewSource(credential, preview, current, request);
+      assertCurrent(current);
+      return result;
+    };
+    try {
+      return await this.#fileHtmlResources.prepareSnapshot(navigation.id, { assertCurrent }, {
+        entry: { name: workspaceBasename(relativePath), mediaType: normalizeMediaType(root.mediaType), byteSize: preview.byteSize,
+          sha256Hex: preview.pages ? root.revision.sha256Hex : root.revision.sha256Hex || bytesToHex(sha256(new TextEncoder().encode(preview.text))),
+          content: preview.pages ?? preview.text },
+        assertCurrent,
+        revalidate: async current => {
+          const observed = await read(current, () => this.network.readWorkspaceHtmlSnapshot(credential, sessionId, {
+            workspaceId, relativePath, expectedRevision
+          }, current, { sessionGeneration, byteSize: preview.byteSize }));
+          if (observed.legacyInline) {
+            legacyInline = !expectedRevision && mobileFileHtmlComplete(preview) && observed.html === preview.text
+              && observed.file.relativePath === relativePath && observed.file.workspaceId === workspaceId
+              && /^workspace-html:[0-9a-f]{64}$/u.test(observed.file.expectedRevision);
+            throw new Error("On-demand HTML is unavailable on this node.");
+          }
+          if (observed.file.relativePath !== relativePath || observed.file.workspaceId !== workspaceId || observed.html !== ""
+            || !/^workspace-html-source:[0-9a-f]{64}$/u.test(observed.file.expectedRevision)
+            || expectedRevision && observed.file.expectedRevision !== expectedRevision) throw new Error("The HTML snapshot changed.");
+          if (!expectedRevision) {
+            await this.#assertWorkspaceTextUnchanged(credential, preview, current, () => assertCurrent(current));
+            expectedRevision = observed.file.expectedRevision;
+          }
+        },
+        resolve: async (relative, remaining, current) => {
+          const path = canonicalWorkspacePath(base ? base + "/" + relative : relative);
+          if (path !== (base ? base + "/" + relative : relative) || base && !path.startsWith(base + "/")) {
+            throw new Error("The HTML resource left its original directory.");
+          }
+          const directory = await read(current, () => this.network.listWorkspaceDirectory(credential, workspaceId, workspaceParentPath(path), current));
+          const matches = directory.entries.filter(candidate => candidate.relativePath === path);
+          const entry = matches.length === 1 ? matches[0] : undefined;
+          if (!directory.revision || !entry?.revision || entry.workspaceId !== workspaceId || entry.kind !== FileKind.REGULAR
+            || entry.revision.byteSize < 0n || entry.revision.byteSize > BigInt(Math.min(remaining, MOBILE_BLOB_PREVIEW_MAXIMUM_BYTES))) {
+            throw new Error("The requested HTML resource is unavailable.");
+          }
+          const materialized = await read(current, () => this.network.materializeWorkspaceFileBlob(credential, workspaceId, path, entry.revision!, current));
+          const blob = workspaceComposerBlob(workspaceId, entry, { $typeName: "joko.v1.FilePreview", entry: materialized.entry,
+            content: { case: "blob", value: materialized.blob }, truncated: false });
+          if (!blob || blob.byteSize !== entry.revision.byteSize || blob.fileName !== workspaceBasename(path)) {
+            throw new Error("The requested HTML resource changed.");
+          }
+          const mediaType = normalizeMediaType(blob.mediaType);
+          return { byteSize: blob.byteSize, sha256Hex: blob.sha256Hex, mediaType, download: async downloadSignal => {
+            const result = await read(downloadSignal, () => this.network.downloadBlob(credential, blob, downloadSignal));
+            if (normalizeMediaType(result.mediaType) !== mediaType) throw new Error("The HTML resource type changed.");
+            return result.bytes;
+          } };
+        }
+      }, AbortSignal.any([signal, navigation.controller.signal]), onFailure);
+    } catch (error) {
+      const fallback = legacyInline && !signal.aborted && this.#filesHtmlDocument === navigation
+        && this.filesHtmlResourceOwnerKey(preview) === owner;
+      this.releaseFilesHtmlResources(navigation.id);
+      if (fallback) return this.prepareFilesHtmlResources(preview, signal);
+      throw error;
+    }
+  }
+
   async prepareFilesHtmlResources(preview: Extract<MobileFilePreview, { kind: "text" }>, signal: AbortSignal,
     documentPath?: string): Promise<MobileFileHtmlDescriptor> {
     const credential = this.#ready(); const ownerKey = this.filesHtmlResourceOwnerKey(preview);

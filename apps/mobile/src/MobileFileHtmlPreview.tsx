@@ -13,10 +13,12 @@ import { allowMobileHtmlNavigation, allowMobileHtmlWebsiteNavigation, isMobileHt
   mobileHtmlWebsiteAddress, resolveMobileHtmlDocumentLink, withHtmlPreviewCsp, type MobileHtmlDocumentLocation } from "./mobile-file-html";
 import { collectHtmlLocalResourceRefs, planHtmlResourceFetches } from "./mobile-file-html-resources";
 import type { MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
+import { snapshotDocumentAddress } from "./mobile-file-html-snapshot";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
 import { mobileRadius } from "./mobile-surface-style";
 
-export type MobileFileHtmlClient = Pick<MobileClient, "filesHtmlResourceOwnerKey" | "prepareFilesHtmlResources" | "assertFilesHtmlResourcesCurrent" | "releaseFilesHtmlResources" | "subscribe">;
+export type MobileFileHtmlClient = Pick<MobileClient, "filesHtmlResourceOwnerKey" | "prepareFilesHtmlResources" | "assertFilesHtmlResourcesCurrent" | "releaseFilesHtmlResources" | "subscribe">
+  & Partial<Pick<MobileClient, "prepareFilesHtmlSnapshot">>;
 interface Props {
   readonly preview: Extract<MobileFilePreview, { kind: "text" }>;
   readonly client?: MobileFileHtmlClient; readonly colors: MobileMarkdownColors; readonly locale: MobileSupportedLocale;
@@ -25,7 +27,9 @@ interface Props {
 const MAXIMUM_HISTORY = 64;
 
 export function MobileFileHtmlPreview({ preview, client, colors, locale, workspaceNavigation, actionsDisabled }: Props) {
-  const complete = mobileFileHtmlComplete(preview);
+  const snapshot = !!(workspaceNavigation && client?.prepareFilesHtmlSnapshot && preview.workspaceEntry
+    && isMobileHtmlDocumentPath(preview.workspaceEntry.relativePath, preview.workspaceEntry.relativePath));
+  const complete = snapshot && preview.pages?.byteSize === preview.byteSize && preview.startByte === 0n || mobileFileHtmlComplete(preview);
   const sourcePath = workspaceNavigation && client && complete && preview.workspaceEntry
     && isMobileHtmlDocumentPath(preview.workspaceEntry.relativePath, preview.workspaceEntry.relativePath)
     ? preview.workspaceEntry.relativePath : undefined;
@@ -33,19 +37,22 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
     entries: sourcePath ? [{ path: sourcePath, fragment: "" }] : [], index: 0
   }));
   const location = history.entries[history.index];
+  const web = useRef<WebView>(null);
+  const returnPath = useRef<{ preview: Props["preview"]; owner: string; href: string } | undefined>(undefined);
+  const [navigation, setNavigation] = useState<{ address: string; back: boolean; forward: boolean }>();
   const [reload, setReload] = useState(0);
   const [website, setWebsite] = useState<string>();
   const currentWebsite = useRef(website); currentWebsite.current = website;
-  const plan = useMemo(() => planHtmlResourceFetches(collectHtmlLocalResourceRefs(preview.text,
-    preview.workspaceEntry ? workspaceParentPath(preview.workspaceEntry.relativePath) : "")), [preview]);
+  const plan = useMemo(() => planHtmlResourceFetches(snapshot ? [] : collectHtmlLocalResourceRefs(preview.text,
+    preview.workspaceEntry ? workspaceParentPath(preview.workspaceEntry.relativePath) : "")), [preview, snapshot]);
   const [loaded, setLoaded] = useState<{ token: string; descriptor: MobileFileHtmlDescriptor }>();
   const [failed, setFailed] = useState(false);
   const alive = useRef(true); const current = useRef(preview); current.current = preview;
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  const work = useRef<{ controller: AbortController; descriptor?: MobileFileHtmlDescriptor } | undefined>(undefined);
+  const work = useRef<{ controller: AbortController; descriptor?: MobileFileHtmlDescriptor; resume?: string } | undefined>(undefined);
   const stop = useCallback(() => {
     work.current?.controller.abort(); if (work.current?.descriptor) client?.releaseFilesHtmlResources(work.current.descriptor.leaseId);
-    work.current = undefined; setLoaded(undefined);
+    work.current = undefined; setLoaded(undefined); setNavigation(undefined);
   }, [client]);
   const lifecycle = useMobilePreviewResourceLifecycle({ ownerKey: JSON.stringify([preview.sourceLabel, preview.revisionKey, history.index, location, reload, website !== undefined]),
     releaseRenderer: stop, reportFailure: useCallback(() => setFailed(true), []) });
@@ -58,30 +65,39 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
     if (website || !complete || !client || !lifecycle.rendererMounted) return;
     const owner = client.filesHtmlResourceOwnerKey(preview);
     if (!owner) { setFailed(true); return; }
-    const request = { controller: new AbortController(), descriptor: undefined as MobileFileHtmlDescriptor | undefined }; work.current = request;
+    const resume = returnPath.current;
+    const request = { controller: new AbortController(), descriptor: undefined as MobileFileHtmlDescriptor | undefined,
+      resume: resume?.preview === preview && resume.owner === owner ? resume.href : undefined }; work.current = request;
     const unsubscribe = client.subscribe(() => {
       if (client.filesHtmlResourceOwnerKey(preview) !== owner) { stop(); if (alive.current) setFailed(true); }
       else if (request.descriptor) { try { client.assertFilesHtmlResourcesCurrent(request.descriptor.leaseId); }
         catch { stop(); if (alive.current) setFailed(true); } }
     });
-    void client.prepareFilesHtmlResources(preview, request.controller.signal, location?.path).then((result) => {
+    const fail = () => { if (work.current === request) { stop(); if (alive.current) setFailed(true); } };
+    const preparing = snapshot && location?.path === sourcePath ? client.prepareFilesHtmlSnapshot!(preview, request.controller.signal, fail)
+      : client.prepareFilesHtmlResources(preview, request.controller.signal, location?.path);
+    void preparing.then((result) => {
       if (work.current !== request || request.controller.signal.aborted || current.current !== preview || AppState.currentState !== "active") {
         client.releaseFilesHtmlResources(result.leaseId); return;
       }
       try { client.assertFilesHtmlResourcesCurrent(result.leaseId); } catch { client.releaseFilesHtmlResources(result.leaseId); stop(); setFailed(true); return; }
       request.descriptor = result; setLoaded({ token, descriptor: result });
-    }).catch(() => { if (work.current === request) { stop(); if (alive.current) setFailed(true); } });
+    }).catch(fail);
     return () => { unsubscribe(); stop(); };
-  }, [client, complete, lifecycle.rendererMounted, location?.path, preview, stop, token, website]);
+  }, [client, complete, lifecycle.rendererMounted, location?.path, preview, snapshot, sourcePath, stop, token, website]);
   useEffect(() => {
     if (!website || !client) return;
     return client.subscribe(() => {
       if (!client.filesHtmlResourceOwnerKey(preview)) setWebsite(undefined);
     });
   }, [client, preview, website]);
-  const rawHtml = location ? prepared?.html : !plan.targets.length ? preview.text : prepared?.html ?? (!client ? preview.text : undefined);
+  const snapshotUrl = prepared?.snapshotUrl;
+  const rawHtml = snapshotUrl ? undefined : location ? prepared?.html : !plan.targets.length ? preview.text : prepared?.html ?? (!client ? preview.text : undefined);
   const html = useMemo(() => rawHtml === undefined ? undefined : withHtmlPreviewCsp(rawHtml,
     location && prepared ? { token: prepared.leaseId, fragment: location.fragment } : undefined), [rawHtml, location, prepared]);
+  // Keep the bootstrap stable as navigation updates the native address field.
+  const webSource = useMemo(() => snapshotUrl ? { uri: snapshotUrl } : html === undefined ? undefined
+    : { baseUrl: "about:blank", html }, [snapshotUrl, html]);
   const documentState = useRef({ html, token, settled: false });
   if (documentState.current.html !== html || documentState.current.token !== token) documentState.current = { html, token, settled: false };
   const selectHistory = (index: number) => {
@@ -108,35 +124,69 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
   }
   const failedCount = prepared?.failed ?? (!client ? plan.targets.length : 0);
   const skippedCount = (prepared?.overLimit ?? (location ? 0 : plan.skipped)) + (prepared?.overBudget ?? 0);
+  const address = navigation?.address ?? (location ? location.path + location.fragment : "");
   return <View style={styles.fill}>
-    {location && <MobileHtmlBrowserControls address={location.path + location.fragment} colors={colors} locale={locale}
+    {location && <MobileHtmlBrowserControls address={address} colors={colors} locale={locale}
       disabled={actionsDisabled || lifecycle.phase === "suspended"}
-      onBack={history.index > 0 ? () => selectHistory(history.index - 1) : undefined}
-      onForward={history.index + 1 < history.entries.length ? () => selectHistory(history.index + 1) : undefined}
+      onBack={navigation?.back ? () => { if (ownsRenderer()) web.current?.goBack(); } : history.index > 0 ? () => selectHistory(history.index - 1) : undefined}
+      onForward={navigation?.forward ? () => { if (ownsRenderer()) web.current?.goForward(); } : history.index + 1 < history.entries.length ? () => selectHistory(history.index + 1) : undefined}
       onReload={() => {
         if (!ownsPreview()) return;
+        if (snapshotUrl && ownsRenderer()) { web.current?.reload(); return; }
         stop(); setFailed(false); setReload((value) => value + 1);
       }}
       onNavigate={(input) => {
         if (!ownsPreview()) return false;
-        if (input.trim() === location.path + location.fragment) return true;
+        if (input.trim() === address) return true;
         const url = mobileHtmlWebsiteAddress(input);
         if (!url) return false;
         stop(); setFailed(false); setWebsite(url); return true;
       }} />}
     {failed ? <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>
       : !lifecycle.rendererMounted ? <View style={styles.fill} />
-      : html === undefined ? <Text accessibilityRole="progressbar" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesLoading")}</Text>
+      : webSource === undefined ? <Text accessibilityRole="progressbar" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesLoading")}</Text>
       : <>
     {failedCount > 0 && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesFailed", { count: failedCount })}</Text>}
     {skippedCount > 0 && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesLimit", { count: skippedCount })}</Text>}
-    <WebView key={token} source={{ baseUrl: "about:blank", html }} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.background }]}
+    <WebView key={token} ref={web} source={webSource} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.background }]}
       scrollEnabled javaScriptEnabled javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
       allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false} mediaCapturePermissionGrantType="deny"
       sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} domStorageEnabled={false} incognito cacheEnabled={false}
-      onShouldStartLoadWithRequest={(request) => ownsRenderer() && allowMobileHtmlNavigation(request.url ?? "", documentState.current.settled)}
-      {...(location ? { onMessage: (event: { nativeEvent: { data: string } }) => openDocument(event.nativeEvent.data) } : {})}
-      onLoadEnd={() => { if (ownsRenderer()) { documentState.current.settled = true; lifecycle.onRendererReady(token); } }}
+      onShouldStartLoadWithRequest={(request) => ownsRenderer() && (snapshotUrl
+        ? !documentState.current.settled && request.url === snapshotUrl || snapshotDocumentAddress(request.url, snapshotUrl) !== undefined
+        : allowMobileHtmlNavigation(request.url ?? "", documentState.current.settled))}
+      onNavigationStateChange={state => {
+        if (!snapshotUrl || !ownsRenderer() || !sourcePath) return;
+        const path = snapshotDocumentAddress(state.url, snapshotUrl);
+        if (!path) return;
+        const target = new URL(state.url);
+        const owner = client?.filesHtmlResourceOwnerKey(preview);
+        if (owner && !work.current?.resume) returnPath.current = { preview, owner, href: target.pathname + target.search + target.hash };
+        const base = workspaceParentPath(sourcePath);
+        setNavigation({ address: base ? base + "/" + path : path, back: state.canGoBack, forward: state.canGoForward });
+      }}
+      onHttpError={event => {
+        if (snapshotUrl && ownsRenderer() && (event.nativeEvent.url === snapshotUrl || snapshotDocumentAddress(event.nativeEvent.url, snapshotUrl))) {
+          stop(); setFailed(true);
+        }
+      }}
+      {...(location && !snapshotUrl ? { onMessage: (event: { nativeEvent: { data: string } }) => openDocument(event.nativeEvent.data) } : {})}
+      onLoadEnd={event => {
+        if (!ownsRenderer()) return;
+        documentState.current.settled = true;
+        const request = work.current;
+        if (snapshotUrl && request?.resume) {
+          // A separate website never shares the private server. Restore only
+          // the relative document under the freshly authenticated origin.
+          const target = new URL(snapshotUrl).origin + request.resume;
+          request.resume = undefined;
+          if (target !== event.nativeEvent.url && web.current && snapshotDocumentAddress(target, snapshotUrl)) {
+            web.current.injectJavaScript("location.replace(" + JSON.stringify(target) + ");true;");
+            return;
+          }
+        }
+        lifecycle.onRendererReady(token);
+      }}
       onError={() => { if (ownsRenderer()) { stop(); setFailed(true); } }}
       onContentProcessDidTerminate={() => { if (ownsRenderer()) lifecycle.onRendererProcessLost(token); }}
       onRenderProcessGone={() => { if (ownsRenderer()) lifecycle.onRendererProcessLost(token); }} />

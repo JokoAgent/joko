@@ -1537,6 +1537,37 @@ describe("canonical image thumbnail network", () => {
   });
 });
 describe("complete Workspace HTML snapshot network", () => {
+  it("binds an on-demand source check to its task generation and rejects a legacy, stale, partial or oversized receipt", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "html-profile", origin: "https://node.example", serverId: "server", connectionId: "connection",
+      deviceId: "phone", displayName: "Phone", authKey: "html-fixture-key" };
+    const file = { workspaceId: "workspace", relativePath: "docs/index.html", expectedRevision: "workspace-html-source:" + "a".repeat(64) };
+    let requestFile = file;
+    const source = { sessionGeneration: 7n, byteSize: 2_500_000n };
+    let response = create(ReadWorkspaceHtmlSnapshotResponseSchema, { file, sourceByteSize: source.byteSize });
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer html-fixture-key");
+      expect(fromBinary(ReadWorkspaceHtmlSnapshotRequestSchema, new Uint8Array(init!.body as Uint8Array))).toMatchObject({
+        sessionId: "task", file: requestFile, sourceSessionGeneration: 7n
+      });
+      return new Response(toBinary(ReadWorkspaceHtmlSnapshotResponseSchema, response), { headers: { "content-type": "application/proto" } });
+    });
+    try {
+      const check = () => mobileNetwork.readWorkspaceHtmlSnapshot(credential, "task", file, undefined, source);
+      await expect(check()).resolves.toMatchObject({ file, html: "" });
+      for (const receipt of [{ file }, { file, utf8Html: "partial", sourceByteSize: source.byteSize }, { file, sourceByteSize: source.byteSize + 1n },
+        { file: { ...file, expectedRevision: "workspace-html-source:" + "b".repeat(64) }, sourceByteSize: source.byteSize }]) {
+        response = create(ReadWorkspaceHtmlSnapshotResponseSchema, receipt);
+        await expect(check()).rejects.toThrow(/mismatched/u);
+      }
+      requestFile = { ...file, expectedRevision: "" };
+      response = create(ReadWorkspaceHtmlSnapshotResponseSchema, {
+        file: { ...file, expectedRevision: "workspace-html:" + "c".repeat(64) }, utf8Html: "<p>text</p>" });
+      await expect(mobileNetwork.readWorkspaceHtmlSnapshot(credential, "task", requestFile, undefined, source)).rejects.toThrow(/mismatched/u);
+      await expect(mobileNetwork.readWorkspaceHtmlSnapshot(credential, "task", requestFile, undefined, { ...source, byteSize: 11n }))
+        .resolves.toMatchObject({ legacyInline: true, html: response.utf8Html });
+    } finally { fetcher.mockRestore(); }
+  });
+
   it("binds the generated authenticated snapshot to its task, path and exact opaque revision", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "html-profile", origin: "https://node.example", serverId: "server", connectionId: "connection",
       deviceId: "phone", displayName: "Phone", authKey: "html-fixture-key" };

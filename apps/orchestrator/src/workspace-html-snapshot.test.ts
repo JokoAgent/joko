@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { OperationalStore } from "@joko/store";
 import { describe, expect, it, vi } from "vitest";
 import { WorkspaceService, type WorkspaceFilePreview } from "./workspace-service.js";
-import { readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
+import { inspectWorkspaceHtmlSource, readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
 import { rm } from "node:fs/promises";
 
 function authority() {
@@ -16,6 +16,34 @@ function authority() {
 }
 
 describe("workspace HTML snapshot authority", () => {
+  it("checks a large document without transmitting it, fencing same-size changes, Workspace identity and task generation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-html-workspace-"));
+    try {
+      const workspaces = new WorkspaceService();
+      await workspaces.register({ id: "workspace", root, displayName: "Workspace", trusted: true });
+      const owner = authority();
+      const input = { store: owner.store, workspaces, sessionId: "session", source: { workspaceId: "workspace", relativePath: "index.html", expectedRevision: "" }, assertConnection: () => undefined };
+      const body = "x".repeat(2_100_000);
+      await writeFile(join(root, "index.html"), body);
+      const materialize = vi.spyOn(workspaces, "materializeFile");
+      const receipt = await inspectWorkspaceHtmlSource(input, 1n);
+      expect(receipt).toEqual({ file: { workspaceId: "workspace", relativePath: "index.html",
+        expectedRevision: expect.stringMatching(/^workspace-html-source:[0-9a-f]{64}$/u) }, sourceByteSize: 2_100_000n });
+      const pinned = { ...input, source: receipt.file };
+      await expect(inspectWorkspaceHtmlSource(pinned, 1n)).resolves.toEqual(receipt);
+      await expect(readWorkspaceHtmlSnapshot(input)).rejects.toMatchObject({ kind: "unsupported" });
+      const captured = await workspaces.capturePreviewAuthority("workspace");
+      await expect(inspectWorkspaceHtmlSource({ ...pinned, authority: { ...captured, identity: "other-ssh-owner" } }, 1n)).rejects.toMatchObject({ kind: "stale" });
+      await expect(inspectWorkspaceHtmlSource({ ...input, source: { ...input.source, workspaceId: "other" } }, 1n)).rejects.toMatchObject({ kind: "invalid" });
+      await expect(inspectWorkspaceHtmlSource({ ...input, source: { ...input.source, relativePath: "../outside.html" } }, 1n)).rejects.toThrow();
+      await writeFile(join(root, "index.html"), "y" + body.slice(1));
+      await expect(inspectWorkspaceHtmlSource(pinned, 1n)).rejects.toMatchObject({ kind: "stale" });
+      owner.retire();
+      await expect(inspectWorkspaceHtmlSource(input, 1n)).rejects.toMatchObject({ kind: "stale" });
+      expect(materialize).not.toHaveBeenCalled();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("requires an owned complete UTF-8 HTML file and rechecks its exact content revision", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-html-workspace-"));
     try {

@@ -91,6 +91,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
+  | "html-large-link" | "html-large-chapter" | "html-large-back"
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
@@ -366,6 +367,18 @@ async function runNativeScenario(): Promise<void> {
     '<meta name="viewport" content="width=device-width"><a style="display:block;padding:20px;font-size:24px" href="./details.html#chapter">Open the guide</a>');
   await writeFile(join(current.workspaceDirectory, "html-guide", "details.html"),
     '<meta name="viewport" content="width=device-width"><h1 id="chapter">Workspace guide chapter</h1>');
+  const assets = join(current.workspaceDirectory, "html-guide", "assets");
+  await mkdir(assets);
+  const padding = "<!--" + "x".repeat(2_100_000) + "-->";
+  await writeFile(join(current.workspaceDirectory, "html-guide", "large.html"),
+    '<meta name="viewport" content="width=device-width">' + padding
+    + '<a style="display:block;padding:20px;font-size:24px"></a><script src="assets/guide.js"></script>');
+  await writeFile(join(assets, "guide.js"), `fetch("assets/guide.json").then(response => response.json()).then(data => {
+    const link = document.querySelector("a"); link.href = data.href; link.textContent = data.label;
+  });`);
+  await writeFile(join(assets, "guide.json"), JSON.stringify({ href: "./assets/large.htm#chapter", label: "Open the guide" }));
+  await writeFile(join(assets, "large.htm"), '<meta name="viewport" content="width=device-width">' + padding
+    + '<h1 id="chapter">Large workspace chapter</h1>');
   const manager = await current.pair("Android fixture manager", DeviceKind.WEB);
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
     createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: taskName })));
@@ -789,13 +802,24 @@ async function runNativeScenario(): Promise<void> {
   await beginStep("browse-workspace-html");
   await tap("Files");
   await tap("Open directory html-guide");
-  await tap("Preview file index.html");
   const detailsAddress = "html-guide/details.html#chapter";
   const isAddressField = (node: AndroidUiNode) => node.className === "android.widget.EditText" && node.contentDescription === "Page address";
   const waitAddress = (value: string) => waitNode((node) => isAddressField(node) && (node.text ?? "") === value,
     value === "" ? "cleared HTML address field" : "HTML display path " + value);
   const chapter = "Workspace guide chapter";
   const refreshedChapter = "Refreshed Workspace guide chapter";
+  await tap("Preview file large.html");
+  await waitAddress("html-guide/large.html");
+  // The link is created only after the external local script and its JSON
+  // request both succeed, beyond the inline document limit.
+  await tapWorkspaceGuideLink(isAddressField, "html-guide/large.html", "html-large-link");
+  await waitAddress("html-guide/assets/large.htm#chapter");
+  await assertAndroidWebViewText("Large workspace chapter", "html-large-chapter");
+  await tap("Previous page");
+  await waitAddress("html-guide/large.html");
+  await assertAndroidWebViewText("Open the guide", "html-large-back");
+  await tap("Back to Files");
+  await tap("Preview file index.html");
   await waitAddress("html-guide/index.html");
   await tapWorkspaceGuideLink(isAddressField);
   await waitAddress(detailsAddress);
@@ -1977,14 +2001,15 @@ async function verifyAndroidToolFocus(): Promise<void> {
   expect(observed).toEqual(focusQueries);
 }
 
-async function tapWorkspaceGuideLink(isAddressField: (node: AndroidUiNode) => boolean): Promise<void> {
+async function tapWorkspaceGuideLink(isAddressField: (node: AndroidUiNode) => boolean,
+  expectedAddress = "html-guide/index.html", evidenceName: EvidenceScreenshot = "html-guide-link"): Promise<void> {
   await interaction("tap", async () => {
     const matches = (entry: AndroidUiNode) => entry.text === "Open the guide" || entry.contentDescription === "Open the guide";
     const ready = await waitFor(async () => (await nodes()).find(matches), Boolean, "rendered guide link", 10_000)
       .catch(() => undefined);
     const items = ready ? [ready] : await nodes();
     const link = items.find(matches);
-    const frame = await screenshot("html-guide-link");
+    const frame = await screenshot(evidenceName);
     if (link) {
       if (!link.enabled) throw new Error("The workspace guide link was disabled.");
       await tapNode(link);
@@ -1993,7 +2018,7 @@ async function tapWorkspaceGuideLink(isAddressField: (node: AndroidUiNode) => bo
 
     // UiAutomation may expose just the toolbar. Require the exact visible link
     // below the original address, and use the same physical tap as a node hit.
-    const address = items.find(node => isAddressField(node) && node.text === "html-guide/index.html");
+    const address = items.find(node => isAddressField(node) && node.text === expectedAddress);
     if (!address) throw new Error("The original workspace guide address disappeared before the link tap.");
     const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true));
     const hits = words.filter(word => word.text === "open" && word.y >= address.bounds.y2).flatMap(open => {

@@ -176,7 +176,7 @@ import {
 } from "@joko/tool-browser";
 import type { ArtifactRecord, ArtifactRepository, ArtifactStore } from "./artifact-store.js";
 import { ImageThumbnailRenderer, ThumbnailSourceError } from "./image-thumbnail.js";
-import { readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
+import { inspectWorkspaceHtmlSource, readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
 import { gitTypeChangePath, readGitConflictPatchPath, readGitPatchPaths } from "./git-patch-paths.js";
 import {
   ArtifactMaintenanceScanChangedError,
@@ -4466,10 +4466,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       if (request.file === undefined) throw invalidArgument("An HTML workspace reference is required.");
       const owner = captureConnectionRevocation(dependencies.connections, connection);
       try {
-        const snapshot = await readWorkspaceHtmlSnapshot({
+        const input = {
           store: dependencies.store, workspaces: dependencies.workspaceService, sessionId: request.sessionId,
           source: request.file, signal: AbortSignal.any([owner.signal, context.signal]), assertConnection: () => { dependencies.connections.fence(connection); }
-        });
+        };
+        if (request.sourceSessionGeneration !== undefined) return await inspectWorkspaceHtmlSource(input, request.sourceSessionGeneration);
+        const snapshot = await readWorkspaceHtmlSnapshot(input);
         return { file: snapshot.file, utf8Html: snapshot.html };
       } finally { owner.dispose(); }
     },

@@ -3,6 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import type { BlobRef } from "@joko/contracts";
 import { bytesToDataUri, normalizeMediaType } from "./workspace-files";
 import { awaitMobileMarkdownResourceRead } from "./mobile-markdown-resources";
+import { startWorkspaceHtmlSnapshot, type WorkspaceHtmlSnapshotSource } from "./mobile-file-html-snapshot";
 import {
   applyHtmlResourceUrls, collectHtmlLocalResourceRefs, fetchHtmlResourceUrls, planHtmlResourceFetches,
   HtmlResourceBudgetError, type HtmlResourceFetchTarget
@@ -10,6 +11,7 @@ import {
 
 export interface MobileFileHtmlDescriptor {
   readonly leaseId: string; readonly html: string;
+  readonly snapshotUrl?: string;
   readonly total: number; readonly failed: number; readonly overLimit: number; readonly overBudget: number;
 }
 export interface MobileFileHtmlContext {
@@ -25,6 +27,26 @@ export class MobileFileHtmlReader {
   #leases = new Map<string, Lease>();
   #active = 0;
   #waiting: { signal: AbortSignal; grant(): void; cancel(): void }[] = [];
+
+  async prepareSnapshot(id: string, context: MobileFileHtmlContext, source: WorkspaceHtmlSnapshotSource,
+    signal: AbortSignal, onFailure: () => void): Promise<MobileFileHtmlDescriptor> {
+    context.assertCurrent(signal);
+    this.releaseAll();
+    const lease: Lease = { id, context, controller: new AbortController() };
+    this.#leases.set(id, lease);
+    const abort = () => this.release(id);
+    signal.addEventListener("abort", abort, { once: true });
+    lease.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", abort), { once: true });
+    try {
+      const snapshotUrl = await startWorkspaceHtmlSnapshot(source, lease.controller.signal, () => {
+        if (this.#leases.get(id) !== lease || lease.controller.signal.aborted) return;
+        this.release(id);
+        onFailure();
+      });
+      this.#assert(lease);
+      return { leaseId: id, snapshotUrl, html: "", total: 0, failed: 0, overLimit: 0, overBudget: 0 };
+    } catch (error) { this.release(id); throw error; }
+  }
 
   async prepare(id: string, html: string, context: MobileFileHtmlContext, signal: AbortSignal): Promise<MobileFileHtmlDescriptor> {
     context.assertCurrent(signal);
