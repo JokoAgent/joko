@@ -316,8 +316,18 @@ test("device-peer contracts fence exact authority and keep workspace locations d
     ["readLocalMachineTaskCount", "unary"],
     ["openDevicePeerAgentRoute", "bidi_streaming"],
     ["openDevicePeerAgentCommandRoute", "server_streaming"],
-    ["publishDevicePeerAgentRoute", "client_streaming"]
+    ["publishDevicePeerAgentRoute", "client_streaming"],
+    ["forwardTaskReply", "unary"]
   ]);
+  assert.deepEqual([...fieldNames(contract.ForwardTaskReplyRequestSchema)], [
+    "request_id", "route_generation", "reply_token", "sender_session_id", "sender_queue_item_id",
+    "target_session_id", "message_digest", "deliver"
+  ]);
+  assert.deepEqual([...fieldNames(contract.ForwardTaskReplyResponseSchema)], [
+    "request_id", "message_token", "queued_message", "failure"
+  ]);
+  assert.deepEqual(oneofMembers(contract.ForwardTaskReplyRequestSchema, "action"), ["message_digest", "deliver"]);
+  assert.deepEqual(oneofMembers(contract.ForwardTaskReplyResponseSchema, "result"), ["message_token", "queued_message", "failure"]);
   for (const request of [contract.WakeDevicePeerRequestSchema, contract.ReadDevicePeerWakeRequestSchema]) {
     assert.deepEqual([...fieldNames(request)], ["target_device_id", "request_id"]);
   }
@@ -420,7 +430,11 @@ test("device-peer contracts fence exact authority and keep workspace locations d
     "result", "heartbeat", "attachment"
   ]);
   assert.equal(fields(contract.PublishDevicePeerAgentRouteResponseSchema).length, 0);
-  assert.deepEqual([...fieldNames(contract.DevicePeerAgentHeartbeatSchema)], ["wake_network"]);
+  assert.deepEqual([...fieldNames(contract.DevicePeerAgentHeartbeatSchema)], ["wake_network", "provider_shutdown"]);
+  assert.deepEqual([...fieldNames(contract.DevicePeerAgentRouteAcceptedSchema)], ["capabilities", "supports_provider_shutdown"]);
+  assert.equal(roundTrip(contract.DevicePeerAgentHeartbeatSchema, {}).providerShutdown, false);
+  assert.equal(roundTrip(contract.DevicePeerAgentRouteAcceptedSchema, {}).supportsProviderShutdown, false);
+  assert.equal(roundTrip(contract.DevicePeerAgentHeartbeatSchema, { providerShutdown: true }).providerShutdown, true);
   assert.equal(field(contract.DevicePeerAgentHeartbeatSchema, "wake_network").message, contract.DevicePeerWakeNetworkSchema);
   assert.deepEqual([...fieldNames(contract.OpenDevicePeerAgentRouteResponseSchema)], [
     "target_device_id", "route_generation", "request_id", "accepted", "command", "abort", "retire"
@@ -1021,9 +1035,15 @@ test("Partner activity exposes workspace labels and separate online snooze autho
 });
 
 test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authority without private runtime data", () => {
+  assert.deepEqual([...fieldNames(contract.PreviewCollaborationWorkerProjectRequestSchema)], ["lead", "target_id", "workspace"]);
+  assert.deepEqual([...fieldNames(contract.PreviewCollaborationWorkerProjectResponseSchema)], [
+    "target_id", "target_revision", "backend_id", "backend_generation", "working_directory",
+    "source_commit", "default_permission_mode", "project_fingerprint"
+  ]);
   assert.deepEqual([...methodNames(contract.CollaborationService)], [
     "listCollaborationPartners",
     "listCollaborationExecutionTargets",
+    "previewCollaborationWorkerProject",
     "managePairedWorker",
     "getPairedWorkerOperation",
     "forwardPairedWorkerTool",
