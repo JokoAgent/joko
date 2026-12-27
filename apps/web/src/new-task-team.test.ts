@@ -5,8 +5,8 @@ import type { AppController } from "./controller.js";
 import { extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import { LocalState } from "./local-state.js";
 import { emptySnapshot, type AppSnapshot, type DevicePeerRouteIdentityView } from "./model.js";
-import { checkedMember, inspectTeamMember, newTeamMember, selectTeamComputer,
-  validTeamRecord, type NewTaskTeamDraft, type TeamRun, type TeamTemplates } from "./new-task-team.js";
+import { checkedMember, inspectTeamMember, newTeamMember, restoreTeamTemplate, selectTeamComputer, snapshotTeamTemplate,
+  validTaskTeam, validTeamRecord, type NewTaskTeamDraft, type TeamRun, type TeamTemplates } from "./new-task-team.js";
 import { continueTaskTeam, hasTeamLeadInput, reviseTeamMember, stageTeamRun } from "./new-task-team-run.js";
 import { plainTextToComposerDocument } from "./composer-quote-document.js";
 
@@ -20,6 +20,36 @@ function project(): AppSnapshot {
 const member = { ...newTeamMember(project(), "repo", "provider", "model"), role: "Reviewer", label: "Analyst", assignment: "Private review" };
 const team: NewTaskTeamDraft = { version: 1, members: [member] };
 afterEach(() => vi.unstubAllGlobals());
+
+it("rebinds inherited projects and clears a dialogue's old directory, review and task when saving a team template", async () => {
+  const dialogue = { ...member, id: "dialogue", projectMode: "dialogue" as const, dialogueBackendId: "pi",
+    targetId: "private-dialogue", review: { directory: "/private/dialogue", scope: "old" } };
+  const template = snapshotTeamTemplate({ version: 1, members: [
+    { ...member, projectMode: "lead" }, dialogue,
+    { ...member, id: "project", projectMode: "project", directory: "/repo/sub" },
+    { ...member, id: "old-record" }
+  ] });
+  expect(validTaskTeam(template)).toBe(true);
+  expect(JSON.stringify(template)).not.toMatch(/private-dialogue|private\/dialogue|Private review/u);
+  expect(template.members.map(item => item.targetId)).toEqual(["", "", "repo", "repo"]);
+  const next = restoreTeamTemplate(template, "next");
+  expect(next.map(item => item.targetId)).toEqual(["next", "", "repo", "repo"]);
+  expect(next.every(item => !item.review && !item.assignment && !template.members.some(original => original.id === item.id))).toBe(true);
+  expect(next[2]!.directory).toBe("/repo/sub");
+  const malformed = [
+    { ...dialogue, directory: "/private/dialogue" }, { ...dialogue, createWorktree: true },
+    { ...dialogue, dialogueBackendId: undefined }, { ...member, projectMode: "lead", directory: "/old-lead" },
+    { ...member, projectMode: "other" }
+  ];
+  for (const row of malformed) expect(validTaskTeam({ ...team, members: [row] })).toBe(false);
+  const preview = vi.fn();
+  const controller = { state: { activeProfile: profile, connectionState: "connected", snapshot: project() },
+    previewCollaborationWorkerProject: preview } as unknown as AppController;
+  for (const row of [next[0]!, next[1]!, { ...dialogue, targetId: "repo" }]) {
+    await expect(inspectTeamMember(controller, "repo", row, new AbortController().signal)).rejects.toThrow("Review each member");
+  }
+  expect(preview).not.toHaveBeenCalled();
+});
 
 it("restores the draft, templates and original operation IDs privately, rejecting a second writer or re-paired owner", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
@@ -72,6 +102,9 @@ it.each(["revoked", "repaired", "route", "server", "project", "instance", "permi
       models: [model], permissionModes: ["auto"] as const };
     const selected = selectTeamComputer(member, { device: route, serverId: "destination", partner, project: target, permissionMode: "auto",
       providerId: "provider", modelId: "model", fastMode: true, effort: "high", workingDirectory: "/project/src" });
+    const restored = restoreTeamTemplate(snapshotTeamTemplate({ version: 1, members: [selected] }), "other-lead")[0]!;
+    expect(restored).toMatchObject({ computer: selected.computer, targetId: "repo", directory: "/project/src", assignment: "" });
+    expect(validTaskTeam({ version: 1, members: [{ ...selected, projectMode: "lead" }] })).toBe(false);
     let updated = false;
     const changed = (kind: string) => updated && change === kind;
     const snapshot = project();

@@ -119,6 +119,7 @@ describe("NewSessionPage Full Access confirmation", () => {
     expect(saved).toHaveLength(1);
     expect(JSON.stringify(saved[0])).not.toContain("Only for this task");
     expect(JSON.stringify(saved[0])).not.toContain("sha256:");
+    expect(JSON.stringify(saved[0])).not.toContain("target-1");
     await click("Remove member");
     await act(async () => setSelect(required(panel.querySelector<HTMLSelectElement>('select[aria-label="Team templates"]')), "Reviewers"));
     await click("Apply");
@@ -129,6 +130,46 @@ describe("NewSessionPage Full Access confirmation", () => {
     await act(async () => sendButton(container).click()); await flush();
     expect(onSubmit.mock.calls[0]?.[2]?.team?.members).toMatchObject([{ label: "Analyst", role: "review", assignment: "New assignment",
       targetId: "target-1", permissionMode: mode, review: { directory: "/project" } }]);
+  });
+
+  it("binds a template to the new Lead, keeps explicit projects and asks before creating another empty dialogue", async () => {
+    const base = snapshot();
+    const original = controller({ ...base, targets: [...base.targets, target("target-3", "workspace-3")],
+      workspaces: [...base.workspaces, workspace("target-3", "workspace-3")] });
+    const row = { id: "original", label: "Follow", role: "Review", assignment: "", targetId: "",
+      providerId: "source", modelId: "model", permissionMode: "ask" as const, effort: "", fastMode: false,
+      planMode: false, directory: "", createWorktree: false, sourceRef: "" };
+    const ctrl: AppController = { ...original, state: { ...original.state, route: { kind: "newSession" }, connectionGeneration: 1,
+      activeProfile: { id: "owner", deviceId: "device", serverId: "server", name: "Work", origin: "https://work.example" } },
+      taskTeams: { read: async () => ({ kind: "templates", revision: 1, entries: [{ name: "Mixed", team: { version: 1, members: [
+        { ...row, projectMode: "lead" },
+        { ...row, id: "fixed", label: "Fixed", projectMode: "project", targetId: "target-1", directory: "/workspace-1" },
+        { ...row, id: "blank", label: "Empty", projectMode: "dialogue", dialogueBackendId: "backend-1" }
+      ] } }] }), save: vi.fn(), remove: vi.fn(), observe: vi.fn() },
+      prepareTeamDialogue: vi.fn(async () => "target-3"), createCollaborationWorker: vi.fn(), createSession: vi.fn(),
+      readNewSessionDraft: async () => ({ ...draft(), selection: { kind: "target", targetId: "target-2" } }) };
+    const { container } = await renderPage(ctrl, vi.fn());
+    const panel = required(container.querySelector(".new-task-team"));
+    const click = async (label: string) => act(async () => { buttonWithText(panel, label).click(); });
+    const selected = () => panel.querySelector<HTMLSelectElement>(".new-task-team__fields select")?.value;
+    await act(async () => setSelect(required(panel.querySelector<HTMLSelectElement>('select[aria-label="Team templates"]')), "Mixed"));
+    await click("Apply");
+    expect(selected()).toBe("target-2");
+    await click("Fixed");
+    expect(selected()).toBe("target-1");
+    await click("Empty");
+    expect(selected()).toBeUndefined();
+    expect(buttonWithText(panel, "Review member").disabled).toBe(true);
+    await click("Use an empty dialogue");
+    await click("common.cancel");
+    expect(ctrl.prepareTeamDialogue).not.toHaveBeenCalled();
+    await click("Use an empty dialogue");
+    await click("Create and trust dialogue workspace");
+    expect(ctrl.prepareTeamDialogue).toHaveBeenCalledExactlyOnceWith("backend-1", 1, "Team dialogue", expect.any(String), expect.any(AbortSignal));
+    expect(selected()).toBe("target-3");
+    expect(panel.textContent).toContain("0 / 3 reviewed");
+    expect(ctrl.createSession).not.toHaveBeenCalled();
+    expect(ctrl.createCollaborationWorker).not.toHaveBeenCalled();
   });
 
   it("sends the advertised Accept edits mode unchanged without a Full Access confirmation", async () => {

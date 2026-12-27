@@ -86,9 +86,9 @@ describe("mounted Collaboration Goal product chain", () => {
     const editor = page.locator(".new-task-team");
     let dialogueTarget: string | undefined;
     const click = (name: string) => editor.getByRole("button", { name, exact: true }).click();
-    const review = async (count: number) => {
+    const review = async (count: number, total = count) => {
       await click("Review member");
-      await editor.locator("summary").filter({ hasText: count + " / " + count + " reviewed" }).waitFor();
+      await editor.locator("summary").filter({ hasText: count + " / " + total + " reviewed" }).waitFor();
     };
     const add = async (index: number) => {
       await click("Add worker");
@@ -122,6 +122,35 @@ describe("mounted Collaboration Goal product chain", () => {
     await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[0]!);
     await review(1);
     await add(1);
+    const previousDialogue = required(dialogueTarget, "first approved Worker dialogue");
+    const availableTargets = store.listTargets().length;
+    await editor.getByLabel("Template name").fill("Mixed projects");
+    await click("Save team template");
+    await editor.getByLabel("Team templates").selectOption("Mixed projects");
+    await click("Apply");
+    await click("Replace current team");
+    await editor.locator("summary").filter({ hasText: "0 / 2 reviewed" }).waitFor();
+    expect(await editor.getByLabel("Follow Lead project").isChecked()).toBe(true);
+    await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[0]!);
+    await review(1, 2);
+    await click(labels[1]!);
+    expect(await editor.getByLabel("Initial assignment (optional)", { exact: true }).inputValue()).toBe("");
+    expect(await editor.getByRole("button", { name: "Review member", exact: true }).isDisabled()).toBe(true);
+    await click("Use an empty dialogue");
+    await click("Cancel");
+    expect(store.listTargets()).toHaveLength(availableTargets);
+    await click("Use an empty dialogue");
+    await click("Create and trust dialogue workspace");
+    const fresh = editor.locator("select > option:checked").filter({ hasText: "Team dialogue" });
+    await fresh.waitFor({ state: "attached" });
+    dialogueTarget = required((await fresh.getAttribute("value")) ?? undefined, "newly approved dialogue");
+    expect(dialogueTarget).not.toBe(previousDialogue);
+    expect(dialogueTarget).not.toBe(targetId);
+    expect(store.getTarget(dialogueTarget).descriptor).toMatchObject({ trusted: true, managed: true, backendId: "pi" });
+    expect(store.listSessions({ targetId: previousDialogue })).toHaveLength(0);
+    await editor.getByRole("radio", { name: profile.displayName, exact: true, checked: true }).waitFor();
+    await editor.getByLabel("Initial assignment (optional)", { exact: true }).fill(assignments[1]!);
+    await review(2);
     expect(store.listCollaborationGoals()).toHaveLength(0);
     expect(store.listSessions({ targetId }).every(item => store.listQueueItems({ sessionId: item.descriptor.id }).length === 0)).toBe(true);
     await captureCollaboration(page, "new-team-reviewed", { members: labels.length, goalCount: 0 });
@@ -171,6 +200,7 @@ describe("mounted Collaboration Goal product chain", () => {
     expect(node.providerRequests.some(request => JSON.stringify(request.body).includes(identitySource)
       && JSON.stringify(request.body).includes(assignments[1]!))).toBe(true);
     await captureCollaboration(page, "new-team-recovered", { members: labels.length, deliveries: deliveries.length });
+    expect(store.listSessions({ targetId: previousDialogue })).toHaveLength(0);
   });
 
   mountedIt("selects the original Worker Partner by keyboard and dispatches its saved identity through production Web", { timeout: 120_000 }, async () => {

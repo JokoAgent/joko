@@ -3,7 +3,7 @@ import { Check, ChevronDown, Plus, Users } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type { BackendView, CollaborationDraftLeadView, CollaborationPartnerView, PermissionMode } from "../model.js";
 import {
-  inspectTeamMember, newTeamMember, selectTeamComputer, teamLead, teamModels, teamPermissionModes, teamScope,
+  inspectTeamMember, newTeamMember, restoreTeamTemplate, selectTeamComputer, snapshotTeamTemplate, teamLead, teamModels, teamPermissionModes, teamScope,
   type NewTaskTeamDraft, type TeamMember, type TeamTemplates
 } from "../new-task-team.js";
 import { randomUuid } from "../web-crypto.js";
@@ -75,6 +75,11 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
     return () => pending.current?.abort();
   }, [scope, team]);
   useEffect(() => {
+    if (recovery || !lead || !team || !team.members.some(row => row.projectMode === "lead" && row.targetId !== lead.targetId)) return;
+    update(team.members.map(row => row.projectMode === "lead" && row.targetId !== lead.targetId
+      ? { ...row, targetId: lead.targetId, review: undefined } : row));
+  }, [lead?.targetId, recovery, team]);
+  useEffect(() => {
     if (!storage) return;
     let live = true;
     void storage.read().then(record => {
@@ -87,16 +92,21 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
   const count = members.filter(confirmed).length;
   const patch = (change: Partial<TeamMember>, keepReview = false) => update(members.map(item => item.id === member?.id
     ? { ...item, review: keepReview ? item.review : undefined, ...change } : item));
-  const reset = (target: string) => {
+  const reset = (target: string, projectMode: "lead" | "project" = "project") => {
     const model = teamModels(snapshot, target)[0];
     const next = newTeamMember(snapshot, target, model?.providerId ?? "", model?.modelId ?? "");
-    patch({ ...next, computer: undefined, partner: undefined, taskModelGroupId: undefined, id: member!.id, label: member!.label,
+    patch({ ...next, projectMode, dialogueBackendId: undefined, computer: undefined, partner: undefined, taskModelGroupId: undefined,
+      id: member!.id, label: member!.label,
       role: member!.role, assignment: member!.assignment });
   };
   const modes: readonly PermissionMode[] = member ? teamPermissionModes(snapshot, member.targetId) : [];
   const models = member ? teamModels(snapshot, member.targetId) : [];
   const backend = snapshot.backends.find(b => b.id === snapshot.targets.find(target => target.id === member?.targetId)?.backendId);
   const dialogue = snapshot.backends.find(b => b.id === dialogueBackendId);
+  const pendingDialogue = member?.projectMode === "dialogue" && !member.targetId;
+  const dialogueBackend = pendingDialogue ? snapshot.backends.find(b => b.id === member.dialogueBackendId) : undefined;
+  const prepared = (targetId: string, dialogueBackendId: string) => patch({ targetId, projectMode: "dialogue", dialogueBackendId,
+    directory: "", sourceRef: "", createWorktree: false });
   const model = models.find(m => m.providerId === member?.providerId && m.modelId === member?.modelId);
   const selectedPartner = member?.partner;
   const identity = selectedPartner && (partners.find(item => item.id === selectedPartner.id && String(item.profileVersion) === selectedPartner.version)
@@ -135,13 +145,13 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
     if (!team || !cleanName || count !== members.length) return;
     if (collision && confirmation !== "replace") { setConfirmation("replace"); return; }
     // A favorite preserves configuration only. Assignments and review results belong to a single task.
-    const copy: NewTaskTeamDraft = { version: 1, members: members.map(row => ({ ...row, review: undefined, assignment: "" })) };
+    const copy = snapshotTeamTemplate(team);
     void write([...entries.filter(entry => entry.name !== cleanName), { name: cleanName, team: copy }]);
   };
   const apply = () => {
     if (!template) return;
     if (members.length && confirmation !== "apply") { setConfirmation("apply"); return; }
-    const next = template.team.members.map(row => ({ ...row, id: randomUuid(), assignment: "", review: undefined }));
+    const next = restoreTeamTemplate(template.team, lead?.targetId ?? "");
     update(next); select(next[0]?.id);
   };
   const fieldKey = (provider: string, model: string) => JSON.stringify([provider, model]);
@@ -157,7 +167,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
       <div className="new-task-team__bar">
         <Button disabled={!lead || members.length >= snapshot.settings.collaboration.workerHardLimit} onClick={() => {
           if (!lead) return;
-          const next = newTeamMember(snapshot, lead.targetId, providerId, modelId);
+          const next = { ...newTeamMember(snapshot, lead.targetId, providerId, modelId), projectMode: "lead" as const };
           update([...members, next]); select(next.id);
         }}><Plus aria-hidden="true" />{t("collaboration.addWorker")}</Button>
         {members.map((item, index) => <Button key={item.id} aria-pressed={member?.id === item.id} onClick={() => { select(item.id); setIssue(undefined); }}>
@@ -177,17 +187,23 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
           goal={lead} controller={controller} t={t} load={controller.listCollaborationExecutionTargets}
           defaultPermissionMode={preferred} choose={destination => {
             if (destination) patch(selectTeamComputer(member, destination));
-            else if (destination === undefined) reset(lead.targetId);
-            else patch({ computer: undefined, partner: undefined, targetId: "", providerId: "", modelId: "" });
+            else if (destination === undefined) reset(lead.targetId, "lead");
+            else patch({ computer: undefined, partner: undefined, projectMode: undefined, dialogueBackendId: undefined,
+              targetId: "", providerId: "", modelId: "" });
           }} />}
         {member.computer ? <p className="wide">{member.computer.device.targetDeviceId} · {member.computer.projectName} · {member.modelId} · {t(permissionLabels[member.permissionMode])}
-          {lead && <Button tone="ghost" onClick={() => reset(lead.targetId)}>{t("collaboration.useLocalComputer")}</Button>}</p> : member.targetId ? <>
+          {lead && <Button tone="ghost" onClick={() => reset(lead.targetId, "lead")}>{t("collaboration.useLocalComputer")}</Button>}</p> : member.targetId ? <>
           <label>{t("subagents.target")}<select value={member.targetId} onChange={e => reset(e.target.value)}>
             {!teamLead(snapshot, member.targetId) && <option value={member.targetId} disabled>{t("newTask.unavailable")}</option>}
             {snapshot.targets.filter(target => teamLead(snapshot, target.id)).map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
           </select></label>
+          {!recovery && lead?.targetId === member.targetId && !member.directory && <label className="choice">
+            <CheckboxControl checked={member.projectMode === "lead"} onChange={event => patch({
+              projectMode: event.target.checked ? "lead" : "project", dialogueBackendId: undefined
+            })} />{zh ? "跟随主任务项目" : "Follow Lead project"}
+          </label>}
           {backend && lead && !recovery && controller.prepareTeamDialogue && <TeamDialogue key={scope + member.id + member.targetId} controller={controller}
-            t={t} backend={backend} disabled={locked} onPrepared={targetId => patch({ targetId, directory: "", sourceRef: "", createWorktree: false })} />}
+            t={t} backend={backend} disabled={locked} onPrepared={targetId => prepared(targetId, backend.id)} />}
           <PartnerAvatarProvider controller={controller} ownerKey={rosterKey || undefined}>
             <WorkerIdentityPicker partners={partners} selected={identity} t={t} onChange={choice => {
               const model = models.find(item => item.providerId === providerId && item.modelId === modelId);
@@ -227,13 +243,24 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
             onChange={fastMode => patch({ fastMode })} />
           {planModeSupported(backend) && <label className="choice"><CheckboxControl checked={member.planMode} onChange={event => patch({ planMode: event.target.checked })} />{t("controls.plan")}</label>}
           <label className="wide">{t("collaboration.workerDirectory")}<input maxLength={32_768} value={member.directory}
-            placeholder={t("collaboration.workerInheritDirectory")} onChange={e => patch({ directory: e.target.value })} /></label>
-          <label className="choice"><CheckboxControl checked={member.createWorktree} onChange={e => patch({ createWorktree: e.target.checked })} />{t("collaboration.workerWorktree")}</label>
+            placeholder={t("collaboration.workerInheritDirectory")} onChange={e => patch({ directory: e.target.value,
+              projectMode: "project", dialogueBackendId: undefined })} /></label>
+          <label className="choice"><CheckboxControl checked={member.createWorktree} onChange={e => patch({ createWorktree: e.target.checked,
+            ...(member.projectMode === "dialogue" && { projectMode: "project" as const, dialogueBackendId: undefined }) })} />{t("collaboration.workerWorktree")}</label>
           {member.createWorktree && <label>{t("collaboration.workerSourceRef")}<input maxLength={1024} placeholder="HEAD" value={member.sourceRef}
             onChange={e => patch({ sourceRef: e.target.value })} /></label>}
-        </> : lead && <Button onClick={() => reset(lead.targetId)}>{t("collaboration.useLocalComputer")}</Button>}
+        </> : lead && <>
+          {pendingDialogue && <p className="wide">{zh ? "这个模板成员需要新建并信任空白对话工作区。" :
+            "Create and trust a new empty dialogue workspace for this template member."}</p>}
+          {pendingDialogue && !recovery && (dialogueBackend && dialogueBackend.health !== "unavailable"
+            && dialogueBackend.instanceGeneration !== undefined && controller.prepareTeamDialogue
+            ? <TeamDialogue key={scope + member.id} controller={controller} t={t} backend={dialogueBackend} disabled={locked}
+                onPrepared={targetId => prepared(targetId, dialogueBackend.id)} />
+            : <p role="alert">{t("newTask.unavailable")}</p>)}
+          <Button onClick={() => reset(lead.targetId, "lead")}>{t("collaboration.useLocalComputer")}</Button>
+        </>}
         <div className="new-task-team__bar wide">
-          <Button tone="primary" disabled={!lead || !member.label.trim() || !member.role.trim()} onClick={() => {
+          <Button tone="primary" disabled={!lead || !member.targetId || !member.label.trim() || !member.role.trim()} onClick={() => {
             if ((member.followDefault ? effective : member.permissionMode) === "bypassPermissions") approval.request(() => void review());
             else void review();
           }}>

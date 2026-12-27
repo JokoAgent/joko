@@ -31,6 +31,9 @@ export interface TeamMember {
   readonly role: string;
   readonly assignment: string;
   readonly targetId: string;
+  /** Old local drafts stored a concrete project without a mode. */
+  readonly projectMode?: "lead" | "project" | "dialogue";
+  readonly dialogueBackendId?: string;
   readonly providerId: string;
   readonly modelId: string;
   readonly taskModelGroupId?: string;
@@ -110,6 +113,11 @@ function validComputer(value: unknown): value is TeamComputer {
 function validMember(item: unknown): item is TeamMember {
   if (!record(item)) return false;
   const review = item["review"];
+  const mode = item["projectMode"];
+  if (mode === "dialogue") {
+    if (item["computer"] || !id(item["dialogueBackendId"]) || item["directory"] || item["createWorktree"] || item["sourceRef"]) return false;
+  } else if (item["dialogueBackendId"] !== undefined || mode !== undefined
+    && (item["computer"] || mode !== "project" && (mode !== "lead" || item["directory"]))) return false;
   return id(item["id"]) && text(item["label"], 64) && text(item["role"], 128) && text(item["assignment"], 32_768)
     && text(item["targetId"], 512) && text(item["providerId"], 512) && text(item["modelId"], 512)
     && optional(item["taskModelGroupId"], id) && text(item["effort"], 128)
@@ -181,6 +189,21 @@ export function newTeamMember(snapshot: AppSnapshot, targetId: string, providerI
     planMode: false, directory: "", createWorktree: false, sourceRef: "" };
 }
 
+/** A template records the project choice. A dedicated dialogue belongs to
+ * one draft, so a later application must obtain its own trust decision. */
+export function snapshotTeamTemplate(team: NewTaskTeamDraft): NewTaskTeamDraft {
+  return { version: 1, members: team.members.map(member => ({
+    ...member, assignment: "", review: undefined,
+    targetId: member.projectMode === "lead" || member.projectMode === "dialogue" ? "" : member.targetId
+  })) };
+}
+
+export function restoreTeamTemplate(template: NewTaskTeamDraft, leadTargetId: string): readonly TeamMember[] {
+  return snapshotTeamTemplate(template).members.map(member => ({
+    ...member, id: randomUuid(), targetId: member.projectMode === "lead" ? leadTargetId : member.targetId
+  }));
+}
+
 function deviceIdentity(device: DevicePeerRouteIdentityView): TeamComputer["device"] {
   return { targetDeviceId: device.targetDeviceId, relationId: device.relationId,
     targetDeviceRevision: String(device.targetDeviceRevision), relationRevision: String(device.relationRevision),
@@ -189,7 +212,8 @@ function deviceIdentity(device: DevicePeerRouteIdentityView): TeamComputer["devi
 
 export function selectTeamComputer(member: TeamMember, destination: WorkerDestination): TeamMember {
   const { project, device, partner } = destination;
-  return { ...member, review: undefined, partner: undefined, targetId: project.targetId, providerId: destination.providerId,
+  return { ...member, review: undefined, partner: undefined, projectMode: undefined, dialogueBackendId: undefined,
+    targetId: project.targetId, providerId: destination.providerId,
     modelId: destination.modelId, taskModelGroupId: undefined, effort: destination.effort ?? "", fastMode: destination.fastMode ?? false,
     permissionMode: destination.permissionMode ?? "ask", followDefault: false, planMode: false, directory: destination.workingDirectory ?? "",
     createWorktree: false, sourceRef: "", computer: { device: deviceIdentity(device), serverId: destination.serverId,
@@ -205,6 +229,7 @@ export function teamScope(profile: ConnectionProfile, snapshot: AppSnapshot, lea
     member.targetId, member.providerId, member.modelId, member.taskModelGroupId, member.effort, member.fastMode, member.permissionMode,
     member.planMode, member.followDefault, member.directory, member.createWorktree, member.sourceRef, member.computer,
     project && [String(project.expectedTargetRevision), project.backendId, String(project.expectedBackendGeneration)],
+    ...(member.projectMode ? [member.projectMode, member.dialogueBackendId] : []),
     ...(member.partner ? [member.partner.id, member.partner.version] : [])];
   return sha256HexSync(new TextEncoder().encode(JSON.stringify(values)));
 }
@@ -222,7 +247,10 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
   const lead = teamLead(snapshot, leadTargetId);
   const bad = () => invalidTeam(controller);
   if (!activeProfile || !snapshot || !lead || controller.state.connectionState !== "connected" || !validMember(member)
-    || !member.label.trim() || !member.role.trim()) throw bad();
+    || !member.label.trim() || !member.role.trim() || !member.targetId
+    || member.projectMode === "lead" && member.targetId !== lead.targetId
+    || member.projectMode === "dialogue" && (member.targetId === lead.targetId
+      || teamLead(snapshot, member.targetId)?.backendId !== member.dialogueBackendId)) throw bad();
   signal.throwIfAborted();
   const scope = teamScope(activeProfile, snapshot, lead, member);
   const { computer, providerId, modelId, effort, fastMode, permissionMode, planMode } = member;
