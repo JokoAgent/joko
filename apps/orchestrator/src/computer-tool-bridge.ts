@@ -359,23 +359,32 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
       this.#sessions.set(sessionId, session);
     }
     const operationSignal = signal === undefined ? session.lifetime.signal : AbortSignal.any([session.lifetime.signal, signal]);
-    const call = async (fence: ComputerSessionFence) => {
+    const invoke = async (retryStale: boolean): Promise<ComputerToolCallResult> => {
+      let fence: ComputerSessionFence;
+      try {
+        fence = session.fence ??= await this.#provider.openSession(sessionId, operationSignal);
+      } catch (error) {
+        operationSignal.throwIfAborted();
+        if (name !== "list_windows" || !(error instanceof ComputerToolProviderError) || error.code !== "connect_failed") throw error;
+        return this.#provider.listWindowsAfterStartupTimeout(error, arguments_, operationSignal, () => {
+          if (session.fence || this.#sessions.get(sessionId) !== session) throw new ComputerToolProviderError("stale_session");
+          context.assertInputCurrent?.();
+        });
+      }
       operationSignal.throwIfAborted();
       context.assertInputCurrent?.();
-      const result = await this.#provider.callTool(fence, name, arguments_, operationSignal, context);
-      operationSignal.throwIfAborted();
-      return result;
+      try {
+        const result = await this.#provider.callTool(fence, name, arguments_, operationSignal, context);
+        operationSignal.throwIfAborted();
+        return result;
+      } catch (error) {
+        operationSignal.throwIfAborted();
+        if (!retryStale || !(error instanceof ComputerToolProviderError) || error.code !== "stale_session") throw error;
+        if (session.fence === fence) delete session.fence;
+        return invoke(false);
+      }
     };
-    const fence = session.fence ??= await this.#provider.openSession(sessionId, operationSignal);
-    try {
-      return await call(fence);
-    } catch (error) {
-      operationSignal.throwIfAborted();
-      if (!(error instanceof ComputerToolProviderError) || error.code !== "stale_session") throw error;
-      if (session.fence === fence) delete session.fence;
-      const replacement = session.fence ??= await this.#provider.openSession(sessionId, operationSignal);
-      return call(replacement);
-    }
+    return invoke(true);
   }
 }
 

@@ -574,13 +574,13 @@ export class ComputerToolProvider {
   async #createSession(fence: ComputerSessionFence, signal: AbortSignal | undefined): Promise<SessionEntry> {
     const connection = this.#newConnection(fence.sessionId);
     try {
-      await connection.connect(signal);
+      await controlledPromise(connection.connect(signal), this.#startupTimeoutMs, signal);
       signal?.throwIfAborted();
       if (connection.disconnected?.aborted) throw new Error("Driver disconnected during initialization.");
     } catch (error) {
       await closeQuietly(connection);
       if (isAbortError(error)) throw error;
-      throw new ComputerToolProviderError("connect_failed");
+      throw new ComputerToolProviderError("connect_failed", undefined, error instanceof ComputerDeadlineError ? error : undefined);
     }
     this.#runtime.retainDriverSession();
     return {
@@ -693,7 +693,7 @@ export class ComputerToolProvider {
     let replacement: ComputerMcpConnection | undefined;
     try {
       replacement = this.#newConnection(entry.fence.sessionId);
-      await replacement.connect(signal);
+      await controlledPromise(replacement.connect(signal), this.#startupTimeoutMs, signal);
       this.#assertCurrent(entry);
       signal.throwIfAborted();
       if (replacement.disconnected?.aborted) throw new Error("Driver disconnected during initialization.");
@@ -2570,12 +2570,34 @@ export class ComputerToolProvider {
     }
   }
 
+  /** A failed bootstrap owns no driver session and cannot authorize later actions. */
+  async listWindowsAfterStartupTimeout(
+    error: ComputerToolProviderError,
+    args: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+    assertCurrent: () => void
+  ): Promise<ComputerToolCallResult> {
+    if (error.code !== "connect_failed" || !(error.underlying instanceof ComputerDeadlineError)
+      || this.#catalogMode !== "public" || this.#runtime.platformSummary().platform !== "win32") throw error;
+    signal.throwIfAborted();
+    assertCurrent();
+    const normalized = normalizeComputerToolArguments("list_windows", cloneToolArguments(args, this.#maximumArgumentBytes));
+    const result = await this.#fallbackAfterFailure("list_windows", normalized, error, signal);
+    signal.throwIfAborted();
+    assertCurrent();
+    if (result === undefined) throw error;
+    return result;
+  }
+
   async #fallbackAfterFailure(
     name: ComputerPublicToolName,
     arguments_: Readonly<Record<string, unknown>>,
     error: unknown,
     signal: AbortSignal | undefined
   ): Promise<ComputerToolCallResult | undefined> {
+    if (error instanceof ComputerToolProviderError && error.code === "connect_failed"
+      && (name !== "list_windows" || !(error.underlying instanceof ComputerDeadlineError)
+        || this.#runtime.platformSummary().platform !== "win32")) return undefined;
     try {
       if (
         (name === "get_screen_size" || name === "get_cursor_position")
@@ -3287,11 +3309,8 @@ class SdkComputerMcpConnection implements ComputerMcpConnection {
   }
 
   async connect(signal?: AbortSignal): Promise<void> {
-    await controlledPromise(
-      this.#client.connect(this.#transport),
-      this.#input.startupTimeoutMs,
-      signal
-    );
+    signal?.throwIfAborted();
+    await this.#client.connect(this.#transport);
   }
 
   async listTools(cursor: string | undefined, signal?: AbortSignal): Promise<ComputerMcpToolPage> {
@@ -4562,12 +4581,14 @@ function anySignal(sessionSignal: AbortSignal, requestSignal: AbortSignal | unde
     : AbortSignal.any([sessionSignal, requestSignal]);
 }
 
+class ComputerDeadlineError extends Error {}
+
 async function controlledPromise<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted === true) throw abortError();
   let timer: NodeJS.Timeout | undefined;
   let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("Computer automation connection timed out.")), timeoutMs);
+    timer = setTimeout(() => reject(new ComputerDeadlineError("Computer automation connection timed out.")), timeoutMs);
   });
   const aborted = signal === undefined ? undefined : new Promise<never>((_resolve, reject) => {
     onAbort = () => reject(abortError());

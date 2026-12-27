@@ -14,7 +14,8 @@ import {
   type ComputerToolCallContext,
   type ComputerToolCallResult,
   type ComputerToolDescriptor,
-  type ComputerToolProvider
+  ComputerToolProvider,
+  ComputerRuntime
 } from "@joko/tool-computer";
 import { WORKER_WORKSPACE_BINDING_KEY, type OperationalStore } from "@joko/store";
 import { describe, expect, it, vi } from "vitest";
@@ -420,6 +421,73 @@ describe("ComputerToolBridgeProvider", () => {
       ]);
   });
 
+  it("uses Win32 only for a timed out list_windows handshake, then starts a fresh driver", async () => {
+    const runtime = new ComputerRuntime({ platform: "win32", executablePath: "driver.exe" });
+    const fallback = vi.spyOn(runtime, "callWindowsFallback").mockResolvedValue({
+      source: "win32_fallback", windows: [{ pid: 72, window_id: 11 }]
+    });
+    const enrich = vi.spyOn(runtime, "enrichWindows").mockImplementation(async data => data);
+    const close = vi.fn(async () => {});
+    const dispatch = vi.fn(async () => ({ structuredContent: { windows: [{ pid: 73, window_id: 21 }] } }));
+    let mode: "slow" | "ready" | "denied" = "slow";
+    const provider = new ComputerToolProvider({ runtime, startupTimeoutMs: 20, decorateCursor: false,
+      connectionFactory: ({ sessionId }) => ({
+        connect: async () => {
+          if (sessionId === "catalog" || mode === "ready") return;
+          if (mode === "denied") throw new Error("permission denied after timeout");
+          await new Promise(resolve => setTimeout(resolve, 125));
+        },
+        listTools: async () => ({ tools: [{ name: "list_windows", inputSchema: { type: "object", properties: { on_screen_only: { type: "boolean" } } } }] }),
+        callTool: dispatch, close
+      }) });
+    const bridge = createBridge(provider);
+    const call = (name = "list_windows") => bridge.callTool("call_tool", {
+      name, args: name === "list_windows" ? { query: "Editor", on_screen_only: true } : {}
+    }, undefined, bridgeContext("session-active")).then(textPayload);
+    try {
+      await bridge.prepare();
+      dispatch.mockClear();
+      expect(await call()).toMatchObject({ ok: true, tool: "list_windows",
+        data: { source: "win32_fallback", windows: [{ pid: 72, window_id: 11 }] } });
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(provider.activeSessionCount).toBe(0);
+      expect(fallback).toHaveBeenCalledWith("list_windows", { on_screen_only: true }, expect.anything());
+      expect(enrich).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ query: "Editor" }), expect.anything());
+      expect(await call("list_apps")).toMatchObject({ ok: false, errorCode: "COMPUTER_DRIVER_ERROR" });
+      mode = "denied";
+      expect(await call()).toMatchObject({ ok: false, errorCode: "COMPUTER_DRIVER_ERROR" });
+      expect(fallback).toHaveBeenCalledOnce();
+      mode = "ready";
+      expect(await call()).toMatchObject({ ok: true, data: { windows: [{ pid: 73, window_id: 21 }] } });
+      expect(provider.activeSessionCount).toBe(1);
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally { await bridge.close(); }
+  });
+
+  it("discards a Windows bootstrap fallback after its original task closes", async () => {
+    const runtime = new ComputerRuntime({ platform: "win32", executablePath: "driver.exe" });
+    let deliver!: () => void;
+    const fallback = vi.spyOn(runtime, "callWindowsFallback").mockImplementation(() => new Promise(resolve => {
+      deliver = () => resolve({ source: "win32_fallback", windows: [{ pid: 72, window_id: 11 }] });
+    }));
+    vi.spyOn(runtime, "enrichWindows").mockImplementation(async data => data);
+    const provider = new ComputerToolProvider({ runtime, startupTimeoutMs: 20, connectionFactory: ({ sessionId }) => ({
+      connect: async () => { if (sessionId !== "catalog") await new Promise(resolve => setTimeout(resolve, 125)); },
+      listTools: async () => ({ tools: [] }), callTool: async () => ({ isError: true }), close: async () => {}
+    }) });
+    const bridge = createBridge(provider);
+    try {
+      await bridge.prepare();
+      const pending = bridge.callTool("call_tool", { name: "list_windows", args: {} }, undefined, bridgeContext("session-active"));
+      await vi.waitFor(() => expect(fallback).toHaveBeenCalledOnce());
+      await bridge.closeSession("session-active");
+      deliver();
+      expect(textPayload(await pending)).toMatchObject({ errorCode: "REQUEST_CANCELLED" });
+      expect(provider.activeSessionCount).toBe(0);
+    } finally { await bridge.close(); }
+  });
+
   it("discards a late driver handshake when the owning Session closes", async () => {
     const provider = new FakeComputerProvider([
       { name: "read_window", annotations: { readOnlyHint: true }, inputSchema: TOOL_SCHEMA }
@@ -782,7 +850,7 @@ class FakeComputerProvider {
 }
 
 function createBridge(
-  provider: FakeComputerProvider,
+  provider: FakeComputerProvider | ComputerToolProvider,
   enabledForNewSessions: () => boolean = () => true,
   workspaceRoot = WORKSPACE_ROOT,
   artifacts: Pick<McpResultArtifactStore, "ingestBytes"> = { ingestBytes: async () => { throw new Error("Unexpected screenshot."); } }
