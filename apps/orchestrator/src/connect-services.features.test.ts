@@ -153,6 +153,50 @@ async function completedNavigation(...args: Parameters<SessionHost["navigateTree
 }
 
 describe("Connect typed feature boundaries", () => {
+  it.each(["revoke", "shutdown", "cancel"] as const)("fences and retires the computer automation status stream on %s", async reason => {
+    const shutdown = new AbortController();
+    const client = new AbortController();
+    let revoke!: () => void;
+    let changed!: () => void;
+    const detach = vi.fn(), stop = vi.fn();
+    const fence = vi.fn();
+    let version = "1.2.3";
+    const snapshot = vi.fn(() => create(contract.ComputerAutomationSettingsSchema, { driverVersion: version }));
+    const services = createConnectServices(stubApplication({
+      connections: {
+        authenticate: (header?: string) => {
+          if (header !== "Bearer feature-test") throw new Error("Authentication required.");
+          return connection;
+        },
+        fence,
+        onRevoked: (id: string, callback: () => void) => {
+          expect(id).toBe(connection.id); revoke = callback; return stop;
+        }
+      },
+      computerAutomation: { subscribe: (callback: () => void) => { changed = callback; return detach; }, snapshot }
+    }), shutdown.signal);
+    const watch = async (headers: Headers) => (await invoke<AsyncIterable<contract.WatchComputerAutomationResponse>>(
+      services.settings.watchComputerAutomation, {}, { requestHeader: headers, signal: client.signal }
+    ))[Symbol.asyncIterator]();
+    await expect((await watch(new Headers())).next()).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect(snapshot).not.toHaveBeenCalled();
+    const stream = await watch(new Headers({ authorization: "Bearer feature-test" }));
+    expect((await stream.next()).value.settings.driverVersion).toBe("1.2.3");
+    version = "1.3.0"; changed();
+    version = "1.4.0"; changed();
+    expect((await stream.next()).value.settings.driverVersion).toBe("1.4.0");
+    expect(fence).toHaveBeenLastCalledWith(connection);
+    const pending = stream.next();
+    if (reason === "revoke") revoke();
+    else if (reason === "shutdown") shutdown.abort();
+    else client.abort();
+    changed();
+    await expect(pending).resolves.toMatchObject({ done: true });
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(detach).toHaveBeenCalledOnce();
+  });
+
   it("reads typed workflow history through the existing output service and rejects a retired connection before returning it", async () => {
     const fence = vi.fn(), host = { getBackgroundTaskOutput: vi.fn(async (_sessionId: string, _taskId: string, _maximum: number,
       authority: { signal?: AbortSignal; assertCurrent?: () => void }) => {

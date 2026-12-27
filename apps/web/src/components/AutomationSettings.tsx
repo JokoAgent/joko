@@ -86,16 +86,17 @@ export function AutomationSettings({ controller, snapshot, activeTargetId, t, ru
     ? activeTargetId
     : undefined;
   useEffect(() => {
-    if (snapshot.settings.computerAutomation.support === "notImplemented" || initialComputerProbeStarted.current) return;
+    if (snapshot.settings.computerAutomation.support === "notImplemented" || initialComputerProbeStarted.current
+      || snapshot.settings.computerAutomation.updateInProgress) return;
     initialComputerProbeStarted.current = true;
     runAction("automation-computer:initial-probe", () => controller.probeComputerAutomation(false));
-  }, [controller, runAction, snapshot.settings.computerAutomation.support]);
+  }, [controller, runAction, snapshot.settings.computerAutomation.support, snapshot.settings.computerAutomation.updateInProgress]);
   useEffect(() => {
     const computer = snapshot.settings.computerAutomation;
-    if (!computer.installed || computer.support !== "supported" || initialComputerUpdateCheckStarted.current) return;
+    if (!computer.installed || computer.support !== "supported" || computer.updateInProgress || initialComputerUpdateCheckStarted.current) return;
     initialComputerUpdateCheckStarted.current = true;
     runAction("automation-computer:update-check", () => controller.checkComputerAutomationUpdate(false));
-  }, [controller, runAction, snapshot.settings.computerAutomation.installed, snapshot.settings.computerAutomation.support]);
+  }, [controller, runAction, snapshot.settings.computerAutomation.installed, snapshot.settings.computerAutomation.support, snapshot.settings.computerAutomation.updateInProgress]);
   useEffect(() => {
     const android = snapshot.settings.androidAutomation;
     if (!android.enabled || android.support !== "supported") {
@@ -598,10 +599,11 @@ function ComputerAutomationCard({ controller, settings, runAction, onSuccess, t 
     }
   };
   useEffect(() => {
-    if (!settings.updateInProgress || joinedUpdate.current) return;
+    if (!settings.updateInProgress) { joinedUpdate.current = false; return; }
+    if (joinedUpdate.current || driverUpdatePending) return;
     joinedUpdate.current = true;
     runDriverUpdate(true);
-  }, [controller, settings.updateInProgress]);
+  }, [controller, settings.updateInProgress, driverUpdatePending]);
 
   return (
     <div className="automation-card-stack" data-automation-card="computer">
@@ -744,8 +746,9 @@ function ComputerDriverStatus({ activity, isMac, pending, settings, detailsOpen,
   const updating = settings.updateInProgress || pending;
   const installing = settings.updatePhase === "installing";
   const updateVisible = settings.installed
-    && settings.updateLatestVersion !== ""
-    && (settings.updateAvailable || settings.updateInProgress);
+    && (settings.updateInProgress || settings.updateLatestVersion !== "" && settings.updateAvailable);
+  const last = !updating && settings.installed && settings.lastAutoUpdate?.version === settings.driverVersion
+    ? settings.lastAutoUpdate : undefined;
   const hasProgress = settings.updatePhase === "downloading"
     && settings.updateDownloadedBytes !== undefined
     && settings.updateTotalBytes !== undefined
@@ -759,6 +762,14 @@ function ComputerDriverStatus({ activity, isMac, pending, settings, detailsOpen,
         <span>{settings.installed
           ? t("settings.automationComputerInstalled", { version: settings.driverVersion })
           : t("settings.automationComputerNotDetected")}</span>
+        {last && (
+          <>
+            <i className="automation-computer__separator" aria-hidden="true">·</i>
+            <small className="automation-computer-update__copy">
+              {t("settings.automationComputerAutoUpdated", { from: last.fromVersion, version: last.version })}
+            </small>
+          </>
+        )}
         {!isMac && activity === "installing" && (
           <>
             <i className="automation-computer__separator" aria-hidden="true">·</i>

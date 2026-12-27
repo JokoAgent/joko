@@ -19,9 +19,13 @@ import {
   type ComputerAutomationUpdateCheck
 } from "./computer-automation-settings.js";
 
+import { startComputerDriverMaintenance } from "./computer-driver-maintenance.js";
+
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
@@ -177,7 +181,123 @@ describe("ComputerAutomationSettingsController", () => {
   });
 });
 
+describe("primary Desktop driver maintenance", () => {
+  const minute = 60_000;
+  const before = readyProbe({ platform: "darwin" });
+  const updated = {
+    kind: "updated" as const, fromVersion: "1.2.3", version: "1.3.0", permissionsNeedAttention: true,
+    status: readyProbe({ platform: "darwin", driverVersion: "1.3.0", screenRecordingPermission: "missing",
+      screenRecordingCapturable: false, ready: false })
+  };
+
+  it("uses separate busy, check failure and jittered delays and limits installation failures per target", async () => {
+    vi.useFakeTimers();
+    const attempts: boolean[][] = [];
+    const scheduler = startComputerDriverMaintenance(async (_signal, skip) => {
+      attempts.push([skip("1.3.0"), skip("1.4.0")]);
+      switch (attempts.length) {
+        case 1: return { kind: "busy" };
+        case 2: throw new Error("offline");
+        case 3: case 4: return { kind: "install_failed", version: "1.3.0" };
+        default: return { kind: "current" };
+      }
+    }, () => 0.5);
+    for (const [index, delay] of [7.5, 15, 60, 375, 375].entries()) {
+      await vi.advanceTimersByTimeAsync(delay * minute - 1);
+      expect(attempts).toHaveLength(index);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(attempts.at(-1)).toEqual([index === 4, false]);
+    }
+    await scheduler.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not install or activate an unused tool, even after the first timer", async () => {
+    const updateWhileIdle = vi.fn<NonNullable<ComputerAutomationRuntime["updateWhileIdle"]>>();
+    const { controller, calls } = createFixture({ probe: before, updateWhileIdle });
+    expect(controller.snapshot().autoUpdateMonitored).toBe(false);
+    vi.useFakeTimers();
+    controller.startMaintenance();
+    controller.startMaintenance();
+    expect(controller.snapshot().autoUpdateMonitored).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(10 * minute);
+    expect(updateWhileIdle).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    await controller.stopMaintenance();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("publishes progress and a scoped permission receipt, joins once, and only changes future generations", async () => {
+    let finish!: () => void;
+    const installer = new Promise<void>(resolve => { finish = resolve; });
+    const refreshGeneration = vi.fn(async () => {});
+    const { controller, calls, setProbe } = createFixture({
+      probe: before, refreshGeneration,
+      updateWhileIdle: async ({ onProgress }) => {
+        onProgress?.({ phase: "downloading", downloadedBytes: 3, totalBytes: 15 });
+        await installer;
+        onProgress?.({ phase: "done", downloadedBytes: null, totalBytes: null });
+        return updated;
+      }
+    });
+    const original = await controller.setEnabled(true);
+    const events: string[] = [];
+    const stop = controller.subscribe(() => events.push(controller.snapshot().driverVersion));
+    vi.useFakeTimers();
+    controller.startMaintenance();
+    await vi.advanceTimersByTimeAsync(10 * minute);
+    expect(controller.snapshot()).toMatchObject({
+      updateInProgress: true, updateDownloadedBytes: 3n, updateTotalBytes: 15n, driverVersion: "1.2.3"
+    });
+    const joined = controller.updateDriver({ joinOnly: true });
+    finish();
+    await expect(joined).resolves.toMatchObject({
+      version: original.version, enabled: true, updateInProgress: false, ready: false, driverVersion: "1.3.0",
+      lastAutoUpdate: { fromVersion: "1.2.3", version: "1.3.0", permissionsNeedAttention: true,
+        at: { seconds: BigInt(Math.floor(Date.now() / 1000)) } }
+    });
+    expect(events).toEqual(["1.2.3", "1.2.3", "1.3.0"]);
+    expect(refreshGeneration).toHaveBeenCalledTimes(2);
+    expect(calls).toEqual(["probe"]);
+    stop();
+    setProbe(readyProbe({ driverVersion: "1.4.0" }));
+    expect((await controller.probe()).lastAutoUpdate).toBeUndefined();
+    expect(events).toHaveLength(3);
+    await controller.stopMaintenance();
+  });
+
+  it("lets a foreground disable preempt the network check, then drains a late completion on shutdown", async () => {
+    const signals: AbortSignal[] = [];
+    const { controller } = createFixture({
+      probe: before, updateWhileIdle: async ({ signal, onProgress }) => {
+        signals.push(signal!);
+        await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+        onProgress?.({ phase: "installing", downloadedBytes: null, totalBytes: null });
+        return updated;
+      }
+    });
+    await controller.setEnabled(true);
+    vi.useFakeTimers();
+    controller.startMaintenance();
+    await vi.advanceTimersByTimeAsync(10 * minute);
+    await expect(controller.setEnabled(false)).resolves.toMatchObject({ enabled: false, driverVersion: "1.2.3" });
+    expect(signals[0]?.aborted).toBe(true);
+    await controller.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(15 * minute);
+    expect(signals).toHaveLength(2);
+    const observer = vi.fn();
+    controller.subscribe(observer);
+    await controller.stopMaintenance();
+    expect(signals[1]?.aborted).toBe(true);
+    expect(observer).not.toHaveBeenCalled();
+    expect(controller.snapshot().lastAutoUpdate).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 function createFixture(options: {
+  readonly updateWhileIdle?: ComputerAutomationRuntime["updateWhileIdle"];
   readonly probe: ComputerAutomationProbe;
   readonly afterInstall?: ComputerAutomationProbe;
   readonly afterPermission?: ComputerAutomationProbe;
@@ -191,6 +311,7 @@ function createFixture(options: {
   const calls: string[] = [];
   let probe = options.probe;
   const runtime: ComputerAutomationRuntime = {
+    updateWhileIdle: options.updateWhileIdle,
     async probe() {
       calls.push("probe");
       return probe;
@@ -224,6 +345,7 @@ function createFixture(options: {
   const controller = new ComputerAutomationSettingsController({
     store,
     runtime,
+    now: () => Date.now(),
     refreshGeneration: options.refreshGeneration
   });
   cleanups.push(() => {

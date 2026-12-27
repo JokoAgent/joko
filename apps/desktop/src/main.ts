@@ -11683,6 +11683,7 @@ async function launchManagedOrchestratorBootstrap(
       // The Desktop process remains alive while its window is in the tray,
       // and owns the managed service lease until explicit complete exit.
       ephemeral: true,
+      computerDriverMaintenance: app.isPackaged && !packagedSmokeRequested,
       ...(previousConnection === undefined ? {} : { previousConnection })
     })
   });

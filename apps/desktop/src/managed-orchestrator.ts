@@ -172,6 +172,7 @@ export interface StartManagedOrchestratorOptions {
   readonly environment?: NodeJS.ProcessEnv;
   readonly now?: () => number;
   readonly ephemeral?: boolean;
+  readonly computerDriverMaintenance?: boolean;
   readonly previousConnection?: {
     readonly connectionId: string;
     readonly authKey: string;
@@ -266,6 +267,8 @@ export async function startManagedOrchestrator(options: StartManagedOrchestrator
     JOKO_WORKSPACE_NAME: "Local workspace",
     JOKO_WORKSPACE_TRUSTED: "0",
     ...(resourcesDirectory === undefined ? {} : { JOKO_DESKTOP_RESOURCES_PATH: resourcesDirectory }),
+    ...(options.computerDriverMaintenance && options.ephemeral && resourcesDirectory && !nodeImportPath
+      ? { JOKO_DESKTOP_DRIVER_MAINTENANCE: "1" } : {}),
     // The managed child is an API service. It must not accidentally publish a
     // second copy of the Desktop Web bundle from a process working directory.
     JOKO_WEB_DIR: resolve(dataDirectory, "no-public-web")

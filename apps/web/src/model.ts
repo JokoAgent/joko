@@ -5200,6 +5200,12 @@ export type AutomationCapabilitySupportView =
 export type AutomationPermissionStateView = "granted" | "missing" | "unknown" | "notRequired";
 
 export interface ComputerAutomationSettingsView {
+  readonly lastAutoUpdate?: {
+    readonly fromVersion: string;
+    readonly version: string;
+    readonly at: number;
+    readonly permissionsNeedAttention: boolean;
+  };
   readonly enabled: boolean;
   readonly support: AutomationCapabilitySupportView;
   readonly supportReason: string;

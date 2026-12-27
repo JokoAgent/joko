@@ -760,6 +760,7 @@ export interface PiSettingsProjectionDefaults {
 export interface OrchestratorApplicationDependencies {
   /** Only an ephemeral Desktop-managed service accepts the native owner's live locale. */
   readonly desktopManagedExtensionContext?: boolean;
+  readonly computerDriverMaintenance?: boolean;
   readonly desktopExtensionForms?: boolean;
   readonly agentImportSources?: { readonly home: string; readonly environment: NodeJS.ProcessEnv };
   /** Private native profile root for a one-shot standalone task. */
@@ -1442,6 +1443,7 @@ export async function createOrchestratorApplication(
   let navigationForHelperTools: SessionNavigationCoordinator | undefined;
   let startupTaskArchive: TaskArchiveManager | undefined;
   let idleTaskWorktrees: IdleTaskWorktreeMaintenance | undefined;
+  let computerAutomation: ComputerAutomationSettingsController | undefined;
   const unregisterVideoGenerationBridge = mcpRouter.registerBridgeToolProvider(new VideoGenerationBridgeToolProvider({
     store, providers, artifacts,
     fetch: createOutboundFetch(dependencies.resolveOutboundProxy, Math.min(artifacts.maximumBlobBytes, 256 * 1024 * 1024)),
@@ -3807,7 +3809,6 @@ export async function createOrchestratorApplication(
   let refreshUserBrowserHealth: OrchestratorApplication["refreshUserBrowserHealth"];
   let browserAutomationNode: BrowserAutomationNodeExecutor | undefined;
   let unregisterBrowserBridge: (() => void) | undefined;
-  let computerAutomation: ComputerAutomationSettingsController | undefined;
   let computerBridge: ComputerToolBridgeProvider | undefined;
   let unregisterComputerBridge: (() => void) | undefined;
   const computerRuntime = new ComputerRuntime({
@@ -4569,6 +4570,9 @@ export async function createOrchestratorApplication(
     globalMemoryTidy.start();
     await extensionRoutineRuntime.start();
     await extensionCardRuntime.start();
+    if (dependencies.computerDriverMaintenance && dependencies.desktopManagedExtensionContext) {
+      computerAutomation.startMaintenance();
+    }
     armMaintenance();
     void runMaintenance().catch(() => {
       store.appendDiagnostic({
@@ -4586,6 +4590,7 @@ export async function createOrchestratorApplication(
       try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
     };
     closed = true;
+    await attempt(() => computerAutomation?.stopMaintenance());
     await attempt(() => idleTaskWorktrees?.close());
     await attempt(() => startupTaskArchive?.close());
     await attempt(() => providerAccountResets?.dispose());
@@ -4925,6 +4930,7 @@ export async function createOrchestratorApplication(
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
         const cleanups = [...serviceCleanups];
+        await attempt(() => computerAutomation?.stopMaintenance());
         await attempt(() => idleTaskWorktrees?.close());
         await attempt(() => taskArchive.close());
         await attempt(() => providerAccountResets?.dispose());
@@ -5080,6 +5086,7 @@ export async function createOrchestratorApplication(
     const attempt = async (cleanup: () => unknown): Promise<void> => {
       try { await cleanup(); } catch (cleanupError) { cleanupErrors.push(cleanupError); }
     };
+    await attempt(() => computerAutomation?.stopMaintenance());
     await attempt(() => idleTaskWorktrees?.close());
     await attempt(() => startupTaskArchive?.close());
     await attempt(() => providerAccountResets?.dispose());
@@ -5413,6 +5420,10 @@ function androidBundledExecutablePaths(): readonly string[] {
 
 function computerAutomationRuntime(runtime: ComputerRuntime): ComputerAutomationRuntime {
   return {
+    async updateWhileIdle(options) {
+      const result = await runtime.updateWhileIdle(options);
+      return result.kind === "updated" ? { ...result, status: computerAutomationProbe(result.status) } : result;
+    },
     async probe(options) {
       return computerAutomationProbe(await runtime.status({ signal: options?.signal, fresh: options?.fresh }));
     },

@@ -339,6 +339,7 @@ service SettingsService {
   rpc EditLocalProviderImport(EditLocalProviderImportRequest) returns (EditLocalProviderImportResponse);
   rpc ConfirmLocalProviderImport(ConfirmLocalProviderImportRequest) returns (ConfirmLocalProviderImportResponse);
   rpc CancelLocalProviderImport(CancelLocalProviderImportRequest) returns (CancelLocalProviderImportResponse);
+  rpc WatchComputerAutomation(WatchComputerAutomationRequest) returns (stream WatchComputerAutomationResponse);
 }
 
 // Authenticated node-owned third-party Messaging authority. Credentials enter
@@ -4305,4 +4306,11 @@ message WorktreeSparseProfiles {
   optional string default_profile = 2;
   // Distinguishes unreadable project configuration from an empty catalog.
   bool unavailable = 3;
+}
+
+message WatchComputerAutomationRequest {}
+
+message WatchComputerAutomationResponse {
+  ComputerAutomationSettings settings = 1;
+  uint64 generation = 2;
 }

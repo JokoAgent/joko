@@ -137,12 +137,14 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.test.ts -t 'seals one browser host switch|returns an authenticated browser task'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/browser-host-review.test.ts src/browser-task-focus.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/AutomationSettings.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.auth-context.test.ts -t "keeps live computer driver receipts"
       - name: Check Desktop input ownership, driver capabilities and window captures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && inputs.scope == 'portable-settings' }}
         shell: bash
         run: |
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts src/process-runner.test.ts src/install-activity.test.ts src/recovery.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts src/computer-tool-bridge.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts src/computer-tool-bridge.test.ts src/computer-automation-settings.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator.test.ts -t 'authorizes driver maintenance'
       - name: Check portable settings owners and previews
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: &mounted_env
@@ -1245,7 +1247,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-executable.test.ts src/browser-settings.test.ts src/computer-tool-bridge.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-executable.test.ts src/browser-settings.test.ts src/computer-tool-bridge.test.ts src/computer-automation-settings.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/__tests__/session
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts src/process-runner.test.ts src/install-activity.test.ts src/recovery.test.ts
           pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts src/adb-adapter.test.ts src/provider.test.ts
@@ -1967,7 +1969,7 @@ jobs:
 
       - name: Check the packaged voice entry and managed stop recovery
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope != 'windows-native' }}
-        run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/window-entry-security.test.ts test/managed-orchestrator.test.ts -t 'serves the packaged voice overlay|does not report a stubborn'
+        run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/window-entry-security.test.ts test/managed-orchestrator.test.ts -t 'serves the packaged voice overlay|does not report a stubborn|authorizes driver maintenance'
 
       - name: Run Connect end-to-end tests and Browser chains (Linux)
         id: workspace_e2e_linux

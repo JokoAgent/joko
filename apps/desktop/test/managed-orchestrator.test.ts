@@ -74,6 +74,33 @@ describe("managed local Orchestrator", () => {
     await expect(loadOrCreateManagedOrchestratorDeviceId(path)).resolves.toBe(replacement);
   });
 
+  it.each([
+    { ephemeral: true, packaged: true, requested: true, expectFlag: true },
+    { ephemeral: true, packaged: true, requested: false, expectFlag: false },
+    { ephemeral: true, packaged: false, requested: true, expectFlag: false },
+    { ephemeral: false, packaged: true, requested: true, expectFlag: false }
+  ])("authorizes driver maintenance only on the designated packaged Desktop host %j", async options => {
+    const directory = temporaryDirectory();
+    const entry = resolve(fileURLToPath(import.meta.url));
+    const fake = fakeOrchestratorChild({ expectedParentPid: 321, origin: "http://127.0.0.1:45180" });
+    let flag: string | undefined;
+    const runtime = await startManagedOrchestrator({
+      orchestratorEntryPath: entry,
+      resourcesDirectory: resolve(directory, "resources"),
+      nodeImportPath: options.packaged ? undefined : entry,
+      dataDirectory: resolve(directory, "data"),
+      workspaceRoot: directory, deviceId: DEVICE_ID, defaultDeviceName: "Joko Desktop", appVersion: "0.1.0",
+      publicPort: 45180, internalPort: 45179, parentPid: 321, ephemeral: options.ephemeral,
+      computerDriverMaintenance: options.requested, environment: { JOKO_DESKTOP_DRIVER_MAINTENANCE: "1" },
+      spawnChild(_executable, _args, launch) {
+        flag = launch.env?.["JOKO_DESKTOP_DRIVER_MAINTENANCE"];
+        return fake.spawned;
+      }
+    });
+    try { expect(flag).toBe(options.expectFlag ? "1" : undefined); }
+    finally { await runtime.stop(); }
+  });
+
   it("accepts a delayed chunked private response and yields a profile-safe connection", async () => {
     const directory = temporaryDirectory();
     const entryPath = resolve(fileURLToPath(import.meta.url));

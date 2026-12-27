@@ -140,6 +140,7 @@ async function main(): Promise<void> {
     );
     application = await createOrchestratorApplication(config, {
       desktopManagedExtensionContext: desktopHostedEphemeral,
+      computerDriverMaintenance: desktopHostedEphemeral && process.env["JOKO_DESKTOP_DRIVER_MAINTENANCE"] === "1",
       desktopExtensionForms: desktopHosted,
       resolveOutboundProxy: (upstreamUrl) => resolveOutboundProxy(upstreamUrl)
     });

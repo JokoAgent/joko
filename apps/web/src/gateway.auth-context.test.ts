@@ -14,6 +14,7 @@ import {
   type GetSnapshotRequest,
   GetServerInfoResponseSchema,
   GetSnapshotResponseSchema,
+  WatchComputerAutomationResponseSchema,
   GitSafetyMode,
   ListManagedModelRuntimesResponseSchema,
   ListRuntimeCommandsResponseSchema,
@@ -46,11 +47,56 @@ import {
   reusablePairingDeviceId
 } from "./gateway.js";
 
+const governance = {
+  auxiliaryText: { revision: { value: 0n }, runtimeRevision: "fixture:0" },
+  agentResource: {},
+  collaboration: {},
+  gitSafety: { mode: GitSafetyMode.EXISTING_GIT },
+  modelFavorites: { revision: { value: 0n } }
+} as const;
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("connection credential lifecycle", () => {
+  it("keeps live computer driver receipts in their original generation across a stale settings refresh and disconnect", async () => {
+    const profile = { id: "driver-owner", deviceId: "device", serverId: "node", name: "Owner", origin: "https://driver.example" };
+    const snapshots: ReturnType<typeof mapSnapshot>[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const receipt = { fromVersion: "1.2.3", version: "1.3.0", at: { seconds: 123n }, permissionsNeedAttention: true };
+    const initial = { installed: true, driverVersion: "1.2.3", autoUpdateMonitored: true, runtimeRevision: 3n };
+    const update = (generation: bigint, runtimeRevision: bigint, driverVersion: string) =>
+      create(WatchComputerAutomationResponseSchema, { generation,
+        settings: { ...initial, runtimeRevision, driverVersion, lastAutoUpdate: receipt } });
+    async function* observation() {
+      yield update(4n, 99n, "4.0.0");
+      yield update(1n, 4n, "1.3.0");
+      yield update(1n, 2n, "1.0.0");
+      await pending;
+      yield update(1n, 5n, "1.4.0");
+    }
+    const transport = {
+      unary: async (method: Parameters<Transport["unary"]>[0]) => response(method, create(GetSnapshotResponseSchema, {
+        snapshot: { generation: 1n, resumeCursor: { generation: 1n }, settings: { ...governance, computerAutomation: initial } }
+      })),
+      stream: async (method: Parameters<Transport["stream"]>[0]) =>
+        response(method, method.localName === "watchComputerAutomation" ? observation() : idleStream(), true)
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway(profile, "driver-credential", { onSnapshot: s => snapshots.push(s) }, () => transport);
+    try {
+      await gateway.connect();
+      await vi.waitFor(() => expect(snapshots.at(-1)?.settings.computerAutomation.lastAutoUpdate)
+        .toEqual({ ...receipt, at: 123_000 }));
+      await gateway.refresh();
+      expect(snapshots.at(-1)?.settings.computerAutomation.driverVersion).toBe("1.3.0");
+      expect(new Set(snapshots.map(s => s.settings.computerAutomation.driverVersion))).toEqual(new Set(["1.2.3", "1.3.0"]));
+    } finally { gateway.disconnect(); release(); }
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(snapshots.at(-1)?.settings.computerAutomation.driverVersion).toBe("1.3.0");
+  });
+
   it.each(["new receipt", "retained receipt", "wrong owner"] as const)(
     "reconciles an original task view without its event for a %s", async scenario => {
       const profile = { id: "receipt-owner", deviceId: "device", serverId: "node", name: "Owner", origin: "https://task-view.example" };
@@ -1112,13 +1158,6 @@ describe("Backend-neutral native session discovery", () => {
 });
 
 describe("authoritative session context state", () => {
-  const governance = {
-    auxiliaryText: { revision: { value: 0n }, runtimeRevision: "fixture:0" },
-    agentResource: {},
-    collaboration: {},
-    gitSafety: { mode: GitSafetyMode.EXISTING_GIT },
-    modelFavorites: { revision: { value: 0n } }
-  } as const;
   const session = {
     sessionId: "session-1",
     backendId: "pi-1",

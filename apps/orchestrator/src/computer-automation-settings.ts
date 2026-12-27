@@ -9,7 +9,9 @@ import {
 } from "@joko/contracts";
 import type { OperationalStore, SettingRecord } from "@joko/store";
 
-import { toProtoEntityVersion } from "./proto-mapper.js";
+import type { ComputerIdleUpdateOptions, ComputerIdleUpdateOutcome } from "@joko/tool-computer";
+import { startComputerDriverMaintenance, type ComputerDriverMaintenance } from "./computer-driver-maintenance.js";
+import { toProtoEntityVersion, toProtoTimestamp } from "./proto-mapper.js";
 
 const SETTING_KEY = "settings.automation.computer";
 const SCOPE_TYPE = "service" as const;
@@ -32,7 +34,11 @@ export interface ComputerAutomationProbe {
   readonly platform: string;
 }
 
+type IdleOutcome = Exclude<ComputerIdleUpdateOutcome, { kind: "updated" }>
+  | (Omit<Extract<ComputerIdleUpdateOutcome, { kind: "updated" }>, "status"> & { readonly status: ComputerAutomationProbe });
+
 export interface ComputerAutomationRuntime {
+  updateWhileIdle?(options: ComputerIdleUpdateOptions): Promise<IdleOutcome>;
   probe(options?: { readonly fresh?: boolean; readonly signal?: AbortSignal }): Promise<ComputerAutomationProbe>;
   install(options?: { readonly signal?: AbortSignal }): Promise<void>;
   requestPermission(
@@ -104,6 +110,13 @@ export class ComputerAutomationSettingsController {
   #update: ComputerAutomationUpdateCheck = { updateAvailable: false, updating: false };
   #updateProgress: ComputerAutomationUpdateProgress | undefined;
   #tail: Promise<void> = Promise.resolve();
+  readonly #listeners = new Set<() => void>();
+  #pendingOperations = 0;
+  #runtimeRevision = 0n;
+  #maintenance: ComputerDriverMaintenance | undefined;
+  #preflight: AbortController | undefined;
+  #idleWork: Promise<IdleOutcome> | undefined;
+  #lastUpdate: { fromVersion: string; version: string; at: number; permissionsNeedAttention: boolean } | undefined;
 
   constructor(options: ComputerAutomationSettingsControllerOptions) {
     this.#store = options.store;
@@ -130,6 +143,99 @@ export class ComputerAutomationSettingsController {
         };
   }
 
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #notify(): void {
+    this.#runtimeRevision += 1n;
+    for (const listener of this.#listeners) {
+      try { listener(); } catch { /* A disconnected observer cannot affect driver work. */ }
+    }
+  }
+
+  startMaintenance(): void {
+    if (this.#maintenance || !this.#runtime?.updateWhileIdle) return;
+    this.#maintenance = startComputerDriverMaintenance(async (signal, shouldSkip) => {
+      if (this.#pendingOperations || this.#idleWork) return { kind: "busy" };
+      if (!this.enabled()) return { kind: "unavailable" };
+      const preflight = new AbortController();
+      this.#preflight = preflight;
+      const task = this.#tail.then(() => this.#runIdleUpdate(
+        AbortSignal.any([signal, preflight.signal]), shouldSkip
+      ));
+      this.#idleWork = task;
+      this.#tail = task.then(() => undefined, () => undefined);
+      try {
+        return await task;
+      } catch (error) {
+        if (preflight.signal.aborted) return { kind: "busy" };
+        throw error;
+      } finally {
+        this.#preflight = undefined;
+        this.#idleWork = undefined;
+      }
+    });
+    this.#notify();
+  }
+
+  async stopMaintenance(): Promise<void> {
+    await this.#maintenance?.stop();
+    this.#maintenance = undefined;
+  }
+
+  async #runIdleUpdate(signal: AbortSignal, shouldSkip: (version: string) => boolean): Promise<IdleOutcome> {
+    signal.throwIfAborted();
+    if (!this.#runtime?.updateWhileIdle) return { kind: "unavailable" };
+    const wasAvailable = this.availableForNewSessions();
+    let installing = false;
+    let active = true;
+    try {
+      const result = await this.#runtime.updateWhileIdle({
+        signal, shouldSkip,
+        isBusy: () => signal.aborted || this.#pendingOperations !== 0 || !this.enabled(),
+        onProgress: progress => {
+          if (!active || signal.aborted || progress.phase === "done") return;
+          // The runtime has reserved the installer. Further owner actions now
+          // wait for its receipt instead of aborting an in-progress replacement.
+          this.#preflight = undefined;
+          installing = true;
+          this.#update = { ...this.#update, updating: true };
+          this.#updateProgress = normalizeUpdateProgress(progress);
+          this.#notify();
+        }
+      });
+      active = false;
+      signal.throwIfAborted();
+      if (result.kind === "updated") {
+        this.#status = normalizeProbe(result.status);
+        this.#lastUpdate = {
+          fromVersion: boundedVersion(result.fromVersion), version: boundedVersion(result.version),
+          at: this.#now(), permissionsNeedAttention: result.permissionsNeedAttention === true
+        };
+      } else if (result.kind === "install_failed") {
+        await this.#probe(false, signal);
+      } else return result;
+      signal.throwIfAborted();
+      this.#update = { updateAvailable: false, updating: false };
+      this.#updateProgress = result.kind === "updated"
+        ? { phase: "done", downloadedBytes: null, totalBytes: null }
+        : undefined;
+      installing = false;
+      this.#notify();
+      if (wasAvailable !== this.availableForNewSessions()) await this.#refreshGeneration();
+      return result;
+    } finally {
+      active = false;
+      if (installing) {
+        this.#update = { ...this.#update, updating: false };
+        this.#updateProgress = undefined;
+        if (!signal.aborted) this.#notify();
+      }
+    }
+  }
+
   enabled(): boolean {
     return this.#setting().enabled;
   }
@@ -143,6 +249,11 @@ export class ComputerAutomationSettingsController {
     const status = this.#status;
     return create(ComputerAutomationSettingsSchema, {
       enabled: record.value.enabled,
+      autoUpdateMonitored: this.#maintenance !== undefined,
+      runtimeRevision: this.#runtimeRevision,
+      ...(this.#lastUpdate && !this.#update.updating && status.installed && status.driverVersion === this.#lastUpdate.version
+        ? { lastAutoUpdate: { ...this.#lastUpdate, at: toProtoTimestamp(this.#lastUpdate.at) } }
+        : {}),
       support: toProtoSupport(status.support),
       supportReason: boundedPublicReason(status.supportReason),
       installed: status.installed,
@@ -207,6 +318,13 @@ export class ComputerAutomationSettingsController {
       readonly onProgress?: (progress: ComputerAutomationUpdateProgress) => void;
     } = {}
   ): Promise<ComputerAutomationSettings> {
+    if (this.#idleWork && !this.#preflight) {
+      return this.#idleWork.then(result => {
+        options.signal?.throwIfAborted();
+        if (result.kind !== "updated") throw new Error("Computer automation update did not complete.");
+        return this.snapshot();
+      });
+    }
     return this.#enqueue(async () => {
       if (this.#runtime?.updateDriver === undefined) {
         throw new Error("Computer automation update is unavailable on this Orchestrator node.");
@@ -222,6 +340,7 @@ export class ComputerAutomationSettingsController {
           onProgress: (progress) => {
             const normalized = normalizeUpdateProgress(progress);
             this.#updateProgress = normalized;
+            this.#notify();
             options.onProgress?.(normalized);
           }
         });
@@ -368,7 +487,12 @@ export class ComputerAutomationSettingsController {
   }
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const task = this.#tail.then(work, work);
+    this.#pendingOperations += 1;
+    this.#preflight?.abort();
+    const task = this.#tail.then(work, work).finally(() => {
+      this.#pendingOperations -= 1;
+      this.#notify();
+    });
     this.#tail = task.then(() => undefined, () => undefined);
     return task;
   }

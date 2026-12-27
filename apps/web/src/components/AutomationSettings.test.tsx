@@ -387,6 +387,25 @@ describe("AutomationSettings", () => {
     expect(controller.updateComputerAutomationDriver).toHaveBeenCalledWith(false);
   });
 
+  it("shows an automatic update only for the installed driver and follows uncached background progress", async () => {
+    const controller = controllerFixture();
+    const lastAutoUpdate = { fromVersion: "0.6.1", version: "0.7.0", at: 100, permissionsNeedAttention: true };
+    const container = await render(controller, snapshot({ lastAutoUpdate }));
+    expect(container.textContent).toContain("Automatically updated from 0.6.1 to 0.7.0");
+    const root = roots.at(-1)!;
+    await renderSettings(root, controller, snapshot({ lastAutoUpdate: { ...lastAutoUpdate, version: "0.8.0" } }));
+    expect(container.textContent).not.toContain("Automatically updated");
+    await renderSettings(root, controller, snapshot({ lastAutoUpdate, updateInProgress: true, updatePhase: "downloading",
+      updateDownloadedBytes: 27, updateTotalBytes: 100 }));
+    expect(container.textContent).not.toContain("Automatically updated");
+    expect(container.textContent).toContain("Updating…");
+    expect(container.querySelector<HTMLElement>(".automation-computer-update__track span")?.style.width).toBe("27%");
+    expect(controller.updateComputerAutomationDriver).toHaveBeenCalledOnce();
+    await renderSettings(root, controller, snapshot({ lastAutoUpdate }));
+    await renderSettings(root, controller, snapshot({ updateInProgress: true, updatePhase: "installing" }));
+    expect(controller.updateComputerAutomationDriver).toHaveBeenCalledTimes(2);
+  });
+
   it("joins an update already running and renders bounded download progress", async () => {
     const controller = controllerFixture();
     const container = await render(controller, snapshot({
@@ -653,6 +672,7 @@ function snapshot(overrides: {
   readonly updateAvailable?: boolean;
   readonly updateLatestVersion?: string;
   readonly updateInProgress?: boolean;
+  readonly lastAutoUpdate?: AppSnapshot["settings"]["computerAutomation"]["lastAutoUpdate"];
   readonly updatePhase?: AppSnapshot["settings"]["computerAutomation"]["updatePhase"];
   readonly updateDownloadedBytes?: number;
   readonly updateTotalBytes?: number;
@@ -722,6 +742,7 @@ function snapshot(overrides: {
         updateLatestVersion: overrides.updateLatestVersion ?? "",
         updateAvailable: overrides.updateAvailable ?? false,
         updateInProgress: overrides.updateInProgress ?? false,
+        lastAutoUpdate: overrides.lastAutoUpdate,
         updatePhase: overrides.updatePhase ?? "idle",
         ...(overrides.updateDownloadedBytes === undefined ? {} : { updateDownloadedBytes: overrides.updateDownloadedBytes }),
         ...(overrides.updateTotalBytes === undefined ? {} : { updateTotalBytes: overrides.updateTotalBytes })

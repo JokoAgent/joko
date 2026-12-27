@@ -5651,6 +5651,30 @@ export function createConnectServices(application: OrchestratorApplication, proj
           || Boolean(hints?.nativeProviders.length || hints?.messagingChannels.length
             || hints?.builtinCredentials.some(row => row.saved) || hints?.pluginCredentials.some(row => row.saved))) : {}) };
     },
+    watchComputerAutomation: async function* (_request, context) {
+      const owner = authenticate(context);
+      const controller = dependencies.computerAutomation;
+      if (!controller) throw new ConnectError("Computer automation is unavailable.", Code.Unimplemented);
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      signal.throwIfAborted();
+      fenceConnection(owner);
+      const queue = new AsyncEventQueue<true>(signal, 1);
+      const refresh = () => { queue.push(true); };
+      const detach = controller.subscribe(refresh);
+      const revoke = dependencies.connections.onRevoked(owner.id, () => queue.close());
+      try {
+        refresh();
+        while (await queue.next()) {
+          signal.throwIfAborted();
+          fenceConnection(owner);
+          yield createProtoMessage(contract.WatchComputerAutomationResponseSchema, { settings: controller.snapshot(), generation });
+        }
+      } finally {
+        revoke();
+        detach();
+        queue.close();
+      }
+    },
     watchDesktopSetupCredentialNotices: async function* (_request, context) {
       const actor = setupCredentialActor(context), proof = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
       const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
@@ -17141,6 +17165,8 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       updateAvailable: false,
       updateInProgress: false,
       updatePhase: contract.ComputerAutomationUpdatePhase.UNSPECIFIED,
+      autoUpdateMonitored: false,
+      runtimeRevision: 0n,
       version: toProtoEntityVersion(health.revision, 0, Date.now())
     }),
     androidAutomation: dependencies.androidAutomation?.snapshot() ?? create(contract.AndroidAutomationSettingsSchema, {

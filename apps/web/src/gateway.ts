@@ -1718,6 +1718,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
               if (this.#liveSnapshotConnected) this.#callbacks.onLiveSnapshot?.(this.#snapshot);
             }
           } });
+        if (!this.#taskSharing && this.#rawSnapshot?.settings?.computerAutomation?.autoUpdateMonitored) {
+          void this.watchComputerAutomation(transport, abort);
+        }
         this.#streamTask = this.consumeEvents(abort.signal);
       }
     } catch (error) {
@@ -1881,6 +1884,30 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       view.removeEventListener("offline", offline);
       view.removeEventListener("online", online);
     }, { once: true });
+  }
+
+  private async watchComputerAutomation(transport: Transport, scope: AbortController): Promise<void> {
+    const { signal } = scope;
+    const client = createClient(SettingsService, transport);
+    const current = () => !signal.aborted && this.#abort === scope && this.#transport === transport && !this.#taskSharing;
+    while (current()) {
+      try {
+        for await (const event of client.watchComputerAutomation({}, { signal, timeoutMs: 0 })) {
+          if (!current()) return;
+          const raw = this.#rawSnapshot, view = this.#snapshot, computer = event.settings;
+          if (!raw?.settings || !view || raw.generation !== event.generation || !computer?.autoUpdateMonitored
+            || computer.runtimeRevision <= (raw.settings.computerAutomation?.runtimeRevision ?? 0n)) continue;
+          this.#rawSnapshot = { ...raw, settings: { ...raw.settings, computerAutomation: computer } };
+          this.#snapshot = { ...view, settings: { ...view.settings, computerAutomation: mapComputerAutomation(computer) } };
+          this.#callbacks.onSnapshot?.(this.#snapshot);
+          if (current() && this.#liveSnapshotConnected) this.#callbacks.onLiveSnapshot?.(this.#snapshot);
+        }
+      } catch (error) {
+        if (!current() || error instanceof ConnectError
+          && [Code.Unimplemented, Code.Unauthenticated, Code.PermissionDenied].includes(error.code)) return;
+      }
+      if (current()) await abortableDelay(5_000, signal);
+    }
   }
 
   async refresh(): Promise<void> {
@@ -2677,6 +2704,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const previousRaw = this.#rawSnapshot;
     raw = this.reconcileProviderAccountUsage(raw, accountUsageSequence);
     const sameGeneration = previousRaw?.generation === raw.generation;
+    if (sameGeneration && raw.settings) {
+      raw = { ...raw, settings: retainComputerObservation(raw.settings, previousRaw.settings) };
+    }
     if (!sameGeneration) this.#inputHandoffs = [];
     const previousSessions = new Map(previousRaw?.sessions.map((session) => [session.sessionId, session.nativeBinding?.runtimeGeneration]));
     const retainedSessions = new Map(raw.sessions.filter((session) => sameGeneration
@@ -15392,7 +15422,7 @@ export function projectSnapshotEvent(
       break;
     }
     case "settingsChanged": {
-      const settings = kind.value.settings;
+      const settings = kind.value.settings && retainComputerObservation(kind.value.settings, raw.settings);
       if (settings !== undefined) {
         raw = { ...raw, settings };
         const mappedSettings = mapSettings(settings);
@@ -23189,6 +23219,48 @@ function mapManagedModelPreflight(
   };
 }
 
+function retainComputerObservation(incoming: SettingsSnapshot, previous: SettingsSnapshot | undefined): SettingsSnapshot {
+  const prior = previous?.computerAutomation;
+  const next = incoming.computerAutomation;
+  return prior?.autoUpdateMonitored && next?.autoUpdateMonitored && prior.runtimeRevision > next.runtimeRevision
+    ? { ...incoming, computerAutomation: prior } : incoming;
+}
+
+function mapComputerAutomation(computer: SettingsSnapshot["computerAutomation"]): SettingsView["computerAutomation"] {
+  const last = computer?.lastAutoUpdate;
+  const at = timestampMs(last?.at);
+  return {
+    ...(last && computer?.installed && !computer.updateInProgress && last.version === computer.driverVersion
+      && last.version && last.fromVersion && Number.isSafeInteger(at) && at > 0
+      ? { lastAutoUpdate: { fromVersion: last.fromVersion, version: last.version, at, permissionsNeedAttention: last.permissionsNeedAttention } }
+      : {}),
+    enabled: computer?.enabled ?? false,
+    support: automationCapabilitySupport(computer?.support),
+    supportReason: computer?.supportReason ?? "",
+    installed: computer?.installed ?? false,
+    driverVersion: computer?.driverVersion ?? "",
+    daemonRunning: computer?.daemonRunning ?? false,
+    accessibilityPermission: automationPermissionState(computer?.accessibilityPermission),
+    screenRecordingPermission: automationPermissionState(computer?.screenRecordingPermission),
+    screenRecordingCapturable: computer?.screenRecordingCapturable ?? false,
+    ready: computer?.ready ?? false,
+    runtimeState: computerAutomationRuntimeState(computer?.runtimeState),
+    failureReason: computer?.failureReason ?? "",
+    platform: computer?.platform ?? "unknown",
+    updateCurrentVersion: computer?.updateCurrentVersion ?? "",
+    updateLatestVersion: computer?.updateLatestVersion ?? "",
+    updateAvailable: computer?.updateAvailable ?? false,
+    updateInProgress: computer?.updateInProgress ?? false,
+    updatePhase: computerAutomationUpdatePhase(computer?.updatePhase),
+    ...(computer?.updateDownloadedBytes === undefined
+      ? {}
+      : { updateDownloadedBytes: Number(computer.updateDownloadedBytes) }),
+    ...(computer?.updateTotalBytes === undefined
+      ? {}
+      : { updateTotalBytes: Number(computer.updateTotalBytes) })
+  };
+}
+
 function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
   if (settings === undefined) return emptySnapshot().settings;
   if (settings.agentResource === undefined || settings.collaboration === undefined || settings.gitSafety === undefined) {
@@ -23244,32 +23316,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       supportReason: browser.supportReason,
       detectedBrowser: browser.detectedBrowser
     })),
-    computerAutomation: {
-      enabled: settings?.computerAutomation?.enabled ?? false,
-      support: automationCapabilitySupport(settings?.computerAutomation?.support),
-      supportReason: settings?.computerAutomation?.supportReason ?? "",
-      installed: settings?.computerAutomation?.installed ?? false,
-      driverVersion: settings?.computerAutomation?.driverVersion ?? "",
-      daemonRunning: settings?.computerAutomation?.daemonRunning ?? false,
-      accessibilityPermission: automationPermissionState(settings?.computerAutomation?.accessibilityPermission),
-      screenRecordingPermission: automationPermissionState(settings?.computerAutomation?.screenRecordingPermission),
-      screenRecordingCapturable: settings?.computerAutomation?.screenRecordingCapturable ?? false,
-      ready: settings?.computerAutomation?.ready ?? false,
-      runtimeState: computerAutomationRuntimeState(settings?.computerAutomation?.runtimeState),
-      failureReason: settings?.computerAutomation?.failureReason ?? "",
-      platform: settings?.computerAutomation?.platform ?? "unknown",
-      updateCurrentVersion: settings?.computerAutomation?.updateCurrentVersion ?? "",
-      updateLatestVersion: settings?.computerAutomation?.updateLatestVersion ?? "",
-      updateAvailable: settings?.computerAutomation?.updateAvailable ?? false,
-      updateInProgress: settings?.computerAutomation?.updateInProgress ?? false,
-      updatePhase: computerAutomationUpdatePhase(settings?.computerAutomation?.updatePhase),
-      ...(settings?.computerAutomation?.updateDownloadedBytes === undefined
-        ? {}
-        : { updateDownloadedBytes: Number(settings.computerAutomation.updateDownloadedBytes) }),
-      ...(settings?.computerAutomation?.updateTotalBytes === undefined
-        ? {}
-        : { updateTotalBytes: Number(settings.computerAutomation.updateTotalBytes) })
-    },
+    computerAutomation: mapComputerAutomation(settings?.computerAutomation),
     androidAutomation: {
       enabled: settings?.androidAutomation?.enabled ?? false,
       support: automationCapabilitySupport(settings?.androidAutomation?.support),
