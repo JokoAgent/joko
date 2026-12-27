@@ -145,6 +145,15 @@ export class SubagentModelSettings {
 
   /** Run synchronously inside the authenticated operation's Store transaction. */
   replaceSmartRouting(backendId: string, enabled: boolean, expectedRevision: bigint): void {
+    this.#saveSmartRouting(backendId, enabled, expectedRevision, true);
+  }
+
+  /** Clear just the override while preserving the durable review revision. */
+  resetSmartRouting(backendId: string, expectedRevision: bigint): void {
+    this.#saveSmartRouting(backendId, false, expectedRevision, false);
+  }
+
+  #saveSmartRouting(backendId: string, enabled: boolean, expectedRevision: bigint, customized: boolean): void {
     const key = subagentModelSettingKey(backendId);
     const stored = this.#store.findSetting<unknown>("service", "orchestrator", key);
     const revision = stored?.revision ?? 0n;
@@ -167,7 +176,7 @@ export class SubagentModelSettings {
       format: 1,
       model: current?.model ?? null,
       smartRoutingEnabled: enabled,
-      ...(!enabled ? { smartRoutingCustomized: true } : {})
+      ...(customized && !enabled ? { smartRoutingCustomized: true } : {})
     } satisfies StoredSubagentModelSettings);
   }
 
@@ -175,6 +184,12 @@ export class SubagentModelSettings {
   smartRoutingEnabled(backendId: string): boolean {
     const stored = this.#store.findSetting<unknown>("service", "orchestrator", subagentModelSettingKey(backendId));
     return stored !== undefined && readStored(stored.value)?.smartRoutingEnabled === true;
+  }
+
+  canSelect(backend: BackendDescriptor, model: SubagentModelSelection): boolean {
+    return !!readSelection(model)
+      && !this.#backendUnavailableReason(backend.id, backend, SUBAGENT_DEFAULT_MODEL_CAPABILITY)
+      && !this.#modelUnavailableReason(backend, model);
   }
 
   /** Capture once when creating a Query; undefined delegates to the native default. */

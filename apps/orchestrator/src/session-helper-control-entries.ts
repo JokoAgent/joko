@@ -68,7 +68,7 @@ export const INDEPENDENT_CONTROLS: readonly Control[] = [
     "缓存 清理 回收 存储 工作树 storage cleanup recycle", "Settings > About"),
   surface("models.subagents", "models", "Subagent models",
     "Review the subagent model and Codex smart routing.",
-    "子代理 子任务 智能调配 subagent routing", "Settings > Personalization"),
+    "子代理 子任务 智能调配 subagent routing", "Settings > Personalization", settings("subagent-models")),
   surface("models.auxiliary", "models", "Auxiliary models",
     "Choose primary and backup text models for supporting features.",
     "辅助模型 备用模型 auxiliary", "Settings > Personalization"),

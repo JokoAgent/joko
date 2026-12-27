@@ -1554,6 +1554,13 @@ export async function createOrchestratorApplication(
     return { backendId: codexBackendId, backendInstanceGeneration: generation,
       isCurrent: () => backendInstances.adapter(codexBackendId) === adapter && backendInstances.get(codexBackendId).generation === generation };
   };
+  const helperNativeBackends = () => ({
+    ...(backendInstances.adapter(codexBackendId) instanceof CodexBackendAdapter
+      && { codex: backendInstances.get(codexBackendId).descriptor }),
+    ...(backendInstances.adapter(claudeCodeBackendId) instanceof ClaudeCodeAdapter
+      && { claudeCode: backendInstances.get(claudeCodeBackendId).descriptor })
+  });
+  let helperRefreshSmartRouting: ((id: string) => Promise<void>) | undefined;
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
@@ -1561,14 +1568,18 @@ export async function createOrchestratorApplication(
       host: () => sessionHostForHelperTools, messageSearch: () => messageSearchForHelperTools,
       toolPolicies: () => toolPolicies,
       codex: codexCompactionOwner,
+      subagents: () => helperRefreshSmartRouting && ({
+        owner: subagentModels, ...helperNativeBackends(), providerGeneration: providers.generation,
+        localModels: () => sessionHostForHelperTools && localHelperModels({
+          store, providers, localModelCatalogSettings,
+          ...(hostedAgentSources ? { hostedAgentSources } : {}), ...(providerGroups ? { providerGroups } : {})
+        }, sessionHostForHelperTools),
+        hold: id => deferredBackendRestarts!.request(id, "smart_routing"),
+        refresh: helperRefreshSmartRouting
+      }),
       memory: () => ({
         memory: makerMemory,
-        native: {
-          ...(backendInstances.adapter(codexBackendId) instanceof CodexBackendAdapter
-            && { codex: backendInstances.get(codexBackendId).descriptor }),
-          ...(backendInstances.adapter(claudeCodeBackendId) instanceof ClaudeCodeAdapter
-            && { claudeCode: backendInstances.get(claudeCodeBackendId).descriptor })
-        },
+        native: helperNativeBackends(),
         hold: id => deferredBackendRestarts!.request(id, "native_memory"),
         refresh: refreshNativeMemory
       }),
@@ -3564,6 +3575,7 @@ export async function createOrchestratorApplication(
       } catch { /* The Store may already be closed. */ }
     }
   };
+  helperRefreshSmartRouting = refreshSubagentSmartRouting;
   // Provisioning restores the durable preference before any recovered task can
   // create a native thread. Status queries remain observations only.
   for (const { descriptor } of store.listBackends()) {

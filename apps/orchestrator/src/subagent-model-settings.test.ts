@@ -138,6 +138,21 @@ describe("SubagentModelSettings", () => {
     settings.replace("backend-a", undefined, saved.revision);
   });
 
+  it("clears an explicit false smart-routing override without erasing a model or resetting its revision", () => {
+    const { store, settings } = setup();
+    store.upsertBackend(backend({ capabilities: new Map([
+      [SUBAGENT_DEFAULT_MODEL_CAPABILITY, { key: SUBAGENT_DEFAULT_MODEL_CAPABILITY, supported: true }],
+      [SUBAGENT_SMART_ROUTING_CAPABILITY, { key: SUBAGENT_SMART_ROUTING_CAPABILITY, supported: true }]
+    ]) }));
+    settings.replace("backend-a", selection(), 0n);
+    settings.replaceSmartRouting("backend-a", false, settings.snapshot()[0]!.revision);
+    const before = settings.snapshot()[0]!;
+    expect(before).toMatchObject({ model: selection(), smartRoutingEnabled: false, smartRoutingCustomized: true });
+    settings.resetSmartRouting("backend-a", before.revision);
+    expect(settings.snapshot()[0]).toMatchObject({ model: selection(), smartRoutingEnabled: false, smartRoutingCustomized: false });
+    expect(() => settings.resetSmartRouting("backend-a", before.revision)).toThrow(RevisionConflictError);
+  });
+
   it("persists smart routing independently and projects exact runtime-generation state", () => {
     const store = new OperationalStore(":memory:");
     stores.push(store);

@@ -19,9 +19,11 @@ import { captureNodeToggle, commitNodeToggle, isNodeToggle, NODE_TOGGLE_DEFAULTS
   type NodeToggleServices } from "./node-toggle-settings.js";
 import type { ToolPolicySettingsRepository } from "./tool-policy-settings.js";
 import { checkMemoryPatch, commitHelperMemory, readMemoryPreferences, type MemorySettingsProjection } from "./session-helper-memory-settings.js";
+import { hasSubagentSettings, planSubagentChange, readSubagentPreferences, subagentPatch, type HelperSubagents } from "./session-helper-subagents.js";
 
 const toggle = z.strictObject({ enabled: z.boolean() });
 const patches = {
+  "subagent-models": subagentPatch,
   memory: z.strictObject({ maker: z.boolean(), claudeCode: z.boolean(), codex: z.boolean() }).partial(),
   "codex-compaction": toggle,
   builtinTools: z.strictObject({ docs: z.boolean(), ssh: z.boolean(), collab: z.boolean() }).partial(),
@@ -41,6 +43,9 @@ const patches = {
 };
 type Section = keyof typeof patches;
 const entries = {
+  "subagent-models": { title: "Subagent models", zh: "子代理模型",
+    effect: "Choose a local Claude Code model and provider from list_available_models for new sessions. The parent keeps its own credentials. Clear the model with null. Codex adopts smart routing when idle.",
+    zhEffect: "从 list_available_models 选择本机 Claude Code 模型和来源供新会话使用，仍由父任务提供凭据。将模型设为 null 可清除。Codex 空闲后应用智能调配。", defaults: undefined },
   memory: { title: "Memory switches", zh: "记忆开关",
     effect: "Joko memory overrides native memory. Set maker to false to change native preferences. Local runtimes adopt changes at launch or when idle. Resetting switches keeps saved memories.",
     zhEffect: "开启 Joko 记忆会停用原生记忆。请将 maker 设为 false 后再改原生记忆偏好。本机后端在启动或空闲时应用。恢复默认开关不会删除已有记忆。", defaults: undefined },
@@ -84,10 +89,11 @@ const revision = z.string().regex(/^(0|[1-9]\d{0,19})$/u);
 const policyRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const read = z.strictObject({ section });
 const reset = z.discriminatedUnion("section", [
-  z.strictObject({ section: section.exclude(["builtinTools", "memory"]), expectedRevision: revision }),
-  z.strictObject({ section: z.enum(["builtinTools", "memory"]), expectedRevision: policyRevision })
+  z.strictObject({ section: section.exclude(["builtinTools", "memory", "subagent-models"]), expectedRevision: revision }),
+  z.strictObject({ section: z.enum(["builtinTools", "memory", "subagent-models"]), expectedRevision: policyRevision })
 ]);
 const update = z.discriminatedUnion("section", [
+  z.strictObject({ section: z.literal("subagent-models"), expectedRevision: policyRevision, patch: subagentPatch }),
   z.strictObject({ section: z.literal("memory"), expectedRevision: policyRevision, patch: patches.memory }),
   z.strictObject({ section: z.literal("codex-compaction"), expectedRevision: revision, patch: toggle }),
   z.strictObject({ section: z.literal("builtinTools"), expectedRevision: policyRevision, patch: patches.builtinTools }),
@@ -120,6 +126,7 @@ export const HELPER_SETTINGS_TOOLS = [
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  subagents?: () => HelperSubagents | undefined;
   memory?: () => MemorySettingsProjection;
   toolPolicies?: () => ToolPolicySettingsRepository;
   governance: RuntimeGovernanceSettingsRepository;
@@ -159,6 +166,7 @@ export class SessionHelperSettings {
   constructor(private readonly services: Services) {}
 
   available(id: string): boolean {
+    if (id === "subagent-models") return hasSubagentSettings(this.services.subagents?.());
     if (id === "memory") return !!this.services.memory;
     if (id === "builtinTools") return !!Object.keys(this.services.toolPolicies?.().builtinDefaults().defaults ?? {}).length;
     if (isNodeToggle(id)) return !!captureNodeToggle(this.services, id);
@@ -174,6 +182,7 @@ export class SessionHelperSettings {
   }
 
   #defaults(id: Section) {
+    if (id === "subagent-models") return readSubagentPreferences(this.services.store, this.services.subagents?.()).defaults;
     if (id === "memory") return this.#memory().defaults;
     if (id === "builtinTools") return this.services.toolPolicies?.().builtinDefaults().defaults;
     return id === "piCompaction" ? { piAutoCompactPct: this.#pi().defaultThreshold } : entries[id].defaults;
@@ -194,6 +203,7 @@ export class SessionHelperSettings {
 
   #snapshot(id: Section) {
     const { governance } = this.services;
+    if (id === "subagent-models") return readSubagentPreferences(this.services.store, this.services.subagents?.());
     if (id === "memory") return this.#memory();
     if (id === "builtinTools") {
       const current = this.services.toolPolicies?.().builtinDefaults();
@@ -233,14 +243,19 @@ export class SessionHelperSettings {
     const preview = id === "task-management" ? await this.services.archive()?.preview(undefined, owner.assertCurrent) : undefined;
     owner.assertCurrent();
     if (id === "task-management" && (!preview || String(preview.state.revision) !== snapshot.revision)) throw changed();
-    const shape = id === "builtinTools" || id === "memory"
-      ? z.strictObject(Object.fromEntries(Object.keys(snapshot.value).map(key => [key, z.boolean().optional()]))) : patches[id];
+    const shape = id === "builtinTools" || id === "memory" || id === "subagent-models"
+      ? z.strictObject(Object.fromEntries(Object.entries(patches[id].shape).filter(([key]) => Object.hasOwn(snapshot.value, key)))) : patches[id];
     return { ...this.#describe(id, owner.canUpdate), ...snapshot, defaults: this.#defaults(id), patchSchema: schema(shape),
       ...(preview && { preview: { candidateCount: preview.candidateCount, keptCount: preview.keptCount, protectionReady: preview.protectionReady } }) };
   }
 
-  #commit(change: Change, piPatch?: PiSettingsPatch) {
+  #commit(change: Change, piPatch?: PiSettingsPatch, approvedSubagentModel?: ReturnType<typeof planSubagentChange>["next"]) {
     const { governance } = this.services;
+    if (change.section === "subagent-models") {
+      const current = planSubagentChange(this.services.store, this.services.subagents?.(), change.patch);
+      if (JSON.stringify(current.next) !== JSON.stringify(approvedSubagentModel)) throw changed();
+      return current.commit();
+    }
     if (change.section === "memory") {
       const target = this.services.memory?.();
       if (!target) throw changed();
@@ -328,7 +343,8 @@ export class SessionHelperSettings {
       const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };
       let approved = false;
-      let projectMemory: ReturnType<typeof commitHelperMemory> | undefined;
+      let project: ReturnType<typeof commitHelperMemory> | undefined;
+      let approvedSubagentModel: ReturnType<typeof planSubagentChange>["next"] | undefined;
       const target = isNodeToggle(change.section) ? captureNodeToggle(this.services, change.section) : undefined;
       const pi = change.section === "piCompaction" ? this.#pi() : undefined;
       const piPatch = pi && change.section === "piCompaction" ? create(PiSettingsPatchSchema, {
@@ -343,7 +359,10 @@ export class SessionHelperSettings {
           && Object.keys(change.patch).some(key => !Object.hasOwn(before.value, key))) throw invalid();
         if (change.section === "memory" && change.patch) checkMemoryPatch(this.#memory().value, change.patch);
         const spec = entries[change.section], zh = this.services.locale() === "zh-CN";
-        const next = change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section);
+        if (change.section === "subagent-models") {
+          approvedSubagentModel = planSubagentChange(store, this.services.subagents?.(), change.patch).next;
+        }
+        const next = approvedSubagentModel ?? (change.patch ? { ...before.value, ...change.patch } : this.#defaults(change.section));
         if (change.section === "collaboration" && change.patch) {
           const limits = { ...this.services.governance.collaboration(), ...change.patch };
           if (limits.workerSoftLimit > limits.workerHardLimit) throw invalid();
@@ -363,14 +382,14 @@ export class SessionHelperSettings {
         assertCurrent();
         if (!approved) return { approved: false as const };
         if (pi && !pi.isCurrent() || target && !target.isCurrent() || this.#snapshot(change.section).revision !== change.expectedRevision) throw changed();
-        projectMemory = this.#commit(change, piPatch);
+        project = this.#commit(change, piPatch, approvedSubagentModel);
         return { approved: true as const, ...this.#snapshot(change.section) };
       });
       const saved = execution.value;
       if (!saved.approved) throw denied();
       let liveProjection: "applied" | "partial" | "deferred" | undefined;
       if (!execution.replayed) {
-        if (projectMemory) liveProjection = await projectMemory(assertCurrent);
+        if (project) liveProjection = await project(assertCurrent);
         if (target?.apply) {
           liveProjection = await target.apply(() => {
             assertCurrent();
@@ -393,7 +412,10 @@ export class SessionHelperSettings {
         }
       }
       assertCurrent();
-      return { ...this.#describe(change.section, owner.canUpdate), ...saved, operationId: id, replayed: execution.replayed,
+      const current = change.section === "subagent-models" && !execution.replayed && project
+        ? readSubagentPreferences(store, this.services.subagents?.()) : undefined;
+      if (current && JSON.stringify(current.value) !== JSON.stringify(saved.value)) throw changed();
+      return { ...this.#describe(change.section, owner.canUpdate), ...saved, ...current, operationId: id, replayed: execution.replayed,
         ...(liveProjection && { liveProjection }) };
     } finally { this.#pending.delete(id); }
   }

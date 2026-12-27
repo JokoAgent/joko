@@ -17,6 +17,8 @@ import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.
 import { SessionHelperSettings } from "./session-helper-settings.js";
 import { MakerMemoryController } from "./maker-memory.js";
 import { readMemoryPreferences, type MemorySettingsProjection } from "./session-helper-memory-settings.js";
+import { readSubagentPreferences, type HelperSubagents } from "./session-helper-subagents.js";
+import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { commitPiSettings, readPiCompaction } from "./pi-runtime-settings.js";
 import { commitNodeToggle, readNodeToggle } from "./node-toggle-settings.js";
 import { MessageSearchEmbeddingCoordinator } from "./message-search-embedding.js";
@@ -99,7 +101,9 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   onTestFinished(() => memory.dispose());
   const memoryTarget = { memory, native: {} as MemorySettingsProjection["native"], hold: vi.fn(),
     refresh: vi.fn(async (_id: string) => false) };
+  const subagents = { current: undefined as HelperSubagents | undefined };
   const appSettings = new SessionHelperSettings({ store: f.store, governance, archive: () => f.archive, approve, applyPriority,
+    subagents: () => subagents.current,
     memory: () => memoryTarget,
     locale: () => "en", pi, host: () => f.host, messageSearch: () => search.current, toolPolicies: () => policies,
     codex: () => codex.ready ? { isCurrent: () => codex.current } : undefined });
@@ -111,8 +115,78 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   });
   const call = async (name: string, args: Record<string, unknown>, context: BridgeToolCallContext = owner(0)) =>
     (await helper.callTool("call_tool", { name, args }, undefined, context)).structuredContent;
-  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project };
+  return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project, subagents };
 }
+
+it("reviews local Claude subagent sources and Codex routing together and fences the original catalog before committing either", async () => {
+  const f = await settingsFixture(), section = "subagent-models";
+  expect(await f.call("list_app_settings", { query: section })).toMatchObject({ data: { sections: [] } });
+  const runtime = { applied: false, restartPending: false, unavailableReason: "", runtimeRevision: "native-a" };
+  const owner = new SubagentModelSettings({ store: f.store, smartRoutingState: id => id === "codex" ? runtime : undefined });
+  const base = f.store.getBackend(f.adapter.id).descriptor;
+  const providers = ["one", "two"];
+  const claudeCode = f.store.upsertBackend({
+    ...base, id: "claude-code", adapterKind: "claude-agent-sdk-stdio", authenticationState: "authenticated", installationState: "installed",
+    capabilities: new Map([["subagents.default_model", { key: "subagents.default_model", supported: true }]]),
+    providers: providers.map(providerId => ({ providerId, displayName: providerId, api: "anthropic-messages",
+      authenticationState: "authenticated", loginMethods: [], supportsLogin: false, supportsLogout: false, supportsRefresh: false,
+      supportsModelRefresh: false })),
+    models: providers.map(providerId => ({ ...base.models[0]!, providerId, modelId: "shared" }))
+  }).descriptor;
+  const codex = f.store.upsertBackend({
+    ...base, id: "codex", adapterKind: "codex", installationState: "installed",
+    capabilities: new Map([["subagents.smart_routing", { key: "subagents.smart_routing", supported: true }]])
+  }).descriptor;
+  const hold = vi.fn(), refresh = vi.fn(async () => { runtime.restartPending = true; });
+  let visible = [...providers];
+  const target: HelperSubagents = { owner, claudeCode, providerGeneration: 1, hold, refresh, localModels: () => ({
+    captureDirect: () => () => {}, choices: [...visible, "remote"].map(provider => ({
+      name: provider, source: provider, select: { agent_kind: claudeCode.id, provider_id: provider, model: "shared",
+        provider_device_id: provider === "remote" ? "other-device" : "local" }
+    }))
+  }) };
+  f.subagents.current = target;
+  const request = () => ({ section, expectedRevision: readSubagentPreferences(f.store, target).revision });
+  const read = await f.call("get_app_settings", { section });
+  expect(read).toMatchObject({ data: { defaults: { claudeCode: null, claudeCodeProviderId: null } } });
+  expect(read).not.toHaveProperty("data.patchSchema.properties.codexSmartSubagentRouting");
+  target.codex = codex;
+  const update = () => ({ ...request(), patch: { claudeCode: "shared", codexSmartSubagentRouting: true } });
+  for (const patch of [{ claudeCode: "shared" }, { claudeCode: "shared", claudeCodeProviderId: "remote" }, { model: "unknown" }]) {
+    expect(await f.call("update_app_settings", { ...request(), patch })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  }
+  expect(f.approve).not.toHaveBeenCalled();
+  visible = ["one"];
+  f.approve.mockImplementationOnce(async () => { target.providerGeneration++; return true; });
+  expect(await f.call("update_app_settings", update(), f.owner(1))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  f.approve.mockImplementationOnce(async () => { visible = ["two"]; return true; });
+  expect(await f.call("update_app_settings", update(), f.owner(2))).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+  expect(owner.snapshot().every(row => row.revision === 0n)).toBe(true);
+  expect(hold).not.toHaveBeenCalled();
+  const saved = update();
+  for (const replayed of [false, true]) {
+    expect(await f.call("update_app_settings", saved, f.owner(3))).toMatchObject({
+      ok: true, data: { value: { ...saved.patch, claudeCodeProviderId: "two" }, replayed,
+        ...(!replayed && { liveProjection: "deferred", runtime: { codexRestartDeferred: true } }) }
+    });
+  }
+  expect(f.approve.mock.calls.at(-1)?.[0].summary).toContain('"claudeCodeProviderId":"two"');
+  expect(hold.mock.calls).toEqual([["codex"]]);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(owner.resolve(claudeCode.id, "one")).toBe("shared");
+  expect(owner.resolve(claudeCode.id, "unknown")).toBeUndefined();
+  expect(await f.call("update_app_settings", { ...request(), patch: { claudeCode: null } }, f.owner(4))).toMatchObject({
+    ok: true, data: { value: { claudeCode: null, claudeCodeProviderId: null, codexSmartSubagentRouting: true } }
+  });
+  expect(hold).toHaveBeenCalledTimes(1);
+  refresh.mockImplementationOnce(async () => { runtime.restartPending = false; });
+  expect(await f.call("reset_app_settings", request(), f.owner(5))).toMatchObject({
+    ok: true, data: { value: { claudeCode: null, claudeCodeProviderId: null, codexSmartSubagentRouting: false },
+      overrides: {}, liveProjection: "applied", runtime: { codexRestartDeferred: false } }
+  });
+  expect(owner.snapshot().find(row => row.backendId === "codex")?.smartRoutingCustomized).toBe(false);
+  expect(hold).toHaveBeenCalledTimes(2);
+});
 
 it("reviews the active memory switches together, suppresses conflicting native edits and never resets entries or unlisted Backends", async () => {
   const f = await settingsFixture(), section = "memory";
