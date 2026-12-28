@@ -217,9 +217,28 @@ describe("PrMergedAutoSync", () => {
     expect(events[0]?.result).toEqual({ status: "skipped", reason: "busy" });
     expect(await git(repo.local, "rev-parse", "HEAD")).toBe(initialHead);
 
-    // Once task is idle and a fresh open -> merged transition occurs after cooldown, base repo fast-forwards!
-    autoSync.reset();
+    // An unavailable activity read is not evidence that the checkout is idle.
+    // Retry from new transitions so a leaked Git lock also fails the test.
     sessionBusy = false;
+    for (const failure of ["hasActiveSessionBackgroundTasks", "listActiveSessionBackgroundTaskEvents"] as const) {
+      autoSync.reset();
+      prState = "open";
+      now += 25 * 60 * 60_000;
+      await runtime.refreshSession("session-1");
+      const unavailable = vi.spyOn(store, failure).mockImplementationOnce(() => { throw new Error("unavailable"); });
+      try {
+        prState = "merged";
+        now += 120_000;
+        await runtime.refreshSession("session-1");
+        await autoSync.whenIdle();
+        expect(unavailable).toHaveBeenCalledWith("session-1");
+        expect(events.at(-1)?.result).toEqual({ status: "skipped", reason: "error" });
+        expect(await git(repo.local, "rev-parse", "HEAD")).toBe(initialHead);
+      } finally { unavailable.mockRestore(); }
+    }
+
+    // Once the task is verifiably idle a fresh transition can fast-forward.
+    autoSync.reset();
     prState = "open";
     now += 25 * 60 * 60_000;
     await runtime.refreshSession("session-1");
@@ -229,8 +248,8 @@ describe("PrMergedAutoSync", () => {
     now += 120_000;
     await runtime.refreshSession("session-1");
     await autoSync.whenIdle();
-    expect(events).toHaveLength(2);
-    expect(events[1]?.result).toEqual({ status: "updated", branch: "main", updated: 1 });
+    expect(events).toHaveLength(4);
+    expect(events[3]?.result).toEqual({ status: "updated", branch: "main", updated: 1 });
     expect(await git(repo.local, "rev-parse", "HEAD")).toBe(mergedHead);
   });
 });

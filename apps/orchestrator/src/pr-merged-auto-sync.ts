@@ -154,26 +154,22 @@ export interface StorePrMergedAutoSyncOptions {
 export function createStorePrMergedAutoSync(options: StorePrMergedAutoSyncOptions): PrMergedAutoSync {
   const { store } = options;
   const hasRunningTaskInCheckout = async (checkoutPath: string): Promise<boolean> => {
-    const checkout = await comparableRealPath(checkoutPath);
-    if (!checkout) return false;
+    // Failure to establish the checkout's activity must stop this automatic
+    // update. The caller records a skipped/error result and releases the lock.
+    const checkout = normalizeComparablePath(await realpath(checkoutPath));
     const prefix = checkout.endsWith(sep) ? checkout : `${checkout}${sep}`;
-    let sessions: readonly StoredSession[];
-    try {
-      sessions = store.listSessions();
-    } catch {
-      return false;
-    }
-    for (const session of sessions) {
+    for (const session of store.listSessions()) {
       const descriptor = session.descriptor;
       if (descriptor.deletedAt !== undefined || descriptor.archived) continue;
       if (descriptor.remoteWorkspace !== undefined || descriptor.worktree?.remote !== undefined) continue;
       const running = options.isSessionActive?.(descriptor.id) === true
-        || safeHasActiveBackgroundWork(store, descriptor.id);
+        || store.hasActiveSessionBackgroundTasks(descriptor.id)
+        || store.listActiveSessionBackgroundTaskEvents(descriptor.id).length > 0;
       if (!running) continue;
       const workingDir = resolveLocalSessionWorkingDir(store, descriptor);
       if (!workingDir) continue;
-      const normalized = await comparableRealPath(workingDir);
-      if (normalized && (normalized === checkout || normalized.startsWith(prefix))) {
+      const normalized = normalizeComparablePath(await realpath(workingDir));
+      if (normalized === checkout || normalized.startsWith(prefix)) {
         return true;
       }
     }
@@ -252,29 +248,18 @@ function sessionReferencesPullRequest(
   }
 }
 
-function safeHasActiveBackgroundWork(store: OperationalStore, sessionId: string): boolean {
-  try {
-    return store.hasActiveSessionBackgroundTasks(sessionId)
-      || store.listActiveSessionBackgroundTaskEvents(sessionId).length > 0;
-  } catch {
-    return false;
-  }
-}
-
 function resolveLocalSessionWorkingDir(
   store: OperationalStore,
   descriptor: StoredSession["descriptor"]
 ): string | undefined {
   if (descriptor.worktree !== undefined && descriptor.worktree.remote === undefined && descriptor.worktree.state === "active") {
-    return isAbsolute(descriptor.worktree.path) ? descriptor.worktree.path : undefined;
+    if (!isAbsolute(descriptor.worktree.path)) throw new Error("Cannot verify the active worktree.");
+    return descriptor.worktree.path;
   }
-  try {
-    const target = store.getTarget(descriptor.targetId).descriptor;
-    if (target.remoteWorkspace !== undefined || !isAbsolute(target.workspaceRoot)) return undefined;
-    return target.workspaceRoot;
-  } catch {
-    return undefined;
-  }
+  const target = store.getTarget(descriptor.targetId).descriptor;
+  if (target.remoteWorkspace !== undefined) return undefined;
+  if (!isAbsolute(target.workspaceRoot)) throw new Error("Cannot verify the active workspace.");
+  return target.workspaceRoot;
 }
 
 async function isExistingDirectory(candidate: string): Promise<boolean> {
