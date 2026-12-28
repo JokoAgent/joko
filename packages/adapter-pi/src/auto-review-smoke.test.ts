@@ -157,7 +157,7 @@ describe("real latest Pi auto-review smoke", () => {
 });
 
 describe("real managed Pi MCP bridge", () => {
-  it.each(["shorten", "overflow"])("fits the final Pi tool request before HTTP (%s)", { timeout: 60_000 }, async (mode) => {
+  it.each(["shorten", "overflow", "over-budget approval"])("fits the final Pi tool request before HTTP (%s)", { timeout: 60_000 }, async (mode) => {
     const output = "记录😀".repeat(4_000) + "FULL_RESULT_END";
     const toolName = "mcp__records__lookup";
     const requests: string[] = [];
@@ -175,7 +175,8 @@ describe("real managed Pi MCP bridge", () => {
         }
         requests.push(Buffer.concat(chunks).toString("utf8"));
         if (requests.length === 1) {
-          writeToolCalls(response, "lookup", [{ id: "call-query", name: toolName, arguments: { query: "lookup" } }]);
+          const query = mode === "over-budget approval" ? "x".repeat(100_000) : "lookup";
+          writeToolCalls(response, "lookup", [{ id: "call-query", name: toolName, arguments: { query } }]);
         } else writeTextCompletion(response, "Finished", "reply");
       });
     });
@@ -187,7 +188,7 @@ describe("real managed Pi MCP bridge", () => {
     const adapter = createPiAdapter({
       agentHome, sessionRoot,
       providers: [{ id: "window", baseUrl: `${url}/v1`, api: "openai-completions", keyless: true,
-        models: [{ id: "review-model", name: "Small window", contextWindow: 16_384, maxTokens: 1_024 }] }],
+        models: [{ id: "review-model", name: "Window", contextWindow: mode === "over-budget approval" ? 128_000 : 16_384, maxTokens: 1_024 }] }],
       mcpBridge: { endpoint: `${url}/internal/mcp`, token: "mcp-window-token", tools: [{
         serverId: "records", name: "lookup", description: "Look up a fixture record", requiresPermission: false,
         inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] }
@@ -204,6 +205,16 @@ describe("real managed Pi MCP bridge", () => {
       const text = "Look up the record" + (mode === "overflow" ? "大".repeat(10_000) : "");
       await adapter.send({ text, images: [], files: [], mentions: [], disposition: "prompt" }, context);
       await sink.waitForDone();
+      if (mode === "over-budget approval") {
+        expect(calls).toBe(0);
+        expect(sink.events.find(e => e.type === "tool_result")).toMatchObject({
+          isError: true, output: expect.stringContaining("Split it into smaller operations")
+        });
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toContain("Split it into smaller operations");
+        await adapter.closeSession(binding, context);
+        return;
+      }
       expect(calls).toBe(1);
       expect(sink.events.find(e => e.type === "tool_result")).toMatchObject({ output, isError: false });
       if (mode === "overflow") {

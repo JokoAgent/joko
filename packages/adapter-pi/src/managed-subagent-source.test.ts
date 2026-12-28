@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { MAXIMUM_POLICY_DECISION_TITLE_BYTES, POLICY_DECISION_REQUEST_PREFIX } from "./policy-decision-bridge.js";
 
 import {
   MANAGED_SUBAGENT_ACTIVITY_MARKER,
@@ -178,7 +179,7 @@ describe("managed Pi subagent extension", () => {
     expect(JSON.parse(gated[0]!)).toEqual({ type: "extension_ui_response", id: "gate-one", value: "admitted" });
 
     const policyWrites: string[] = [];
-    const policyTitle = `joko:policy-decision/v1/${"a".repeat(8_000)}`;
+    const policyTitle = POLICY_DECISION_REQUEST_PREFIX + "a".repeat(128 * 1024 - POLICY_DECISION_REQUEST_PREFIX.length);
     let receivedPolicyTitle = "";
     helpers.handleChildApproval(approvalController(policyWrites), {
       type: "extension_ui_request",
@@ -188,8 +189,15 @@ describe("managed Pi subagent extension", () => {
       placeholder: ""
     }, { ui: { input: async (title: string) => { receivedPolicyTitle = title; return "deny"; } } });
     await waitForWrites(policyWrites, 1);
+    expect(receivedPolicyTitle.length).toBe(policyTitle.length);
     expect(receivedPolicyTitle).toBe(policyTitle);
     expect(JSON.parse(policyWrites[0]!)).toEqual({ type: "extension_ui_response", id: "policy-one", value: "deny" });
+    const rejected: string[] = [];
+    helpers.handleChildApproval(approvalController(rejected), {
+      type: "extension_ui_request", id: "policy-large", method: "input", title: policyTitle + "a"
+    }, { ui: { input: async () => "allow" } });
+    await waitForWrites(rejected, 1);
+    expect(JSON.parse(rejected[0]!)).toEqual({ type: "extension_ui_response", id: "policy-large", cancelled: true });
   });
 
   it("strictly normalizes built-in and inline custom read-only roles", () => {
@@ -786,7 +794,8 @@ function foregroundApprovalHelpers(): {
   const body = [
     'function redact(value) { return typeof value === "string" ? value : String(value || ""); }',
     'function clampText(value, maximum) { const text = redact(value).trim(); return text.length <= maximum ? text : text.slice(0, maximum - 1) + "…"; }',
-    "const MAX_POLICY_DECISION_TITLE_CHARS = 9 * 1024;",
+    `const MAX_POLICY_DECISION_TITLE_BYTES = ${MAXIMUM_POLICY_DECISION_TITLE_BYTES};`,
+    `const POLICY_DECISION_REQUEST_PREFIX = ${JSON.stringify(POLICY_DECISION_REQUEST_PREFIX)};`,
     MANAGED_SUBAGENT_SOURCE.slice(start, end),
     "return { handleChildApproval };"
   ].join("\n\n");

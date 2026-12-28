@@ -599,7 +599,7 @@ async function orderedPolicyDecision(
   control: Control,
   observation: PolicyObservation,
   toolCall: { toolName: string; input: unknown },
-): Promise<PolicyDecisionReply> {
+): Promise<PolicyDecisionReply | "too_large"> {
   const stale: PolicyDecisionReply = { decision: "stale", ownerUserInstructions: [] };
   if (!ctx.hasUI) return stale;
   const encoded = Buffer.from(JSON.stringify({
@@ -608,7 +608,7 @@ async function orderedPolicyDecision(
     toolCall,
     ...observation,
   }), "utf8").toString("base64url");
-  if (encoded.length > MAX_POLICY_DECISION_ENVELOPE_CHARACTERS) return stale;
+  if (encoded.length > MAX_POLICY_DECISION_ENVELOPE_CHARACTERS) return "too_large";
   const response = await ctx.ui.input(POLICY_DECISION_REQUEST_PREFIX + encoded, "");
   const decisions = ["allow", "deny", "ask", "default", "stale", "delegated_allow"];
   if (decisions.includes(response)) return { decision: response, ownerUserInstructions: [] };
@@ -1162,6 +1162,7 @@ ${PROJECT_SNAPSHOT_REGISTRATION}
     }
     const reviewInput = (event.toolName === "write" || event.toolName === "edit") ? { path: toolPath(event.input) } : event.input;
     const ordered = await orderedPolicyDecision(ctx, control, policyObservation(event.toolName, event.input, risk), { toolName: event.toolName, input: reviewInput });
+    if (ordered === "too_large") return { block: true, reason: "The tool request is too large to review. Split it into smaller operations." };
     const orderedDecision = ordered.decision;
     try {
       assertPolicyUnchanged(control);

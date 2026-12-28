@@ -411,8 +411,7 @@ export class ManagedSubagentObserver {
       this.#context.sessionId,
       launchGeneration,
       projection.latest.runId,
-      pending.childId,
-      pending.id
+      pending
     );
     const extensionEvent = { type: "extension_ui_request", id: pending.id, method: pending.method,
       title: pending.title, placeholder: pending.placeholder ?? "" } as const;
@@ -428,7 +427,7 @@ export class ManagedSubagentObserver {
     if (retained !== undefined && retained.runId === projection.latest.runId
         && retained.childId === pending.childId && retained.approvalId === pending.id
         && retained.interactionId === interactionId && policyIsCurrent()
-        && (requestedPolicy === undefined || requestedPolicy.policyGeneration === policyGeneration)) {
+        && (pending.method === "confirm" || requestedPolicy?.policyGeneration === policyGeneration)) {
       await this.#writeApprovalControl(projection, pending, retained);
       return;
     }
@@ -1969,16 +1968,21 @@ function approvalInteractionId(
   sessionId: string,
   launchGeneration: number,
   runId: string,
-  childId: string,
-  approvalId: string
+  pending: PendingApproval
 ): string {
-  const digest = createHash("sha256").update([
+  // A replay must match the request that was actually reviewed, even if a
+  // child reuses an interaction id. Never persist its private title as a key.
+  const digest = createHash("sha256").update(JSON.stringify([
     sessionId,
-    String(launchGeneration),
+    launchGeneration,
     runId,
-    childId,
-    approvalId
-  ].join("\u0000")).digest("hex");
+    pending.childId,
+    pending.id,
+    pending.method,
+    pending.title,
+    pending.message,
+    pending.placeholder
+  ])).digest("hex");
   return `pi:subagent-approval:${digest}`;
 }
 

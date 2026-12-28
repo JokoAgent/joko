@@ -24,7 +24,7 @@ import {
   MANAGED_SUBAGENT_RUNNER_FILE_NAME,
   MANAGED_SUBAGENT_RUNNER_SOURCE
 } from "./managed-subagent-runner-source.js";
-import { encodePolicyDecisionRequest } from "./policy-decision-bridge.js";
+import { encodePolicyDecisionRequest, MAXIMUM_POLICY_DECISION_TITLE_BYTES, POLICY_DECISION_REQUEST_PREFIX } from "./policy-decision-bridge.js";
 import { mkdtemp } from "./test-paths.js";
 
 const execFileAsync = promisify(execFile);
@@ -918,12 +918,22 @@ describe("managed detached subagent runner", () => {
     expect(result.result).not.toContain("done");
   });
 
+  it("cancels a private policy envelope that cannot fit without truncation", { timeout: 20_000 }, async () => {
+    const title = POLICY_DECISION_REQUEST_PREFIX + "a".repeat(MAXIMUM_POLICY_DECISION_TITLE_BYTES - POLICY_DECISION_REQUEST_PREFIX.length + 1);
+    const fixture = await createRunnerFixture({ settleDelayMs: 200, requestApproval: title });
+    await runFixtureRunner(fixture);
+    const result = JSON.parse(await readFile(join(fixture.runDirectory, "result.json"), "utf8"));
+    expect(result.result).toContain("denied");
+    const transcript = await readFile(join(fixture.runDirectory, "transcript.jsonl"), "utf8");
+    expect(transcript).not.toContain("joko.subagent.approval_requested");
+  });
+
   it("forwards the whole private policy reply through the runner mailbox", { timeout: 20_000 }, async () => {
     const title = encodePolicyDecisionRequest({ policyGeneration: 7,
       observation: { subjectKind: "command", risk: "medium", toolName: "bash" },
-      toolCall: { toolName: "bash", input: { command: `printf '%s' '${"x".repeat(1_000)}'` } }
+      toolCall: { toolName: "bash", input: { command: `printf '%s' '${"中文😀".repeat(7_500)}'` } }
     });
-    expect(Buffer.byteLength(title)).toBeGreaterThan(1024);
+    expect(Buffer.byteLength(title)).toBeGreaterThan(96 * 1024);
     const fixture = await createRunnerFixture({ settleDelayMs: 10_000, requestApproval: title });
     const finished = runFixtureRunner(fixture);
     void finished.catch(() => undefined);

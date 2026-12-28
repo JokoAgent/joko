@@ -1,4 +1,5 @@
 import { NATIVE_SUBAGENT_DEFAULT } from "./managed-subagent-route.js";
+import { MAXIMUM_POLICY_DECISION_TITLE_BYTES, POLICY_DECISION_REQUEST_PREFIX } from "./policy-decision-bridge.js";
 import { PI_CHILD_WINDOW_ERROR, PI_REQUEST_WINDOW_STATUS } from "./tool-request-window.js";
 
 export const MANAGED_SUBAGENT_FILE_NAME = "joko-managed-subagent.ts";
@@ -76,7 +77,8 @@ const RUNNER_FILE_NAME = "joko-managed-subagent-runner.cjs";
 const RUN_FORMAT = 1;
 const MAX_DURABLE_JSON_BYTES = 512 * 1024;
 const MAX_TRANSCRIPT_BYTES = 50 * 1024 * 1024 + 4096;
-const MAX_POLICY_DECISION_TITLE_CHARS = 9 * 1024;
+const MAX_POLICY_DECISION_TITLE_BYTES = ${MAXIMUM_POLICY_DECISION_TITLE_BYTES};
+const POLICY_DECISION_REQUEST_PREFIX = ${JSON.stringify(POLICY_DECISION_REQUEST_PREFIX)};
 const DURABLE_OBSERVER_INTERVAL_MS = 250;
 const DURABLE_HEARTBEAT_STALE_MS = 10000;
 const DURABLE_CONTROL_TIMEOUT_MS = 15000;
@@ -2221,12 +2223,11 @@ function approvalEnvelope(event) {
   const method = typeof event.method === "string" ? event.method : "";
   if (!id || id.length > 512 || /[\u0000-\u001f\u007f]/u.test(id)) return undefined;
   const rawTitle = typeof event.title === "string" ? event.title : "";
-  const title = clampText(
-    rawTitle,
-    method === "input" && rawTitle.startsWith("joko:policy-decision/v1/")
-      ? MAX_POLICY_DECISION_TITLE_CHARS
-      : 1024
-  );
+  const policy = method === "input" && rawTitle.startsWith(POLICY_DECISION_REQUEST_PREFIX);
+  if (Buffer.byteLength(rawTitle) > (policy ? MAX_POLICY_DECISION_TITLE_BYTES : 1024) || redact(rawTitle) !== rawTitle) {
+    return { id: id, method: method, unsupported: true };
+  }
+  const title = rawTitle;
   if (method === "confirm" && title.startsWith("joko:permission:")) {
     return {
       id: id,
@@ -2235,7 +2236,7 @@ function approvalEnvelope(event) {
       message: clampText(typeof event.message === "string" ? event.message : "", 8192)
     };
   }
-  if (method === "input" && (title.startsWith("joko:command-gate/v1/") || title.startsWith("joko:policy-decision/v1/"))) {
+  if (method === "input" && (title.startsWith("joko:command-gate/v1/") || policy)) {
     return {
       id: id,
       method: method,

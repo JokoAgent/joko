@@ -955,6 +955,15 @@ describe("managed Subagent public observation", () => {
       expect(readOwnerUserInstructions).toHaveBeenCalledTimes(1);
       expect(await readFile(controlPath, "utf8")).toBe(first);
       expect(JSON.stringify(events)).not.toContain("主人😀");
+      const statusPath = join(root, managedSubagentSessionKey(sessionId), physical.runId, "status.json");
+      const status = JSON.parse(await readFile(statusPath, "utf8"));
+      status.pendingApproval.title += "!";
+      await writeFile(statusPath, JSON.stringify(status));
+      await restarted.refresh();
+      const invalid = JSON.parse(await readFile(controlPath, "utf8"));
+      expect(invalid.cancelled).toBe(true);
+      expect(invalid).not.toHaveProperty("value");
+      expect(invalid.requestId).not.toBe(JSON.parse(first).requestId);
     } finally {
       observer.stop();
       restarted.stop();

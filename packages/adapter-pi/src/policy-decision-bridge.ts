@@ -3,8 +3,10 @@ import { Buffer } from "node:buffer";
 import type { PolicyObservation, PolicyRuleEffect } from "@joko/core";
 
 export const POLICY_DECISION_REQUEST_PREFIX = "joko:policy-decision/v1/";
-export const MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS = 8 * 1024;
-export const MAXIMUM_POLICY_DECISION_TITLE_BYTES = POLICY_DECISION_REQUEST_PREFIX.length + MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS;
+// Four parallel children share a 512 KiB approval budget. The title is an
+// ASCII prefix plus base64url, so its byte and character counts are identical.
+export const MAXIMUM_POLICY_DECISION_TITLE_BYTES = 128 * 1024;
+export const MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS = MAXIMUM_POLICY_DECISION_TITLE_BYTES - POLICY_DECISION_REQUEST_PREFIX.length;
 export const MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS = 128 * 1024;
 export const MAXIMUM_POLICY_WORKSPACE_RELATIVE_PATH_CHARACTERS = 4_096;
 export const MAXIMUM_POLICY_IDENTIFIER_CHARACTERS = 256;

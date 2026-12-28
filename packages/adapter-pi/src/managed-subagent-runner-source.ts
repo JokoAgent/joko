@@ -973,13 +973,11 @@ async function main() {
     const id = typeof event.id === "string" ? event.id : "";
     const method = typeof event.method === "string" ? event.method : "";
     if (!id || id.length > 512 || /[\u0000-\u001f\u007f]/u.test(id)) return undefined;
-    const rawTitle = redact(typeof event.title === "string" ? event.title : "");
-    const title = truncateUtf8(
-      rawTitle,
-      method === "input" && rawTitle.startsWith(POLICY_DECISION_REQUEST_PREFIX)
-        ? MAX_POLICY_DECISION_TITLE_BYTES
-        : 1024
-    );
+    const title = typeof event.title === "string" ? event.title : "";
+    const policy = method === "input" && title.startsWith(POLICY_DECISION_REQUEST_PREFIX);
+    if (Buffer.byteLength(title) > (policy ? MAX_POLICY_DECISION_TITLE_BYTES : 1024) || redact(title) !== title) {
+      return { id: id, method: method, unsupported: true };
+    }
     if (method === "confirm" && title.startsWith("joko:permission:")) {
       return {
         id: id,
@@ -990,7 +988,7 @@ async function main() {
         requestedAt: Date.now()
       };
     }
-    if (method === "input" && (title.startsWith(COMMAND_GATE_REQUEST_PREFIX) || title.startsWith(POLICY_DECISION_REQUEST_PREFIX))) {
+    if (method === "input" && (title.startsWith(COMMAND_GATE_REQUEST_PREFIX) || policy)) {
       return {
         id: id,
         childId: config.childId,
