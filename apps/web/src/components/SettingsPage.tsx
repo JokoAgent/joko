@@ -26,6 +26,8 @@ import {
   CircleCheck,
   CirclePlus,
   Database,
+  ChartColumn,
+  FolderOpen,
   Eye,
   EyeOff,
   FileInput,
@@ -59,6 +61,8 @@ import {
 } from "lucide-react";
 import { routeFromHash, type AppController, type AppRoute } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES, LINK_OPEN_DEFAULTS, type LinkOpenKind, type LinkOpenPreference } from "../local-state.js";
+import { homeUsageDashboardEnabled } from "../usage-dashboard-preferences.js";
+import { showIgnoredDirectories } from "../ignored-directory-preference.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
 import { translate } from "../i18n.js";
 import { clampCodeSize, clampUiSize } from "../appearance-settings.js";
@@ -4029,6 +4033,8 @@ export function PersonalizationSettings({ controller, snapshot, runAction, onSuc
         </div>
         <div className="personalization-card personalization-tips-card">
           <PromptRecommendationCell controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
+          <DisplayPreferenceRow field="homeUsageDashboard" controller={controller} runAction={runAction} t={t} />
+          <DisplayPreferenceRow field="showIgnoredDirectories" controller={controller} runAction={runAction} t={t} />
           <SilentEncryptedRetryCell controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
           <SessionRuntimeFallbackCell controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
           <div className="personalization-tip-row">
@@ -4062,6 +4068,46 @@ export function PersonalizationSettings({ controller, snapshot, runAction, onSuc
       </section>
     </div>
   );
+}
+
+function DisplayPreferenceRow({ field, controller, runAction, t }: {
+  readonly field: "showIgnoredDirectories" | "homeUsageDashboard";
+  readonly controller: AppController;
+  readonly runAction: RunAction;
+  readonly t: Translator;
+}): JSX.Element {
+  const [pending, setPending] = useState(false);
+  const { activeProfile, preferences } = controller.state;
+  const dashboard = field === "homeUsageDashboard";
+  const ownerId = modelPreferenceOwnerId(activeProfile?.serverId);
+  const enabled = dashboard ? homeUsageDashboardEnabled(preferences.homeUsageDashboardByOwner, ownerId)
+    : showIgnoredDirectories(preferences.showIgnoredDirectories);
+  const disabled = pending || dashboard && !ownerId;
+  const save = (next: boolean) => {
+    if (disabled) return;
+    setPending(true);
+    runAction(`display:${field}:${next}`, async () => {
+      try {
+        if (dashboard) await controller.setHomeUsageDashboard(next);
+        else await controller.setShowIgnoredDirectories(next);
+      } finally { setPending(false); }
+    });
+  };
+  const Icon = dashboard ? ChartColumn : FolderOpen;
+  const label = t(`settings.${field}.label`);
+  return <div className="personalization-tip-row" aria-busy={pending}>
+    <div className="personalization-tip-row__content">
+      <span className="personalization-tip-row__icon"><Icon aria-hidden="true" /></span>
+      <span className="personalization-tip-row__copy">
+        <strong>{label}</strong>
+        <span>{t(`settings.${field}.description`)}</span>
+      </span>
+    </div>
+    <div className="personalization-row-actions">
+      <DefaultOverrideControls customized={enabled !== dashboard} disabled={disabled} t={t} onReset={() => save(dashboard)} />
+      <SwitchControl checked={enabled} disabled={disabled} aria-label={label} onChange={event => save(event.target.checked)} />
+    </div>
+  </div>;
 }
 
 function LinkOpenSettingRow({ kind, controller, runAction, t }: {

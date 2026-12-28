@@ -14,7 +14,8 @@ export const rendererPatches = {
   preferences: z.strictObject({
     theme: z.enum(["system", "light", "dark"]), language: z.enum(["system", "en", "zh-CN"]), notifications: z.boolean(),
     sendShortcut: z.enum(["enter", "smart", "modifier-enter"]), followUpBehavior: z.enum(["queue", "steer"]),
-    webLinks: links, localLinks: links, streamFade: z.enum(["on", "off"]), messageNavigation: z.boolean()
+    webLinks: links, localLinks: links, streamFade: z.enum(["on", "off"]), messageNavigation: z.boolean(),
+    showIgnoredDirectories: z.boolean(), homeUsageDashboard: z.boolean()
   }).partial(),
   appearance: z.strictObject({
     uiFamily: family, codeFamily: family, terminalFamily: family, uiSize: z.int().min(12).max(24),
@@ -54,6 +55,9 @@ export async function changeRenderer(services: Services, owner: Owner, operation
     const { value, defaults, revision } = client.snapshot;
     if (revision !== change.expectedRevision) throw new SessionHelperError("PRECONDITION_FAILED", "Read the current application settings first.");
     const reset = !change.patch;
+    if (change.patch && Object.keys(change.patch).some(key => !Object.hasOwn(value, key))) {
+      throw new SessionHelperError("PRECONDITION_FAILED", "This setting is unavailable in the original application window.");
+    }
     let proposed;
     try {
       proposed = rendererValue(section, reset ? defaults : { ...value, ...change.patch });

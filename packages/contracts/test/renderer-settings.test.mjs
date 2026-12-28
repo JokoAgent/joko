@@ -20,6 +20,15 @@ test("renderer settings carry selected application fields, present false and an 
   const appearance = { uiSize: 14, codeSize: 12, windowZoom: 1.1, uiFamily: "", codeFamily: "Mono", terminalFamily: "", terminalSize: null };
   const preferences = { theme: "system", language: "zh-CN", notifications: false, sendShortcut: "enter", followUpBehavior: "steer",
     webLinks: "sidebar", localLinks: "external", streamFade: "off", messageNavigation: false };
+  for (const extra of [{ showIgnoredDirectories: false }, { showIgnoredDirectories: true, homeUsageDashboard: false }]) {
+    const state = { revision: "initial", value: { ...preferences, ...extra }, defaults: { ...preferences, ...extra } };
+    const wire = fromBinary(RendererSettingsStateSchema, toBinary(RendererSettingsStateSchema, rendererStateWire("preferences", state)));
+    assert.deepEqual(rendererStateFromWire("preferences", wire), state);
+    wire.defaults.section.value.showIgnoredDirectories = undefined;
+    assert.throws(() => rendererStateFromWire("preferences", wire));
+  }
+  assert.throws(() => rendererValue("preferences", { ...preferences, homeUsageDashboard: undefined }));
+  assert.throws(() => rendererValue("preferences", { ...preferences, homeUsageDashboard: "false" }));
   for (const [section, value] of Object.entries({ preferences, appearance })) {
     const state = { revision: "initial", value, defaults: value };
     const wire = fromBinary(RendererSettingsStateSchema, toBinary(RendererSettingsStateSchema, rendererStateWire(section, state)));

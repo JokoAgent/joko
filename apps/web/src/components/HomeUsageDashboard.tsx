@@ -11,7 +11,7 @@ import type {
   UsageHistorySummaryView,
   UsageHistoryView
 } from "../model.js";
-import { readUsageDashboardPreference, setUsageDashboardCollapsed } from "../usage-dashboard-preferences.js";
+import { homeUsageDashboardEnabled, readUsageDashboardPreference, setUsageDashboardCollapsed } from "../usage-dashboard-preferences.js";
 import type { Translator } from "./types.js";
 import { IconButton, cx } from "./ui.js";
 
@@ -32,7 +32,7 @@ export function HomeUsageDashboard({ controller, ownerId, locale, t }: {
   const [error, setError] = useState<string>();
   const [refreshSequence, setRefreshSequence] = useState(0);
   const requestGeneration = useRef(0);
-  const enabled = ownerPreference.enabled;
+  const enabled = homeUsageDashboardEnabled(controller.state.preferences.homeUsageDashboardByOwner, ownerId);
 
   useEffect(() => {
     const next = readUsageDashboardPreference(ownerId);

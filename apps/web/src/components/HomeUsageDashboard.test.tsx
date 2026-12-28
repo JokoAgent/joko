@@ -25,13 +25,32 @@ afterEach(async () => {
 });
 
 describe("home usage dashboard", () => {
+  it("aborts pending history when the reviewed owner hides the dashboard and does not hide it for another computer", async () => {
+    const getUsageHistory = vi.fn(async (_days, _backend, _provider, _signal: AbortSignal) => history());
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const render = (ownerId: string, enabled: boolean) => act(async () => {
+      const controller = { state: { preferences: { homeUsageDashboardByOwner: { first: enabled } } }, getUsageHistory } as unknown as AppController;
+      root.render(<HomeUsageDashboard controller={controller} ownerId={ownerId} locale="en" t={(key, values) => translate("en", key, values)} />);
+    });
+    await render("first", true);
+    expect(getUsageHistory).toHaveBeenCalledOnce();
+    await render("first", false);
+    expect(getUsageHistory.mock.calls[0]![3].aborted).toBe(true);
+    expect(document.querySelector(".home-usage-dashboard")).toBeNull();
+    expect(getUsageHistory).toHaveBeenCalledOnce();
+    await render("second", false);
+    expect(getUsageHistory).toHaveBeenCalledTimes(2);
+    expect(document.querySelector(".home-usage-dashboard")).not.toBeNull();
+  });
+
   it("renders the complete stable history surface and aborts refresh while collapsed", async () => {
     const signals: AbortSignal[] = [];
     const getUsageHistory = vi.fn(async (_days, _backend, _provider, signal?: AbortSignal) => {
       if (signal !== undefined) signals.push(signal);
       return history();
     });
-    const controller = { getUsageHistory } as unknown as AppController;
+    const controller = { state: { preferences: { homeUsageDashboardByOwner: {} } }, getUsageHistory } as unknown as AppController;
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -69,7 +88,7 @@ describe("home usage dashboard", () => {
         costComplete: true
       }
     };
-    const controller = { getUsageHistory: vi.fn(async () => unknown) } as unknown as AppController;
+    const controller = { state: { preferences: { homeUsageDashboardByOwner: {} } }, getUsageHistory: vi.fn(async () => unknown) } as unknown as AppController;
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);

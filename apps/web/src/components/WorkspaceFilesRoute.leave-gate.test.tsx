@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 import type { AppController } from "../controller.js";
 import { deferred } from "../deferred.test-support.js";
+import { mirrorIgnoredDirectories } from "../ignored-directory-preference.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type TargetView, type WorkspaceView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
@@ -545,6 +546,7 @@ function controller(): AppController {
       extensionNotifications: []
     },
     navigate: vi.fn(),
+    setShowIgnoredDirectories: async (enabled: boolean) => mirrorIgnoredDirectories(enabled),
     probeRuntimeActivity: vi.fn(async () => false)
   } as unknown as AppController;
 }

@@ -14,6 +14,8 @@ export interface RendererPreferences {
   localLinks: "external" | "sidebar";
   streamFade: "on" | "off";
   messageNavigation: boolean;
+  showIgnoredDirectories?: boolean;
+  homeUsageDashboard?: boolean;
 }
 export interface RendererAppearance {
   uiFamily: string;
@@ -35,8 +37,14 @@ const invalid = () => new TypeError("Invalid application setting.");
 const preferences = {
   theme: ["system", "light", "dark"], language: ["system", "en", "zh-CN"], notifications: [true, false],
   sendShortcut: ["enter", "smart", "modifier-enter"], followUpBehavior: ["queue", "steer"], webLinks: ["external", "sidebar"],
-  localLinks: ["external", "sidebar"], streamFade: ["on", "off"], messageNavigation: [true, false]
+  localLinks: ["external", "sidebar"], streamFade: ["on", "off"], messageNavigation: [true, false],
+  showIgnoredDirectories: [true, false], homeUsageDashboard: [true, false]
 } satisfies Record<keyof RendererPreferences, readonly unknown[]>;
+
+function preferenceFields(raw: Record<string, unknown>, wire = false) {
+  return Object.keys(preferences).filter(key => key !== "showIgnoredDirectories" && key !== "homeUsageDashboard"
+    || (wire ? raw[key] !== undefined : Object.hasOwn(raw, key)));
+}
 
 export function rendererSectionWire(section: RendererSection) {
   return section === "preferences" ? RendererSettingsSection.PREFERENCES : RendererSettingsSection.APPEARANCE;
@@ -51,7 +59,7 @@ export function rendererSectionName(section: RendererSettingsSection): RendererS
  * the approval shown to the user and its one-use check in the owning window. */
 export function rendererValue(section: RendererSection, raw: unknown): RendererValue {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
-  const values = raw as Record<string, unknown>, fields = section === "appearance" ? desktopAppearanceFields : Object.keys(preferences);
+  const values = raw as Record<string, unknown>, fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(values);
   if (Object.keys(values).length !== fields.length) throw invalid();
   const result = {};
   for (const key of fields) {
@@ -80,7 +88,7 @@ export function rendererValueWire(section: RendererSection, values: RendererValu
 export function rendererValueFromWire(section: RendererSection, input?: RendererSettingsValue): RendererValue {
   if (!input || input.section.case !== section) throw invalid();
   const raw = input.section.value as unknown as Record<string, unknown>;
-  const fields = section === "appearance" ? desktopAppearanceFields : Object.keys(preferences);
+  const fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(raw, true);
   return rendererValue(section, Object.fromEntries(fields.map(field =>
     [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])));
 }
@@ -91,8 +99,10 @@ export function rendererStateWire(section: RendererSection, snapshot: RendererSn
 }
 export function rendererStateFromWire(section: RendererSection, input?: RendererSettingsState): RendererSnapshot {
   if (!input || input.revision !== "initial" && !isDesktopAppearanceStoreId(input.revision)) throw invalid();
-  return { revision: input.revision, value: rendererValueFromWire(section, input.current),
-    defaults: rendererValueFromWire(section, input.defaults) };
+  const value = rendererValueFromWire(section, input.current), defaults = rendererValueFromWire(section, input.defaults);
+  if (Object.keys(value).some(key => !Object.hasOwn(defaults, key))
+    || Object.keys(value).length !== Object.keys(defaults).length) throw invalid();
+  return { revision: input.revision, value, defaults };
 }
 
 export function rendererSettingsReview(section: RendererSection, current: RendererValue, requested: RendererValue, reset: boolean, zh: boolean) {

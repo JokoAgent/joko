@@ -85,6 +85,7 @@ import {
   type UiPreferencesMutation,
   personalizationPromptForOwner,
   withPersonalizationPrompt,
+  withHomeUsageDashboard,
   withWorktreePreference,
   type WorktreePreference,
   withProjectWorktreeProfile,
@@ -466,6 +467,8 @@ export interface AppController extends OperationApi {
   setComposerFollowUpBehavior(behavior: ComposerFollowUpBehavior): Promise<void>;
   setMessageSearchSort(sort: MessageSearchSortPreference): Promise<void>;
   setMessageNavRailEnabled(enabled: boolean): Promise<void>;
+  setShowIgnoredDirectories(enabled: boolean): Promise<void>;
+  setHomeUsageDashboard(enabled: boolean): Promise<void>;
   resetMessageNavRailEnabled(): Promise<void>;
   getPersonalizationPrompt(): string;
   setPersonalizationPrompt(value: string): Promise<void>;
@@ -1270,7 +1273,7 @@ export function useAppController(): AppController {
     };
     signal.addEventListener("abort", release, { once: true });
     return createRendererSettingsHandler(client, {
-      signal, local, approvals: owner.approvals,
+      signal, local, approvals: owner.approvals, ownerId: profile.serverId,
       check() {
         if (rendererOwner.current !== owner || connectionStateRef.current !== "connected"
           || gatewayRef.current !== current || gatewayGenerationRef.current !== generation || localRef.current !== local
@@ -5729,6 +5732,16 @@ export function useAppController(): AppController {
     setComposerFollowUpBehavior: (composerFollowUpBehavior) => updatePreferences({ composerFollowUpBehavior }),
     setMessageSearchSort: (messageSearchSort) => updatePreferences({ messageSearchSort }),
     setMessageNavRailEnabled: (messageNavRailEnabled) => updatePreferences({ messageNavRailEnabled }),
+    setShowIgnoredDirectories: showIgnoredDirectories => updatePreferences({ showIgnoredDirectories }),
+    setHomeUsageDashboard: enabled => {
+      const profile = state.activeProfile;
+      return mutatePreferences(current => {
+        if (!profile || profile.id !== activeProfileRef.current?.id || profile.serverId !== activeProfileRef.current.serverId) {
+          throw new Error("The current application connection changed.");
+        }
+        return { ...current, homeUsageDashboardByOwner: withHomeUsageDashboard(current.homeUsageDashboardByOwner, profile.serverId, enabled) };
+      });
+    },
     resetMessageNavRailEnabled: () => updatePreferences({ messageNavRailEnabled: true }),
     getPersonalizationPrompt: () => personalizationPromptForOwner(
       preferencesRef.current.personalizationPrompts,

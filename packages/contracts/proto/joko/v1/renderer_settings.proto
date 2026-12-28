@@ -34,6 +34,10 @@ message RendererPreferenceSettings {
   string local_links = 7;
   string stream_fade = 8;
   optional bool message_navigation = 9;
+  // Absence means this document cannot control that setting. The dashboard
+  // belongs to the paired server selected in the original document.
+  optional bool show_ignored_directories = 10;
+  optional bool home_usage_dashboard = 11;
 }
 
 message RendererAppearanceSettings {

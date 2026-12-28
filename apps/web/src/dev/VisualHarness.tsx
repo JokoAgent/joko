@@ -11,6 +11,7 @@ import {
   LINK_OPEN_DEFAULTS,
   personalizationPromptForOwner,
   withPersonalizationPrompt,
+  withHomeUsageDashboard,
   type ComposerSendShortcutPreference,
   type LinkOpenKind,
   type LinkOpenPreference
@@ -1283,6 +1284,15 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
       setMessageNavRailEnabled: async (messageNavRailEnabled: boolean): Promise<void> => {
         record(`message-nav-rail:${messageNavRailEnabled ? "on" : "off"}`);
         setState((current) => ({ ...current, preferences: { ...current.preferences, messageNavRailEnabled } }));
+      },
+      setShowIgnoredDirectories: async (showIgnoredDirectories: boolean): Promise<void> => {
+        setState(current => ({ ...current, preferences: { ...current.preferences, showIgnoredDirectories } }));
+      },
+      setHomeUsageDashboard: async (enabled: boolean): Promise<void> => {
+        const ownerId = state.activeProfile?.serverId;
+        setState(current => ({ ...current, preferences: { ...current.preferences,
+          homeUsageDashboardByOwner: withHomeUsageDashboard(current.preferences.homeUsageDashboardByOwner, ownerId, enabled)
+        } }));
       },
       resetMessageNavRailEnabled: async (): Promise<void> => {
         record("message-nav-rail:reset");

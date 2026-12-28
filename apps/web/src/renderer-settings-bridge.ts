@@ -58,6 +58,7 @@ export class RendererSettingsApprovals {
 
 interface Host {
   signal: AbortSignal;
+  ownerId?: string | undefined;
   approvals: RendererSettingsApprovals;
   local: Pick<LocalState, "readRendererSettings" | "commitRendererSettings">;
   check(): void;
@@ -91,13 +92,13 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
         const themeChanged = "theme" in requested && "theme" in expected.value && requested.theme !== expected.value.theme;
         await host.mutate(themeChanged, async () => {
           check();
-          const saved = await local.commitRendererSettings({ section, expected, check }, requested);
+          const saved = await local.commitRendererSettings({ section, expected, check, ownerId: host.ownerId }, requested);
           committed = true;
           check();
           await host.publish(saved, themeChanged);
         });
       }
-      const state = await local.readRendererSettings(section, check);
+      const state = await local.readRendererSettings(section, check, host.ownerId);
       check();
       await client.replyRendererSettings({ ...identity, result: { case: "state", value: rendererStateWire(section, state) } }, { signal });
     } catch {

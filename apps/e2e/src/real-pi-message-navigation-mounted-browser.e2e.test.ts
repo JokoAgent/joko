@@ -24,7 +24,8 @@ mountedIt("applies real Pi preferences only after each approval in the original 
         arguments: { name, args }, callId: "application-" + replies.length });
       switch (replies.length) {
         case 0: case 3: return tool("get_app_settings", { section: "preferences" });
-        case 1: case 2: return tool("update_app_settings", { section: "preferences", patch: { theme: "light", messageNavigation: false },
+        case 1: case 2: return tool("update_app_settings", { section: "preferences", patch: { theme: "light", messageNavigation: false,
+          showIgnoredDirectories: true, homeUsageDashboard: false },
           expectedRevision: replies[0]?.data?.revision });
         case 4: case 6: return tool("get_app_settings", { section: "appearance" });
         case 5: return tool("update_app_settings", { section: "appearance", patch: { uiSize: 16 },
@@ -73,10 +74,11 @@ mountedIt("applies real Pi preferences only after each approval in the original 
     await page.getByText(answer, { exact: true }).first().waitFor({ timeout: 25_000 });
     expect(replies, JSON.stringify([bridge, replies.map(r => r.errorCode ?? r.ok),
       fixture.application.rendererSettings?.available(original)])).toMatchObject([
-      { ok: true, data: { scope: "original_client", canReset: false, value: { theme: "dark" } } },
+      { ok: true, data: { scope: "original_client", canReset: false,
+        value: { theme: "dark", showIgnoredDirectories: false, homeUsageDashboard: true } } },
       { ok: false, errorCode: "PERMISSION_DENIED" },
       { ok: true, data: { approved: true, revision: replies[3]?.data?.revision } },
-      { ok: true, data: { value: { theme: "light", messageNavigation: false } } },
+      { ok: true, data: { value: { theme: "light", messageNavigation: false, showIgnoredDirectories: true, homeUsageDashboard: false } } },
       { ok: true, data: { value: { uiSize: 14 } } },
       { ok: true, data: { approved: true, revision: replies[6]?.data?.revision } },
       { ok: true, data: { value: { uiSize: 16 } } }
@@ -89,6 +91,13 @@ mountedIt("applies real Pi preferences only after each approval in the original 
     expect(bridge).toContain("sent ClaimRendererSettings");
     expect(bridge).toContain("200 ReplyRendererSettings");
     expect(bridge).not.toContain("sent WatchRendererSettings");
+    await page.evaluate(() => { location.hash = "/settings/personalization"; });
+    const controls = page.locator(".personalization-settings");
+    const files = controls.getByRole("switch", { name: "Show ignored directories", exact: true });
+    const usage = controls.getByRole("switch", { name: "Show usage on Home", exact: true });
+    await files.waitFor();
+    expect(await files.getAttribute("aria-checked")).toBe("true");
+    expect(await usage.getAttribute("aria-checked")).toBe("false");
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
 });
 

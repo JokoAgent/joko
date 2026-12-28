@@ -1,7 +1,9 @@
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PermissionDecisionKind, rendererSettingsReview, rendererValue, type RendererSnapshot } from "@joko/contracts";
-import { LocalState } from "./local-state.js";
+import { LocalState, withHomeUsageDashboard } from "./local-state.js";
+import { IGNORED_DIRECTORIES_KEY } from "./ignored-directory-preference.js";
+import { readUsageDashboardPreference, resetUsageDashboardPreferencesForTests, setUsageDashboardCollapsed, setUsageDashboardEnabled } from "./usage-dashboard-preferences.js";
 import type { InteractionView } from "./model.js";
 import { RendererSettingsApprovals } from "./renderer-settings-bridge.js";
 import { randomUuid } from "./web-crypto.js";
@@ -12,6 +14,60 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const check = () => {};
+
+it("reviews only this computer's dashboard and the device's Files choice, preserving collapse, legacy values and the other owner", async () => {
+  const data = new Map<string, string>([[IGNORED_DIRECTORIES_KEY, "true"]]);
+  vi.stubGlobal("window", { localStorage: { getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value) } });
+  resetUsageDashboardPreferencesForTests();
+  setUsageDashboardCollapsed("first", true);
+  setUsageDashboardEnabled("first", false);
+  const local = await LocalState.open(), other = await LocalState.open();
+  const section = "preferences", ownerId = "first";
+  const initial = await local.readRendererSettings(section, check, ownerId);
+  expect(initial.value).toMatchObject({ showIgnoredDirectories: true, homeUsageDashboard: false });
+  expect(initial.defaults).toMatchObject({ showIgnoredDirectories: false, homeUsageDashboard: true });
+  expect((await other.readRendererSettings(section, check, "second")).value).toMatchObject({ homeUsageDashboard: true });
+  expect((await other.readRendererSettings(section, check)).value).not.toHaveProperty("homeUsageDashboard");
+  expect(JSON.stringify(initial)).not.toContain(ownerId);
+  await other.mutatePreferences(current => ({ ...current, homeUsageDashboardByOwner: { second: false } }));
+  await expect(local.commitRendererSettings({ section, ownerId, check, expected: initial }, initial.defaults)).rejects.toThrow("changed");
+  const expected = await local.readRendererSettings(section, check, ownerId);
+  await local.commitRendererSettings({ section, ownerId, check, expected }, expected.defaults);
+  expect(await other.readPreferences()).toMatchObject({
+    showIgnoredDirectories: false, homeUsageDashboardByOwner: { first: true, second: false }
+  });
+  expect(data.get(IGNORED_DIRECTORIES_KEY)).toBe("false");
+  expect(readUsageDashboardPreference("first")).toEqual({ enabled: true, collapsed: true });
+  data.set(IGNORED_DIRECTORIES_KEY, "true");
+  setUsageDashboardEnabled("first", false);
+  expect((await other.readRendererSettings(section, check, ownerId)).value).toMatchObject({
+    showIgnoredDirectories: false, homeUsageDashboard: true
+  });
+  expect((await other.readRendererSettings(section, check, "second")).value).toMatchObject({ homeUsageDashboard: false });
+  expect(() => withHomeUsageDashboard({}, "__proto__", true)).toThrow();
+  resetUsageDashboardPreferencesForTests();
+});
+
+it("rejects a stale dashboard approval after a change and restore and preserves newer fields across an older node", async () => {
+  const local = await LocalState.open(), other = await LocalState.open();
+  const section = "preferences", ownerId = "dashboard";
+  const change = (enabled: boolean) => local.mutatePreferences(current => ({
+    ...current, homeUsageDashboardByOwner: withHomeUsageDashboard(current.homeUsageDashboardByOwner, ownerId, enabled)
+  }));
+  await change(false);
+  const stale = await local.readRendererSettings(section, check, ownerId);
+  await change(true);
+  await change(false);
+  await expect(other.commitRendererSettings({ section, ownerId, check, expected: stale }, stale.defaults)).rejects.toThrow("changed");
+  const state = await other.readRendererSettings(section, check, ownerId);
+  const legacy = (value: object) => rendererValue(section, Object.fromEntries(Object.entries(value).filter(
+    ([field]) => !["homeUsageDashboard", "showIgnoredDirectories"].includes(field))));
+  const expected = { ...state, value: legacy(state.value), defaults: legacy(state.defaults) };
+  await expect(other.commitRendererSettings({ section, ownerId, check, expected }, state.defaults)).rejects.toThrow("changed");
+  await other.commitRendererSettings({ section, ownerId, check, expected }, rendererValue(section, { ...expected.value, theme: "light" }));
+  expect((await local.readRendererSettings(section, check, ownerId)).value).toMatchObject({ theme: "light", homeUsageDashboard: false });
+});
 
 it("updates just the approved window fields and rejects a prior revision after an ordinary change and restore", async () => {
   const local = await LocalState.open();

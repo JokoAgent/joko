@@ -3997,7 +3997,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           onSelect={selectHomeSuggestion}
           onExtensionSelect={selectExtensionSuggestion}
         />
-        <HomeUsageDashboard controller={controller} ownerId={pickerOwnerId} locale={controller.state.effectiveLocale} t={t} />
+        <HomeUsageDashboard key={pickerOwnerId} controller={controller} ownerId={pickerOwnerId} locale={controller.state.effectiveLocale} t={t} />
       </section>
     </div>
     {conversionDialog && <ProjectConfigurationDialog candidates={conversionDialog.candidates} ownerDocument={conversionDialog.ownerDocument}

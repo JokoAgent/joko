@@ -3,6 +3,8 @@ import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type Image
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import { rendererValue, type RendererSection, type RendererValue, type RendererSnapshot } from "@joko/contracts";
+import { mirrorIgnoredDirectories, showIgnoredDirectories } from "./ignored-directory-preference.js";
+import { homeUsageDashboardEnabled, setUsageDashboardEnabled } from "./usage-dashboard-preferences.js";
 import type { DraftCheckpoint } from "@joko/connection-transport";
 import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft, PairedNewDraftClear, PendingPairedNewDraftClear } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix, scheduleRunViewProfilePrefix, viewedPartnerConversationProfilePrefix,
@@ -158,6 +160,9 @@ export interface UiPreferences extends AppearancePreferences {
   readonly messageSearchSort: MessageSearchSortPreference;
   /** Local product preference for displaying the message navigation rail. */
   readonly messageNavRailEnabled: boolean;
+  /** null inherits the existing Files toggle until this client saves its own choice. */
+  readonly showIgnoredDirectories: boolean | null;
+  readonly homeUsageDashboardByOwner: Readonly<Record<string, boolean>>;
   /** Owner-scoped custom instructions snapshotted into newly-created tasks. */
   readonly personalizationPrompts: PersonalizationPrompts;
   /** Destination for public and private-network HTTP(S) message links. */
@@ -225,6 +230,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   composerFollowUpBehavior: "queue",
   messageSearchSort: "relevance",
   messageNavRailEnabled: true,
+  showIgnoredDirectories: null,
+  homeUsageDashboardByOwner: {},
   personalizationPrompts: {},
   webLinkOpenPreference: LINK_OPEN_DEFAULTS.web,
   localLinkOpenPreference: LINK_OPEN_DEFAULTS.local,
@@ -257,6 +264,8 @@ const UI_PREFERENCE_KEYS = [
   "locale",
   "machineSelection",
   "messageNavRailEnabled",
+  "showIgnoredDirectories",
+  "homeUsageDashboardByOwner",
   "messageSearchSort",
   "navigationMode",
   "navigationOpen",
@@ -304,6 +313,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
 
   const appearance = normalizeAppearancePreferences(record);
   const personalizationPrompts = normalizePersonalizationPrompts(record["personalizationPrompts"]);
+  const homeUsageDashboardByOwner = record["homeUsageDashboardByOwner"];
   const worktreeEnabledByProject = normalizeWorktreeEnabledByProject(record["worktreeEnabledByProject"]);
   const worktreeOnDemandByProject = normalizeWorktreeEnabledByProject(record["worktreeOnDemandByProject"]);
   const worktreeProfilesByProject = normalizeWorktreeProfiles(record["worktreeProfilesByProject"]);
@@ -338,6 +348,8 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || (record["composerFollowUpBehavior"] !== "queue" && record["composerFollowUpBehavior"] !== "steer")
     || (record["messageSearchSort"] !== "relevance" && record["messageSearchSort"] !== "activityDesc" && record["messageSearchSort"] !== "activityAsc")
     || typeof record["messageNavRailEnabled"] !== "boolean"
+    || record["showIgnoredDirectories"] !== null && typeof record["showIgnoredDirectories"] !== "boolean"
+    || !validDashboardOverrides(homeUsageDashboardByOwner)
     || !samePersistedValue(personalizationPrompts, record["personalizationPrompts"])
     || (record["webLinkOpenPreference"] !== "sidebar" && record["webLinkOpenPreference"] !== "external")
     || (record["localLinkOpenPreference"] !== "sidebar" && record["localLinkOpenPreference"] !== "external")
@@ -371,6 +383,8 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     composerFollowUpBehavior: record["composerFollowUpBehavior"],
     messageSearchSort: record["messageSearchSort"],
     messageNavRailEnabled: record["messageNavRailEnabled"],
+    showIgnoredDirectories: record["showIgnoredDirectories"],
+    homeUsageDashboardByOwner,
     personalizationPrompts,
     webLinkOpenPreference: record["webLinkOpenPreference"],
     localLinkOpenPreference: record["localLinkOpenPreference"],
@@ -515,6 +529,8 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.composerSendShortcut === DEFAULT_UI_PREFERENCES.composerSendShortcut) delete persisted.composerSendShortcut;
   if (value.composerFollowUpBehavior === DEFAULT_UI_PREFERENCES.composerFollowUpBehavior) delete persisted.composerFollowUpBehavior;
   if (value.messageNavRailEnabled) delete persisted.messageNavRailEnabled;
+  if (value.showIgnoredDirectories === null) delete persisted.showIgnoredDirectories;
+  if (!Object.keys(value.homeUsageDashboardByOwner).length) delete persisted.homeUsageDashboardByOwner;
   if (value.webLinkOpenPreference === LINK_OPEN_DEFAULTS.web) delete persisted.webLinkOpenPreference;
   if (value.localLinkOpenPreference === LINK_OPEN_DEFAULTS.local) delete persisted.localLinkOpenPreference;
   if (value.streamFadeEnabled) delete persisted.streamFadeEnabled;
@@ -558,6 +574,12 @@ function rendererDefaults(raw: unknown, stored: unknown): Set<RendererPreference
 }
 
 function publishCommittedPreferences(current: UiPreferences, next: UiPreferences) {
+  if (current.showIgnoredDirectories !== next.showIgnoredDirectories && next.showIgnoredDirectories !== null) {
+    mirrorIgnoredDirectories(next.showIgnoredDirectories);
+  }
+  for (const [ownerId, enabled] of Object.entries(next.homeUsageDashboardByOwner)) {
+    if (current.homeUsageDashboardByOwner[ownerId] !== enabled) setUsageDashboardEnabled(ownerId, enabled);
+  }
   if (!sameAppearanceProjection(current, next)) publishAppearancePreferencesChange();
   if (!sameAppShortcutProjection(current, next)) publishAppShortcutPreferencesChange();
   if (!sameSessionNotificationPreference(current, next)) publishSessionNotificationPreferenceChange();
@@ -569,22 +591,29 @@ const rendererRevisionKey = (section: RendererSection) => "helper-settings-revis
 interface RendererReview {
   section: RendererSection;
   expected: RendererSnapshot;
+  ownerId?: string | undefined;
   check(): void;
 }
 
-function rendererSelection(section: RendererSection, prefs: UiPreferences) {
+function rendererSelection(section: RendererSection, prefs: UiPreferences, ownerId: string | undefined,
+  defaults: boolean, supported?: RendererValue) {
   return rendererValue(section, section === "appearance"
     ? Object.fromEntries(desktopAppearanceFields.map(key => [key, prefs[key]]))
     : { theme: prefs.theme, language: prefs.locale, notifications: prefs.sessionNotificationsEnabled,
       sendShortcut: prefs.composerSendShortcut, followUpBehavior: prefs.composerFollowUpBehavior,
       webLinks: prefs.webLinkOpenPreference, localLinks: prefs.localLinkOpenPreference,
-      streamFade: prefs.streamFadeEnabled ? "on" : "off", messageNavigation: prefs.messageNavRailEnabled });
+      streamFade: prefs.streamFadeEnabled ? "on" : "off", messageNavigation: prefs.messageNavRailEnabled,
+      ...((!supported || "showIgnoredDirectories" in supported)
+        && { showIgnoredDirectories: !defaults && showIgnoredDirectories(prefs.showIgnoredDirectories) }),
+      ...(validDashboardOwner(ownerId) && (!supported || "homeUsageDashboard" in supported)
+        && { homeUsageDashboard: defaults || homeUsageDashboardEnabled(prefs.homeUsageDashboardByOwner, ownerId) }) });
 }
 
-function rendererSnapshot(section: RendererSection, current: UiPreferences, storedRevision: unknown): RendererSnapshot {
+function rendererSnapshot(section: RendererSection, current: UiPreferences, storedRevision: unknown, ownerId?: string,
+  supported?: RendererValue): RendererSnapshot {
   if (storedRevision !== undefined && !isDesktopAppearanceStoreId(storedRevision)) throw new Error("Unreadable settings revision.");
-  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current),
-    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES) };
+  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current, ownerId, false, supported),
+    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES, ownerId, true, supported) };
 }
 
 function canonicalUiPreferencesCandidate(value: UiPreferences): UiPreferences {
@@ -2386,23 +2415,38 @@ export class LocalState {
     await this.mutatePreferences(() => value);
   }
 
-  async readRendererSettings(section: RendererSection, check: () => void): Promise<RendererSnapshot> {
+  async readRendererSettings(section: RendererSection, check: () => void, ownerId?: string): Promise<RendererSnapshot> {
     check();
     const store = this.#database.transaction(PREFERENCE_STORE).objectStore(PREFERENCE_STORE);
     const [stored, revision] = await Promise.all([requestResult(store.get("ui")), requestResult(store.get(rendererRevisionKey(section)))]);
     check();
-    return rendererSnapshot(section, readableSetupPreferences(stored), revision);
+    return rendererSnapshot(section, readableSetupPreferences(stored), revision, ownerId);
   }
 
   async commitRendererSettings(review: RendererReview, requested: RendererValue): Promise<UiPreferences> {
     const value = rendererValue(review.section, requested);
+    const before = review.expected.value;
+    if (Object.keys(value).length !== Object.keys(before).length || Object.keys(value).some(key => !Object.hasOwn(before, key))) {
+      throw new Error("The requested application settings changed.");
+    }
     const changes: Partial<UiPreferences> = "theme" in value
       ? { theme: value.theme, locale: value.language, sessionNotificationsEnabled: value.notifications,
         composerSendShortcut: value.sendShortcut, composerFollowUpBehavior: value.followUpBehavior,
         webLinkOpenPreference: value.webLinks, localLinkOpenPreference: value.localLinks,
         streamFadeEnabled: value.streamFade === "on", messageNavRailEnabled: value.messageNavigation }
       : value;
-    return this.mutatePreferences(current => ({ ...current, ...changes }), [], review);
+    return this.mutatePreferences(current => {
+      const next = { ...current, ...changes };
+      if ("theme" in value && "theme" in before) {
+        if (value.showIgnoredDirectories !== undefined && before.showIgnoredDirectories !== value.showIgnoredDirectories) {
+          next.showIgnoredDirectories = value.showIgnoredDirectories;
+        }
+        if (value.homeUsageDashboard !== undefined && before.homeUsageDashboard !== value.homeUsageDashboard) {
+          next.homeUsageDashboardByOwner = withHomeUsageDashboard(current.homeUsageDashboardByOwner, review.ownerId, value.homeUsageDashboard);
+        }
+      }
+      return next;
+    }, [], review);
   }
 
   /**
@@ -2420,7 +2464,7 @@ export class LocalState {
     if (review) {
       const revision = await requestResult(store.get(rendererRevisionKey(review.section)));
       review.check();
-      if (!samePersistedValue(review.expected, rendererSnapshot(review.section, current, revision))) {
+      if (!samePersistedValue(review.expected, rendererSnapshot(review.section, current, revision, review.ownerId, review.expected.value))) {
         throw new Error("The current application settings have changed.");
       }
     }
@@ -2455,7 +2499,9 @@ export class LocalState {
     // change a preference and later restore its original value during review.
     try {
       if (changed.length || review?.section === "appearance") store.put(randomUuid(), rendererRevisionKey("appearance"));
-      if (rendererEdits.length || next.localLinkOpenPreference !== current.localLinkOpenPreference || review?.section === "preferences") {
+      if (rendererEdits.length || next.localLinkOpenPreference !== current.localLinkOpenPreference || review?.section === "preferences"
+        || next.showIgnoredDirectories !== current.showIgnoredDirectories
+        || !samePersistedValue(next.homeUsageDashboardByOwner, current.homeUsageDashboardByOwner)) {
         store.put(randomUuid(), rendererRevisionKey("preferences"));
       }
       review?.check();
@@ -2656,6 +2702,27 @@ export class LocalState {
     transaction.objectStore(store).put(value, key);
     await transactionDone(transaction);
   }
+}
+
+const DASHBOARD_OWNER_LIMIT = 256;
+
+function validDashboardOwner(owner: string | undefined): owner is string {
+  return validPersonalizationOwnerId(owner) && owner.trim() === owner && !/[\ud800-\udfff]/u.test(owner);
+}
+
+function validDashboardOverrides(value: unknown): value is Readonly<Record<string, boolean>> {
+  if (value === null || typeof value !== "object" || Object.prototype.toString.call(value) !== "[object Object]") return false;
+  const entries = Object.entries(value);
+  return entries.length <= DASHBOARD_OWNER_LIMIT
+    && entries.every(([ownerId, enabled]) => validDashboardOwner(ownerId) && typeof enabled === "boolean");
+}
+
+export function withHomeUsageDashboard(current: Readonly<Record<string, boolean>>, ownerId: string | undefined, enabled: boolean) {
+  if (!validDashboardOwner(ownerId)) throw new Error("Connect to a node before changing its home dashboard.");
+  if (!Object.hasOwn(current, ownerId) && Object.keys(current).length >= DASHBOARD_OWNER_LIMIT) {
+    throw new Error("Too many saved dashboard preferences.");
+  }
+  return { ...current, [ownerId]: enabled };
 }
 
 /** Reads only the active Orchestrator owner's instructions; owners never share text. */

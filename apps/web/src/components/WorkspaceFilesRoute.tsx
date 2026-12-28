@@ -67,10 +67,10 @@ import {
   workspacePathStyleForRoot
 } from "./workspace-tree-state.js";
 import { WorkspaceSessionTabsBar, type WorkspaceSessionCreateOption } from "./WorkspaceSessionTabsBar.js";
+import { IGNORED_DIRECTORIES_KEY, showIgnoredDirectories } from "../ignored-directory-preference.js";
 import { Button, IconButton, Modal, Spinner, StatusDot, cx } from "./ui.js";
 import "./workspace-files-route.css";
 
-const WORKSPACE_SHOW_IGNORED_DIRECTORIES_KEY = "joko:workspace-files:show-ignored-directories:v1";
 const WORKSPACE_CHAT_OVERLAY_FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable='true'], [tabindex]:not([tabindex='-1'])";
 export const WORKSPACE_FILES_COMPACT_MAX_WIDTH = 980;
 export const WORKSPACE_FILES_COMPACT_MEDIA_QUERY = `(max-width: ${WORKSPACE_FILES_COMPACT_MAX_WIDTH}px)`;
@@ -183,12 +183,13 @@ export function WorkspaceFilesRoute({
   const [leavePrompt, setLeavePrompt] = useState<LeavePromptState | undefined>(undefined);
   const [previewState, setPreviewState] = useState<FilePreviewState>({ loading: false });
   const [previewRefreshSequence, setPreviewRefreshSequence] = useState(0);
-  const [showIgnored, setShowIgnoredDirectories] = useState(readShowIgnoredDirectories);
+  const [legacyIgnored, setLegacyIgnored] = useState(() => showIgnoredDirectories(null));
+  const showIgnored = controller.state.preferences.showIgnoredDirectories ?? legacyIgnored;
   useEffect(() => {
     const ownerWindow = rootRef.current?.ownerDocument.defaultView;
     const onStorage = (event: StorageEvent): void => {
-      if (event.key === null || event.key === WORKSPACE_SHOW_IGNORED_DIRECTORIES_KEY) {
-        setShowIgnoredDirectories(readShowIgnoredDirectories());
+      if (event.key === null || event.key === IGNORED_DIRECTORIES_KEY) {
+        setLegacyIgnored(showIgnoredDirectories(null));
       }
     };
     ownerWindow?.addEventListener("storage", onStorage);
@@ -903,9 +904,10 @@ export function WorkspaceFilesRoute({
           projectOptions={projectOptions}
           labels={workspaceSidebarLabels(t)}
           ignoredDirectories={{ shown: showIgnored, onToggle: () => {
-            const next = !showIgnored;
-            setShowIgnoredDirectories(next);
-            writeStorage(WORKSPACE_SHOW_IGNORED_DIRECTORIES_KEY, String(next));
+            void controller.setShowIgnoredDirectories(!showIgnored).then(
+              () => setLegacyIgnored(showIgnoredDirectories(null)),
+              error => onError(messageOf(error, t("settings.display.saveFailed")))
+            );
           } }}
           documentActions={documentActions}
           systemPreview={systemPreviewShortcut === undefined ? undefined : {
@@ -1228,11 +1230,6 @@ function browserStorage(): Storage | undefined {
   } catch {
     return undefined;
   }
-}
-
-function readShowIgnoredDirectories(): boolean {
-  try { return browserStorage()?.getItem(WORKSPACE_SHOW_IGNORED_DIRECTORIES_KEY) === "true"; }
-  catch { return false; }
 }
 
 function browserMatches(query: string): boolean {

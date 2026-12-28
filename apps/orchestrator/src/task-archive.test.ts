@@ -206,6 +206,53 @@ it.each(["dedicated", "shared"])("fences application settings by connection, doc
   await stream.return?.();
 });
 
+it("reviews Files and Home in the original document, rejects unadvertised controls and verifies present false on readback", async () => {
+  const f = await settingsFixture();
+  const transport = createRouterTransport(router => router.service(RendererSettingsService, f.rendererSettings.service()));
+  const client = createClient(RendererSettingsService, transport), documentId = randomUUID();
+  const stream = client.watchRendererSettings({ documentId }, f.options)[Symbol.asyncIterator]();
+  expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
+  const section = "preferences";
+  const base = { theme: "system", language: "en", notifications: true, sendShortcut: "smart", followUpBehavior: "queue",
+    webLinks: "external", localLinks: "sidebar", streamFade: "on", messageNavigation: true } as const;
+  const defaults = { ...base, showIgnoredDirectories: false, homeUsageDashboard: true };
+  let state: RendererSnapshot = { revision: "initial", defaults: base, value: base };
+  const reply = async (writing = false) => {
+    const requestId = (await stream.next()).value!.requestId;
+    const { write } = await client.claimRendererSettings({ documentId, requestId }, f.options);
+    if (writing) {
+      expect(rendererStateFromWire(section, write?.expected)).toEqual(state);
+      state = { ...state, revision: randomUUID(), value: rendererValueFromWire(section, write?.requested) };
+    } else expect(write).toBeUndefined();
+    const response = await client.replyRendererSettings({ documentId, requestId,
+      result: { case: "state", value: rendererStateWire(section, state) } }, f.options);
+    expect(response.accepted).toBe(true);
+  };
+  const read = async () => {
+    const request = f.call("get_app_settings", { section });
+    await reply();
+    return (await request)?.data as { revision: string };
+  };
+  const patch = { showIgnoredDirectories: true, homeUsageDashboard: false };
+  try {
+    const legacy = await read();
+    const unsupported = f.call("update_app_settings", { section, patch, expectedRevision: legacy.revision }, f.owner(31));
+    await reply();
+    expect(await unsupported).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
+    expect(f.approve).not.toHaveBeenCalled();
+    state = { revision: "initial", defaults, value: defaults };
+    const expectedRevision = (await read()).revision;
+    const change = { section, patch, expectedRevision };
+    const allowed = f.call("update_app_settings", change, f.owner(32));
+    await reply();
+    await reply(true);
+    expect(await allowed).toMatchObject({ data: { approved: true, overrides: patch, value: { ...base, ...patch }, replayed: false } });
+    expect(await f.call("update_app_settings", change, f.owner(32))).toMatchObject({ data: { replayed: true } });
+    expect(f.approve).toHaveBeenCalledOnce();
+    expect(await read()).toMatchObject({ value: { ...base, ...patch } });
+  } finally { await stream.return?.(); }
+});
+
 it("reviews local Claude subagent sources and Codex routing together and fences the original catalog before committing either", async () => {
   const f = await settingsFixture(), section = "subagent-models";
   expect(await f.call("list_app_settings", { query: section })).toMatchObject({ data: { sections: [] } });

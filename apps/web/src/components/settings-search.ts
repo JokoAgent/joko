@@ -99,7 +99,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.subagentModels.smartRouting", "settings.auxiliaryText.title", "settings.auxiliaryText.mode",
     "settings.visionBridge.title", "settings.visionBridge.enableLabel", "settings.visionBridge.targetModels.label",
     "settings.visionBridge.backends.label", "settings.compaction.title", "settings.linkOpen.title", "terminal.defaultShell",
-    "settings.streamFade.title", "settings.tips", "settings.chatEmbedding.label", "settings.messageNavRail.label"
+    "settings.streamFade.title", "settings.tips", "settings.chatEmbedding.label", "settings.messageNavRail.label",
+    "settings.showIgnoredDirectories.label", "settings.homeUsageDashboard.label"
   ], { aliases: ["instructions", "prompt", "memory", "subagent", "vision", "compaction", "terminal", "shell", "link", "记忆", "指令", "提示词", "子任务", "终端"] }),
   ...group("providers", "settings.providers", ["settings.modelCatalog", "settings.modelsShownInPicker", "settings.addProvider"], { aliases: ["model", "provider", "api", "模型", "供应商"] }),
   { id: "providers.credentials", section: "providers", subsection: "credentials", titleKey: "settings.credentials", sectionKey: "settings.providers", fallbackTargetId: "settings-subsection-providers", providerView: "credentials", aliases: ["credential", "api key", "secret", "凭据", "密钥"] },

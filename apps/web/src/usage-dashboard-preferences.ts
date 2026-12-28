@@ -3,6 +3,13 @@ export interface UsageDashboardPreference {
   readonly collapsed: boolean;
 }
 
+export function homeUsageDashboardEnabled(
+  byOwner: Readonly<Record<string, boolean>> | undefined, ownerId: string | undefined
+): boolean {
+  if (ownerId && byOwner && Object.hasOwn(byOwner, ownerId)) return byOwner[ownerId]!;
+  return readUsageDashboardPreference(ownerId).enabled;
+}
+
 const STORAGE_PREFIX = "joko:usage-dashboard:v1:";
 const memory = new Map<string, UsageDashboardPreference>();
 

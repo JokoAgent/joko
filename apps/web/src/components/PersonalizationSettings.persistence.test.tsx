@@ -65,6 +65,8 @@ describe("PersonalizationSettings persistence", () => {
     const updateVisionBridgeSettings = vi.fn(async () => undefined);
     const resetMessageSearchSettings = vi.fn(async () => undefined);
     const resetMessageNavRailEnabled = vi.fn(async () => undefined);
+    const setShowIgnoredDirectories = vi.fn(async () => undefined);
+    const setHomeUsageDashboard = vi.fn(async () => undefined);
     const controller = {
       getPersonalizationPrompt: () => "Keep replies concise.",
       resetPersonalizationPrompt,
@@ -75,6 +77,8 @@ describe("PersonalizationSettings persistence", () => {
       updateVisionBridgeSettings,
       resetMessageSearchSettings,
       resetMessageNavRailEnabled,
+      setShowIgnoredDirectories,
+      setHomeUsageDashboard,
       state: {
         activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
         preferences: {
@@ -82,6 +86,8 @@ describe("PersonalizationSettings persistence", () => {
           webLinkOpenPreference: "sidebar",
           localLinkOpenPreference: "external",
           streamFadeEnabled: false,
+          showIgnoredDirectories: true,
+          homeUsageDashboardByOwner: { "orchestrator-one": false },
           messageNavRailEnabled: false
         },
         snapshot
@@ -119,6 +125,10 @@ describe("PersonalizationSettings persistence", () => {
     await restore(container.querySelector(".prompt-recommendation"));
     await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Toggle chat semantic indexing"]')).closest(".personalization-tip-row"));
     await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Toggle question navigation rail"]')).closest(".personalization-tip-row"));
+    await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Show ignored directories"]')).closest(".personalization-tip-row"));
+    await restore(required(container.querySelector<HTMLInputElement>('[aria-label="Show usage on Home"]')).closest(".personalization-tip-row"));
+    expect(setShowIgnoredDirectories).toHaveBeenCalledExactlyOnceWith(false);
+    expect(setHomeUsageDashboard).toHaveBeenCalledExactlyOnceWith(true);
 
     expect(resetPersonalizationPrompt).toHaveBeenCalledOnce();
     expect(updateVisionBridgeSettings).toHaveBeenCalledWith({ resetAll: true });
@@ -138,7 +148,9 @@ describe("PersonalizationSettings persistence", () => {
       "stream-fade:reset",
       "prompt-recommendation:reset",
       "message-search-semantic-index:reset",
-      "message-nav-rail:reset"
+      "message-nav-rail:reset",
+      "display:showIgnoredDirectories:false",
+      "display:homeUsageDashboard:true"
     ]);
   });
 
