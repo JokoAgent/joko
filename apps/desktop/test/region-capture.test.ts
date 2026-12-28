@@ -11,7 +11,7 @@ const capture = vi.hoisted(() => {
   png.writeUInt32BE(8, 16); png.writeUInt32BE(8, 20);
   const image = { isEmpty: () => false, getSize: () => ({ width: 8, height: 8 }), toPNG: () => png, crop() { return this; } };
   const display = { id: 2, bounds: { x: 0, y: 0, width: 8, height: 8 }, workArea: { x: 0, y: 0, width: 8, height: 8 }, scaleFactor: 1 };
-  const send = vi.fn(), noop = () => {};
+  const send = vi.fn(), noop = () => {}, setBounds = vi.fn();
   const frame = { url };
   const contents = { id: 8, getURL: () => url, mainFrame: frame, send, isDestroyed: () => false, on: noop, once: noop, setWindowOpenHandler: noop };
   const focused = vi.fn(() => true);
@@ -22,7 +22,7 @@ const capture = vi.hoisted(() => {
     isFocused = focused;
     setAlwaysOnTop = noop;
     getBounds = () => display.bounds;
-    setBounds = noop;
+    setBounds = setBounds;
     setSkipTaskbar = noop;
     setMovable = noop;
     setResizable = noop;
@@ -37,7 +37,7 @@ const capture = vi.hoisted(() => {
     loadURL = async () => {};
     destroy = noop;
   }
-  return { send, png, focused, grant, url, event: { sender: contents, senderFrame: frame }, electron: {
+  return { send, png, focused, setBounds, grant, url, event: { sender: contents, senderFrame: frame }, electron: {
     BrowserWindow: Screen, nativeImage: { createFromBuffer: () => image }, clipboard: { writeImage: vi.fn() },
     powerMonitor: { on: noop, off: noop },
     screen: { on: noop, off: noop, getAllDisplays: () => [display], getCursorScreenPoint: noop, getDisplayNearestPoint: () => display },
@@ -49,7 +49,7 @@ vi.mock("electron", () => capture.electron);
 
 import { DesktopRegionCapture, supportsRegionCapture, REGION_CAPTURE_IPC, regionCaptureControlBounds, regionCaptureCrop,
   regionOutputSize, validRegionPngHeader, validRegionRecording } from "../src/region-capture.js";
-import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame, scrollingPanelBounds } from "../src/region-capture-layout.js";
+import { captureWindowRects, captureWindowSnapshot, displayCaptureFrame, recordingPanelBounds, scrollingPanelBounds } from "../src/region-capture-layout.js";
 
 it("binds automatic scroll exclusively to the matching private row at the selected display center", () => {
   const scroll = vi.fn(() => true);
@@ -234,6 +234,7 @@ it("detaches only a validated long image and keeps the editor bound to its origi
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
   await expect(call("minimizeEditor")).rejects.toThrow();
   await call("startLive", "scroll", false, false);
+  await expect(call("moveLive", true, 0, 0)).rejects.toThrow();
   await expect(call("scroll", "start")).rejects.toThrow();
   await expect(call("scroll", "step", 8, 8)).rejects.toThrow();
   await expect(call("endLive", true)).rejects.toThrow();
@@ -277,13 +278,30 @@ it("detaches a validated recording from the screen and only copies the frozen pr
   expect(await host.begin()).toBe(true);
   await call("select", { top: 0, left: 0, right: 1, bottom: 1 });
   await expect(call("saveRecording", "copy")).rejects.toThrow();
+  const primary = capture.electron.screen.getAllDisplays()[0]!;
+  const neighbor = { x: -800, y: -440, width: 800, height: 440 };
+  const displays = vi.spyOn(capture.electron.screen, "getAllDisplays").mockReturnValue([primary,
+    { ...primary, id: 3, bounds: neighbor, workArea: neighbor }]);
+  const moved = capture.setBounds;
+  onTestFinished(() => { displays.mockRestore(); });
   await call("startLive", "mp4", false, false);
+  await expect(call("moveLive", false, 12, 12)).rejects.toThrow();
   const display = (overrides = {}) => new Promise<unknown>(resolve => capture.grant.mock.calls.at(-1)![0]({
     frame: capture.event.senderFrame, userGesture: true, videoRequested: true, audioRequested: false, ...overrides
   }, resolve));
   await expect(call("pauseLive", false)).rejects.toThrow();
   expect(await display()).toMatchObject({ video: { display_id: "2" } });
   await call("showLive");
+  capture.focused.mockReturnValueOnce(false);
+  await expect(call("moveLive", true, -500, -400)).rejects.toThrow();
+  await expect(call("moveLive", true, -500, NaN)).rejects.toThrow();
+  await expect(call("moveLive", false, -500, -400, 900)).rejects.toThrow();
+  expect(await call("moveLive", true, -500, -400)).toBe(true);
+  expect(moved).toHaveBeenLastCalledWith({ x: -500, y: -400, width: 460, height: 336 }, false);
+  expect(await call("moveLive", false, 200, 200)).toBe(true);
+  expect(moved).toHaveBeenLastCalledWith({ x: -468, y: -79, width: 460, height: 71 }, false);
+  displays.mockReturnValueOnce([primary]);
+  expect(await call("moveLive", true, 0, 0)).toBe(false);
   expect(await display()).toEqual({});
   await call("pauseLive", true);
   expect(await display()).toEqual({});
@@ -305,6 +323,7 @@ it("detaches a validated recording from the screen and only copies the frozen pr
   expect(await display()).toMatchObject({ video: { display_id: "2" } });
   await expect(call("endLive", true, capture.png)).rejects.toThrow();
   await call("endLive", false);
+  await expect(call("moveLive", true, 0, 0)).rejects.toThrow();
   await call("startLive", "gif", false, false);
   const gif = Buffer.alloc(25);
   gif.write("GIF89a"); gif.writeUInt16LE(8, 6); gif.writeUInt16LE(8, 8); gif[24] = 0x3b;
@@ -352,6 +371,16 @@ it("keeps all live preview pixels outside the crop even on narrow, offset and se
   expect(scrollingPanelBounds({ ...area, y: 126, height: 530 }, [area])).toMatchObject({ y: -56, height: 170 });
   expect(scrollingPanelBounds(area, [area])).toBeUndefined();
   expect(scrollingPanelBounds(area, [area, { x: 0, y: 0, width: 1024, height: 768 }])?.x).toBe(12);
+});
+
+it("clamps expanded recording controls to a safe slot or keeps the previous layout", () => {
+  const area = { x: 0, y: 0, width: 1600, height: 900 };
+  const selection = { x: 488, y: 20, width: 600, height: 850 };
+  expect(recordingPanelBounds(selection, [area], true, { x: 720, y: 900 }))
+    .toEqual({ x: 1096, y: 556, width: 460, height: 336 });
+  expect(recordingPanelBounds(selection, [area], false, { x: 40, y: -30 }))
+    .toEqual({ x: 20, y: 8, width: 460, height: 71 });
+  expect(recordingPanelBounds({ ...area, height: 720 }, [area], true, { x: 0, y: 0 })).toBeUndefined();
 });
 
 it("places recording controls outside the selected area or on another monitor", () => {

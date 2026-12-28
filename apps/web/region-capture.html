@@ -21,6 +21,15 @@
       <img id="animation" alt="Captured animation" hidden>
     </div>
     <aside id="scroll-preview" aria-label="Scrolling capture preview" tabindex="0" hidden></aside>
+    <aside id="live-markup" aria-label="Recording annotations" hidden>
+      <div><canvas id="live-frame" aria-label="Recording preview"></canvas></div>
+      <div>
+        <button data-tool="pen" data-label="pen" type="button">Pen</button>
+        <button data-tool="arrow" data-label="arrow" type="button">Arrow</button>
+        <button data-tool="outline" data-label="outline" type="button">Rectangle</button>
+        <button id="live-undo" data-label="undo" type="button" disabled>Undo</button>
+      </div>
+    </aside>
     <aside id="pixel-sampler" aria-hidden="true" hidden>
       <canvas id="pixel-sample" width="15" height="15"></canvas>
       <div id="pixel-coordinates"></div>
@@ -107,7 +116,9 @@
         </details>
       </div>
       <div id="live-actions" hidden>
+        <button id="live-move" type="button" aria-label="Move recording controls" hidden>⠿</button>
         <span id="live-status" role="status"></span>
+        <button id="live-annotate" type="button" data-label="annotate" aria-controls="live-markup" aria-expanded="false" hidden>Annotate</button>
         <button id="auto-scroll" type="button" aria-pressed="false" hidden>Auto-scroll</button>
         <button id="pause" data-label="pause" type="button">Pause</button>
         <button id="finish" data-label="finish" type="button">Finish</button>

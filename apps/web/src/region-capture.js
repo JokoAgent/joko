@@ -8,6 +8,7 @@ import { markSize } from "./region-capture-annotations.js";
 import { createPixelSampler } from "./region-capture-sampler.js";
 import { mountCapturePin } from "./region-capture-pin.js";
 import { beginRegionRecording, mp4RecordingType } from "./region-capture-live.js";
+import { mountRecordingControls } from "./region-recording-controls.js";
 
 const bridge = window.jokoRegionCapture;
 const element = (id) => document.getElementById(id);
@@ -71,6 +72,7 @@ const sampler = createPixelSampler({ bridge, canvas, image: () => picture, mode:
 });
 
 const chinese = {
+  annotate: "标注", noRoom: "选区外空间不足，无法展开标注。请缩小选区或更换屏幕。",
   reselect: "重新选区", lastRegion: "上次选区 (R)", choose: "拖动以选择区域", full: "整个屏幕", windows: "选择窗口", pen: "画笔", outline: "矩形", mosaic: "马赛克", blur: "模糊",
   ellipse: "椭圆", line: "直线", arrow: "箭头", highlight: "荧光笔", text: "文字", annotationText: "标注文字", step: "步骤编号",
   ink: "颜色", red: "红色", yellow: "黄色", green: "绿色", blue: "蓝色", orange: "橙色", black: "黑色", white: "白色",
@@ -88,6 +90,7 @@ const chinese = {
   recording: "录制中", recordingFailed: "无法录制选中的屏幕或音频。"
 };
 const english = {
+  noRoom: "No space for annotations outside the capture. Try a smaller region or another display.",
   automatic: "Auto-scroll", manual: "Stop scrolling", manualHint: "Scroll manually",
   autoFailed: "Auto-scroll unavailable. Scroll manually or check Accessibility access.",
   languageFailed: "Could not save the translation language. Try again.", languageUnavailable: "Screenshot translation language unavailable.",
@@ -159,6 +162,12 @@ function paintMark(mark) {
     paintRedaction(rectangle(sample, mark.points.at(-1)), mark.tool, markSize(mark));
     return;
   }
+  paintShape(mark, context);
+}
+
+function paintShape(mark, context) {
+  const canvas = context.canvas;
+  const sample = mark.points[0];
   const x = (point) => point.x * canvas.width;
   const y = (point) => point.y * canvas.height;
   const width = markSize(mark);
@@ -508,8 +517,15 @@ async function startRecording(format) {
       }
     });
     recording.abort.signal.throwIfAborted();
+    if (format !== "scroll" && !capture.shortcutStops && bridge.moveLive) {
+      recording.markup = mountRecordingControls(capture, bridge.moveLive, paintShape, () => {
+        notice(copy.noRoom);
+        clearTimeout(noticeTimer);
+        noticeTimer = setTimeout(() => notice(""), 3200);
+      });
+    }
     recording.runtime = await beginRegionRecording(format, capture, {
-      microphone, systemAudio, signal: recording.abort.signal, preview: recording.preview,
+      microphone, systemAudio, signal: recording.abort.signal, preview: recording.preview, markup: recording.markup,
       pauseLive: paused => bridge.pauseLive(paused),
       countdown: count => { element("live-status").textContent = copy.countdown + " " + count; },
       interrupted: () => {
@@ -535,6 +551,7 @@ async function startRecording(format) {
   } catch {
     await bridge.endLive(false).catch(() => undefined);
     recording.preview?.dispose();
+    recording.markup?.dispose();
     activeRecording = undefined;
     changeMode("edit");
     if (!recording.abort.signal.aborted) notice(format === "mp4" ? copy.videoFailed : copy.recordingFailed);
@@ -553,6 +570,7 @@ async function finishRecording(action) {
   recording.finishing = true;
   recording.scroll?.stop();
   recording.preview?.dispose();
+  recording.markup?.dispose();
   busy = true;
   try {
     const result = await recording.runtime.finish();
@@ -709,6 +727,7 @@ window.addEventListener("pagehide", () => {
   pendingPaint = 0;
   activeRecording?.abort.abort();
   activeRecording?.preview?.dispose();
+  activeRecording?.markup?.dispose();
   activeRecording?.scroll?.stop();
   if (playbackUrl) URL.revokeObjectURL(playbackUrl);
   playbackUrl = recordedBlob = undefined;
@@ -725,6 +744,9 @@ try {
   }
   if (local) {
     element("scroll-preview").setAttribute("aria-label", "滚动截图预览");
+    element("live-markup").setAttribute("aria-label", "录制标注");
+    element("live-frame").setAttribute("aria-label", "录制预览");
+    element("live-move").setAttribute("aria-label", "移动录制操作栏");
     element("mark-editor").setAttribute("aria-label", "编辑标注");
     element("zoom-in").setAttribute("aria-label", "放大");
     element("zoom-out").setAttribute("aria-label", "缩小");

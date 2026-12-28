@@ -125,6 +125,7 @@ export async function beginRegionRecording(format, grant, options) {
       const width = Math.ceil(selection.right * source.videoWidth) - x, height = Math.ceil(selection.bottom * source.videoHeight) - y;
       if (width <= 0 || height <= 0) throw new Error("The selected region is no longer available.");
       context.drawImage(source, x, y, width, height, 0, 0, canvas.width, canvas.height);
+      options.markup?.composite(context);
     };
     const tick = () => {
       if (disposed || paused || options.signal.aborted) return;

@@ -433,6 +433,7 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
     };
     const audioTracks: MediaStreamTrack[] = [];
     const evidence = { actions: [] as { action: string; data: number[] }[], modes: [] as string[], audioTracks,
+      moves: [] as [boolean, number, number][],
       draw: (origin: number) => { frameOrigin = origin; draw(origin); } };
     const action = async (name: string, bytes: Uint8Array) => {
       evidence.actions.push({ action: name, data: Array.from(bytes.subarray(0, 128)) });
@@ -477,6 +478,10 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
       action, recordingAction: (name: string) => {
         if (!preview) throw new Error("Missing validated preview");
         return action(name, preview);
+      },
+      moveLive: async (expanded: boolean, x: number, y: number) => {
+        evidence.moves.push([expanded, x, y]);
+        return true;
       },
       showLive: async () => {}, pauseLive: async () => {}, endLive: async (keep: boolean, bytes?: Uint8Array) => {
         preview = keep ? bytes : undefined;
@@ -631,6 +636,41 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
   await page.getByText("Recording · 1s", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect.poll(async () => (await evidence()).audioStates).toEqual(["ended", "ended"]);
+  const grip = page.getByRole("button", { name: "Move recording controls" });
+  const origin = await grip.boundingBox();
+  await page.mouse.move(origin!.x + 10, origin!.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(origin!.x + 42, origin!.y + 26);
+  await page.mouse.up();
+  expect(await page.evaluate(() => {
+    const [expanded, x, y] = Reflect.get(window, "regionTest").moves.at(-1);
+    return [expanded, x - window.screenX, y - window.screenY];
+  })).toEqual([false, 32, 16]);
+  const annotate = page.getByRole("button", { name: "Annotate", exact: true });
+  await annotate.click();
+  const frame = page.locator("#live-frame");
+  await frame.waitFor({ state: "visible" });
+  const bounds = await frame.boundingBox();
+  const line = async (tool: string) => {
+    await page.getByRole("button", { name: tool, exact: true }).click();
+    await page.mouse.move(bounds!.x + 16, bounds!.y + 45);
+    await page.mouse.down();
+    await page.mouse.move(bounds!.x + 144, bounds!.y + (tool === "Rectangle" ? 65 : 45), { steps: 6 });
+    await page.mouse.up();
+  };
+  const middle = () => frame.evaluate((canvas: HTMLCanvasElement) =>
+    Array.from(canvas.getContext("2d")!.getImageData(80, 44, 1, 1).data));
+  const clean = await middle();
+  for (const tool of ["Pen", "Rectangle"]) {
+    await line(tool);
+    expect(await middle()).toEqual([179, 58, 50, 255]);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    expect(await middle()).toEqual(clean);
+  }
+  await line("Arrow");
+  expect(await middle()).toEqual([179, 58, 50, 255]);
+  await annotate.click();
+  await frame.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Resume", exact: true }).click();
   await expect.poll(async () => (await evidence()).audioStates).toEqual(["ended", "ended", "live", "live"]);
   await page.getByText("Recording · 2s", { exact: true }).waitFor();
@@ -640,6 +680,18 @@ mounted("renders scrolling, looping GIF, WebM and seekable MP4 recordings from t
     && clip.duration > 1 && clip.seekable.length > 0 && clip.videoWidth === 160 && clip.videoHeight === 90)).toBe(true);
   await video.evaluate((clip: HTMLVideoElement) => { clip.currentTime = clip.duration / 2; });
   await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => !clip.seeking && clip.currentTime > 0.5)).toBe(true);
+  await video.evaluate((clip: HTMLVideoElement) => { clip.pause(); clip.currentTime = clip.duration * 0.92; });
+  await expect.poll(() => video.evaluate((clip: HTMLVideoElement) => {
+    if (clip.seeking || clip.readyState < 2) return 0;
+    const context = new OffscreenCanvas(160, 90).getContext("2d")!;
+    context.drawImage(clip, 0, 0);
+    const pixels = context.getImageData(28, 44, 100, 2).data;
+    let red = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i]! - pixels[i + 1]! > 75 && pixels[i]! - pixels[i + 2]! > 75) red++;
+    }
+    return red;
+  })).toBeGreaterThan(150);
   await page.getByRole("button", { name: "Copy", exact: true }).click();
   await page.getByText("Copied", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Save", exact: true }).click();

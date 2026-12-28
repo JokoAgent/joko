@@ -7,7 +7,8 @@ import { REGION_IMAGE_MAX_PIXELS as MAX_IMAGE_PIXELS, REGION_SCROLL_MAX_EDGE, RE
 import type { NativeFileClipboard, NativeFileActionScope } from "./native-file-clipboard.js";
 import type { ScreenshotTranslationStore } from "./screenshot-translation-store.js";
 import { initialPinBounds, ScreenshotPin } from "./region-capture-pin.js";
-import { captureWindowSnapshot, displayCaptureFrame, scrollingPanelBounds, type CaptureWindowSnapshot, type CaptureBounds } from "./region-capture-layout.js";
+import { captureWindowSnapshot, displayCaptureFrame, recordingPanelBounds, scrollingPanelBounds, type CaptureWindowSnapshot,
+  type CaptureBounds } from "./region-capture-layout.js";
 import { validCaptureMp4 } from "./region-capture-mp4.js";
 import { waylandSession } from "./wayland-voice-shortcut.js";
 
@@ -73,6 +74,7 @@ interface RecordingPreview {
 
 export const REGION_CAPTURE_IPC = {
   scroll: "joko:region-capture:live:scroll",
+  moveLive: "joko:region-capture:live:move",
   pauseLive: "joko:region-capture:live:pause",
   minimizeEditor: "joko:region-capture:editor:minimize",
   elements: "joko:region-capture:elements",
@@ -102,7 +104,8 @@ interface RegionLiveCapture {
   readonly microphone: boolean;
   readonly systemAudio: boolean;
   readonly originalBounds: Rectangle;
-  readonly controls?: Rectangle;
+  readonly region: Rectangle;
+  controls?: Rectangle;
   grantAvailable: boolean;
   paused: boolean;
   grantGeneration: number;
@@ -267,6 +270,19 @@ export class DesktopRegionCapture {
         window.showInactive();
       }
       live.shown = true;
+    });
+    ipc.handle(REGION_CAPTURE_IPC.moveLive, (event, expanded: unknown, x: unknown, y: unknown, ...extra: unknown[]) => {
+      const live = this.#requireLive(event);
+      if (!live.shown || !live.controls || live.mode === "scroll" || !live.surface.window.isFocused() || extra.length
+        || typeof expanded !== "boolean" || typeof x !== "number" || typeof y !== "number"
+        || !Number.isSafeInteger(x) || !Number.isSafeInteger(y) || Math.max(Math.abs(x), Math.abs(y)) > 1_048_576) {
+        throw new Error("Recording control is unavailable.");
+      }
+      const bounds = recordingPanelBounds(live.region, screen.getAllDisplays().map(display => display.workArea), expanded, { x, y });
+      if (!bounds) return false;
+      live.surface.window.setBounds(bounds, false);
+      live.controls = bounds;
+      return true;
     });
     ipc.handle(REGION_CAPTURE_IPC.pauseLive, (event, paused: unknown, ...extra: unknown[]) => {
       const live = this.#requireLive(event);
@@ -525,7 +541,8 @@ export class DesktopRegionCapture {
     const region = { x: display.bounds.x + crop.x, y: display.bounds.y + crop.y, width: crop.width, height: crop.height };
     const areas = [display.workArea, ...screen.getAllDisplays().filter(candidate => candidate.id !== display.id).map(candidate => candidate.workArea)];
     const panel = mode === "scroll" ? scrollingPanelBounds(region, areas) : undefined;
-    const controls = panel ?? regionCaptureControlBounds(region, areas);
+    const controls = panel ?? regionCaptureControlBounds(region, areas)
+      ?? recordingPanelBounds(region, areas, false, { x: region.x + region.width - 460, y: region.y + region.height + 8 });
     if (controls === undefined && !this.#options.canStopByShortcut()) throw new Error("The capture shortcut or room for recording controls is required.");
     const { width, height } = regionOutputSize(mode, selected.getSize(1));
     surface.output = { mode, width, height };
@@ -536,7 +553,7 @@ export class DesktopRegionCapture {
       clearTimeout(this.#deadline);
       this.#deadline = setTimeout(() => this.retireSelection(), REGION_RECORDING_MAX_MS + SELECTION_TIMEOUT);
     }
-    this.#live = { surface, mode, display, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls,
+    this.#live = { surface, mode, display, region, microphone, systemAudio, originalBounds: surface.window.getBounds(), controls,
       grantAvailable: true, paused: false, grantGeneration: 0,
       ...(advance && { advance }), shown: false, automatic: false, lastStep: -Infinity };
     return { selection, width, height, shortcutStops: controls === undefined, ...(panel && { scrollPreview: true }), ...(advance && { autoScroll: true }) };

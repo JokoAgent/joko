@@ -1,20 +1,45 @@
 import type { Display, Rectangle } from "electron";
 
+function spacesOutside(region: Rectangle, area: Rectangle, gap: number) {
+  const left = area.x + 8, right = area.x + area.width - 8;
+  const top = area.y + 8, bottom = area.y + area.height - 8;
+  return [
+    { x: Math.max(left, region.x + region.width + gap), y: top, right, bottom },
+    { x: left, y: top, right: Math.min(right, region.x - gap), bottom },
+    { x: left, y: Math.max(top, region.y + region.height + gap), right, bottom },
+    { x: left, y: top, right, bottom: Math.min(bottom, region.y - gap) }
+  ];
+}
+
+/** The renderer may request a location, but never chooses the size, work
+ * area or exclusion rectangle. Clamp the whole panel to the nearest slot. */
+export function recordingPanelBounds(region: Rectangle, workAreas: readonly Rectangle[],
+  expanded: boolean, requested: { x: number; y: number }): Rectangle | undefined {
+  const height = expanded ? 336 : 71;
+  let nearest: Rectangle | undefined;
+  let distance = Infinity;
+  for (const area of workAreas) {
+    for (const slot of spacesOutside(region, area, 8)) {
+      const width = Math.min(460, slot.right - slot.x);
+      if (width < (expanded ? 340 : 270) || slot.bottom - slot.y < height) continue;
+      const x = Math.round(Math.max(slot.x, Math.min(requested.x, slot.right - width)));
+      const y = Math.round(Math.max(slot.y, Math.min(requested.y, slot.bottom - height)));
+      const delta = Math.hypot(requested.x - x, requested.y - y);
+      if (delta < distance) {
+        nearest = { x, y, width, height };
+        distance = delta;
+      }
+    }
+  }
+  return nearest;
+}
+
 /** A single protected window holds both the running preview and its actions.
  * Keep even its outer edge clear of the sampled display pixels. */
 export function scrollingPanelBounds(region: Rectangle, workAreas: readonly Rectangle[]): Rectangle | undefined {
   const widthLimit = Math.min(540, Math.max(400, Math.round(region.width * 0.6)));
   for (const area of workAreas) {
-    const left = area.x + 8, right = area.x + area.width - 8;
-    const top = area.y + 8, bottom = area.y + area.height - 8;
-    const start = region.x + region.width + 12, end = region.y + region.height + 12;
-    const slots = [
-      { x: Math.max(left, start), y: top, right, bottom },
-      { x: left, y: top, right: Math.min(right, region.x - 12), bottom },
-      { x: left, y: Math.max(top, end), right, bottom },
-      { x: left, y: top, right, bottom: Math.min(bottom, region.y - 12) }
-    ];
-    for (const slot of slots) {
+    for (const slot of spacesOutside(region, area, 12)) {
       const width = Math.min(widthLimit, slot.right - slot.x), height = Math.min(640, slot.bottom - slot.y);
       if (width < 208 || height < 162) continue;
       const x = Math.max(slot.x, Math.min(slot.right - width, region.x + region.width - width));
