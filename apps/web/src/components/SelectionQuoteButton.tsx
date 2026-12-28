@@ -1,5 +1,5 @@
 import { MessageSquarePlus } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type JSX, type ReactNode, type RefObject } from "react";
 import { EXTENSION_SELECTED_TEXT_LIMIT, isExtensionSelectedText } from "@joko/contracts";
 import { createPortal } from "react-dom";
 import type { ComposerMessageSelectionQuoteDraft, ComposerSelectionQuoteDraft } from "../model.js";
@@ -193,6 +193,19 @@ export function SelectionQuoteButton({
     setAnchor(undefined);
   }, [containerRef, getQuoteMetadata, getQuoteText, sessionId, sourcePath]);
 
+  // A timeline refresh can replace the recipient between mouseup and the next frame.
+  const addFromMenu = useEffectEvent((container: HTMLElement, ownerWindow: Window) => {
+    const selection = ownerWindow.getSelection();
+    const quotes = onCommitMessageRange === undefined ? undefined : readOrdinaryMessageRange(sessionId, container, selection);
+    if (quotes === undefined || onCommitMessageRange === undefined) {
+      commit(onCommit, true);
+      return;
+    }
+    onCommitMessageRange(quotes);
+    selection?.removeAllRanges();
+    setAnchor(undefined);
+  });
+
   useEffect(() => {
     const container = containerRef.current;
     if (container === null) return;
@@ -228,17 +241,7 @@ export function SelectionQuoteButton({
     ownerWindow.addEventListener("resize", hide);
     const nativeSelectionContextMenu = ownerWindow.jokoDesktop?.selectionContextMenu
       ?? ownerWindow.jokoInspectorDesktop?.selectionContextMenu;
-    const unsubscribeContextMenu = nativeSelectionContextMenu?.onAddToChat(() => {
-      const selection = ownerWindow.getSelection();
-      const quotes = onCommitMessageRange === undefined ? undefined : readOrdinaryMessageRange(sessionId, container, selection);
-      if (quotes === undefined || onCommitMessageRange === undefined) {
-        commit(onCommit, true);
-        return;
-      }
-      onCommitMessageRange(quotes);
-      selection?.removeAllRanges();
-      setAnchor(undefined);
-    });
+    const unsubscribeContextMenu = nativeSelectionContextMenu?.onAddToChat(() => addFromMenu(container, ownerWindow));
     return () => {
       cancelPointerSample();
       ownerDocument.removeEventListener("mouseup", onMouseUp);
@@ -249,7 +252,7 @@ export function SelectionQuoteButton({
       if (!suppliedContextAttribute) container.removeAttribute("data-selection-quote-context");
       if (!suppliedJokoContextAttribute) container.removeAttribute("data-joko-selection-quote-context");
     };
-  }, [commit, containerRef, getQuoteMetadata, getQuoteText, onCommit, onCommitMessageRange, sessionId, sourcePath]);
+  }, [containerRef, getQuoteMetadata, getQuoteText, sessionId, sourcePath]);
 
   const toolbar = useRef<HTMLDivElement>(null);
   const [toolbarWidth, setToolbarWidth] = useState(0);

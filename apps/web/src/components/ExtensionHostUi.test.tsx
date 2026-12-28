@@ -130,6 +130,44 @@ it("retires a late dynamic plugin list on a same-ID generation change", async ()
   expect(run.mock.calls[1]?.[0]).toMatchObject({ generation: 8n, list: true });
 });
 
+it("keeps a mouse selection across a timeline refresh before the next frame and commits to the latest recipient", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const containerRef = { current: document.body.appendChild(document.createElement("section")) };
+  const reply = containerRef.current.appendChild(document.createElement("article"));
+  reply.dataset.selectionQuoteMessageId = "answer";
+  reply.dataset.selectionQuoteRole = "assistant";
+  const text = reply.appendChild(document.createTextNode("Visible reply"));
+  const original = vi.fn(), latest = vi.fn();
+  const render = (sessionId: string, onCommit: typeof latest) => act(() => root.render(
+    <SelectionQuoteButton sessionId={sessionId} label="Add" onCommit={onCommit} containerRef={containerRef} />
+  ));
+  const select = () => {
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(text, 0, text, text.length);
+    Object.defineProperty(selection.getRangeAt(0), "getClientRects", { value: () => [new DOMRect(160, 120, 70, 16)] });
+    document.dispatchEvent(new MouseEvent("mouseup"));
+  };
+  const frame = () => act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+  const button = () => document.querySelector<HTMLButtonElement>(".selection-quote-button");
+  render("task", original);
+  select();
+  render("task", latest);
+  await frame();
+  expect(button()).not.toBeNull();
+  act(() => button()!.click());
+  expect(latest).toHaveBeenCalledWith(expect.objectContaining({ text: "Visible reply" }));
+  expect(original).not.toHaveBeenCalled();
+  select();
+  render("different", latest);
+  await frame();
+  expect(button()).toBeNull();
+  select();
+  containerRef.current.dispatchEvent(new Event("scroll"));
+  await frame();
+  expect(button()).toBeNull();
+});
+
 it("invokes only the latest assistant body selection and keeps task approval independent of the floating toolbar", async () => {
   const snippet = { ...control, position: "message.selection", contributionId: "quote", title: "Use text" };
   const plugin = { ...entry, hostUi: { contributions: [snippet,
