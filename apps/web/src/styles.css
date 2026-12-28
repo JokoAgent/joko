@@ -3452,6 +3452,10 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .settings-unavailable-hint { color: var(--amber) !important; font-size: var(--text-11); line-height: 1.45; }
 .settings-card { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); padding: 0 var(--settings-card-padding); background: var(--surface-raised); }
 .settings-card.settings-card--content { padding: var(--settings-card-padding); }
+.memory-tidy-history { list-style: none; padding: 0; margin: var(--settings-card-gap) 0; }
+.memory-tidy-history li { display: grid; gap: 4px; padding-block: var(--settings-card-gap); border-top: 1px solid var(--line); font-size: var(--text-13); overflow-wrap: anywhere; }
+.memory-tidy-history small { color: var(--text-muted); font-size: var(--text-12); }
+.memory-tidy-history .memory-tidy-summary { white-space: pre-wrap; user-select: text; }
 .catalog-node-unavailable { display: grid; justify-items: start; gap: var(--settings-row-gap); }
 .catalog-node-unavailable > p { margin: 0; }
 .setting-row { min-width: 0; min-height: var(--settings-row-height); display: flex; align-items: center; gap: var(--settings-row-gap); border-bottom: 1px solid var(--line); padding: var(--settings-card-padding) 0; }

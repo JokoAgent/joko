@@ -1,10 +1,47 @@
 import { randomUUID } from "node:crypto";
-import { redactSecrets } from "@joko/core";
+import { JokoError, redactSecrets } from "@joko/core";
 import type { ConnectionRecord, OperationalStore } from "@joko/store";
 import { parsePartnerNightlyPlan, type PartnerNightlyPlan } from "./partner-nightly-learning-plan.js";
 
 export type TidyCadence = "weekly" | "biweekly" | "monthly" | "off";
 export type TidyResult = { readonly outcome: "idle" | "updated" | "skipped" | "error"; readonly summary: string; readonly touchedPartners: string[] };
+const failureReasons = ["usage-limited", "timeout", "not-ready", "no-model", "failed"] as const;
+export type TidyFailureReason = typeof failureReasons[number];
+export class TidyInferenceError extends Error {
+  constructor(readonly reason: TidyFailureReason) { super("Memory tidy inference did not complete."); }
+}
+interface TidyRun {
+  readonly trigger: "manual" | "scheduled";
+  readonly startedAt: number;
+  readonly finishedAt: number;
+  readonly outcome: Exclude<TidyResult["outcome"], "skipped">;
+  readonly reason?: TidyFailureReason;
+}
+const historyLimit = 20;
+function cleanHistory(value: unknown): TidyRun[] {
+  const rows: TidyRun[] = [];
+  if (!Array.isArray(value)) return rows;
+  const validTime = (time: unknown): time is number => typeof time === "number" && Number.isSafeInteger(time) && time >= 0 && time <= 253402300799999;
+  for (const row of value) {
+    if (!row || typeof row !== "object") continue;
+    const { trigger, startedAt, finishedAt, outcome, reason } = row;
+    if (trigger !== "manual" && trigger !== "scheduled" || outcome !== "idle" && outcome !== "updated" && outcome !== "error"
+      || !validTime(startedAt) || !validTime(finishedAt)) continue;
+    rows.push({ trigger, startedAt, finishedAt, outcome,
+      ...(outcome === "error" ? { reason: failureReasons.find(item => item === reason) ?? "failed" } : {}) });
+    if (rows.length === historyLimit) break;
+  }
+  return rows;
+}
+function failureReason(error: unknown): TidyFailureReason {
+  if (error instanceof TidyInferenceError) return error.reason;
+  if (error instanceof Error && error.name === "TimeoutError") return "timeout";
+  if (error instanceof JokoError) {
+    if (error.publicError.code === "USAGE_LIMIT") return "usage-limited";
+    if (error.publicError.code === "TIMEOUT") return "timeout";
+  }
+  return "failed";
+}
 type Changes = Pick<PartnerNightlyPlan, "memories" | "skills">;
 interface Watermark { readonly targetId: string; readonly reviewedAt: number; readonly filesSince: number }
 interface TidyState {
@@ -15,7 +52,8 @@ interface TidyState {
   readonly lastRunAt?: number;
   readonly lastErrorAt?: number;
   readonly lastResult?: TidyResult;
-  readonly active?: { readonly id: string; readonly manual: boolean; readonly touchedPartners?: string[];
+  readonly recentRuns?: readonly TidyRun[];
+  readonly active?: { readonly id: string; readonly manual: boolean; readonly startedAt?: number; readonly touchedPartners?: string[];
     readonly marks?: Readonly<Record<string, Watermark>> };
 }
 export interface TidyHome {
@@ -67,13 +105,14 @@ export class GlobalMemoryTidy {
   }
   #now() { return (this.options.now ?? Date.now)(); }
   #read(): TidyState {
-    return this.options.store.findSetting<TidyState>("service", "orchestrator", setting)?.value ?? { baselineAt: 0, homes: {} };
+    const state = this.options.store.findSetting<TidyState>("service", "orchestrator", setting)?.value;
+    return state ? { ...state, recentRuns: cleanHistory(state.recentRuns) } : { baselineAt: 0, homes: {} };
   }
   #write(state: TidyState) { this.options.store.setSetting("service", "orchestrator", setting, state, this.#now()); }
   status() {
     const current = this.#read(), cadence = current.cadence ?? "weekly";
     return { cadence, customized: current.cadence !== undefined, running: Boolean(this.#active),
-      lastRunAt: current.lastRunAt, lastResult: current.lastResult,
+      lastRunAt: current.lastRunAt, lastResult: current.lastResult, recentRuns: current.recentRuns ?? [],
       nextEligibleAt: cadence === "off" ? undefined : Math.max(current.lastRunAt === undefined ? this.#now() : current.lastRunAt + intervals[cadence],
         current.lastErrorAt === undefined ? 0 : current.lastErrorAt + backoff) };
   }
@@ -138,6 +177,7 @@ export class GlobalMemoryTidy {
       const touched: string[] = [];
       let globalSkillsReviewedAt: number | undefined;
       let result: TidyResult;
+      let reason: TidyFailureReason | undefined;
       let failure = "The original local Partner Homes could not be inspected.";
       try {
         check();
@@ -163,6 +203,11 @@ export class GlobalMemoryTidy {
             memoryEnabled: home.memoryEnabled, data: prepared.input })), outlines: all.filter(h => h.outline).map(h => ({ id: h.id, name: h.name, outline: h.outline })).slice(0, 32),
             changedGlobalSkills, globalSkills: globalSkills.slice(0, 25).map(({ name, description }) => ({ name, description })) });
           failure = "The current default model could not finish the memory tidy review.";
+          // Admission and inspecting Homes are not executions. Persist the boundary
+          // before starting inference so an interrupted execution is counted once.
+          const ready = this.#read();
+          if (ready.active?.id !== id) throw new Error("Memory tidy ownership changed.");
+          this.#write({ ...ready, active: { ...ready.active, startedAt: started } });
           const raw = await this.options.infer(input, controller.signal, current, Math.min(12, Math.max(6, candidates.length * 3)) * 60_000);
           current();
           failure = "The model returned an invalid memory tidy plan.";
@@ -176,21 +221,22 @@ export class GlobalMemoryTidy {
             marks[home.id] = { targetId: home.targetId, reviewedAt: started,
               filesSince: home.concurrentActivity(finished) ? started : finished };
             const saved = this.#read();
-            if (saved.active?.id === id) this.#write({ ...saved, active: { id, manual, touchedPartners: touched, marks } });
+            if (saved.active?.id === id) this.#write({ ...saved, active: { ...saved.active, touchedPartners: touched, marks } });
           }
           current();
           if (manual || changedGlobalSkills.length) globalSkillsReviewedAt = started;
           result = { outcome: touched.length ? "updated" : "idle", summary: plan.summary, touchedPartners: touched };
         }
-      } catch {
+      } catch (error) {
         // Captured model content and native diagnostic bodies never enter the
         // public operation or settings snapshot.
+        reason = failureReason(error);
         result = { outcome: "error", summary: controller.signal.aborted ? "Memory tidy was interrupted." : failure, touchedPartners: touched };
       }
       try {
         return this.options.store.transaction(() => {
           checkCaller();
-          this.#finish(result, marks, this.#now(), globalSkillsReviewedAt);
+          this.#finish(result, marks, this.#now(), globalSkillsReviewedAt, reason);
           return complete(result);
         });
       } catch (error) {
@@ -201,9 +247,14 @@ export class GlobalMemoryTidy {
     const flight = run(); this.#flight = flight;
     try { return await flight; } finally { this.#active = undefined; this.#flight = undefined; }
   }
-  #finish(result: TidyResult, marks: Readonly<Record<string, Watermark>>, now: number, globalSkillsReviewedAt?: number): void {
-    const { active: _active, ...current } = this.#read();
+  #finish(result: TidyResult, marks: Readonly<Record<string, Watermark>>, now: number, globalSkillsReviewedAt?: number, reason: TidyFailureReason = "failed"): void {
+    const { active, ...current } = this.#read();
     if (result.outcome === "skipped") { this.#write(current); return; }
+    if (active?.startedAt !== undefined) {
+      const run: TidyRun = { trigger: active.manual ? "manual" : "scheduled", startedAt: active.startedAt, finishedAt: now,
+        outcome: result.outcome, ...(result.outcome === "error" ? { reason } : {}) };
+      current.recentRuns = [run, ...current.recentRuns ?? []].slice(0, historyLimit);
+    }
     if (result.outcome === "error") {
       this.#write({ ...current, homes: { ...current.homes, ...marks }, lastErrorAt: now, lastResult: result });
       return;

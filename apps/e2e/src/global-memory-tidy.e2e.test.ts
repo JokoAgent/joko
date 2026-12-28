@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { AppDefaultModelService, MemoryTidyCadence, MemoryTidyOutcome, OperationMutationSchema, PartnerDraftSchema, PermissionMode, SubmitOperationRequestSchema,
+import { AppDefaultModelService, MemoryTidyCadence, MemoryTidyOutcome, MemoryTidyTrigger, OperationMutationSchema, PartnerDraftSchema, PermissionMode, SubmitOperationRequestSchema,
   SubmitOperationResponseSchema, TaskShareMethod, TaskSharingService } from "@joko/contracts";
 import { afterEach, expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
@@ -118,6 +118,10 @@ it("uses the original default model once for two local Homes and keeps each actu
   expect((await restored.settings.getSettings({})).settings?.memory?.globalTidy).toMatchObject({ cadence: MemoryTidyCadence.OFF, customized: true,
     running: false, lastResult: { outcome: MemoryTidyOutcome.UPDATED, touchedPartners: ["Original Home", "Skills-only Home"] } });
   expect((await submit(restored.operation, actor.connectionId, manual, id)).result).toEqual(operation.result);
+  const runs = (await restored.settings.getSettings({})).settings?.memory?.globalTidy?.recentRuns;
+  expect(runs).toMatchObject([{ trigger: MemoryTidyTrigger.MANUAL, outcome: MemoryTidyOutcome.UPDATED,
+    startedAt: { seconds: expect.any(BigInt) }, finishedAt: { seconds: expect.any(BigInt) } }]);
+  expect(runs?.[0]?.finishedAt).toEqual((await restored.settings.getSettings({})).settings?.memory?.globalTidy?.lastRunAt);
   expect((await restored.operation.getOperation({ operationId: id })).operation?.result).toEqual(operation.result);
   const ledger = await restored.partnerRoutine.getPartnerNightlyLearning({ partnerId });
   await restored.partnerRoutine.updatePartnerNightlyLearning({ partnerId, expectedPartnerRevision: ledger.partnerRevision,

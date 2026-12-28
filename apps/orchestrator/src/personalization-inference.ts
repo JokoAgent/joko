@@ -1040,7 +1040,7 @@ function abortError(): Error {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
-class InferenceFailure extends Error {
+export class InferenceFailure extends Error {
   constructor(readonly code: string, options?: ErrorOptions) {
     super(code, options);
     this.name = "InferenceFailure";

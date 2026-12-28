@@ -1,6 +1,8 @@
+import { MemoryTidyFailureReason, MemoryTidyOutcome, MemoryTidyTrigger } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
-import { GlobalMemoryTidy, type TidyHome } from "./global-memory-tidy.js";
+import { GlobalMemoryTidy, TidyInferenceError, type TidyHome } from "./global-memory-tidy.js";
+import { tidyStatus } from "./global-memory-tidy-contract.js";
 
 const stores: OperationalStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
@@ -23,6 +25,7 @@ it("keeps a stable starting watermark, checks real backlog without inference, an
   s.inputs.push(s.home("a", { humanMessages: 29 }), s.home("off", { memoryEnabled: false, humanMessages: 30, coreBytes: 3000 }));
   expect(s.runtime.status()).toMatchObject({ cadence: "weekly", customized: false, running: false });
   expect(await s.runtime.automatic()).toMatchObject({ outcome: "skipped" }); expect(s.prepare).not.toHaveBeenCalled(); expect(s.infer).not.toHaveBeenCalled();
+  expect(s.runtime.status().recentRuns).toEqual([]);
   s.advance(day);
   s.inputs.splice(0, 2, s.home("less", { changedSkills: 1 }), s.home("messages", { humanMessages: 30 }), s.home("large", { coreBytes: 2049 }),
     s.home("memory", { changedMemory: 7 }), s.home("skills-only", { memoryEnabled: false, changedSkills: 4 }));
@@ -55,6 +58,7 @@ it("allows manual review while off, keeps concurrent cadence edits, and returns 
   const reopened = new GlobalMemoryTidy(s.options);
   expect(reopened.status()).toMatchObject({ cadence: "biweekly", customized: true, lastRunAt: s.now(), nextEligibleAt: s.now() + 14 * day });
   expect((await reopened.manual("tidy-original", s.owner, { requested: true })).value).toEqual(finished.value);
+  expect(reopened.status().recentRuns).toEqual([{ trigger: "manual", startedAt: s.now() - 20, finishedAt: s.now(), outcome: "updated" }]);
   expect(s.infer).toHaveBeenCalledTimes(1);
   reopened.setCadence(undefined); expect(reopened.status()).toMatchObject({ cadence: "weekly", customized: false });
 });
@@ -70,11 +74,57 @@ it("retains concurrent changes behind separate file and conversation watermarks,
   expect(s.homes.mock.calls.at(-1)![1]).toMatchObject({ home: { reviewedAt: started, filesSince: started, targetId: "home-home" } });
   const previous = s.store.findSetting<object>("service", "orchestrator", "partner.global-memory-tidy.v1")!.value;
   s.store.claimAuthorizedDeferredEffectOperation(s.owner.id, s.owner.authKeyDigest, { id: "interrupted", kind: "runGlobalMemoryTidy", body: {} });
-  s.store.setSetting("service", "orchestrator", "partner.global-memory-tidy.v1", { ...previous, active: { id: "interrupted", manual: true } });
+  s.store.setSetting("service", "orchestrator", "partner.global-memory-tidy.v1", { ...previous, active: { id: "interrupted", manual: true, startedAt: s.now() - 5 } });
   const restarted = new GlobalMemoryTidy(s.options);
   expect(restarted.status()).toMatchObject({ running: false, lastResult: { outcome: "error" } });
   expect(s.store.getOperation("interrupted").status).toBe("failed");
   expect(restarted.status().lastRunAt).toBe(s.now());
+  expect(new GlobalMemoryTidy(s.options).status().recentRuns).toEqual([
+    { trigger: "manual", outcome: "error", reason: "failed", startedAt: s.now() - 5, finishedAt: s.now() },
+    { trigger: "manual", outcome: "idle", startedAt: s.now(), finishedAt: s.now() },
+    { trigger: "scheduled", outcome: "idle", startedAt: started, finishedAt: started + 40 },
+    { trigger: "scheduled", outcome: "error", reason: "failed", startedAt: 30 * day, finishedAt: 30 * day + 30 }
+  ]);
+});
+it("keeps the newest twenty executions, excluding admission failures and repeated operations", async () => {
+  const s = setup();
+  s.inputs.push(s.home("failed", { prepare: async () => { throw new Error("private input"); } }));
+  await s.runtime.manual("prepare", s.owner, {});
+  expect(s.runtime.status().recentRuns).toEqual([]);
+  s.inputs.splice(0, 1, s.home("local"));
+  for (let i = 0; i < 22; i++) {
+    s.advance(1);
+    await s.runtime.manual("run-" + i, s.owner, {});
+  }
+  const owner = new GlobalMemoryTidy(s.options);
+  await owner.manual("run-0", s.owner, {});
+  expect(owner.status().recentRuns).toEqual(Array.from({ length: 20 }, (_, i) =>
+    ({ trigger: "manual", outcome: "idle", startedAt: s.now() - i, finishedAt: s.now() - i })));
+  expect(s.infer).toHaveBeenCalledTimes(22);
+});
+it.each([
+  ["usage-limited", MemoryTidyFailureReason.USAGE_LIMITED],
+  ["no-model", MemoryTidyFailureReason.NO_MODEL],
+  ["not-ready", MemoryTidyFailureReason.NOT_READY],
+  ["timeout", MemoryTidyFailureReason.TIMEOUT],
+  ["failed", MemoryTidyFailureReason.FAILED]
+] as const)("exposes only the typed %s failure in scheduled review history", async (reason, expected) => {
+  const s = setup();
+  s.inputs.push(s.home("local", { humanMessages: 30 }));
+  s.infer.mockRejectedValueOnce(reason === "failed" ? new Error("private failure with USAGE_LIMIT") : new TidyInferenceError(reason));
+  await s.runtime.automatic();
+  const status = tidyStatus(new GlobalMemoryTidy(s.options));
+  expect(status.recentRuns).toMatchObject([{ trigger: MemoryTidyTrigger.SCHEDULED, outcome: MemoryTidyOutcome.ERROR, reason: expected,
+    startedAt: { seconds: BigInt(s.now() / 1000) }, finishedAt: { seconds: BigInt(s.now() / 1000) } }]);
+  expect(JSON.stringify(status, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain("private failure");
+});
+it("removes invalid times, unknown triggers and diagnostic fields before rereading history", () => {
+  const s = setup(), row = { trigger: "manual", startedAt: s.now(), finishedAt: s.now(), outcome: "error" };
+  s.store.setSetting("service", "orchestrator", "partner.global-memory-tidy.v1", { baselineAt: 0, homes: {}, recentRuns: [
+    { ...row, outcome: "skipped" }, { ...row, startedAt: 1e30 }, { ...row, finishedAt: "missing" }, { ...row, trigger: "unknown" },
+    null, { ...row, reason: "private token", summary: "redact this" }, { ...row, outcome: "idle", reason: "failed" }
+  ] });
+  expect(s.runtime.status().recentRuns).toEqual([{ ...row, reason: "failed" }, { ...row, outcome: "idle" }]);
 });
 it("fences an in-flight manual request when the original paired connection is revoked", async () => {
   const s = setup(); const apply = vi.fn(async () => 1);
@@ -83,6 +133,7 @@ it("fences an in-flight manual request when the original paired connection is re
     return JSON.stringify({ summary: "Changed", partners: [{ id: "local", memories: [{ action: "remove", id: "entry", reason: "Duplicate" }], skills: [] }] }); });
   await expect(s.runtime.manual("original-grant", s.owner, {})).rejects.toThrow();
   expect(apply).not.toHaveBeenCalled(); expect(s.store.getOperation("original-grant").status).toBe("failed");
+  expect(s.runtime.status().recentRuns).toMatchObject([{ trigger: "manual", outcome: "error", reason: "failed" }]);
 });
 
 it("keeps committed Partner attribution and its watermark when a later Partner fails", async () => {

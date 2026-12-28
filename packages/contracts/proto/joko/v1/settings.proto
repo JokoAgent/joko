@@ -2188,6 +2188,30 @@ message GlobalMemoryTidyResult {
   repeated string touched_partners = 3;
 }
 
+enum MemoryTidyTrigger {
+  MEMORY_TIDY_TRIGGER_UNSPECIFIED = 0;
+  MEMORY_TIDY_TRIGGER_MANUAL = 1;
+  MEMORY_TIDY_TRIGGER_SCHEDULED = 2;
+}
+
+enum MemoryTidyFailureReason {
+  MEMORY_TIDY_FAILURE_REASON_UNSPECIFIED = 0;
+  MEMORY_TIDY_FAILURE_REASON_USAGE_LIMITED = 1;
+  MEMORY_TIDY_FAILURE_REASON_TIMEOUT = 2;
+  MEMORY_TIDY_FAILURE_REASON_NOT_READY = 3;
+  MEMORY_TIDY_FAILURE_REASON_NO_MODEL = 4;
+  MEMORY_TIDY_FAILURE_REASON_FAILED = 5;
+}
+
+// Only completed executions are recorded. No model output or diagnostic text.
+message GlobalMemoryTidyRun {
+  MemoryTidyTrigger trigger = 1;
+  google.protobuf.Timestamp started_at = 2;
+  google.protobuf.Timestamp finished_at = 3;
+  MemoryTidyOutcome outcome = 4;
+  MemoryTidyFailureReason reason = 5;
+}
+
 message GlobalMemoryTidyStatus {
   MemoryTidyCadence cadence = 1;
   bool customized = 2;
@@ -2195,6 +2219,8 @@ message GlobalMemoryTidyStatus {
   google.protobuf.Timestamp last_run_at = 4;
   GlobalMemoryTidyResult last_result = 5;
   google.protobuf.Timestamp next_eligible_at = 6;
+  // Most recent first, up to 20 runs.
+  repeated GlobalMemoryTidyRun recent_runs = 7;
 }
 
 message MemorySettingsPatch {
