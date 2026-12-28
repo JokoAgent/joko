@@ -216,7 +216,7 @@ it.each([false, true])("reviews a native wallpaper in its original window, repla
   expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
   const section = "appearance", fonts = { uiSize: 14, codeSize: 14, terminalSize: null, windowZoom: 1, codeFamily: "", uiFamily: "", terminalFamily: "" };
   const defaults = { ...fonts, wallpaperId: "none" as const, wallpaperVisibility: null, wallpaperBlur: null, wallpaperOverlay: 0.2, wallpaperMotion: "static" as const,
-    ...(dock && { appIcon: "default" as const, wallpaperPlaylistActive: false }) };
+    wallpaperPlaylistActive: false, ...(dock && { appIcon: "default" as const }) };
   let state: RendererSnapshot = { revision: "initial", value: fonts, defaults: fonts };
   const respond = async (change?: number) => {
     const request = { documentId, requestId: (await stream.next()).value!.requestId };
@@ -270,8 +270,9 @@ it("reviews Files and Home in the original document, rejects unadvertised contro
   expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
   const section = "preferences";
   const base = { theme: "system", language: "en", notifications: true, sendShortcut: "smart", followUpBehavior: "queue",
-    webLinks: "external", localLinks: "sidebar", streamFade: "on", messageNavigation: true } as const;
-  const defaults = { ...base, showIgnoredDirectories: false, homeUsageDashboard: true, worktreeModelNaming: false };
+    webLinks: "external", localLinks: "sidebar", streamFade: "on", messageNavigation: true,
+    showIgnoredDirectories: false, worktreeModelNaming: false } as const;
+  const defaults = { ...base, homeUsageDashboard: true };
   let state: RendererSnapshot = { revision: "initial", defaults: base, value: base };
   const reply = async (writing = false) => {
     const requestId = (await stream.next()).value!.requestId;
@@ -291,8 +292,8 @@ it("reviews Files and Home in the original document, rejects unadvertised contro
   };
   const patch = { showIgnoredDirectories: true, homeUsageDashboard: false, worktreeModelNaming: true };
   try {
-    const legacy = await read();
-    const unsupported = f.call("update_app_settings", { section, patch, expectedRevision: legacy.revision }, f.owner(31));
+    const unpaired = await read();
+    const unsupported = f.call("update_app_settings", { section, patch, expectedRevision: unpaired.revision }, f.owner(31));
     await reply();
     expect(await unsupported).toMatchObject({ errorCode: "PRECONDITION_FAILED" });
     expect(f.approve).not.toHaveBeenCalled();

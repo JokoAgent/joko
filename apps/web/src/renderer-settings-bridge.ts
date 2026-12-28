@@ -69,7 +69,8 @@ interface Host {
 }
 
 const nativeDefaults: RendererWallpaper = {
-  wallpaperId: "none", wallpaperOverlay: 0.2, wallpaperVisibility: null, wallpaperBlur: null
+  wallpaperId: "none", wallpaperOverlay: 0.2, wallpaperVisibility: null, wallpaperBlur: null,
+  wallpaperMotion: "static", wallpaperPlaylistActive: false
 };
 
 function localAppearance(value: RendererValue) {
@@ -91,9 +92,6 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
       if (claim.remainingMs < 1 || claim.remainingMs > 5_000 || performance.now() >= deadline) throw invalid();
     };
     const wallpaper = currentWallpaperApi();
-    // Send only controls named in the original review. Older nodes may omit motion or the Dock icon.
-    let includeMotion = true, includeIcon = true;
-    let includePlayback = true, playing = false;
     let hasImage = false;
     const read = async (section: RendererSection) => {
       const localState = await local.readRendererSettings(section, check, host.ownerId);
@@ -102,21 +100,18 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
       if (currentWallpaperApi() !== wallpaper) throw invalid();
       const native = normalizeWallpaperSettings(await wallpaper.get());
       hasImage = native.customImage !== null;
-      playing = !!native.playlist?.current;
       check();
       if (currentWallpaperApi() !== wallpaper) throw invalid();
       // Only public controls and the device revision leave this document.
-      const appIcon = includeIcon && window.jokoDesktop?.capabilities.includes("appearance.dockIcon") ? native.appIcon : undefined;
-      const presets = includePlayback && window.jokoDesktop?.capabilities.includes("appearance.wallpaperPresets");
+      const appIcon = window.jokoDesktop?.capabilities.includes("appearance.dockIcon") ? native.appIcon : undefined;
       const controls: RendererWallpaper = { wallpaperId: native.mode, wallpaperOverlay: native.maskOpacity,
         wallpaperVisibility: native.visibility ?? null, wallpaperBlur: native.blur ?? null,
-        ...(includeMotion && { wallpaperMotion: native.motion ?? "static" }), ...(appIcon && { appIcon }),
-        ...(presets && { wallpaperPlaylistActive: playing }) };
+        wallpaperMotion: native.motion ?? "static", wallpaperPlaylistActive: !!native.playlist?.current,
+        ...(appIcon && { appIcon }) };
       return { revision: localState.revision, wallpaperRevision: native.revision,
         value: rendererValue(section, { ...localState.value, ...controls }),
         defaults: rendererValue(section, { ...localState.defaults, ...nativeDefaults,
-          ...(includeMotion && { wallpaperMotion: "static" }), ...(appIcon && { appIcon: "default" }),
-          ...(presets && { wallpaperPlaylistActive: false }) }) };
+          ...(appIcon && { appIcon: "default" }) }) };
     };
     let mayHaveCommitted = false;
     try {
@@ -126,18 +121,14 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
         const { interactionId, reset } = claim.write;
         const expected = rendererStateFromWire(section, claim.write.expected);
         const requested = rendererValueFromWire(section, claim.write.requested);
-        includeMotion = "wallpaperMotion" in expected.value;
-        includeIcon = "appIcon" in expected.value;
-        includePlayback = "wallpaperPlaylistActive" in expected.value;
-        if (includePlayback !== ("wallpaperPlaylistActive" in requested)) throw invalid();
-        if (includeMotion !== ("wallpaperMotion" in requested) || includeIcon !== ("appIcon" in requested)) throw invalid();
+        if (("appIcon" in expected.value) !== ("appIcon" in requested)) throw invalid();
         deadline = Math.min(deadline, await approvals.take(interactionId, claim.sessionId, section, expected, requested, reset));
         check();
         const themeChanged = "theme" in requested && "theme" in expected.value && requested.theme !== expected.value.theme;
         await host.mutate(themeChanged, async () => {
           check();
           let previous = expected, proposal = requested;
-          if (expected.wallpaperRevision !== undefined || "wallpaperId" in requested) {
+          if (section === "appearance" && wallpaper || expected.wallpaperRevision !== undefined || "wallpaperId" in requested) {
             if (!wallpaper || expected.wallpaperRevision === undefined || !("wallpaperId" in requested)
               || !("wallpaperId" in expected.value)) throw invalid();
             const before = expected.value;
@@ -153,13 +144,13 @@ export function createRendererSettingsHandler(client: Client<typeof RendererSett
               if (currentWallpaperApi() !== wallpaper || (next.wallpaperId === "custom" && !hasImage)) throw invalid();
               const selects = reset || next.wallpaperId !== before.wallpaperId
                 || next.wallpaperPlaylistActive !== before.wallpaperPlaylistActive;
-              if (selects && (next.wallpaperPlaylistActive || playing && !includePlayback)) throw invalid();
+              if (selects && next.wallpaperPlaylistActive) throw invalid();
               // The native store can publish before IPC loses its acknowledgement.
               mayHaveCommitted = true;
               const result = await wallpaper.set({ expectedRevision: expected.wallpaperRevision,
                 ...(selects && { mode: next.wallpaperId }),
                 maskOpacity: next.wallpaperOverlay, visibility: next.wallpaperVisibility, blur: next.wallpaperBlur,
-                ...(next.wallpaperMotion !== undefined && { motion: next.wallpaperMotion }),
+                motion: next.wallpaperMotion,
                 ...(next.appIcon !== undefined && next.appIcon !== before.appIcon && { appIcon: next.appIcon }) });
               check();
               if (currentWallpaperApi() !== wallpaper || normalizeWallpaperSettings(result).revision !== expected.wallpaperRevision + 1) throw invalid();

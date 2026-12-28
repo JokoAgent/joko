@@ -594,26 +594,22 @@ interface RendererReview {
   check(): void;
 }
 
-function rendererSelection(section: RendererSection, prefs: UiPreferences, ownerId: string | undefined,
-  supported?: RendererValue) {
+function rendererSelection(section: RendererSection, prefs: UiPreferences, ownerId: string | undefined) {
   return rendererValue(section, section === "appearance"
     ? Object.fromEntries(desktopAppearanceFields.map(key => [key, prefs[key]]))
     : { theme: prefs.theme, language: prefs.locale, notifications: prefs.sessionNotificationsEnabled,
       sendShortcut: prefs.composerSendShortcut, followUpBehavior: prefs.composerFollowUpBehavior,
       webLinks: prefs.webLinkOpenPreference, localLinks: prefs.localLinkOpenPreference,
       streamFade: prefs.streamFadeEnabled ? "on" : "off", messageNavigation: prefs.messageNavRailEnabled,
-      ...((!supported || "worktreeModelNaming" in supported) && { worktreeModelNaming: prefs.worktreeModelNaming }),
-      ...((!supported || "showIgnoredDirectories" in supported)
-        && { showIgnoredDirectories: prefs.showIgnoredDirectories }),
-      ...(validDashboardOwner(ownerId) && (!supported || "homeUsageDashboard" in supported)
+      worktreeModelNaming: prefs.worktreeModelNaming, showIgnoredDirectories: prefs.showIgnoredDirectories,
+      ...(validDashboardOwner(ownerId)
         && { homeUsageDashboard: homeUsageDashboardEnabled(prefs.homeUsageDashboardByOwner, ownerId) }) });
 }
 
-function rendererSnapshot(section: RendererSection, current: UiPreferences, storedRevision: unknown, ownerId?: string,
-  supported?: RendererValue): RendererSnapshot {
+function rendererSnapshot(section: RendererSection, current: UiPreferences, storedRevision: unknown, ownerId?: string): RendererSnapshot {
   if (storedRevision !== undefined && !isDesktopAppearanceStoreId(storedRevision)) throw new Error("Unreadable settings revision.");
-  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current, ownerId, supported),
-    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES, ownerId, supported) };
+  return { revision: storedRevision ?? "initial", value: rendererSelection(section, current, ownerId),
+    defaults: rendererSelection(section, DEFAULT_UI_PREFERENCES, ownerId) };
 }
 
 function canonicalUiPreferencesCandidate(value: UiPreferences): UiPreferences {
@@ -2495,18 +2491,14 @@ export class LocalState {
       ? { theme: value.theme, locale: value.language, sessionNotificationsEnabled: value.notifications,
         composerSendShortcut: value.sendShortcut, composerFollowUpBehavior: value.followUpBehavior,
         webLinkOpenPreference: value.webLinks, localLinkOpenPreference: value.localLinks,
-        streamFadeEnabled: value.streamFade === "on", messageNavRailEnabled: value.messageNavigation }
+        streamFadeEnabled: value.streamFade === "on", messageNavRailEnabled: value.messageNavigation,
+        worktreeModelNaming: value.worktreeModelNaming, showIgnoredDirectories: value.showIgnoredDirectories }
       : { ...value, ...(typography && { typography }) };
     return this.mutatePreferences(current => {
       const next = { ...current, ...changes };
-      if ("theme" in value && "theme" in before) {
-        if (value.worktreeModelNaming !== undefined) next.worktreeModelNaming = value.worktreeModelNaming;
-        if (value.showIgnoredDirectories !== undefined && before.showIgnoredDirectories !== value.showIgnoredDirectories) {
-          next.showIgnoredDirectories = value.showIgnoredDirectories;
-        }
-        if (value.homeUsageDashboard !== undefined && before.homeUsageDashboard !== value.homeUsageDashboard) {
-          next.homeUsageDashboardByOwner = withHomeUsageDashboard(current.homeUsageDashboardByOwner, review.ownerId, value.homeUsageDashboard);
-        }
+      if ("theme" in value && "theme" in before && value.homeUsageDashboard !== undefined
+        && before.homeUsageDashboard !== value.homeUsageDashboard) {
+        next.homeUsageDashboardByOwner = withHomeUsageDashboard(current.homeUsageDashboardByOwner, review.ownerId, value.homeUsageDashboard);
       }
       return next;
     }, [], review, files);
@@ -2528,7 +2520,7 @@ export class LocalState {
     if (review) {
       const revision = await requestResult(store.get(rendererRevisionKey(review.section)));
       review.check();
-      if (!samePersistedValue(review.expected, rendererSnapshot(review.section, current, revision, review.ownerId, review.expected.value))) {
+      if (!samePersistedValue(review.expected, rendererSnapshot(review.section, current, revision, review.ownerId))) {
         throw new Error("The current application settings have changed.");
       }
     }

@@ -118,14 +118,15 @@ export type RendererPreferenceSettings = Message<"joko.v1.RendererPreferenceSett
   messageNavigation?: boolean | undefined;
 
   /**
-   * Absence means this document cannot control that setting. The dashboard
-   * belongs to the paired server selected in the original document.
+   * Device choices must be present in both snapshots, including false.
    *
    * @generated from field: optional bool show_ignored_directories = 10;
    */
   showIgnoredDirectories?: boolean | undefined;
 
   /**
+   * Only present for the paired server selected in the original document.
+   *
    * @generated from field: optional bool home_usage_dashboard = 11;
    */
   homeUsageDashboard?: boolean | undefined;
@@ -233,14 +234,13 @@ export type RendererWallpaperSettings = Message<"joko.v1.RendererWallpaperSettin
   blur?: number | undefined;
 
   /**
-   * Absent when the owning desktop does not offer video playback.
+   * Both motion and playback state are required for a desktop wallpaper.
    *
    * @generated from field: optional string motion = 5;
    */
   motion?: string | undefined;
 
   /**
-   * Presence offers built-in wallpapers as well as manual or timed rotation.
    * Mode is the saved single selection. Choosing another mode stops playback.
    *
    * @generated from field: optional bool playlist_active = 6;

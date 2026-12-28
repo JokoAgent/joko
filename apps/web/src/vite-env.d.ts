@@ -291,7 +291,6 @@ type JokoDesktopCapability =
   | "attention.badge"
   | "appearance.zoom"
   | "appearance.wallpaper"
-  | "appearance.wallpaperPresets"
   | "appearance.dockIcon"
   | "application.menu"
   | "extension.libraryGestures"
@@ -635,7 +634,7 @@ interface JokoDesktopApi {
     get(): Promise<JokoDesktopWallpaperSettings>;
     set(change: JokoDesktopWallpaperSettingsChange): Promise<JokoDesktopWallpaperSettings>;
     import(expectedRevision: number): Promise<JokoDesktopWallpaperImportResult>;
-    playlist?(expectedRevision: number, action: import("@joko/contracts").WallpaperPlaylistAction): Promise<JokoDesktopWallpaperImportResult>;
+    playlist(expectedRevision: number, action: import("@joko/contracts").WallpaperPlaylistAction): Promise<JokoDesktopWallpaperImportResult>;
     remove(expectedRevision: number): Promise<JokoDesktopWallpaperSettings>;
     reset(expectedRevision: number): Promise<JokoDesktopWallpaperSettings>;
     onChanged(listener: (settings: JokoDesktopWallpaperSettings) => void): () => void;

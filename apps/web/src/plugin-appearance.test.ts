@@ -171,8 +171,8 @@ it("resolves approved wallpaper resources before writing effects and keeps priva
   const saved = { ...initial, revision: 2, mode: "custom", motion: "dynamic", customImage: video,
     plugin: { source: pluginWallpaperSource(source), posterId } } as const;
   const set = vi.fn(async () => saved);
-  const wallpaper = { get: async () => initial, set, import: vi.fn(), reset: vi.fn(), remove: vi.fn(), onChanged: vi.fn() };
-  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", "appearance.wallpaperPresets"], wallpaper } });
+  const wallpaper = { get: async () => initial, set, playlist: vi.fn(), import: vi.fn(), reset: vi.fn(), remove: vi.fn(), onChanged: vi.fn() };
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper"], wallpaper } });
   const read = vi.fn(async (_field: string, ref: string) => {
     if (ref === "asset:missing") throw new Error("not declared");
     const movie = ref === "asset:movie";
@@ -216,8 +216,8 @@ it("limits wallpaper to local Desktop controls, uses the native revision and res
     return native;
   });
   const denied = vi.fn(), publish = vi.fn();
-  const wallpaper = { get: vi.fn(async () => native), set, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
-  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", "appearance.wallpaperPresets"], wallpaper } });
+  const wallpaper = { get: vi.fn(async () => native), set, playlist: denied, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper"], wallpaper } });
   const execute = (command: unknown, managed = true) => executePluginAppearance(local, publish,
     ["wallpaper", "uiFont"], command, async () => true, () => true, managed);
   expect(await execute({ patch: { wallpaper: { mode: "ember" } } }, false)).toMatchObject({ ok: false });

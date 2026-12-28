@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { isWallpaperMode, isWallpaperPreset, type WallpaperPreset } from "./wallpaper-playlist.js";
+import { isWallpaperMode, type WallpaperPreset } from "./wallpaper-playlist.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue } from "./desktop-appearance.js";
 import { RendererSettingsSection, RendererSettingsStateSchema, RendererSettingsValueSchema,
   type RendererSettingsState, type RendererSettingsValue } from "./gen/joko/v1/renderer_settings_pb.js";
@@ -15,17 +15,17 @@ export interface RendererPreferences {
   localLinks: "external" | "sidebar";
   streamFade: "on" | "off";
   messageNavigation: boolean;
-  showIgnoredDirectories?: boolean;
+  showIgnoredDirectories: boolean;
   homeUsageDashboard?: boolean;
-  worktreeModelNaming?: boolean;
+  worktreeModelNaming: boolean;
 }
 export interface RendererWallpaper {
   wallpaperId: "none" | "custom" | WallpaperPreset;
-  wallpaperPlaylistActive?: boolean;
+  wallpaperPlaylistActive: boolean;
   wallpaperOverlay: number;
   wallpaperVisibility: number | null;
   wallpaperBlur: number | null;
-  wallpaperMotion?: "static" | "dynamic";
+  wallpaperMotion: "static" | "dynamic";
   appIcon?: "default" | "night" | "mark" | "portrait";
 }
 export const rendererWallpaperFields = ["wallpaperId", "wallpaperOverlay", "wallpaperVisibility", "wallpaperBlur", "wallpaperMotion", "appIcon", "wallpaperPlaylistActive"] as const;
@@ -54,9 +54,8 @@ const preferences = {
   showIgnoredDirectories: [true, false], homeUsageDashboard: [true, false], worktreeModelNaming: [true, false]
 } satisfies Record<keyof RendererPreferences, readonly unknown[]>;
 
-function preferenceFields(raw: Record<string, unknown>, wire = false) {
-  return Object.keys(preferences).filter(key => !["showIgnoredDirectories", "homeUsageDashboard", "worktreeModelNaming"].includes(key)
-    || (wire ? raw[key] !== undefined : Object.hasOwn(raw, key)));
+function preferenceFields(raw: Record<string, unknown>) {
+  return Object.keys(preferences).filter(key => key !== "homeUsageDashboard" || raw[key] !== undefined);
 }
 
 export function rendererSectionWire(section: RendererSection) {
@@ -74,7 +73,7 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid();
   const values = raw as Record<string, unknown>, fields = section === "appearance"
     ? [...desktopAppearanceFields, ...(Object.hasOwn(values, "wallpaperId")
-      ? rendererWallpaperFields.filter(key => !["wallpaperMotion", "appIcon", "wallpaperPlaylistActive"].includes(key) || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
+      ? rendererWallpaperFields.filter(key => key !== "appIcon" || Object.hasOwn(values, key)) : [])] : preferenceFields(values);
   if (Object.keys(values).length !== fields.length) throw invalid();
   const result = {};
   for (const key of fields) {
@@ -84,7 +83,7 @@ export function rendererValue(section: RendererSection, raw: unknown): RendererV
       const allowed: readonly unknown[] = preferences[key as keyof RendererPreferences];
       if (!allowed.includes(value)) throw invalid();
     } else if (key === "wallpaperId") {
-      if (!isWallpaperMode(value) || isWallpaperPreset(value) && !Object.hasOwn(values, "wallpaperPlaylistActive")) throw invalid();
+      if (!isWallpaperMode(value)) throw invalid();
     } else if (key === "wallpaperPlaylistActive") {
       if (typeof value !== "boolean") throw invalid();
     } else if (key === "appIcon") {
@@ -119,7 +118,7 @@ export function rendererValueWire(section: RendererSection, values: RendererValu
 export function rendererValueFromWire(section: RendererSection, input?: RendererSettingsValue): RendererValue {
   if (!input || input.section.case !== section) throw invalid();
   const raw = input.section.value as unknown as Record<string, unknown>;
-  const fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(raw, true);
+  const fields = section === "appearance" ? desktopAppearanceFields : preferenceFields(raw);
   const wallpaper = input.section.case === "appearance" && input.section.value.wallpaper;
   return rendererValue(section, { ...Object.fromEntries(fields.map(field =>
     [field, field === "terminalSize" ? raw[field] ?? null : raw[field]])),
@@ -156,11 +155,8 @@ export function rendererSettingsReview(section: RendererSection, current: Render
     : "wallpaperId" in current ? zh ? "字体、缩放与本机壁纸" : "Fonts, zoom and device wallpaper"
     : section === "appearance" ? zh ? "字体与缩放" : "Fonts and zoom" : zh ? "使用偏好" : "Application preferences";
   const summary = [subject, zh ? "仅更改这台设备的客户端设置。" : "This change applies to the app on this device.",
-    ...(wallpaperRevision !== undefined ? ["wallpaperMotion" in current
-      ? zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除壁纸文件。`
-        : `Device wallpaper revision ${wallpaperRevision}. The wallpaper file stays on this device.`
-      : zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除图片。`
-        : `Device wallpaper revision ${wallpaperRevision}. The image stays on this device.`] : []),
+    ...(wallpaperRevision !== undefined ? [zh ? `本机壁纸版本 ${wallpaperRevision}，不会上传或删除壁纸文件。`
+      : `Device wallpaper revision ${wallpaperRevision}. The wallpaper file stays on this device.`] : []),
     ...("wallpaperPlaylistActive" in current && current.wallpaperPlaylistActive
       && "wallpaperPlaylistActive" in requested && !requested.wallpaperPlaylistActive
       ? [zh ? "将停止轮播并显示所选壁纸，保留轮播列表。" : "This stops playback and keeps your wallpaper playlist."] : []),

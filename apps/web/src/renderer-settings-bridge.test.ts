@@ -52,7 +52,7 @@ it("stores Files and dashboard visibility only in preferences, preserving collap
   expect(() => withHomeUsageDashboard({}, "__proto__", true)).toThrow();
 });
 
-it("rejects a stale dashboard approval after a change and restore and preserves newer fields across an older node", async () => {
+it("rejects stale approvals, an incomplete device choice and a dashboard from a different owner scope", async () => {
   const local = await LocalState.open(), other = await LocalState.open();
   const section = "preferences", ownerId = "dashboard";
   const change = (enabled: boolean) => local.mutatePreferences(current => ({
@@ -64,11 +64,17 @@ it("rejects a stale dashboard approval after a change and restore and preserves 
   await change(false);
   await expect(other.commitRendererSettings({ section, ownerId, check, expected: stale }, stale.defaults)).rejects.toThrow("changed");
   const state = await other.readRendererSettings(section, check, ownerId);
-  const legacy = (value: object) => rendererValue(section, Object.fromEntries(Object.entries(value).filter(
-    ([field]) => !["homeUsageDashboard", "showIgnoredDirectories", "worktreeModelNaming"].includes(field))));
-  const expected = { ...state, value: legacy(state.value), defaults: legacy(state.defaults) };
-  await expect(other.commitRendererSettings({ section, ownerId, check, expected }, state.defaults)).rejects.toThrow("changed");
-  await other.commitRendererSettings({ section, ownerId, check, expected }, rendererValue(section, { ...expected.value, theme: "light" }));
+  for (const field of ["showIgnoredDirectories", "worktreeModelNaming"] as const) {
+    const wire = rendererStateWire(section, state);
+    for (const part of [wire.current, wire.defaults]) {
+      if (part?.section.case !== "preferences") throw new Error("Missing preferences.");
+      delete part.section.value[field];
+    }
+    expect(() => rendererStateFromWire(section, wire)).toThrow();
+  }
+  const unpaired = await other.readRendererSettings(section, check);
+  await expect(other.commitRendererSettings({ section, ownerId, check, expected: unpaired }, unpaired.defaults)).rejects.toThrow("changed");
+  await other.commitRendererSettings({ section, ownerId, check, expected: state }, rendererValue(section, { ...state.value, theme: "light" }));
   expect((await local.readRendererSettings(section, check, ownerId)).value).toMatchObject({ theme: "light", homeUsageDashboard: false });
 });
 
@@ -143,8 +149,8 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
     return native;
   });
   const denied = vi.fn();
-  const wallpaper = { get: async () => native, set, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
-  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", ...(dock ? ["appearance.dockIcon", "appearance.wallpaperPresets"] : [])], wallpaper } });
+  const wallpaper = { get: async () => native, set, playlist: denied, import: denied, reset: denied, remove: denied, onChanged: vi.fn() };
+  vi.stubGlobal("window", { jokoDesktop: { capabilities: ["appearance.wallpaper", ...(dock ? ["appearance.dockIcon"] : [])], wallpaper } });
   let write: unknown;
   const approvals = new RendererSettingsApprovals();
   const reply = vi.fn(async (request: ReplyRendererSettingsRequest) => request.result);
@@ -183,7 +189,10 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   const before = (await invoke())!;
   expect(before).toMatchObject({ wallpaperRevision: 3, value: { wallpaperId: "custom", wallpaperBlur: null, wallpaperMotion: "static", uiSize: 16 } });
   if (dock) expect(before).toMatchObject({ value: { appIcon: "night", wallpaperPlaylistActive: true }, defaults: { appIcon: "default", wallpaperPlaylistActive: false } });
-  else expect(before.value).not.toHaveProperty("appIcon");
+  else {
+    expect(before.value).not.toHaveProperty("appIcon");
+    expect(before.value).toHaveProperty("wallpaperPlaylistActive", false);
+  }
   await prepare(before);
   native = { ...native, revision: 4 };
   expect(await invoke()).toBeUndefined();
@@ -217,16 +226,21 @@ it.each([false, true])("edits only the reviewed device wallpaper, fences a repla
   expect(native.revision).toBe(7);
   native = { ...native, motion: "dynamic", revision: 8, ...(dock && { appIcon: "mark" }) };
   write = undefined;
-  const modern = (await invoke())!;
-  const legacyView = (value: object) => rendererValue("appearance",
-    Object.fromEntries(Object.entries(value).filter(([field]) => field !== "wallpaperMotion" && field !== "appIcon" && field !== "wallpaperPlaylistActive")));
-  const legacy = { ...modern, value: legacyView(modern.value), defaults: legacyView(modern.defaults) };
-  await prepare(legacy, true);
-  expect(await invoke()).toMatchObject({ wallpaperRevision: 9, value: legacy.defaults });
-  expect(set.mock.calls.at(-1)?.[0]).not.toHaveProperty("motion");
-  expect(native.motion).toBe("dynamic");
-  if (dock) expect(native.appIcon).toBe("mark");
-  expect(set.mock.calls.at(-1)?.[0]).not.toHaveProperty("appIcon");
+  const restored = (await invoke())!;
+  for (const field of ["motion", "playlistActive"] as const) {
+    const wire = rendererStateWire("appearance", restored);
+    for (const part of [wire.current, wire.defaults]) {
+      if (part?.section.case !== "appearance" || !part.section.value.wallpaper) throw new Error("Missing wallpaper.");
+      delete part.section.value.wallpaper[field];
+    }
+    expect(() => rendererStateFromWire("appearance", wire)).toThrow();
+  }
+  await prepare(restored, true);
+  expect(await invoke()).toMatchObject({ wallpaperRevision: 9, value: restored.defaults });
+  expect(set.mock.calls.at(-1)?.[0]).toMatchObject({ motion: "static" });
+  expect(native.motion).toBe("static");
+  if (dock) expect(native.appIcon).toBe("default");
+  else expect(set.mock.calls.at(-1)?.[0]).not.toHaveProperty("appIcon");
 });
 
 function consent(state: RendererSnapshot) {

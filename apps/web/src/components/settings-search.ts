@@ -79,7 +79,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ...group("general", "settings.appearance", ["settings.wallpaper.title", "settings.wallpaper.playlist", "settings.wallpaper.order",
     "settings.wallpaper.trigger", "settings.wallpaper.minutes"], { subsection: "appearance", capability: "appearance.wallpaper" }),
   ...group("general", "settings.appearance", ["settings.wallpaper.addPreset", "settings.wallpaper.presetMotion",
-    ...wallpaperPresets.map(id => `settings.wallpaper.${id}` as const)], { subsection: "appearance", capability: "appearance.wallpaperPresets" }),
+    ...wallpaperPresets.map(id => `settings.wallpaper.${id}` as const)], { subsection: "appearance", capability: "appearance.wallpaper" }),
   ...group("general", "settings.applicationBehavior", [
     "settings.applicationBehavior", "settings.sessionNotifications", "settings.keepAwake", "settings.sendShortcut", "settings.sendShortcutSmart",
     "settings.agentResource.title", "settings.agentResource.preset", "settings.agentResource.maxConcurrent",

@@ -28,7 +28,7 @@ export function currentWallpaperApi(): WallpaperApi | undefined {
   const api = desktop?.wallpaper;
   return Array.isArray(desktop?.capabilities) && desktop.capabilities.includes("appearance.wallpaper")
     && typeof api?.get === "function" && typeof api.set === "function"
-    && typeof api.import === "function" && typeof api.remove === "function"
+    && typeof api.playlist === "function" && typeof api.import === "function" && typeof api.remove === "function"
     && typeof api.reset === "function" && typeof api.onChanged === "function"
     ? api : undefined;
 }
@@ -165,7 +165,7 @@ class WallpaperSettingsStore {
         else if (operation.kind === "remove") result = await this.api.remove(expectedRevision);
         else {
           const imported = operation.action
-            ? await this.api.playlist!(expectedRevision, operation.action)
+            ? await this.api.playlist(expectedRevision, operation.action)
             : await this.api.import(expectedRevision);
           if (!isImportResult(imported)) throw new TypeError("Invalid wallpaper import result.");
           if (!imported.cancelled) result = imported.settings;
@@ -288,7 +288,7 @@ export function useWallpaperSettings() {
   }, [api]);
   const state = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.snapshot ?? unavailableSnapshot, unavailableSnapshot);
   return {
-    changePlaylist: typeof api?.playlist === "function" ? store?.changePlaylist : undefined,
+    changePlaylist: store?.changePlaylist,
     state, reload: store?.reload ?? noOperation, setMode: store?.setMode ?? noOperation,
     setMaskOpacity: store?.setMaskOpacity ?? noOperation, importImage: store?.importImage ?? noOperation,
     setVisibility: store?.setVisibility ?? noOperation, setBlur: store?.setBlur ?? noOperation,

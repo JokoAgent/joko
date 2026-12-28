@@ -34,9 +34,9 @@ message RendererPreferenceSettings {
   string local_links = 7;
   string stream_fade = 8;
   optional bool message_navigation = 9;
-  // Absence means this document cannot control that setting. The dashboard
-  // belongs to the paired server selected in the original document.
+  // Device choices must be present in both snapshots, including false.
   optional bool show_ignored_directories = 10;
+  // Only present for the paired server selected in the original document.
   optional bool home_usage_dashboard = 11;
   optional bool worktree_model_naming = 12;
 }
@@ -62,9 +62,8 @@ message RendererWallpaperSettings {
   // Absence follows the theme and overlay or the default blur.
   optional double visibility = 3;
   optional uint32 blur = 4;
-  // Absent when the owning desktop does not offer video playback.
+  // Both motion and playback state are required for a desktop wallpaper.
   optional string motion = 5;
-  // Presence offers built-in wallpapers as well as manual or timed rotation.
   // Mode is the saved single selection. Choosing another mode stops playback.
   optional bool playlist_active = 6;
 }

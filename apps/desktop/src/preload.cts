@@ -411,7 +411,6 @@ const desktopCapabilities = Object.freeze([
   "app.update",
   "appearance.zoom",
   "appearance.wallpaper",
-  "appearance.wallpaperPresets",
   ...(process.platform === "darwin" ? ["appearance.dockIcon" as const] : []),
   "application.menu",
   "inspector.detach",

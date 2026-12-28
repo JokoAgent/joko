@@ -81,7 +81,7 @@ it("exposes the native wallpaper controls through the actual Appearance settings
   const view = await render(<AppearanceSettings controller={controller()} locale="en" theme="light" onSuccess={() => undefined} onOpenPi={() => undefined} t={t} />);
   const section = wallpaper(view.host);
   expect(view.host.querySelector(".dock-icon-settings")).toBeNull();
-  expect(section.querySelectorAll('[role="radio"]')).toHaveLength(2);
+  expect(section.querySelectorAll('[role="radio"]')).toHaveLength(15);
   await click(section, "Restore default");
   expect(native.api.reset).toHaveBeenCalledWith(1);
   expect(radio(section, "None").getAttribute("aria-checked")).toBe("true");
@@ -130,7 +130,11 @@ it("imports, replaces and removes using only the current native revision and res
   expect(native.api.remove).toHaveBeenCalledWith(3);
   expect(radio(section, "None").getAttribute("aria-checked")).toBe("true");
   expect(button(section, "Choose image or video")).toBeDefined();
-  expect([...section.querySelectorAll<HTMLElement>(".wallpaper-settings__preview")].every((preview) => preview.style.backgroundImage === "")).toBe(true);
+  const previews = [...section.querySelectorAll<HTMLElement>(".wallpaper-settings__preview")];
+  expect(previews.map(preview => preview.style.backgroundImage).slice(0, 2)).toEqual(["", ""]);
+  expect(previews.slice(2)).toHaveLength(13);
+  expect(previews.slice(2).every(preview => preview.style.backgroundImage !== "")).toBe(true);
+  expect(section.innerHTML).not.toContain("joko-wallpaper://");
 });
 
 it("preserves the original veil curve and keeps explicit device visibility independent of blur", async () => {
@@ -228,17 +232,17 @@ it("makes the browser limitation explicit without creating a browser file picker
   Reflect.deleteProperty(window, "jokoDesktop");
   const view = await render(<WallpaperSection t={t} />);
   expect(wallpaper(view.host).textContent).toContain("native image picker");
+  expect(wallpaper(view.host).querySelectorAll('[role="radio"]')).toHaveLength(2);
   expect(button(wallpaper(view.host), "Choose image or video").disabled).toBe(true);
   expect(view.host.querySelector('input[type="file"]')).toBeNull();
 });
 
 it("selects offline presets, limits animation to supported artwork and localizes playlist names", async () => {
-  const native = installNative(settings(1), true);
-  const playlist = vi.fn<NonNullable<Api["playlist"]>>().mockResolvedValueOnce({
+  const native = installNative(settings(1));
+  const playlist = native.api.playlist.mockResolvedValueOnce({
     cancelled: false, settings: { ...settings(4, "aurora"), motion: "dynamic",
       playlist: { entries: [{ key: "quartz", name: "quartz" }], current: "quartz", trigger: "manual", minutes: 10, order: "random" } }
   });
-  Object.assign(native.api, { playlist });
   const view = await render(<><AppWithController controller={controller()} /><WallpaperSection t={t} /></>);
   const section = wallpaper(view.host);
   const app = required(view.host.querySelector<HTMLElement>(".app"));
@@ -269,13 +273,12 @@ it("selects native playlist media, tracks changes from another window and return
   const key = "c".repeat(64), another = "d".repeat(64);
   const items = [{ key, name: "Blue sky.png" }, { key: another, name: "Autumn.png" }];
   const active = { entries: items, current: key, order: "sequence" as const, trigger: "interval" as const, minutes: 10 };
-  const playlist = vi.fn<NonNullable<Api["playlist"]>>()
+  const playlist = native.api.playlist
     .mockResolvedValueOnce({ cancelled: true })
     .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(2), playlist: { ...active, current: null } } })
     .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(3), playlist: active } })
     .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(4), playlist: { ...active, minutes: 30 } } })
     .mockResolvedValueOnce({ cancelled: false, settings: { ...settings(6), playlist: { ...active, current: null, trigger: "manual" } } });
-  Object.assign(native.api, { playlist });
   const view = await render(<><AppWithController controller={controller()} /><WallpaperSection t={t} /></>);
   const section = wallpaper(view.host);
   const canvas = () => required(view.host.querySelector<HTMLElement>(".app")).style.getPropertyValue("--app-wallpaper-image");
@@ -406,20 +409,21 @@ it("hides plugin media while unbound and retires it only on a confirmed change i
 function settings(revision: number, mode: JokoDesktopWallpaperSettings["mode"] = "custom", maskOpacity = 0.2, customImage: JokoDesktopWallpaperSettings["customImage"] = image): JokoDesktopWallpaperSettings {
   return { version: 1, revision, mode, maskOpacity, customImage };
 }
-function installNative(initial: JokoDesktopWallpaperSettings, presets = false) {
+function installNative(initial: JokoDesktopWallpaperSettings) {
   let current = initial;
   const listeners = new Set<(settings: JokoDesktopWallpaperSettings) => void>();
   const order: string[] = [];
   const api = {
     get: vi.fn<Api["get"]>(async () => { order.push("get"); return current; }),
     set: vi.fn<Api["set"]>(async ({ expectedRevision: _, ...patch }) => { current = { ...current, ...patch, revision: current.revision + 1 }; return current; }),
+    playlist: vi.fn<Api["playlist"]>(),
     import: vi.fn<Api["import"]>(async () => { current = { ...current, revision: current.revision + 1, mode: "custom", customImage: image }; return { cancelled: false, settings: current }; }),
     remove: vi.fn<Api["remove"]>(async () => { current = { ...current, revision: current.revision + 1, mode: "none", customImage: null }; return current; }),
     reset: vi.fn<Api["reset"]>(async () => { current = { ...current, revision: current.revision + 1, mode: "none", maskOpacity: 0.2 }; return current; }),
     onChanged: vi.fn<Api["onChanged"]>((listener) => { order.push("subscribe"); listeners.add(listener); return () => listeners.delete(listener); })
   };
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
-    capabilities: ["appearance.wallpaper", ...(presets ? ["appearance.wallpaperPresets"] : []), ...(initial.appIcon ? ["appearance.dockIcon"] : [])],
+    capabilities: ["appearance.wallpaper", ...(initial.appIcon ? ["appearance.dockIcon"] : [])],
     platform: initial.appIcon ? "darwin" : "win32", wallpaper: api,
     applicationMenu: { configure: async () => undefined, onCommand: () => () => undefined },
     sessionWindows: { getOwner: async () => ({ profileId: "profile", sessionId: "task" }) },

@@ -308,7 +308,8 @@ describe("packaged Desktop Pi compaction", () => {
     const replies: { ok: boolean; data?: { revision?: string }; errorCode?: string }[] = [];
     const answer = "The desktop background settings were checked.";
     const patch = { wallpaperVisibility: 0, wallpaperOverlay: 0.75, wallpaperBlur: 3, wallpaperMotion: "dynamic" };
-    const defaults = { wallpaperId: "none", wallpaperVisibility: null, wallpaperOverlay: 0.2, wallpaperBlur: null, wallpaperMotion: "static" };
+    const defaults = { wallpaperId: "none", wallpaperVisibility: null, wallpaperOverlay: 0.2,
+      wallpaperBlur: null, wallpaperMotion: "static", wallpaperPlaylistActive: false };
     fixture = await RealPiSystemFixture.start({ keepRoot: true, workspaceTrusted: true, enableInternalServer: true,
       providerResponder: ({ request }) => {
         const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
@@ -352,7 +353,7 @@ describe("packaged Desktop Pi compaction", () => {
       { ok: true, data: { scope: "original_client", canReset: true, value: defaults } },
       { ok: false, errorCode: "PERMISSION_DENIED" },
       { ok: true, data: { approved: true, revision: replies[3]?.data?.revision } },
-      { ok: true, data: { value: patch } },
+      { ok: true, data: { value: { ...patch, wallpaperPlaylistActive: false } } },
       { ok: true, data: { approved: true, revision: replies[5]?.data?.revision } },
       { ok: true, data: { value: defaults } }
     ]);

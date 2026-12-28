@@ -65,8 +65,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
   const playing = currentWallpaper(settings);
   const playbackFailed = useWallpaperPlaybackFailure(playing?.video ? playing.url : undefined);
   const rotating = !!settings?.playlist?.current;
-  const presets = window.jokoDesktop?.capabilities?.includes("appearance.wallpaperPresets") === true;
-  const modes: readonly JokoDesktopWallpaperSettings["mode"][] = ["none", "custom", ...(presets ? wallpaperPresets : [])];
+  const modes: readonly JokoDesktopWallpaperSettings["mode"][] = ["none", "custom", ...(state.available ? wallpaperPresets : [])];
   const defaults = !rotating && settings?.mode === "none" && settings.maskOpacity === 0.2 && settings.visibility == null
     && settings.blur == null && settings.motion !== "dynamic";
   const optionsRef = useRef<HTMLDivElement>(null);
@@ -98,7 +97,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
     {!state.available && <p className="muted" role="status">{t("settings.wallpaper.unavailable")}</p>}
     {state.loading && state.available && <p className="wallpaper-settings__pending" role="status"><Spinner />{t("common.loading")}</p>}
     {state.busy && <p className="wallpaper-settings__pending" role="status"><Spinner />{t("common.working")}</p>}
-    <div ref={optionsRef} className={presets ? "wallpaper-settings__options wallpaper-presets" : "wallpaper-settings__options"} role="radiogroup" aria-label={t("settings.wallpaper.title")}>
+    <div ref={optionsRef} className={state.available ? "wallpaper-settings__options wallpaper-presets" : "wallpaper-settings__options"} role="radiogroup" aria-label={t("settings.wallpaper.title")}>
       {modes.map((mode) => <button
         type="button" key={mode} role="radio" aria-checked={!rotating && (settings?.mode ?? "none") === mode}
         tabIndex={(settings?.mode ?? "none") === mode ? 0 : -1} disabled={disabled}
@@ -118,7 +117,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
       {image != null && <Button disabled={disabled} onClick={() => void removeImage()}>{t(image.video ? "settings.wallpaper.removeVideo" : "settings.wallpaper.remove")}</Button>}
       <p className="muted">{t("settings.wallpaper.hint")}</p>
     </div>
-    {changePlaylist && <WallpaperPlaylistControls t={t} presets={presets} list={settings?.playlist ?? emptyWallpaperPlaylist} disabled={disabled} change={changePlaylist} />}
+    {changePlaylist && <WallpaperPlaylistControls t={t} list={settings?.playlist ?? emptyWallpaperPlaylist} disabled={disabled} change={changePlaylist} />}
     {(playing?.video || hasPresetMotion(playing?.preset)) && settings && <>
       <label className="wallpaper-settings__actions">
         <input type="checkbox" checked={settings.motion === "dynamic"} disabled={disabled}
@@ -154,8 +153,7 @@ export function WallpaperSection({ t }: { readonly t: (key: MessageKey, values?:
   </section>;
 }
 
-function WallpaperPlaylistControls({ t, list, disabled, change, presets }: {
-  readonly presets: boolean;
+function WallpaperPlaylistControls({ t, list, disabled, change }: {
   readonly t: (key: MessageKey, values?: Parameters<typeof translate>[2]) => string;
   readonly list: WallpaperPlaylist;
   readonly disabled: boolean;
@@ -173,7 +171,7 @@ function WallpaperPlaylistControls({ t, list, disabled, change, presets }: {
     <legend>{t("settings.wallpaper.playlist")}</legend>
     <div className="wallpaper-settings__actions">
       <Button disabled={disabled} onClick={() => void change({ type: "import" })}><ImagePlus aria-hidden="true" />{t("settings.wallpaper.addFiles")}</Button>
-      {presets && <select aria-label={t("settings.wallpaper.addPreset")} value="" onChange={event => {
+      <select aria-label={t("settings.wallpaper.addPreset")} value="" onChange={event => {
         const id = event.currentTarget.value;
         if (isWallpaperPreset(id)) void change({ type: "add", id });
       }}>
@@ -181,7 +179,7 @@ function WallpaperPlaylistControls({ t, list, disabled, change, presets }: {
         {wallpaperPresets.map(id => <option key={id} value={id} disabled={list.entries.some(item => item.key === id)}>
           {t(`settings.wallpaper.${id}`)}
         </option>)}
-      </select>}
+      </select>
       {!!list.entries.length && <Button disabled={disabled} onClick={() => void change({ type: "next" })}>{t("settings.wallpaper.next")}</Button>}
       {list.current && <Button disabled={disabled} onClick={() => void change({ type: "stop" })}>{t("settings.wallpaper.stop")}</Button>}
     </div>
