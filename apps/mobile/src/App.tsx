@@ -5598,8 +5598,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const headerSourceKey = client.taskHeaderSourceKey();
   // The selected task owns Back. Refreshing its command authority can briefly
   // retire the runtime key while this same task remains on screen.
+  const headerCommandOwner = headerSourceKey ?? JSON.stringify([state.owner?.generation?.toString(), session?.backendId,
+    session?.targetId, session?.nativeBinding?.runtimeGeneration?.toString()]);
+  const joinedSource = state.taskSource?.kind === "joined" ? state.taskSource : undefined;
+  // The iOS side bar addresses native commands by index, including Back. Retire
+  // the entire bar before another authority can act on its old indexes.
   const headerNavigationKey = JSON.stringify([mobileHomeSourceKey(state), state.selectedId,
-    state.taskSource?.kind === "joined" ? state.taskSource.joined.joinId : null]);
+    joinedSource && [joinedSource.homeServerId, joinedSource.homeProfileId, joinedSource.homeOrigin, joinedSource.joined?.joinId],
+    Platform.OS === "ios" && adaptiveWindow.barEdge !== "none" ? headerCommandOwner : null]);
   const observedRole = useMobileTaskHeaderRole(client, headerSourceKey);
   const headerRole = session && isWorkerHistory(session) ? { ...observedRole, role: "worker" as const } : observedRole;
   const workerReadOnly = headerRole.role === "worker";
@@ -9035,9 +9041,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileKeyboardAvoidingView style={styles.fill} keyboard={keyboard} consumedBottomInset={consumedBottomInset}
       behavior={Platform.OS === "android" ? "height" : undefined}
       accessibilityElementsHidden={drawerMounted} importantForAccessibility={drawerMounted ? "no-hide-descendants" : "auto"}>
-    <MobileTaskHeader key={headerNavigationKey}
-      commandOwner={headerSourceKey ?? JSON.stringify([state.owner?.generation?.toString(), session?.backendId,
-        session?.targetId, session?.nativeBinding?.runtimeGeneration?.toString()])}
+    <MobileTaskHeader key={headerNavigationKey} commandOwner={headerCommandOwner}
       title={partnerRead.partner?.displayName ?? (partnerRead.ready ? session?.displayName || mobileMessage(locale, "task.titleFallback")
         : mobileMessage(locale, "task.loading"))}
       identity={partnerRead.partner ? { mark: <MobilePartnerAvatar preset={partnerRead.partner.avatar} partner={partnerRead.partner} colors={colors} size={32} />,

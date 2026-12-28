@@ -1727,6 +1727,23 @@ describe("actual Home navigation hosts", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  it("retires the selected task navigation when the same session changes its sharing host or membership", async () => {
+    const { JoinedTaskShareSchema } = await import("@joko/contracts");
+    await renderTask();
+    const composer = host.querySelector('[data-testid="task-composer"]');
+    let previous = button("Task back");
+    for (const [homeServerId, joinId] of [["home", "first"], ["home", "next"], ["other", "next"]] as const) {
+      state = { ...state, taskSource: { kind: "joined", homeProfileId: "profile", homeServerId, homeOrigin: "https://home.invalid",
+        joined: create(JoinedTaskShareSchema, { joinId, status: "active" }) } };
+      await renderTask();
+      expect(button("Task back")).not.toBe(previous);
+      expect(previous.isConnected).toBe(false);
+      expect(host.querySelector('[data-testid="task-composer"]')).toBe(composer);
+      previous = button("Task back");
+    }
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
   it("resumes a paired task after a short disconnect without applying the retired observer's reply", async () => {
     const { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } = await import("@joko/contracts");
     const { createHash } = await import("node:crypto");
@@ -3215,8 +3232,11 @@ describe("actual Task Home navigation composition", () => {
     expect(host.querySelectorAll('button[aria-label="New"]')).toHaveLength(1);
     const composer = host.querySelector('[data-testid="task-composer"]');
     const header = host.querySelector('[data-testid="task-header"]');
+    const oldRailBack = button("Task back");
     headerSourceEpoch++; await renderTask();
     expect(host.querySelector('[data-testid="task-header"]')).not.toBe(header);
+    expect(oldRailBack.isConnected).toBe(false);
+    expect(button("Task back")).not.toBe(oldRailBack);
     expect(host.querySelector('[data-testid="task-composer"]')).toBe(composer);
     shareSelectionActive = true; await renderTask();
     expect(headerProps.selection).toMatchObject({ allSelected: false, busy: false });
