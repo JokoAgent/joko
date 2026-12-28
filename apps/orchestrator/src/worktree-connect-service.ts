@@ -10,7 +10,8 @@ import {
   type WorktreeAutoCleanupPolicy
 } from "@joko/worktree";
 import { createWorktreeBranchSyncService } from "./worktree-branch-sync-service.js";
-import { AuthorizationError, NotFoundError, StoreClosedError, type OperationalStore } from "@joko/store";
+import { suggestWorktreeName, WORKTREE_NAME_INPUT_LIMIT, type WorktreeNamingRoute } from "./worktree-naming.js";
+import { AuthorizationError, isTargetDeleted, NotFoundError, StoreClosedError, type OperationalStore } from "@joko/store";
 import { toProtoTarget } from "./proto-mapper.js";
 import type { MainCheckoutStatusWithSessions } from "./session-worktree-cleanup.js";
 
@@ -25,6 +26,8 @@ const DEFAULT_PAGE_SIZE = 100;
 const MAXIMUM_PAGE_SIZE = 500;
 
 export interface WorktreeConnectServiceOptions {
+  readonly auxiliary?: WorktreeNamingRoute;
+  readonly onRevoked?: (connectionId: string, listener: () => void) => () => void;
   readonly validateTarget?: (descriptor: TargetDescriptor) => Promise<void>;
 }
 
@@ -54,6 +57,42 @@ export function createWorktreeConnectService(
 
   return {
     ...createWorktreeBranchSyncService(coordinator, store, authenticate),
+    suggestWorktreeName: async (request, context) => worktreeRpc(async () => {
+      const owner = authenticate(context) as { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined;
+      const assertOwner = requireOwnerFence(owner);
+      const targetId = publicTargetId(request.targetId);
+      const revision = request.expectedTargetRevision?.value;
+      if (!revision || revision < 1n || request.taskText.length > WORKTREE_NAME_INPUT_LIMIT) {
+        throw new ConnectError("Check the project revision and the task excerpt.", Code.InvalidArgument);
+      }
+      const revoked = new AbortController();
+      const stop = options?.onRevoked?.(owner!.connectionId!, () => revoked.abort());
+      const signal = AbortSignal.any([context.signal, revoked.signal]);
+      const current = () => {
+        assertOwner();
+        if (signal.aborted) throw new ConnectError("The naming request was cancelled.", Code.Canceled);
+        const target = store.getTarget(targetId);
+        if (target.revision !== revision || isTargetDeleted(target) || !target.descriptor.trusted
+          || target.descriptor.remoteWorkspace || target.descriptor.managed) {
+          throw new ConnectError("Select the original trusted project before naming its workspace.", Code.FailedPrecondition);
+        }
+        return target.descriptor;
+      };
+      try {
+        const project = current();
+        const probe = await requireCoordinator(coordinator).probe(project);
+        current();
+        if (probe.eligibility !== "eligible" || probe.targetId !== targetId) {
+          throw new ConnectError("The original project cannot create a worktree.", Code.FailedPrecondition);
+        }
+        const name = await suggestWorktreeName(options?.auxiliary, request.taskText, signal, () => {
+          try { current(); return true; } catch { return false; }
+        });
+        current();
+        return create(contract.SuggestWorktreeNameResponseSchema, { targetId, targetRevision: { value: revision }, name });
+      } finally { stop?.(); }
+    }),
+
     probeTargetWorktree: async (request, context) => worktreeRpc(async () => {
       const owner = authenticate(context) as { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined;
       const target = store.getTarget(publicTargetId(request.targetId));

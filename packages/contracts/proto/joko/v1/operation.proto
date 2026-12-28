@@ -796,6 +796,8 @@ message CreateSessionMutation {
   WorktreeSparseProfileSelection worktree_sparse_profile = 17;
   // Fresh local project tasks may pin the source and defer checkout until requested by the active turn.
   optional bool worktree_on_demand = 18;
+  // Validated short label only. Git identity and the path are allocated by the service.
+  optional string worktree_name = 19;
 }
 
 message NativeCatalogImportPresentation {

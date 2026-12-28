@@ -54,7 +54,8 @@ afterEach(async () => {
 });
 
 describe("SessionWorktreeCoordinator lifecycle", () => {
-  async function createProjectFixture(hasSessionTerminals: (id: string) => boolean = () => false) {
+  async function createProjectFixture(hasSessionTerminals: (id: string) => boolean = () => false,
+    auxiliaryText?: import("./worktree-naming.js").WorktreeNamingRoute) {
     const root = await mkdtemp(join(tmpdir(), "joko-cancel-create-"));
     const repositoryRoot = await createRepository(join(root, "project"));
     const store = new OperationalStore(join(root, "store.db"));
@@ -80,7 +81,7 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     await workspaces.register({ id: "project", root: repositoryRoot, displayName: "Project", trusted: true });
     const application = {
       config: { publicOrigin: "http://127.0.0.1:4318" }, store, sessionHost: host, sessionWorktrees: worktrees, workspaces,
-      connections: new ConnectionManager(store), artifacts, artifactRepository, adapters: [adapter],
+      connections: new ConnectionManager(store), artifacts, artifactRepository, adapters: [adapter], auxiliaryText,
       scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
       registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
     } as unknown as OrchestratorApplication;
@@ -99,7 +100,7 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
       }
     });
     return { client, request, auth, foreign, adapter, service, repositoryRoot, storageRoot, workspaces, host, worktrees, transport, store,
-      activity: application.connections.taskActivity, artifacts };
+      activity: application.connections.taskActivity, connections: application.connections, artifacts };
   }
 
   async function reservedProject() {
@@ -540,6 +541,65 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
     expect(store.getSession(sessionId).descriptor.worktree?.state).toBe("active");
     expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ root: resolve(path) }));
     expect(service.listRecycleStatus()).toHaveLength(0);
+  });
+
+  test("names an isolated Connect task from a transient suggestion and keeps its exact lease on replay",
+    { timeout: 60_000 }, async () => {
+    const plan = { models: [{ backendId: "local", providerId: "text", modelId: "fast" }], revision: 1n, runtimeRevision: "epoch" };
+    const run = vi.fn<import("./worktree-naming.js").WorktreeNamingRoute["run"]>(async (_plan, options) => ({
+      status: "ok", text: options.validate("Repair Sync")!
+    }));
+    const { client, request, auth, foreign, connections, service, transport, store } = await createProjectFixture(undefined, {
+      capture: () => plan, isCurrent: current => current === plan, run
+    });
+    const target = store.getTarget("project");
+    const projects = createClient(contract.WorktreeService, transport);
+    const input = { targetId: "project", expectedTargetRevision: { value: target.revision }, taskText: "Correct backoff under contention" };
+    await expect(projects.suggestWorktreeName(input)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(projects.suggestWorktreeName({ ...input, taskText: "x".repeat(2001) }, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(projects.suggestWorktreeName({ ...input, expectedTargetRevision: { value: target.revision + 1n } }, auth))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(run).not.toHaveBeenCalled();
+    const suggestion = await projects.suggestWorktreeName(input, auth);
+    expect(suggestion).toMatchObject({ targetId: "project", targetRevision: { value: target.revision }, name: "repair-sync" });
+    expect(run.mock.calls[0]![1].user).toContain(input.taskText);
+    expect(service.snapshot().active).toHaveLength(0);
+    const named = (operation: string, label: string, isolated = true) => {
+      const original = request(operation);
+      const payload = original.mutation!.payload;
+      if (payload.case !== "createSession") throw new Error("expected Session input");
+      payload.value.worktreeName = label;
+      payload.value.useWorktree = isolated;
+      if (!isolated) delete payload.value.worktreeSourceRef;
+      return original;
+    };
+    await expect(client.submitOperation(named("bad-label", "--branch"), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(client.submitOperation(named("no-isolation", "fix", false), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const original = named("create-named", suggestion.name!);
+    const result = await client.submitOperation(original, auth);
+    expect(result.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const [lease] = service.snapshot().active;
+    expect(lease!.branch).toMatch(/^joko\/ephemeral\/repair-sync-[a-f0-9]{12}-[a-f0-9]{8}$/u);
+    expect(result.operation?.result?.payload).toMatchObject({ case: "session", value: { worktree: { branch: lease!.branch } } });
+    expect((await client.submitOperation(original, auth)).operation?.result).toEqual(result.operation?.result);
+    expect(service.snapshot().active).toEqual([lease]);
+    expect(run).toHaveBeenCalledOnce();
+    expect(JSON.stringify(store.getOperation(original.operationId), (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain(input.taskText);
+    run.mockImplementationOnce(async (_plan, options) => {
+      connections.revoke("foreign");
+      expect(options.signal?.aborted).toBe(true);
+      return { status: "ok", text: "retired" };
+    });
+    await expect(projects.suggestWorktreeName(input, foreign)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    run.mockImplementationOnce(async (_plan, options) => {
+      store.upsertTarget({ ...target.descriptor, trusted: false });
+      expect(options.stillCurrent?.()).toBe(false);
+      return { status: "ok", text: "late" };
+    });
+    await expect(projects.suggestWorktreeName(input, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(projects.suggestWorktreeName({ ...input, expectedTargetRevision: { value: store.getTarget("project").revision } }, auth))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(run).toHaveBeenCalledTimes(3);
   });
 
   test("binds a trusted sparse profile to the exact Connect task through archive and restore", { timeout: 65_000 }, async () => {

@@ -904,13 +904,13 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         timeout-minutes: 8
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts -t 'hibernat|archives, restores, and dispatches'
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts src/worktree-naming.test.ts -t 'hibernat|archives, restores, and dispatches|task worktree naming|names an isolated Connect task'
 
       - name: Verify exact live checkout hibernation, historical Git state and interrupted recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         timeout-minutes: 8
         shell: bash
-        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'hibernat|archives tracked, staged|transfers an archived snapshot|rechecks archive restore references'
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/worktree-pool.test.ts -t 'hibernat|archives tracked, staged|transfers an archived snapshot|rechecks archive restore references|keeps a short worktree name|keeps the original on-demand|recovers a parked directory'
 
       - name: Verify diverged worktree observations, archive restores and confirmed branch operations
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

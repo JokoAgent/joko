@@ -92,7 +92,7 @@ import {
   type PiSupportedApi
 } from "@joko/adapter-pi";
 import * as contract from "@joko/contracts";
-import { validSparseSelection } from "@joko/worktree";
+import { validSparseSelection, validWorktreeName } from "@joko/worktree";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { isRemoteSshError } from "@joko/remote-ssh";
 import {
@@ -1996,7 +1996,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
     dependencies.sessionWorktrees,
     dependencies.store,
     (context) => { const connection = authenticate(context); return { connectionId: connection.id, authKeyDigest: connection.authKeyDigest }; },
-    { validateTarget: (descriptor) => dependencies.sessionHost.validateTarget(descriptor) }
+    { validateTarget: (descriptor) => dependencies.sessionHost.validateTarget(descriptor),
+      auxiliary: dependencies.auxiliaryText,
+      onRevoked: (id, listener) => dependencies.connections.onRevoked(id, listener) }
   );
 
   const connection = {
@@ -20715,6 +20717,12 @@ async function dispatchMutation(
       if (initialPlacement === "dialogue" && (nativeStart?.case === "clone" || nativeStart?.case === "fork")) {
         throw invalidArgument("create_session.initial_placement dialogue is unavailable for derived tasks");
       }
+      const worktreeName = payload.value.worktreeName;
+      if (worktreeName !== undefined && (!validWorktreeName(worktreeName) || !payload.value.useWorktree
+        || initialPlacement !== "project" || payload.value.provisionalDraftId || payload.value.reuseProvisionalSessionId
+        || !target.descriptor.trusted || target.descriptor.remoteWorkspace || target.descriptor.managed)) {
+        throw invalidArgument("create_session.worktree_name requires a short name and a fresh trusted local project worktree");
+      }
       const worktreeSourceRef = payload.value.worktreeSourceRef;
       const onDemand = payload.value.worktreeOnDemand === true;
       if (onDemand && (!payload.value.useWorktree || initialPlacement !== "project" || payload.value.taskModelGroup
@@ -20947,6 +20955,7 @@ async function dispatchMutation(
               ...(catalogImport === undefined ? {} : { catalogImport }),
               ...(payload.value.useWorktree ? {
                 worktree: {
+                  ...(worktreeName && { worktreeName }),
                   ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
                   ...(sparseProfile && { sparseProfile }),
                   ...(onDemand ? { onDemand: true } : {}),

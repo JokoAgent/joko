@@ -710,6 +710,7 @@ export function sessionCreationCancelled(): JokoError {
 }
 
 interface SessionWorktreeRequest {
+  readonly worktreeName?: string;
   readonly sourceRef?: string;
   readonly refreshRemote: boolean;
   readonly sparseProfile?: SessionWorktreeBinding["sparseProfile"];
@@ -17052,6 +17053,7 @@ export class SessionHost {
               ? { ...registeredTarget.descriptor, workspaceRoot: input.workerWorkspace.worktreeRoot }
               : registeredTarget.descriptor,
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
+            ...(input.worktree.worktreeName && { worktreeName: input.worktree.worktreeName }),
             ...(onDemand && { onDemand: true }),
             ...(input.worktree.sparseProfile && { sparseProfile: input.worktree.sparseProfile }),
             ...("serviceKind" in input && input.serviceKind === "session_handoff" && input.worktree.refreshRemote

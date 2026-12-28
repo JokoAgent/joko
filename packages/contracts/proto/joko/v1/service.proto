@@ -569,6 +569,7 @@ service BrowserService {
 }
 
 service WorktreeService {
+  rpc SuggestWorktreeName(SuggestWorktreeNameRequest) returns (SuggestWorktreeNameResponse);
   rpc ProbeTargetWorktree(ProbeTargetWorktreeRequest) returns (ProbeTargetWorktreeResponse);
   rpc ListTargetWorktreeSources(ListTargetWorktreeSourcesRequest) returns (ListTargetWorktreeSourcesResponse);
   rpc GetTargetWorktreeBranchStatus(GetTargetWorktreeBranchStatusRequest) returns (GetTargetWorktreeBranchStatusResponse);
@@ -4581,4 +4582,18 @@ message ListReviewedSshProjectDirectoriesRequest {
   string review_key = 3;
   // Empty selects the SSH account's home. Otherwise a canonical POSIX path.
   string path = 4;
+}
+
+// Explicit, ephemeral request. The task text is never part of a creation receipt.
+message SuggestWorktreeNameRequest {
+  string target_id = 1;
+  Revision expected_target_revision = 2;
+  string task_text = 3;
+}
+
+message SuggestWorktreeNameResponse {
+  string target_id = 1;
+  Revision target_revision = 2;
+  // Absent if the auxiliary route could not produce a usable name in time.
+  optional string name = 3;
 }
