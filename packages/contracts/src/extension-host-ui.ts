@@ -1,7 +1,7 @@
 export const EXTENSION_HOST_UI_PERMISSION = "extension-host-ui";
 export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
 export const EXTENSION_HOST_UI_VISIBILITY_PERMISSION = "extension-host-ui-visibility";
-export const EXTENSION_APPEARANCE_FIELDS = ["uiFont", "codeFont", "wallpaper"] as const;
+export const EXTENSION_APPEARANCE_FIELDS = ["uiFont", "codeFont", "bodyFont", "reading", "wallpaper"] as const;
 export type ExtensionAppearanceField = typeof EXTENSION_APPEARANCE_FIELDS[number];
 export function extensionAppearancePermission(field: ExtensionAppearanceField): string {
   return "extension-appearance-" + field.toLowerCase();

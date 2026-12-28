@@ -27,6 +27,7 @@ export function subscribeAppearancePreferencesChange(onChange: () => void): () =
 
 export function sameAppearanceProjection(left: UiPreferences, right: UiPreferences): boolean {
   return left.theme === right.theme
+    && JSON.stringify(left.typography) === JSON.stringify(right.typography)
     && left.chatLayout === right.chatLayout
     && left.chatWidthPercent === right.chatWidthPercent
     && left.uiFamily === right.uiFamily
@@ -43,6 +44,7 @@ export function withAppearanceProjection(current: UiPreferences, source: UiPrefe
   return {
     ...current,
     theme: source.theme,
+    typography: source.typography,
     chatLayout: source.chatLayout,
     chatWidthPercent: source.chatWidthPercent,
     uiFamily: source.uiFamily,

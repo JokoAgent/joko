@@ -289,6 +289,7 @@ const UI_PREFERENCE_KEYS = [
   "terminalFamily",
   "terminalSize",
   "theme",
+  "typography",
   "uiFamily",
   "uiSize",
   "windowZoom"
@@ -331,6 +332,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     : undefined;
   if (
     !samePersistedValue(appearance, {
+      typography: record["typography"],
       chatLayout: record["chatLayout"],
       chatWidthPercent: record["chatWidthPercent"],
       uiFamily: record["uiFamily"],
@@ -2473,14 +2475,23 @@ export class LocalState {
   }
 
   async readRendererSettings(section: RendererSection, check: () => void, ownerId?: string): Promise<RendererSnapshot> {
+    return (await this.#readRendererState(section, check, ownerId)).snapshot;
+  }
+
+  readPluginAppearance(check: () => void) {
+    return this.#readRendererState("appearance", check);
+  }
+
+  async #readRendererState(section: RendererSection, check: () => void, ownerId?: string) {
     check();
     const store = this.#database.transaction(PREFERENCE_STORE).objectStore(PREFERENCE_STORE);
     const [stored, revision] = await Promise.all([requestResult(store.get("ui")), requestResult(store.get(rendererRevisionKey(section)))]);
     check();
-    return rendererSnapshot(section, readableSetupPreferences(stored), revision, ownerId);
+    const current = readableSetupPreferences(stored);
+    return { snapshot: rendererSnapshot(section, current, revision, ownerId), typography: current.typography };
   }
 
-  async commitRendererSettings(review: RendererReview, requested: RendererValue): Promise<UiPreferences> {
+  async commitRendererSettings(review: RendererReview, requested: RendererValue, typography?: AppearancePreferences["typography"]): Promise<UiPreferences> {
     const value = rendererValue(review.section, requested);
     const before = review.expected.value;
     if (Object.keys(value).length !== Object.keys(before).length || Object.keys(value).some(key => !Object.hasOwn(before, key))) {
@@ -2491,7 +2502,7 @@ export class LocalState {
         composerSendShortcut: value.sendShortcut, composerFollowUpBehavior: value.followUpBehavior,
         webLinkOpenPreference: value.webLinks, localLinkOpenPreference: value.localLinks,
         streamFadeEnabled: value.streamFade === "on", messageNavRailEnabled: value.messageNavigation }
-      : value;
+      : { ...value, ...(typography && { typography }) };
     return this.mutatePreferences(current => {
       const next = { ...current, ...changes };
       if ("theme" in value && "theme" in before) {
@@ -2556,7 +2567,9 @@ export class LocalState {
     // Revision and values share the transaction, including ordinary edits that
     // change a preference and later restore its original value during review.
     try {
-      if (changed.length || review?.section === "appearance") store.put(randomUuid(), rendererRevisionKey("appearance"));
+      if (changed.length || !samePersistedValue(current.typography, next.typography) || review?.section === "appearance") {
+        store.put(randomUuid(), rendererRevisionKey("appearance"));
+      }
       if (rendererEdits.length || next.localLinkOpenPreference !== current.localLinkOpenPreference || review?.section === "preferences"
         || next.worktreeModelNaming !== current.worktreeModelNaming
         || next.showIgnoredDirectories !== current.showIgnoredDirectories

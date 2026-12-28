@@ -1051,12 +1051,18 @@ function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequire
     ...(hostUi.appearance?.fields ?? []).map(field => ({
       id: extensionAppearancePermission(field),
       label: field === "wallpaper" ? "Desktop wallpaper · 桌面壁纸"
+        : field === "bodyFont" ? "Message font · 消息正文字体"
+        : field === "reading" ? "Reading layout · 阅读排版"
         : field === "uiFont" ? "Interface font · 界面字体" : "Code font · 代码字体",
       description: field === "wallpaper"
         ? "Read, adjust or reset wallpaper controls on the local Desktop. · 读取、调整或重置本机桌面壁纸设置。"
+        : field === "reading"
+        ? "Read, change or reset line heights and message width on this device. · 读取、修改或重置本机的正文与代码行高及阅读宽度。"
+        : field === "bodyFont"
+        ? "Read, change or reset message font, size, weight and style on this device. · 读取、修改或重置本机的正文字体、字号、字重和字形。"
         : field === "uiFont"
-        ? "Read, change or reset the interface font and size on this device. · 读取、修改或重置本机的界面字体和字号。"
-        : "Read, change or reset the code font and size on this device. · 读取、修改或重置本机的代码字体和字号。",
+        ? "Read, change or reset interface font, size, weight and style on this device. · 读取、修改或重置本机的界面字体、字号、字重和字形。"
+        : "Read, change or reset code font, size, weight and style on this device. · 读取、修改或重置本机的代码字体、字号、字重和字形。",
       kind: "confirmation" as const, required: false
     })),
     ...(hostUi.capabilities?.includes("visibility") ? [{

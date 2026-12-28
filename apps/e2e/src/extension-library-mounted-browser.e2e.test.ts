@@ -745,9 +745,9 @@ describe("mounted Extension Library main-view bridge", () => {
     } finally { controlStop.abort(); }
   }, 60_000);
 
-  async function installPiHostViews(pi: RealPiSystemFixture) {
+  async function installPiHostViews(pi: RealPiSystemFixture, reading = false) {
     const owner = await pi.pair("Plugin presentation owner"), catalogDirectory = join(pi.rootDirectory, "presentation-catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true });
+    await writeLibraryPackageCatalog(catalogDirectory, { hostUi: true, hostAppearance: reading });
     const { extensionId } = await installLibraryExtension({ catalogDirectory }, owner);
     const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
       const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
@@ -758,6 +758,7 @@ describe("mounted Extension Library main-view bridge", () => {
     const attemptId = (await plugin()).setup?.attemptId;
     if (!attemptId) throw new Error("Missing the Pi package setup.");
     for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_HOST_UI_CONTEXT_PERMISSION, EXTENSION_COMPOSER_DRAFT_PERMISSION,
+      ...(reading ? [extensionAppearancePermission("reading"), extensionAppearancePermission("bodyFont"), extensionAppearancePermission("codeFont")] : []),
       EXTENSION_HOST_UI_VISIBILITY_PERMISSION, EXTENSION_COMPOSER_COMPLETION_PERMISSION, EXTENSION_COMPOSER_ATTACHMENT_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
       await mutate({ case: "submitExtensionSetupInteraction", value: {
         extensionId, expectedRevision: (await plugin()).revision, attemptId, fieldId, value: { case: "confirmed", value: true } } });
@@ -766,6 +767,74 @@ describe("mounted Extension Library main-view bridge", () => {
     const binding = await plugin();
     return { owner, binding, extensionId, attemptId, mutate };
   }
+
+  mountedIt("mounts approved host views with independent reading and font styles on a real Pi reply", async () => {
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: () => ({ kind: "text", text: "A measured reply with `inline code`." }) });
+    try {
+      const { owner } = await installPiHostViews(pi, true);
+      const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName: "Reading"
+      }));
+      const result = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
+        item => item?.state === OperationState.SUCCEEDED, "Pi reading task");
+      const sessionId = sessionIdFrom(result!);
+      const generation = BigInt(pi.application.store.getSession(sessionId).descriptor.binding.generation);
+      const runId = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(sessionId, generation, Array.from({ length: 18 }, (_, i) => `Line ${i + 1}`).join("\n"))));
+      await waitFor(() => owner.clients.run.getRun({ runId }), response => response.run?.state === RunState.SUCCEEDED, "Pi reading reply", 25_000);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(13_000);
+      await pairLibraryBrowser(page, pi, "#/tasks/" + sessionId);
+      const reply = page.locator(".message-assistant__body").filter({ hasText: "A measured reply" });
+      const control = page.locator(".composer").getByRole("button", { name: "Inspect this task" });
+      const task = page.locator(".composer").frameLocator("iframe[title='Task controls']").locator("#original-task");
+      const appearance = (request: Record<string, unknown> = {}) => task.evaluate((_, input) =>
+        Reflect.get(window, "jokoView").appearance(input), request);
+      const measure = () => reply.evaluate(element => {
+        const text = getComputedStyle(element), code = getComputedStyle(element.querySelector("code")!);
+        return { body: [text.fontSize, text.fontStyle, text.fontWeight, text.lineHeight], width: element.clientWidth,
+          code: [code.fontStyle, code.fontWeight, parseFloat(code.lineHeight) / parseFloat(code.fontSize)] };
+      });
+      await reply.locator("code").waitFor();
+      const original = await measure();
+      await control.click();
+      const initial = await appearance();
+      expect(initial.result.values).toEqual({ codeFont: { family: "", size: 14 } });
+      expect(await appearance({ patch: { uiFont: { weight: 500 } } })).toEqual({ ok: false, errorCode: "FIELD_NOT_DECLARED" });
+      const change = await appearance({ ifRevision: initial.result.revision, patch: {
+        bodyFont: { family: "serif", weight: 550, style: "italic", size: 20 },
+        codeFont: { weight: 700, style: "normal" }, reading: { maxWidth: 360, codeLineHeight: 1.25, bodyLineHeight: 1.8 }
+      } });
+      expect(change.ok).toBe(true);
+      const checkReading = async () => {
+        const reading = await waitFor(measure, value => value.width === 360, "applied reading width");
+        expect(reading.body).toEqual(["20px", "italic", "550", "36px"]);
+        expect(reading.code.slice(0, 2)).toEqual(["normal", "700"]);
+        expect(reading.code[2]).toBeCloseTo(1.25, 2);
+        const prompt = page.locator(".message-user__content.is-collapsed");
+        expect(await prompt.evaluate(element => element.clientHeight)).toBe(10 * 36);
+      };
+      await checkReading();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await reconnectSavedMountedNode(page, pi.baseUrl);
+      if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
+      await reply.locator("code").waitFor();
+      await checkReading();
+      await control.click();
+      expect((await appearance()).result.revision).toBe(change.result.revision);
+      expect(await appearance({ reset: ["bodyFont", "reading", "codeFont"], ifRevision: change.result.revision })).toMatchObject({ ok: true });
+      await waitFor(measure, actual => actual.body[0] === original.body[0], "restored message typography");
+      expect(await measure()).toEqual(original);
+    } finally {
+      await browser?.close();
+      browser = undefined;
+      await pi.close();
+    }
+  }, 100_000);
 
   mountedIt("mounts approved host views with settings that real Pi can discover, change and reset only with approval", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), answer = "Plugin preferences verified.";

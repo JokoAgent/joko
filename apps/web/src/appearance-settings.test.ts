@@ -37,7 +37,7 @@ describe("appearance preferences", () => {
       terminalSize: 18.2,
       windowZoom: 1.26
     })).toEqual({
-      chatLayout: "standard", chatWidthPercent: 75,
+      typography: {}, chatLayout: "standard", chatWidthPercent: 75,
       uiFamily: "Inter",
       codeFamily: "",
       terminalFamily: "Terminal Mono",

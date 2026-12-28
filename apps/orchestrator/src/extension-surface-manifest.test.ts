@@ -56,7 +56,7 @@ describe("Extension surface manifest", () => {
       .toEqual(["draft", "context", "visibility"]);
     expect(inspect({ views, contributions })[0]?.hostUi?.capabilities).toBeUndefined();
     expect(inspect({ views, contributions, capabilities: ["appearance"] })[0]?.hostUi?.appearance?.fields)
-      .toEqual(["uiFont", "codeFont", "wallpaper"]);
+      .toEqual(["uiFont", "codeFont", "bodyFont", "reading", "wallpaper"]);
     expect(inspect({ views, contributions, appearance: { fields: ["codeFont"] } })[0]?.hostUi?.appearance)
       .toEqual({ fields: ["codeFont"] });
     for (const bad of [

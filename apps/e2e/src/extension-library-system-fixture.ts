@@ -335,7 +335,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
               capabilities: ["context", "draft", "visibility"],
-              ...(options.hostAppearance && { appearance: { fields: ["uiFont", "codeFont"] } }),
+              ...(options.hostAppearance && { appearance: { fields: ["uiFont", "codeFont", "bodyFont", "reading"] } }),
               settings: [
                 { id: "labels", title: "Show labels", type: "boolean", default: false },
                 { id: "scale", title: "Label scale", type: "number", min: 0.25, max: 2, default: 1 },

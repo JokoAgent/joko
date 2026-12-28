@@ -1,4 +1,7 @@
+import { isAppearanceTypography, typographyProperties, type AppearanceTypography } from "./appearance-typography.js";
+
 export interface AppearancePreferences {
+  readonly typography: AppearanceTypography;
   readonly chatLayout: "standard" | "wide";
   readonly chatWidthPercent: number;
   readonly uiFamily: string;
@@ -18,6 +21,7 @@ export function documentUsesDarkTheme(owner: Document): boolean {
 }
 
 export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
+  typography: {},
   chatLayout: "standard",
   chatWidthPercent: 75,
   uiFamily: "",
@@ -67,6 +71,7 @@ export function normalizeAppearancePreferences(value: unknown): AppearancePrefer
     ? value as Record<string, unknown>
     : {};
   return {
+    typography: isAppearanceTypography(record["typography"]) ? record["typography"] : {},
     chatLayout: record["chatLayout"] === "wide" ? "wide" : "standard",
     chatWidthPercent: typeof record["chatWidthPercent"] === "number" && record["chatWidthPercent"] >= 50
       && record["chatWidthPercent"] <= 100 && record["chatWidthPercent"] % 5 === 0 ? record["chatWidthPercent"] : 75,
@@ -88,6 +93,7 @@ export function appearanceStyleProperties(settings: AppearancePreferences): Read
   const codeSize = clampCodeSize(settings.codeSize);
   const scale = uiSize / DEFAULT_APPEARANCE_PREFERENCES.uiSize;
   const properties: Record<string, string | undefined> = {
+    ...typographyProperties(settings.typography),
     "--chat-width-fraction": settings.chatLayout === "wide" ? String(settings.chatWidthPercent / 100) : undefined,
     "--app-font-ui": uiFamily ? `${uiFamily}, var(--app-font-ui-default)` : undefined,
     "--app-font-code": codeFamily ? `${codeFamily}, var(--app-font-code-default)` : undefined,

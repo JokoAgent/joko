@@ -35,12 +35,56 @@ it("rejects mixed, locked and malformed edits atomically", async () => {
   const before = await local.readRendererSettings("appearance", () => {});
   for (const command of [
     { patch: { uiFont: { family: "serif" }, codeFont: { size: 17 } } }, { reset: ["uiFont", "terminalFont"] },
+    { patch: { uiSize: 16 } }, { reset: ["uiFamily"] },
     { reset: ["uiFont", "uiFont"] }, { patch: { theme: { light: { surface: "#123456" } } } },
     { patch: { uiFont: { family: "url(file:///font)" } } }, { patch: { uiFont: { size: 12.5 } } },
     { patch: { uiFont: { size: 11 } } }, { patch: { uiFont: { size: 25 } } }, { reset: [], patch: {} },
     { patch: { uiFont: { size: 15, url: "asset:unknown" } } }, { patch: {}, ifRevision: false }
   ]) expect(await executePluginAppearance(local, publish, ["uiFont"], command, async () => true, () => true)).toMatchObject({ ok: false });
   expect(await local.readRendererSettings("appearance", () => {})).toEqual(before);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("persists approved message and code typography, isolates reads and resets just one role", async () => {
+  const local = await LocalState.open();
+  const publish = vi.fn();
+  const execute = (command: unknown) =>
+    executePluginAppearance(local, publish, ["bodyFont", "reading", "codeFont", "uiFont"], command, async () => true, () => true);
+  const reading = { bodyLineHeight: 1.8, codeLineHeight: 1.25, maxWidth: 580 };
+  const bodyFont = { family: "Noto Serif", size: 18.5, weight: 525, style: "italic" };
+  const edited = await execute({ patch: { bodyFont, reading, codeFont: { weight: 600 }, uiFont: { style: "italic" } } });
+  expect(edited).toMatchObject({ ok: true, result: { values: { bodyFont, reading,
+    codeFont: { weight: 600, size: 14 }, uiFont: { style: "italic" } } } });
+  if (!("result" in edited)) throw new Error("Missing changes");
+  const other = await LocalState.open();
+  const read = () => executePluginAppearance(other, publish, ["reading"], {}, async () => true, () => true);
+  expect(await read()).toEqual({ ok: true, result: { revision: edited.result.revision, values: { reading } } });
+  const changed = await execute({ patch: { bodyFont: { weight: 700 }, reading: { maxWidth: 800 } } });
+  expect(changed).toMatchObject({ ok: true, result: { values: {
+    bodyFont: { ...bodyFont, weight: 700 }, reading: { ...reading, maxWidth: 800 }
+  } } });
+  expect(await execute({ reset: ["bodyFont"], ifRevision: edited.result.revision })).toEqual({ ok: false, errorCode: "APPEARANCE_CHANGED" });
+  expect(await execute({ reset: ["bodyFont", "uiFont"] })).toMatchObject({ ok: true });
+  const { typography } = await other.readPluginAppearance(() => {});
+  expect(typography).toEqual({ codeFont: { weight: 600 }, reading: { ...reading, maxWidth: 800 } });
+  expect(await execute({ reset: ["reading", "codeFont"] })).toMatchObject({ ok: true });
+  expect((await other.readPluginAppearance(() => {})).typography).toEqual({});
+  expect(publish).toHaveBeenCalledTimes(4);
+});
+
+it("checks each text field and its permission before saving any part of an appearance patch", async () => {
+  const local = await LocalState.open();
+  const publish = vi.fn();
+  const execute = (patch: unknown) =>
+    executePluginAppearance(local, publish, ["bodyFont", "reading"], { patch }, async () => true, () => true);
+  const before = await local.readPluginAppearance(() => {});
+  for (const patch of [
+    { bodyFont: { family: "url(file:///font)" } }, { bodyFont: { size: 11 } }, { bodyFont: { size: 29 } },
+    { bodyFont: { weight: 99 } }, { bodyFont: { weight: 500.5 } }, { bodyFont: { style: "oblique" } },
+    { reading: { bodyLineHeight: 1.1 } }, { reading: { codeLineHeight: 2.5 } }, { reading: { maxWidth: 319 } },
+    { reading: { maxWidth: Infinity } }, { reading: { messagePadding: 8 } }, { bodyFont: { size: 18 }, uiFont: { weight: 600 } }
+  ]) expect(await execute(patch)).toMatchObject({ ok: false });
+  expect(await local.readPluginAppearance(() => {})).toEqual(before);
   expect(publish).not.toHaveBeenCalled();
 });
 
@@ -85,8 +129,8 @@ it("limits wallpaper to local Desktop controls, uses the native revision and res
   const { revision } = original.result;
   expect(original.result.values.wallpaper).toEqual({ mode: "custom", maskOpacity: 0.2, motion: "static", blur: null, visibility: null });
   expect(JSON.stringify(original)).not.toContain(id);
-  for (const patch of [{ wallpaper: { appIcon: "default" } }, { wallpaperId: "unknown" }, { wallpaper: { motion: null } },
-    { uiSize: 20, wallpaperOverlay: 1.1 }, { wallpaper: { visibility: -1 } }, { wallpaper: { blur: 20.5 } },
+  for (const patch of [{ wallpaper: { appIcon: "default" } }, { wallpaper: { mode: "unknown" } }, { wallpaper: { motion: null } },
+    { uiFont: { size: 20 }, wallpaper: { maskOpacity: 1.1 } }, { wallpaper: { visibility: -1 } }, { wallpaper: { blur: 20.5 } },
     { wallpaper: { mode: "none", path: "C:/users/other" } }]) expect(await execute({ patch })).toMatchObject({ ok: false });
   expect(set).not.toHaveBeenCalled();
   expect(publish).not.toHaveBeenCalled();
@@ -94,11 +138,11 @@ it("limits wallpaper to local Desktop controls, uses the native revision and res
     .toMatchObject({ ok: true, result: { values: { wallpaper: { mode: "custom", blur: 6, visibility: 0.65 } } } });
   expect(set).toHaveBeenLastCalledWith({ expectedRevision: 3, motion: "dynamic", blur: 6, visibility: 0.65 });
   expect(await execute({ reset: ["wallpaper"], ifRevision: revision })).toEqual({ ok: false, errorCode: "APPEARANCE_CHANGED" });
-  expect(await execute({ patch: { wallpaperId: "ember", uiSize: 18 } })).toMatchObject({ ok: true });
+  expect(await execute({ patch: { wallpaper: { mode: "ember" }, uiFont: { size: 18 } } })).toMatchObject({ ok: true });
   expect(native.mode).toBe("ember");
   expect(await execute({ reset: ["wallpaper"] })).toMatchObject({ ok: true, result: { values: { uiFont: { size: 18 } } } });
   expect(native).toMatchObject({ mode: "none", maskOpacity: 0.2, motion: "static", visibility: null, blur: null, appIcon: "night", customImage });
   expect(denied).not.toHaveBeenCalled();
   set.mockRejectedValueOnce(new Error("lost acknowledgement"));
-  expect(await execute({ patch: { wallpaperBlur: 9 } })).toEqual({ ok: false, errorCode: "OUTCOME_UNKNOWN" });
+  expect(await execute({ patch: { wallpaper: { blur: 9 } } })).toEqual({ ok: false, errorCode: "OUTCOME_UNKNOWN" });
 });

@@ -317,7 +317,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
     applyAppearanceTypography(state.preferences, [document.documentElement, document.body]);
     document.documentElement.dataset.chatLayout = state.preferences.chatLayout;
   }, [state.preferences.chatLayout, state.preferences.chatWidthPercent, state.preferences.codeFamily, state.preferences.codeSize, state.preferences.terminalFamily, state.preferences.terminalSize,
-    state.preferences.uiFamily, state.preferences.uiSize]);
+    state.preferences.uiFamily, state.preferences.uiSize, state.preferences.typography]);
 
   useEffect(() => {
     if (scenario.scenario !== "files") return;

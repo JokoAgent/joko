@@ -391,7 +391,7 @@
 
 * { box-sizing: border-box; }
 html, body, #root, #joko-inspector-root { width: 100%; height: 100%; margin: 0; }
-body { overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--app-font-ui, var(--app-font-ui-default)); font-size: var(--app-ui-font-size); }
+body { overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--app-font-ui, var(--app-font-ui-default)); font-size: var(--app-ui-font-size); font-weight: var(--app-ui-weight, 400); font-style: var(--app-ui-style, normal); }
 button, input, textarea, select { color: inherit; font: inherit; }
 button, summary, select { cursor: pointer; }
 button { border: 0; }
@@ -1427,9 +1427,9 @@ button.code-host-pull-request-summary:focus-visible { outline: 2px solid var(--a
 .message-user__bubble { min-width: 0; max-width: 100%; position: relative; border: 1px solid var(--msg-user-border); border-radius: var(--radius-sm); padding: 12px 16px; background: var(--msg-user-bg); color: var(--msg-user-text); font-size: var(--text-15); font-weight: 400; line-height: 1.6; overflow-wrap: anywhere; }
 .message-user__participant { max-width: 100%; color: var(--text-soft); font-size: var(--text-12); overflow-wrap: anywhere; user-select: none; }
 .message-user__content { min-width: 0; }
-.message-user__content.is-collapsed { max-height: 16em; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 10; }
-.message-user__content.is-automation.is-collapsed { max-height: 4.8em; -webkit-line-clamp: 3; }
-.message-user__collapse-mirror { width: auto; height: 0; position: absolute; top: 12px; right: 16px; left: 16px; overflow: hidden; visibility: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-user__content.is-collapsed { max-height: 10lh; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 10; }
+.message-user__content.is-automation.is-collapsed { max-height: 3lh; -webkit-line-clamp: 3; }
+.message-user__collapse-mirror { width: auto; height: 1lh; position: absolute; top: 12px; right: 16px; left: 16px; overflow: hidden; visibility: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-user__collapse-toggle { min-height: 24px; display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; border: 0; border-radius: var(--radius-sm); padding: 2px 4px; background: transparent; color: inherit; font: inherit; font-size: var(--text-12); font-weight: 500; line-height: 20px; opacity: .65; transition: opacity .15s ease; }
 @media (any-hover: hover) { .message-user__collapse-toggle:hover { opacity: 1; } }
 .message-user__collapse-toggle:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: 2px; opacity: 1; }
@@ -1451,7 +1451,20 @@ button.code-host-pull-request-summary:focus-visible { outline: 2px solid var(--a
 .timeline-workspace-image img { max-width: 100%; max-height: min(520px, 65vh); display: block; object-fit: contain; }
 .timeline-workspace-image.is-loading { min-height: 44px; display: grid; place-items: center; padding: 8px 12px; font-size: var(--text-12); }
 .message-assistant { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; color: var(--msg-assistant-text); font-size: var(--text-15); font-weight: 400; line-height: 1.6; }
-.message-assistant__body, .message-assistant__body.markdown { width: 100%; min-width: 0; color: inherit; font-size: var(--text-15); line-height: 1.6; }
+.message-assistant__body, .message-assistant__body.markdown { width: 100%; min-width: 0; color: inherit; }
+.message-assistant__body.markdown, .message-user__content, .message-user__collapse-mirror {
+  max-width: min(100%, var(--app-reading-width, 100%));
+  font-family: var(--app-body-family, inherit);
+  font-size: var(--app-body-size, var(--text-15));
+  font-weight: var(--app-body-weight, inherit);
+  font-style: var(--app-body-style, inherit);
+  line-height: var(--app-body-line-height, 1.6);
+}
+:is(.message-assistant__body, .message-user__content) :is(pre, code) {
+  font-weight: var(--app-code-weight, inherit);
+  font-style: var(--app-code-style, inherit);
+  line-height: var(--app-code-line-height, inherit);
+}
 .message-actions { min-height: 24px; position: relative; display: flex; align-items: center; gap: 2px; color: var(--text-faint); transition: opacity .15s ease-out; }
 .message-actions--right { justify-content: flex-end; }
 .message-actions--left { justify-content: flex-start; }
