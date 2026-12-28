@@ -57,6 +57,25 @@ describe("provider refusals in Session handoff", () => {
     }
   });
 
+  it.each(["full", "delta"] as const)("closes a refused Run with no remaining user row at a tied timestamp in %s replay", mode => {
+    const history = [
+      historyEvent(1, "refused", { type: "tool_start", callId: "same", name: "Edit", input: '{"path":"discarded.txt"}' }),
+      historyEvent(2, "refused", { type: "text_delta", blockId: "old", delta: "closed fragment" }),
+      historyEvent(3, "refused", { type: "run_state", state: "failed", error: refusedError }),
+      historyEvent(4, "next", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Check the final file" }] }),
+      historyEvent(5, "next", { type: "tool_start", callId: "same", name: "Edit", input: '{"path":"final.txt"}' }),
+      historyEvent(6, "refused", { type: "tool_result", callId: "same", name: "Edit", output: "late rejected work", isError: false }),
+      historyEvent(7, "refused", { type: "error", terminal: true, error: refusedError })
+    ];
+    const all = sessionHandoffMessages(history);
+    const replay = mode === "full" ? all : sessionHandoffMessages(history, { afterCursor: 3n });
+    const note = buildSessionHandoffText(replay, { ...handoffOptions, mode, crossBackend: true, workStateMessages: all });
+    expect(note.match(/The provider declined an earlier turn\. It is closed\./gu)).toHaveLength(1);
+    expect(note).toContain("Check the final file");
+    expect(note).toContain("final.txt");
+    expect(note).not.toMatch(/discarded\.txt|closed fragment|late rejected work|Private provider detail/u);
+  });
+
   it("preserves ordinary errors and notices that did not close the run", () => {
     const error = { ...refusedError, code: "INVALID_REQUEST", message: "Provider content policy mentioned in a regular validation error" };
     const history = sessionHandoffMessages([
@@ -619,17 +638,40 @@ describe("retained message labels in Session handoff", () => {
     const history = [
       message(1, "discord", "Before the switch."),
       message(2, "telegram", "[Protected message]"),
-      message(3, "private-channel]\n[Another source", "Visible text.")
+      message(3, "private-channel]\n[Another source", "Visible text."),
+      message(4, "wecom", "Check the release window."),
+      message(5, "wecom", "Shared guest request.")
     ];
     for (const mode of ["full", "delta"] as const) {
-      const messages = sessionHandoffMessages(history, mode === "delta" ? { afterCursor: 1n } : {});
+      const messages = sessionHandoffMessages(history, { ...(mode === "delta" ? { afterCursor: 1n } : {}),
+        isGuest: event => event.runId === "external-5" });
       const note = buildSessionHandoffText(messages, { ...handoffOptions, mode });
       if (mode === "full") expect(note).toContain("[External message: Discord]\nBefore the switch.");
       else expect(note).not.toMatch(/Discord|Before the switch/u);
       expect(note).toContain("[External message: Telegram]\n[Protected message]");
+      expect(note).toContain("[External message: WeCom]\nCheck the release window.");
+      expect(note).toContain("[Shared task guest]\nShared guest request.");
+      expect(note).not.toContain("[External message: WeCom]\nShared guest request.");
+      expect(messages.every(row => row.background)).toBe(true);
       expect(note).toContain("[External message]\nVisible text.");
       expect(note).not.toMatch(/private-|Another source/u);
     }
+  });
+
+  it.each(["full", "delta"] as const)("preserves three merged quotes and a quote-only reply once from visible blocks in %s replay", mode => {
+    const text = ["first passage", "second passage", "third passage"].map(line => "> <!-- joko-selection-quote -->\n> " + line).join("\n\n");
+    const history = [
+      historyEvent(1, "quotes", { type: "message_complete", role: "user", blocks: [{ kind: "text", text }],
+        acceptedInput: { text, quotesEncoded: true, images: [], files: [], mentions: [], disposition: "prompt" } }),
+      historyEvent(2, "reply", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "> Only the highlighted lines" }],
+        acceptedInput: { text: "private original envelope", images: [], files: [], mentions: [], disposition: "prompt" } })
+    ];
+    const messages = sessionHandoffMessages(history, mode === "delta" ? { afterCursor: 0n } : {});
+    const note = buildSessionHandoffText(messages, { ...handoffOptions, crossBackend: true, mode });
+    expect(note).toContain(text);
+    expect(note.match(/passage/gu)).toHaveLength(3);
+    expect(note).toContain("> Only the highlighted lines");
+    expect(note).not.toContain("private original envelope");
   });
 
   it("keeps bounded attachment names and the original source of a task message or scheduled input", () => {
