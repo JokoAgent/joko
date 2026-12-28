@@ -88,6 +88,60 @@ it("checks each text field and its permission before saving any part of an appea
   expect(publish).not.toHaveBeenCalled();
 });
 
+it("commits decoded font bytes with the matching role and forgets them on a manual choice or reset", async () => {
+  const local = await LocalState.open();
+  const other = await LocalState.open();
+  const source = { node: "a", extensionId: "test", generation: "one" };
+  const publish = vi.fn();
+  const reference = "asset:reading";
+  const bytes = new Uint8Array([0, 1, 2, 3]).buffer;
+  const read = vi.fn(async () => ({ bytes, sha256: "c".repeat(64) }));
+  vi.stubGlobal("FontFace", class { async load() { return this; } });
+  const execute = (command: unknown, owner = source) => executePluginAppearance(local, publish,
+    ["uiFont", "bodyFont", "codeFont"], command, async () => true, () => true, false, { source: owner, read });
+  const edited = await execute({ patch: { uiFont: { resource: reference }, codeFont: { resource: reference, size: 15 } } });
+  expect(edited).toMatchObject({ ok: true, result: { values: { uiFont: { resource: reference }, codeFont: { resource: reference, size: 15 } } } });
+  if (!("result" in edited)) throw new Error("Missing font snapshot.");
+  expect(edited.result.values.uiFont).not.toHaveProperty("family");
+  expect(await other.readPluginFont("uiFont")).toEqual(bytes);
+  expect(await other.readPluginFont("codeFont")).toEqual(bytes);
+  expect(await other.readPluginFont("bodyFont")).toBeUndefined();
+  for (const owner of [{ ...source, node: "b" }, { ...source, extensionId: "other" }, { ...source, generation: "two" }]) {
+    expect(JSON.stringify(await execute({}, owner))).not.toContain(reference);
+  }
+  await other.mutatePreferences(value => ({ ...value, uiFamily: "Georgia" }), ["uiFamily"]);
+  expect(await execute({})).toMatchObject({ result: { values: { uiFont: { family: "Georgia" }, codeFont: { resource: reference } } } });
+  expect(await local.readPluginFont("uiFont")).toBeUndefined();
+  expect(await execute({ reset: ["codeFont"], ifRevision: edited.result.revision })).toMatchObject({ ok: false });
+  expect(await other.readPluginFont("codeFont")).toEqual(bytes);
+  expect(await execute({ reset: ["codeFont"] })).toMatchObject({ ok: true });
+  expect(await other.readPluginFont("codeFont")).toBeUndefined();
+});
+
+it("rejects malformed, undecodable or withdrawn resources before any part of the edit is saved", async () => {
+  const local = await LocalState.open(), publish = vi.fn();
+  const before = await local.readPluginAppearance(() => {});
+  const source = { node: "a", extensionId: "test", generation: "one" };
+  const read = vi.fn(async () => ({ bytes: new ArrayBuffer(16), sha256: "a".repeat(64) }));
+  const execute = (font: unknown, authorize = async () => true) =>
+    executePluginAppearance(local, publish, ["bodyFont", "reading"], { patch: { reading: { maxWidth: 450 }, bodyFont: font } },
+      authorize, () => true, false, { source, read });
+  const resource = "asset:face";
+  for (const font of [{ resource, family: "named" }, { resource: "file:///private" }, { resource: "asset:../a" }, { resource, size: 100 }]) {
+    expect(await execute(font)).toMatchObject({ ok: false });
+  }
+  expect(read).not.toHaveBeenCalled();
+  vi.stubGlobal("FontFace", class { async load() { throw new Error("Invalid face"); } });
+  expect(await execute({ resource })).toMatchObject({ ok: false, errorCode: "RESOURCE_UNAVAILABLE" });
+  vi.stubGlobal("FontFace", class { async load() { return this; } });
+  let calls = 0;
+  expect(await execute({ resource }, async () => ++calls === 1)).toMatchObject({ ok: false });
+  expect(calls).toBe(2);
+  expect(await local.readPluginAppearance(() => {})).toEqual(before);
+  expect(await local.readPluginFont("bodyFont")).toBeUndefined();
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it("does not commit after withdrawal or over another document's newer appearance", async () => {
   const local = await LocalState.open(), other = await LocalState.open();
   const publish = vi.fn();

@@ -1,6 +1,6 @@
 import { extname, posix } from "node:path";
 import {
-  EXTENSION_APPEARANCE_FIELDS, type ExtensionAppearanceField,
+  EXTENSION_APPEARANCE_FIELDS, isExtensionAppearanceAssetId, type ExtensionAppearanceField, type ExtensionAppearanceResourceKind,
   isExtensionComposerAccept, type ExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, parseMailReader, validExtensionCategory,
   type ExtensionHostUiPlacement, type ExtensionHostUiPosition, type MailReaderDeclaration, parsePluginSettingFields, type PluginSettingField
 } from "@joko/contracts";
@@ -72,10 +72,16 @@ export interface ExtensionComposerPet {
   readonly menu?: readonly { readonly id: string; readonly title: string }[];
 }
 
+export interface ExtensionAppearanceAsset {
+  readonly id: string;
+  readonly kind: ExtensionAppearanceResourceKind;
+  readonly path: string;
+}
+
 export interface ExtensionHostUiDescriptor {
   readonly settings?: readonly PluginSettingField[];
   readonly capabilities?: readonly ("context" | "draft" | "visibility" | "appearance")[];
-  readonly appearance?: { readonly fields: readonly ExtensionAppearanceField[] };
+  readonly appearance?: { readonly fields: readonly ExtensionAppearanceField[]; readonly resources?: readonly ExtensionAppearanceAsset[] };
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
   readonly commands?: readonly ExtensionHostUiCommand[];
@@ -299,6 +305,9 @@ export function parseExtensionSurfaceManifest(
     const hostUi = binding.hostUi === undefined ? undefined : parseExtensionHostUi(binding.hostUi);
     if (hostUi?.views.some(view => !discoveredFiles.has(view.html))) {
       throw new Error("Extension host view HTML is not an inspected regular package file.");
+    }
+    if (hostUi?.appearance?.resources?.some(asset => !discoveredFiles.has(asset.path))) {
+      throw new Error("Extension appearance resource is not an inspected regular package file.");
     }
     const settings = binding.settings === undefined ? undefined : parseExtensionSettings(binding.settings);
     if (settings && (!discoveredFiles.has(settings.html) || settings.mobileHtml !== undefined && !discoveredFiles.has(settings.mobileHtml))) {
@@ -697,12 +706,22 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   let appearance: ExtensionHostUiDescriptor["appearance"];
   if (raw.appearance !== undefined) {
     const declaration = requirePlainObject(raw.appearance, "Extension appearance");
-    requireExactKeys(declaration, ["fields"], ["fields"], "Extension appearance");
+    requireExactKeys(declaration, ["fields", "resources"], ["fields"], "Extension appearance");
     const fields = declaration.fields;
     if (!Array.isArray(fields) || !fields.length || fields.length > EXTENSION_APPEARANCE_FIELDS.length
       || new Set(fields).size !== fields.length || !fields.every(item => EXTENSION_APPEARANCE_FIELDS.includes(item)))
       throw new Error("Invalid extension appearance fields.");
-    appearance = { fields };
+    const ids = new Set<string>();
+    const resources = readHostUiList(declaration.resources, 64, "Appearance resources").map((item): ExtensionAppearanceAsset => {
+      requireExactKeys(item, ["id", "kind", "path"], ["id", "kind", "path"], "Appearance resource");
+      const { id, kind } = item;
+      if (!isExtensionAppearanceAssetId(id) || ids.has(id) || kind !== "font" && kind !== "image" && kind !== "video") {
+        throw new Error("Invalid extension appearance resource.");
+      }
+      ids.add(id);
+      return { id, kind, path: requirePortablePath(item.path, "Appearance resource") };
+    });
+    appearance = { fields, ...(resources.length && { resources }) };
   } else if (raw.capabilities?.includes("appearance")) {
     appearance = { fields: [...EXTENSION_APPEARANCE_FIELDS] };
   }

@@ -1,4 +1,4 @@
-import { isDesktopAppearanceValue } from "@joko/contracts";
+import { isDesktopAppearanceValue, isExtensionAppearanceAssetId } from "@joko/contracts";
 
 interface FontTraits {
   weight?: number;
@@ -16,7 +16,36 @@ interface Reading {
   maxWidth?: number;
 }
 
+export const fontRoles = ["uiFont", "codeFont", "bodyFont"] as const;
+export type FontRole = typeof fontRoles[number];
+
+export interface PluginAppearanceSource {
+  node: string;
+  extensionId: string;
+  generation: string;
+}
+
+export interface PluginFont extends PluginAppearanceSource {
+  reference: string;
+  sha256: string;
+}
+
+export type PluginFontFiles = Partial<Record<FontRole, ArrayBuffer>>;
+
+export function isPluginFontReference(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("asset:") && isExtensionAppearanceAssetId(value.slice(6));
+}
+
+export function sameAppearanceSource(a: PluginAppearanceSource, b: PluginAppearanceSource | undefined): boolean {
+  return a.node === b?.node && a.extensionId === b.extensionId && a.generation === b.generation;
+}
+
+export function pluginFontFamily(font: PluginFont) {
+  return "JokoPlugin_" + font.sha256;
+}
+
 export interface AppearanceTypography {
+  fonts?: Partial<Record<FontRole, PluginFont>>;
   uiFont?: FontTraits;
   codeFont?: FontTraits;
   bodyFont?: TextFont;
@@ -49,6 +78,10 @@ export function isTextFont(field: "bodyFont" | "uiFont" | "codeFont", value: unk
 
 export function isAppearanceTypography(value: unknown): value is AppearanceTypography {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([key, part]) => {
+    if (key === "fonts") return section(part) && Object.entries(part).every(([role, font]) =>
+      fontRoles.some(name => name === role) && section(font) && Object.keys(font).length === 5
+      && typeof font.node === "string" && typeof font.generation === "string" && typeof font.extensionId === "string"
+      && isPluginFontReference(font.reference) && typeof font.sha256 === "string" && /^[0-9a-f]{64}$/u.test(font.sha256));
     if (key === "reading") return isReading(part);
     if (key === "bodyFont") return isTextFont(key, part);
     // UI and code families and sizes belong to the ordinary font controls.
@@ -56,11 +89,19 @@ export function isAppearanceTypography(value: unknown): value is AppearanceTypog
   });
 }
 
-export function typographyProperties({ bodyFont, uiFont, codeFont, reading }: AppearanceTypography) {
+export function withoutPluginFonts(value: AppearanceTypography, roles: readonly FontRole[]): AppearanceTypography {
+  if (!roles.some(role => value.fonts?.[role])) return value;
+  const { fonts, ...rest } = value;
+  const next = { ...fonts };
+  for (const role of roles) delete next[role];
+  return Object.keys(next).length ? { ...rest, fonts: next } : rest;
+}
+
+export function typographyProperties({ bodyFont, uiFont, codeFont, reading, fonts }: AppearanceTypography) {
   return {
     "--app-ui-weight": uiFont?.weight?.toString(),
     "--app-ui-style": uiFont?.style,
-    "--app-body-family": bodyFont?.family ? bodyFont.family + ", var(--app-font-ui-default)" : undefined,
+    "--app-body-family": fonts?.bodyFont ? pluginFontFamily(fonts.bodyFont) + ", var(--app-font-ui-default)" : bodyFont?.family ? bodyFont.family + ", var(--app-font-ui-default)" : undefined,
     "--app-body-size": bodyFont?.size === undefined ? undefined : bodyFont.size + "px",
     "--app-body-weight": bodyFont?.weight?.toString(),
     "--app-body-style": bodyFont?.style,

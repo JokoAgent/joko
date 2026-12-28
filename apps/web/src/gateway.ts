@@ -1,5 +1,5 @@
 import { callExtensionComposer } from "./composer-extensions.js";
-import { extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionSelectedText, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
+import { EXTENSION_APPEARANCE_MAX_BYTES, extensionIconUrl, isExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, isExtensionSelectedText, isExtensionTaskPageId, parseExtensionHostUiShortcut, validExtensionCategory } from "@joko/contracts";
 import { createTaskScreenAccess } from "./extension-live-screen.js";
 import { allowsModelRoute, readTaskMessageSource, sessionHistoryDisplayInput } from "@joko/contracts";
 import { acceptsPluginSetting, readPluginSettingSnapshot, toPluginSetting } from "@joko/contracts";
@@ -1213,6 +1213,8 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
     "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
+  readExtensionAppearanceResource(surfaceId: string, field: string, reference: string, signal: AbortSignal):
+    Promise<{ bytes: ArrayBuffer; sha256: string; mediaType: string }>;
   piReleaseApi?(): PiReleaseApi;
   rendererSettingsClient?(): Client<typeof RendererSettingsService> | undefined;
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
@@ -8569,6 +8571,33 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     if (response.surface === undefined) throw new GatewayError("Orchestrator returned an empty Extension main-view probe.");
     return mapExtensionMainViewSurface(response.surface);
+  }
+
+  async readExtensionAppearanceResource(surfaceId: string, field: string, reference: string, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const stream = createClient(ExtensionService, scope.transport).readExtensionAppearanceResource(
+      { surfaceId, field, reference }, { signal: scope.signal });
+    let sha256 = "", mediaType = "", offset = 0, bytes: ArrayBuffer | undefined;
+    const invalid = new GatewayError("Invalid extension appearance resource.");
+    for await (const part of stream) {
+      scope.signal.throwIfAborted();
+      if (!bytes) {
+        sha256 = part.sha256;
+        mediaType = part.mediaType;
+        const max = field === "wallpaper" ? mediaType === "video/mp4" ? EXTENSION_APPEARANCE_MAX_BYTES.video
+          : mediaType.startsWith("image/") ? EXTENSION_APPEARANCE_MAX_BYTES.image : 0
+          : mediaType === "font/ttf" || mediaType === "font/otf" ? EXTENSION_APPEARANCE_MAX_BYTES.font : 0;
+        if (part.totalBytes < 1 || part.totalBytes > max || !/^[0-9a-f]{64}$/u.test(sha256)) throw invalid;
+        bytes = new ArrayBuffer(part.totalBytes);
+      }
+      if (!part.data.length || part.offset !== offset || part.mediaType !== mediaType || part.sha256 !== sha256
+        || part.totalBytes !== bytes.byteLength || offset + part.data.length > bytes.byteLength) throw invalid;
+      new Uint8Array(bytes, offset, part.data.length).set(part.data);
+      offset += part.data.length;
+    }
+    if (!bytes || offset !== bytes.byteLength || await sha256Hex(bytes) !== sha256) throw invalid;
+    scope.signal.throwIfAborted();
+    return { bytes, sha256, mediaType };
   }
 
   async requestExtensionForm(surfaceId: string, spec: import("@joko/contracts").ExtensionFormSpec, signal: AbortSignal): Promise<import("@joko/contracts").RequestExtensionFormResponse> {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseExtensionHostUi, parseExtensionSurfaceManifest, validateExtensionRecommendations } from "./extension-surface-manifest.js";
 
 const entries = ["extensions/review.ts", "extensions/search/index.js"];
-const files = [...entries, "ui/review/index.html", "ui/review/app.js", "ui/search.html"];
+const files = [...entries, "ui/review/index.html", "ui/review/app.js", "ui/search.html", "faces/sans.ttf"];
 
 describe("Extension surface manifest", () => {
   it("binds task controls and tool commands only to tools inspected in the same runtime", () => {
@@ -59,6 +59,14 @@ describe("Extension surface manifest", () => {
       .toEqual(["uiFont", "codeFont", "bodyFont", "reading", "wallpaper"]);
     expect(inspect({ views, contributions, appearance: { fields: ["codeFont"] } })[0]?.hostUi?.appearance)
       .toEqual({ fields: ["codeFont"] });
+    const font = { id: "sans", kind: "font", path: "faces/sans.ttf" };
+    const appearance = { fields: ["bodyFont"], resources: [font] };
+    expect(inspect({ views, contributions, appearance })[0]?.hostUi?.appearance).toEqual(appearance);
+    for (const resources of [[font, font], [{ ...font, id: "a/b" }], [{ ...font, kind: "script" }],
+      [{ ...font, path: "../outside" }], [{ ...font, path: "missing.ttf" }], [{ ...font, url: "file:///local" }],
+      Array.from({ length: 65 }, (_, i) => ({ ...font, id: String(i) }))]) {
+      expect(() => inspect({ views, contributions, appearance: { ...appearance, resources } })).toThrow();
+    }
     for (const bad of [
       { views, contributions, appearance: { fields: [] } },
       { views, contributions, appearance: { fields: ["codeFont", "codeFont"] } },

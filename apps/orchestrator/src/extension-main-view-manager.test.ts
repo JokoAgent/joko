@@ -39,6 +39,7 @@ afterEach(async () => {
 async function fixture(options: { readonly now?: () => number; readonly ttlMs?: number;
   readonly maximumAssetBytes?: number;
   readonly appHtml?: string;
+  readonly font?: Buffer;
   readonly onSurfaceRevoked?: (surfaceId: string, connectionId: string) => void } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-extension-main-view-"));
   roots.push(root);
@@ -52,6 +53,7 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
   const acquireInstalledPackage = vi.fn(async (): Promise<PiInstalledPackageLease> => ({
     resource: {} as PiInstalledPackageLease["resource"],
     snapshotTo: async (destination) => {
+      if (options.font) await writeFile(join(destination, "mono.ttf"), options.font);
       await mkdir(join(destination, "extensions"), { recursive: true });
       await mkdir(join(destination, "ui", "review"), { recursive: true });
       await writeFile(join(destination, "package.json"), JSON.stringify({
@@ -64,6 +66,15 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
             extensions: [{
               entry: authority.extensionEntry,
               mainView: surfaceManifest,
+              ...(options.font && { hostUi: {
+                views: [{ id: "reading", title: "Reading", html: "ui/review/index.html" }],
+                commands: [{ id: "edit", title: "Edit", view: "reading" }],
+                appearance: { fields: ["uiFont", "bodyFont", "wallpaper"], resources: [
+                  { id: "mono", kind: "font", path: "mono.ttf" },
+                  { id: "bad", kind: "font", path: "ui/review/app.js" },
+                  { id: "image", kind: "image", path: "mono.ttf" }
+                ] }
+              } }),
               ...(surfaceTaskView === undefined ? {} : { taskView: surfaceTaskView }),
               ...(surfaceSettings === undefined ? {} : { settings: surfaceSettings }),
               ...(surfaceRuntime === undefined ? {} : { runtime: surfaceRuntime }),
@@ -107,6 +118,43 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
 }
 
 describe("ExtensionMainViewManager", () => {
+  it("binds declared appearance assets to the original foreground surface, field grant and package generation", async () => {
+    const font = Buffer.alloc(80);
+    font.writeUInt32BE(0x10000);
+    font.writeUInt16BE(4, 4);
+    ["head", "maxp", "cmap", "name"].forEach((tag, index) => {
+      font.write(tag, 12 + index * 16);
+      font.writeUInt32BE(76 + index, 20 + index * 16);
+      font.writeUInt32BE(1, 24 + index * 16);
+    });
+    const f = await fixture({ font });
+    try {
+      const connectionId = "connection-a";
+      const surface = await f.manager.open({ connectionId, authority: {
+        ...authority, mainView: { html: "ui/review/index.html", title: "Reading" },
+        hostUi: { placement: { kind: "command", id: "edit" }, viewId: "reading", scope: "global", approvalRevision: "1",
+          appearanceFields: ["bodyFont", "wallpaper"] }
+      }, assertAuthorityCurrent: () => {} });
+      const read = (field = "bodyFont", ref = "asset:mono", connection = connectionId) =>
+        f.manager.readAppearanceResource(surface.id, connection, field, ref, new AbortController().signal);
+      expect(await read()).toMatchObject({ body: font, mediaType: "font/ttf", sha256: expect.stringMatching(/^[0-9a-f]{64}$/u) });
+      await expect(read("bodyFont", "asset:mono", "other")).rejects.toThrow();
+      await expect(read("uiFont")).rejects.toThrow();
+      await expect(read("wallpaper")).rejects.toThrow();
+      await expect(read("wallpaper", "asset:image")).rejects.toThrow();
+      for (const ref of ["asset:bad", "asset:missing", "asset:../package/mono.ttf", "mono.ttf", "file:///private"]) {
+        await expect(read("bodyFont", ref)).rejects.toThrow();
+      }
+      await f.manager.getSurface(surface.id, connectionId, "hidden");
+      await expect(read()).rejects.toThrow();
+      await f.manager.getSurface(surface.id, connectionId, "resume");
+      expect((await read()).body).toEqual(font);
+      f.setCurrent(false);
+      await expect(read()).rejects.toThrow();
+      expect(f.manager.isSurfaceCurrent(surface.id, connectionId)).toBe(false);
+    } finally { await f.manager.close(); }
+  });
+
   it("reads only the runtime's original App page and local graph while its source and task remain current", async () => {
     const uri = "ui://review/card";
     for (const root of ["ui", "ui/review"]) {

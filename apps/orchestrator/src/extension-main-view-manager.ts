@@ -4,7 +4,11 @@ import { PluginViewRetention } from "./plugin-view-retention.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { extensionSettingsSdkSource, isExtensionSelectedText, isExtensionTaskPageId } from "@joko/contracts";
+import {
+  EXTENSION_APPEARANCE_MAX_BYTES, extensionAppearanceAccepts, extensionSettingsSdkSource, isExtensionSelectedText, isExtensionTaskPageId
+} from "@joko/contracts";
+import { appearanceResourceMediaType } from "./extension-appearance-resource.js";
+import type { ExtensionAppearanceAsset } from "./extension-surface-manifest.js";
 
 import { extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionLibraryDescriptor, type ExtensionMainViewDescriptor, type ExtensionTaskViewDescriptor, type ExtensionSettingsDescriptor, type ExtensionRoutineEventsDescriptor, type ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
 import { hostViewLifecycleScript, EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT, HOST_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
@@ -115,6 +119,7 @@ interface ActiveSurface {
   readonly taskContextScript?: Buffer;
   readonly root: string;
   readonly viewRoot: string;
+  readonly appearanceAssets?: readonly ExtensionAppearanceAsset[];
   readonly entryRelativePath: string;
   readonly lease: PiInstalledPackageLease;
   readonly assertAuthorityCurrent: () => void | Promise<void>;
@@ -379,6 +384,8 @@ export class ExtensionMainViewManager {
           })();`, "utf8") }),
           root,
           viewRoot,
+          ...(hostUi?.appearanceFields?.length && extension.hostUi?.appearance?.resources
+            && { appearanceAssets: extension.hostUi.appearance.resources }),
           entryRelativePath,
           lease,
           assertAuthorityCurrent: input.assertAuthorityCurrent,
@@ -538,6 +545,23 @@ export class ExtensionMainViewManager {
         expiresAt: surface.expiresAt
       };
     });
+  }
+
+  async readAppearanceResource(surfaceId: string, connectionId: string, field: string, reference: string, signal: AbortSignal) {
+    await this.getSurface(surfaceId, connectionId, undefined, signal);
+    const surface = this.#surfaces.get(surfaceId);
+    const resource = surface?.appearanceAssets?.find(item => reference === "asset:" + item.id);
+    const denied = new ExtensionMainViewError(404, "Extension appearance resource unavailable.");
+    if (!surface || surface.connectionId !== connectionId || surface.background || !resource
+      || !surface.authority.hostUi?.appearanceFields?.includes(field) || !extensionAppearanceAccepts(field, resource.kind)) throw denied;
+    const root = join(surface.root, "package");
+    const file = resolve(root, ...resource.path.split("/"));
+    const { body } = await readStableAsset(root, file, EXTENSION_APPEARANCE_MAX_BYTES[resource.kind], false, true);
+    const mediaType = body && appearanceResourceMediaType(body, resource.kind);
+    if (!body || !mediaType) throw denied;
+    await this.getSurface(surfaceId, connectionId, undefined, signal);
+    if (surface.background || surface.lifetime.signal.aborted) throw denied;
+    return { body, mediaType, sha256: createHash("sha256").update(body).digest("hex") };
   }
 
   surfaceLifetime(surfaceId: string, connectionId: string): AbortSignal | undefined {

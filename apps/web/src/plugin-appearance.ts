@@ -2,13 +2,22 @@ import {
   EXTENSION_APPEARANCE_FIELDS, isWallpaperMode, rendererValue, type ExtensionAppearanceField,
   type RendererAppearance, type RendererSnapshot
 } from "@joko/contracts";
-import { isReading, isTextFont, type AppearanceTypography } from "./appearance-typography.js";
+import {
+  isReading, isTextFont, isPluginFontReference, pluginFontFamily, sameAppearanceSource, withoutPluginFonts,
+  type AppearanceTypography, type FontRole, type PluginAppearanceSource, type PluginFontFiles
+} from "./appearance-typography.js";
+import type { ExtensionMainViewSurfaceView } from "./model.js";
 import type { LocalState, UiPreferences } from "./local-state.js";
 import { currentWallpaperApi, normalizeWallpaperSettings } from "./wallpaper-settings.js";
 
 type AppearanceOwner = Pick<LocalState, "readPluginAppearance" | "commitRendererSettings">;
-export type PluginAppearanceRequest = (fields: readonly string[], command: unknown,
-  authorize: () => Promise<boolean>, current: () => boolean) => Promise<unknown>;
+export type PluginAppearanceRequest = (surface: ExtensionMainViewSurfaceView, command: unknown,
+  authorize: () => Promise<boolean>, current: () => boolean, signal: AbortSignal) => Promise<unknown>;
+
+interface AppearanceResources {
+  source: PluginAppearanceSource;
+  read(field: FontRole, reference: string): Promise<{ bytes: ArrayBuffer; sha256: string }>;
+}
 
 const failure = (errorCode: string) => ({ ok: false as const, errorCode });
 const invalid = failure("INVALID_REQUEST");
@@ -23,18 +32,28 @@ const fontKeys = {
 type WallpaperPatch = Omit<JokoDesktopWallpaperSettingsChange, "expectedRevision" | "appIcon">;
 const wallpaperDefaults = { mode: "none", visibility: null, blur: null, motion: "static", maskOpacity: 0.2 } as const;
 
-function snapshot(state: RendererSnapshot, typography: AppearanceTypography, fields: readonly ExtensionAppearanceField[], wallpaper?: JokoDesktopWallpaperSettings) {
+function snapshot(state: RendererSnapshot, typography: AppearanceTypography, fields: readonly ExtensionAppearanceField[], wallpaper?: JokoDesktopWallpaperSettings, source?: PluginAppearanceSource) {
   const values: Record<string, unknown> = {};
   if (!("uiFamily" in state.value)) throw new Error("Missing appearance preferences.");
   for (const field of fields) {
     if (field === "wallpaper") {
       if (wallpaper) values.wallpaper = { mode: wallpaper.mode, visibility: wallpaper.visibility ?? null,
         blur: wallpaper.blur ?? null, motion: wallpaper.motion ?? "static", maskOpacity: wallpaper.maskOpacity };
-    } else if (field === "bodyFont" || field === "reading") {
-      if (typography[field]) values[field] = typography[field];
+    } else if (field === "reading") {
+      if (typography.reading) values.reading = typography.reading;
     } else {
-      const [family, size] = fontKeys[field];
-      values[field] = { family: state.value[family], size: state.value[size], ...typography[field] };
+      const font = typography.fonts?.[field];
+      const reference = font && sameAppearanceSource(font, source) ? font.reference : undefined;
+      if (field === "bodyFont") {
+        if (reference) {
+          const { family: _family, ...traits } = typography.bodyFont ?? {};
+          values.bodyFont = { ...traits, resource: reference };
+        } else if (typography.bodyFont) values.bodyFont = typography.bodyFont;
+      } else {
+        const [family, size] = fontKeys[field];
+        values[field] = { ...(reference ? { resource: reference } : { family: state.value[family] }),
+          size: state.value[size], ...typography[field] };
+      }
     }
   }
   return { revision: wallpaper ? state.revision + "." + wallpaper.revision : state.revision, values };
@@ -62,7 +81,8 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
   fields: readonly ExtensionAppearanceField[], command: Record<string, unknown>, before?: JokoDesktopWallpaperSettings) {
   const { patch, reset } = command;
   const next = { ...base };
-  const typography = { ...original };
+  let typography = { ...original };
+  const resources = new Map<FontRole, string>();
   let wallpaper: WallpaperPatch | undefined;
   if ("reset" in command) {
     if ("patch" in command || !Array.isArray(reset) || !reset.length || new Set(reset).size !== reset.length) return invalid;
@@ -71,6 +91,7 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
       if (!field) return failure("FIELD_NOT_DECLARED");
       if (field === "wallpaper") { wallpaper = wallpaperDefaults; continue; }
       delete typography[field];
+      if (field !== "reading") typography = withoutPluginFonts(typography, [field]);
       if (field === "bodyFont" || field === "reading") continue;
       const [family, size] = fontKeys[field];
       next[family] = defaults[family];
@@ -78,7 +99,8 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
     }
   } else {
     if (!record(patch) || !Object.keys(patch).length) return invalid;
-    for (const [name, value] of Object.entries(patch)) {
+    for (const [name, input] of Object.entries(patch)) {
+      let value = input;
       const field = fields.find(value => value === name);
       if (!field) return failure("FIELD_NOT_DECLARED");
       if (field === "wallpaper") {
@@ -93,7 +115,15 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
         typography.reading = { ...typography.reading, ...value };
         continue;
       }
+      if (record(value) && "resource" in value) {
+        const { resource, ...traits } = value;
+        if ("family" in traits || !isPluginFontReference(resource)) return invalid;
+        resources.set(field, resource);
+        if (!Object.keys(traits).length) continue;
+        value = traits;
+      }
       if (!isTextFont(field, value)) return invalid;
+      if (value.family !== undefined) typography = withoutPluginFonts(typography, [field]);
       if (field === "bodyFont") {
         typography.bodyFont = { ...typography.bodyFont, ...value };
         continue;
@@ -109,13 +139,14 @@ function edit(base: RendererAppearance, defaults: RendererAppearance, original: 
       }
     }
   }
-  return { ok: true as const, next, typography, wallpaper };
+  return { ok: true as const, next, typography, wallpaper, resources };
 }
 
 /** The installed view can only affect the approved preferences of its host.
  * No application paths, other preference groups or credentials cross the frame. */
 export async function executePluginAppearance(local: AppearanceOwner, publish: (value: UiPreferences) => void,
-  granted: readonly string[], command: unknown, authorize: () => Promise<boolean>, current: () => boolean, managed = false) {
+  granted: readonly string[], command: unknown, authorize: () => Promise<boolean>, current: () => boolean, managed = false,
+  assets?: AppearanceResources) {
   const native = managed && granted.includes("wallpaper") ? currentWallpaperApi() : undefined;
   const fields = EXTENSION_APPEARANCE_FIELDS.filter(field => granted.includes(field) && (field !== "wallpaper" || native));
   if (!fields.length) return unavailable;
@@ -133,12 +164,29 @@ export async function executePluginAppearance(local: AppearanceOwner, publish: (
     check();
     const previous = native && normalizeWallpaperSettings(await native.get());
     check();
-    const initial = snapshot(before, typography, fields, previous);
+    const initial = snapshot(before, typography, fields, previous, assets?.source);
     if (command.ifRevision !== undefined && initial.revision !== command.ifRevision) return failure("APPEARANCE_CHANGED");
     if (!("patch" in command || "reset" in command)) return { ok: true, result: initial };
     if (!("uiFamily" in before.value) || !("uiFamily" in before.defaults)) return unavailable;
     const change = edit(before.value, before.defaults, typography, fields, command, previous);
     if (!change.ok) return change;
+    const files: PluginFontFiles = {};
+    if (change.resources.size) {
+      if (!assets) return unavailable;
+      try {
+        for (const [role, reference] of change.resources) {
+          const { bytes, sha256 } = await assets.read(role, reference);
+          check();
+          const font = { ...assets.source, reference, sha256 };
+          await new FontFace(pluginFontFamily(font), bytes).load();
+          check();
+          files[role] = bytes;
+          change.typography.fonts = { ...change.typography.fonts, [role]: font };
+        }
+      } catch { return failure("RESOURCE_UNAVAILABLE"); }
+      if (!await authorize()) return unavailable;
+      check();
+    }
     let wallpaper = previous;
     if (change.wallpaper) {
       if (!native || !previous) return unavailable;
@@ -150,12 +198,12 @@ export async function executePluginAppearance(local: AppearanceOwner, publish: (
       if (wallpaper.revision !== previous.revision + 1) return failure("OUTCOME_UNKNOWN");
     }
     if (JSON.stringify(change.next) !== JSON.stringify(before.value) || JSON.stringify(change.typography) !== JSON.stringify(typography)) {
-      const settings = await local.commitRendererSettings({ section: "appearance", expected: before, check }, change.next, change.typography);
+      const settings = await local.commitRendererSettings({ section: "appearance", expected: before, check }, change.next, change.typography, files);
       publish(settings);
     }
     const after = await local.readPluginAppearance(check);
     check();
-    return { ok: true, result: { ...snapshot(after.snapshot, after.typography, fields, wallpaper), application: { status: "saved" } } };
+    return { ok: true, result: { ...snapshot(after.snapshot, after.typography, fields, wallpaper, assets?.source), application: { status: "saved" } } };
   } catch {
     return attemptedNativeWrite ? failure("OUTCOME_UNKNOWN") : unavailable;
   }

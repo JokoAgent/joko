@@ -154,7 +154,7 @@ export function ExtensionMainViewPage({
       const authorize = async () => current() && sameExtensionMainViewSurface(expected,
         await controller.getExtensionMainViewSurface(expected.id, abort.signal));
       const response = appearance
-        ? application.current.runPluginAppearance(expected.appearanceFields!, event.data.command, authorize, current)
+        ? application.current.runPluginAppearance(expected, event.data.command, authorize, current, abort.signal)
         : windowVisibility(ownerDocument).apply(owner, event.data.command, authorize, current, native);
       void response.then(result => { if (current()) port.postMessage(result); },
         () => { if (current()) port.postMessage({ ok: false, errorCode: "UNAVAILABLE" }); }).finally(() => port.close());

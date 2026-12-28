@@ -165,6 +165,8 @@ import {
   windowZoomAfterIntent,
   type WindowZoomIntent
 } from "./appearance-settings.js";
+import { pluginAppearanceSource, usePluginFonts } from "./plugin-fonts.js";
+import { withoutPluginFonts, type FontRole } from "./appearance-typography.js";
 import { executePluginAppearance, type PluginAppearanceRequest } from "./plugin-appearance.js";
 import { subscribeAppearancePreferencesChange, withAppearanceProjection } from "./appearance-preference-sync.js";
 import {
@@ -1249,7 +1251,11 @@ export function useAppController(): AppController {
   }, [commitPreferenceMutation, enqueuePreferenceOperation]);
 
   const updatePreferences = useCallback(async (patch: Partial<UiPreferences>): Promise<void> => {
-    await mutatePreferences((current) => ({ ...current, ...patch }), false, Object.keys(patch));
+    const replaced: FontRole[] = [];
+    if ("uiFamily" in patch) replaced.push("uiFont");
+    if ("codeFamily" in patch) replaced.push("codeFont");
+    await mutatePreferences(current => ({ ...current, ...patch,
+      typography: withoutPluginFonts(patch.typography ?? current.typography, replaced) }), false, Object.keys(patch));
   }, [mutatePreferences]);
   const setTheme = useCallback((theme: Theme): Promise<void> => {
     const mirrorWindowTheme = window.jokoDesktop?.window?.mirrorTheme;
@@ -1295,12 +1301,14 @@ export function useAppController(): AppController {
       }
     });
   }, [enqueuePreferenceOperation, systemLocale]);
+  usePluginFonts(state, localRef.current, mutatePreferences);
   const pendingPluginAppearance = useRef(0);
-  const runPluginAppearance = useCallback<PluginAppearanceRequest>((fields, command, authorize, current) => {
+  const runPluginAppearance = useCallback<PluginAppearanceRequest>((surface, command, authorize, current, signal) => {
     const local = localRef.current;
     const gateway = gatewayRef.current;
     const generation = gatewayGenerationRef.current;
-    if (!local || !gateway) return Promise.resolve({ ok: false, errorCode: "UNAVAILABLE" });
+    const profile = activeProfileRef.current;
+    if (!local || !gateway || !profile) return Promise.resolve({ ok: false, errorCode: "UNAVAILABLE" });
     if (pendingPluginAppearance.current >= 2) return Promise.resolve({ ok: false, errorCode: "BUSY" });
     pendingPluginAppearance.current++;
     const until = performance.now() + 15_000;
@@ -1308,9 +1316,13 @@ export function useAppController(): AppController {
       if (localRef.current !== local) return;
       preferencesRef.current = settings;
       setState(previous => withControllerPreferences(previous, settings, systemLocale));
-    }, fields, command, authorize, () => localRef.current === local && gatewayRef.current === gateway
+    }, surface.appearanceFields ?? [], command, authorize, () => localRef.current === local && gatewayRef.current === gateway
       && gatewayGenerationRef.current === generation && connectionStateRef.current === "connected"
-      && performance.now() < until && current(), activeProfileRef.current?.managedLocal === true))
+      && performance.now() < until && current(), profile.managedLocal === true, {
+      source: pluginAppearanceSource(profile, surface.extensionId, surface.owner),
+      read: (role, reference) => gateway.readExtensionAppearanceResource(surface.id, role, reference,
+        AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, Math.ceil(until - performance.now())))]))
+    }))
       .finally(() => { pendingPluginAppearance.current--; });
   }, [enqueuePreferenceOperation, systemLocale]);
   const setUiFamily = useCallback<AppController["setUiFamily"]>(

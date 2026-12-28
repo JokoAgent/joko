@@ -56,6 +56,7 @@ import {
   normalizeAppearancePreferences,
   type AppearancePreferences
 } from "./appearance-settings.js";
+import { fontRoles, withoutPluginFonts, type FontRole, type PluginFontFiles } from "./appearance-typography.js";
 import { publishAppearancePreferencesChange, sameAppearanceProjection } from "./appearance-preference-sync.js";
 import {
   publishAppShortcutPreferencesChange,
@@ -2488,7 +2489,12 @@ export class LocalState {
     return { snapshot: rendererSnapshot(section, current, revision, ownerId), typography: current.typography };
   }
 
-  async commitRendererSettings(review: RendererReview, requested: RendererValue, typography?: AppearancePreferences["typography"]): Promise<UiPreferences> {
+  readPluginFont(role: FontRole): Promise<ArrayBuffer | undefined> {
+    return requestResult(this.#database.transaction(PREFERENCE_STORE).objectStore(PREFERENCE_STORE).get("plugin-font:" + role));
+  }
+
+  async commitRendererSettings(review: RendererReview, requested: RendererValue, typography?: AppearancePreferences["typography"],
+    files?: PluginFontFiles): Promise<UiPreferences> {
     const value = rendererValue(review.section, requested);
     const before = review.expected.value;
     if (Object.keys(value).length !== Object.keys(before).length || Object.keys(value).some(key => !Object.hasOwn(before, key))) {
@@ -2512,7 +2518,7 @@ export class LocalState {
         }
       }
       return next;
-    }, [], review);
+    }, [], review, files);
   }
 
   /**
@@ -2521,7 +2527,8 @@ export class LocalState {
    * instead of replacing changes committed by another application window from
    * a stale in-memory snapshot.
    */
-  async mutatePreferences(mutation: UiPreferencesMutation, touched: readonly string[] = [], review?: RendererReview): Promise<UiPreferences> {
+  async mutatePreferences(mutation: UiPreferencesMutation, touched: readonly string[] = [], review?: RendererReview,
+    files?: PluginFontFiles): Promise<UiPreferences> {
     review?.check();
     const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite");
     const store = transaction.objectStore(PREFERENCE_STORE);
@@ -2534,7 +2541,11 @@ export class LocalState {
         throw new Error("The current application settings have changed.");
       }
     }
-    const candidate = canonicalUiPreferencesCandidate(mutation(current));
+    const edited = mutation(current);
+    const replaced: FontRole[] = [];
+    if (!files?.uiFont && (edited.uiFamily !== current.uiFamily || touched.includes("uiFamily"))) replaced.push("uiFont");
+    if (!files?.codeFont && (edited.codeFamily !== current.codeFamily || touched.includes("codeFamily"))) replaced.push("codeFont");
+    const candidate = canonicalUiPreferencesCandidate({ ...edited, typography: withoutPluginFonts(edited.typography, replaced) });
     const next = normalizeUiPreferences(candidate);
     if (!samePersistedValue(candidate, next)) throw new Error("The UI preference mutation produced an invalid current shape.");
     const changed = desktopAppearanceFields.filter(key => current[key] !== next[key] || touched.includes(key));
@@ -2571,6 +2582,14 @@ export class LocalState {
       if (current.composerSendShortcut !== next.composerSendShortcut
         && composerVoiceShortcutsConflict(next.composerSendShortcut, readVoiceInputPreferences().shortcut, currentAppShortcutPlatform())) {
         throw new Error("The composer shortcut conflicts with Voice Input.");
+      }
+      // Commit the font and its authorized owner with the same appearance revision.
+      for (const role of fontRoles) {
+        const font = next.typography.fonts?.[role];
+        const file = files?.[role];
+        if (font && file) store.put(file, "plugin-font:" + role);
+        else if (!font && current.typography.fonts?.[role]) store.delete("plugin-font:" + role);
+        else if (font && !samePersistedValue(font, current.typography.fonts?.[role])) throw new Error("Missing font resource.");
       }
       store.put(persistedUiPreferences(next), "ui");
       if (review) transaction.commit();
@@ -2709,7 +2728,8 @@ export class LocalState {
       const current = readableSetupPreferences(stored), defaults = appearanceDefaults(selected), next = { ...current };
       let appliedFields = 0;
       for (const key of fields) {
-        if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key)) continue;
+        if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key)
+          || key === "uiFamily" && current.typography.fonts?.uiFont || key === "codeFamily" && current.typography.fonts?.codeFont) continue;
         Object.assign(next, { [key]: values[key] });
         if (values[key] === DEFAULT_UI_PREFERENCES[key]) defaults.add(key);
         appliedFields++;
@@ -2717,7 +2737,6 @@ export class LocalState {
       const counts = { appliedFields, retainedFields: fields.length - appliedFields };
       check();
       if (appliedFields) {
-        check();
         store.put(randomUuid(), rendererRevisionKey("appearance"));
         store.put(persistedUiPreferences(next), "ui");
         store.put([...defaults], setupAppearanceDefaults);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -307,6 +307,11 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
     mkdir(join(packageDirectory, "extensions"), { recursive: true }),
     mkdir(viewDirectory, { recursive: true })
   ]);
+  if (options.hostAppearance) {
+    const face = process.platform === "win32" ? join(process.env["WINDIR"]!, "Fonts", "arial.ttf")
+      : process.platform === "darwin" ? "/System/Library/Fonts/Supplemental/Arial.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    await copyFile(face, join(packageDirectory, "reading.ttf"));
+  }
   await Promise.all([
     writeFile(join(catalogDirectory, ".agents", "plugins", "marketplace.json"), JSON.stringify({
       name: "joko-e2e-library",
@@ -335,7 +340,10 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
               tools: [{ name: "host_action", description: "Apply an action to this plugin's visible controls.", inputSchema: { type: "object" }, readOnly: true }] },
               hostUi: {
               capabilities: ["context", "draft", "visibility"],
-              ...(options.hostAppearance && { appearance: { fields: ["uiFont", "codeFont", "bodyFont", "reading"] } }),
+              ...(options.hostAppearance && { appearance: {
+                fields: ["uiFont", "codeFont", "bodyFont", "reading"],
+                resources: [{ id: "reading", kind: "font", path: "reading.ttf" }, { id: "broken", kind: "font", path: "view/app.js" }]
+              } }),
               settings: [
                 { id: "labels", title: "Show labels", type: "boolean", default: false },
                 { id: "scale", title: "Label scale", type: "number", min: 0.25, max: 2, default: 1 },

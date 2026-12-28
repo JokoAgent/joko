@@ -3,6 +3,14 @@ export const EXTENSION_HOST_UI_CONTEXT_PERMISSION = "extension-host-ui-context";
 export const EXTENSION_HOST_UI_VISIBILITY_PERMISSION = "extension-host-ui-visibility";
 export const EXTENSION_APPEARANCE_FIELDS = ["uiFont", "codeFont", "bodyFont", "reading", "wallpaper"] as const;
 export type ExtensionAppearanceField = typeof EXTENSION_APPEARANCE_FIELDS[number];
+export const EXTENSION_APPEARANCE_MAX_BYTES = { font: 10 * 1024 * 1024, image: 20 * 1024 * 1024, video: 100 * 1024 * 1024 } as const;
+export type ExtensionAppearanceResourceKind = keyof typeof EXTENSION_APPEARANCE_MAX_BYTES;
+export function isExtensionAppearanceAssetId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/u.test(value);
+}
+export function extensionAppearanceAccepts(field: string, kind: ExtensionAppearanceResourceKind): boolean {
+  return kind === "font" ? field === "bodyFont" || field === "uiFont" || field === "codeFont" : field === "wallpaper";
+}
 export function extensionAppearancePermission(field: ExtensionAppearanceField): string {
   return "extension-appearance-" + field.toLowerCase();
 }

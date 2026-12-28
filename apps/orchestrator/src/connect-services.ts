@@ -6938,6 +6938,21 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       return { surface: projected, windowHidden: request.windowHidden };
     },
+    readExtensionAppearanceResource: async function* (request, context) {
+      const connection = authenticate(context);
+      const views = dependencies.extensionMainViews;
+      if (!views) throw new ConnectError("Extension main views are unavailable.", Code.Unimplemented);
+      const surfaceId = nonBlankRequest(request.surfaceId, "surface_id");
+      const { body, mediaType, sha256 } = await extensionMainViewEffect(() =>
+        views.readAppearanceResource(surfaceId, connection.id, request.field, request.reference, context.signal));
+      const chunk = 192 * 1024;
+      for (let offset = 0; offset < body.length; offset += chunk) {
+        context.signal.throwIfAborted();
+        dependencies.connections.fence(connection);
+        if (!views.isSurfaceCurrent(surfaceId, connection.id)) throw new ConnectError("Extension view closed.", Code.PermissionDenied);
+        yield { offset, totalBytes: body.length, mediaType, sha256, data: body.subarray(offset, offset + chunk) };
+      }
+    },
     closeExtensionMainView: async (request, context) => {
       const connection = authenticate(context);
       if (dependencies.extensionMainViews === undefined) return { closed: false };

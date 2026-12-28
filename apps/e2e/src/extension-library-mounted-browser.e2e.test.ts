@@ -774,7 +774,7 @@ describe("mounted Extension Library main-view bridge", () => {
       webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
       providerResponder: () => ({ kind: "text", text: "A measured reply with `inline code`." }) });
     try {
-      const { owner } = await installPiHostViews(pi, true);
+      const { owner, extensionId, mutate } = await installPiHostViews(pi, true);
       const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
         backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName: "Reading"
       }));
@@ -801,16 +801,34 @@ describe("mounted Extension Library main-view bridge", () => {
       });
       await reply.locator("code").waitFor();
       const original = await measure();
+      const reopenReply = async () => {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await reconnectSavedMountedNode(page, pi.baseUrl);
+        if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
+        await reply.locator("code").waitFor();
+      };
       await control.click();
       const initial = await appearance();
       expect(initial.result.values).toEqual({ codeFont: { family: "", size: 14 } });
       expect(await appearance({ patch: { uiFont: { weight: 500 } } })).toEqual({ ok: false, errorCode: "FIELD_NOT_DECLARED" });
+      for (const resource of ["asset:missing", "asset:broken"]) {
+        expect(await appearance({ patch: { bodyFont: { resource }, reading: { maxWidth: 450 } } }))
+          .toEqual({ ok: false, errorCode: "RESOURCE_UNAVAILABLE" });
+        expect(await appearance()).toEqual(initial);
+      }
+      const resource = "asset:reading";
+      const fontLoaded = () => reply.evaluate(element => {
+        const name = getComputedStyle(element).fontFamily.split(",")[0]!.trim();
+        return Array.from(document.fonts).some(face => face.family === name && /^JokoPlugin_[a-f0-9]{64}$/.test(name) && face.status === "loaded");
+      });
       const change = await appearance({ ifRevision: initial.result.revision, patch: {
-        bodyFont: { family: "serif", weight: 550, style: "italic", size: 20 },
+        bodyFont: { resource, weight: 550, style: "italic", size: 20 },
         codeFont: { weight: 700, style: "normal" }, reading: { maxWidth: 360, codeLineHeight: 1.25, bodyLineHeight: 1.8 }
       } });
-      expect(change.ok).toBe(true);
+      expect(change).toMatchObject({ ok: true, result: { values: { bodyFont: { resource } } } });
+      expect(change.result.values.bodyFont).not.toHaveProperty("family");
       const checkReading = async () => {
+        await waitFor(fontLoaded, loaded => loaded, "installed and decoded plugin font");
         const reading = await waitFor(measure, value => value.width === 360, "applied reading width");
         expect(reading.body).toEqual(["20px", "italic", "550", "36px"]);
         expect(reading.code.slice(0, 2)).toEqual(["normal", "700"]);
@@ -819,16 +837,25 @@ describe("mounted Extension Library main-view bridge", () => {
         expect(await prompt.evaluate(element => element.clientHeight)).toBe(10 * 36);
       };
       await checkReading();
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await reconnectSavedMountedNode(page, pi.baseUrl);
-      if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
-      await reply.locator("code").waitFor();
+      await reopenReply();
       await checkReading();
       await control.click();
       expect((await appearance()).result.revision).toBe(change.result.revision);
       expect(await appearance({ reset: ["bodyFont", "reading", "codeFont"], ifRevision: change.result.revision })).toMatchObject({ ok: true });
       await waitFor(measure, actual => actual.body[0] === original.body[0], "restored message typography");
       expect(await measure()).toEqual(original);
+      expect(await fontLoaded()).toBe(false);
+      expect(await appearance({ patch: { bodyFont: { resource }, reading: { maxWidth: 400 } } })).toMatchObject({ ok: true });
+      await waitFor(fontLoaded, loaded => loaded, "reapplied font before withdrawal");
+      const extension = (await owner.clients.extension.getExtension({ extensionId })).extension!;
+      await mutate({ case: "setExtensionEnabled", value: { extensionId, expectedRevision: extension.revision, enabled: false } });
+      await waitFor(() => reply.evaluate(element => [getComputedStyle(element).fontFamily,
+        ...Array.from(document.fonts).map(face => face.family)].some(name => name.includes("JokoPlugin_"))),
+        installed => !installed, "retired plugin font and preference");
+      expect((await measure()).width).toBe(400);
+      await reopenReply();
+      expect(await reply.evaluate(element => getComputedStyle(element).fontFamily)).not.toContain("JokoPlugin_");
+      expect((await measure()).width).toBe(400);
     } finally {
       await browser?.close();
       browser = undefined;

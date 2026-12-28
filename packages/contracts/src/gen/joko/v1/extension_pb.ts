@@ -2756,7 +2756,7 @@ export type ExtensionMainViewSurface = Message<"joko.v1.ExtensionMainViewSurface
 
   /**
    * Only the declared fields independently approved for this host view.
-   * Empty on older clients and on passive message/tool displays.
+   * Empty on passive message and tool displays.
    *
    * @generated from field: repeated string appearance_fields = 21;
    */

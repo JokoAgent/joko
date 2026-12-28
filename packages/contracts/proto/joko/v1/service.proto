@@ -631,6 +631,8 @@ service ExtensionService {
   rpc BrowseExtensionDirectoryPicker(BrowseExtensionDirectoryPickerRequest) returns (BrowseExtensionDirectoryPickerResponse);
   rpc CloseExtensionDirectoryPicker(CloseExtensionDirectoryPickerRequest) returns (CloseExtensionDirectoryPickerResponse);
   rpc GetExtensionMainViewSurface(GetExtensionMainViewSurfaceRequest) returns (GetExtensionMainViewSurfaceResponse);
+  // Only for the host renderer, scoped to this connection's approved view.
+  rpc ReadExtensionAppearanceResource(ReadExtensionAppearanceResourceRequest) returns (stream ReadExtensionAppearanceResourceResponse);
   rpc CloseExtensionMainView(CloseExtensionMainViewRequest) returns (CloseExtensionMainViewResponse);
   rpc GetExtensionLibraryOverview(GetExtensionLibraryOverviewRequest) returns (GetExtensionLibraryOverviewResponse);
   rpc ValidateExtensionLibraryLocation(ValidateExtensionLibraryLocationRequest) returns (ValidateExtensionLibraryLocationResponse);
@@ -3544,6 +3546,20 @@ message GetExtensionMainViewSurfaceRequest {
 message GetExtensionMainViewSurfaceResponse {
   ExtensionMainViewSurface surface = 1;
   optional bool window_hidden = 2;
+}
+
+message ReadExtensionAppearanceResourceRequest {
+  string surface_id = 1;
+  string field = 2;
+  string reference = 3;
+}
+
+message ReadExtensionAppearanceResourceResponse {
+  uint32 offset = 1;
+  uint32 total_bytes = 2;
+  string media_type = 3;
+  string sha256 = 4;
+  bytes data = 5;
 }
 
 message CloseExtensionMainViewRequest {

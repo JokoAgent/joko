@@ -1,4 +1,4 @@
-import { isAppearanceTypography, typographyProperties, type AppearanceTypography } from "./appearance-typography.js";
+import { isAppearanceTypography, pluginFontFamily, typographyProperties, type AppearanceTypography } from "./appearance-typography.js";
 
 export interface AppearancePreferences {
   readonly typography: AppearanceTypography;
@@ -86,8 +86,9 @@ export function normalizeAppearancePreferences(value: unknown): AppearancePrefer
 }
 
 export function appearanceStyleProperties(settings: AppearancePreferences): Readonly<Record<string, string | undefined>> {
-  const uiFamily = normalizeFontFamily(settings.uiFamily);
-  const codeFamily = normalizeFontFamily(settings.codeFamily);
+  const fonts = settings.typography.fonts;
+  const uiFamily = fonts?.uiFont ? pluginFontFamily(fonts.uiFont) : normalizeFontFamily(settings.uiFamily);
+  const codeFamily = fonts?.codeFont ? pluginFontFamily(fonts.codeFont) : normalizeFontFamily(settings.codeFamily);
   const terminalFamily = normalizeFontFamily(settings.terminalFamily);
   const uiSize = clampUiSize(settings.uiSize);
   const codeSize = clampCodeSize(settings.codeSize);
