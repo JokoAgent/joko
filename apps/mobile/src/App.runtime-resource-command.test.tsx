@@ -227,6 +227,7 @@ beforeAll(async () => {
   }));
   vi.doMock("react-native-safe-area-context", () => ({ SafeAreaProvider: surface, SafeAreaView: surface, useSafeAreaInsets: () => ({ top: 0, left: 0, bottom: 0, right: 0 }) }));
   vi.doMock("react-native-svg", () => ({ SvgXml: () => null }));
+  vi.doMock("lucide-react-native", () => ({}));
   vi.doMock("expo-status-bar", () => ({ StatusBar: () => null }));
   vi.doMock("expo-constants", () => ({ default: {} }));
   vi.doMock("expo-crypto", () => {

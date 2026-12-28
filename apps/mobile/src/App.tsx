@@ -242,6 +242,8 @@ import { MobileMessageRewindSheet } from "./MobileMessageRewindSheet";
 import { MobileSessionDerivationMarker } from "./MobileSessionDerivationMarker";
 import { MobileTaskHeader, type MobileTaskHeaderAction } from "./MobileTaskHeader";
 import { MobileTaskTagDots, MobileTaskTagsSheet, MobileTaskTagQuickChoices, mobileTaskTagColor, mobileTaskTagName } from "./MobileTaskTags";
+import { MobileProjectArtwork } from "./MobileProjectIcon";
+import { MobileProjectSettingsButton, MobileProjectSettingsSheet } from "./MobileProjectSettingsSheet";
 import { MobileComposerAtomSheet } from "./MobileComposerAtomSheet";
 import {
   MobileComposerRichInput,
@@ -1668,6 +1670,18 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const homeScopeRef = useRef(homeScopeKey);
   homeScopeRef.current = homeScopeKey;
   const [displaySource, setDisplaySource] = useState<string>();
+  const [projectSettings, setProjectSettings] = useState<{ id: string; key: string }>();
+  const currentSettings = projectSettings && client.projectPresentationKey(projectSettings.id) === projectSettings.key
+    ? projectSettings : undefined;
+  useEffect(() => {
+    if (projectSettings && !currentSettings) setProjectSettings(undefined);
+  }, [projectSettings, currentSettings]);
+  const openProjectSettings = (id: string) => {
+    const key = client.projectPresentationKey(id);
+    if (key && client.projectApi(id) && homeScopeKey === mobileHomeSourceKey(client.state)) {
+      setDisplaySource(undefined); setProjectSettings({ id, key });
+    }
+  };
   const [projectFolds, setProjectFolds] = useState<{ source: string; keys: ReadonlySet<string> }>();
   const [requestedProjectView, setRequestedProjectView] = useState<{
     source: string; projectId: string; statusFilter: MobileHomeStatusFilter;
@@ -1675,6 +1689,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const projectWorkspace = requestedProjectView?.source === homeScopeKey ? state.owner?.workspaces.find(workspace =>
     workspace.kind === WorkspaceKind.USER_PROJECT && workspace.targetId === requestedProjectView.projectId) : undefined;
   const projectView = projectWorkspace === undefined ? undefined : requestedProjectView;
+  const projectProfile = projectWorkspace && client.projectApi?.(projectWorkspace.targetId);
   const foldedProjectKeys = projectFolds?.source === homeScopeKey ? projectFolds.keys : undefined;
   const listStatusFilter = projectView?.statusFilter ?? statusFilter;
   const setStatusFilter = (statusFilter: MobileHomeStatusFilter): void => {
@@ -2183,6 +2198,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     {projectWorkspace !== undefined ? <View style={[styles.searchRow, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4 }]}>
       <Back colors={colors} label={mobileMessage(locale, "common.tasks")}
         accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })} onPress={closeProjectView} />
+      {projectProfile && <MobileProjectSettingsButton colors={colors} locale={locale} api={projectProfile} onOpen={openProjectSettings} />}
       <Text accessibilityRole="header" style={[styles.title, styles.fill, { color: colors.ink }]} numberOfLines={1}>{
         state.owner?.targets.find(target => target.targetId === projectWorkspace.targetId)?.displayName || projectWorkspace.displayName
         || mobileMessage(locale, "home.section.project")
@@ -2245,6 +2261,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         if (section.kind === "search" || (section.kind === "project" && projectView !== undefined)) return null;
         if (section.kind !== "project") return <Text style={[styles.listSectionTitle, { color: colors.muted }, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }]}>{section.title}</Text>;
         return <MobileHomeProjectHeading section={section} expanded={foldedProjectKeys?.has(section.key) !== true} locale={locale} colors={colors}
+          onEditProject={openProjectSettings}
           reorderable={reorderEnabled} reorder={reorderProjects} onToggle={() => toggleProjectFold(section.key)}
           onStartDrag={() => swipeRegistry.closeOpenRow()} />;
       }}
@@ -2334,6 +2351,12 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       onScrollBeginDrag={() => { listScroll.pendingOffset = 0; swipeRegistry.closeOpenRow(); }}
       contentContainerStyle={styles.list} />
     {taskPages.modal}
+    {currentSettings && <MobileProjectSettingsSheet key={currentSettings.key} colors={colors} locale={locale}
+      api={client.projectApi(currentSettings.id)} onClose={() => setProjectSettings(undefined)}
+      onRefresh={async pending => {
+        if (client.projectPresentationKey(currentSettings.id) !== currentSettings.key) return;
+        if (pending) await client.reconcile(); else await client.refresh();
+      }} />}
     {searchAtBottom && projectView === undefined && searchRow}
     {foreground && searchOptions?.open && searchOptions.source === searchScope && <MobileHomeDisplaySheet pagePlugins={taskPages.plugins}
       search state={state} display={searchDisplay} colors={colors} locale={locale}
@@ -2344,6 +2367,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       }} />}
     {displaySource === displayScope && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet pagePlugins={taskPages.plugins}
       state={state} display={display} colors={colors} locale={locale}
+      onEditProject={openProjectSettings}
       onClose={() => setDisplaySource(undefined)}
       onChange={next => {
         if (next.projectOrder === "manual" && display.projectOrder !== "manual" && next.manualProjectOrder.length === 0) {
@@ -2453,8 +2477,14 @@ function MobileTaskSnoozeSheet({ colors, locale, onClose, onChoose }: Pick<Scree
   </Modal>;
 }
 
-function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderable, reorder, onToggle, onStartDrag }: {
+function NewTaskProjectIcon({ targetId, colors }: { readonly targetId: string; readonly colors: Colors }) {
+  const project = client.projectApi?.(targetId);
+  return project ? <MobileProjectArtwork api={project} colors={colors} /> : null;
+}
+
+function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderable, reorder, onToggle, onStartDrag, onEditProject }: {
   readonly section: MobileHomeSection;
+  readonly onEditProject: (id: string) => void;
   readonly expanded: boolean;
   readonly colors: Colors;
   readonly locale: MobileSupportedLocale;
@@ -2465,6 +2495,7 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
 }) {
   const { register, marker } = reorder;
   const { key, title } = section;
+  const project = client.projectApi?.(key.slice("project:".length));
   const registerHeading = useCallback((view: View | null) => register(key, view), [key, register]);
   const drop = marker?.drop?.key === key ? marker.drop : undefined;
   const collapsedRunning = !expanded && section.items.some(item => item.workerRunning === true
@@ -2472,6 +2503,7 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   return <View ref={reorderable ? registerHeading : undefined} collapsable={false} testID={`home-project-heading:${key}`}
     style={[styles.homeProjectHeading, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8 }, { borderTopColor: drop?.after === false ? colors.accent : "transparent",
       borderBottomColor: drop?.after === true ? colors.accent : "transparent", opacity: marker?.sourceKey === key ? 0.65 : 1 }]}>
+    {project && <MobileProjectSettingsButton api={project} colors={colors} locale={locale} onOpen={onEditProject} disabled={marker !== undefined} />}
     <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ expanded }} disabled={marker !== undefined}
       onPress={onToggle} style={[styles.homeProjectHeader, styles.fill]}>
       <Text style={[styles.listSectionTitle, styles.fill, { color: colors.muted }]} numberOfLines={1}>{title}</Text>
@@ -2487,7 +2519,8 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   </View>;
 }
 
-function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose, pagePlugins }: ScreenProps & {
+function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose, pagePlugins, onEditProject }: ScreenProps & {
+  readonly onEditProject?: (id: string) => void;
   readonly pagePlugins: readonly (readonly [string, string])[];
   readonly display: MobileHomeDisplayPreferences;
   readonly search?: boolean;
@@ -2548,8 +2581,15 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
           <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.projects")}</Text>
           {option("all-projects", mobileMessage(locale, "home.display.allProjects"), display.projectFilter === "all",
             () => onChange({ ...display, projectFilter: "all" }), "checkbox")}
-          {projectChoices.map(project => option(project.key, project.label,
-            display.projectFilter !== "all" && display.projectFilter.includes(project.key), () => updateProject(project.key), "checkbox", project.path))}
+          {projectChoices.map(project => {
+            const choice = option(project.key, project.label, display.projectFilter !== "all" && display.projectFilter.includes(project.key),
+              () => updateProject(project.key), "checkbox", project.path);
+            const profile = onEditProject && project.key.startsWith("project:") && client.projectApi?.(project.key.slice("project:".length));
+            return profile && onEditProject ? <View key={project.key} style={{ flexDirection: "row", alignItems: "center" }}>
+              <MobileProjectSettingsButton api={profile} colors={colors} locale={locale} onOpen={onEditProject} />
+              <View style={styles.fill}>{choice}</View>
+            </View> : choice;
+          })}
           <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.agent")}</Text>
           {option("all-agents", mobileMessage(locale, "home.display.allAgents"), !selectedBackends.length,
             () => onChange({ ...display, backendId: null }), "checkbox")}
@@ -4915,7 +4955,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       }}
       style={[styles.row, !ownerReady || state.busy || attachmentBusy || voice.busy || retained !== undefined ? styles.disabled : undefined,
         { backgroundColor: colors.surface, borderColor: draft.targetId === target.targetId ? colors.accent : colors.border }]}>
-      <Text style={[styles.label, { color: colors.ink }]}>{target.displayName}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <NewTaskProjectIcon targetId={target.targetId} colors={colors} />
+        <Text style={[styles.label, { color: colors.ink, flexShrink: 1 }]}>{target.displayName}</Text>
+      </View>
       <Text style={[styles.caption, { color: colors.muted }]}>{state.owner?.backends.find((backend) => backend.backendId === target.backendId)?.displayName}</Text>
     </Pressable>)}
     {draft.targetId && !targetAvailable && <Banner text={mobileMessage(locale, "newTask.retainedProject")} colors={colors} />}

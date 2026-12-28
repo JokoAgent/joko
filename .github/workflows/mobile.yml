@@ -151,6 +151,12 @@ jobs:
           src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts
           src/MobileMarkdownMessage.test.tsx src/MobilePendingSendBubble.test.tsx src/watch-voice/watch-voice.test.ts
 
+      - name: Verify project editing, directory grants and original save receipts
+        run: >-
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose
+          src/App.home-navigation.test.tsx src/mobile-client.test.ts src/connection-storage.test.ts src/mobile-projects.test.ts
+          -t 'mobile project|unknown project save|project receipt|reviewed project identity'
+
       - name: Verify native wallpaper screenshot assertions
         run: node --test scripts/ci/native-wallpaper-observation.test.mjs
 

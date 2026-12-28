@@ -3,6 +3,8 @@ import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
+import { readProjectArtwork, type ProjectArtworkPreview, type ListProjectDirectoriesResponse } from "@joko/contracts";
+import { readMobileDirectoryPage, readMobileProjectReview, type MobileProjectReview } from "./mobile-projects";
 import { encodeModelSpeed, MobilePartnerVoiceService, type CarPlayTask, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi, readHistoryForkSource, type HistoryForkLocation } from "@joko/connection-transport";
 import { streamLiveEvents, streamTaskActivity, taskArchivePort, type ArchiveProtection, type TaskArchivePort } from "@joko/connection-transport";
@@ -609,6 +611,9 @@ export interface MobileNetwork {
   cancelVoiceInput(credential: PairedCredential, voiceInputId: string, signal?: AbortSignal): Promise<MobileVoiceSession>;
   getVoiceInputSession(credential: PairedCredential, voiceInputId: string, signal?: AbortSignal): Promise<MobileVoiceSession>;
   prepareTarget(credential: PairedCredential, target: Target, signal?: AbortSignal): Promise<void>;
+  projectArtwork?(credential: PairedCredential, targetId: string, revision: bigint, online: boolean, signal: AbortSignal): Promise<ProjectArtworkPreview>;
+  projectDirectoryReview?(credential: PairedCredential, targetId: string, revision: bigint, signal: AbortSignal): Promise<MobileProjectReview>;
+  listProjectDirectories?(credential: PairedCredential, path: string, signal: AbortSignal): Promise<ListProjectDirectoriesResponse>;
   submit(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   cancelSessionCreation?(credential: PairedCredential, operationId: string, mutation: OperationMutation, signal?: AbortSignal): Promise<Operation>;
   waitOperation(credential: PairedCredential, operationId: string, signal?: AbortSignal): Promise<Operation>;
@@ -3789,6 +3794,23 @@ export const mobileNetwork: MobileNetwork = {
   },
   streamTaskActivity(credential, viewedSessionIds, signal, protection) {
     return streamTaskActivity(credentialTransport(credential), viewedSessionIds, signal, protection);
+  },
+  async projectArtwork(credential, targetId, revision, online, signal) {
+    const request = { targetId, expectedRevision: { value: revision }, includePublicSources: online };
+    const response = await createClient(TargetService, credentialTransport(credential)).getProjectArtwork(request, options(signal));
+    signal.throwIfAborted();
+    return readProjectArtwork(targetId, revision, online, response);
+  },
+  async projectDirectoryReview(credential, targetId, revision, signal) {
+    const response = await createClient(TargetService, credentialTransport(credential))
+      .getProjectDirectoryReview({ targetId, expectedRevision: { value: revision } }, options(signal));
+    signal.throwIfAborted();
+    return readMobileProjectReview(targetId, revision, response);
+  },
+  async listProjectDirectories(credential, path, signal) {
+    const result = await createClient(TargetService, credentialTransport(credential)).listProjectDirectories({ path }, options(signal));
+    signal.throwIfAborted();
+    return readMobileDirectoryPage(result);
   },
   async prepareTarget(credential, target, signal) {
     const revision = target.version?.revision;

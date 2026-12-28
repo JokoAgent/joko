@@ -5807,6 +5807,109 @@ describe("mobile Partner private authority", () => {
     expect(network.resumePartner).not.toHaveBeenCalled(); expect(editor.state.phase).toBe("error"); expect(app.partnerResumeEditor(currentPartner)).toBeUndefined(); editor.dispose();
   });
 
+  function projectProfileOwner(revision = 3n) {
+    const original = runtimeControlProjection();
+    return create(SnapshotSchema, { ...original, targets: [create(TargetSchema, { targetId: "target", backendId: "backend", workspaceId: "workspace",
+      displayName: "Project", state: TargetState.ACTIVE, projectNotificationsMuted: false, projectArtworkAvailable: true,
+      projectDirectoryReviewAvailable: true, version: { revision: { value: revision } } })],
+      workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "workspace", targetId: "target", kind: WorkspaceKind.USER_PROJECT,
+        serverPathDisplay: "/project", displayName: "Project", trusted: true })] });
+  }
+
+  it("saves the original mobile project in one reviewed operation with the directory order and isolates stale reads", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    let owner = projectProfileOwner();
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    const { ExtraDirectoryAccess } = await import("@joko/contracts");
+    const old = { serverPath: "/data", access: ExtraDirectoryAccess.READ_ONLY } as const;
+    const fresh = { serverPath: "/notes", access: ExtraDirectoryAccess.READ_WRITE } as const;
+    const review = { reviewKey: "sha256:" + "a".repeat(64), directories: [old], canAdd: true, runtimeRefreshPending: false };
+    network.projectDirectoryReview = vi.fn(async () => review);
+    const read = Promise.withResolvers<import("@joko/contracts").ProjectArtworkPreview>();
+    network.projectArtwork = vi.fn(async () => read.promise);
+    const app = client(network, saved.storage);
+    await app.start();
+    expect(app.projectApi("another")).toBeUndefined();
+    const presentation = app.projectPresentationKey("target");
+    expect(presentation).toBeTruthy();
+    const api = app.projectApi("target")!, signal = new AbortController().signal;
+    await expect(api.review!(signal)).resolves.toEqual(review);
+    const image = api.artwork!(false, signal);
+    await expect(api.save({ directoryChange: { review, next: [{ ...old, access: ExtraDirectoryAccess.READ_WRITE }] } }, signal))
+      .rejects.toThrow("Review directory access");
+    expect(network.submit).not.toHaveBeenCalled();
+    vi.mocked(network.submit).mockImplementationOnce(async (active, operationId, mutation) => {
+      expect(active.connectionId).toBe(credential.connectionId);
+      expect(mutation.preconditions).toMatchObject([{ entity: { id: "target" }, expectedRevision: { value: 3n } }]);
+      expect(mutation.payload).toMatchObject({ case: "updateTarget", value: { targetId: "target", displayName: "Field",
+        projectIcon: "text:FX", projectNotificationsMuted: true, projectDirectories: { reviewKey: review.reviewKey, directories: [fresh, old] } } });
+      owner = projectProfileOwner(4n);
+      Object.assign(owner.targets[0]!, { displayName: "Field", projectIcon: "text:FX", projectNotificationsMuted: true });
+      return create(OperationSchema, { connectionId: active.connectionId, operationId, state: OperationState.SUCCEEDED, mutation,
+        result: { payload: { case: "target", value: owner.targets[0]! } } });
+    });
+    await expect(api.save({ displayName: " Field ", projectIcon: "text:FX", projectNotificationsMuted: true,
+      directoryChange: { review, next: [fresh, old] } }, signal)).resolves.toBe("saved");
+    expect(saved.pending()).toEqual([]);
+    expect(app.projectApi("target")!.target).toMatchObject({ displayName: "Field", projectIcon: "text:FX", projectNotificationsMuted: true });
+    expect(app.projectPresentationKey("target")).toBe(presentation);
+    read.resolve({ kind: "none" });
+    await expect(image).rejects.toThrow("project changed");
+    await expect(api.save({ projectIcon: "" }, signal)).resolves.toBe("changed");
+    expect(network.submit).toHaveBeenCalledOnce();
+    const latest = app.projectApi("target")!;
+    app.setForeground(false);
+    await expect(latest.review!(signal)).rejects.toThrow();
+    expect(app.projectApi("target")).toBeUndefined();
+    expect(app.projectPresentationKey("target")).toBe(presentation);
+    app.dispose();
+    expect(app.projectPresentationKey("target")).toBeUndefined();
+  });
+
+  it("keeps an unknown project save bound to its original target, revision and pairing, without resending", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: projectProfileOwner() }));
+    const app = client(network, saved.storage);
+    await app.start();
+    vi.mocked(network.submit).mockRejectedValueOnce(new ConnectError("disconnected", Code.Unavailable));
+    const api = app.projectApi("target")!, signal = new AbortController().signal;
+    await expect(api.save({ projectIcon: "data:image/png;base64,QUJD" }, signal)).resolves.toBe("pending");
+    const pending = { connectionId: credential.connectionId, operationId: "operation-1", kind: "project-profile",
+      targetId: "target", projectRevision: "3", state: "unknown" };
+    expect(saved.pending()).toEqual([pending]);
+    await expect(api.save({ projectIcon: "" }, signal)).resolves.toBe("pending");
+    const mutation = vi.mocked(network.submit).mock.calls[0]![2];
+    if (mutation.payload.case !== "updateTarget") throw new Error("Missing the project update.");
+    delete mutation.payload.value.projectIcon;
+    const receipt = create(OperationSchema, { operationId: pending.operationId, connectionId: credential.connectionId,
+      state: OperationState.SUCCEEDED, mutation, result: { payload: { case: "target", value: projectProfileOwner(4n).targets[0]! } } });
+    vi.mocked(network.getOperation)
+      .mockResolvedValueOnce(create(OperationSchema, { ...receipt, connectionId: "someone-else" }))
+      .mockResolvedValueOnce(create(OperationSchema, { ...receipt,
+        result: create(OperationResultSchema, { payload: { case: "target", value: create(TargetSchema, { targetId: "other" }) } }) }))
+      .mockResolvedValueOnce(create(OperationSchema, { ...receipt, mutation: { ...mutation, preconditions: [] } }))
+      .mockResolvedValueOnce(receipt);
+    for (let i = 0; i < 3; i++) { await app.reconcile(); expect(saved.pending()).toEqual([pending]); }
+    await app.reconcile(); expect(saved.pending()).toEqual([]);
+    expect(network.submit).toHaveBeenCalledOnce();
+  });
+
+  it("retains a project receipt on transport failure and retires only an explicit precondition rejection without a record", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: projectProfileOwner() }));
+    let serial = 0;
+    const app = client(network, saved.storage, undefined, undefined, () => "operation-" + ++serial);
+    await app.start();
+    vi.mocked(network.submit).mockRejectedValue(new ConnectError("review changed", Code.Aborted));
+    vi.mocked(network.getOperation).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+    const save = () => app.projectApi("target")!.save({ projectNotificationsMuted: true }, new AbortController().signal);
+    await expect(save()).resolves.toBe("changed");
+    expect(saved.pending()).toEqual([]);
+    await expect(save()).resolves.toBe("pending");
+    expect(saved.pending()).toMatchObject([{ operationId: "operation-2", targetId: "target" }]);
+    expect(vi.mocked(network.submit).mock.calls.map(call => call[1])).toEqual(["operation-1", "operation-2"]);
+  });
+
   it("checks the original saved memory switch receipt without resending or accepting a different mutation", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential);
     network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));

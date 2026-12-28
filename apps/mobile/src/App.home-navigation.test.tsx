@@ -2,6 +2,8 @@
 import { act, createElement, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { ExtraDirectoryAccess, ListProjectDirectoriesResponseSchema, projectSymbols } from "@joko/contracts";
+import type { MobileProjectApi } from "./mobile-projects";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { PartnerNetworkRoomSchema, SessionInboxCompletionSchema, SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
@@ -183,7 +185,11 @@ const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(asy
   mute: vi.fn(async () => {}), interrupt: vi.fn(async () => undefined), play: vi.fn(async () => "queued" as const), background: vi.fn(async () => {}) };
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
+const projectApi = vi.fn<MobileClient["projectApi"]>();
+const projectPresentationKey = vi.fn<MobileClient["projectPresentationKey"]>();
+const projectPhoto = vi.fn<typeof import("./mobile-partner-avatar").pickMobilePartnerPhoto>();
 const client = new Proxy({
+  projectApi, projectPresentationKey,
   get state() { return state; }, select, connectSaved, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty, partnerNetworkApi: vi.fn<() => import("./mobile-partner-network").MobilePartnerNetworkApi | undefined>(),
@@ -305,7 +311,11 @@ beforeAll(async () => {
     useMobileAdaptiveWindow: () => taskWindowGeometry ?? { ...dimensions, insets: { top: 0, left: 0, bottom: 0, right: 0 },
       regularWidth: dimensions.width >= 600, regularHeight: dimensions.height >= 600,
       barEdge: "none", regions: [], reservedRegionsSupported: false } }));
+  vi.doMock("lucide-react-native", () => Object.fromEntries([...projectSymbols, "GitFork"].map(name =>
+    [name, ({ children, color }: { children?: ReactNode; color?: string }) => createElement("span",
+      { "data-symbol": name, "data-icon-color": color }, children)])));
   vi.doMock("react-native-svg", () => ({
+    Svg: surface, Defs: surface, LinearGradient: surface, Stop: surface, Line: surface, Polygon: surface, Polyline: surface, Ellipse: surface,
     default: ({ children }: NativeProps) => createElement("svg", null, children),
     Path: ({ d }: { d: string }) => createElement("path", { d }),
     Rect: () => createElement("rect"), Circle: () => createElement("circle"),
@@ -395,7 +405,8 @@ beforeAll(async () => {
     return props.visible ? createElement("output", { "data-testid": "learning-settings" }, props.initialLearningDestination ?? "profile") : null;
   } }));
   vi.doMock("./MobileTaskTags", () => ({ MobileTaskTagDots: () => null, MobileTaskTagQuickChoices: () => null,
-    MobileTaskTagsSheet: () => null, mobileTaskTagName: () => "" }));
+    MobileTaskTagsSheet: () => null, mobileTaskTagName: () => "", mobileTaskTagColor: () => "#111111" }));
+  vi.doMock("./mobile-partner-avatar", async () => ({ ...await vi.importActual("./mobile-partner-avatar"), pickMobilePartnerPhoto: projectPhoto }));
   vi.doMock("./MobilePartnerAvatar", () => ({ MobilePartnerAvatar: () => null, MobilePartnerAvatarProvider: surface }));
   vi.doMock("./mobile-partner-audio", () => ({ createPartnerAudio: () => partnerCallAudio }));
   vi.doMock("./MobilePartnerConversationRow", () => ({ MobilePartnerConversationRow: surface }));
@@ -465,6 +476,9 @@ beforeEach(async () => {
   restoreTaskReadingPosition.mockReset();
   homeHeaderBounds.clear();
   markSessionUnread.mockClear();
+  projectApi.mockReset();
+  projectPresentationKey.mockReset();
+  projectPhoto.mockReset();
   acknowledgeSessionAttention.mockClear();
   completeRetainedInboxTask.mockClear();
   setSessionSnooze.mockClear();
@@ -519,6 +533,130 @@ async function option(label: string): Promise<void> {
     vi.advanceTimersToNextFrame();
   });
 }
+
+async function renderProjectSettings(empty = false) {
+  const target = create(TargetSchema, { targetId: "project", backendId: "backend", workspaceId: "work", state: TargetState.ACTIVE,
+    displayName: "Project", projectNotificationsMuted: false, projectDirectoryReviewAvailable: true, projectArtworkAvailable: true,
+    version: { revision: { value: 31n } } });
+  const workspace = create(WorkspaceDescriptorSchema, { targetId: target.targetId, workspaceId: "work", displayName: "Project",
+    kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "/original", trusted: true });
+  const owner = create(SnapshotSchema, { ...state.owner!, targets: [target], workspaces: [workspace],
+    sessions: empty ? [] : state.owner!.sessions.filter(session => session.projectId === target.targetId) });
+  const save = vi.fn<MobileProjectApi["save"]>().mockResolvedValue("saved");
+  const artwork = vi.fn<NonNullable<MobileProjectApi["artwork"]>>().mockImplementation(async online => online
+    ? { kind: "github", candidate: true, image: "data:image/png;base64,AAAA", source: "https://github.com/joko" } : { kind: "none" });
+  const prior = { reviewKey: "sha256:" + "f".repeat(64), canAdd: true, runtimeRefreshPending: false,
+    directories: [{ serverPath: "/archive", access: ExtraDirectoryAccess.READ_ONLY }] } as const;
+  const api: MobileProjectApi = { ownerKey: "connection-one", target, workspace, pending: false, save, artwork,
+    review: async () => prior,
+    browse: async path => create(ListProjectDirectoriesResponseSchema, { path: path || "/host", parentPath: path ? "/host" : "/",
+      directories: path ? [] : [{ name: "work", path: "/host/work" }] }) };
+  projectApi.mockImplementation(id => id === target.targetId ? api : undefined);
+  projectPresentationKey.mockImplementation(id => id === target.targetId ? "original" : undefined);
+  await render({ state: { ...state, owner, detail: owner }, host: "home" });
+  if (empty) await press(message("home.display"));
+  await press("Project settings for Project");
+  return { save, artwork, prior, api };
+}
+
+it("edits the original mobile project in Home, reviewing read-only and new directory access with the icon and mute change", async () => {
+  const { save, prior } = await renderProjectSettings();
+  expect(button("Save").disabled).toBe(true);
+  await type("Project name", " Field ");
+  await press("Edit icon");
+  await type("Search symbols", "rock");
+  await press("Rocket");
+  await press("Color gradient-ocean");
+  expect(host.querySelector('[data-symbol="Rocket"]')?.getAttribute("data-icon-color")).toMatch(/^url\(#project.+\)$/u);
+  await press("Use icon");
+  await press("Mute completion notifications");
+  await press("Add directory");
+  await press("work");
+  await press("Choose this directory");
+  await press("Move up");
+  await press("Review changes");
+  expect(host.textContent).toContain("/host/work · Read and write");
+  expect(host.textContent).toContain("/archive · Read only");
+  expect(save).not.toHaveBeenCalled();
+  await press("Confirm and save");
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]![0]).toEqual({ displayName: "Field", projectIcon: "symbol:Rocket:gradient-ocean", projectNotificationsMuted: true,
+    directoryChange: { review: prior, next: [{ serverPath: "/host/work", access: ExtraDirectoryAccess.READ_WRITE }, ...prior.directories] } });
+  expect(host.textContent).not.toContain("Edit icon");
+});
+
+it("limits online artwork for an empty mobile project to a confirmed lookup and a separately selected candidate", async () => {
+  const { save, artwork } = await renderProjectSettings(true);
+  await press("Edit icon");
+  await press("Look online");
+  expect(artwork.mock.calls.every(([online]) => !online)).toBe(true);
+  await press("Allow once");
+  expect(artwork.mock.calls.filter(([online]) => online)).toHaveLength(1);
+  expect(host.textContent).toContain("https://github.com/joko");
+  await press("Use icon");
+  expect(button("Save").disabled).toBe(true);
+  await press("Edit icon");
+  await press("Look online");
+  await press("Allow once");
+  await press("Select this image");
+  await press("Use icon");
+  expect(save).not.toHaveBeenCalled();
+  await press("Save");
+  expect(save.mock.calls[0]![0]).toEqual({ projectIcon: "data:image/png;base64,AAAA" });
+});
+
+it("keeps a mobile project photo across the system picker but discards the draft on authority retirement", async () => {
+  const { save, api } = await renderProjectSettings();
+  let deliver!: (value: { base64: string }) => void;
+  projectPhoto.mockReturnValue(new Promise(resolve => { deliver = resolve; }));
+  await press("Edit icon");
+  await press("Choose photo");
+  const signal = projectPhoto.mock.calls[0]![0];
+  projectApi.mockReturnValue(undefined);
+  await render();
+  expect(signal.aborted).toBe(false);
+  await act(async () => deliver({ base64: "AAAA" }));
+  projectApi.mockReturnValue(api);
+  await render();
+  await press("Use icon");
+  expect(button("Save").disabled).toBe(false);
+  await press("Close");
+  await press("Keep editing");
+  projectPresentationKey.mockReturnValue("another-pairing");
+  await render();
+  expect(host.textContent).not.toContain("Edit icon");
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("requires a review before clearing every mobile project directory and never resends an unknown save", async () => {
+  const { save } = await renderProjectSettings();
+  save.mockResolvedValue("pending");
+  await press("Remove"); await press("Review changes");
+  expect(host.textContent).toContain("Remove all additional directories");
+  await press("Back to editing");
+  expect(save).not.toHaveBeenCalled();
+  await press("Review changes"); await press("Confirm and save");
+  expect(save.mock.calls[0]![0].directoryChange?.next).toEqual([]);
+  expect(button("Review changes").disabled).toBe(true);
+  reconcile.mockClear();
+  await press("Check status");
+  expect(reconcile).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it("blocks an edited mobile project after a concurrent target change and confirms discarding the draft", async () => {
+  const { api, save } = await renderProjectSettings();
+  await type("Project name", "Draft");
+  const target = create(TargetSchema, { ...api.target, version: { ...api.target.version!, revision: create(RevisionSchema, { value: 32n }) } });
+  projectApi.mockReturnValue({ ...api, target });
+  await render();
+  expect(button("Save").disabled).toBe(true);
+  await press("Reload"); await press("Keep editing");
+  expect((host.querySelector('input[aria-label="Project name"]') as HTMLInputElement).value).toBe("Draft");
+  await press("Close"); await press("Discard changes");
+  expect(host.textContent).not.toContain("Edit icon");
+  expect(save).not.toHaveBeenCalled();
+});
 
 function unreadTaskProjection() {
   const original = state.owner!;

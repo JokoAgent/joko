@@ -422,6 +422,19 @@ describe("current-v1 mobile connection storage", () => {
     await expect(storage.loadPending()).resolves.toEqual([receipt]);
   });
 
+  it("persists only the reviewed project identity and revision for an unconfirmed save", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    const receipt = { connectionId: first.connectionId, operationId: "project", state: "unknown" as const,
+      kind: "project-profile" as const, targetId: "original", projectRevision: "9" };
+    await storage.savePending([receipt]);
+    await expect(storage.loadPending()).resolves.toEqual([receipt]);
+    memory.plainValues.set("joko.mobile.pending.v1", JSON.stringify([receipt,
+      { ...receipt, projectRevision: undefined }, { ...receipt, projectRevision: "0" }, { ...receipt, projectIcon: "private" },
+      { ...receipt, taskJoinId: "shared" }, { ...receipt, serverPath: "private" }, { ...receipt, targetId: "" }]));
+    await expect(storage.loadPending()).resolves.toEqual([receipt]);
+  });
+
   it("restores queue retry and inbox completion receipts with their original task generation", async () => {
     const memory = drivers();
     const storage = createMobileStorage(memory.plain, memory.secure);

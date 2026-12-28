@@ -2,6 +2,7 @@ import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, obser
   createTaskShortcutAccess, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
+import { editableProject, matchesProjectReceipt, mobileProjectMutation, type MobileProjectApi } from "./mobile-projects";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { encodeModelSpeed, decodeModelSpeed, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerConversation, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
@@ -2803,6 +2804,81 @@ export class MobileClient {
         || conversationOwnerKey !== undefined && !this.#partnerProfileOwnerMatches(conversationOwnerKey)) throw new Error("Partner connections owner changed.");
     });
     return new PartnerConnectionsEditor(api, { partnerId: partner.partnerId, homeTargetId: partner.homeTargetId, canonicalSessionId: partner.canonicalSessionId });
+  }
+
+  // Keep the draft across the OS photo picker, without keeping any network
+  // rights. Every read or save still needs the live foreground transport.
+  projectPresentationKey(targetId: string): string | undefined {
+    const authority = this.partnerNetworkPresentationKey();
+    const item = editableProject(this.#state.owner, targetId);
+    if (!authority || !item || this.#state.taskSource?.kind === "joined") return;
+    return JSON.stringify([authority, targetId, item.target.backendId, item.workspace.workspaceId, item.workspace.trusted]);
+  }
+
+  projectApi(targetId: string): MobileProjectApi | undefined {
+    const context = this.#partnerPrivateContext(), ownerSignal = this.#abort?.signal, epoch = this.#epoch;
+    const original = editableProject(this.#state.owner, targetId);
+    if (!context || !ownerSignal || ownerSignal.aborted || !original || this.#joinedTask || this.#state.taskSource?.kind === "joined") return;
+    const { credential, authorityKey } = context;
+    const { target, workspace, revision } = original;
+    const ownerKey = JSON.stringify([authorityKey, epoch, targetId, target.backendId, workspace.workspaceId]);
+    const current = () => this.#current(epoch) && !ownerSignal.aborted && !this.#joinedTask && this.#state.taskSource?.kind !== "joined"
+      && this.#credential === credential && this.#partnerPrivateAuthorityKey(this.#state) === authorityKey;
+    const exact = () => {
+      const observed = editableProject(this.#state.owner, targetId);
+      return current() && observed?.revision === revision && observed.workspace.workspaceId === workspace.workspaceId
+        && observed.target.backendId === target.backendId && observed.workspace.trusted === workspace.trusted;
+    };
+    const read = async <T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) => {
+      const lifetime = AbortSignal.any([signal, ownerSignal]);
+      lifetime.throwIfAborted();
+      if (!exact()) throw new Error("The project changed.");
+      const result = await work(lifetime);
+      lifetime.throwIfAborted();
+      if (!exact()) throw new Error("The project changed.");
+      return result;
+    };
+    const pending = () => this.#state.pending.some(item => item.kind === "project-profile" && item.targetId === targetId);
+    return {
+      ownerKey, target, workspace, pending: pending(),
+      ...(workspace.trusted && target.projectArtworkAvailable && this.network.projectArtwork && {
+        artwork: (online: boolean, signal: AbortSignal) =>
+          read(signal, request => this.network.projectArtwork!(credential, targetId, revision, online, request))
+      }),
+      ...(target.projectDirectoryReviewAvailable && this.network.projectDirectoryReview && {
+        review: (signal: AbortSignal) => read(signal, request => this.network.projectDirectoryReview!(credential, targetId, revision, request)),
+        ...(workspace.trusted && this.network.listProjectDirectories && {
+          browse: (path: string, signal: AbortSignal) =>
+            read(signal, request => this.network.listProjectDirectories!(credential, path, request))
+        })
+      }),
+      save: async (patch, signal) => {
+        signal.throwIfAborted();
+        if (!exact()) return "changed";
+        if (pending()) return "pending";
+        const mutation = mobileProjectMutation(target, patch);
+        const claim = this.#claimMutation();
+        try {
+          const result = await this.#submitTerminal(mutation, { kind: "project-profile", targetId, projectRevision: revision.toString() },
+            undefined, false, false, { signal, isCurrent: current, beforeDispatch: exact, retireUndispatched: true });
+          if (!result.definitive || !current()) return "pending";
+          const payload = result.operation?.result?.payload;
+          if (!result.accepted || payload?.case !== "target") return "changed";
+          const savedRevision = payload.value.version?.revision?.value;
+          let needsRefresh = false;
+          if (patch.directoryChange && savedRevision && this.network.projectDirectoryReview) {
+            const reviewed = await this.network.projectDirectoryReview(credential, targetId, savedRevision, AbortSignal.any([ownerSignal, signal]))
+              .catch(() => undefined);
+            needsRefresh = !reviewed || reviewed.runtimeRefreshPending;
+          }
+          if (current()) {
+            if (!this.#projectionReading) await this.#syncProjection(epoch, credential, true);
+            else this.#scheduleProjection(epoch, credential);
+          }
+          return needsRefresh ? "refresh" : "saved";
+        } finally { this.#releaseMutation(claim); }
+      }
+    };
   }
 
   savedMemoryApi(): MobileSavedMemoryApi | undefined {
@@ -21454,6 +21530,16 @@ export class MobileClient {
     try {
       operation = await this.network.submit(credential, pending.operationId, mutation, operationSignal);
     } catch (error) {
+      if (pending.kind === "project-profile" && this.#current(epoch) && requestCurrent() && error instanceof ConnectError
+        && [Code.InvalidArgument, Code.Aborted, Code.FailedPrecondition, Code.PermissionDenied].includes(error.code)) {
+        // A rejected review can fail before the service claims the operation.
+        // Never retire a dispatched receipt on a transport error or a failed lookup.
+        const receipt = await this.network.getOperation(credential, pending.operationId, operationSignal).catch(() => null);
+        if (this.#current(epoch) && requestCurrent() && receipt === undefined) {
+          await this.#retireUndispatchedReceipt(pending);
+          return { accepted: false, definitive: true };
+        }
+      }
       if (!this.#joinedTask && (pending.kind === "interaction-resolve" || pending.kind === "interaction-dismiss"
         || pending.kind === "session-stop" || pending.kind === "queue-retry")
         && pending.sessionId === this.#state.selectedId
@@ -21606,6 +21692,7 @@ export class MobileClient {
   }
 
   #operationReceiptMatches(operation: Operation, pending: PendingOperation): boolean {
+    if (pending.kind === "project-profile") return !this.#joinedTask && matchesProjectReceipt(operation, pending);
     if (pending.kind === "memory-settings") {
       const request = operation.mutation?.payload;
       return !this.#joinedTask && !pending.taskJoinId && operation.operationId === pending.operationId && operation.connectionId === pending.connectionId
@@ -21850,9 +21937,9 @@ export class MobileClient {
             && ["device-rename", "rename", "pin", "archive", "delete", "mark-unread", "inbox-complete", "inbox-reopen", "message-delete", "queue-cancel", "queue-edit-lock",
               "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry", "interaction-resolve", "interaction-dismiss",
               "session-model", "session-permission", "session-plan", "session-compact", "session-branch", "session-stop",
-              "session-shell", "session-reset", "session-review", "session-clone", "session-rewind", "workspace-rewind", "task-tag", "model-favorite"].includes(pending.kind)
+              "session-shell", "session-reset", "session-review", "session-clone", "session-rewind", "workspace-rewind", "task-tag", "model-favorite", "project-profile"].includes(pending.kind)
             && this.#current(epoch) && (pending.kind !== "mark-unread" && pending.kind !== "message-delete" && pending.kind !== "session-stop"
-              && pending.kind !== "queue-retry" || this.#operationReceiptMatches(operation, pending))) {
+              && pending.kind !== "queue-retry" && pending.kind !== "project-profile" || this.#operationReceiptMatches(operation, pending))) {
             await this.refresh();
             if ((pending.kind === "message-delete" || pending.kind === "session-rewind") && this.#foreground && this.#credential === credential
               && this.#state.selectedId === pending.sessionId) this.#clearHistory();
