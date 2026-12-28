@@ -104,3 +104,66 @@ it("rechecks the original isolated frame and editor even for an append awaiting 
   expect(replacement.editor.getText()).toBe("initial");
   expect(editor.getText()).toBe("initial");
 });
+
+function watchBridge() {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  let finish!: (allowed: boolean) => void;
+  const authorize = vi.fn((_signal: AbortSignal) => new Promise<boolean>(resolve => { finish = resolve; }));
+  const stop = bindExtensionDraftBridge(document, "A", "surface", () => frame.contentWindow, authorize);
+  cleanup.push(stop);
+  const watch = () => {
+    const port = { postMessage: vi.fn(), close: vi.fn() };
+    window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow, origin: "null", ports: [port as unknown as MessagePort],
+      data: { type: "joko:task-draft", surfaceId: "surface", request: { mode: "watch" } }
+    }));
+    return port;
+  };
+  return { watch, authorize, stop, resolve: async (allowed: boolean) => { finish(allowed); await Promise.resolve(); } };
+}
+
+it("ends a watch when the original editor is absent or replaced during authorization", async () => {
+  const bridge = watchBridge();
+  const absent = bridge.watch();
+  expect(absent.postMessage).toHaveBeenCalledExactlyOnceWith({ error: "draft_unavailable" });
+  expect(absent.close).toHaveBeenCalledOnce();
+  expect(bridge.authorize).not.toHaveBeenCalled();
+
+  const { editor, draft, unmount } = mount();
+  const port = bridge.watch();
+  await bridge.resolve(true);
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ result: draft.snapshot() });
+  editor.commands.setTextSelection({ from: 1, to: 4 });
+  unmount();
+  const replacement = mount();
+  replacement.editor.commands.setTextSelection({ from: 2, to: 5 });
+  await bridge.resolve(true);
+  expect(port.postMessage).toHaveBeenCalledTimes(2);
+  expect(port.postMessage).toHaveBeenLastCalledWith({ error: "draft_unavailable" });
+  expect(port.close).toHaveBeenCalledOnce();
+  replacement.editor.commands.insertContent("private");
+  expect(bridge.authorize).toHaveBeenCalledTimes(2);
+});
+
+it.each(["locked", "revoked", "closed"])("withholds the pending selection when the draft surface is %s", async reason => {
+  const { editor } = mount();
+  const bridge = watchBridge();
+  const port = bridge.watch();
+  await bridge.resolve(true);
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ result: { revision: expect.any(String), selection: null } });
+  editor.commands.setTextSelection({ from: 1, to: 4 });
+  expect(bridge.authorize).toHaveBeenCalledTimes(2);
+  if (reason === "locked") editor.setEditable(false);
+  if (reason === "closed") bridge.stop();
+  await bridge.resolve(reason !== "revoked");
+  if (reason === "closed") {
+    expect(bridge.authorize.mock.calls[1]![0].aborted).toBe(true);
+    expect(port.postMessage).toHaveBeenCalledOnce();
+  } else {
+    expect(port.postMessage).toHaveBeenCalledTimes(2);
+    expect(port.postMessage).toHaveBeenLastCalledWith({ error: "draft_unavailable" });
+  }
+  expect(port.close).toHaveBeenCalledOnce();
+  editor.commands.setTextSelection(1);
+  expect(bridge.authorize).toHaveBeenCalledTimes(2);
+});
