@@ -1,7 +1,7 @@
 import { extname, posix } from "node:path";
 import {
   isExtensionComposerAccept, type ExtensionComposerAccept, isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, parseMailReader, validExtensionCategory,
-  type ExtensionHostUiPlacement, type ExtensionHostUiPosition, type MailReaderDeclaration
+  type ExtensionHostUiPlacement, type ExtensionHostUiPosition, type MailReaderDeclaration, parsePluginSettingFields, type PluginSettingField
 } from "@joko/contracts";
 import { extensionIconFormat } from "./extension-listing.js";
 import { extensionNetworkHostMatches, parseExtensionNetwork, type ExtensionNetworkDeclaration } from "./extension-cards/network-manifest.js";
@@ -72,6 +72,7 @@ export interface ExtensionComposerPet {
 }
 
 export interface ExtensionHostUiDescriptor {
+  readonly settings?: readonly PluginSettingField[];
   readonly capabilities?: readonly ["context"];
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
@@ -315,7 +316,7 @@ export function parseExtensionSurfaceManifest(
     const rawRuntime = binding.runtime === undefined ? undefined : requirePlainObject(binding.runtime, "Extension runtime");
     if (rawRuntime?.form !== undefined) throw new Error("Declare form on the extension surface.");
     const runtime = rawRuntime === undefined ? undefined : parseExtensionRuntime({ ...rawRuntime, ...(binding.form ? { form: true } : {}) }, taskView !== undefined);
-    if (hostUi && !hostUi.contributions.length && !hostUi.commands?.length && !hostUi.composerPet && !runtime?.tasks)
+    if (hostUi && !hostUi.contributions.length && !hostUi.commands?.length && !hostUi.settings?.length && !hostUi.composerPet && !runtime?.tasks)
       throw new Error("Independent plugin task pages require task management.");
     for (const action of [...hostUi?.commands ?? [], ...hostUi?.contributions ?? []]) {
       if (action.tool && (!runtime?.tools.some(tool => tool.name === action.tool) || !hostActionVisible(runtime, action.tool)))
@@ -675,7 +676,8 @@ function hostTool(item: Record<string, unknown>) {
 
 export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
   const raw = requirePlainObject(value, "Extension host UI");
-  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities"], [], "Extension host UI");
+  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet", "capabilities", "settings"], [], "Extension host UI");
+  const settings = raw.settings === undefined ? [] : parsePluginSettingFields(raw.settings);
   if (raw.capabilities !== undefined && (!Array.isArray(raw.capabilities) || raw.capabilities.length !== 1 || raw.capabilities[0] !== "context"))
     throw new Error("Invalid extension host capabilities.");
   const views = readHostUiList(raw.views, 24, "Host views").map(item => {
@@ -776,10 +778,10 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
   });
   if (new Set(commands.map(item => item.id)).size !== commands.length) throw new Error("Extension host command IDs must be unique.");
   const composerPet = raw.composerPet === undefined ? undefined : parseExtensionComposerPet(raw.composerPet, views);
-  if (contributions.length === 0 && commands.length === 0 && !composerPet && !views.some(view => view.scope === "task")) {
-    throw new Error("Extension host UI must declare a contribution, command, or composer pet.");
+  if (contributions.length === 0 && commands.length === 0 && !settings.length && !composerPet && !views.some(view => view.scope === "task")) {
+    throw new Error("Extension host UI must declare a contribution, command, settings, task page or composer pet.");
   }
-  return { views, contributions, ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }),
+  return { views, contributions, ...(settings.length ? { settings } : {}), ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }),
     ...(raw.capabilities === undefined ? {} : { capabilities: ["context"] as const }) };
 }
 

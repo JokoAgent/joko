@@ -1454,6 +1454,8 @@ export async function createOrchestratorApplication(
   await extensionMainViews.initialize();
   let extensionCardRuntime: ExtensionCardRuntime | undefined;
   const extensionSettings = new ExtensionSettingsManager({ store, vault: credentialVault, credentials, catalog: extensionCatalog,
+    refreshCatalog: () => extensionCatalog.reconcile(piResources.list(), mcpRouter.list(), extensionSources.snapshot().sources),
+    notifyDeclared: (extensionId, assertCurrent) => extensionCardRuntime?.notifyDeclaredSettings(extensionId, assertCurrent),
     notifyRoutingChanged: (authority, assertCurrent) => extensionCardRuntime?.notifyRoutingChanged(authority, assertCurrent),
     fetch: extensionFetch });
   const imageGenerationBridge = new ImageGenerationBridgeToolProvider({
@@ -1581,6 +1583,7 @@ export async function createOrchestratorApplication(
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
+      plugins: extensionSettings.declared,
       rendererSettings,
       store, governance: runtimeGovernance, archive: () => startupTaskArchive,
       databaseWarningChanged: () => connections.taskActivity.storageSettingsChanged(),

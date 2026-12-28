@@ -23,8 +23,108 @@ import { ExtensionSettingsManager } from "./extension-settings.js";
 import { EXTENSION_NODE_PERMISSION_ID, parseExtensionHostUi, parseExtensionRuntime } from "./extension-surface-manifest.js";
 import type { ExtensionMainViewSurface } from "./extension-main-view-manager.js";
 import { SessionHost } from "./session-host.js";
+import { SessionHelperSettings } from "./session-helper-settings.js";
+import { RuntimeGovernanceSettingsRepository } from "./runtime-governance-settings.js";
 
 const NOW = 1_800_000_000_000;
+
+const registeredSettings = [
+  { id: "show_labels", type: "boolean", title: "Labels", default: false },
+  { id: "zoom", type: "number", title: "Scale", default: 1, min: 0.1, max: 3 },
+  { id: "color", type: "string", title: "Color", maxLength: 4, default: "blue",
+    options: [{ label: "Blue", value: "blue" }, { label: "Red", value: "red" }] }
+];
+
+it("validates scalar plugin fields, constraints, options and defaults on package ingestion", () => {
+  expect(parseExtensionHostUi({ settings: registeredSettings }).settings).toEqual(registeredSettings);
+  for (const settings of [
+    [...registeredSettings, registeredSettings[0]], [{ ...registeredSettings[0], id: "constructor" }],
+    [{ ...registeredSettings[0], min: 0 }], [{ ...registeredSettings[0], default: 1 }],
+    [{ ...registeredSettings[1], max: 0 }], [{ ...registeredSettings[1], maxLength: 4 }],
+    [{ ...registeredSettings[1], default: Infinity }], [{ ...registeredSettings[2], maxLength: 3 }],
+    [{ ...registeredSettings[2], default: "pink" }], [{ ...registeredSettings[2], options: [] }],
+    [{ ...registeredSettings[2], options: [registeredSettings[2]!.options![0], registeredSettings[2]!.options![0]] }]
+  ]) expect(() => parseExtensionHostUi({ settings })).toThrow();
+});
+
+it("reviews plugin settings against the approved installation, preserves private runtime keys and replays the original result", async () => {
+  const { root, store, credentials, catalog } = await fixture();
+  try {
+    const vault = await CredentialVault.open(join(root, "vault.key"));
+    const hostUi = parseExtensionHostUi({ settings: registeredSettings });
+    const installed = resource({ kind: "package", resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", hostUi }] });
+    const entry = catalog.reconcile([installed], []).entries[0]!;
+    const notifyDeclared = vi.fn((_id: string, assertCurrent: () => void) => assertCurrent());
+    const manager = new ExtensionSettingsManager({ store, vault, credentials, catalog, fetch, notifyDeclared });
+    const connections = new ConnectionManager(store, { now: () => NOW });
+    const challenge = connections.issuePairing("owner", { id: "owner", defaultName: "Owner", kind: "web" });
+    const { connection } = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "owner" });
+    const approve = vi.fn<SessionHost["requestOwnerToolApproval"]>(async () => true);
+    const service = new SessionHelperSettings({ store, plugins: manager.declared, approve, locale: () => "en", archive: () => undefined,
+      governance: new RuntimeGovernanceSettingsRepository({ store, now: () => NOW }), applyPriority: async () => {} });
+    const call = (name: string, args: Record<string, unknown>, index = 0, canUpdate = true) => service.call(name, args, {
+      sessionId: "task", targetId: "private-target", generation: 1, inputQueueItem: { id: "queue", runId: "run", attemptId: "attempt" },
+      requestIdentity: index.toString(16).padStart(64, "0"), effectIdentity: index.toString(16).padStart(64, "a")
+    }, { connection, canUpdate, assertCurrent: () => {} });
+    const section = "plugins." + entry.id;
+    const read = async () => await call("get_app_settings", { section }) as { revision: string };
+    const list = () => call("list_app_settings", { query: section });
+    expect(await list()).toEqual({ sections: [] });
+    let setup = catalog.beginSetup(entry.id, entry.revision);
+    const attemptId = setup.setup.attemptId!;
+    for (const fieldId of ["permission-confirmation", contract.EXTENSION_HOST_UI_PERMISSION]) {
+      if (setup.setup.fields.some(field => field.id === fieldId)) {
+        setup = catalog.submitSetupInteraction({ extensionId: entry.id, attemptId, fieldId, value: true, expectedRevision: setup.revision });
+      }
+    }
+    const ready = catalog.completeSetup(entry.id, attemptId, setup.revision);
+    expect(ready.permissions).toContainEqual(expect.objectContaining({ id: contract.EXTENSION_HOST_UI_PERMISSION, granted: true }));
+    expect(await list()).toMatchObject({ sections: [{ section, canReset: true }] });
+    const write = (data: unknown) => store.setSetting("service", "extension-runtime-kv", entry.id,
+      vault.seal(JSON.stringify({ version: 1, data }), entry.id));
+    const raw = () => store.findSetting<ReturnType<typeof vault.seal>>("service", "extension-runtime-kv", entry.id)!.value;
+    const kv = () => JSON.parse(vault.open(raw(), entry.id)).data;
+    write({ zoom: 2, color: "old", runtime: { private: "never disclosed" } });
+    const before = await read();
+    expect(before).toMatchObject({ value: { zoom: 2, color: "blue", show_labels: false }, overrides: { zoom: 2 },
+      patchSchema: { properties: { zoom: { minimum: 0.1, maximum: 3 }, color: { enum: ["blue", "red"] } } } });
+    expect(JSON.stringify(before)).not.toContain("never disclosed");
+    const update = { section, expectedRevision: before.revision, patch: { show_labels: true, color: "red" } };
+    for (const patch of [{}, { zoom: 4 }, { color: "pink" }, { show_labels: 0 }, { runtime: "expose" }]) {
+      await expect(call("update_app_settings", { ...update, patch }, 1)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
+    await expect(call("update_app_settings", update, 1, false)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(approve).not.toHaveBeenCalled();
+    const saved = await call("update_app_settings", update, 1) as { revision: string };
+    expect(saved).toMatchObject({ value: { zoom: 2, show_labels: true, color: "red" }, replayed: false });
+    expect(approve.mock.calls[0]![0].summary).not.toContain("never disclosed");
+    expect(kv()).toEqual({ zoom: 2, color: "red", show_labels: true, runtime: { private: "never disclosed" } });
+    expect(notifyDeclared).toHaveBeenCalledOnce();
+    approve.mockImplementationOnce(async () => false);
+    const reset = { section, expectedRevision: saved.revision };
+    await expect(call("reset_app_settings", reset, 2)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    await expect(call("reset_app_settings", reset, 2)).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(approve).toHaveBeenCalledTimes(2);
+    await call("reset_app_settings", reset, 3);
+    expect(kv()).toEqual({ runtime: { private: "never disclosed" } });
+    expect(await call("update_app_settings", update, 1)).toMatchObject({ ...saved, replayed: true });
+    expect(notifyDeclared).toHaveBeenCalledTimes(2);
+    expect(kv()).toEqual({ runtime: { private: "never disclosed" } });
+    approve.mockImplementationOnce(async () => { write({ zoom: 1.5 }); return true; });
+    await expect(call("update_app_settings", { ...update, expectedRevision: (await read()).revision }, 4))
+      .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(kv()).toEqual({ zoom: 1.5 });
+    approve.mockImplementationOnce(async () => {
+      catalog.reviewHostUi(entry.id, ready.revision, attemptId, "disable");
+      return true;
+    });
+    await expect(call("reset_app_settings", { section, expectedRevision: (await read()).revision }, 5))
+      .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(kv()).toEqual({ zoom: 1.5 });
+    expect(await list()).toEqual({ sections: [] });
+    await expect(read()).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+  } finally { store.close(); }
+});
 
 it("recovers incompatible parameters in the original Vault owner, fences ABA writes and clears only the selected secret", async () => {
   const { root, store, credentials, catalog } = await fixture();

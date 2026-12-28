@@ -1256,6 +1256,13 @@ export class ExtensionCardRuntime {
             : `The ${name} extension failed to process three successive messages. Enable the extension again to resume.` } });
     } catch { /* The original message can still proceed. */ }
   }
+  notifyDeclaredSettings(extensionId: string, assertCurrent: () => void): void {
+    const instance = this.#instances.get(extensionId);
+    if (!instance?.page || instance.page.isClosed() || instance.projectRead) return;
+    this.#assert(instance);
+    assertCurrent();
+    this.#postHostEvent(instance.page, "settings-changed");
+  }
   notifyRoutingChanged(authority: ExtensionMainViewAuthority, assertCaller: () => void): void {
     const instance = this.#instances.get(authority.extensionId);
     if (!instance?.page || instance.page.isClosed()) return;

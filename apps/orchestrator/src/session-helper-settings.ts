@@ -14,6 +14,8 @@ import { DEFAULT_DATABASE_WARNING, commitDatabaseWarning, readDatabaseWarning } 
 import { DEFAULT_TASK_ARCHIVE_SETTINGS, type TaskArchiveManager } from "./task-archive.js";
 import type { SessionHost } from "./session-host.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
+import type { ExtensionHostSettings } from "./extension-host-settings.js";
+import { callPluginSettings, pluginRead, pluginReset, pluginSection, pluginSections, pluginUpdate } from "./session-helper-plugin-settings.js";
 import { SessionHelperError } from "./session-helper-error.js";
 import { commitPiSettings, readPiCompaction, reconcilePiSettings, type PiSettingsProjection } from "./pi-runtime-settings.js";
 import { captureNodeToggle, commitNodeToggle, isNodeToggle, NODE_TOGGLE_DEFAULTS, readNodeToggle,
@@ -162,13 +164,14 @@ const tool = (name: string, description: string, input: z.ZodType, readOnly: boo
 export const HELPER_SETTINGS_TOOLS = [
   tool("get_settings_link", "Omit page to list settings pages. Provide one page and an optional public search query. Show the returned Markdown unchanged. The link opens settings only after a click. It cannot change settings, authorize access or complete a sign-in.", navigate, true),
   tool("list_app_settings", "Find settings managed by this task's original node or connected application window. Client preferences stay on their original device.", search, true),
-  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision. Continue with nextCursor as cursor to read additional options.", read, true),
-  tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", update, false),
-  tool("reset_app_settings", "Reset one section only, using the expectedRevision from get_app_settings. Each reset needs approval from the original device.", reset, false)
+  tool("get_app_settings", "Read one section, its defaults, update fields and revision. Use the revision as expectedRevision. Continue with nextCursor as cursor to read additional options.", z.union([read, pluginRead]), true),
+  tool("update_app_settings", "Only on the user's explicit request. First read the section, then supply its expectedRevision and changed fields. Each write needs approval from the original device.", z.union([update, pluginUpdate]), false),
+  tool("reset_app_settings", "Reset one section only, using the expectedRevision from get_app_settings. Each reset needs approval from the original device.", z.union([reset, pluginReset]), false)
 ];
 export const HELPER_SETTINGS_ACTIONS = HELPER_SETTINGS_TOOLS.map(item => item.name);
 
 interface Services extends NodeToggleServices {
+  plugins?: ExtensionHostSettings;
   rendererSettings?: RendererSettingsCoordinator;
   partnerModels?: () => HelperPartnerModels | undefined;
   auxiliary?: () => AuxiliaryTextRouting | undefined;
@@ -214,6 +217,7 @@ export class SessionHelperSettings {
   constructor(private readonly services: Services) {}
 
   available(id: string, connectionId?: string): boolean {
+    if (pluginSection(id)) return pluginSections(this.services, undefined, false).some(row => row.section === id);
     if (isRendererSetting(id)) return !!this.services.rendererSettings?.available(connectionId);
     if (id === "teammate-default-model") return !!this.services.partnerModels?.();
     if (id === "auxiliary-models") return !!this.services.auxiliary?.();
@@ -413,12 +417,13 @@ export class SessionHelperSettings {
     }
     if (name === "list_app_settings") {
       const term = parse(search, args).query?.toLowerCase();
-      return { sections: section.options.filter(id => this.available(id, owner.connection.id))
-        .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id, owner.canUpdate)) };
+      const standard = section.options.filter(id => this.available(id, owner.connection.id))
+        .filter(id => !term || [id, entries[id].title, entries[id].zh].join(" ").toLowerCase().includes(term)).map(id => this.#describe(id, owner.canUpdate));
+      return { sections: [...standard, ...pluginSections(this.services, term, owner.canUpdate)] };
     }
+    if (name === "get_app_settings" && pluginSection(args.section)) return callPluginSettings(this.services, owner, context, name, args);
     if (name === "get_app_settings") return this.#read(parse(read, args), owner, context.sessionId, signal);
     if (!owner.canUpdate) throw denied();
-    const change = parseChange(name, args);
     const { requestIdentity, effectIdentity, inputQueueItem: input } = context;
     if (!input || !requestIdentity || !effectIdentity || !/^[a-f0-9]{64}$/u.test(requestIdentity)
       || !/^[a-f0-9]{64}$/u.test(effectIdentity)) throw denied();
@@ -426,6 +431,8 @@ export class SessionHelperSettings {
     if (this.#pending.has(id)) throw new SessionHelperError("REQUEST_PENDING", "The original setting request is still in progress.");
     this.#pending.add(id);
     try {
+      if (pluginSection(args.section)) return await callPluginSettings(this.services, owner, context, name, args, id, signal);
+      const change = parseChange(name, args);
       const { store } = this.services, { connection, assertCurrent } = owner;
       const body = { change, effectIdentity, sessionId: context.sessionId, targetId: context.targetId,
         generation: context.generation, inputId: input.id, runId: input.runId, attemptId: input.attemptId };

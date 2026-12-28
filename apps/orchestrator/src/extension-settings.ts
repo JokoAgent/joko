@@ -4,6 +4,7 @@ import type { CredentialVault, EncryptedCredential } from "./credential-vault.js
 import type { ExtensionCatalogManager } from "./extension-catalog.js";
 import type { ExtensionMainViewAuthority, ExtensionMainViewSurface } from "./extension-main-view-manager.js";
 import { checkExtensionSecretCandidate } from "./extension-secret-check.js";
+import { ExtensionHostSettings } from "./extension-host-settings.js";
 
 const MAXIMUM_BYTES = 64 * 1024;
 export function parseExtensionRoutingData(raw: string, containsCredentials: (texts: readonly string[]) => boolean): Record<string, unknown> {
@@ -37,9 +38,15 @@ export function parseExtensionRoutingData(raw: string, containsCredentials: (tex
 /** Settings and runtime share their original encrypted routing-data owner. */
 export class ExtensionSettingsManager {
   readonly #checks = new Map<string, number>();
+  readonly declared: ExtensionHostSettings;
   constructor(private readonly options: { readonly store: OperationalStore; readonly vault: CredentialVault;
     readonly credentials: CredentialManager; readonly catalog: ExtensionCatalogManager; readonly fetch: typeof fetch;
-    readonly notifyRoutingChanged?: (authority: ExtensionMainViewAuthority, assertCurrent: () => void) => void }) {}
+    readonly refreshCatalog?: () => void;
+    readonly notifyDeclared?: (extensionId: string, assertCurrent: () => void) => void;
+    readonly notifyRoutingChanged?: (authority: ExtensionMainViewAuthority, assertCurrent: () => void) => void }) {
+    this.declared = new ExtensionHostSettings({ store: options.store, vault: options.vault, catalog: options.catalog,
+      refresh: options.refreshCatalog, notify: options.notifyDeclared, validate: raw => this.validateRoutingData(raw) });
+  }
 
   #assertSurface(surface: ExtensionMainViewSurface): void {
     if (!surface.authority.settings) throw new Error("This surface does not own plugin settings.");
