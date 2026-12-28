@@ -22,7 +22,7 @@ import { chooseUsageComputer, readUsageChoice, usageComputerKey, type UsageChoic
 import { mobileComputerUsage, mobileQuotaAccess, mobileUsageTokenCard, type MobileQuotaAccess } from "./mobile-computer-usage";
 import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
-import { ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
+import { animatedWallpaperPresets, ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
 import { MobileAppIconSettings } from "./MobileAppIconSettings";
 import type { MobileThemePreference, MobileThemePreferenceState } from "./mobile-theme-preference";
@@ -60,6 +60,7 @@ import {
   type MobileWallpaperStore,
   type WallpaperAppearance,
 } from "./mobile-wallpaper";
+import { WallpaperScene } from "./MobileWallpaperScene";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export interface MobileSettingsColors {
@@ -527,16 +528,36 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
         })} />
         {savingWallpaper && <ActivityIndicator testID="settings.wallpaper.saving" accessibilityRole="progressbar"
           accessibilityLabel={t("settings.wallpaperSaving")} color={colors.accent} />}
-        {wallpaperSnapshot?.file && <>
-          {(["off", "static", "dynamic"] as const).filter(mode => mode !== "dynamic" || wallpaperSnapshot.file?.videoUri).map(mode =>
-            <Button key={mode} colors={colors} disabled={savingWallpaper || wallpaperSnapshot.mode === mode}
+        {(wallpaperSnapshot?.file || wallpaperSnapshot?.preset) && <>
+          {(["off", "static", "dynamic"] as const).filter(mode =>
+            mode !== "dynamic" || wallpaperSnapshot.preset || wallpaperSnapshot.file?.videoUri).map(mode =>
+            <Button key={mode} testID={`settings.wallpaper.mode.${mode}`} colors={colors} disabled={savingWallpaper || wallpaperSnapshot.mode === mode}
               label={t(mode === "off" ? "common.off" : mode === "static" ? "settings.wallpaperStatic" : "settings.wallpaperDynamic")}
               onPress={() => void changeWallpaper(() => props.wallpaper!.select(mode))} />)}
-          <Button testID="settings.wallpaper.remove" label={t("common.remove")} colors={colors} disabled={savingWallpaper}
-            onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />
+          {wallpaperSnapshot.preset && wallpaperSnapshot.file && <Button label={t("settings.wallpaperCustom")}
+            colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(() => props.wallpaper!.selectCustom())} />}
+          {wallpaperSnapshot.file && !wallpaperSnapshot.preset &&
+            <Button testID="settings.wallpaper.remove" label={t("common.remove")} colors={colors} disabled={savingWallpaper}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />}
         </>}
       </View>
-      {wallpaperSnapshot?.file && wallpaperSnapshot.mode !== "off" && <Fragment key={wallpaperSnapshot.file.id}>
+      <View style={styles.actionRow} accessibilityRole="radiogroup" accessibilityLabel={t("settings.wallpaperGallery")}>
+        {animatedWallpaperPresets.map(preset => {
+          const selected = wallpaperSnapshot?.preset === preset && wallpaperSnapshot.mode !== "off";
+          const label = t(`settings.wallpaper.${preset}`);
+          return <Pressable key={preset} testID={`settings.wallpaper.${preset}`} accessibilityRole="radio"
+            accessibilityState={{ checked: selected, disabled: savingWallpaper }} accessibilityLabel={label}
+            disabled={savingWallpaper} style={styles.wallpaperTile}
+            onPress={() => void changeWallpaper(() => props.wallpaper!.selectPreset(preset))}>
+            <View pointerEvents="none" style={[styles.wallpaperArt, { borderColor: selected ? colors.accent : colors.border }]}>
+              <WallpaperScene preset={preset} />
+            </View>
+            <Text style={[styles.caption, { color: selected ? colors.ink : colors.muted }]}>{label}</Text>
+          </Pressable>;
+        })}
+      </View>
+      {(wallpaperSnapshot?.file || wallpaperSnapshot?.preset) && wallpaperSnapshot.mode !== "off"
+        && <Fragment key={wallpaperSnapshot.preset ?? wallpaperSnapshot.file?.id}>
         <WallpaperSlider
           id="visibility"
           label={t("settings.wallpaperVisibility")}
@@ -1508,6 +1529,8 @@ const styles = StyleSheet.create({
   infoRow: { minHeight: 38, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingVertical: 4 },
   infoLabel: { width: 96, fontSize: 13, lineHeight: 20, fontWeight: "600" },
   infoValue: { flex: 1, fontSize: 14, lineHeight: 20 },
+  wallpaperTile: { flexBasis: 52, flexGrow: 1, maxWidth: 104, gap: 4 },
+  wallpaperArt: { aspectRatio: 0.9, borderWidth: 2, overflow: "hidden" },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 6 },
   sliderSection: { gap: 4, paddingTop: 4 },
   sliderHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },

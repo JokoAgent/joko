@@ -1,3 +1,4 @@
+import { animatedWallpaperPresets } from "@joko/contracts";
 import type { ImagePickerAsset } from "expo-image-picker";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 
@@ -6,7 +7,10 @@ export type CustomWallpaper = CustomWallpaperFile & { imageUri: string; videoUri
 export type WallpaperMode = "off" | "static" | "dynamic";
 export type WallpaperAppearance = { readonly visibility: number | null; readonly blur: number };
 export const defaultWallpaperAppearance: WallpaperAppearance = Object.freeze({ visibility: null, blur: 0 });
+export type MobileWallpaperPreset = typeof animatedWallpaperPresets[number];
+const isPreset = (value: unknown): value is MobileWallpaperPreset => animatedWallpaperPresets.some(name => name === value);
 export type WallpaperChoice = {
+  readonly preset?: MobileWallpaperPreset;
   readonly mode: WallpaperMode;
   readonly file?: CustomWallpaper;
   readonly appearance: WallpaperAppearance;
@@ -24,8 +28,8 @@ export function supportsAppWallpaper(platform: string): boolean {
 }
 
 /** A saved 0% selection uses the plain theme, including its opaque reading surfaces. */
-export function visibleAppWallpaper(choice: WallpaperChoice): CustomWallpaper | undefined {
-  return choice.mode !== "off" && choice.appearance.visibility !== 0 ? choice.file : undefined;
+export function visibleAppWallpaper(choice: WallpaperChoice): CustomWallpaper | MobileWallpaperPreset | undefined {
+  return choice.mode !== "off" && choice.appearance.visibility !== 0 ? choice.preset ?? choice.file : undefined;
 }
 
 export function normalizeWallpaperVisibility(value: unknown): number | null {
@@ -134,15 +138,17 @@ export class MobileWallpaperStore {
   async #read() {
     const raw = await this.storage.getItem(key);
     if (!raw) return;
-    let saved: { version?: unknown; mode?: unknown; file?: Partial<CustomWallpaperFile> | null; appearance?: unknown };
+    let saved: { version?: unknown; mode?: unknown; preset?: unknown; file?: Partial<CustomWallpaperFile> | null; appearance?: unknown };
     try { saved = JSON.parse(raw); } catch { return; }
     if (saved?.version !== 1 || (saved.mode !== "off" && saved.mode !== "dynamic" && saved.mode !== "static")) return;
     const appearance = normalizeWallpaperAppearance(saved.appearance);
-    const file = await (await this.files()).restoreCustomWallpaper(saved.file ?? null);
-    if (file) {
+    if (saved.preset !== undefined && !isPreset(saved.preset)) return;
+    const file = saved.file ? await (await this.files()).restoreCustomWallpaper(saved.file) : null;
+    if (file || saved.preset) {
       this.#publish({
-        mode: saved.mode === "dynamic" && !file.videoUri ? "static" : saved.mode,
-        file,
+        mode: saved.mode === "dynamic" && !saved.preset && !file?.videoUri ? "static" : saved.mode,
+        ...(saved.preset && { preset: saved.preset }),
+        ...(file && { file }),
         appearance,
       });
     }
@@ -157,30 +163,30 @@ export class MobileWallpaperStore {
     for (const listener of this.#listeners) listener();
   }
 
-  #change(update: (previous: WallpaperChoice, files: FileManager) => Promise<WallpaperChoice> | WallpaperChoice): Promise<void> {
+  #change(update: (previous: WallpaperChoice) => Promise<WallpaperChoice> | WallpaperChoice): Promise<void> {
     if (!this.supported) return Promise.resolve();
     const change = this.#writes.then(async () => {
       await this.hydrate();
-      const files = await this.files();
       const previous = this.#current;
-      const next = await update(previous, files);
+      const next = await update(previous);
       if (next === previous) return;
       try {
-        if (next.file) {
-          const { id, width, height, video } = next.file;
+        if (next.file || next.preset) {
+          const custom = next.file;
           await this.storage.setItem(key, JSON.stringify({
             version: 1,
             mode: next.mode,
-            file: { id, width, height, video },
+            preset: next.preset,
+            file: custom && { id: custom.id, width: custom.width, height: custom.height, video: custom.video },
             appearance: next.appearance,
           }));
         } else await this.storage.removeItem(key);
       } catch (error) {
-        if (next.file && next.file.id !== previous.file?.id) await files.discardCustomWallpaper(next.file.id).catch(() => undefined);
+        if (next.file && next.file.id !== previous.file?.id) await (await this.files()).discardCustomWallpaper(next.file.id).catch(() => undefined);
         throw error;
       }
       this.#publish(next);
-      if (previous.file && previous.file.id !== next.file?.id) await files.discardCustomWallpaper(previous.file.id).catch(() => undefined);
+      if (previous.file && previous.file.id !== next.file?.id) await (await this.files()).discardCustomWallpaper(previous.file.id).catch(() => undefined);
     }).finally(() => {
       if (--this.#pendingWrites === 0) this.#notify();
     });
@@ -192,21 +198,34 @@ export class MobileWallpaperStore {
   }
 
   importAsset(asset: ImagePickerAsset) {
-    return this.#change(async (previous, files) => {
+    return this.#change(async previous => {
+      const files = await this.files();
       await files.cleanUnusedCustomWallpapers(previous.file?.id).catch(() => undefined);
       const file = await files.prepareCustomWallpaper(asset);
       return { file, mode: file.videoUri ? "dynamic" : "static", appearance: previous.appearance };
     });
   }
 
+  selectPreset(preset: MobileWallpaperPreset) {
+    if (!isPreset(preset)) return Promise.reject(new Error("Unknown wallpaper."));
+    return this.#change(previous => previous.preset === preset && previous.mode !== "off" ? previous
+      : { ...previous, preset, mode: previous.mode === "dynamic" ? "dynamic" : "static" });
+  }
+
+  selectCustom() {
+    return this.#change(previous => previous.file
+      ? { file: previous.file, appearance: previous.appearance,
+        mode: previous.mode === "dynamic" && previous.file.videoUri ? "dynamic" : "static" } : previous);
+  }
+
   select(mode: WallpaperMode) {
-    return this.#change(previous => previous.file && mode !== previous.mode && (mode !== "dynamic" || previous.file.videoUri)
-      ? { file: previous.file, mode, appearance: previous.appearance } : previous);
+    return this.#change(previous => (previous.preset || previous.file) && mode !== previous.mode
+      && (mode !== "dynamic" || previous.preset || previous.file?.videoUri) ? { ...previous, mode } : previous);
   }
 
   setAppearance(change: Partial<WallpaperAppearance>) {
     return this.#change(previous => {
-      if (!previous.file) return previous;
+      if (!previous.file && !previous.preset) return previous;
       const nextAppearance = normalizeWallpaperAppearance({
         visibility: "visibility" in change ? change.visibility : previous.appearance.visibility,
         blur: "blur" in change ? change.blur : previous.appearance.blur,
@@ -222,5 +241,8 @@ export class MobileWallpaperStore {
     return this.setAppearance(defaultWallpaperAppearance);
   }
 
-  remove() { return this.#change(previous => previous.file ? off : previous); }
+  remove() {
+    return this.#change(previous => !previous.file ? previous : previous.preset
+      ? { preset: previous.preset, mode: previous.mode, appearance: previous.appearance } : off);
+  }
 }

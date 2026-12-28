@@ -1392,6 +1392,21 @@ final class JokoConnectionUITests: XCTestCase {
             wait(iconMenu, "exists == true AND value == '\(title)'")
             screenshot("ios-app-icon-\(key)")
         }
+        func scene(_ key: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "settings.wallpaper.\(key)").firstMatch
+        }
+        let ember = scene("ember")
+        for _ in 0..<4 where !ember.isHittable { app.swipeUp() }
+        for key in ["ember", "aurora", "tide", "eclipse", "prism"] {
+            wait(scene(key), "exists == true")
+        }
+        tapModelControl(ember, "the offline Ember scene")
+        wait(scene("mode.dynamic"), "exists == true AND enabled == false")
+        tapModelControl(scene("mode.static"), "a still version of Ember")
+        wait(scene("mode.static"), "exists == true AND enabled == false")
+        screenshot("ios-builtin-scenes")
+        tapModelControl(scene("mode.off"), "turning off a built-in scene")
+        wait(scene("mode.off"), "exists == true AND enabled == false")
         let choosePhoto = app.buttons["Choose photo or video"].firstMatch
         for _ in 0..<4 where !choosePhoto.isHittable { app.swipeUp() }
         tapModelControl(choosePhoto, "the system photo library picker")

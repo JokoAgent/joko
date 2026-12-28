@@ -1,12 +1,14 @@
 import { lazy, Suspense, type ComponentType } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { MobileWallpaperScene } from "./MobileWallpaperScene";
 import { useReducedMotion } from "./MobileDrawer";
 import {
   defaultWallpaperAppearance,
   wallpaperReadingFill,
   wallpaperScrimOpacity,
   type CustomWallpaper,
+  type MobileWallpaperPreset,
   type WallpaperAppearance,
 } from "./mobile-wallpaper";
 
@@ -20,7 +22,7 @@ export function MobileWallpaperBackdrop({
   dark,
   appearance = defaultWallpaperAppearance,
 }: {
-  file: CustomWallpaper;
+  file: CustomWallpaper | MobileWallpaperPreset;
   dynamic: boolean;
   fill: string;
   dark: boolean;
@@ -51,14 +53,14 @@ export function MobileWallpaperBackdrop({
       importantForAccessibility="no-hide-descendants"
       style={[StyleSheet.absoluteFill, styles.clip]}
     >
-      <Image
+      {typeof file === "string" ? <MobileWallpaperScene preset={file} moving={dynamic && !reduced} blur={blur} /> : <Image
         testID="wallpaper.image"
         source={{ uri: file.imageUri }}
         resizeMode="cover"
         blurRadius={blur > 0 ? blur : undefined}
         style={StyleSheet.absoluteFill}
-      />
-      {dynamic && !reduced && file.videoUri && (
+      />}
+      {typeof file !== "string" && dynamic && !reduced && file.videoUri && (
         <View
           testID="wallpaper.video"
           style={[StyleSheet.absoluteFill, blur > 0 ? { filter: [{ blur }] } : null]}

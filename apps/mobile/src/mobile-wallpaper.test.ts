@@ -16,11 +16,15 @@ import {
 } from "./mobile-wallpaper";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 
+vi.mock("react-native-svg", () => ({
+  SvgXml: ({ xml }: { xml: string }) => createElement("svg", { "data-xml": xml })
+}));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 44, bottom: 0, left: 0, right: 0 }),
 }));
+const motion = vi.hoisted(() => ({ reduced: false, start: vi.fn(), stop: vi.fn() }));
 vi.mock("./MobileDrawer", () => ({
-  useReducedMotion: () => false,
+  useReducedMotion: () => motion.reduced,
 }));
 vi.mock("./MobileWallpaperMotion", () => ({
   default: ({ uri }: { uri: string }) => createElement("video", { "data-testid": "wallpaper.motion", src: uri }),
@@ -36,6 +40,16 @@ vi.mock("react-native", async () => {
     return Object.assign({}, ...list.filter(Boolean).map(item => (Array.isArray(item) ? flatten(item) : item)));
   };
   return {
+    Animated: {
+      View: ({ children }: { children?: ReactNode }) => React.createElement("div", {}, children),
+      Value: class {
+        setValue() {}
+        interpolate() { return 0; }
+      },
+      timing: vi.fn(),
+      sequence: vi.fn(),
+      loop: () => motion,
+    },
     StyleSheet: {
       absoluteFill: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
       create: <T,>(v: T) => v,
@@ -143,6 +157,33 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
     }
   });
 
+  it("keeps a custom video behind an offline scene through restart and retains the original visibility", async () => {
+    const storage = memoryStorage();
+    const files = {
+      restoreCustomWallpaper: vi.fn(async () => sampleWallpaper),
+      prepareCustomWallpaper: vi.fn(async () => sampleWallpaper),
+      discardCustomWallpaper: vi.fn(async () => undefined),
+      cleanUnusedCustomWallpapers: vi.fn(async () => undefined),
+    };
+    const store = new MobileWallpaperStore(storage, true, async () => files);
+    await store.importAsset({ uri: sampleWallpaper.videoUri!, width: 1080, height: 1920 });
+    await store.setAppearance({ visibility: 63, blur: 4 });
+    await store.selectPreset("eclipse");
+    expect(visibleAppWallpaper(store.snapshot)).toBe("eclipse");
+    const reopened = new MobileWallpaperStore(storage, true, async () => files);
+    await reopened.hydrate();
+    expect(reopened.snapshot).toMatchObject({ preset: "eclipse", mode: "dynamic", appearance: { visibility: 63, blur: 4 } });
+    await reopened.select("off");
+    expect(visibleAppWallpaper(reopened.snapshot)).toBeUndefined();
+    await reopened.selectCustom();
+    expect(visibleAppWallpaper(reopened.snapshot)).toBe(sampleWallpaper);
+    expect(files.discardCustomWallpaper).not.toHaveBeenCalled();
+    await reopened.selectPreset("tide");
+    await reopened.remove();
+    expect(visibleAppWallpaper(reopened.snapshot)).toBe("tide");
+    expect(files.discardCustomWallpaper).toHaveBeenCalledExactlyOnceWith(sampleWallpaper.id);
+  });
+
   it("persists, clamps, hydrates, and resets visibility and blur appearance settings", async () => {
     const storage = memoryStorage();
     const files = {
@@ -205,6 +246,45 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
     // Non-zero visibility keeps partial wallpaper transparency while reading fill preserves AA/AAA contrast
     const reading100 = wallpaperReadingFill("#ffffff", false, { visibility: 100, blur: 0 });
     expect(contrastRatio("#242a2d", compositeFill(reading100, "#000000"))).toBeGreaterThanOrEqual(7);
+  });
+
+  it("renders five different local scenes and stops motion for still, reduced and invisible backgrounds", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const files = ["ember", "aurora", "tide", "eclipse", "prism"] as const;
+    const render = (file: typeof files[number], dynamic: boolean, visibility = 60) => act(async () => {
+      root.render(createElement(MobileWallpaperBackdrop, {
+        file, dynamic, fill: "#15191d", dark: true, appearance: { visibility, blur: 4 },
+      }));
+    });
+    try {
+      const designs = new Set<string>();
+      for (const file of files) {
+        await render(file, false);
+        const xml = host.querySelector("svg")!.getAttribute("data-xml")!;
+        const doc = new DOMParser().parseFromString(xml, "image/svg+xml");
+        expect(doc.documentElement.tagName).toBe("svg");
+        expect(doc.querySelector("image, script, [href], parsererror")).toBeNull();
+        designs.add(xml);
+      }
+      expect(designs.size).toBe(5);
+      expect(host.querySelector('[data-testid="wallpaper.preset"]')?.getAttribute("data-filter")).toBe('[{"blur":4}]');
+      expect(motion.start).not.toHaveBeenCalled();
+      await render("tide", true);
+      expect(motion.start).toHaveBeenCalledOnce();
+      motion.reduced = true;
+      await render("tide", true);
+      expect(motion.stop).toHaveBeenCalledOnce();
+      expect(host.querySelector("svg")).not.toBeNull();
+      motion.reduced = false;
+      await render("tide", true);
+      await render("tide", true, 0);
+      expect(motion.stop).toHaveBeenCalledTimes(2);
+      expect(host.querySelector("svg")).toBeNull();
+    } finally {
+      motion.reduced = false;
+      await act(async () => root.unmount());
+    }
   });
 
   it("applies blur treatment to both video and image wallpapers and keeps reading surface backing on secondary screens", async () => {

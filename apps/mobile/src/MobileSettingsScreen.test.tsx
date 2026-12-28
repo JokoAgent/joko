@@ -91,7 +91,7 @@ vi.mock("react-native", async () => {
       children?: React.ReactNode;
       accessibilityLabel?: string;
       accessibilityRole?: string;
-      accessibilityState?: { selected?: boolean; disabled?: boolean; expanded?: boolean };
+      accessibilityState?: { selected?: boolean; disabled?: boolean; expanded?: boolean; checked?: boolean };
       accessibilityValue?: { min?: number; max?: number; now?: number; text?: string };
       accessibilityActions?: unknown;
       onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
@@ -135,6 +135,7 @@ vi.mock("react-native", async () => {
         ...(testID ? { "data-testid": testID } : {}),
         ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
         ...(accessibilityRole ? { role: accessibilityRole } : {}),
+        ...(accessibilityState?.checked === undefined ? {} : { "aria-checked": accessibilityState.checked }),
         ...(accessibilityState?.selected === undefined ? {} : { "aria-checked": accessibilityState.selected }),
         ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
         ...(accessibilityValue?.min === undefined ? {} : { "aria-valuemin": accessibilityValue.min }),
@@ -736,6 +737,30 @@ describe("MobileSettingsScreen", () => {
     await act(async () => { late.resolve([create(SavedMemoryEntrySchema, { title: "Private note", kind: "user" })]); });
     expect(view.container.textContent).not.toContain("Private note");
     expect(view.container.querySelector('[aria-label="Search memories"]')).toBeNull();
+  });
+
+  it("selects the five offline backgrounds and restores animation after relaunch without opening Photos", async () => {
+    let saved: string | null = null;
+    const storage = { getItem: async () => saved, setItem: async (_key: string, value: string) => { saved = value; },
+      removeItem: async () => { saved = null; } };
+    const files = vi.fn(async (): Promise<never> => { throw new Error("No native files expected."); });
+    native.pickWallpaper.mockClear();
+    const wallpaper = new MobileWallpaperStore(storage, true, files);
+    const { container } = mount({ wallpaper });
+    for (const name of ["Ember", "Aurora", "Tide", "Eclipse", "Prism"]) {
+      await act(async () => button(container, name).click());
+      expect(button(container, name).getAttribute("aria-checked")).toBe("true");
+      expect(wallpaper.snapshot.preset).toBe(name.toLowerCase());
+    }
+    await act(async () => button(container, "Animated").click());
+    const reopened = new MobileWallpaperStore(storage, true, files);
+    await reopened.hydrate();
+    expect(reopened.snapshot).toMatchObject({ mode: "dynamic", preset: "prism" });
+    await act(async () => button(container, "Off").click());
+    expect(wallpaper.snapshot.mode).toBe("off");
+    expect(button(container, "Prism").getAttribute("aria-checked")).toBe("false");
+    expect(native.pickWallpaper).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
   });
 
   it("keeps a bundled wallpaper file module lazy on entry and reuses it across canceled picks and import", async () => {
