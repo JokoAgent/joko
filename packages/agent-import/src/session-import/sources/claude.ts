@@ -193,8 +193,12 @@ function assistantMeta(obj: Record<string, unknown>, fallbackSessionId: string):
   return meta;
 }
 
+function isInternalUserRecord(obj: Record<string, unknown>): boolean {
+  return obj.type === 'user' && (obj.isMeta === true || obj.isCompactSummary === true);
+}
+
 export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sdkSessionId: string): NormalizedMessage[] {
-  if (obj.isSidechain === true) return [];
+  if (obj.isSidechain === true || isInternalUserRecord(obj)) return [];
   const type = str(obj.type);
   if ((type !== 'user' && type !== 'assistant') || !isRecord(obj.message)) return [];
   const createdAt = toMs(obj.timestamp) || Date.now();
@@ -307,7 +311,7 @@ async function headSummary(file: string): Promise<{
     }
     if (type === 'user' && !joko && isRecord(obj.message) && hasJokoInjection(rawUserText(obj.message.content))) joko = true;
     if (type === 'assistant' && !joko && isRecord(obj.message) && hasJokoToolCall(obj.message.content)) joko = true;
-    if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true) {
+    if (type === 'user' && !firstText && isRecord(obj.message) && !isInternalUserRecord(obj)) {
       const text = claudeUserText(obj.message.content).trim();
       if (text && isInternalReviewText(text)) return { title: '', cwd, internal: true, ok: true, joko, firstAt, messageCount };
       firstText = makeTitle(text, '');

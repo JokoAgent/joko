@@ -1,6 +1,6 @@
 import { boundNativeSessionPreview, type NativeSessionPreview } from "@joko/core";
 import { readNativeTranscriptWindow } from "@joko/runtime-governance";
-import { claudeCatalogSourceIsCurrent, type ClaudeCatalogSource } from "./session-catalog.js";
+import { claudeCatalogSourceIsCurrent, isInternalTranscriptRecord, type ClaudeCatalogSource } from "./session-catalog.js";
 
 export async function readClaudeNativeSessionPreview(source: ClaudeCatalogSource, redact: (text: string) => string): Promise<NativeSessionPreview> {
   if (!(await claudeCatalogSourceIsCurrent(source))) throw unavailable();
@@ -8,7 +8,7 @@ export async function readClaudeNativeSessionPreview(source: ClaudeCatalogSource
   const parse = (lines: readonly string[]): NativeSessionPreview["messages"] => lines.flatMap((line) => {
     let value: unknown;
     try { value = JSON.parse(line); } catch { return []; }
-    if (!record(value) || value["isSidechain"] === true || value["isMeta"] === true || !record(value["message"])) return [];
+    if (!record(value) || value["isSidechain"] === true || isInternalTranscriptRecord(value) || !record(value["message"])) return [];
     const role = value["type"];
     if (role !== "user" && role !== "assistant") return [];
     const content = value["message"]["content"];

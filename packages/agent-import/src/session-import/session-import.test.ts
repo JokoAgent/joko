@@ -356,6 +356,35 @@ describe('session-import 21-harness catalog, safety limits, and deduplication', 
     expect(merged.hiddenCounts.joko).toBe(2);
   });
 
+  it.each(['isMeta', 'isCompactSummary'])('keeps Claude %s rows out of discovery, titles, timeline and handoff', async flag => {
+    const home = await makeTempDir();
+    const dir = join(home, '.claude', 'projects', 'example');
+    await mkdir(dir, { recursive: true });
+    const id = '11111111-2222-4333-8444-555555555555';
+    const only = '22222222-2222-4333-8444-555555555555';
+    const internal = (sessionId: string) => JSON.stringify({
+      type: 'user', sessionId, cwd: home, [flag]: true, message: { role: 'user', content: [
+        { type: 'text', text: 'Internal continuation' },
+        { type: 'tool_result', tool_use_id: 'context', content: 'Private tool response' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aW1hZ2U=' } },
+      ] },
+    });
+    const prompt = JSON.stringify({ type: 'user', sessionId: id, cwd: home, [flag]: false,
+      message: { role: 'user', content: 'Check the annotation' } });
+    await writeFile(join(dir, only + '.jsonl'), internal(only) + '\n');
+    await writeFile(join(dir, id + '.jsonl'), [internal(id), prompt, internal(id)].join('\n') + '\n');
+    const scan = await scanImportableSessions({ homeDir: home, env: {},
+      adapters: SOURCE_ADAPTERS.filter(adapter => adapter.id === 'claude') });
+    expect(scan.candidates).toMatchObject([{ sourceSessionId: id, title: 'Check the annotation' }]);
+    const messages = await collectParsedSessionMessages(scan.byKey.get('claude:' + id)!.session);
+    expect(messages).toMatchObject([{ role: 'user', content: 'Check the annotation' }]);
+    expect(messages[0]?.images).toBeUndefined();
+    const handoff = buildSessionHandoffContext(messages, { sourceLabel: 'Claude Code', title: scan.candidates[0]!.title, cwd: home });
+    expect(handoff).toContain('Check the annotation');
+    expect(handoff).not.toContain('Internal continuation');
+    expect(handoff).not.toContain('Private tool response');
+  });
+
   it('scans and parses Claude Code JSONL transcripts while skipping Joko-injected sessions, repairs poisoned titles, and builds bounded handoff context', async () => {
     const home = await makeTempDir();
     const projectDir = join(home, 'workspace-alpha');

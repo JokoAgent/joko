@@ -282,6 +282,7 @@ async function readSessionSummaryHead(file: CatalogFile): Promise<SummaryOutcome
       const type = nonemptyString(record["type"]);
       if (type !== "user" && type !== "assistant") continue;
       if (hasInternalParent(record)) return { kind: "rejected", headDigest };
+      if (isInternalTranscriptRecord(record)) continue;
       sawTopLevelEvent = true;
       nativeSessionId = nonemptyString(record["sessionId"])
         ?? nonemptyString(record["session_id"])
@@ -449,6 +450,10 @@ function nonemptyString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function isInternalTranscriptRecord(record: Readonly<Record<string, unknown>>): boolean {
+  return record["isMeta"] === true || (record["type"] === "user" && record["isCompactSummary"] === true);
 }
 
 function hasInternalParent(record: Readonly<Record<string, unknown>>): boolean {
