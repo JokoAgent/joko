@@ -65,7 +65,7 @@ interface Host {
   publish(settings: UiPreferences, themeChanged: boolean): Promise<void>;
 }
 
-export async function serveRendererSettings(client: Client<typeof RendererSettingsService>, host: Host) {
+export function createRendererSettingsHandler(client: Client<typeof RendererSettingsService>, host: Host) {
   const { signal, approvals, local } = host;
   const documentId = randomUuid();
   const respond = async (requestId: string) => {
@@ -107,11 +107,12 @@ export async function serveRendererSettings(client: Client<typeof RendererSettin
       }
     }
   };
-  try {
-    for await (const { requestId } of client.watchRendererSettings({ documentId }, { signal })) {
-      signal.throwIfAborted();
+  return {
+    documentId,
+    async handle(requestId: string) {
+      if (signal.aborted || !isDesktopAppearanceStoreId(requestId)) return;
       host.check();
-      if (isDesktopAppearanceStoreId(requestId)) await respond(requestId).catch(() => undefined);
+      await respond(requestId).catch(() => undefined);
     }
-  } finally { approvals.clear(); }
+  };
 }

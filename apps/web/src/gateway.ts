@@ -1801,11 +1801,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return createClient(RendererSettingsService, this.requireTransport());
   }
 
-  async *watchAppDefaultModel(uiOwnerId: string, signal: AbortSignal) {
+  async *watchAppDefaultModel(uiOwnerId: string, signal: AbortSignal, rendererDocumentId?: string) {
     const transport = this.requireTransport();
-    for await (const message of createClient(AppDefaultModelService, transport).watchAppDefaultModel({ uiOwnerId }, { signal })) {
+    const request = { uiOwnerId, rendererDocumentId: this.#taskSharing ? "" : rendererDocumentId ?? "" };
+    for await (const message of createClient(AppDefaultModelService, transport).watchAppDefaultModel(request, { signal })) {
       if (transport !== this.requireTransport()) return;
-      yield { ready: message.ready, requestId: message.requestId };
+      yield { ready: message.ready, requestId: message.requestId, rendererRequestId: message.rendererRequestId };
     }
   }
   async syncAppDefaultModel(uiOwnerId: string, mirror: Parameters<AppDefaultModelUiPort["syncAppDefaultModel"]>[1], signal: AbortSignal) {

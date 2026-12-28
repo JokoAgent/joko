@@ -58,6 +58,7 @@ export async function writeBackAppDefaultModel(
 
 export function startAppDefaultModelBridge(port: AppDefaultModelUiPort, ownerId: string, options: {
   readonly signal: AbortSignal; readonly assertCurrent: () => void; readonly snapshot: () => AppSnapshot; readonly now?: () => number;
+  readonly renderer?: { documentId: string; handle(requestId: string): Promise<void> } | undefined;
 }) {
   const uiOwnerId = randomUuid(), now = options.now ?? (() => performance.now());
   let ready = false, processing = false, activeOwned = false, tail: Promise<void> = Promise.resolve();
@@ -99,8 +100,14 @@ export function startAppDefaultModelBridge(port: AppDefaultModelUiPort, ownerId:
   const unsubscribe = subscribeAppDefaultModelPreference(refresh);
   options.signal.addEventListener("abort", unsubscribe, { once: true });
   const run = async () => {
-    for await (const message of port.watchAppDefaultModel(uiOwnerId, options.signal)) {
+    for await (const message of port.watchAppDefaultModel(uiOwnerId, options.signal, options.renderer?.documentId)) {
       assertCurrent();
+      // The settings document and the default-model owner are independent.
+      // A second Web window can receive its own requests before model ownership.
+      if (message.rendererRequestId) {
+        if (!message.ready && !message.requestId) await options.renderer?.handle(message.rendererRequestId);
+        continue;
+      }
       if (message.ready) { ready = true; await sync(); continue; }
       if (!ready || !message.requestId || processing) continue;
       processing = true;
@@ -135,11 +142,12 @@ export function useAppDefaultModelBridge(controller: AppController, enabled: boo
   const state = controller.state, ownerId = state.activeProfile?.serverId;
   const picker = useModelPickerOwnerPreferences(ownerId);
   const bridge = useRef<ReturnType<typeof startAppDefaultModelBridge> | undefined>(undefined);
+  const rendererEligible = state.route.kind !== "sharedTask" && !state.sessionAccess && state.taskSource?.kind !== "joined";
   const owner = !enabled || !state.ready || state.connectionState !== "connected" || !state.activeProfile || !controller.appDefaultModelUi
     ? undefined : JSON.stringify([state.activeProfile.id, state.activeProfile.serverId, state.activeProfile.origin, state.connectionGeneration]);
   useEffect(() => {
     if (!owner || !ownerId || !current.current.appDefaultModelUi) return;
-    const abort = new AbortController();
+    let active: AbortController | undefined;
     const assertCurrent = () => {
       const live = current.current.state;
       if (!live.ready || live.connectionState !== "connected" || !live.activeProfile
@@ -147,13 +155,34 @@ export function useAppDefaultModelBridge(controller: AppController, enabled: boo
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
-      if (abort.signal.aborted) return;
-      bridge.current = startAppDefaultModelBridge(current.current.appDefaultModelUi!, ownerId, { signal: abort.signal, assertCurrent, snapshot: () => current.current.state.snapshot });
-      void bridge.current.task.catch(() => undefined).finally(() => { if (!abort.signal.aborted) timer = setTimeout(start, 1_000); });
+      if (active) return;
+      const abort = new AbortController();
+      active = abort;
+      const renderer = rendererEligible ? current.current.startRendererSettings?.(abort.signal) : undefined;
+      bridge.current = startAppDefaultModelBridge(current.current.appDefaultModelUi!, ownerId, {
+        signal: abort.signal, assertCurrent, snapshot: () => current.current.state.snapshot, renderer
+      });
+      void bridge.current.task.catch(() => undefined).finally(() => {
+        if (active !== abort) return;
+        stop();
+        timer = setTimeout(start, 1_000);
+      });
+    };
+    const stop = () => {
+      if (timer) clearTimeout(timer);
+      active?.abort();
+      active = undefined;
+      bridge.current = undefined;
     };
     start();
-    return () => { abort.abort(); if (timer) clearTimeout(timer); bridge.current = undefined; };
-  }, [owner, ownerId]);
+    window.addEventListener("pagehide", stop);
+    window.addEventListener("pageshow", start);
+    return () => {
+      window.removeEventListener("pagehide", stop);
+      window.removeEventListener("pageshow", start);
+      stop();
+    };
+  }, [owner, ownerId, rendererEligible, controller.startRendererSettings]);
   const projection = JSON.stringify([picker.visibility, picker.configurations, state.snapshot.models]);
   useEffect(() => { bridge.current?.refresh(); }, [projection]);
 }

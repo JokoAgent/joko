@@ -43,7 +43,7 @@ import { firstPortablePreview } from "./setup-first-preview.js";
 import { installSetupAppearanceHost } from "./setup-appearance-host.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
-import { RendererSettingsApprovals, serveRendererSettings } from "./renderer-settings-bridge.js";
+import { RendererSettingsApprovals, createRendererSettingsHandler } from "./renderer-settings-bridge.js";
 import type { SessionAccess, TaskSource } from "./task-sharing.js";
 import type { TaskSharingApi } from "@joko/contracts";
 import type { ProviderSharingApi, GetHostedAgentCatalogResponse } from "@joko/contracts";
@@ -392,7 +392,7 @@ export interface AppController extends OperationApi {
   readonly providerGroups?: ProviderGroupSettingsApi;
   readonly readProviderSharingCatalog?: (signal: AbortSignal) => Promise<GetHostedAgentCatalogResponse>;
   readonly appDefaultModelUi?: AppDefaultModelUiPort;
-  readonly startRendererSettings?: (signal: AbortSignal) => void;
+  readonly startRendererSettings?: (signal: AbortSignal) => ReturnType<typeof createRendererSettingsHandler> | undefined;
   readonly state: ControllerState;
   /** True only when the Desktop-managed local Orchestrator reports shutdown-blocking work. */
   probeRuntimeActivity(): Promise<boolean>;
@@ -1268,7 +1268,7 @@ export function useAppController(): AppController {
       if (rendererOwner.current === owner) rendererOwner.current = undefined;
     };
     signal.addEventListener("abort", release, { once: true });
-    void serveRendererSettings(client, {
+    return createRendererSettingsHandler(client, {
       signal, local, approvals: owner.approvals,
       check() {
         if (rendererOwner.current !== owner || connectionStateRef.current !== "connected"
@@ -1284,7 +1284,7 @@ export function useAppController(): AppController {
         setState(previous => withControllerPreferences(previous, settings, systemLocale));
         if (themeChanged) await window.jokoDesktop?.window?.mirrorTheme?.(settings.theme).catch(() => undefined);
       }
-    }).catch(() => undefined).finally(() => { signal.removeEventListener("abort", release); release(); });
+    });
   }, [enqueuePreferenceOperation, systemLocale]);
   const setUiFamily = useCallback<AppController["setUiFamily"]>(
     (uiFamily) => updatePreferences({ uiFamily: normalizeFontFamily(uiFamily) }),
@@ -5623,7 +5623,7 @@ export function useAppController(): AppController {
     ...(artifactGateway === undefined || state.connectionState !== "connected" ? {} : { taskSharing: artifactGateway.taskSharingApi() }),
     startRendererSettings,
     appDefaultModelUi: {
-      watchAppDefaultModel: (id, signal) => gateway().watchAppDefaultModel(id, signal),
+      watchAppDefaultModel: (id, signal, documentId) => gateway().watchAppDefaultModel(id, signal, documentId),
       syncAppDefaultModel: (id, mirror, signal) => gateway().syncAppDefaultModel(id, mirror, signal),
       claimAppDefaultModel: (id, requestId, signal) => gateway().claimAppDefaultModel(id, requestId, signal),
       getAppDefaultModel: (signal) => gateway().getAppDefaultModel(signal),

@@ -24,6 +24,7 @@ interface Request {
   sessionId: string;
   deadline: number;
   claimed: boolean;
+  notified?: boolean;
   write?: Write;
   check(): void;
   accept(state: contract.RendererSnapshot): void;
@@ -51,6 +52,36 @@ export class RendererSettingsCoordinator {
 
   available(connectionId?: string) {
     return !!connectionId && this.#windows.has(connectionId);
+  }
+
+  /** Both watches deliver only request IDs. Keep notifications on the bounded
+   * live request map so a stalled reader cannot accumulate expired requests. */
+  watchDocument(connection: ConnectionRecord, documentId: string, signal: AbortSignal, notify: () => void) {
+    signal.throwIfAborted();
+    if (!contract.isDesktopAppearanceStoreId(documentId) || this.#windows.has(connection.id)) return undefined;
+    const live: Live = { connection, documentId, identity: randomUUID(), requests: new Map(), notify };
+    this.#windows.set(connection.id, live);
+    const close = () => {
+      if (this.#windows.get(connection.id) !== live) return;
+      this.#windows.delete(connection.id);
+      for (const request of live.requests.values()) request.stop();
+      notify();
+    };
+    const release = this.connections.onRevoked(connection.id, close);
+    signal.addEventListener("abort", close, { once: true });
+    const current = () => !signal.aborted && this.#windows.get(connection.id) === live;
+    return {
+      get closed() { return !current(); },
+      next() {
+        if (!current()) return;
+        for (const [id, request] of live.requests) {
+          if (request.notified) continue;
+          request.notified = true;
+          return id;
+        }
+      },
+      stop() { close(); release(); signal.removeEventListener("abort", close); }
+    };
   }
 
   async read(owner: Owner, sessionId: string, section: contract.RendererSection, signal?: AbortSignal) {
@@ -98,7 +129,7 @@ export class RendererSettingsCoordinator {
   }
 
   service(): ServiceImpl<typeof contract.RendererSettingsService> {
-    const windows = this.#windows, connections = this.connections;
+    const windows = this.#windows, connections = this.connections, coordinator = this;
     const find = (authorization: string | null, input: { documentId: string; requestId: string }, claimed: boolean) => {
       const connection = connections.authenticate(authorization ?? undefined);
       const live = windows.get(connection.id);
@@ -111,36 +142,22 @@ export class RendererSettingsCoordinator {
     return {
       watchRendererSettings: async function* ({ documentId }, context) {
         const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
-        context.signal.throwIfAborted();
-        if (!contract.isDesktopAppearanceStoreId(documentId) || windows.has(connection.id)) throw invalid();
-        let wake: (() => void) | undefined, closed = false;
-        const live: Live = { connection, documentId, identity: randomUUID(), requests: new Map(), notify() { wake?.(); } };
-        windows.set(connection.id, live);
-        const close = () => {
-          closed = true;
-          if (windows.get(connection.id) === live) windows.delete(connection.id);
-          for (const request of live.requests.values()) request.stop();
-          wake?.();
-        };
-        const release = connections.onRevoked(connection.id, close);
-        context.signal.addEventListener("abort", close, { once: true });
+        let wake: (() => void) | undefined;
+        const document = coordinator.watchDocument(connection, documentId, context.signal, () => wake?.());
+        if (!document) throw invalid();
         try {
           yield create(contract.WatchRendererSettingsResponseSchema);
-          // Keep the notification backlog bounded even if the stream stalls.
-          const sent = new Set<string>();
-          while (!closed) {
-            for (const id of sent) if (!live.requests.has(id)) sent.delete(id);
-            const id = [...live.requests.keys()].find(key => !sent.has(key));
+          while (!document.closed) {
+            const id = document.next();
             if (id === undefined) {
               await new Promise<void>(resolve => { wake = resolve; });
               wake = undefined;
             } else {
               connections.fence(connection);
-              sent.add(id);
               yield create(contract.WatchRendererSettingsResponseSchema, { requestId: id });
             }
           }
-        } finally { close(); release(); context.signal.removeEventListener("abort", close); }
+        } finally { document.stop(); }
       },
       claimRendererSettings(input, context) {
         context.signal.throwIfAborted();

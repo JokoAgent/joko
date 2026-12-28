@@ -86,6 +86,9 @@ mountedIt("applies real Pi preferences only after each approval in the original 
     await reconnectSavedMountedNode(page, fixture.baseUrl);
     await expect.poll(display).toEqual(["light", "16px"]);
     expect(replies).toHaveLength(7);
+    expect(bridge).toContain("sent ClaimRendererSettings");
+    expect(bridge).toContain("200 ReplyRendererSettings");
+    expect(bridge).not.toContain("sent WatchRendererSettings");
   } finally { await browser?.close(); await fixture.close({ removeRoot: true }); }
 });
 

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { RendererSettingsService, rendererStateFromWire, rendererStateWire, rendererValueFromWire, type RendererSnapshot } from "@joko/contracts";
+import { AppDefaultModelService, RendererSettingsService, rendererStateFromWire, rendererStateWire, rendererValueFromWire, type RendererSnapshot } from "@joko/contracts";
+import { AppDefaultModelCoordinator } from "./app-default-model.js";
 import { RendererSettingsCoordinator } from "./renderer-settings.js";
 import { tmpdir } from "node:os";
 import { create } from "@bufbuild/protobuf";
@@ -123,24 +124,33 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, policies, declarations, codex, memoryTarget, project, subagents, rendererSettings };
 }
 
-it("fences application settings by connection, document, single approval and committed readback, including loss after dispatch", async () => {
+it.each(["dedicated", "shared"])("fences application settings by connection, document, single approval and committed readback, including loss after dispatch (%s)", async mode => {
   const f = await settingsFixture();
   const connections = f.application.connections;
   const challenge = connections.issuePairing("other", { id: "other", defaultName: "Other", kind: "web" });
   const other = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Other" });
   const foreign = { headers: { authorization: "Bearer " + other.authKey } };
-  const client = createClient(RendererSettingsService, createRouterTransport(router =>
-    router.service(RendererSettingsService, f.rendererSettings.service())));
+  const appDefaultModels = new AppDefaultModelCoordinator(f.store, () => [], async () => {});
+  const transport = createRouterTransport(router => {
+    router.service(RendererSettingsService, f.rendererSettings.service());
+    router.service(AppDefaultModelService, createConnectServices({ ...f.application, appDefaultModels, rendererSettings: f.rendererSettings }).appDefaultModel);
+  });
+  const client = createClient(RendererSettingsService, transport);
   const section = "appearance", documentId = randomUUID();
   const read = () => f.call("get_app_settings", { section });
   expect(await read()).toMatchObject({ errorCode: "HOST_NOT_READY" });
-  const stream = client.watchRendererSettings({ documentId }, f.options)[Symbol.asyncIterator]();
+  const stream = mode === "shared"
+    ? createClient(AppDefaultModelService, transport).watchAppDefaultModel({ uiOwnerId: randomUUID(), rendererDocumentId: documentId }, f.options)[Symbol.asyncIterator]()
+    : client.watchRendererSettings({ documentId }, f.options)[Symbol.asyncIterator]();
   expect(await stream.next()).toMatchObject({ value: { requestId: "" } });
+  expect(f.rendererSettings.available(f.who.connection.id)).toBe(true);
   expect(f.rendererSettings.available(other.connection.id)).toBe(false);
   const defaults = { uiSize: 14, codeSize: 14, terminalSize: null, windowZoom: 1, codeFamily: "", uiFamily: "", terminalFamily: "" };
   let state: RendererSnapshot = { revision: "initial", defaults, value: defaults };
   const claim = async () => {
-    const requestId = (await stream.next()).value!.requestId;
+    const message = (await stream.next()).value!;
+    if (mode === "shared") expect(message).toMatchObject({ ready: false, requestId: "", rendererRequestId: expect.any(String) });
+    const requestId = "rendererRequestId" in message ? message.rendererRequestId : message.requestId;
     const request = { documentId, requestId };
     await expect(client.claimRendererSettings(request, foreign)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     await expect(client.claimRendererSettings({ ...request, documentId: randomUUID() }, f.options)).rejects.toMatchObject({ code: Code.FailedPrecondition });

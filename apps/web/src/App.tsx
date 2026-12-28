@@ -385,16 +385,6 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     && state.activeProfile.managedLocal !== true
     && state.profiles?.some(profile => profile.managedLocal === true) === true;
   useAppDefaultModelBridge(controller, !auxiliaryApplicationWindow && !remoteControlledProfile);
-  const rendererSettingsOwner = !auxiliaryApplicationWindow && !remoteControlledProfile && state.ready
-    && state.connectionState === "connected" && state.route.kind !== "sharedTask" && !state.sessionAccess && state.taskSource?.kind !== "joined";
-  useEffect(() => {
-    if (!rendererSettingsOwner || !controller.startRendererSettings) return;
-    const bridge = new AbortController();
-    const stop = () => bridge.abort();
-    controller.startRendererSettings(bridge.signal);
-    window.addEventListener("pagehide", stop, { once: true });
-    return () => { window.removeEventListener("pagehide", stop); stop(); };
-  }, [rendererSettingsOwner, controller.startRendererSettings, state.activeProfile?.id, state.activeProfile?.serverId, state.connectionGeneration]);
   useRemoteSettingsNavigation(controller, !auxiliaryApplicationWindow);
   useDesktopMenuBar(controller, !auxiliaryApplicationWindow);
   const dedicatedHardwareBridge = typeof window !== "undefined"

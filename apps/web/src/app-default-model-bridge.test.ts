@@ -11,6 +11,25 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); window.localStorage.clear(); vi.restoreAllMocks(); });
 const primary = { backendId: "backend", providerId: "provider", modelId: "primary", effort: "low", fastMode: true };
 const requested = { ...primary, modelId: "requested", effort: "high", fastMode: false };
+it("serves this window's settings before model ownership without processing mixed or foreign notifications", async () => {
+  const handle = vi.fn(async (_id: string) => {});
+  const port: AppDefaultModelUiPort = {
+    async *watchAppDefaultModel(_owner, _signal, documentId) {
+      expect(documentId).toBe("original-document");
+      yield { ready: false, requestId: "", rendererRequestId: "settings" };
+      yield { ready: false, requestId: "model", rendererRequestId: "mixed" };
+      yield { ready: true, requestId: "", rendererRequestId: "invalid" };
+      yield { ready: false, requestId: "not-owner" };
+    },
+    syncAppDefaultModel: vi.fn(),
+    claimAppDefaultModel: vi.fn()
+  };
+  await startAppDefaultModelBridge(port, "node", { signal: new AbortController().signal, assertCurrent() {}, snapshot: emptySnapshot,
+    renderer: { documentId: "original-document", handle } }).task;
+  expect(handle.mock.calls).toEqual([["settings"]]);
+  expect(port.syncAppDefaultModel).not.toHaveBeenCalled();
+  expect(port.claimAppDefaultModel).not.toHaveBeenCalled();
+});
 it("confirms the persisted UI selection once and retains explicit false Fast tuning", async () => {
   const f = fixture(); await vi.waitFor(() => expect(f.sync).toHaveBeenCalled());
   f.push("confirmed"); await vi.waitFor(() => expect(f.receipts).toEqual(["confirmed"]));

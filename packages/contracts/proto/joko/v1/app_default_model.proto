@@ -12,8 +12,18 @@ message AppDefaultModelRoute {
 }
 
 // A live renderer owns the preference; Orchestrator keeps only its mirror.
-message WatchAppDefaultModelRequest { string ui_owner_id = 1; }
-message WatchAppDefaultModelResponse { bool ready = 1; string request_id = 2; }
+message WatchAppDefaultModelRequest {
+  string ui_owner_id = 1;
+  // An eligible document may share this connection for settings notifications.
+  // It never inherits default-model ownership or another document's requests.
+  string renderer_document_id = 2;
+}
+message WatchAppDefaultModelResponse {
+  bool ready = 1;
+  string request_id = 2;
+  // Claim via RendererSettingsService using the original document ID.
+  string renderer_request_id = 3;
+}
 message SyncAppDefaultModelRequest {
   string ui_owner_id = 1;
   AppDefaultModelRoute current = 2;
