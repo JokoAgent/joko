@@ -2046,6 +2046,7 @@ export class MessagingManager {
       || session.deletedAt !== undefined
       || session.archived
       || session.hidden
+      || (kind === "completed" && this.#store.projectNotificationsMuted(session.projectId))
       || isCollaborationWorkerSession(this.#store, sessionId)
     ) return;
     if (this.hasFeishuOutputAssociation(sessionId)) return;
@@ -2120,6 +2121,7 @@ export class MessagingManager {
             const live = this.#store.findMessagingConnection(connection.id);
             if (
               live === undefined
+              || (kind === "completed" && this.#store.projectNotificationsMuted(this.#store.findSession(sessionId)?.descriptor.projectId))
               || !live.enabled
               || live.generation !== connection.generation
               || live.ownerProviderUserId !== ownerUserId

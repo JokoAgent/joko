@@ -653,6 +653,8 @@ export function toProtoTarget(record: StoredTarget): ProtoTarget {
     workspaceId: stringField(metadata, "workspaceId") ?? record.descriptor.id,
     state: protoTargetState(stringField(metadata, "state")),
     pinned: booleanField(metadata, "pinned") ?? false,
+    projectIcon: stringField(metadata, "projectIcon"),
+    projectNotificationsMuted: booleanField(metadata, "projectNotificationsMuted") ?? false,
     createdAt: toProtoTimestamp(record.createdAt),
     lastActivityAt: toProtoTimestamp(record.updatedAt),
     version: toProtoEntityVersion(record.revision, 0, record.updatedAt),

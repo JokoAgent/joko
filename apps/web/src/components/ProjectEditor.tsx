@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
+import { parseProjectIcon } from "@joko/contracts";
+import { ProjectIconField } from "./ProjectIconField.js";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ProjectDirectoryListingView, TargetDraft, TargetView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -29,6 +31,7 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
 }): JSX.Element {
   const [draft, setDraft] = useState<TargetDraft>(() => emptyTargetDraft(snapshot));
   const [picking, setPicking] = useState(false);
+  const [iconBusy, setIconBusy] = useState(false);
   const [pickerError, setPickerError] = useState<string>();
   const [browser, setBrowser] = useState<DirectoryBrowserState>();
   const pickerGenerationRef = useRef(0);
@@ -42,6 +45,7 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
   useEffect(() => {
     pickerGenerationRef.current += 1;
     setPicking(false);
+    setIconBusy(false);
     setPickerError(undefined);
     if (!open) return;
     const workspace = snapshot.workspaces.find((candidate) => candidate.id === target?.workspaceId);
@@ -127,7 +131,8 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
   const editing = target !== undefined;
   const visibleBrowser = browser?.owner === browserOwner ? browser : undefined;
   const disconnected = controller.state.connectionState !== "connected";
-  const valid = draft.name.trim().length > 0 && draft.backendId.length > 0
+  const valid = !iconBusy && (!draft.projectIcon || parseProjectIcon(draft.projectIcon) !== undefined)
+    && draft.name.trim().length > 0 && draft.backendId.length > 0
     && (editing || draft.workspaceKind === "managedDialogue" || draft.serverPath.trim().length > 0);
   return <Modal open={open} title={editing ? t("projects.edit") : t("projects.new")}
     description={editing ? t("projects.editBody") : pickerOwner === undefined ? t("projects.createBody") : t("projects.createLocalBody")} size="large"
@@ -165,6 +170,15 @@ export function ProjectEditor({ open, target, initialDirectory, controller, snap
       <div className="settings-form__grid">
         <label className="field"><span>{t("projects.name")}</span><input required maxLength={120} value={draft.name} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
         <label className="field"><span>{t("controls.backend")}</span><SelectControl disabled={editing || saving} value={draft.backendId} onChange={(event) => setDraft((current) => ({ ...current, backendId: event.target.value }))}>{snapshot.backends.map((backend) => <option value={backend.id} key={backend.id}>{backend.name}</option>)}</SelectControl></label>
+        {target?.projectNotificationsMuted !== undefined && <>
+          <ProjectIconField key={target.id} value={draft.projectIcon ?? target.projectIcon ?? ""} t={t} disabled={saving}
+            onBusy={setIconBusy} onChange={projectIcon => setDraft(current => ({ ...current, projectIcon }))} />
+          <label className="check-row settings-form__wide"><CheckboxControl checked={draft.projectNotificationsMuted ?? target.projectNotificationsMuted}
+            disabled={saving} onChange={event => {
+              const projectNotificationsMuted = event.target.checked;
+              setDraft(current => ({ ...current, projectNotificationsMuted }));
+            }} /><span><strong>{t("projects.mute")}</strong><small>{t("projects.muteBody")}</small></span></label>
+        </>}
         {!editing && <>
           <label className="field"><span>{t("projects.workspaceType")}</span><SelectControl value={draft.workspaceKind} disabled={saving || picking} onChange={(event) => setDraft((current) => ({ ...current, workspaceKind: event.target.value as TargetDraft["workspaceKind"] }))}><option value="userProject">{t("projects.userProject")}</option><option value="managedDialogue">{t("projects.managed")}</option></SelectControl></label>
           {draft.workspaceKind === "userProject" && <div className="field settings-form__wide"><label htmlFor="project-editor-path">{t("projects.serverPath")}</label><div className="project-editor__path"><input id="project-editor-path" required value={draft.serverPath} disabled={saving || picking} onChange={(event) => setDraft((current) => ({ ...current, serverPath: event.target.value }))} placeholder={t("projects.serverPathPlaceholder")} />{pickerOwner !== undefined ? <Button disabled={saving || picking} onClick={() => { void pickDirectory(); }}>{picking ? t("common.working") : t("projects.browseLocal")}</Button> : <Button disabled={saving || picking || disconnected} onClick={() => browseServicePath(draft.serverPath.trim())}>{t("projects.browseService")}</Button>}</div><small>{pickerOwner === undefined ? t("projects.serverPathBrowseHelp") : t("projects.localPathHelp")}</small></div>}

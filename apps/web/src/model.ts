@@ -176,6 +176,8 @@ export interface BackendView {
 }
 
 export interface TargetView {
+  readonly projectIcon?: string;
+  readonly projectNotificationsMuted?: boolean;
   readonly id: string;
   readonly revision: bigint;
   readonly backendId: string;
@@ -337,6 +339,8 @@ export type TaskHistoryCleanupProgressView =
     };
 
 export interface TargetDraft {
+  readonly projectIcon?: string;
+  readonly projectNotificationsMuted?: boolean;
   readonly backendId: string;
   readonly name: string;
   readonly workspaceKind: "userProject" | "managedDialogue";
@@ -7230,6 +7234,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   listProjectDirectories(path: string, signal?: AbortSignal): Promise<ProjectDirectoryListingView>;
   prepareTargetWorkspace(targetId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<void>;
   updateTarget(targetId: string, patch: {
+    readonly projectIcon?: string;
+    readonly projectNotificationsMuted?: boolean;
     readonly name?: string;
     readonly pinned?: boolean;
     readonly workspaceLocation?:

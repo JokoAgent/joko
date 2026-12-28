@@ -2637,6 +2637,9 @@ export class OperationalStore {
         AND registration.revision = ? AND registration.expires_at > ?
         AND session.hidden = 0
         AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))
+        AND (delivery.kind <> 'done' OR delivery.group_id IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM targets WHERE id = session.project_id AND json_type(metadata_json, '$.projectNotificationsMuted') = 'true'
+        ))
         AND ${ACTIVE_MOBILE_PUSH_DEVICE_SQL}
     `).get(claimed.delivery.id, claimed.delivery.claimToken!, asSqlInteger(claimed.registration.revision), now) !== undefined;
   }
@@ -2675,10 +2678,11 @@ export class OperationalStore {
       if (outcome === "retry") {
         const session = this.getSession(current.sessionId).descriptor;
         if (session.hidden) retryBlocked = "TASK_HIDDEN";
-        else if (current.outcomeCode === "INPUT_HANDOFF_CLOSED") retryBlocked = current.outcomeCode;
+        else if (current.outcomeCode === "INPUT_HANDOFF_CLOSED" || current.outcomeCode === "PROJECT_MUTED") retryBlocked = current.outcomeCode;
         else if (current.groupId === undefined) {
           if (session.deletedAt !== undefined || current.outcomeCode === "TASK_DELETED") retryBlocked = "TASK_DELETED";
           else if (session.archived || current.outcomeCode === "TASK_ARCHIVED") retryBlocked = "TASK_ARCHIVED";
+          else if (current.kind === "done" && this.projectNotificationsMuted(session.projectId)) retryBlocked = "PROJECT_MUTED";
         }
       }
       const status = retryBlocked ? "failed" : outcome === "retry" ? "pending" : outcome;
@@ -3277,7 +3281,14 @@ export class OperationalStore {
       const saved = this.getTarget(descriptor.id);
       if (existingRow !== undefined) {
         const previous = targetFromRow(existingRow);
+        const oldMetadata = isRecord(previous.metadata) ? previous.metadata : {};
+        const nextMetadata = isRecord(saved.metadata) ? saved.metadata : {};
+        if (nextMetadata.projectNotificationsMuted === true && oldMetadata.projectNotificationsMuted !== true) {
+          this.retireProjectCompletionPushes(descriptor.id, now);
+        }
         if (previous.descriptor.displayName !== saved.descriptor.displayName
+          || oldMetadata.projectIcon !== nextMetadata.projectIcon
+          || oldMetadata.projectNotificationsMuted !== nextMetadata.projectNotificationsMuted
           || targetVisibility(previous.metadata) !== targetVisibility(saved.metadata)) {
           this.appendOwnerEvent("target-catalog-changed", now, { type: "target_catalog_changed" });
         }
@@ -10663,6 +10674,9 @@ export class OperationalStore {
         );
       }
       const updated = this.getSession(input.sessionId);
+      if (input.projectId !== undefined && this.projectNotificationsMuted(input.projectId)) {
+        this.retireProjectCompletionPushes(input.projectId, movedAt, input.sessionId);
+      }
       this.appendSessionProjectionEvent(
         updated,
         `session-project:${input.sessionId}:${updated.revision.toString(10)}`
@@ -18329,6 +18343,24 @@ export class OperationalStore {
   /** Creates the durable delivery work only for a newly published attention
    * subject. Dispatch is owned by the node worker and cannot begin until this
    * surrounding Store transaction commits. */
+  projectNotificationsMuted(projectId: string | undefined): boolean {
+    if (!projectId) return false;
+    const metadata = this.findTarget(projectId)?.metadata;
+    return isRecord(metadata) && metadata.projectNotificationsMuted === true;
+  }
+
+  // Only routine, individual completions follow the mutable project placement.
+  // Preserve the retirement on claimed deliveries through a later unmute.
+  private retireProjectCompletionPushes(projectId: string, now: number, sessionId?: string): void {
+    this.database.prepare(`UPDATE mobile_push_deliveries
+      SET status = CASE WHEN status = 'pending' THEN 'failed' ELSE status END,
+          outcome_code = 'PROJECT_MUTED', updated_at = MAX(updated_at, ?), revision = ?
+      WHERE kind = 'done' AND group_id IS NULL AND status IN ('pending', 'dispatching')
+        AND (status = 'pending' OR outcome_code IS NULL)
+        AND session_id IN (SELECT id FROM product_sessions WHERE project_id = ? AND (? IS NULL OR id = ?))`)
+      .run(now, asSqlInteger(this.requireActiveRevision()), projectId, sessionId ?? null, sessionId ?? null);
+  }
+
   private enqueueMobilePushDeliveries(
     session: StoredSession,
     attention: Pick<SessionAttentionRecord, "kind" | "subjectCursor" | "subjectGeneration">,
@@ -18336,6 +18368,7 @@ export class OperationalStore {
     runId?: string
   ): void {
     if (session.descriptor.hidden || session.descriptor.archived || session.descriptor.deletedAt !== undefined
+      || (attention.kind === "done" && this.projectNotificationsMuted(session.descriptor.projectId))
       || this.suppressSessionNotifications?.(session.descriptor.id) === true) return;
     const message = this.latestMobilePushMessageOrigin(
       session.descriptor.id,

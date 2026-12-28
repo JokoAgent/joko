@@ -3915,6 +3915,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async updateTarget(
     targetId: string,
     patch: {
+      readonly projectIcon?: string;
+      readonly projectNotificationsMuted?: boolean;
       readonly name?: string;
       readonly pinned?: boolean;
       readonly workspaceLocation?:
@@ -3951,6 +3953,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       case: "updateTarget",
       value: {
         targetId,
+        ...(patch.projectIcon === undefined ? {} : { projectIcon: patch.projectIcon }),
+        ...(patch.projectNotificationsMuted === undefined ? {} : { projectNotificationsMuted: patch.projectNotificationsMuted }),
         ...(patch.name === undefined ? {} : { displayName: patch.name.trim() }),
         ...(patch.pinned === undefined ? {} : { pinned: patch.pinned }),
         ...(location === undefined ? {} : { location })
@@ -4695,6 +4699,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       pinned: protoTarget.pinned,
       archived: protoTarget.state === 2,
       projectArchivePreservesFiles: protoTarget.projectArchivePreservesFiles,
+      ...(protoTarget.projectIcon && { projectIcon: protoTarget.projectIcon }),
+      ...(protoTarget.projectNotificationsMuted !== undefined && { projectNotificationsMuted: protoTarget.projectNotificationsMuted }),
       ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
       ...(protoTarget.sshWorktreeDerivationAllowed === undefined ? {} : { sshWorktreeDerivationAllowed: protoTarget.sshWorktreeDerivationAllowed }),
       ...(protoTarget.error?.message ? { error: presentJokoServiceTerminology(protoTarget.error.message) } : {})
@@ -15937,6 +15943,8 @@ function mapTargetView(target: Snapshot["targets"][number], workspaces: readonly
     pinned: target.pinned,
     archived: target.state === 2,
     projectArchivePreservesFiles: target.projectArchivePreservesFiles,
+    ...(target.projectIcon && { projectIcon: target.projectIcon }),
+    ...(target.projectNotificationsMuted !== undefined && { projectNotificationsMuted: target.projectNotificationsMuted }),
     ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
     ...(target.sshWorktreeDerivationAllowed === undefined ? {} : { sshWorktreeDerivationAllowed: target.sshWorktreeDerivationAllowed }),
     ...(target.error?.message ? { error: presentJokoServiceTerminology(target.error.message) } : {})

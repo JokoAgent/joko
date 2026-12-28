@@ -194,6 +194,7 @@ import { CodeHostPullRequestSidebarBadge, codeHostPullRequestTooltip } from "./C
 import { dialogueBackends } from "./new-session-options.js";
 import { SidebarHoverCard, type SidebarHoverCardTriggerProps } from "./SidebarHoverCard.js";
 import { TaskTagDot, TaskTagDots, taskTagDisplayName } from "./TaskTags.js";
+import { ProjectIcon } from "./ProjectIcon.js";
 import { PairedWorkerOriginMark } from "./PairedWorkerOriginMark.js";
 
 export const CONVERSATION_KEYWORD_DEBOUNCE_MS = 250;
@@ -6369,7 +6370,8 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
       onToggle(true);
     }}
   >
-    {rail ? <FolderKanban aria-hidden="true" /> : collapsed ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+    {!rail && (collapsed ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />)}
+    {(rail || target.projectIcon) && <ProjectIcon value={target.projectIcon} fallback={<FolderKanban aria-hidden="true" />} />}
     {editing ? <input
       ref={renameRef}
       aria-label={t("projects.renameLabel")}
@@ -6419,7 +6421,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
         trigger={renderProjectHeader}
       >
         <div className="sidebar-hover-card__project-header">
-          <FolderOpen aria-hidden="true" />
+          <ProjectIcon value={target.projectIcon} fallback={<FolderOpen aria-hidden="true" />} />
           <strong>{target.name}</strong>
           <button
             type="button"
@@ -7500,7 +7502,7 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
             disabled={session.projectId === target.id}
             aria-current={session.projectId === target.id ? "true" : undefined}
             onClick={() => move({ kind: "project", projectId: target.id })}
-          ><FolderKanban aria-hidden="true" /><span>{target.name}</span>{session.projectId === target.id && <Check aria-hidden="true" />}</button>)}
+          ><ProjectIcon value={target.projectIcon} fallback={<FolderKanban aria-hidden="true" />} /><span>{target.name}</span>{session.projectId === target.id && <Check aria-hidden="true" />}</button>)}
           {projectMenuTargets.length === 0 && <small className="session-project-menu__empty">{t("session.noProjectsAvailable")}</small>}
         </div>
         <div className="menu-separator" role="separator" />

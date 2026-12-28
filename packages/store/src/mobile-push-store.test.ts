@@ -13,6 +13,53 @@ afterEach(() => {
 });
 
 describe("mobile push durable boundary", () => {
+  it("mutes only project completions, including pending and claimed retries, without muting errors, groups or dialogue", () => {
+    const { store } = createFixture();
+    const connection = store.createConnection({ id: "project-mobile", name: "Phone", authKeyDigest: "project-mobile-digest",
+      device: { defaultName: "Phone", kind: "mobile", platform: "iOS", appVersion: "1" }, pairedAt: 10 });
+    const device = store.getDevice(connection.deviceId);
+    store.putMobilePushRegistration({ id: "project-registration", connectionId: connection.id, deviceId: device.id, expectedDeviceRevision: device.revision,
+      environment: "apns_sandbox", locale: "en", tokenDigest: digest("a"), sealedToken: sealedCredential(1, "encrypted-token"),
+      revocationSecretDigest: digest("b"), sealedRevocationSecret: sealedCredential(2, "encrypted-secret"), expiresAt: 50_000, now: 1_000 });
+    const project = { ...store.getTarget("target-1").descriptor, id: "placement" };
+    const place = (projectId?: string) => store.moveSessionProject({ sessionId: "session-1",
+      expectedRevision: store.getSession("session-1").revision, ...(projectId && { projectId }) });
+    const finish = (id: string, outcome: "completed" | "failed" = "completed") => store.appendEvent({
+      id, backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0,
+      emittedAt: 1_100, traceId: id, payload: { type: "done", outcome } });
+    store.upsertTarget(project);
+    place(project.id);
+    finish("claimed");
+    const claimed = store.claimNextMobilePushDelivery(1_200)!;
+    expect(store.mobilePushDeliveryIsCurrent(claimed, 1_201)).toBe(true);
+    finish("pending");
+    store.upsertTarget(project, { projectNotificationsMuted: true });
+    expect(store.mobilePushDeliveryIsCurrent(claimed, 1_202)).toBe(false);
+    finish("muted");
+    expect(store.listMobilePushDeliveries().map(row => row.outcomeCode)).toEqual(["PROJECT_MUTED", "PROJECT_MUTED"]);
+    finish("failed", "failed");
+    expect(store.claimNextMobilePushDelivery(1_300)?.delivery.kind).toBe("error");
+    const attention = store.getSessionAttention("session-1");
+    store.acknowledgeSessionAttention({ sessionId: "session-1", throughCursor: attention.attentionCursor,
+      generation: 0, intent: "explicit", traceId: "ack-error", at: 1_300 });
+    const request = store.appendEvent({ backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0,
+      traceId: "waiting", payload: { type: "status", key: "waiting" } });
+    store.recordSessionAttention({ sessionId: "session-1", kind: "awaiting", sourceCursor: request.globalCursor, traceId: "permission" });
+    expect(store.claimNextMobilePushDelivery(1_350)?.delivery.kind).toBe("awaiting");
+    store.enqueuePartnerGroupStepPush({ groupId: "group", groupTitle: "Group", sourceSessionId: "session-1", subjectSequence: 1n, kind: "done" });
+    expect(store.claimNextMobilePushDelivery(1_400)?.delivery.groupId).toBe("group");
+    place();
+    finish("dialogue");
+    expect(store.nextMobilePushDeliveryAt()).toBeDefined();
+    place(project.id);
+    expect(store.nextMobilePushDeliveryAt()).toBeUndefined();
+    store.upsertTarget(project);
+    expect(store.finishMobilePushDelivery({ deliveryId: claimed.delivery.id, claimToken: claimed.delivery.claimToken!,
+      registrationRevision: claimed.registration.revision, outcome: "retry", outcomeCode: "APNS_503", retryAt: 2_000, now: 1_500 }))
+      .toMatchObject({ status: "failed", outcomeCode: "PROJECT_MUTED" });
+    finish("unmuted");
+    expect(store.claimNextMobilePushDelivery(1_600)?.delivery.kind).toBe("done");
+  });
   it("deduplicates private input notices without changing task attention and never revives a closed in-flight retry", () => {
     const { store } = createFixture();
     const connection = store.createConnection({ id: "handoff-mobile", name: "Phone", authKeyDigest: "handoff-mobile-digest",

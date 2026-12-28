@@ -260,13 +260,35 @@ it("retains a failed rename for an explicit retry and discards it on cancel", as
   expect(updateTarget).toHaveBeenCalledOnce();
 });
 
-async function mountProjectEditor(updateTarget: AppController["updateTarget"]) {
+it("edits project symbols and completion preferences against the reviewed revision, with explicit reset", async () => {
+  const updateTarget = vi.fn<AppController["updateTarget"]>().mockResolvedValue();
+  const view = await mountProjectEditor(updateTarget, { projectNotificationsMuted: false, projectIcon: "text:旧" });
+  expect(view.host.querySelector(".project-card__icon")?.textContent).toBe("旧");
+  await view.edit("Renamed");
+  const dialog = required(view.host.querySelector<HTMLElement>("[role=dialog]"));
+  const letters = required(dialog.querySelector<HTMLInputElement>(".project-icon-field input:not([hidden])"));
+  await act(async () => { setNativeValue(letters, "abc"); letters.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(button(dialog, "Save").disabled).toBe(true);
+  await act(async () => button(dialog, "Symbols").click());
+  await act(async () => required(dialog.querySelector<HTMLButtonElement>('[aria-label="Rocket"]')).click());
+  await act(async () => required(dialog.querySelector<HTMLButtonElement>('[aria-label="Icon color blue"]')).click());
+  await act(async () => required(dialog.querySelector<HTMLButtonElement>('[role="checkbox"]')).click());
+  await view.save();
+  expect(updateTarget).toHaveBeenLastCalledWith("project", { name: "Renamed", projectIcon: "symbol:Rocket:blue", projectNotificationsMuted: true }, 1n);
+  await view.edit("Project");
+  await act(async () => button(view.host, "Reset icon").click());
+  await view.save();
+  expect(updateTarget).toHaveBeenLastCalledWith("project", { name: "Project", projectIcon: "" }, 1n);
+});
+
+async function mountProjectEditor(updateTarget: AppController["updateTarget"],
+  profile: Pick<TargetView, "projectIcon" | "projectNotificationsMuted"> = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.push(root);
   const target: TargetView = { id: "project", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n,
-    workspaceName: "Workspace", trusted: true, pinned: false, archived: false };
+    workspaceName: "Workspace", trusted: true, pinned: false, archived: false, ...profile };
   let snapshot = { ...emptySnapshot(), targets: [target] };
   const refresh = vi.fn(async () => undefined);
   const controller = { state: { connectionState: "connected", activeProfile: { id: "profile", serverId: "node" },

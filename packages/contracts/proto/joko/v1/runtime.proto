@@ -213,6 +213,10 @@ message Target {
   // lease checks still apply at dispatch.
   optional bool ssh_worktree_derivation_allowed = 12;
   bool project_archive_preserves_files = 13;
+  // Manual project artwork. Absent restores the default project icon.
+  optional string project_icon = 14;
+  // Only routine completions are silenced. Errors and requests still notify.
+  optional bool project_notifications_muted = 15;
 }
 
 enum SessionState {

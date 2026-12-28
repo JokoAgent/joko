@@ -28,7 +28,8 @@ export class ScheduleNotificationTracker {
   readonly #observedScheduleIds = new Set<string>();
   readonly #recencyByScheduleId = new Map<string, ScheduleRunRecency>();
 
-  observe(ownerId: string, schedules: readonly ScheduleView[]): ScheduleNotificationObservation {
+  observe(ownerId: string, schedules: readonly ScheduleView[],
+    completionMuted?: (sessionId: string | undefined, targetId: string) => boolean): ScheduleNotificationObservation {
     if (this.#ownerId !== ownerId) {
       this.#ownerId = ownerId;
       this.#initialized = false;
@@ -65,6 +66,7 @@ export class ScheduleNotificationTracker {
         const repeated = checkFailure ? repeatedFailureInHistory(run, schedule.history) : false;
         if (repeated === true) continue;
         const sessionId = run.sessionId || run.preRunSourceSessionId;
+        if (run.state === "completed" && completionMuted?.(sessionId, schedule.targetId)) continue;
         notifications.push({
           title: schedule.name,
           kind: run.state === "completed" ? "done" : "error",

@@ -605,6 +605,7 @@ import { matchesRemoteWorktreeTargetRevision, recordSshWorktreeDisplayRename } f
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
+import { prepareProjectIcon, projectProfileMetadata } from "./project-profile.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
 import {
@@ -8712,6 +8713,10 @@ export function toProtoOperation(
 
 function publicOperationMutation(mutation: contract.OperationMutation): contract.OperationMutation {
   const payload = mutation.payload;
+  if (payload.case === "updateTarget" && payload.value.projectIcon?.startsWith("data:")) {
+    const { projectIcon: _upload, ...value } = payload.value;
+    return { ...mutation, payload: { case: payload.case, value } };
+  }
   if (payload.case === "setExtensionSettingsRoutingData") {
     return { ...mutation, payload: { case: payload.case, value: { ...payload.value, dataJson: "" } } };
   }
@@ -9234,6 +9239,9 @@ function durableOperationBody(
   connection: Pick<ConnectionRecord, "deviceId">,
   mutation: contract.OperationMutation
 ): unknown {
+  if (mutation.payload.case === "updateTarget" && mutation.payload.value.projectIcon?.startsWith("data:")) {
+    return { ...publicOperationMutation(mutation), projectIconHash: operationBodyHash(mutation.payload.value.projectIcon) };
+  }
   if (mutation.payload.case !== "createDevicePeerTarget") return mutation;
   const input = mutation.payload.value;
   const peer = fromProtoRouteIdentity(input.peer);
@@ -20337,7 +20345,10 @@ async function dispatchMutation(
         requireEntityVersionPrecondition(mutation, contract.EntityKind.TARGET, payload.value.targetId, "update_target");
         const existing = dependencies.store.getTarget(payload.value.targetId);
         assertOrdinaryProjectMutation(existing);
-        const metadata = asRecord(existing.metadata);
+        const metadata = projectProfileMetadata(existing.metadata, {
+          ...(payload.value.projectIcon !== undefined && { projectIcon: await prepareProjectIcon(payload.value.projectIcon) }),
+          ...(payload.value.projectNotificationsMuted !== undefined && { projectNotificationsMuted: payload.value.projectNotificationsMuted })
+        });
         const { remoteWorkspace: _previousRemoteWorkspace, ...serviceNodeDescriptor } = existing.descriptor;
         let descriptor: import("@joko/core").TargetDescriptor = existing.descriptor;
         if (payload.value.location !== undefined) {
@@ -20372,6 +20383,7 @@ async function dispatchMutation(
         }
         const sshNameOnly = existing.descriptor.remoteWorkspace?.kind === "ssh"
           && payload.value.location === undefined && payload.value.pinned === undefined
+          && payload.value.projectIcon === undefined && payload.value.projectNotificationsMuted === undefined
           && descriptor.displayName !== existing.descriptor.displayName;
         const renameBackend = sshNameOnly ? dependencies.store.getBackend(existing.descriptor.backendId).descriptor.adapterKind : undefined;
         const displayNameOnly = renameBackend === "codex";
@@ -20379,7 +20391,7 @@ async function dispatchMutation(
           operationId,
           connection,
           kind: payload.case,
-          body: mutation,
+          body: durableOperationBody(connection, mutation),
           commit: (store) => {
             const previous = requireUndeletedTarget(store, descriptor.id);
             const updated = store.upsertTarget(descriptor, {

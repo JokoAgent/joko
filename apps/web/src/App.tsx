@@ -763,13 +763,19 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       scheduleNotificationTrackerRef.current.reset();
       return;
     }
+    const mutedProjects = new Set(state.snapshot.targets.filter(target => target.projectNotificationsMuted).map(target => target.id));
     const scheduleObservation = scheduleNotificationTrackerRef.current.observe(
       notificationOwnerId,
-      state.snapshot.schedules
+      state.snapshot.schedules,
+      (sessionId, targetId) => {
+        const session = state.snapshot.sessions.find(row => row.id === sessionId);
+        const projectId = session ? session.projectId : targetId;
+        return projectId !== undefined && mutedProjects.has(projectId);
+      }
     );
     const notifications = [
       ...scheduleObservation.notifications,
-      ...tracker.observe(notificationOwnerId, state.snapshot.sessions)
+      ...tracker.observe(notificationOwnerId, state.snapshot.sessions, mutedProjects)
         .filter((notification) => !scheduleObservation.attentionOwnedSessionIds.has(notification.sessionId))
     ];
     const desktop = window.jokoDesktop;
@@ -821,6 +827,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     state.snapshot.revision,
     state.snapshot.schedules,
     state.snapshot.sessions,
+    state.snapshot.targets,
     auxiliaryApplicationWindow,
     t
   ]);

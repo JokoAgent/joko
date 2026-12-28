@@ -685,6 +685,9 @@ message UpdateTargetMutation {
   optional bool pinned = 3;
   // When present, must contain exactly one current-v1 location variant.
   WorkspaceLocation location = 4;
+  // An empty string explicitly restores automatic artwork.
+  optional string project_icon = 5;
+  optional bool project_notifications_muted = 6;
 }
 
 message RenameDeviceMutation {

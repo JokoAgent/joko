@@ -36,6 +36,18 @@ function session(id: string, value?: SessionAttentionView): SessionView {
 }
 
 describe("session notification tracker", () => {
+  it("consumes muted completions by sidebar project without losing errors, requests or dialogue tasks", () => {
+    const tracker = new SessionNotificationTracker();
+    const muted = new Set(["project", "target"]);
+    tracker.observe("owner", []);
+    const placed = (kind: SessionAttentionView["kind"], sequence: bigint) =>
+      ({ ...session("one", attention(kind, sequence)), projectId: "project" });
+    expect(tracker.observe("owner", [placed("done", 1n)], muted)).toEqual([]);
+    expect(tracker.observe("owner", [placed("done", 1n)])).toEqual([]);
+    expect(tracker.observe("owner", [placed("error", 2n)], muted)).toMatchObject([{ kind: "error" }]);
+    expect(tracker.observe("owner", [placed("awaiting", 3n)], muted)).toMatchObject([{ kind: "awaiting" }]);
+    expect(tracker.observe("owner", [session("one", attention("done", 4n))], muted)).toMatchObject([{ kind: "done" }]);
+  });
   it("consumes hidden activity without notifying or replaying the old edge on reveal", () => {
     const tracker = new SessionNotificationTracker();
     tracker.observe("owner", []);

@@ -12,6 +12,7 @@ import type { RunAction, Translator } from "./types.js";
 import { Button, IconButton, Modal, Pill, StatusDot, cx, CheckboxControl, SelectControl } from "./ui.js";
 import { WorktreeRemovalWarnings } from "./SessionDialogs.js";
 import { ProjectEditor } from "./ProjectEditor.js";
+import { ProjectIcon } from "./ProjectIcon.js";
 import { nativeImportProject } from "./native-import-project.js";
 
 export function ProjectsPage({ controller, snapshot, focusProjectId, t, runAction, onOpenNavigation, prepareSessionRemoval }: {
@@ -195,7 +196,11 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
       setEditor(target);
       setEditorConflict(false);
       try {
-        await controller.updateTarget(target.id, { name: draft.name }, target.revision);
+        await controller.updateTarget(target.id, {
+          name: draft.name,
+          ...(draft.projectIcon !== undefined && { projectIcon: draft.projectIcon }),
+          ...(draft.projectNotificationsMuted !== undefined && { projectNotificationsMuted: draft.projectNotificationsMuted })
+        }, target.revision);
       } catch (error) {
         if (!isCurrent()) return;
         if (ConnectError.from(error).code !== Code.Aborted) throw error;
@@ -223,7 +228,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
       const resourceDiscoverySupported = target.trusted && projectSupportsResourceDiscovery(backend, target.remoteWorkspace);
       const importProject = nativeImportProject(target, workspace, backend, controller.externalSessionImport !== undefined);
       return <article ref={(node) => { if (node === null) projectRefs.current.delete(target.id); else projectRefs.current.set(target.id, node); }} tabIndex={-1} className={cx("project-card", target.archived && "is-archived", focusProjectId === target.id && "is-focused")} key={target.id}>
-        <header><span className="project-card__icon"><FolderKanban aria-hidden="true" /></span><div><h2>{target.name}</h2><p>{workspace?.serverPath || workspace?.name || target.workspaceName}</p></div><StatusDot state={target.error === undefined ? backend?.health ?? "unavailable" : "error"} label={target.error ?? backend?.health ?? "unavailable"} /></header>
+        <header><span className="project-card__icon"><ProjectIcon value={target.projectIcon} fallback={<FolderKanban aria-hidden="true" />} /></span><div><h2>{target.name}</h2><p>{workspace?.serverPath || workspace?.name || target.workspaceName}</p></div><StatusDot state={target.error === undefined ? backend?.health ?? "unavailable" : "error"} label={target.error ?? backend?.health ?? "unavailable"} /></header>
         <dl><div><dt>{t("controls.backend")}</dt><dd>{backend?.name ?? target.backendId}</dd></div><div><dt>{t("projects.workspaceType")}</dt><dd>{workspace?.kind === "managedDialogue" ? t("projects.managed") : t("projects.userProject")}</dd></div><div><dt>{t("projects.tasks")}</dt><dd>{taskCount}</dd></div></dl>
         {target.error !== undefined && <p className="project-card__error" role="alert">{target.error}</p>}
         {target.remoteWorkspace?.kind === "ssh" && <p className="muted">{t("resource.sourceRemoteProject")}{awaitingApproval > 0 ? ` · ${t("projects.resourcesAwaitingApproval", { count: awaitingApproval })}` : ""}</p>}

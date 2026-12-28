@@ -24,7 +24,7 @@ export class SessionNotificationTracker {
   #initialized = false;
   readonly #seen = new Map<string, string | undefined>();
 
-  observe(ownerId: string, sessions: readonly SessionView[]): readonly SessionNotificationCandidate[] {
+  observe(ownerId: string, sessions: readonly SessionView[], mutedProjects?: ReadonlySet<string>): readonly SessionNotificationCandidate[] {
     if (this.#ownerId !== ownerId) {
       this.#ownerId = ownerId;
       this.#initialized = false;
@@ -45,7 +45,7 @@ export class SessionNotificationTracker {
       const previous = this.#seen.get(session.id);
       const wasKnown = this.#seen.has(session.id);
       this.#seen.set(session.id, fingerprint);
-      if (session.hidden) continue;
+      if (session.hidden || (session.attention?.kind === "done" && session.projectId && mutedProjects?.has(session.projectId))) continue;
       if (
         fingerprint !== undefined
         && session.attention?.unread === true && !session.attention.manualUnread

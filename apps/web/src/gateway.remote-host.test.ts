@@ -295,6 +295,7 @@ describe("Remote Host gateway", () => {
       revision: 4n
     });
     await gateway.updateTarget("target-one", {
+      projectIcon: "", projectNotificationsMuted: false,
       workspaceLocation: { kind: "remote", hostId: "build-box", workspaceRoot: "  /srv/project  " }
     }, 7n);
 
@@ -326,6 +327,7 @@ describe("Remote Host gateway", () => {
       case: "updateTarget",
       value: {
         targetId: "target-one",
+        projectIcon: "", projectNotificationsMuted: false,
         location: { kind: {
           case: "sshHost",
           value: { hostId: "build-box", workspaceRootDisplay: "/srv/project" }

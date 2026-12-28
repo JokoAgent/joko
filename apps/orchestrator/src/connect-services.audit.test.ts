@@ -29,7 +29,7 @@ import { ExtensionCatalogManager } from "./extension-catalog.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
 import { SessionHost } from "./session-host.js";
 import { nativeStateObservation, SESSION_NATIVE_STATE_OBSERVATION_SETTING_KEY } from "./native-state-observation.js";
-import { toProtoEventCursor, toProtoTimestamp } from "./proto-mapper.js";
+import { toProtoEventCursor, toProtoTarget, toProtoTimestamp } from "./proto-mapper.js";
 import { SESSION_RUNTIME_STATE_SETTING_KEY } from "./session-runtime-state.js";
 import { ProviderAccountResets } from "./provider-account-resets.js";
 import { JokoError, type NativeAccountRateLimitResetOperations } from "@joko/core";
@@ -4070,7 +4070,7 @@ describe("Connect security and protocol audit", () => {
         connectionId: other.id,
         mutation: create(contract.OperationMutationSchema, {
           preconditions: [{ entity: { kind: contract.EntityKind.TARGET, id: targetId }, expectedRevision: { value: store.getTarget(targetId).revision } }],
-          payload: { case: "updateTarget", value: { targetId, displayName: "After" } }
+          payload: { case: "updateTarget", value: { targetId, displayName: "After", projectIcon: "symbol:Rocket:blue", projectNotificationsMuted: true } }
         })
       };
       const revokeRequest = trust("revoke-project-trust", false);
@@ -4085,9 +4085,36 @@ describe("Connect security and protocol audit", () => {
       const revoked = await revocation;
       expect(revoked.operation?.state).toBe(contract.OperationState.SUCCEEDED);
       await checkedRename;
+      expect(toProtoTarget(store.getTarget(targetId))).toMatchObject({ projectNotificationsMuted: false });
+      expect(toProtoTarget(store.getTarget(targetId)).projectIcon).toBeUndefined();
       rename.mutation.preconditions[0]!.expectedRevision = create(contract.RevisionSchema, { value: store.getTarget(targetId).revision });
       await expect(operations.submitOperation({ ...rename, operationId: "rename-current-trust-project" }, authenticate(otherToken)))
         .resolves.toMatchObject({ operation: { state: contract.OperationState.SUCCEEDED } });
+      expect(toProtoTarget(store.getTarget(targetId))).toMatchObject({ projectIcon: "symbol:Rocket:blue", projectNotificationsMuted: true });
+      const { default: sharp } = await import("sharp");
+      const photo = "data:image/jpeg;base64," + (await sharp({ create: { width: 120, height: 70, channels: 3, background: "blue" } })
+        .withMetadata().jpeg().toBuffer()).toString("base64");
+      const changeProfile = (operationId: string, projectIcon: string) => ({
+        operationId, connectionId: owner.id, mutation: create(contract.OperationMutationSchema, {
+          preconditions: [{ entity: { kind: contract.EntityKind.TARGET, id: targetId }, expectedRevision: { value: store.getTarget(targetId).revision } }],
+          payload: { case: "updateTarget", value: { targetId, projectIcon, projectNotificationsMuted: false } }
+        })
+      });
+      const upload = changeProfile("upload-icon", photo);
+      const conflictingUpload = changeProfile("upload-icon", photo + "AAAA");
+      const result = await operations.submitOperation(upload, auth);
+      expect(result.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(JSON.stringify(store.getOperation(upload.operationId).body)).not.toContain(photo);
+      expect(result.operation?.mutation?.payload.value).not.toHaveProperty("projectIcon");
+      const currentProfile = store.getTarget(targetId);
+      expect(toProtoTarget(currentProfile)).toMatchObject({ projectIcon: expect.stringMatching(/^data:image\/png;base64,/u), projectNotificationsMuted: false });
+      await operations.submitOperation(upload, auth);
+      expect(store.getTarget(targetId).revision).toBe(currentProfile.revision);
+      await expect(operations.submitOperation(conflictingUpload, auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+      await expect(operations.submitOperation(changeProfile("invalid-icon", "symbol:missing"), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(store.getTarget(targetId).revision).toBe(currentProfile.revision);
+      await operations.submitOperation(changeProfile("clear-icon", ""), auth);
+      expect(toProtoTarget(store.getTarget(targetId)).projectIcon).toBeUndefined();
       await expect(operations.submitOperation(archive, auth)).resolves.toMatchObject({ operation: { state: contract.OperationState.SUCCEEDED } });
       await expect(operations.submitOperation(revokeRequest, auth)).resolves.toMatchObject({
         operation: { operationId: revokeRequest.operationId, state: contract.OperationState.SUCCEEDED }

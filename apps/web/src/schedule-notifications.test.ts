@@ -3,6 +3,20 @@ import type { ScheduleHistoryPageView, SchedulePreRunResultView, ScheduleRunHist
 import { hasUnrecoveredScheduleFailure, precheckFailureRecovered, ScheduleNotificationTracker } from "./schedule-notifications.js";
 
 describe("schedule notification tracker", () => {
+  it("consumes a muted completion exactly once while retaining task ownership and failed runs", () => {
+    const tracker = new ScheduleNotificationTracker();
+    const muted = vi.fn(() => true);
+    tracker.observe("owner", [schedule(run("first", "running"))]);
+    const finished = schedule(run("first", "completed", { finishedAt: 30 }));
+    const result = tracker.observe("owner", [finished], muted);
+    expect(muted).toHaveBeenCalledWith("session-one", "target");
+    expect(result.notifications).toEqual([]);
+    expect(result.attentionOwnedSessionIds.has("session-one")).toBe(true);
+    expect(tracker.observe("owner", [finished]).notifications).toEqual([]);
+    tracker.observe("owner", [schedule(run("second", "running"))]);
+    expect(tracker.observe("owner", [schedule(run("second", "failed", { finishedAt: 45 }))], muted).notifications)
+      .toMatchObject([{ kind: "error" }]);
+  });
   it("seeds without replay, owns the in-flight task edge, and emits one configured terminal notification", () => {
     const tracker = new ScheduleNotificationTracker();
     const running = schedule(run("run-one", "running"));
