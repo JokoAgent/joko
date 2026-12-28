@@ -243,24 +243,6 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
       catch (error) { if (ownerRef.current === expectedOwner) setActionError(errorMessage(error, t("partners.actionFailed"))); }
       return;
     }
-    if (partner.activity.unreadReplyCount > 0 && partner.activity.latestReplyCursor !== undefined) {
-      try {
-        const activity = await latestControllerRef.current.markPartnerRead(
-          partner.id,
-          partner.activity.latestReplyCursor
-        );
-        if (ownerRef.current === ownerKey) {
-          setCatalog((current) => current === undefined ? current : ({
-            ...current,
-            partners: current.partners.map((candidate) =>
-              candidate.id === partner.id ? { ...candidate, activity } : candidate)
-          }));
-        }
-      } catch (error) {
-        if (ownerRef.current === ownerKey) setActionError(errorMessage(error, t("partners.markReadFailed")));
-      }
-    }
-    if (ownerRef.current !== expectedOwner) return;
     latestControllerRef.current.navigate({ kind: "session", sessionId: partner.canonicalSessionId });
   };
 
@@ -1157,21 +1139,8 @@ function PartnerActivityPanel({ partner, partners, controller, ownerKey, t, init
     }
   };
 
-  const openPartnerSession = async (session: PartnerSessionView): Promise<void> => {
-    const expectedOwner = ownerRef.current;
+  const openPartnerSession = (session: PartnerSessionView): void => {
     setActionError(undefined);
-    if (session.role === "canonical" && partner.activity.unreadReplyCount > 0
-      && partner.activity.latestReplyCursor !== undefined) {
-      try {
-        const activity = await controller.markPartnerRead(partner.id, partner.activity.latestReplyCursor);
-        if (ownerRef.current === ownerKey) onPartnerUpdated({ ...partner, activity });
-      } catch (caught) {
-        if (ownerRef.current === ownerKey) {
-          setActionError(errorMessage(caught, t("partners.markReadFailed")));
-        }
-      }
-    }
-    if (ownerRef.current !== expectedOwner) return;
     controller.navigate({ kind: "session", sessionId: session.sessionId });
   };
 
@@ -1202,8 +1171,8 @@ function PartnerActivityPanel({ partner, partners, controller, ownerKey, t, init
     <section className="partner-activity__section" aria-labelledby="partner-tasks-heading">
       <header><div><h3 id="partner-tasks-heading">{t("partners.tasks")}</h3><p>{t("partners.tasksBody")}</p></div></header>
       <div className="partner-task-list">
-        {canonical !== undefined && <PartnerTaskRow session={canonical} t={t} onOpen={() => void openPartnerSession(canonical)} />}
-        {histories.map((session) => <PartnerTaskRow key={session.sessionId} session={session} t={t} onOpen={() => void openPartnerSession(session)} />)}
+        {canonical !== undefined && <PartnerTaskRow session={canonical} t={t} onOpen={() => openPartnerSession(canonical)} />}
+        {histories.map((session) => <PartnerTaskRow key={session.sessionId} session={session} t={t} onOpen={() => openPartnerSession(session)} />)}
         {canonical === undefined && histories.length === 0 && <p className="partner-activity__empty">{t("partners.noTasks")}</p>}
       </div>
     </section>

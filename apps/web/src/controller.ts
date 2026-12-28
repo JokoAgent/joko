@@ -5681,7 +5681,9 @@ export function useAppController(): AppController {
           assertCurrent();
           if (partner !== undefined) {
             if (partner.activity.latestReplyCursor === undefined) throw new Error("The Partner completion has no current read cursor.");
-            await original.markPartnerRead(partner.id, partner.activity.latestReplyCursor); return;
+            await original.recordViewedPartnerReply({ partnerId: partner.id, canonicalSessionId: session.id,
+              expectedRuntimeGeneration: session.generation.toString(), throughCursor: partner.activity.latestReplyCursor.toString() });
+            return;
           }
           if (!attention) throw new Error("The completion has no current read receipt.");
           if (attention.kind === "error") await original.acknowledgeSessionError(session.id, attention.attentionCursor);
@@ -6458,7 +6460,6 @@ export function useAppController(): AppController {
     },
     listPartnerSessionTasks: (partnerId, signal) => gateway().listPartnerSessionTasks(partnerId, signal),
     controlPartnerSessionTask: (partnerId, revision, task, action, signal) => gateway().controlPartnerSessionTask(partnerId, revision, task, action, signal),
-    markPartnerRead: (partnerId, throughCursor, signal) => gateway().markPartnerRead(partnerId, throughCursor, signal),
     recordViewedPartnerReply: (row, signal) => gateway().recordViewedPartnerReply(row, signal),
     listPartnerPrivateThreads: (partnerId, signal) => gateway().listPartnerPrivateThreads(partnerId, signal),
     getPartnerPrivateThread: async (partnerId, threadId, signal) =>

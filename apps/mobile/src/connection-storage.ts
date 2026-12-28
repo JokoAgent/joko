@@ -97,7 +97,7 @@ interface ViewedAttentionRecord {
 export interface MobileStorage {
   readonly viewedTaskAttention?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedTaskAttentionJournal;
   readonly scheduleRunViews?: (owner: MobileConnectionProfile, current: () => boolean) => ScheduleRunViewJournal;
-  readonly viewedPartnerReplies?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedPartnerReplyJournal;
+  readonly viewedPartnerReplies: (owner: MobileConnectionProfile, current: () => boolean) => ViewedPartnerReplyJournal;
   readonly viewedPartnerConversations?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedPartnerConversationJournal;
   readonly viewedAttention?: {
     claim(owner: PairedCredential, ticket: ViewedAttentionTicket, current: () => boolean): Promise<boolean>;

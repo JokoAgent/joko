@@ -1053,7 +1053,6 @@ test("Partners exposes revision-fenced durable profiles without private home or 
     "getPartnerTopic",
     "listPartnerTaskOutputs",
     "controlPartnerSessionTask",
-    "markPartnerRead",
     "acknowledgePartnerReply",
     "listPartnerPrivateThreads",
     "getPartnerPrivateThread",

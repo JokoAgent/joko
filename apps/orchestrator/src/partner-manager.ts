@@ -461,23 +461,6 @@ export class PartnerManager {
     };
   }
 
-  markRead(partnerId: string, throughCursor: bigint): PartnerReadStateRecord {
-    const partner = this.#store.getPartner(partnerId);
-    if (partner.canonicalSessionId === undefined) {
-      throw new PartnerManagerError("PARTNER_SESSION_INACTIVE", "The partner has no canonical task.");
-    }
-    const latest = this.#operationalStore.listEvents({
-      sessionId: partner.canonicalSessionId,
-      order: "desc",
-      limit: 1
-    })[0];
-    if (throughCursor < 0n || (latest !== undefined && throughCursor > latest.globalCursor)
-      || (latest === undefined && throughCursor > 0n)) {
-      throw new PartnerStoreError("PARTNER_INVALID", "The partner read cursor is outside the canonical task.");
-    }
-    return this.#store.markRead(partner.id, throughCursor);
-  }
-
   acknowledgeReply(input: { partnerId: string; canonicalSessionId: string; expectedRuntimeGeneration: bigint; throughCursor: bigint }): void {
     const partner = this.#store.getPartner(input.partnerId);
     const session = this.#operationalStore.findSession(input.canonicalSessionId)?.descriptor;

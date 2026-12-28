@@ -411,19 +411,6 @@ export function createPartnerConnectService(
       return partnerRpc(() => { const topic = owner().getTopic(request.sessionId);
         return create(contract.GetPartnerTopicResponseSchema, { ...(topic ? { topic: toProtoPartnerSession(topic) } : {}) }); });
     },
-    markPartnerRead: (request, context) => {
-      authenticate(context);
-      return partnerRpc(() => {
-        const active = owner();
-        active.markRead(
-          request.partnerId,
-          fromProtoRevision(request.throughCursor, "through_cursor")
-        );
-        return create(contract.MarkPartnerReadResponseSchema, {
-          activity: toProtoActivity(activity(request.partnerId))
-        });
-      });
-    },
     acknowledgePartnerReply: (request, context) => {
       assertPermissionOwner(context);
       return partnerRpc(() => {

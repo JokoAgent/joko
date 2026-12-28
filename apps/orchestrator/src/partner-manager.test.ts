@@ -1072,9 +1072,18 @@ describe("PartnerManager", () => {
     expect(activity.latestReplyPreview).toHaveLength(500);
     expect(activity.latestReplyPreview).not.toContain("Please check whether");
     expect(activity.artifactCount).toBe(0);
-    expect(fixture.manager.markRead(recipient.id, activity.latestReplyCursor!)).toMatchObject({
-      throughCursor: activity.latestReplyCursor
-    });
+    const sessionId = recipient.canonicalSessionId!;
+    const seen = { partnerId: recipient.id, canonicalSessionId: sessionId,
+      expectedRuntimeGeneration: BigInt(fixture.operationalStore.getSession(sessionId).descriptor.binding.generation),
+      throughCursor: activity.latestReplyCursor! };
+    for (const event of privateMessages) {
+      expect(() => fixture.manager.acknowledgeReply({ ...seen, throughCursor: event.globalCursor })).toThrow(/public Partner reply/u);
+    }
+    expect(() => fixture.manager.acknowledgeReply({ ...seen, expectedRuntimeGeneration: seen.expectedRuntimeGeneration + 1n }))
+      .toThrow(/original canonical Partner task/u);
+    expect(fixture.manager.activity(recipient.id).unreadReplyCount).toBe(1);
+    fixture.manager.acknowledgeReply(seen);
+    expect(fixture.manager.activity(recipient.id).readState.throughCursor).toBe(activity.latestReplyCursor);
     expect(fixture.manager.activity(recipient.id).unreadReplyCount).toBe(0);
     expect(fixture.manager.activity(recipient.id).latestReplyPreview).toBe(activity.latestReplyPreview);
 

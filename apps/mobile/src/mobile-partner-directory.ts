@@ -11,7 +11,7 @@ import {
   PermissionMode,
   type ListPartnerSessionsResponse,
   type ListPartnersResponse,
-  type MarkPartnerReadResponse,
+  type AcknowledgePartnerReplyResponse,
   type PartnerActivity,
   type PartnerCapabilities,
   type PartnerDirectory,
@@ -187,7 +187,7 @@ export function assertMobilePartnerDirectorySession(
 export function projectMobilePartnerReadResponse(
   partnerId: string,
   requestedCursor: bigint,
-  response: Pick<MarkPartnerReadResponse, "activity">
+  response: Pick<AcknowledgePartnerReplyResponse, "activity">
 ): MobilePartnerActivity {
   const activity = projectActivity(response.activity);
   if (activity.partnerId !== partnerId || activity.readThroughCursor < requestedCursor) {

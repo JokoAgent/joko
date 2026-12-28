@@ -283,9 +283,8 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
         if (canonical.length !== 1 || canonical[0]?.partnerId !== partnerId || canonical[0].sessionId !== session.id
           || !canonical[0].available || canonical[0].deleted || canonical[0].profileVersion > current.profileVersion) throw new Error("Partner read link changed.");
         const controller = controllerRef.current;
-        const activity = await (controller.recordViewedPartnerReply?.({ partnerId, canonicalSessionId: session.id,
-          expectedRuntimeGeneration: session.generation.toString(), throughCursor: requested.toString() }, flight.abort.signal)
-          ?? controller.markPartnerRead(partnerId, requested, flight.abort.signal));
+        const activity = await controller.recordViewedPartnerReply({ partnerId, canonicalSessionId: session.id,
+          expectedRuntimeGeneration: session.generation.toString(), throughCursor: requested.toString() }, flight.abort.signal);
         if (!visible()) return;
         if (activity.partnerId !== partnerId || activity.readThroughCursor < requested) throw new Error("Partner read acknowledgement is invalid.");
         flight.committed = maxCursor(flight.committed, activity.readThroughCursor);

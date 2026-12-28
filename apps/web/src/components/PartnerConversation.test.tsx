@@ -178,10 +178,11 @@ describe("mounted Partner conversation", () => {
     expect(view.reply).not.toHaveBeenCalled();
     expect(view.host.querySelector('[data-pending-reply-quote]')?.textContent).toBe('A useful answer.');
     await flushFrames();
-    expect(view.app.markPartnerRead).toHaveBeenCalledExactlyOnceWith("partner", 91n, expect.any(AbortSignal));
+    expect(view.app.recordViewedPartnerReply).toHaveBeenCalledExactlyOnceWith({ partnerId: "partner", canonicalSessionId: "session",
+      expectedRuntimeGeneration: "1", throughCursor: "91" }, expect.any(AbortSignal));
     expect(view.host.querySelector(".partner-unread-divider")).not.toBeNull();
     await act(async () => window.dispatchEvent(new Event("focus"))); await flushFrames();
-    expect(view.app.markPartnerRead).toHaveBeenCalledOnce();
+    expect(view.app.recordViewedPartnerReply).toHaveBeenCalledOnce();
   });
 
   it("retains the original canonical Partner reply only after its rendered message becomes visible", async () => {
@@ -195,18 +196,17 @@ describe("mounted Partner conversation", () => {
     await flushFrames();
     expect(record).toHaveBeenCalledExactlyOnceWith({ partnerId: "partner", canonicalSessionId: "session",
       expectedRuntimeGeneration: "1", throughCursor: "91" }, expect.any(AbortSignal));
-    expect(view.app.markPartnerRead).not.toHaveBeenCalled();
   });
 
   it.each(["focus", "foreground", "viewport", "streaming", "selection"])("does not read a reply outside its %s owner", async (condition) => {
     focused = condition !== "focus"; foreground = condition !== "foreground"; replyVisible = condition !== "viewport";
     const view = await mount(undefined, condition !== "selection", condition === "streaming");
     await flushFrames();
-    expect(view.app.markPartnerRead).not.toHaveBeenCalled();
+    expect(view.app.recordViewedPartnerReply).not.toHaveBeenCalled();
     if (["focus", "foreground", "viewport"].includes(condition)) {
       focused = foreground = replyVisible = true;
       await act(async () => document.dispatchEvent(new Event("visibilitychange"))); await flushFrames();
-      expect(view.app.markPartnerRead).toHaveBeenCalledOnce();
+      expect(view.app.recordViewedPartnerReply).toHaveBeenCalledOnce();
     }
   });
 
@@ -217,44 +217,45 @@ describe("mounted Partner conversation", () => {
     expect(app.getPartner).toHaveBeenCalledOnce();
     await act(async () => window.dispatchEvent(new Event("pagehide")));
     await act(async () => { pending.resolve(partner()); await settle(); });
-    expect(app.markPartnerRead).not.toHaveBeenCalled();
+    expect(app.recordViewedPartnerReply).not.toHaveBeenCalled();
   });
 
   it("revalidates the exact canonical link before acknowledging the visible tail", async () => {
     const app = controller({ listPartnerSessions: vi.fn(async () => [{ partnerId: "partner", sessionId: "session", role: "canonical", available: false, deleted: true, profileVersion: 1n }])
       .mockResolvedValueOnce([{ partnerId: "partner", sessionId: "session", role: "canonical", available: true, deleted: false, profileVersion: 1n }]) } as unknown as Partial<AppController>);
     const view = await mount(app); await flushFrames();
-    expect(app.markPartnerRead).not.toHaveBeenCalled();
+    expect(app.recordViewedPartnerReply).not.toHaveBeenCalled();
     expect(view.host.querySelector(".partner-read-error")).not.toBeNull();
   });
 
   it("serializes monotonic reads while a newer visible reply arrives", async () => {
     const first = deferred<PartnerActivityView>();
-    const app = controller({ markPartnerRead: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 100n })).mockImplementationOnce(() => first.promise) });
+    const app = controller({ recordViewedPartnerReply: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 100n })).mockImplementationOnce(() => first.promise) });
     const view = await mount(app); await flushFrames();
-    expect(app.markPartnerRead).toHaveBeenCalledOnce();
+    expect(app.recordViewedPartnerReply).toHaveBeenCalledOnce();
     await view.render([message("prompt", "user", { text: "Question", inputDelivery: "prompt" }),
       message("answer", "assistant", { text: "Answer", completionCursor: 91n }), message("new-answer", "assistant", { text: "More answer", completionCursor: 100n }),
       message("seal", "status", { runTerminal: "completed" })]);
     await flushFrames();
-    expect(app.markPartnerRead).toHaveBeenCalledOnce();
+    expect(app.recordViewedPartnerReply).toHaveBeenCalledOnce();
     await act(async () => { first.resolve({ ...partner().activity, readThroughCursor: 91n }); await settle(); }); await flushFrames();
-    expect(app.markPartnerRead).toHaveBeenCalledTimes(2);
-    expect(app.markPartnerRead).toHaveBeenLastCalledWith("partner", 100n, expect.any(AbortSignal));
+    expect(app.recordViewedPartnerReply).toHaveBeenCalledTimes(2);
+    expect(app.recordViewedPartnerReply).toHaveBeenLastCalledWith({ partnerId: "partner", canonicalSessionId: "session",
+      expectedRuntimeGeneration: "1", throughCursor: "100" }, expect.any(AbortSignal));
     await act(async () => document.dispatchEvent(new Event("visibilitychange"))); await flushFrames();
-    expect(app.markPartnerRead).toHaveBeenCalledTimes(2);
+    expect(app.recordViewedPartnerReply).toHaveBeenCalledTimes(2);
   });
 
   it("shows a failed read and retries only after a fresh visible tail check", async () => {
-    const app = controller({ markPartnerRead: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 91n })).mockRejectedValueOnce(new Error("offline")) });
+    const app = controller({ recordViewedPartnerReply: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 91n })).mockRejectedValueOnce(new Error("offline")) });
     const view = await mount(app); await flushFrames();
     expect(view.host.querySelector(".partner-read-error")?.textContent).toContain("partners.markReadFailed");
     replyVisible = false;
     await act(async () => view.host.querySelector<HTMLButtonElement>(".partner-read-error button")!.click()); await flushFrames();
-    expect(app.markPartnerRead).toHaveBeenCalledOnce();
+    expect(app.recordViewedPartnerReply).toHaveBeenCalledOnce();
     replyVisible = true;
     await act(async () => window.dispatchEvent(new Event("focus"))); await flushFrames();
-    expect(app.markPartnerRead).toHaveBeenCalledTimes(2);
+    expect(app.recordViewedPartnerReply).toHaveBeenCalledTimes(2);
     expect(view.host.querySelector(".partner-read-error")).toBeNull();
   });
 
@@ -267,7 +268,7 @@ describe("mounted Partner conversation", () => {
     expect(view.host.querySelector(".partner-private-receipt")?.textContent).toBe("partners.privateMessageFrom");
     expect(view.host.querySelector(".partner-private-reply")?.textContent).toBe("partners.privateReply");
     expect(view.host.querySelector(".partner-unread-divider")).toBeNull();
-    expect(view.app.markPartnerRead).not.toHaveBeenCalled();
+    expect(view.app.recordViewedPartnerReply).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("opens the exact receipt thread without substituting another conversation (missing: %s)", async (missing) => {
@@ -287,7 +288,7 @@ describe("mounted Partner conversation", () => {
     const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
     if (missing) expect(dialog.querySelector(".partner-private-thread [role='alert']")?.textContent).toContain("Receipt thread is unavailable.");
     else expect(dialog.querySelectorAll(".partner-private-list button")[1]?.classList.contains("is-selected")).toBe(true);
-    expect(view.app.markPartnerRead).not.toHaveBeenCalled();
+    expect(view.app.recordViewedPartnerReply).not.toHaveBeenCalled();
   });
 
   it("expands an outbound receipt in the canonical timeline and opens only the verified thread", async () => {
@@ -374,7 +375,7 @@ function controller(overrides: Partial<AppController> = {}): AppController {
       retry: vi.fn(async () => create(RetryPartnerHomeMoveResponseSchema)) }),
     listPartners: vi.fn(async () => ({ partners: [partner()], directory: { revision: 1n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1, templates: [] } })),
     listPartnerSessions: vi.fn(async () => [{ partnerId: "partner", sessionId: "session", role: "canonical", available: true, deleted: false, profileVersion: 1n }]),
-    getPartner: vi.fn(async () => partner()), markPartnerRead: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 91n })),
+    getPartner: vi.fn(async () => partner()), recordViewedPartnerReply: vi.fn(async () => ({ ...partner().activity, readThroughCursor: 91n })),
     listPartnerSessionTasks: vi.fn(async () => []), ...overrides
   } as unknown as AppController;
 }

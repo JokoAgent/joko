@@ -342,6 +342,23 @@ describe("Partner gateway", () => {
     gateway.disconnect();
   });
 
+  it("retains the original canonical Partner reply on RPC failure without sending a second request", async () => {
+    const requests: Array<{ method: string; input: unknown }> = [];
+    const gateway = connectedGateway(partnerTransport(method => {
+      if (method === "acknowledgePartnerReply") throw new ConnectError("Cannot confirm", Code.Unimplemented);
+      return partnerResponse(method);
+    }, requests));
+    await gateway.connect();
+    requests.length = 0;
+    const storage = mountReadStorage();
+    const row = { partnerId: "partner-one", canonicalSessionId: "session-one", expectedRuntimeGeneration: "3", throughCursor: "12" };
+    try {
+      await expect(gateway.recordViewedPartnerReply(row, new AbortController().signal)).rejects.toMatchObject({ code: Code.Unimplemented });
+      expect(requests.map(call => call.method)).toEqual(["acknowledgePartnerReply"]);
+      expect([...storage.values()].map(text => JSON.parse(text))).toEqual([[row]]);
+    } finally { vi.unstubAllGlobals(); gateway.disconnect(); }
+  });
+
   it("uses every generated Partner RPC and preserves revisions, inheritance, and model axes", async () => {
     const requests: Array<{ readonly method: string; readonly input: any; readonly signal?: AbortSignal }> = [];
     const transport = partnerTransport((method) => partnerResponse(method), requests);
@@ -384,9 +401,16 @@ describe("Partner gateway", () => {
     await expect(gateway.listPartnerSessions("partner-one", signal)).resolves.toEqual([
       expect.objectContaining({ sessionId: "session-one", role: "canonical", readOnly: false })
     ]);
-    await expect(gateway.markPartnerRead("partner-one", 12n, signal)).resolves.toMatchObject({
-      readThroughCursor: 12n,
-      unreadReplyCount: 0
+    const storage = mountReadStorage();
+    try {
+      await expect(gateway.recordViewedPartnerReply({ partnerId: "partner-one", canonicalSessionId: "session-one",
+        expectedRuntimeGeneration: "3", throughCursor: "12" }, signal)).resolves.toMatchObject({
+        readThroughCursor: 12n, unreadReplyCount: 0
+      });
+      expect([...storage.values()]).toEqual(["[]"]);
+    } finally { vi.unstubAllGlobals(); }
+    expect(requests.find(entry => entry.method === "acknowledgePartnerReply")?.input).toMatchObject({
+      partnerId: "partner-one", canonicalSessionId: "session-one", expectedRuntimeGeneration: 3n, throughCursor: 12n
     });
     await expect(gateway.listPartnerPrivateThreads("partner-one", signal)).resolves.toEqual([
       expect.objectContaining({ id: "thread-one", status: "closed", closeReason: "messageLimit" })
@@ -408,7 +432,7 @@ describe("Partner gateway", () => {
     const methods = [
       "getPartnerDirectory", "listPartners", "getPartner", "createPartner", "getPartnerCreation", "retirePartnerCreation", "updatePartner",
       "setPartnerLifecycle", "retryPartnerInitialization", "updatePartnerDefaults",
-      "listPartnerSessions", "markPartnerRead", "listPartnerPrivateThreads", "getPartnerPrivateThread",
+      "listPartnerSessions", "acknowledgePartnerReply", "listPartnerPrivateThreads", "getPartnerPrivateThread",
       "markPartnerPrivateThreadRead", "listPartnerDelegations", "getPartnerDelegation", "cancelPartnerDelegation"
     ];
     expect(requests.filter((entry) => methods.includes(entry.method)).map((entry) => entry.method)).toEqual(methods);
@@ -532,6 +556,16 @@ describe("Partner gateway", () => {
   });
 });
 
+function mountReadStorage() {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("window", {
+    localStorage: { getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value) },
+    navigator: { locks: { request: (_key: string, run: () => Promise<void>) => run() } }
+  });
+  return storage;
+}
+
 function connectedGateway(transport: Transport) {
   return createOrchestratorGateway(
     { id: "profile", deviceId: "device", name: "Node", origin: "https://service.example", serverId: "node" },
@@ -562,7 +596,7 @@ function partnerResponse(method: string): object {
   if (method === "retirePartnerCreation") return { retired: false, partner: profile(), directory: directory() };
   if (method === "updatePartnerDefaults") return { directory: directory(), affectedPartners: [profile()] };
   if (method === "listPartnerSessions") return { sessions: [partnerSession()] };
-  if (method === "markPartnerRead") return { activity: activity(12n, 0n) };
+  if (method === "acknowledgePartnerReply") return { activity: activity(12n, 0n) };
   if (method === "listPartnerPrivateThreads") return { threads: [privateThread()] };
   if (method === "getPartnerPrivateThread") {
     return { thread: privateThread(), messages: [privateMessage()], readState: privateReadState() };

@@ -1,7 +1,7 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import { createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
-import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
+import { isViewedPartnerReply, type ViewedPartnerPrivateThread, type ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
 import { readProjectArtwork, type ProjectArtworkPreview, type ListProjectDirectoriesResponse, type ListReviewedSshProjectDirectoriesResponse } from "@joko/contracts";
@@ -397,9 +397,7 @@ export interface MobileNetwork {
   retirePartnerCreation?(credential: PairedCredential, requestId: string, signal?: AbortSignal): Promise<MobilePartnerCreationResult>;
   retryPartnerInitialization?(credential: PairedCredential, partnerId: string, expectedRevision: bigint,
     signal?: AbortSignal): Promise<MobilePartnerDirectoryProfile>;
-  markPartnerRead?(credential: PairedCredential, partnerId: string, throughCursor: bigint,
-    signal?: AbortSignal): Promise<MobilePartnerActivity>;
-  acknowledgePartnerReply?(credential: PairedCredential, row: ViewedPartnerReply, signal: AbortSignal): Promise<MobilePartnerActivity>;
+  acknowledgePartnerReply(credential: PairedCredential, row: ViewedPartnerReply, signal: AbortSignal): Promise<MobilePartnerActivity>;
   listPartnerSessions(credential: PairedCredential, partnerId: string, signal?: AbortSignal): Promise<ListPartnerSessionsResponse>;
   listPartnerTaskOutputs?(credential: PairedCredential, partnerId: string, signal?: AbortSignal): Promise<import("./mobile-partner-task-outputs").MobilePartnerTaskOutputs>;
   controlPartnerSessionTask?(credential: PairedCredential, requestId: string, partnerId: string, partnerRevision: bigint, task: PartnerSessionTaskView,
@@ -2546,15 +2544,10 @@ export const mobileNetwork: MobileNetwork = {
       .listPartners({}, options(signal));
     return projectMobilePartnerCatalog(response);
   },
-  async markPartnerRead(credential, partnerId, throughCursor, signal) {
-    if (!validMobilePartnerId(partnerId) || throughCursor < 0n) {
-      throw new Error("A valid Partner and read cursor are required.");
-    }
-    const response = await createClient(PartnerService, credentialTransport(credential))
-      .markPartnerRead({ partnerId, throughCursor: { value: throughCursor } }, options(signal));
-    return projectMobilePartnerReadResponse(partnerId, throughCursor, response);
-  },
   async acknowledgePartnerReply(credential, row, signal) {
+    if (!isViewedPartnerReply(row) || !validMobilePartnerId(row.partnerId)) {
+      throw new Error("A valid Partner, original task, generation and reply cursor are required.");
+    }
     const throughCursor = BigInt(row.throughCursor);
     const response = await createClient(PartnerService, credentialTransport(credential)).acknowledgePartnerReply({
       partnerId: row.partnerId, canonicalSessionId: row.canonicalSessionId,

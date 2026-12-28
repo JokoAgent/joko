@@ -1431,10 +1431,14 @@ describe("PartnerService", () => {
     expect(beforeRead.partner?.activity?.unreadReplyCount).toBe(1n);
     expect(beforeRead.partner?.activity?.latestReplyPreview).toBe(fixture.manager.activity(second.id).latestReplyPreview);
     expect(beforeRead.partner?.activity?.latestReplyPreview).not.toContain("Please inspect the recovery boundary.");
-    const marked = await service.markPartnerRead(create(contract.MarkPartnerReadRequestSchema, {
-      partnerId: second.id,
-      throughCursor: beforeRead.partner!.activity!.latestReplyCursor
-    }), context());
+    const canonicalSessionId = second.canonicalSessionId!;
+    const seen = { partnerId: second.id, canonicalSessionId,
+      expectedRuntimeGeneration: BigInt(fixture.operationalStore.getSession(canonicalSessionId).descriptor.binding.generation),
+      throughCursor: beforeRead.partner!.activity!.latestReplyCursor!.value };
+    expect(() => service.acknowledgePartnerReply(create(contract.AcknowledgePartnerReplyRequestSchema,
+      { ...seen, canonicalSessionId: first.canonicalSessionId! }), context())).toThrow(expect.objectContaining({ code: Code.FailedPrecondition }));
+    expect(fixture.manager.activity(second.id).unreadReplyCount).toBe(1);
+    const marked = await service.acknowledgePartnerReply(create(contract.AcknowledgePartnerReplyRequestSchema, seen), context());
     expect(marked.activity?.unreadReplyCount).toBe(0n);
 
     const delegation = await fixture.manager.startDelegation({

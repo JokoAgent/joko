@@ -681,7 +681,7 @@ describe("PartnersPage", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); }); expect(list).toHaveBeenCalledTimes(3);
     await act(async () => { button(view.host, "common.retry").click(); await settle(); });
     expect(list).toHaveBeenCalledTimes(4); expect(view.host.textContent).toContain("partnerWorking.reading-file");
-    expect(view.app.markPartnerRead).not.toHaveBeenCalled();
+    expect(view.app.recordViewedPartnerReply).not.toHaveBeenCalled();
     const { workingStatus: _working, ...doneActivity } = latest.activity;
     list.mockResolvedValue({ partners: [{ ...latest, activity: doneActivity }], directory: directory() });
     await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
@@ -989,7 +989,7 @@ describe("PartnersPage", () => {
     expect(host.textContent).not.toContain("Old owner");
   });
 
-  it("advances the durable unread cursor before opening the canonical task", async () => {
+  it("keeps the canonical reply unread when opening the task from the roster", async () => {
     const current = partner({
       activity: {
         partnerId: "partner-one",
@@ -1002,22 +1002,11 @@ describe("PartnersPage", () => {
         readUpdatedAt: 4_000
       }
     });
-    const markPartnerRead = vi.fn(async () => ({
-      ...current.activity,
-      unreadReplyCount: 0,
-      readThroughCursor: 9n,
-      readUpdatedAt: 10_000
-    }));
-    const view = await mount({
-      partners: [current],
-      controllerOverrides: { markPartnerRead }
-    });
-
+    const view = await mount({ partners: [current] });
     await act(async () => { button(view.host, "partners.openTask").click(); await settle(); });
-
-    expect(markPartnerRead).toHaveBeenCalledWith(current.id, 9n);
     expect(view.navigate).toHaveBeenCalledWith({ kind: "session", sessionId: "session-one" });
-    expect(view.host.textContent).not.toContain("partners.unreadReplies");
+    expect(view.app.recordViewedPartnerReply).not.toHaveBeenCalled();
+    expect(view.host.textContent).toContain("partners.unreadReplies");
   });
 
   it("refreshes the selected private thread body together with its activity count", async () => {
@@ -1266,7 +1255,7 @@ function controller(overrides: Record<string, unknown> = {}, owner = "owner-one"
     retryPartnerInitialization: vi.fn(),
     updatePartnerDefaults: vi.fn(),
     listPartnerSessions: vi.fn(async () => []),
-    markPartnerRead: vi.fn(async () => partner().activity),
+    recordViewedPartnerReply: vi.fn(async () => partner().activity),
     listPartnerPrivateThreads: vi.fn(async () => []),
     getPartnerPrivateThread: vi.fn(async () => ({ thread: privateThread(), messages: [] })),
     markPartnerPrivateThreadRead: vi.fn(async () => ({ threadId: "thread-one", partnerId: "partner-one", throughSequence: 0, updatedAt: 0 })),

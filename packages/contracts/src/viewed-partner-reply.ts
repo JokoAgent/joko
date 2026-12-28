@@ -18,7 +18,7 @@ const positive = (value: unknown) => typeof value === "string" && /^[1-9]\d{0,15
   && BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
 const binding = (row: ViewedPartnerReply) => JSON.stringify([row.partnerId, row.canonicalSessionId, row.expectedRuntimeGeneration]);
 
-function valid(value: unknown): value is ViewedPartnerReply {
+export function isViewedPartnerReply(value: unknown): value is ViewedPartnerReply {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Partial<ViewedPartnerReply>;
   return Object.keys(row).sort().join(",") === "canonicalSessionId,expectedRuntimeGeneration,partnerId,throughCursor"
@@ -37,13 +37,13 @@ export class ViewedPartnerReplyJournal {
     if (!raw) return [];
     if (raw.length > 500_000) throw new Error("The saved Partner read records are too large.");
     const rows: unknown = JSON.parse(raw);
-    if (!Array.isArray(rows) || rows.length > maximumEntries || !rows.every(valid)
+    if (!Array.isArray(rows) || rows.length > maximumEntries || !rows.every(isViewedPartnerReply)
       || new Set(rows.map(binding)).size !== rows.length) throw new Error("The saved Partner read records are invalid.");
     return rows;
   }
 
   async queue(row: ViewedPartnerReply): Promise<void> {
-    if (!valid(row)) throw new Error("The original viewed Partner reply is invalid.");
+    if (!isViewedPartnerReply(row)) throw new Error("The original viewed Partner reply is invalid.");
     await this.lock(this.key, async () => {
       const rows = await this.list(), key = binding(row);
       const previous = rows.find(candidate => binding(candidate) === key);

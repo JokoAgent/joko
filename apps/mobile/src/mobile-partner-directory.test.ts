@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   ListPartnerSessionsResponseSchema,
   ListPartnersResponseSchema,
-  MarkPartnerReadResponseSchema,
+  AcknowledgePartnerReplyResponseSchema,
   PartnerInitializationState,
   PartnerInvitationStage,
   PartnerLifecycle,
@@ -102,7 +102,7 @@ describe("mobile Partner directory projection", () => {
     expect(assertMobilePartnerDirectorySession(projected.partners[0]!, sessions)).toBe("session-ada");
     sessions.sessions[0]!.profileVersion = 1n;
     expect(assertMobilePartnerDirectorySession(projected.partners[0]!, sessions)).toBe("session-ada");
-    expect(projectMobilePartnerReadResponse("ada", 5n, create(MarkPartnerReadResponseSchema, {
+    expect(projectMobilePartnerReadResponse("ada", 5n, create(AcknowledgePartnerReplyResponseSchema, {
       activity: {
         partnerId: "ada", unreadReplyCount: 0n, latestReplyCursor: { value: 5n }, latestReplyAt: at(29n),
         artifactCount: 2n, activeDelegationCount: 1n, readThroughCursor: { value: 5n }, readUpdatedAt: at(31n)
@@ -141,7 +141,7 @@ describe("mobile Partner directory projection", () => {
         sessionId: "session-ada", partnerId: "ada", role: PartnerSessionRole.CANONICAL,
         profileVersion: 4n, displayName: "Ada", available: true, createdAt: at(10n)
       }] }))).toThrow(/no longer available/u);
-    expect(() => projectMobilePartnerReadResponse("ada", 5n, create(MarkPartnerReadResponseSchema, {
+    expect(() => projectMobilePartnerReadResponse("ada", 5n, create(AcknowledgePartnerReplyResponseSchema, {
       activity: {
         partnerId: "ada", unreadReplyCount: 1n, latestReplyCursor: { value: 5n }, latestReplyAt: at(29n),
         artifactCount: 2n, activeDelegationCount: 1n, readThroughCursor: { value: 4n }, readUpdatedAt: at(31n)

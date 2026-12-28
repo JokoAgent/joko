@@ -652,15 +652,7 @@ message ControlPartnerSessionTaskRequest {
 }
 message ControlPartnerSessionTaskResponse { PartnerSessionTask task = 1; }
 
-message MarkPartnerReadRequest {
-  string partner_id = 1;
-  Revision through_cursor = 2;
-}
-
-message MarkPartnerReadResponse {
-  PartnerActivity activity = 1;
-}
-
+// A read is tied to a completed public reply in the original canonical session.
 message AcknowledgePartnerReplyRequest {
   string partner_id = 1;
   string canonical_session_id = 2;

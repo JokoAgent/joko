@@ -2323,38 +2323,17 @@ export class MobileClient {
       }
       const generation = visibleSession.nativeBinding?.runtimeGeneration;
       const context = this.#pairedViewContext(credential, this.#epoch);
-      const acknowledge = this.network.acknowledgePartnerReply;
-      if (context && generation && acknowledge && this.storage.viewedPartnerReplies) {
-        const row: ViewedPartnerReply = { partnerId: partner.partnerId, canonicalSessionId: sessionId,
-          expectedRuntimeGeneration: generation.toString(), throughCursor: reply.cursor.toString() };
-        const journal = this.storage.viewedPartnerReplies(context.profile, context.current);
-        await this.storage.viewedPartnerReplies(context.profile, () => context.current() && stillVisible()).queue(row);
-        requireVisible();
-        try {
-          const activity = await acknowledge(credential, row, signal);
-          if (activity.partnerId !== row.partnerId || activity.readThroughCursor < reply.cursor) {
-            throw new Error("The Partner read acknowledgement is invalid.");
-          }
-          if (context.current()) await journal.remove(row);
-          requireCurrent(signal);
-          return activity;
-        } catch (error) {
-          if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
-          if (context.current()) await journal.remove(row);
-        }
-      }
-      const current = await resolve(signal);
+      if (!context || !generation) throw new Error("The original Partner read owner is unavailable.");
+      const row: ViewedPartnerReply = { partnerId: partner.partnerId, canonicalSessionId: sessionId,
+        expectedRuntimeGeneration: generation.toString(), throughCursor: reply.cursor.toString() };
+      await this.storage.viewedPartnerReplies(context.profile, () => context.current() && stillVisible()).queue(row);
       requireVisible();
-      if (!current || mobilePartnerDirectoryIdentity(current) !== mobilePartnerDirectoryIdentity(partner)) {
-        throw new Error("The Partner profile changed before read acknowledgement.");
-      }
-      if (reply.cursor <= current.activity.readThroughCursor) return current.activity;
-      if (!this.network.markPartnerRead) throw new Error("Partner read acknowledgement is unavailable.");
-      const activity = await this.network.markPartnerRead(credential, partner.partnerId, reply.cursor, signal);
-      requireCurrent(signal);
-      if (activity.partnerId !== partner.partnerId || activity.readThroughCursor < reply.cursor) {
+      const activity = await this.network.acknowledgePartnerReply(credential, row, signal);
+      if (activity.partnerId !== row.partnerId || activity.readThroughCursor < reply.cursor) {
         throw new Error("The Partner read acknowledgement is invalid.");
       }
+      if (context.current()) await this.storage.viewedPartnerReplies(context.profile, context.current).remove(row);
+      requireCurrent(signal);
       return activity;
     } };
   }
@@ -9009,15 +8988,14 @@ export class MobileClient {
 
   async #replayViewedPartnerReplies(credential: PairedCredential, epoch: number): Promise<void> {
     const context = this.#pairedViewContext(credential, epoch);
-    const acknowledge = this.ownerNetwork.acknowledgePartnerReply;
-    if (!context || !acknowledge || !this.storage.viewedPartnerReplies || this.#viewedPartnerReplyFlights.has(epoch)) return;
+    if (!context || this.#viewedPartnerReplyFlights.has(epoch)) return;
     this.#viewedPartnerReplyFlights.add(epoch);
     const { profile, signal, current } = context;
     const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
     try {
       await replayViewedPartnerReplies({ journal: this.storage.viewedPartnerReplies(profile, current),
         current: () => current() && !request.aborted,
-        acknowledge: row => acknowledge(credential, row, request) });
+        acknowledge: row => this.ownerNetwork.acknowledgePartnerReply(credential, row, request) });
     } catch { /* Recheck the retained read on the next authenticated connection. */ }
     finally { this.#viewedPartnerReplyFlights.delete(epoch); }
   }

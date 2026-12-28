@@ -1210,9 +1210,9 @@ export interface PiReleaseApi {
 }
 
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-  "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
+  "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
-    "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
+    "getProjectDirectoryReview" | "listReviewedSshProjectDirectories" | "getProjectArtwork" | "getProjectArchivePreview" | "archiveProjectKeepingFiles">>, Required<AppDefaultModelUiPort> {
   readExtensionAppearanceResource(surfaceId: string, field: string, reference: string, signal: AbortSignal):
     Promise<{ bytes: ArrayBuffer; sha256: string; mediaType: string }>;
   piReleaseApi?(): PiReleaseApi;
@@ -11974,41 +11974,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.refresh(); scope.signal.throwIfAborted(); return topic;
   }
 
-  async markPartnerRead(
-    partnerId: string,
-    throughCursor: bigint,
-    signal?: AbortSignal
-  ): Promise<PartnerActivityView> {
-    const scope = this.captureActionScope(signal);
-    const response = await createClient(PartnerService, scope.transport).markPartnerRead({
-      partnerId,
-      throughCursor: { value: throughCursor }
-    }, { signal: scope.signal });
-    scope.signal.throwIfAborted();
-    const activity = mapPartnerActivity(response.activity);
-    if (activity.partnerId !== partnerId || activity.readThroughCursor < throughCursor) {
-      throw new GatewayError("Orchestrator returned activity owned by another Partner.");
-    }
-    return activity;
-  }
-
-  async recordViewedPartnerReply(row: ViewedPartnerReply, signal: AbortSignal): Promise<PartnerActivityView> {
+  async recordViewedPartnerReply(row: ViewedPartnerReply, signal?: AbortSignal): Promise<PartnerActivityView> {
     const scope = this.captureActionScope(signal);
     const saved = this.pairedViewStorage(), viewing = this.pairedViewStorage(scope.signal);
     if (!saved || !viewing) throw new GatewayError("An original paired connection is required to save the Partner reply.");
     const journal = new ViewedPartnerReplyJournal(saved.storage, saved.identity, saved.lock);
     await new ViewedPartnerReplyJournal(viewing.storage, viewing.identity, viewing.lock).queue(row);
     scope.signal.throwIfAborted();
-    try {
-      const state = await this.acknowledgePartnerReply(scope.transport, row, scope.signal);
-      await journal.remove(row);
-      return state;
-    } catch (error) {
-      if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
-      await journal.remove(row);
-      scope.signal.throwIfAborted();
-      return this.markPartnerRead(row.partnerId, BigInt(row.throughCursor), scope.signal);
-    }
+    const state = await this.acknowledgePartnerReply(scope.transport, row, scope.signal);
+    await journal.remove(row);
+    return state;
   }
 
   private async acknowledgePartnerReply(transport: Transport, row: ViewedPartnerReply, signal: AbortSignal): Promise<PartnerActivityView> {

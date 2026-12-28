@@ -1,5 +1,5 @@
 import { clone, create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { TaskModelGroupSwitchSchema } from "@joko/contracts";
+import { TaskModelGroupSwitchSchema, ViewedPartnerReplyJournal } from "@joko/contracts";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -954,7 +954,12 @@ function memoryStorage(saved?: PairedCredential | readonly PairedCredential[], a
   let automaticProfileId = typeof automatic === "string" ? automatic : automatic ? initial[0]?.profileId : undefined;
   let pending: PendingOperation[] = [];
   const selections = new Map(initial.map((item) => [item.profileId, "session"]));
+  const replyDriver = memoryOfflineCache().driver;
   const storage: MobileStorage = {
+    viewedPartnerReplies: (owner, current) => new ViewedPartnerReplyJournal(replyDriver, [owner.profileId, owner.serverId], async (_key, update) => {
+      if (!current()) throw new Error("Partner read owner changed.");
+      await update();
+    }),
     rememberJoinedDraft: vi.fn(async (_owner, _joinId, assertCurrent) => { assertCurrent(); }),
     loadConnectionIndex: vi.fn(async () => ({ profiles: [...profiles], ...(automaticProfileId ? { automaticProfileId } : {}) })),
     loadCredential: vi.fn(async (profileId) => keys.get(profileId)),
@@ -1024,6 +1029,7 @@ function fakeNetwork(): MobileNetwork {
     readOwner: vi.fn(async () => ({ connection, device, snapshot })),
     listPartners: vi.fn(async () => []),
     listPartnerSessions: vi.fn(async () => create(ListPartnerSessionsResponseSchema, { sessions: [] })),
+    acknowledgePartnerReply: vi.fn(async () => { throw new Error("Unexpected Partner read."); }),
     listExtensions: vi.fn(async () => ({ revision: 1n, recoveredFromCorruption: false, extensions: [] })),
     getExtension: vi.fn(async () => { throw new Error("No Extension fixture was configured."); }),
     getExtensionForRuntime: vi.fn(async () => { throw new Error("No runtime-scoped Extension fixture was configured."); }),
@@ -5686,7 +5692,7 @@ describe("mobile Partner private authority", () => {
       partnerId: current.partnerId, sessionId: "session", role: PartnerSessionRole.CANONICAL,
       profileVersion: 1n, available: true, displayName: "Ada task", createdAt: { seconds: 1n }
     }] }));
-    network.markPartnerRead = vi.fn();
+    network.acknowledgePartnerReply = vi.fn();
     const app = client(network, memoryStorage(credential).storage); await app.start();
     const active = app.partnerInitializationTransport()!;
     expect(await active.load(current.partnerId, new AbortController().signal)).toEqual(initializationFailed);
@@ -5696,7 +5702,7 @@ describe("mobile Partner private authority", () => {
     expect(confirmed.profileVersion).toBe(initializationFailed.profileVersion);
     await expect(active.open(confirmed, new AbortController().signal)).resolves.toMatchObject({ sessionId: "session" });
     expect(app.state.selectedId).toBe("session"); expect(app.state.owner?.sessions).toHaveLength(1);
-    expect(network.markPartnerRead).not.toHaveBeenCalled(); expect(app.state.pending).toHaveLength(0);
+    expect(network.acknowledgePartnerReply).not.toHaveBeenCalled(); expect(app.state.pending).toHaveLength(0);
   });
 
   it("rejects changed initialization snapshots before dispatch and treats mismatched or lost retry results as unconfirmed", async () => {
@@ -6382,22 +6388,22 @@ describe("mobile Partner private authority", () => {
     };
     const catalog = { directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0,
       updatedAt: 2_000 }, partners: [partner] };
-    const listCatalog = network.listPartnerCatalog = vi.fn(async () => catalog);
+    network.listPartnerCatalog = vi.fn(async () => catalog);
     network.listPartnerSessions = vi.fn(async () => create(ListPartnerSessionsResponseSchema, {
       sessions: [{ partnerId: "partner-a", sessionId: "session", role: PartnerSessionRole.CANONICAL,
         profileVersion: 3n, displayName: "A task", available: true, readOnly: false, deleted: false,
         archived: false, createdAt: { seconds: 1n } }]
     }));
-    const markLegacy = network.markPartnerRead = vi.fn(async () => ({ ...partner.activity, unreadReplyCount: 0,
+    const mark = network.acknowledgePartnerReply = vi.fn<MobileNetwork["acknowledgePartnerReply"]>(async () => ({ ...partner.activity, unreadReplyCount: 0,
       readThroughCursor: 4n }));
     const completedReply = clone(EventSchema, messageEvent);
     completedReply.cursor!.sequence = 4n;
     network.readSession = vi.fn(async () => create(SnapshotSchema, { ...snapshot, timeline: [completedReply] }));
-    return { network, partner, catalog, completedReply, listCatalog, markLegacy };
+    return { network, partner, catalog, completedReply, mark };
   }
 
   it("opens a roster Partner only after exact profile and canonical Session revalidation", async () => {
-    const { network, partner, catalog, completedReply, listCatalog, markLegacy } = canonicalPartnerReadNetwork();
+    const { network, partner, catalog, completedReply, mark } = canonicalPartnerReadNetwork();
     const app = client(network, memoryStorage(credential).storage);
     await app.start();
 
@@ -6408,38 +6414,43 @@ describe("mobile Partner private authority", () => {
     });
     expect(app.state.selectedId).toBe("session");
     expect(network.listPartnerSessions).toHaveBeenCalledTimes(2);
-    expect(network.markPartnerRead).not.toHaveBeenCalled();
+    expect(network.acknowledgePartnerReply).not.toHaveBeenCalled();
     const conversation = app.partnerConversationTransport()!;
     expect(await conversation.resolve(new AbortController().signal)).toEqual(partner);
     const reply = { eventId: completedReply.eventId, messageId: "message-1", cursor: 4n };
     await expect(conversation.acknowledge(partner, reply, new AbortController().signal, () => false))
       .rejects.toThrow(/no longer visible/u);
-    expect(network.markPartnerRead).not.toHaveBeenCalled();
+    expect(network.acknowledgePartnerReply).not.toHaveBeenCalled();
     await expect(conversation.acknowledge(partner, { ...reply, cursor: 5n }, new AbortController().signal, () => true))
       .rejects.toThrow(/current completed public/u);
-    expect(network.markPartnerRead).not.toHaveBeenCalled();
+    expect(network.acknowledgePartnerReply).not.toHaveBeenCalled();
     await expect(conversation.acknowledge(partner, reply, new AbortController().signal, () => true))
       .resolves.toMatchObject({ readThroughCursor: 4n });
-    expect(network.markPartnerRead).toHaveBeenCalledWith(credential, "partner-a", 4n, expect.any(AbortSignal));
-    markLegacy.mockClear();
-    let finish!: (value: typeof catalog) => void;
-    listCatalog.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    expect(mark).toHaveBeenCalledExactlyOnceWith(credential, {
+      partnerId: "partner-a", canonicalSessionId: "session", throughCursor: "4",
+      expectedRuntimeGeneration: snapshot.sessions[0]!.nativeBinding!.runtimeGeneration.toString()
+    }, expect.any(AbortSignal));
+    let finish!: () => void;
+    mark.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...partner.activity, readThroughCursor: 4n });
+    }));
     const late = conversation.acknowledge(partner, reply, new AbortController().signal, () => true);
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
     app.setForeground(false);
-    finish(catalog);
+    finish();
     await expect(late).rejects.toThrow(/owner changed/u);
-    expect(network.markPartnerRead).not.toHaveBeenCalled();
+    expect(mark).toHaveBeenCalledTimes(2);
   });
 
-  it("cold-recovers the same visible canonical Partner reply on its original pairing", async () => {
+  it.each([Code.Unavailable, Code.Unimplemented])("cold-recovers the same visible canonical Partner reply on its original pairing (%s)", async code => {
     const { network, partner, completedReply } = canonicalPartnerReadNetwork();
     const plain = memoryOfflineCache().driver;
     const secure = { ...memoryOfflineCache().driver, isAvailable: async () => true };
     const storage = createMobileStorage(plain, secure);
     await storage.saveConnection(credential);
     await storage.saveAutomaticProfile(credential.profileId);
-    const mark = network.acknowledgePartnerReply = vi.fn<NonNullable<MobileNetwork["acknowledgePartnerReply"]>>()
-      .mockRejectedValueOnce(new ConnectError("The original Partner read response was lost", Code.Unavailable))
+    const mark = network.acknowledgePartnerReply = vi.fn<MobileNetwork["acknowledgePartnerReply"]>()
+      .mockRejectedValueOnce(new ConnectError("The original Partner read response was lost", code))
       .mockResolvedValue({ ...partner.activity, latestReplyCursor: 7n, unreadReplyCount: 1, readThroughCursor: 4n });
     const first = client(network, storage), signal = new AbortController().signal;
     await first.start();
@@ -6453,21 +6464,20 @@ describe("mobile Partner private authority", () => {
     const original = { partnerId: partner.partnerId, canonicalSessionId: "session",
       expectedRuntimeGeneration: snapshot.sessions[0]!.nativeBinding!.runtimeGeneration.toString(), throughCursor: "4" };
     const owner = profileFromCredential(credential);
-    expect(await storage.viewedPartnerReplies!(owner, () => true).list()).toEqual([original]);
+    expect(await storage.viewedPartnerReplies(owner, () => true).list()).toEqual([original]);
     first.dispose();
     await storage.saveSelection(credential.profileId, undefined);
 
     const reopenedStorage = createMobileStorage(plain, secure), reopened = client(network, reopenedStorage);
     await reopened.start();
     await reopened.reconcile();
-    await vi.waitFor(async () => expect(await reopenedStorage.viewedPartnerReplies!(owner, () => true).list()).toEqual([]));
+    await vi.waitFor(async () => expect(await reopenedStorage.viewedPartnerReplies(owner, () => true).list()).toEqual([]));
     expect(reopened.state.selectedId).toBeUndefined();
     expect(mark).toHaveBeenCalledTimes(2);
     for (const [source, row] of mark.mock.calls) {
       expect(source.connectionId).toBe(credential.connectionId);
       expect(row).toEqual(original);
     }
-    expect(network.markPartnerRead).not.toHaveBeenCalled();
   });
 
   it("refuses a roster profile that changed before selection", async () => {

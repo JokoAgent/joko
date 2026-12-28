@@ -47,7 +47,7 @@ import {
   BeginPairingRequestSchema, BeginPairingResponseSchema,
   IssueIrohRelayInvitationRequestSchema, IssueIrohRelayInvitationResponseSchema,
   CompletePairingRequestSchema, CompletePairingResponseSchema,
-  ListPartnersRequestSchema, ListPartnersResponseSchema, MarkPartnerReadRequestSchema, MarkPartnerReadResponseSchema,
+  ListPartnersRequestSchema, ListPartnersResponseSchema, AcknowledgePartnerReplyRequestSchema, AcknowledgePartnerReplyResponseSchema,
   GetPartnerDirectoryResponseSchema, UpdatePartnerRequestSchema, UpdatePartnerResponseSchema,
   RetryPartnerInitializationRequestSchema, RetryPartnerInitializationResponseSchema,
   ReadPartnerAvatarRequestSchema, ReadPartnerAvatarResponseSchema,
@@ -1009,18 +1009,24 @@ describe("mobile Partner catalog network", () => {
           directory: { revision: { value: 1n }, updatedAt: { seconds: 1n } }
         })), { headers });
       }
-      expect(path).toBe("/joko.v1.PartnerService/MarkPartnerRead");
-      expect(fromBinary(MarkPartnerReadRequestSchema, body)).toMatchObject({ partnerId: "ada", throughCursor: { value: 5n } });
-      return new Response(toBinary(MarkPartnerReadResponseSchema, create(MarkPartnerReadResponseSchema, {
+      expect(path).toBe("/joko.v1.PartnerService/AcknowledgePartnerReply");
+      expect(fromBinary(AcknowledgePartnerReplyRequestSchema, body)).toMatchObject({
+        partnerId: "ada", canonicalSessionId: "session", expectedRuntimeGeneration: 3n, throughCursor: 5n
+      });
+      return new Response(toBinary(AcknowledgePartnerReplyResponseSchema, create(AcknowledgePartnerReplyResponseSchema, {
         activity: { partnerId: wrongOwner ? "bea" : "ada", readThroughCursor: { value: 5n }, readUpdatedAt: { seconds: 2n } }
       })), { headers });
     });
     try {
       await expect(mobileNetwork.listPartnerCatalog!(credential)).resolves.toMatchObject({ partners: [], directory: { revision: 1n } });
-      await expect(mobileNetwork.markPartnerRead!(credential, "ada", 5n)).resolves.toMatchObject({ readThroughCursor: 5n });
+      const row = { partnerId: "ada", canonicalSessionId: "session", expectedRuntimeGeneration: "3", throughCursor: "5" };
+      const signal = new AbortController().signal;
+      await expect(mobileNetwork.acknowledgePartnerReply(credential, row, signal)).resolves.toMatchObject({ readThroughCursor: 5n });
       wrongOwner = true;
-      await expect(mobileNetwork.markPartnerRead!(credential, "ada", 5n)).rejects.toThrow(/mismatched/u);
-      await expect(mobileNetwork.markPartnerRead!(credential, "ada", -1n)).rejects.toThrow(/valid Partner/u);
+      await expect(mobileNetwork.acknowledgePartnerReply(credential, row, signal)).rejects.toThrow(/mismatched/u);
+      for (const invalid of [{ throughCursor: "-1" }, { expectedRuntimeGeneration: "0" }, { canonicalSessionId: "" }]) {
+        await expect(mobileNetwork.acknowledgePartnerReply(credential, { ...row, ...invalid }, signal)).rejects.toThrow(/valid Partner/u);
+      }
       expect(fetcher).toHaveBeenCalledTimes(3);
     } finally { fetcher.mockRestore(); }
   });
