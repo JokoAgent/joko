@@ -9,10 +9,16 @@ import { PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
 
 export type WorkerDestination = Pick<Extract<PairedWorkerActionView, { kind: "open" }>, "device" | "serverId" | "project" | "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "workingDirectory" | "partner">;
-export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode, controller }: {
+export function pairedWorkerPermission(project: WorkerDestination["project"], preference: PermissionMode | undefined) {
+  return (preference === "auto" || preference === "bypassPermissions") && project.permissionModes?.includes(preference)
+    ? preference : "ask";
+}
+
+export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode, savedPermissionMode, controller }: {
   goal: CollaborationGoalView | import("../model.js").CollaborationDraftLeadView; load: NonNullable<OperationApi["listCollaborationExecutionTargets"]>; t: Translator;
   choose?: (value: WorkerDestination | null | undefined) => void;
   defaultPermissionMode?: PermissionMode;
+  savedPermissionMode?: PermissionMode;
   controller?: AppController;
 }) {
   const [devices, setDevices] = useState<readonly DevicePeerView[]>();
@@ -20,6 +26,7 @@ export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPe
   const [projectId, setProjectId] = useState(""), [destination, setDestination] = useState<WorkerDestination>();
   const modelKey = destination ? JSON.stringify([destination.providerId, destination.modelId]) : "";
   const model = destination?.project.models.find(item => item.providerId === destination.providerId && item.modelId === destination.modelId);
+  const preferred = destination && pairedWorkerPermission(destination.project, defaultPermissionMode);
   const [catalog, setCatalog] = useState<CollaborationExecutionView["catalog"]>();
   const [error, setError] = useState(false), [busy, setBusy] = useState(false);
   const flight = useRef<AbortController | undefined>(undefined);
@@ -72,12 +79,9 @@ export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPe
         const key = event.currentTarget.value, project = catalog.targets.find(item => item.targetId === projectId);
         const model = project?.models.find(item => JSON.stringify([item.providerId, item.modelId]) === key);
         const device = devices?.find(item => item.route.targetDeviceId === selected);
-        const initialPermission = (defaultPermissionMode === "auto" || defaultPermissionMode === "bypassPermissions")
-          && project?.permissionModes?.includes(defaultPermissionMode)
-          ? defaultPermissionMode
-          : undefined;
         select(project && model && device ? { device: device.route, serverId: catalog.serverId, project,
-          providerId: model.providerId, modelId: model.modelId, ...(initialPermission ? { permissionMode: initialPermission } : {}) } : null);
+          providerId: model.providerId, modelId: model.modelId,
+          permissionMode: savedPermissionMode && pairedWorkerPermission(project, savedPermissionMode) } : null);
       }}><option disabled value="">—</option>{catalog.targets.find(project => project.targetId === projectId)?.models.map(model => {
         const key = JSON.stringify([model.providerId, model.modelId]);
         return <option key={key} value={key}>{model.displayName} · {model.providerId}</option>;
@@ -93,12 +97,16 @@ export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPe
         </select></label>}
         {(model.supportsFast || model.supportsUltrafast) && <ModelSpeedControl value={destination.fastMode ?? false}
           supportsFast={model.supportsFast === true} supportsUltrafast={model.supportsUltrafast} t={t} onChange={fastMode => select({ ...destination, fastMode })} />}
-        {!!destination.project.permissionModes?.length && <label>{t("controls.permission")}<select value={destination.permissionMode ?? "ask"}
+        {!!destination.project.permissionModes?.length && <label>{t("controls.permission")}<select value={destination.permissionMode ?? "default"}
           onChange={event => {
             const mode = event.currentTarget.value;
-            if (mode === "ask") select({ ...destination, permissionMode: undefined });
-            else if ((mode === "auto" || mode === "bypassPermissions") && destination.project.permissionModes?.includes(mode)) select({ ...destination, permissionMode: mode });
+            if (mode === "default") select({ ...destination, permissionMode: undefined });
+            else if (mode === "ask" || (mode === "auto" || mode === "bypassPermissions") && destination.project.permissionModes?.includes(mode)) {
+              select({ ...destination, permissionMode: mode });
+            }
           }}>
+          <option value="default">{t("extensions.tasks.followDefault")} · {t(preferred === "auto" ? "permission.auto"
+            : preferred === "bypassPermissions" ? "permission.full" : "permission.ask")}</option>
           <option value="ask">{t("permission.ask")}</option>
           {destination.project.permissionModes.includes("auto") && <option value="auto">{t("permission.auto")}</option>}
           {destination.project.permissionModes.includes("bypassPermissions") && <option value="bypassPermissions">{t("permission.full")}</option>}

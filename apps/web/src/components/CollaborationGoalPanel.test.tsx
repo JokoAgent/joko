@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
+import { readWorkerCreationPrefs } from "../worker-creation-prefs.js";
 import {
   emptySnapshot,
   type CollaborationExecutionView,
@@ -322,7 +323,13 @@ describe("CollaborationGoalPanel", () => {
     await pick(3, "high"); await pick(4, "ultrafast"); await pick(5, "auto");
     await pick(2, JSON.stringify(["native-provider", "standard"]));
     expect(section.querySelectorAll("select")).toHaveLength(4);
-    expect(section.querySelectorAll("select")[3]?.value).toBe("ask");
+    const permission = required(section.querySelectorAll("select")[3]);
+    expect(permission.value).toBe("default");
+    expect(permission.selectedOptions[0]?.textContent).toContain("permission.ask");
+    await pick(3, "auto");
+    expect(permission.value).toBe("auto");
+    await pick(3, "default");
+    expect(permission.value).toBe("default");
     expect(section.querySelector('option[value="bypassPermissions"]')).toBeNull();
     await pick(2, JSON.stringify(["native-provider", "allowed"]));
     await pick(3, "high"); await pick(4, "ultrafast"); await pick(5, "auto");
@@ -686,7 +693,9 @@ describe("CollaborationGoalPanel", () => {
     await render(panel(controller(), "owner-without-prefs", () => undefined, session({ permissionMode: "bypassPermissions" })));
     const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
     const label = required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith("controls.permission")));
-    expect(required(label.querySelector("select")).value).toBe("ask");
+    const permission = required(label.querySelector("select"));
+    expect(permission.value).toBe("default");
+    expect(permission.selectedOptions[0]?.textContent).toContain("permission.ask");
   });
 
   it("limits implicit Worker selection to visible routable chat and retains an explicit hidden Provider", async () => {
@@ -862,7 +871,8 @@ describe("CollaborationGoalPanel", () => {
     const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
     const labelOf = (key: string) => required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
     const permissionSelect = required(labelOf("controls.permission").querySelector("select"));
-    expect(permissionSelect.value).toBe("auto");
+    expect(permissionSelect.value).toBe("default");
+    expect(permissionSelect.selectedOptions[0]?.textContent).toContain("permission.auto");
 
     await act(async () => {
       changeValue(required(labelOf("collaboration.workerLabel").querySelector("input")), "Builder");
@@ -872,6 +882,8 @@ describe("CollaborationGoalPanel", () => {
       required([...form.querySelectorAll("label")].find(item => item.textContent?.includes("controls.plan"))?.querySelector<HTMLButtonElement>("[role=checkbox]")).click();
     });
     await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
+    expect(createCollaborationWorker).not.toHaveBeenCalled();
+    await act(async () => { button("common.enable", document).click(); await settle(); });
     expect(createCollaborationWorker).toHaveBeenCalledWith(
       expect.objectContaining({ id: "goal-one" }),
       expect.objectContaining({
@@ -911,7 +923,19 @@ describe("CollaborationGoalPanel", () => {
     const reopenedLabel = (key: string) => required([...reopenedForm.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
     expect(required(reopenedLabel("collaboration.workerRole").querySelector("input")).value).toBe("architect");
     expect(required(reopenedLabel("controls.effort").querySelector("select")).value).toBe("high");
-    expect(required(reopenedLabel("controls.permission").querySelector("select")).value).toBe("bypassPermissions");
+    const reopenedPermission = required(reopenedLabel("controls.permission").querySelector("select"));
+    expect(reopenedPermission.value).toBe("bypassPermissions");
+    await act(async () => {
+      changeValue(required(reopenedLabel("collaboration.workerLabel").querySelector("input")), "Follower");
+      changeSelect(reopenedPermission, "default");
+    });
+    expect(reopenedPermission.selectedOptions[0]?.textContent).toContain("permission.auto");
+    await act(async () => { button("collaboration.addWorker", reopenedForm).click(); await settle(); });
+    expect(createCollaborationWorker).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      label: "Follower", role: "architect", permissionMode: "auto"
+    }), expect.any(AbortSignal));
+    expect(readWorkerCreationPrefs("owner-prefs")?.permissionMode).toBeUndefined();
+    expect(readWorkerCreationPrefs("owner-prefs")?.effort).toBe("high");
 
     // Different ownerKey must stay isolated and fall back to Orchestrator defaultWorkerPermissionMode.
     await render(<CollaborationGoalPanel
@@ -928,7 +952,9 @@ describe("CollaborationGoalPanel", () => {
     const otherForm = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
     const otherLabel = (key: string) => required([...otherForm.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
     expect(required(otherLabel("collaboration.workerRole").querySelector("input")).value).toBe("");
-    expect(required(otherLabel("controls.permission").querySelector("select")).value).toBe("auto");
+    const otherPermission = required(otherLabel("controls.permission").querySelector("select"));
+    expect(otherPermission.value).toBe("default");
+    expect(otherPermission.selectedOptions[0]?.textContent).toContain("permission.auto");
   });
 });
 

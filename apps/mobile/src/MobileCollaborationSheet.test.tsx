@@ -123,9 +123,40 @@ describe("mobile collaboration native form controller", () => {
       expect(value.enable).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: expected }), expect.any(AbortSignal));
     });
 
+  it("follows the current supported permission until explicitly pinned and reconfirms full access on reset", async () => {
+    vi.useFakeTimers();
+    const settings = { $typeName: "joko.v1.CollaborationSettings" as const, workerSoftLimit: 4, workerHardLimit: 12,
+      workerIdleReleaseMinutes: 15, customized: true, defaultWorkerPermissionMode: "auto" };
+    const value = api({ role: "ordinary", settings });
+    await render(value);
+    await press("Follow default · Allow safe actions"); await press("Ask before actions");
+    vi.mocked(value.load).mockResolvedValue({ role: "ordinary", settings: { ...settings, defaultWorkerPermissionMode: "bypassPermissions" } });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await press("Ask before actions"); await press("Follow default · Full access");
+    await press("Enable collaboration");
+    expect(value.enable).not.toHaveBeenCalled();
+    await press("Confirm");
+    expect(value.enable).toHaveBeenCalledWith(expect.objectContaining({ followDefault: true, permissionMode: PermissionMode.BYPASS_PERMISSIONS }), expect.any(AbortSignal));
+  });
+  it("retires the full access prompt if the owner changes the default before confirmation", async () => {
+    vi.useFakeTimers();
+    const settings = { $typeName: "joko.v1.CollaborationSettings" as const, workerSoftLimit: 4, workerHardLimit: 12,
+      workerIdleReleaseMinutes: 15, customized: true, defaultWorkerPermissionMode: "bypassPermissions" };
+    const value = api({ role: "ordinary", settings });
+    await render(value);
+    await press("Enable collaboration");
+    expect(host.textContent).toContain("Allow full permissions?");
+    vi.mocked(value.load).mockResolvedValue({ role: "ordinary", settings: { ...settings, defaultWorkerPermissionMode: "ask" } });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(host.textContent).not.toContain("Allow full permissions?");
+    expect(host.textContent).toContain("Follow default · Ask before actions");
+    expect(value.enable).not.toHaveBeenCalled();
+    await press("Enable collaboration");
+    expect(value.enable).toHaveBeenCalledWith(expect.objectContaining({ followDefault: true, permissionMode: PermissionMode.ASK }), expect.any(AbortSignal));
+  });
   it("creates a waiting worker only after explicit full-permission confirmation and keeps the form after partial enable failure", async () => {
     const value = api(); vi.mocked(value.enable).mockRejectedValueOnce(new Error("Worker creation was not confirmed")); await render(value);
-    await press("Ask before actions"); await press("Full access"); await press("Enable collaboration");
+    await press("Follow default · Ask before actions"); await press("Full access"); await press("Enable collaboration");
     expect(value.enable).not.toHaveBeenCalled(); expect(host.textContent).toContain("Allow full permissions?");
     await press("Confirm"); expect(host.textContent).toContain("Worker creation was not confirmed");
     expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");

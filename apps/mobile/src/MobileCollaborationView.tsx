@@ -4,7 +4,7 @@ import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import type { MobileTaskModelGroupCatalog } from "./mobile-task-model-groups";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
-import { mobileWorkerRoles, mobileWorkerRuntimeScope, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerRuntimeSelection, type MobileWorkerTarget } from "./mobile-collaboration";
+import { mobileWorkerPermissionMode, mobileWorkerRoles, mobileWorkerRuntimeScope, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerRuntimeSelection, type MobileWorkerTarget } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileModelSupportsSpeed, mobilePermissionModeLabel } from "./mobile-runtime-controls";
@@ -171,10 +171,28 @@ function PairedWorkerRow({ worker, colors, locale, busy, disabled, onPaired }: M
       <Text style={{ color: colors.ink }}>{mobilePairedActionLabel(kind, locale)}</Text></Pressable>)}
   </View>;
 }
+export function workerPermissionChoices(props: MobileCollaborationViewProps & { readonly form: MobileWorkerForm }, target?: MobileWorkerTarget) {
+  const { form, locale, onForm } = props;
+  const preferred = target ? mobileWorkerPermissionMode(target, props.view?.settings) : PermissionMode.ASK;
+  const follow = `${locale === "zh-CN" ? "跟随默认" : "Follow default"} · ${mobilePermissionModeLabel(preferred, locale)}`;
+  return {
+    id: form.followDefault ? "default" : String(form.permissionMode),
+    label: form.followDefault ? follow : mobilePermissionModeLabel(form.permissionMode, locale),
+    options: [
+      { id: "default", label: follow, select: () => onForm({ ...form, followDefault: true, permissionMode: preferred }) },
+      ...(target?.permissionModes ?? []).map(permissionMode => ({
+        id: String(permissionMode), label: mobilePermissionModeLabel(permissionMode, locale),
+        select: () => onForm({ ...form, followDefault: undefined, permissionMode })
+      }))
+    ]
+  };
+}
+
 function WorkerForm(props: MobileCollaborationViewProps & { readonly form: MobileWorkerForm }) {
   const { form, targets, colors, locale } = props, copy = mobileCollaborationCopy(locale), [picker, setPicker] = useState<string>();
   const disabled = props.busy || props.disabled, target = targets.find(value => value.id === form.targetId);
   const model = target?.models.find(value => value.providerId === form.model?.providerId && value.modelId === form.model?.modelId);
+  const permissions = workerPermissionChoices(props, target);
   const patch = (value: Partial<MobileWorkerForm>) => props.onForm({ ...form, ...value });
   const choices = (id: string, label: string, options: readonly { readonly id: string; readonly label: string; readonly select: () => void }[]) => <View style={styles.stack}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={() => setPicker(picker === id ? undefined : id)} style={styles.button}>
@@ -213,7 +231,7 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
       <MobileModelSpeedControl value={form.model!.fastMode} supportsFast={model.supportsFastMode} supportsUltrafast={model.supportsUltrafastMode}
         disabled={disabled} colors={colors} locale={locale} onChange={fastMode => patch({ model: { ...form.model!, fastMode } })} />}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.permission}</Text>
-    {choices("permission", mobilePermissionModeLabel(form.permissionMode, locale), (target?.permissionModes ?? []).map(value => ({ id: String(value), label: mobilePermissionModeLabel(value, locale), select: () => patch({ permissionMode: value }) })))}
+    {choices("permission", permissions.label, permissions.options)}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.initialTask}</Text><TextInput accessibilityLabel={copy.initialTask} value={form.initialTask} multiline maxLength={32_000}
       editable={!disabled} onChangeText={initialTask => patch({ initialTask })} style={[styles.input, styles.taskInput, { color: colors.ink, borderColor: colors.border }]} />
     <Text style={{ color: colors.muted }}>{copy.taskHint}</Text>

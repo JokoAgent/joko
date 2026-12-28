@@ -30,12 +30,13 @@ export function MobileCollaborationSheet(props: {
   readonly onCheck?: () => Promise<void>;
 }) {
   const owner = props.api?.ownerKey ?? props.configure?.ownerKey, copy = mobileCollaborationCopy(props.locale);
-  const [view, setView] = useState<MobileCollaborationView>(), [form, setForm] = useState<MobileWorkerForm>();
+  const [view, setView] = useState<MobileCollaborationView>(), [draft, setForm] = useState<MobileWorkerForm>();
   const [devices, setDevices] = useState<readonly DevicePeerDescriptor[]>([]);
   const [execution, setExecution] = useState<{ device: string; targets: readonly MobileWorkerTarget[] }>();
   const routing = useRef(0);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const [showForm, setShowForm] = useState(false), [confirmation, setConfirmation] = useState<MobileCollaborationViewProps["confirmation"]>();
+  const [showForm, setShowForm] = useState(false);
+  const [confirmation, setConfirmation] = useState<MobileCollaborationViewProps["confirmation"] | "fullAccess">();
   const [refresh, setRefresh] = useState(0), flight = useRef(false), readEpoch = useRef(0), context = useRef({ owner, props }); context.current = { owner, props };
   const request = useRef<AbortController | undefined>(undefined), mounted = useRef(true);
   const keyboard = useMobileKeyboardState();
@@ -100,6 +101,9 @@ export function MobileCollaborationSheet(props: {
     } finally { if (current()) { flight.current = false; setBusy(false); } }
   };
   const targets = execution?.targets ?? props.api?.targets ?? props.configure?.targets ?? [];
+  const selected = targets.find(target => target.id === draft?.targetId);
+  const form = draft?.followDefault && selected
+    ? { ...draft, permissionMode: mobileWorkerPermissionMode(selected, view?.settings) } : draft;
   const groupTransport = props.visible && form && !form.placement ? targets.find(target => target.id === form.targetId)?.modelGroups : undefined;
   const [catalog, setCatalog] = useState<{ key: string; value?: MobileTaskModelGroupCatalog }>();
   const groupKey = groupTransport?.ownerKey;
@@ -128,10 +132,16 @@ export function MobileCollaborationSheet(props: {
       if (current()) { setExecution({ device: id, targets: projects }); replace(projects[0]); }
     } catch (failure) { if (current()) setError(errorText(failure, props.locale)); }
   };
+  const fullAccess = form?.permissionMode === PermissionMode.BYPASS_PERMISSIONS && selected?.permissionModes.includes(form.permissionMode);
+  useEffect(() => {
+    if (confirmation === "fullAccess" && !fullAccess) setConfirmation(undefined);
+  }, [confirmation, fullAccess]);
   const submit = (): void => {
     if (!mobileWorkerFormValid(form, targets) || props.disabled || busy || loading) return;
+    if (confirmation === "fullAccess" && !fullAccess) return;
+    if (fullAccess && confirmation !== "fullAccess") { setConfirmation("fullAccess"); return; }
     const exact = normalizeMobileWorkerForm(form!);
-    const execute = () => void act(async (api, signal) => {
+    void act(async (api, signal) => {
       if (props.configure) {
         if (exact.placement) {
           if (!props.configure.execution) throw new Error(copy.unavailable);
@@ -141,8 +151,6 @@ export function MobileCollaborationSheet(props: {
       if (!api || !view) throw new Error(copy.error);
       return view.role === "lead" ? api.create(view, exact, signal) : api.enable(exact, signal);
     }, props.configure !== undefined);
-    if (exact.permissionMode === PermissionMode.BYPASS_PERMISSIONS) setConfirmation({ title: copy.full, body: copy.fullBody, confirm: execute });
-    else execute();
   };
   const archive = (worker: CollaborationWorker): void => {
     if (!view || props.disabled || busy || loading) return;
@@ -176,7 +184,8 @@ export function MobileCollaborationSheet(props: {
       return execute();
     }),
     showForm, configure: !!props.configure, loading, busy, disabled: props.disabled || props.api?.writable === false || error !== undefined && view === undefined && !props.configure,
-    error, confirmation, onForm: setForm, onTarget, onSubmit: submit, onCreate: () => setShowForm(true), onArchive: archive,
+    error, confirmation: confirmation === "fullAccess" ? { title: copy.full, body: copy.fullBody, confirm: submit } : confirmation,
+    onForm: setForm, onTarget, onSubmit: submit, onCreate: () => setShowForm(true), onArchive: archive,
     onOpen: worker => { if (view) void act((api, signal) => api!.openWorker(view, worker, signal), true); },
     ...(props.api?.setWorkerRuntime ? { onWorkerRuntime: (worker, selection) => { if (view && !props.disabled && !busy) void act((api, signal) => api!.setWorkerRuntime!(view, worker, selection, signal)); } } : {}),
     onLead: () => { if (view) void act((api, signal) => api!.openLead(view, signal), true); },
@@ -198,10 +207,10 @@ function defaultForm(target: MobileWorkerTarget, settings?: MobileCollaborationV
   const permissionMode = mobileWorkerPermissionMode(target, settings);
   if (target.placement) {
     const model = target.models[0]!;
-    return { placement: target.placement, role: "developer", targetId: target.id, permissionMode, initialTask: "",
+    return { placement: target.placement, role: "developer", targetId: target.id, permissionMode, followDefault: true, initialTask: "",
       model: { providerId: model.providerId, modelId: model.modelId, fastMode: false } };
   }
-  return { role: "developer", targetId: target.id, initialTask: "", permissionMode,
+  return { role: "developer", targetId: target.id, initialTask: "", permissionMode, followDefault: true,
     ...(target.defaultModel ? { model: target.defaultModel } : {}) };
 }
 function errorText(value: unknown, locale: MobileSupportedLocale): string { return value instanceof Error ? value.message : mobileCollaborationCopy(locale).error; }

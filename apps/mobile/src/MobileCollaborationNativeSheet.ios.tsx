@@ -7,10 +7,9 @@ import { CollaborationWorkerStatus, type PairedWorker } from "@joko/contracts";
 import { useState } from "react";
 import { mobilePairedActions } from "./mobile-paired-workers";
 import type { MobileCollaborationNativeSheetProps } from "./MobileCollaborationNativeSheet";
-import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus, mobilePairedActionLabel, mobilePairedStatus } from "./MobileCollaborationView";
+import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus, mobilePairedActionLabel, mobilePairedStatus, workerPermissionChoices } from "./MobileCollaborationView";
 import { mobileWorkerRoles, type MobileWorkerForm } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
-import { mobilePermissionModeLabel } from "./mobile-runtime-controls";
 import { mobileMessage } from "./mobile-messages";
 
 export function MobileCollaborationNativeSheet(props: MobileCollaborationNativeSheetProps) {
@@ -92,6 +91,7 @@ function NativePairedWorker(props: MobileCollaborationNativeSheetProps & { reado
 function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form: MobileWorkerForm }) {
   const { form, locale } = props, copy = mobileCollaborationCopy(locale), block = props.busy || props.disabled;
   const target = props.targets.find(value => value.id === form.targetId), model = target?.models.find(value => value.providerId === form.model?.providerId && value.modelId === form.model?.modelId);
+  const permissions = workerPermissionChoices(props, target);
   const patch = (value: Partial<MobileWorkerForm>) => props.onForm({ ...form, ...value });
   const preset = mobileWorkerRoles.includes(form.role as typeof mobileWorkerRoles[number]);
   const speeds = mobileModelSpeedChoices(locale, model?.supportsFastMode === true, model?.supportsUltrafastMode).filter(choice => choice.enabled);
@@ -141,8 +141,9 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
         {speeds.map(choice => <Text key={String(choice.value)} modifiers={[tag(String(choice.value))]}>{choice.label}</Text>)}
       </Picker>}
     </Section>
-    <Section title={copy.permission}><Picker label={copy.permission} selection={String(form.permissionMode)} onSelectionChange={value => patch({ permissionMode: Number(value) })} modifiers={[pickerStyle("menu"), disabled(block)]}>
-      {target?.permissionModes.map(value => <Text key={value} modifiers={[tag(String(value))]}>{mobilePermissionModeLabel(value, locale)}</Text>)}
+    <Section title={copy.permission}><Picker label={copy.permission} selection={permissions.id}
+      onSelectionChange={value => permissions.options.find(option => option.id === value)?.select()} modifiers={[pickerStyle("menu"), disabled(block)]}>
+      {permissions.options.map(option => <Text key={option.id} modifiers={[tag(option.id)]}>{option.label}</Text>)}
     </Picker></Section>
     <Section title={copy.initialTask}><NativeField key={`${form.targetId}-task`} label={copy.initialTask} value={form.initialTask} disabled={block}
       onChange={initialTask => patch({ initialTask: initialTask.slice(0, 32_000) })} multiline />

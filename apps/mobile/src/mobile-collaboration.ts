@@ -27,6 +27,7 @@ export interface MobileWorkerForm {
   readonly targetId: string;
   readonly model?: MobileModelControlSelection;
   readonly permissionMode: PermissionMode;
+  readonly followDefault?: true;
   readonly initialTask: string;
 }
 export interface MobileWorkerTarget {
@@ -140,6 +141,7 @@ export interface MobileCollaborationRpc {
 export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorkerForm {
   if (!value || typeof value.role !== "string" || !text(value.role.trim(), 32) || !identity(value.targetId) || typeof value.initialTask !== "string"
     || value.initialTask.includes("\0") || [...value.initialTask.trim()].length > 32_000
+    || value.followDefault !== undefined && value.followDefault !== true
     || ![PermissionMode.ASK, PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.BYPASS_PERMISSIONS].includes(value.permissionMode)) {
     throw new Error("Review the worker role, route and initial task.");
   }
@@ -161,6 +163,7 @@ export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorker
     throw new Error("The selected worker model is invalid.");
   }
   return { role: value.role.trim(), targetId: value.targetId, permissionMode: value.permissionMode,
+    ...(value.followDefault && { followDefault: true }),
     ...(value.taskModelGroupId && { taskModelGroupId: value.taskModelGroupId }),
     initialTask: value.initialTask.trim(), ...(value.placement && { placement: { ...value.placement } }),
     ...(value.partner && { partner: { partnerId: value.partner.partnerId, displayName: value.partner.displayName.trim(), profileVersion: value.partner.profileVersion } }),

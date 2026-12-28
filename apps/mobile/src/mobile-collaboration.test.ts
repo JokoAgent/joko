@@ -121,8 +121,8 @@ describe("mobile collaboration contract and local recovery", () => {
     await storage.remember("profile", target, { ...form, role: "Private role", initialTask: "Private initial task", model: { providerId: "provider", modelId: "removed-model", fastMode: true } });
     const raw = [...values.values()][0]!; expect(raw).not.toContain("Private");
     expect(await storage.defaults("profile", [target], target.id)).toEqual(form);
-    expect(await storage.defaults("other-profile", [target], target.id)).toEqual({ ...form, permissionMode: PermissionMode.ASK });
-    expect(await storage.defaults("other-profile", [{ ...target, defaultPermissionMode: PermissionMode.AUTO }], target.id)).toEqual(form);
+    expect(await storage.defaults("other-profile", [target], target.id)).toEqual({ ...form, followDefault: true, permissionMode: PermissionMode.ASK });
+    expect(await storage.defaults("other-profile", [{ ...target, defaultPermissionMode: PermissionMode.AUTO }], target.id)).toEqual({ ...form, followDefault: true });
     expect(await storage.defaults("profile", [{ ...target, permissionModes: [PermissionMode.ASK] }], target.id)).toEqual({ ...form, permissionMode: PermissionMode.ASK });
     const model = { providerId: "provider", modelId: "chosen", fastMode: "ultrafast" } as const;
     const route = { ...model, key: "chosen", backendId: "backend", providerName: "Provider", displayName: "Chosen", family: "",
@@ -130,6 +130,13 @@ describe("mobile collaboration contract and local recovery", () => {
     const catalog = { ...target, models: [route], defaultModel: { ...model, modelId: "default", fastMode: false } };
     await storage.remember("profile", catalog, { ...form, model });
     expect((await storage.defaults("profile", [catalog], target.id))?.model).toEqual(model);
+    await storage.remember("profile", catalog, { ...form, model, followDefault: true });
+    const reopened = new MobileWorkerStorage(storage.driver);
+    expect(await reopened.defaults("profile", [catalog], target.id)).toEqual({
+      ...form, model, followDefault: true, permissionMode: PermissionMode.ASK
+    });
+    expect(await reopened.defaults("profile", [{ ...catalog, defaultPermissionMode: PermissionMode.AUTO }], target.id))
+      .toEqual({ ...form, model, followDefault: true });
     expect((await storage.defaults("profile", [{ ...catalog, models: [{ ...route, supportsUltrafastMode: false }] }], target.id))?.model)
       .toEqual({ ...model, fastMode: false });
     const identity = mobileWorkerFormIdentity({ profileId: "profile", connectionId: "connection", serverId: "node", deviceId: "phone",

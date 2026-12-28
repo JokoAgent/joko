@@ -25,7 +25,7 @@ export interface WorkerCreationPrefsPatch {
   readonly taskModelGroupId?: string | null;
   readonly effort?: string;
   readonly fastMode?: boolean | "ultrafast";
-  readonly permissionMode?: PermissionMode;
+  readonly permissionMode?: PermissionMode | null;
   readonly planMode?: boolean;
 }
 
@@ -73,9 +73,7 @@ export function saveWorkerCreationPrefs(ownerKey: string, patch: WorkerCreationP
   const nextFastMode = patch.fastMode !== undefined
     ? normalizeFastMode(patch.fastMode)
     : existing?.fastMode;
-  const nextPermission = patch.permissionMode !== undefined
-    ? normalizePermissionMode(patch.permissionMode)
-    : existing?.permissionMode;
+  const nextPermission = patch.permissionMode === undefined ? existing?.permissionMode : normalizePermissionMode(patch.permissionMode);
   const nextPlanMode = patch.planMode !== undefined
     ? Boolean(patch.planMode)
     : existing?.planMode;

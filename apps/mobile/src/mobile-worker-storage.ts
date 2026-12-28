@@ -18,7 +18,7 @@ export function mobileWorkerFormIdentity(owner: MobileConnectionProfile, session
 interface WorkerPreferences {
   readonly version: 1;
   readonly backendId?: string;
-  readonly selections: Readonly<Record<string, { readonly model?: MobileModelControlSelection; readonly permissionMode: PermissionMode }>>;
+  readonly selections: Readonly<Record<string, { readonly model?: MobileModelControlSelection; readonly permissionMode?: PermissionMode }>>;
 }
 interface StoredWorkerForm {
   readonly version: 2;
@@ -58,14 +58,17 @@ export class MobileWorkerStorage {
         fastMode: resolveMobileModelSpeed(route, selection.fastMode, target.canSetFastMode && route.canSetFastMode !== false) }
       : target.defaultModel;
     const permissionMode = mobileWorkerPermissionMode(target, settings, preference?.permissionMode);
-    return { role: "developer", targetId: target.id, permissionMode, initialTask: "", ...(model === undefined ? {} : { model }) };
+    return { role: "developer", targetId: target.id, permissionMode, initialTask: "",
+      ...(preference?.permissionMode === undefined && { followDefault: true }), ...(model === undefined ? {} : { model }) };
   }
   async remember(profileId: string, target: MobileWorkerTarget, input: MobileWorkerForm): Promise<void> {
     const form = normalizeMobileWorkerForm(input), raw = await this.driver.getItem(preferenceKey(profileId));
     const old = raw === null ? undefined : JSON.parse(raw) as WorkerPreferences;
     if (old && (old.version !== 1 || !old.selections || typeof old.selections !== "object" || Array.isArray(old.selections))) throw new Error("The worker preferences are invalid.");
     await this.driver.setItem(preferenceKey(profileId), JSON.stringify({ version: 1, backendId: target.backendId,
-      selections: { ...old?.selections, [target.backendId]: { permissionMode: form.permissionMode, ...(form.model ? { model: form.model } : {}) } } }));
+      selections: { ...old?.selections, [target.backendId]: {
+        ...(!form.followDefault && { permissionMode: form.permissionMode }), ...(form.model && { model: form.model })
+      } } }));
   }
   async save(identity: MobileWorkerFormIdentity, input: MobileWorkerForm): Promise<void> {
     const key = formKey(identity);

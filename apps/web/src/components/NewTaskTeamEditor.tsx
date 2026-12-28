@@ -7,7 +7,7 @@ import {
   type NewTaskTeamDraft, type TeamMember, type TeamTemplates
 } from "../new-task-team.js";
 import { randomUuid } from "../web-crypto.js";
-import { CollaborationExecutionTargets } from "./CollaborationExecutionTargets.js";
+import { CollaborationExecutionTargets, pairedWorkerPermission } from "./CollaborationExecutionTargets.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import { PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
@@ -186,7 +186,8 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
         {lead && !recovery?.localOnly && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets key={scope}
           goal={lead} controller={controller} t={t} load={controller.listCollaborationExecutionTargets}
           defaultPermissionMode={preferred} choose={destination => {
-            if (destination) patch(selectTeamComputer(member, destination));
+            if (destination) patch(selectTeamComputer(member, { ...destination,
+              permissionMode: destination.permissionMode ?? pairedWorkerPermission(destination.project, preferred) }));
             else if (destination === undefined) reset(lead.targetId, "lead");
             else patch({ computer: undefined, partner: undefined, projectMode: undefined, dialogueBackendId: undefined,
               targetId: "", providerId: "", modelId: "" });
