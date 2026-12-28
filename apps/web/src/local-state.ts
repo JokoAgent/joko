@@ -739,7 +739,6 @@ function discardSessionDraftRows(store: IDBObjectStore, serverId: string, profil
   const owners = new Set(ids.map(id => JSON.stringify(sessionDraftOwner(serverId, profileId, id))));
   for (const owner of owners) {
     const prefix = `${owner.slice(0, -1)},`;
-    store.delete(owner); // Older clients saved one draft per task.
     const starts = [prefix, `message-edit-v1:${prefix}`, `paired-outbox:${prefix}`, `history-rewind-v1:${prefix}`];
     if (profile) starts.push(taskInputProfilePrefix(profile) + prefix);
     for (const start of starts) store.delete(IDBKeyRange.bound(start, `${start}\uffff`));

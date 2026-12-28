@@ -204,13 +204,15 @@ describe("durable composer draft surfaces", () => {
     expect((await reopened.readDraftSnapshot("server", "other-profile", "session", "task-window:1")).revision).toBe(0);
   });
 
-  it("reads only current four-part keys and rejects malformed surface identities", async () => {
+  it("keys each draft by server, profile, task and surface and rejects malformed surface identities", async () => {
     const database = draftDatabase(), state = local(database.value);
-    database.seed(JSON.stringify(["server", "profile", "session"]), { revision: 5, draft: draft("Old three-part value") });
+    await state.saveDraft("server", "profile", "session", draft("Independent"), "task-window:1");
     await expect(state.readDraft("server", "profile", "session")).resolves.toBeUndefined();
     await expect(state.readDraft("server", "profile", "session", "task-window:0")).resolves.toBeUndefined();
     await expect(state.saveDraft("server", "profile", "session", draft("Current"))).resolves.toBeUndefined();
-    expect(database.keys()).toHaveLength(2);
+    expect(database.keys()).toEqual(["task-window:1", "application"].map(surface =>
+      JSON.stringify(["server", "profile", "session", surface])));
+    expect((await state.readDraft("server", "profile", "session", "task-window:1"))?.text).toBe("Independent");
     for (const surface of ["task-window:-1", "task-window:01", "task-window:1.5", "task-window:9007199254740992", "other"]) {
       await expect(state.readDraft("server", "profile", "session", surface as "application")).rejects.toThrow("valid server");
     }
@@ -226,7 +228,6 @@ describe("durable composer draft surfaces", () => {
       for (const surface of surfaces) await windowA.saveDraft("server", "profile", task, input, surface);
       const edit = { operationId: "edit", sourceMessageId: "message", sourceEventId: "event", expectedGeneration: 1n, target: { kind: "session_start" as const }, draft: input };
       expect(await windowA.stagePendingMessageEdit("server", "profile", task, "application", edit, 1)).toBe(true);
-      database.seed(JSON.stringify(["server", "profile", task]), { revision: 1, draft: input });
       for (const [server, profile, id] of [["other", "profile", task], ["server", "other", task], ["server", "profile", task + "sibling"]] as const) {
         await windowA.saveDraft(server, profile, id, draft("Other task"));
       }
@@ -534,5 +535,5 @@ function draftDatabase() {
     };
     return transaction;
   } } as unknown as IDBDatabase;
-  return { value, keys: () => [...records.keys()], seed: (key: string, record: unknown) => records.set(key, record) };
+  return { value, keys: () => [...records.keys()] };
 }
