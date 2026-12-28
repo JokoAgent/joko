@@ -606,6 +606,7 @@ import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { PeerDeletionAuthority } from "./history-operation-authority.js";
 import { HelperProjectChanges } from "./session-helper-project-changes.js";
 import { resolveProjectArtwork } from "./project-artwork.js";
+import { ProjectImports } from "./project-imports.js";
 import { prepareReviewedDirectories, projectDirectoryReview, refreshReviewedDirectories } from "./project-directory-review.js";
 import { prepareProjectIcon, projectProfileMetadata } from "./project-profile.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
@@ -1485,6 +1486,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
 }
 
 const taskCopyHosts = new WeakMap<OrchestratorApplication, TaskCopyHost>();
+const projectImportHosts = new WeakMap<OrchestratorApplication, ProjectImports>();
 const taskSharingHosts = new WeakMap<OrchestratorApplication, TaskSharingHost>();
 
 export function createConnectServices(application: OrchestratorApplication, projectionShutdownSignal?: AbortSignal): ConnectServiceSet {
@@ -1689,6 +1691,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
   }
   scheduleDeletionRetryDisposed.delete(application.store);
   sessionLifecycleRetryDisposed.delete(application.store);
+  const projectImports = projectImportHosts.get(application) ?? new ProjectImports(dependencies);
+  if (!projectImportHosts.has(application)) {
+    projectImportHosts.set(application, projectImports);
+    application.registerServiceCleanup?.(() => projectImports.close());
+  }
   application.attachHelperProjectChanges?.(new HelperProjectChanges({
     store: dependencies.store,
     workspaces: dependencies.workspaceService,
@@ -2556,6 +2563,23 @@ export function createConnectServices(application: OrchestratorApplication, proj
         }
         return { operation: storedOperation(existing, authenticated.id, publicMutation) };
       }
+      if (mutation.payload.case === "createReviewedProject") {
+        const id = request.operationId;
+        try {
+          const record = await projectImports.submit({
+            id, input: mutation.payload.value, connection: authenticated, signal: context.signal,
+            targetId: stableId("target", id), workspaceId: stableId("workspace", id),
+            body: durableOperationBody(authenticated, mutation), validate: () => validatePreconditions(dependencies.store, mutation)
+          });
+          return { operation: storedOperation(record, authenticated.id, publicMutation) };
+        } catch (error) {
+          // A concurrent call can win the claim while this one inspects the folder.
+          const current = dependencies.store.findOperation(id);
+          if (!current) throw error;
+          checkReplay(current);
+          return { operation: storedOperation(current, authenticated.id, publicMutation) };
+        }
+      }
       let presented: PresentedOperation;
       // Transport disconnects do not cancel durable work. Revocation of the
       // original connection, on the other hand, must interrupt checkout I/O.
@@ -3255,6 +3279,14 @@ export function createConnectServices(application: OrchestratorApplication, proj
         throw new ConnectError("Project not found.", Code.NotFound);
       }
       return { target: toProtoTarget(target) };
+    },
+    getProjectCreationReview: (request, context) =>
+      projectImports.review(authenticate(context), request.draft, context.signal),
+    listProjectImports: (_request, context) => ({ jobs: projectImports.list(authenticate(context)) }),
+    cancelProjectImport: (request, context) => ({ job: projectImports.cancel(authenticate(context), request.operationId) }),
+    dismissProjectImport: (request, context) => {
+      projectImports.dismiss(authenticate(context), request.operationId);
+      return {};
     },
     getProjectDirectoryReview: (request, context) => {
       const connection = authenticate(context);
@@ -8752,7 +8784,8 @@ export function toProtoOperation(
     }),
     mutation: publicOperationMutation(mutation),
     result,
-    state: record.status === "failed" && record.kind === "createSession" && asRecord(record.error)["code"] === "SESSION_CREATION_CANCELLED"
+    state: record.status === "failed" && (record.kind === "createSession" && asRecord(record.error)["code"] === "SESSION_CREATION_CANCELLED"
+      || record.kind === "createReviewedProject" && asRecord(record.error)["code"] === "PROJECT_CREATION_CANCELLED")
       ? contract.OperationState.CANCELLED : rejected ? contract.OperationState.FAILED : base.state,
     error: record.status === "failed"
       ? mapErrorToProto(record.error)
@@ -8765,6 +8798,9 @@ export function toProtoOperation(
 
 function publicOperationMutation(mutation: contract.OperationMutation): contract.OperationMutation {
   const payload = mutation.payload;
+  if (payload.case === "createReviewedProject") {
+    return { ...mutation, payload: { case: payload.case, value: createProtoMessage(contract.CreateReviewedProjectMutationSchema) } };
+  }
   if (payload.case === "updateTarget" && (payload.value.projectIcon?.startsWith("data:") || payload.value.projectDirectories)) {
     const { projectIcon: icon, projectDirectories: _directories, ...rest } = payload.value;
     const value = { ...rest, ...(icon !== undefined && !icon.startsWith("data:") && { projectIcon: icon }) };
@@ -9292,6 +9328,9 @@ function durableOperationBody(
   connection: Pick<ConnectionRecord, "deviceId">,
   mutation: contract.OperationMutation
 ): unknown {
+  if (mutation.payload.case === "createReviewedProject") {
+    return { ...publicOperationMutation(mutation), projectCreationHash: operationBodyHash(mutation.payload.value) };
+  }
   if (mutation.payload.case === "updateTarget" && (mutation.payload.value.projectIcon?.startsWith("data:") || mutation.payload.value.projectDirectories)) {
     const { projectIcon, projectDirectories } = mutation.payload.value;
     return { ...publicOperationMutation(mutation),
@@ -20082,6 +20121,8 @@ async function dispatchMutation(
         () => dependencies.restartBackend!(payload.value.backendId)
       );
     }
+    case "createReviewedProject":
+      throw invalidArgument("Reviewed projects require a direct owner submission.");
     case "createTarget": {
       const id = stableId("target", operationId);
       const workspaceId = stableId("workspace", operationId);

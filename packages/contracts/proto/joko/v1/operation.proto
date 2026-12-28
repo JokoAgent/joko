@@ -267,6 +267,7 @@ message OperationMutation {
     MarkSessionUnreadMutation mark_session_unread = 245;
     SetCodexCompactionPreferenceMutation set_codex_compaction_preference = 246;
     ReviewExtensionHostUiMutation review_extension_host_ui = 247;
+    CreateReviewedProjectMutation create_reviewed_project = 248;
   }
 }
 
@@ -670,6 +671,31 @@ message CreateDevicePeerTargetMutation {
   string workspace_path = 4;
   // True only after the user explicitly confirms creating an absent directory.
   bool create_if_missing = 5;
+}
+
+// A separate mutation protects older nodes from treating a repository import
+// as an ordinary empty workspace. The exact draft is bound to the review.
+message CreateReviewedProjectMutation {
+  ProjectCreationDraft draft = 1;
+  string review_key = 2;
+  bool confirm_repository = 3;
+  bool confirm_directories = 4;
+}
+
+message ProjectCreationDraft {
+  string backend_id = 1;
+  string display_name = 2;
+  // Select an existing folder, or allocate under a selected parent. If both
+  // are absent the service selects its current projects root.
+  string server_path = 3;
+  string parent_path = 4;
+  string repository_url = 5;
+  bool shallow = 6;
+  string project_icon = 7;
+  bool project_notifications_muted = 8;
+  repeated ProjectDirectorySpec directories = 9;
+  // Retry only the same connection's failed import of the same source.
+  string replace_import_operation_id = 10;
 }
 
 message TargetWorkspaceInput {

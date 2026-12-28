@@ -144,6 +144,10 @@ service TargetService {
   rpc GetTarget(GetTargetRequest) returns (GetTargetResponse);
   rpc GetProjectArtwork(GetProjectArtworkRequest) returns (GetProjectArtworkResponse);
   rpc GetProjectDirectoryReview(GetProjectDirectoryReviewRequest) returns (GetProjectDirectoryReviewResponse);
+  rpc GetProjectCreationReview(GetProjectCreationReviewRequest) returns (GetProjectCreationReviewResponse);
+  rpc ListProjectImports(ListProjectImportsRequest) returns (ListProjectImportsResponse);
+  rpc CancelProjectImport(CancelProjectImportRequest) returns (CancelProjectImportResponse);
+  rpc DismissProjectImport(DismissProjectImportRequest) returns (DismissProjectImportResponse);
   rpc GetProjectArchivePreview(GetProjectArchivePreviewRequest) returns (GetProjectArchivePreviewResponse);
   // Browses directories on the connected Orchestrator node, never the client.
   rpc ListProjectDirectories(ListProjectDirectoriesRequest) returns (ListProjectDirectoriesResponse);
@@ -4452,6 +4456,95 @@ message GetProjectArtworkResponse {
   // Account artwork requires explicit selection and is never the project default.
   bool candidate = 6;
 }
+
+message GetProjectCreationReviewRequest {
+  ProjectCreationDraft draft = 1;
+}
+
+message GetProjectCreationReviewResponse {
+  string review_key = 1;
+  string requested_path = 2;
+  string server_path = 3;
+  string display_name = 4;
+  string repository_url = 5;
+  bool existing_directory = 6;
+  bool requested_path_is_directory = 7;
+  string projects_root = 8;
+}
+
+enum ProjectImportState {
+  PROJECT_IMPORT_STATE_UNSPECIFIED = 0;
+  PROJECT_IMPORT_STATE_CLONING = 1;
+  PROJECT_IMPORT_STATE_CANCELLING = 2;
+  PROJECT_IMPORT_STATE_COMPLETED = 3;
+  PROJECT_IMPORT_STATE_FAILED = 4;
+}
+
+enum ProjectClonePhase {
+  PROJECT_CLONE_PHASE_UNSPECIFIED = 0;
+  PROJECT_CLONE_PHASE_CONNECTING = 1;
+  PROJECT_CLONE_PHASE_ENUMERATING = 2;
+  PROJECT_CLONE_PHASE_COUNTING = 3;
+  PROJECT_CLONE_PHASE_COMPRESSING = 4;
+  PROJECT_CLONE_PHASE_RECEIVING = 5;
+  PROJECT_CLONE_PHASE_RESOLVING = 6;
+  PROJECT_CLONE_PHASE_CHECKOUT = 7;
+  PROJECT_CLONE_PHASE_FILTERING = 8;
+}
+
+message ProjectCloneProgress {
+  ProjectClonePhase phase = 1;
+  optional uint32 percent = 2;
+  optional uint64 done = 3;
+  optional uint64 total = 4;
+  optional uint64 bytes = 5;
+  optional uint64 bytes_per_second = 6;
+}
+
+enum ProjectImportFailure {
+  PROJECT_IMPORT_FAILURE_UNSPECIFIED = 0;
+  PROJECT_IMPORT_FAILURE_STALLED_TIMEOUT = 1;
+  PROJECT_IMPORT_FAILURE_TIMEOUT = 2;
+  PROJECT_IMPORT_FAILURE_AUTH_FAILED = 3;
+  PROJECT_IMPORT_FAILURE_NOT_FOUND = 4;
+  PROJECT_IMPORT_FAILURE_NETWORK_ERROR = 5;
+  PROJECT_IMPORT_FAILURE_DISK_FULL = 6;
+  PROJECT_IMPORT_FAILURE_DIRECTORY_NOT_EMPTY = 7;
+  PROJECT_IMPORT_FAILURE_CANCELLED = 8;
+  PROJECT_IMPORT_FAILURE_UNKNOWN = 9;
+  PROJECT_IMPORT_FAILURE_GIT_UNAVAILABLE = 10;
+  PROJECT_IMPORT_FAILURE_CHANGED = 11;
+}
+
+// Only the initiating connection can read an import draft. The durable
+// Operation is the authoritative receipt across service restarts.
+message ProjectImportJob {
+  string operation_id = 1;
+  ProjectCreationDraft draft = 2;
+  string server_path = 3;
+  ProjectImportState state = 4;
+  ProjectCloneProgress progress = 5;
+  ProjectImportFailure failure = 6;
+  string target_id = 7;
+  int64 started_at_ms = 8;
+  int64 updated_at_ms = 9;
+  bool exit_unconfirmed = 10;
+}
+
+message ListProjectImportsRequest {}
+message ListProjectImportsResponse {
+  repeated ProjectImportJob jobs = 1;
+}
+message CancelProjectImportRequest {
+  string operation_id = 1;
+}
+message CancelProjectImportResponse {
+  ProjectImportJob job = 1;
+}
+message DismissProjectImportRequest {
+  string operation_id = 1;
+}
+message DismissProjectImportResponse {}
 
 message GetProjectDirectoryReviewRequest {
   string target_id = 1;

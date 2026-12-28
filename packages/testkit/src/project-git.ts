@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 /** A two-commit repository served by the host Git over loopback smart HTTP.
  * The caller owns the temporary root and closes the server before cleanup. */
-export async function serveProjectGit(root: string) {
+export async function serveProjectGit(root: string, hold?: () => boolean) {
   const repository = await mkdtemp(join(root, "origin-"));
   function git(args: string[], input?: Buffer) {
     return execFileSync("git", ["-c", "core.hooksPath=", "-c", "core.autocrlf=false", ...args], {
@@ -22,6 +22,7 @@ export async function serveProjectGit(root: string) {
   const requests: string[] = [];
   const server = createServer(async (request, response) => {
     requests.push(request.method + " " + request.url);
+    if (hold?.()) return;
     try {
       if (request.method === "GET" && request.url === "/example.git/info/refs?service=git-upload-pack") {
         const refs = git(["upload-pack", "--stateless-rpc", "--advertise-refs", "."]);

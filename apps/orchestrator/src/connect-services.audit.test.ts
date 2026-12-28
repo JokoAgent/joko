@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { PiBackendAdapter } from "@joko/adapter-pi";
 import type { CodeHostProvider } from "@joko/code-host";
 import * as contract from "@joko/contracts";
 import { NotFoundError, OperationConflictError, OperationPreviouslyFailedError, OperationalStore, StoreError, operationBodyHash, type PersistedEvent, type PersistedSessionEvent } from "@joko/store";
-import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
+import { FakeBackendAdapter, PI_LIKE_PROFILE, serveProjectGit } from "@joko/testkit";
 import type { BrowserProvider } from "@joko/tool-browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -4014,6 +4014,196 @@ describe("Connect security and protocol audit", () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  async function reviewedProjectFixture() {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "joko-project-import-")));
+    const privateRoot = join(directory, "private"), parentPath = join(directory, "projects");
+    mkdirSync(parentPath);
+    const store = new OperationalStore(join(directory, "store.db"));
+    const workspaces = new WorkspaceService();
+    const artifacts = new ArtifactStore({ rootDirectory: privateRoot, repository: new OperationalArtifactRepository(store), ingestRoots: [] });
+    await artifacts.initialize();
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const host = new SessionHost(store, artifacts, [adapter]);
+    await host.initialize();
+    const backendId = adapter.id;
+    const backend = store.getBackend(backendId).descriptor;
+    store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("workspace.extra_dirs", { key: "workspace.extra_dirs", supported: true }) });
+    const connections = new ConnectionManager(store);
+    const token = "creation-original", secondToken = "creation-other";
+    const owner = store.createConnection({ id: "phone", name: "Phone", authKeyDigest: digestAuthKey(token) });
+    const second = store.createConnection({ id: "desktop", name: "Desktop", authKeyDigest: digestAuthKey(secondToken) });
+    const cleanups: (() => unknown)[] = [];
+    const application = { ...stubApplication({ store, workspaces, config: { publicOrigin: "https://orchestrator.example.test",
+      dataDirectory: privateRoot } }), connections, sessionHost: host, registerServiceCleanup(cleanup: () => void) {
+        cleanups.push(cleanup);
+        return () => {};
+      } };
+    const connect = () => {
+      const transport = createRouterTransport(router => registerConnectServices(router, application));
+      return { operations: createClient(contract.OperationService, transport), targets: createClient(contract.TargetService, transport) };
+    };
+    const { targets, operations } = connect();
+    const auth = { headers: { authorization: "Bearer " + token } };
+    const other = { headers: { authorization: "Bearer " + secondToken } };
+    const prepare = async (operationId: string, values: Partial<Omit<contract.ProjectCreationDraft, "$typeName" | "$unknown">>) => {
+      const draft = create(contract.ProjectCreationDraftSchema, { backendId, ...values });
+      const review = await targets.getProjectCreationReview({ draft }, auth);
+      const input = { draft, reviewKey: review.reviewKey, confirmRepository: !!draft.repositoryUrl, confirmDirectories: !!draft.directories.length };
+      const request = (patch: Partial<contract.CreateReviewedProjectMutation> = {}) => ({ operationId, connectionId: owner.id,
+        mutation: create(contract.OperationMutationSchema, { payload: { case: "createReviewedProject", value: { ...input, ...patch } } }) });
+      return { draft, review, request };
+    };
+    return { directory, parentPath, privateRoot, store, workspaces, host, adapter, owner, second, connections,
+      targets, operations, auth, other, prepare, connect,
+      async close() {
+        for (const cleanup of cleanups) await cleanup();
+        await host.dispose();
+        await workspaces.close();
+        store.close();
+        rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+      } };
+  }
+
+  it("binds reviewed project creation to the original connection, actual allocation, permissions and folder identities", async () => {
+    const fixture = await reviewedProjectFixture();
+    const { directory, parentPath, privateRoot, store, operations, auth, other, second, prepare, host } = fixture;
+    try {
+      const first = join(directory, "first"), secondRoot = join(directory, "second");
+      const requestedPath = join(parentPath, "Demo");
+      for (const path of [first, secondRoot, requestedPath]) mkdirSync(path);
+      const directories = [first, secondRoot].map(serverPath => create(contract.ProjectDirectorySpecSchema,
+        { serverPath, access: contract.ExtraDirectoryAccess.READ_WRITE }));
+      const draft = { parentPath, displayName: "Demo", directories, projectIcon: "text:D:blue", projectNotificationsMuted: true };
+      await expect(prepare("protected", { ...draft, parentPath: privateRoot })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const before = await prepare("initial", draft);
+      const serverPath = join(parentPath, "Demo-2");
+      expect(before.review).toMatchObject({ requestedPath, serverPath, requestedPathIsDirectory: true, existingDirectory: false });
+      expect(existsSync(serverPath)).toBe(false);
+      await expect(operations.submitOperation(before.request({ confirmDirectories: false }), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      await expect(operations.submitOperation({ ...before.request(), connectionId: second.id }, other)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      mkdirSync(serverPath);
+      await expect(operations.submitOperation(before.request(), auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(existsSync(join(parentPath, "Demo-3"))).toBe(false);
+      rmdirSync(serverPath);
+      renameSync(first, first + "-old");
+      mkdirSync(first);
+      await expect(operations.submitOperation(before.request(), auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(store.findOperation("initial")).toBeUndefined();
+      const ready = await prepare("approved", draft);
+      expect(ready.review.reviewKey).not.toBe(before.review.reviewKey);
+      const { operation } = await operations.submitOperation(ready.request(), auth);
+      expect(operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      const target = store.listTargets().find(row => row.descriptor.workspaceRoot === serverPath)!;
+      expect(target).toMatchObject({ descriptor: { displayName: "Demo", trusted: false },
+        metadata: { projectIcon: draft.projectIcon, projectNotificationsMuted: true } });
+      expect(host.extraDirectories.projectSnapshot(target.descriptor.id).records.map(row => row.path)).toEqual([first, secondRoot]);
+      expect(operation?.mutation?.payload.value).not.toHaveProperty("draft");
+      expect(JSON.stringify(store.getOperation("approved").body)).not.toContain("first");
+      expect((await operations.submitOperation(ready.request(), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      expect(existsSync(join(parentPath, "Demo-3"))).toBe(false);
+      const existing = await prepare("existing", { serverPath: requestedPath });
+      expect(existing.review).toMatchObject({ serverPath: requestedPath, displayName: "Demo", existingDirectory: true });
+      renameSync(requestedPath, requestedPath + "-elsewhere");
+      mkdirSync(requestedPath);
+      await expect(operations.submitOperation(existing.request(), auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    } finally { await fixture.close(); }
+  });
+
+  it("keeps a reviewed project import on its original connection across reconnect, cancellation and a shallow retry", async () => {
+    const fixture = await reviewedProjectFixture();
+    const { directory, parentPath, store, targets, operations, auth, other, prepare, connect, workspaces } = fixture;
+    let hold = true;
+    const origin = await serveProjectGit(directory, () => hold);
+    try {
+      const draft = { parentPath, repositoryUrl: origin.url };
+      const { review, request } = await prepare("download", draft);
+      expect(review).toMatchObject({ repositoryUrl: origin.url, serverPath: join(parentPath, "example"), displayName: "example" });
+      await expect(operations.submitOperation(request({ confirmRepository: false }), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      expect(origin.requests).toEqual([]);
+      expect(existsSync(review.serverPath)).toBe(false);
+      const submission = request();
+      const { operation } = await operations.submitOperation(submission, auth);
+      expect(operation?.mutation?.payload.value).not.toHaveProperty("draft");
+      await vi.waitFor(() => expect(origin.requests).toHaveLength(1), { timeout: 8_000 });
+      const connected = connect();
+      const id = { operationId: "download" };
+      const live = (await connected.targets.listProjectImports({}, auth)).jobs;
+      expect(live).toMatchObject([{ ...id, draft, state: contract.ProjectImportState.CLONING, progress: { phase: contract.ProjectClonePhase.CONNECTING } }]);
+      expect((await targets.listProjectImports({}, other)).jobs).toEqual([]);
+      await expect(targets.cancelProjectImport(id, other)).rejects.toMatchObject({ code: Code.NotFound });
+      await expect(targets.dismissProjectImport(id, auth)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await connected.operations.submitOperation(submission, auth)).operation?.state).toBe(operation?.state);
+      expect(origin.requests).toHaveLength(1);
+      const coldPath = store.filePath + ".history-maintenance.work";
+      expect(await store.createHistoryMaintenanceCopy({ workingPath: coldPath, expectedRevision: store.health().revision })).toBe(true);
+      const cold = new OperationalStore(coldPath);
+      try {
+        expect(cold.recoverStartup().recoveredEffectOperationIds).toContain(id.operationId);
+        const restarted = { ...stubApplication({ store: cold }), connections: new ConnectionManager(cold) };
+        const transport = createRouterTransport(router => registerConnectServices(router, restarted));
+        const after = createClient(contract.OperationService, transport), catalog = createClient(contract.TargetService, transport);
+        const interrupted = { state: contract.OperationState.FAILED, error: { code: "EFFECT_OUTCOME_UNKNOWN" } };
+        expect((await after.getOperation(id, auth)).operation).toMatchObject(interrupted);
+        expect((await after.submitOperation(submission, auth)).operation).toMatchObject(interrupted);
+        expect((await catalog.listProjectImports({}, auth)).jobs).toEqual([]);
+        expect(cold.listTargets()).toHaveLength(0);
+        expect(origin.requests).toHaveLength(1);
+      } finally { cold.close(); }
+      expect((await connected.targets.cancelProjectImport(id, auth)).job?.state).toBe(contract.ProjectImportState.CANCELLING);
+      await vi.waitFor(async () => {
+        expect((await operations.getOperation(id, auth)).operation?.state).toBe(contract.OperationState.CANCELLED);
+      }, { timeout: 10_000 });
+      expect((await targets.listProjectImports({}, auth)).jobs).toMatchObject([{ ...id, state: contract.ProjectImportState.FAILED,
+        failure: contract.ProjectImportFailure.CANCELLED, exitUnconfirmed: false }]);
+      expect(store.listTargets()).toHaveLength(0);
+      expect(workspaces.listRegistrations()).toHaveLength(0);
+      hold = false;
+      const retry = { ...draft, shallow: true, replaceImportOperationId: id.operationId };
+      await expect(prepare("wrong-source", { ...retry, repositoryUrl: origin.url.replace("example.git", "other.git") }))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const ready = await prepare("retry", retry);
+      const requests = ready.request();
+      await operations.submitOperation(requests, auth);
+      await vi.waitFor(async () => {
+        expect((await connected.operations.getOperation({ operationId: "retry" }, auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      }, { timeout: 15_000 });
+      const path = ready.review.serverPath;
+      expect(readFileSync(join(path, "version.txt"), "utf8")).toBe("second");
+      expect(existsSync(join(path, ".git", "shallow"))).toBe(true);
+      const target = store.listTargets().find(row => row.descriptor.workspaceRoot === path)!;
+      expect(target.descriptor.trusted).toBe(false);
+      expect((await targets.listProjectImports({}, auth)).jobs).toMatchObject([{ operationId: "retry", targetId: target.descriptor.id,
+        state: contract.ProjectImportState.COMPLETED, draft: { shallow: true, repositoryUrl: origin.url } }]);
+      expect(JSON.stringify(store.getOperation("retry").body)).not.toContain(origin.url);
+      const network = origin.requests.slice();
+      expect((await targets.cancelProjectImport({ operationId: "retry" }, auth)).job?.state).toBe(contract.ProjectImportState.COMPLETED);
+      await targets.dismissProjectImport({ operationId: "retry" }, auth);
+      expect((await connected.targets.listProjectImports({}, auth)).jobs).toEqual([]);
+      expect((await connected.operations.submitOperation(requests, auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      await expect(operations.submitOperation(ready.request({ confirmRepository: false }), auth)).rejects.toBeInstanceOf(ConnectError);
+      expect(origin.requests).toEqual(network);
+      expect(store.listTargets()).toHaveLength(1);
+    } finally { await origin.close(); await fixture.close(); }
+  }, 45_000);
+
+  it("interrupts a reviewed project import on original connection retirement and never registers the checkout", async () => {
+    const fixture = await reviewedProjectFixture();
+    const { directory, parentPath, store, operations, auth, other, prepare, connections, owner, targets, workspaces } = fixture;
+    const origin = await serveProjectGit(directory, () => true);
+    try {
+      const { request } = await prepare("retire", { parentPath, repositoryUrl: origin.url });
+      await operations.submitOperation(request(), auth);
+      await vi.waitFor(() => expect(origin.requests).toHaveLength(1), { timeout: 8_000 });
+      connections.revoke(owner.id);
+      await vi.waitFor(() => expect(store.getOperation("retire").status).toBe("failed"), { timeout: 10_000 });
+      await expect(targets.listProjectImports({}, auth)).rejects.toBeInstanceOf(ConnectError);
+      expect((await targets.listProjectImports({}, other)).jobs).toEqual([]);
+      expect(store.listTargets()).toEqual([]);
+      expect(workspaces.listRegistrations()).toEqual([]);
+      expect(origin.requests).toHaveLength(1);
+    } finally { await origin.close(); await fixture.close(); }
+  }, 25_000);
 
   it("replaces only the reviewed project directories with the profile and retries only a failed runtime refresh", async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "joko-directory-review-")));

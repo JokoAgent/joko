@@ -201,7 +201,8 @@ export class ExtraDirectoryManager {
           || info.birthtimeNs !== entry.birthtimeNs || realpathSync.native(entry.path) !== entry.path) throw invalid();
       }
     };
-    return { verify, commit: (targetId: string, workspaceId: string) => {
+    const stamp = selected.map(item => [item.path, item.access, String(item.dev), String(item.ino), String(item.birthtimeNs)]);
+    return { stamp, verify, commit: (targetId: string, workspaceId: string) => {
       const target = this.store.getTarget(targetId);
       if (target.descriptor.trusted || target.descriptor.managed || target.descriptor.remoteWorkspace
         || target.descriptor.workspaceRoot !== root || workspaceIdForTarget(target) !== workspaceId
