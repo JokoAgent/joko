@@ -50,7 +50,15 @@ CREATE TABLE schema_version (
       ) STRICT;
 `;
 
-const schemaBeforeComposerDrafts = `
+export const SESSION_CREATION_RECEIPTS = `status = 'completed'
+  AND (kind IN ('create_partner_session', 'create_collaboration_worker_session', 'create_messaging_session', 'create_learning_session')
+    OR (kind = 'import_portable_session' AND json_extract(body_json, '$.taskCopy.kind') = 'worker'))`;
+
+export const TASK_LIST_CREATION_RECEIPTS = `status = 'completed' AND connection_id IS NULL
+  AND ((kind = 'create_session_handoff' AND json_extract(body_json, '$.serviceKind') = 'session_handoff')
+    OR (kind = 'create_group_assistant_session' AND json_extract(body_json, '$.serviceKind') = 'group_assistant'))`;
+
+export const BASELINE_SCHEMA = `
 CREATE TABLE artifacts (
         id TEXT PRIMARY KEY,
         sha256 TEXT NOT NULL,
@@ -3154,10 +3162,7 @@ INSERT INTO task_tags(id, name, name_key, color, preset_key, name_customized, so
   ('preset:reference', 'Reference', 'reference', 'gray', 'reference', 0, 11, 0, 0, 0, 0);
 INSERT INTO store_meta(singleton, revision) VALUES (1, 0);
 INSERT INTO message_embedding_state(singleton, enabled, cutoff_cursor, model_id, dimensions, backend_id, provider_id, cutoff_initialized, provider_generation_id) VALUES (1, 0, 0, 'voyage/voyage-4', 1024, NULL, NULL, 0, NULL);
-`;
 
-/** Exact first-release database identity, including DDL and durable JSON shapes. */
-const composerDraftSchema = `
 CREATE TABLE composer_drafts (
   session_id TEXT PRIMARY KEY REFERENCES product_sessions(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
@@ -3172,17 +3177,13 @@ CREATE TRIGGER retire_composer_draft AFTER UPDATE OF deleted_at ON product_sessi
 WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL BEGIN
   UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '' WHERE session_id = NEW.id;
 END;
-`;
-const schemaBeforeMemoryRepositories = schemaBeforeComposerDrafts + composerDraftSchema;
-const memoryRepositorySchema = `
+
 CREATE TABLE maker_memory_repository_entries (
   entry_id TEXT PRIMARY KEY REFERENCES maker_memory_entries(id) ON DELETE CASCADE,
   repository_key TEXT NOT NULL
 ) STRICT;
 CREATE INDEX maker_memory_repository_members ON maker_memory_repository_entries(repository_key, entry_id);
-`;
-const schemaBeforeNewComposer = schemaBeforeMemoryRepositories + memoryRepositorySchema;
-const newComposerSchema = `
+
 CREATE TABLE new_composer_drafts (
   server_id TEXT PRIMARY KEY,
   revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
@@ -3192,9 +3193,7 @@ CREATE TABLE new_composer_drafts (
   body BLOB,
   CHECK ((body IS NULL AND digest = '') OR (body IS NOT NULL AND length(digest) = 64 AND length(body) BETWEEN 1 AND 22020096))
 ) STRICT;
-`;
-const schemaBeforeMessagingNotificationOrigins = schemaBeforeNewComposer + newComposerSchema;
-const messagingNotificationOriginsSchema = `
+
 CREATE TABLE messaging_notification_origins (
   id TEXT PRIMARY KEY CHECK (
     length(trim(id)) BETWEEN 1 AND 256 AND instr(id, char(0)) = 0
@@ -3243,18 +3242,11 @@ CREATE INDEX messaging_notification_replies_run_idx
   ON messaging_notification_replies(run_id);
 CREATE INDEX messaging_notification_replies_thread_idx
   ON messaging_notification_replies(connection_id, channel_generation, provider_conversation_id, provider_thread_id, created_at DESC);
-`;
-const schemaBeforeSessionCreationLookup = schemaBeforeMessagingNotificationOrigins + messagingNotificationOriginsSchema;
-export const SESSION_CREATION_RECEIPTS = `status = 'completed'
-  AND (kind IN ('create_partner_session', 'create_collaboration_worker_session', 'create_messaging_session', 'create_learning_session')
-    OR (kind = 'import_portable_session' AND json_extract(body_json, '$.taskCopy.kind') = 'worker'))`;
-const sessionCreationLookupSchema = `
+
 CREATE INDEX operations_session_creation_idx
   ON operations(json_extract(response_json, '$.sessionId'), created_at)
   WHERE ${SESSION_CREATION_RECEIPTS};
-`;
-const schemaBeforeSparseProfiles = schemaBeforeSessionCreationLookup + sessionCreationLookupSchema;
-const worktreeSparseProfilesSchema = `
+
 CREATE TABLE session_worktree_sparse_profiles (
   session_id TEXT PRIMARY KEY REFERENCES session_worktrees(session_id) ON DELETE CASCADE,
   profile_id TEXT NOT NULL CHECK (
@@ -3267,25 +3259,16 @@ CREATE TABLE session_worktree_sparse_profiles (
     length(profile_revision) = 64 AND instr(profile_revision, char(0)) = 0 AND profile_revision NOT GLOB '*[^a-f0-9]*'
   )
 ) STRICT;
-`;
-const schemaBeforeReservations = schemaBeforeSparseProfiles + worktreeSparseProfilesSchema;
-const worktreeReservationSchema = `
+
 CREATE TABLE session_worktree_reservations (
   session_id TEXT PRIMARY KEY REFERENCES session_worktrees(session_id) ON DELETE CASCADE,
   activation_operation_id TEXT UNIQUE REFERENCES operations(id)
 ) STRICT;
-`;
-const schemaBeforeTaskListOrigins = schemaBeforeReservations + worktreeReservationSchema;
-export const TASK_LIST_CREATION_RECEIPTS = `status = 'completed' AND connection_id IS NULL
-  AND ((kind = 'create_session_handoff' AND json_extract(body_json, '$.serviceKind') = 'session_handoff')
-    OR (kind = 'create_group_assistant_session' AND json_extract(body_json, '$.serviceKind') = 'group_assistant'))`;
-const taskListOriginSchema = `
+
 CREATE INDEX operations_task_list_creation_idx
   ON operations(json_extract(response_json, '$.sessionId'), created_at, id)
   WHERE ${TASK_LIST_CREATION_RECEIPTS};
-`;
-const schemaBeforeChatSettings = schemaBeforeTaskListOrigins + taskListOriginSchema;
-const messagingChatSettingsSchema = `
+
 CREATE TABLE messaging_chat_settings (
   connection_id TEXT NOT NULL REFERENCES messaging_channels(id) ON DELETE CASCADE,
   conversation_kind TEXT NOT NULL CHECK (conversation_kind IN ('direct', 'group', 'channel')),
@@ -3308,9 +3291,7 @@ CREATE TABLE messaging_chat_settings (
   CHECK (conversation_kind <> 'direct' OR
     (members IS NULL AND member_limit IS NULL AND members_paused = 0 AND member_streak = 0))
 ) STRICT;
-`;
-const schemaBeforeChatModelSources = schemaBeforeChatSettings + messagingChatSettingsSchema;
-const messagingChatModelSourcesSchema = `
+
 CREATE TABLE messaging_chat_model_sources (
   connection_id TEXT NOT NULL,
   conversation_kind TEXT NOT NULL,
@@ -3322,25 +3303,10 @@ CREATE TABLE messaging_chat_model_sources (
     REFERENCES messaging_chat_settings(connection_id, conversation_kind, provider_conversation_id) ON DELETE CASCADE
 ) STRICT;
 `;
-export const BASELINE_SCHEMA = schemaBeforeChatModelSources + messagingChatModelSourcesSchema;
-function baselineId(schema: string): string {
-  return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
-}
-export const SCHEMA_BASELINE_ID = baselineId(BASELINE_SCHEMA);
-// These additive variants share the current durable JSON and all other SQL.
-// Incompatible development databases must still fail the exact catalog check.
-export const additiveSchemaBaselines = Object.freeze({
-  beforeComposerDrafts: baselineId(schemaBeforeComposerDrafts),
-  beforeMemoryRepositories: baselineId(schemaBeforeMemoryRepositories),
-  beforeNewComposer: baselineId(schemaBeforeNewComposer),
-  beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins),
-  beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup),
-  beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles),
-  beforeWorktreeReservations: baselineId(schemaBeforeReservations),
-  beforeTaskListOrigins: baselineId(schemaBeforeTaskListOrigins),
-  beforeChatSettings: baselineId(schemaBeforeChatSettings),
-  beforeChatModelSources: baselineId(schemaBeforeChatModelSources)
-});
+
+export const SCHEMA_BASELINE_ID = createHash("sha256")
+  .update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${BASELINE_SCHEMA}`)
+  .digest("hex");
 
 let expectedSchemaCatalogId: string | undefined;
 
@@ -3466,37 +3432,6 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const pragma = database.prepare("PRAGMA user_version").get() as Record<string, unknown> | undefined;
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
-    const previous = row?.["baseline_id"];
-    const hasChatSettings = previous === additiveSchemaBaselines.beforeChatModelSources;
-    const hasTaskOrigins = hasChatSettings || previous === additiveSchemaBaselines.beforeChatSettings;
-    const hasReservations = hasTaskOrigins || previous === additiveSchemaBaselines.beforeTaskListOrigins;
-    const hasProfiles = hasReservations || previous === additiveSchemaBaselines.beforeWorktreeReservations;
-    const hasSessionLookup = hasProfiles || previous === additiveSchemaBaselines.beforeSparseProfiles;
-    const upgrade = previous === additiveSchemaBaselines.beforeComposerDrafts
-      ? composerDraftSchema + memoryRepositorySchema + newComposerSchema + messagingNotificationOriginsSchema
-      : previous === additiveSchemaBaselines.beforeMemoryRepositories
-        ? memoryRepositorySchema + newComposerSchema + messagingNotificationOriginsSchema
-        : previous === additiveSchemaBaselines.beforeNewComposer
-          ? newComposerSchema + messagingNotificationOriginsSchema
-          : previous === additiveSchemaBaselines.beforeMessagingNotificationOrigins
-            ? messagingNotificationOriginsSchema
-            : previous === additiveSchemaBaselines.beforeSessionCreationLookup || hasSessionLookup ? "" : undefined;
-    if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
-      database.exec("BEGIN IMMEDIATE");
-      try {
-        database.exec(upgrade + (hasSessionLookup ? "" : sessionCreationLookupSchema)
-          + (hasProfiles ? "" : worktreeSparseProfilesSchema) + (hasReservations ? "" : worktreeReservationSchema)
-          + (hasTaskOrigins ? "" : taskListOriginSchema) + (hasChatSettings ? "" : messagingChatSettingsSchema)
-          + messagingChatModelSourcesSchema);
-        assertExactSchemaCatalog(database);
-        database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
-        database.exec("COMMIT");
-      } catch (error) {
-        database.exec("ROLLBACK");
-        throw error;
-      }
-      return;
-    }
     if (
       storedVersion !== SCHEMA_VERSION ||
       userVersion !== SCHEMA_VERSION ||

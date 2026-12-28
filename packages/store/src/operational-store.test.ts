@@ -35,7 +35,6 @@ import {
 } from "./index.js";
 import type { PersistedEvent } from "./types.js";
 import { isOperationalSqliteCorruption } from "./operational-sqlite.js";
-import { additiveSchemaBaselines } from "./schema.js";
 
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
@@ -96,60 +95,52 @@ describe("OperationalStore", () => {
       expect(fixture.store.taskListCreation("session-1")).toEqual(expected);
     });
 
-  it.each([
-    ["before composer drafts", additiveSchemaBaselines.beforeComposerDrafts, false, false, false, false],
-    ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false, false, false],
-    ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true, false, false],
-    ["with new composer drafts", additiveSchemaBaselines.beforeMessagingNotificationOrigins, true, true, true, false],
-    ["with messaging receipts", additiveSchemaBaselines.beforeSessionCreationLookup, true, true, true, true],
-    ["with task lookup", additiveSchemaBaselines.beforeSparseProfiles, true, true, true, true],
-    ["with sparse profiles", additiveSchemaBaselines.beforeWorktreeReservations, true, true, true, true],
-    ["with worktree reservations", additiveSchemaBaselines.beforeTaskListOrigins, true, true, true, true],
-    ["with task origins", additiveSchemaBaselines.beforeChatSettings, true, true, true, true],
-    ["with chat settings", additiveSchemaBaselines.beforeChatModelSources, true, true, true, true]
-  ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer, hasMessagingReceipts) => {
+  it("reopens the current memory repository, task draft and new-composer draft together", () => {
     const f = createFixture(), file = f.store.filePath;
-    const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
     const repositoryKey = "sha256:" + "1".repeat(64);
-    const entry = f.store.putMakerMemoryEntry({ ...fields, repositoryKey: hasRepositories ? repositoryKey : undefined });
-    const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
+    const entry = f.store.putMakerMemoryEntry({ targetId: "target-1", kind: "project", slug: "release", title: "Release",
+      description: "Checklist", body: "Original", repositoryKey });
+    const form = { newComposerServerId: "owner-node" };
+    const taskDraft = f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42));
+    const newDraft = f.store.writeComposerDraft(form, 0n, "web", Uint8Array.of(7));
     f.store.close();
-    const old = new DatabaseSync(file);
-    old.exec("DROP TABLE messaging_chat_model_sources");
-    const hasChatSettings = baseline === additiveSchemaBaselines.beforeChatModelSources;
-    if (!hasChatSettings) old.exec("DROP TABLE messaging_chat_settings");
-    const hasTaskOrigins = hasChatSettings || baseline === additiveSchemaBaselines.beforeChatSettings;
-    if (!hasTaskOrigins) old.exec("DROP INDEX operations_task_list_creation_idx");
-    const hasReservations = hasTaskOrigins || baseline === additiveSchemaBaselines.beforeTaskListOrigins;
-    if (!hasReservations) old.exec("DROP TABLE session_worktree_reservations");
-    if (!hasReservations && baseline !== additiveSchemaBaselines.beforeWorktreeReservations) {
-      old.exec("DROP TABLE session_worktree_sparse_profiles");
-      if (baseline !== additiveSchemaBaselines.beforeSparseProfiles) old.exec("DROP INDEX operations_session_creation_idx");
-    }
-    if (!hasMessagingReceipts) old.exec("DROP TABLE messaging_notification_replies; DROP TABLE messaging_notification_origins");
-    if (!hasNewComposer) old.exec("DROP TABLE new_composer_drafts");
-    if (!hasRepositories) old.exec("DROP TABLE maker_memory_repository_entries");
-    if (!hasDrafts) old.exec("DROP TRIGGER retire_composer_draft; DROP TABLE composer_drafts");
-    old.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(baseline);
-    old.close();
 
     f.replaceStore(new OperationalStore(file));
     expect(f.store.getMakerMemoryEntry(entry.id)).toEqual(entry);
-    expect(f.store.makerMemoryRepositoryKey(entry.id)).toBe(hasRepositories ? repositoryKey : undefined);
-    if (draft) expect(f.store.readComposerDraft("session-1", true)).toEqual({ ...draft, body: Uint8Array.of(42) });
-    else expect(f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42))?.revision).toBe(1n);
-    const form = { newComposerServerId: "owner-node" };
-    expect(f.store.writeComposerDraft(form, 0n, "web", Uint8Array.of(7))?.revision).toBe(1n);
-    const shared = f.store.putMakerMemoryEntry({ ...fields, slug: "linked", repositoryKey });
+    expect(f.store.makerMemoryRepositoryKey(entry.id)).toBe(repositoryKey);
+    expect(f.store.readComposerDraft("session-1", true)).toEqual({ ...taskDraft, body: Uint8Array.of(42) });
+    expect(f.store.readComposerDraft(form, true)).toEqual({ ...newDraft, body: Uint8Array.of(7) });
+  });
+
+  it.each([
+    "TRIGGER retire_composer_draft",
+    "INDEX maker_memory_repository_members",
+    "TABLE new_composer_drafts",
+    "TABLE messaging_notification_replies",
+    "INDEX operations_session_creation_idx",
+    "TABLE session_worktree_sparse_profiles",
+    "TABLE session_worktree_reservations",
+    "INDEX operations_task_list_creation_idx",
+    "TABLE messaging_chat_settings",
+    "TABLE messaging_chat_model_sources"
+  ])("rejects a database missing %s without rewriting its catalog or draft", object => {
+    const f = createFixture(), file = f.store.filePath;
+    f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42));
     f.store.close();
-    const upgraded = new DatabaseSync(file, { readOnly: true });
-    try { expect(upgraded.prepare("SELECT baseline_id FROM schema_version").get()?.["baseline_id"]).toBe(SCHEMA_BASELINE_ID); }
-    finally { upgraded.close(); }
-    f.replaceStore(new OperationalStore(file));
-    expect(f.store.makerMemoryRepositoryKey(shared.id)).toBe(repositoryKey);
-    expect(f.store.getMakerMemoryEntry(entry.id)).toEqual(entry);
-    expect(f.store.readComposerDraft("session-1", true).body).toEqual(Uint8Array.of(42));
-    expect(f.store.readComposerDraft(form, true).body).toEqual(Uint8Array.of(7));
+    const inspect = (db: DatabaseSync) => ({
+      marker: db.prepare("SELECT * FROM schema_version").all(),
+      catalog: db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all(),
+      drafts: db.prepare("SELECT * FROM composer_drafts").all()
+    });
+    const incomplete = new DatabaseSync(file);
+    incomplete.exec(`DROP ${object}`);
+    const before = inspect(incomplete);
+    incomplete.close();
+
+    expect(() => new OperationalStore(file)).toThrow(/schema is unsupported/u);
+    const retained = new DatabaseSync(file, { readOnly: true });
+    try { expect(inspect(retained)).toEqual(before); }
+    finally { retained.close(); }
   });
 
   it("keeps the cleared draft revision across reopening the original database", () => {
