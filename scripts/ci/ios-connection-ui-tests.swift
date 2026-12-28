@@ -1401,6 +1401,8 @@ final class JokoConnectionUITests: XCTestCase {
             wait(scene(key), "exists == true")
         }
         tapModelControl(ember, "the offline Ember scene")
+        wait(scene("mode.static"), "exists == true AND enabled == false")
+        tapModelControl(scene("mode.dynamic"), "animating Ember")
         wait(scene("mode.dynamic"), "exists == true AND enabled == false")
         tapModelControl(scene("mode.static"), "a still version of Ember")
         wait(scene("mode.static"), "exists == true AND enabled == false")
