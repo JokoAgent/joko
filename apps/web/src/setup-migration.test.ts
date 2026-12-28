@@ -6,6 +6,31 @@ import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, Pro
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, hasDesktopSetupSettings, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
 
+it("reviews plugin engines by release and approval, preserving local fields and omitting unsupported efforts", () => {
+  const binding = { backendId: "pi", marketName: "Plugins", packageName: "example", bindingName: "primary", sourceDigest: "catalog" };
+  const base = { binding, packageRevision: "release-a", engineId: "agent" };
+  const source = create(SetupSettingsOverridesSchema, { pluginEngines: { entries: [{
+    ...base, preferences: { name: "Original", hidden: true, modelEfforts: [
+      { modelId: "a", effort: "medium" }, { modelId: "b", effort: "high" }, { modelId: "c", effort: "low" }
+    ] }, suspended: true, disabledModelIds: ["b"], receiverToken: "source"
+  }] } });
+  const target = { ...base, preferences: { name: "Local", modelEfforts: [{ modelId: "c", effort: "low" }] },
+    receiverToken: "target", availableModels: [{ modelId: "a", efforts: ["medium"] }, { modelId: "b", efforts: ["low"] }] };
+  const preview = (entries: (typeof target)[]) => planSetupGroups(source, create(SetupSettingsOverridesSchema, { pluginEngines: { entries } }))[0]!;
+  const group = preview([target]);
+  expect(group.fields.map(row => row.status)).toEqual(["keep", "ready", "ready", "ready", "ready", "unavailable", "same"]);
+  expect(group.mutation).toMatchObject({ case: "pluginEngines", value: { entries: [{
+    receiverToken: "target", suspended: true, disabledModelIds: ["b"], availableModels: [],
+    preferences: { hidden: true, modelEfforts: [{ modelId: "a", effort: "medium" }] }
+  }] } });
+  expect(JSON.stringify(group.mutation)).not.toContain("Original");
+  for (const rows of [[], [target, target], [{ ...target, engineId: "other" }], [{ ...target, packageRevision: "new" }],
+    [{ ...target, binding: { ...binding, sourceDigest: "mirror" } }]]) {
+    expect(preview(rows).fields.every(field => field.status === "unavailable")).toBe(true);
+    expect(preview(rows).mutation).toMatchObject({ value: { entries: [] } });
+  }
+});
+
 it("offers only source-matched plugin limits and uses the reviewed destination witness", () => {
   const entries = ["first", "saved", "same", "other", "duplicate", "absent", "default"].map((bindingName, i) => ({
     binding: { backendId: "pi", marketName: "Plugins", packageName: "example", bindingName, sourceDigest: "catalog" },

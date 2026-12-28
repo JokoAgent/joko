@@ -9,11 +9,11 @@ import { inferenceConcurrencyState, inferenceLimit, setInferenceConcurrency } fr
 import { setupExtensionPackages } from "./setup-extension-packages.js";
 import { checkSetupSettingsSize } from "./setup-settings-limits.js";
 
-interface PluginLocation {
+export interface PluginLocation {
   readonly binding: SetupPluginBinding;
   readonly extension: ExtensionCatalogDescriptor;
 }
-function identity({ backendId, packageName, marketName, bindingName, sourceDigest }: SetupPluginBinding) {
+export function pluginBindingKey({ backendId, packageName, marketName, bindingName, sourceDigest }: SetupPluginBinding) {
   return JSON.stringify([backendId, packageName, marketName, bindingName, sourceDigest]);
 }
 
@@ -42,7 +42,7 @@ export function setupPluginLocations(resources: readonly PiResourceDescriptor[],
         : !installed.extensionSource && installed.sourceKind === "npm" ? ["npm", pkg.packageName] : ["content", installed.discoveredRevision]);
       const binding = create(SetupPluginBindingSchema, { backendId: pkg.backendId, packageName: pkg.packageName,
         marketName, bindingName: row.name, sourceDigest });
-      const key = identity(binding);
+      const key = pluginBindingKey(binding);
       // A repeated public identity is ambiguous, including when only one copy has explicit settings.
       result.set(key, result.has(key) ? undefined : { binding, extension });
     }
@@ -54,7 +54,7 @@ function concurrencyRows(store: OperationalStore, locations: readonly PluginLoca
   return locations.flatMap(({ binding, extension }) => {
     const current = inferenceConcurrencyState(store, extension);
     if (!current) return [];
-    const key = identity(binding);
+    const key = pluginBindingKey(binding);
     const receiverToken = operationBodyHash({ key, id: extension.id, owner: extension.owner,
       extensionRevision: extension.revision, revision: current.revision!.value });
     return [{ binding, extension, key, receiverToken, current }];
@@ -76,7 +76,7 @@ export function applySetupPluginConcurrency(store: OperationalStore, locations: 
   const candidates = new Map(concurrencyRows(store, locations).map(row => [row.key, row]));
   const seen = new Set<string>();
   const writes = group.entries.flatMap(entry => {
-    const key = entry.binding && identity(entry.binding);
+    const key = entry.binding && pluginBindingKey(entry.binding);
     if (!key || !entry.receiverToken || seen.has(key) || inferenceLimit(entry.limit) === undefined) {
       throw new ConnectError("Review each plugin and limit once.", Code.InvalidArgument);
     }

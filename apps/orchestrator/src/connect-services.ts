@@ -451,6 +451,7 @@ import type { SkillLearningManager, SkillLearningRun as NativeSkillLearningRun }
 import { setupGlobalSkill } from "./setup-global-skills.js";
 import { setupExtensionPackages } from "./setup-extension-packages.js";
 import { applySetupPluginConcurrency, setupPluginConcurrency, setupPluginLocations } from "./setup-plugin-preferences.js";
+import { applySetupPluginEngines, setupPluginEngines } from "./setup-plugin-engines.js";
 import { approvedPluginEngines, pluginEngineSettings, updatePluginEngine } from "./plugin-engine-preferences.js";
 import { setupExtensionGitSource } from "./setup-extension-git-source.js";
 import {
@@ -1181,7 +1182,7 @@ interface OperationOutcome {
   readonly accepted: boolean;
   readonly globalMemoryTidy?: TidyResult;
   readonly setupSettingsGroup?: { readonly appliedFields: number; readonly retainedFields: number; readonly priorityChanged?: boolean;
-    readonly catalogImagesChanged?: boolean;
+    readonly catalogImagesChanged?: boolean; readonly refreshEngines?: readonly string[];
     readonly nativeMemoryChanges?: "all" | readonly string[]; readonly smartRoutingBackendId?: string; readonly refreshModelAccess?: boolean };
   readonly workspaceTextFileWriteJson?: string;
   readonly inputTraceparent?: string;
@@ -5801,8 +5802,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
       if (overrides) {
         try {
           reconcileExtensionCatalog(dependencies);
-          overrides.pluginConcurrency = setupPluginConcurrency(dependencies.store, installedSetupPlugins(dependencies),
-            request.includePluginPreferencesCatalog);
+          const engines = setupEngineCatalog(dependencies);
+          try {
+            overrides.pluginConcurrency = setupPluginConcurrency(dependencies.store, engines.locations, request.includePluginPreferencesCatalog);
+          } catch { overrides.partial = true; }
+          overrides.pluginEngines = setupPluginEngines(engines, request.includePluginPreferencesCatalog);
         } catch { overrides.partial = true; }
         if (overrides.credentialHints && application.setupPluginCredentials) {
           try {
@@ -5827,6 +5831,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { overrides,
         ...(request.inspectComputer ? setupComputerFacts(dependencies, overrides?.builtinTools?.entries.some(row => row.enabled !== undefined)
           || overrides?.pluginConcurrency?.entries.some(row => row.limit !== undefined)
+          || overrides?.pluginEngines?.entries.some(row => row.preferences?.name || row.preferences?.hidden
+            || row.preferences?.modelEfforts.length || row.disabledModelIds.length || row.suspended)
           || overrides?.keepAwake?.enabled === true || overrides?.remoteControl?.enabled === true
           || overrides?.computerAutomationEnabled === true || overrides?.androidAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
           || Boolean(hints?.nativeProviders.length || hints?.messagingChannels.length
@@ -14061,6 +14067,11 @@ function installedSetupPlugins(dependencies: ConnectServiceDependencies) {
     dependencies.extensionCatalog?.snapshot().entries ?? [], value => dependencies.credentials?.redactText(value) ?? value);
 }
 
+function setupEngineCatalog(dependencies: ConnectServiceDependencies) {
+  return { store: dependencies.store, catalog: dependencies.extensionCatalog, locations: installedSetupPlugins(dependencies),
+    redact: (text: string) => dependencies.credentials?.redactText(text) ?? text };
+}
+
 function setupComputerFacts(dependencies: ConnectServiceDependencies, hasExplicitChoices?: boolean) {
   const configured = Boolean(dependencies.providers?.hasUserProviderConfiguration() || dependencies.mcpRouter?.list().length);
   const catalog = dependencies.extensionCatalog?.snapshot();
@@ -18239,6 +18250,7 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
       if (!dependencies.subagentModels) throw new ConnectError("Subagent settings are unavailable on this node.", Code.FailedPrecondition);
       return applySetupSubagentSettings(dependencies.subagentModels, dependencies.store.listBackends().map(({ descriptor }) => descriptor), group.value);
     case "pluginConcurrency": return applySetupPluginConcurrency(dependencies.store, installedSetupPlugins(dependencies), group.value);
+    case "pluginEngines": return applySetupPluginEngines(setupEngineCatalog(dependencies), group.value);
     case "providerFastPolicy": return writeProviderFastPolicies(dependencies.store, group.value.entries, true);
     case "modelVisibility": {
       const backends = dependencies.store.listBackends().map(row => row.descriptor);
@@ -23726,7 +23738,7 @@ async function dispatchMutation(
     }
     case "applySetupSettingsGroup": {
       const group = payload.value.group;
-      if (group.case === "pluginConcurrency") reconcileExtensionCatalog(dependencies);
+      if (group.case === "pluginConcurrency" || group.case === "pluginEngines") reconcileExtensionCatalog(dependencies);
       if (group.case === "browserBackend") {
         const owner = dependencies.browserSettings;
         if (!owner || !dependencies.browserProvider) throw new ConnectError("Browser settings are unavailable on this node.", Code.FailedPrecondition);
@@ -23797,6 +23809,10 @@ async function dispatchMutation(
         }
         if (payload.value.group.case === "modelVisibility") {
           if (execution.value.setupSettingsGroup.refreshModelAccess) await dependencies.refreshPiGeneration?.();
+          dependencies.messageSearch?.reconcileAvailability();
+        }
+        if (payload.value.group.case === "pluginEngines") {
+          for (const id of execution.value.setupSettingsGroup.refreshEngines ?? []) await dependencies.refreshBackendDescriptor?.(id);
           dependencies.messageSearch?.reconcileAvailability();
         }
         const smartRoutingBackendId = execution.value.setupSettingsGroup.smartRoutingBackendId;

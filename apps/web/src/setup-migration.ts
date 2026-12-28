@@ -1,6 +1,7 @@
 import { create, equals, toBinary, toJsonString } from "@bufbuild/protobuf";
 import {
   BrowserAutomationTarget, SetupBrowserBackendSchema, ProviderFastPoliciesSchema, SetupPluginConcurrencySchema,
+  PluginEnginePreferencesSchema, SetupPluginEnginesSchema, SetupPluginBindingSchema, type SetupPluginEngines,
   SetupBuiltinTool, SetupBuiltinToolSettingSchema, SetupBuiltinToolSettingsSchema, type SetupBuiltinToolSettings,
   SetupCredentialHintsSchema, type SetupCredentialHints,
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
@@ -45,6 +46,7 @@ export const setupGroupTitles = {
   providerFastPolicy: "settings.providerFastPolicy",
   sharedGlobalSkills: "settings.sharedGlobalSkills.title",
   pluginConcurrency: "settings.setupMigration.pluginConcurrency",
+  pluginEngines: "settings.setupMigration.pluginEngines",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -383,6 +385,43 @@ function modelField(label: MessageKey, incoming: string, local: string | undefin
   return { label, incoming: { text: incoming }, ...(local === undefined ? {} : { local: { text: local } }), status };
 }
 
+function previewPluginEngines(source: SetupPluginEngines, local?: SetupPluginEngines): SetupGroupPreview {
+  const fields: SetupFieldPreview[] = [], patch = create(SetupPluginEnginesSchema);
+  for (const entry of source.entries) {
+    const { binding, engineId, packageRevision, preferences } = entry;
+    if (!binding || !preferences) continue;
+    const matches = local?.entries.filter(row => row.engineId === engineId && row.packageRevision === packageRevision
+      && row.binding && equals(SetupPluginBindingSchema, binding, row.binding));
+    const target = binding.sourceDigest && packageRevision && matches?.length === 1 ? matches[0] : undefined;
+    const label = [binding.backendId, binding.marketName, binding.packageName, binding.bindingName, engineId].filter(Boolean).join(" / ");
+    const next = create(PluginEnginePreferencesSchema);
+    const review = (title: MessageKey, incoming: string | true, current: string | true | undefined, offered = true, backend = label) => {
+      const status = !target?.receiverToken ? "unavailable" : current !== undefined ? current === incoming ? "same" : "keep"
+        : offered ? "ready" : "unavailable";
+      fields.push({ label: title, backend, status, incoming: incoming === true ? true : { text: incoming },
+        local: typeof current === "string" ? { text: current } : current,
+        reason: status === "unavailable" ? "settings.setupMigration.pluginUnavailable" : undefined });
+      return status === "ready";
+    };
+    if (preferences.name && review("settings.pluginEngine.name", preferences.name, target?.preferences?.name)) next.name = preferences.name;
+    next.hidden = preferences.hidden && review("settings.setupMigration.engineHidden", true, target?.preferences?.hidden || undefined);
+    const suspended = entry.suspended && review("settings.setupMigration.engineSuspended", true, target?.suspended || undefined);
+    const disabledModelIds = entry.disabledModelIds.length && review("settings.setupMigration.disabledModels",
+      entry.disabledModelIds.join(", "), target?.disabledModelIds.join(", ") || undefined,
+      entry.disabledModelIds.every(id => target?.availableModels.some(model => model.modelId === id))) ? entry.disabledModelIds : [];
+    for (const choice of preferences.modelEfforts) {
+      const saved = target?.preferences?.modelEfforts.find(row => row.modelId === choice.modelId);
+      if (review("settings.setupMigration.engineEffort", choice.effort, saved?.effort,
+        target?.availableModels.some(row => row.modelId === choice.modelId && row.efforts.includes(choice.effort)) === true,
+        label + " / " + choice.modelId)) next.modelEfforts.push(choice);
+    }
+    if (target && (next.name || next.hidden || next.modelEfforts.length || suspended || disabledModelIds.length)) {
+      patch.entries.push({ ...target, preferences: next, suspended, disabledModelIds, availableModels: [] });
+    }
+  }
+  return { id: "pluginEngines", fields, mutation: { case: "pluginEngines", value: patch } };
+}
+
 function previewModelVisibility(source: SetupModelVisibility, local: SetupModelVisibility | undefined, catalog?: DestinationModels): SetupGroupPreview {
   const fields: SetupFieldPreview[] = [], patch = create(SetupModelVisibilitySchema);
   const showProviders = (rows: SetupModelVisibility["disabledProviders"]) => rows.map(row => `${row.backendId} / ${row.providerId}`).join(", ");
@@ -539,6 +578,7 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
   if (source.memory) groups.push(previewMemory(source.memory, local.memory));
   if (source.auxiliaryModels?.values.length) groups.push(previewAuxiliary(source.auxiliaryModels, local.auxiliaryModels, catalog));
   if (source.subagentModels) groups.push(previewSubagents(source.subagentModels, local.subagentModels, catalog));
+  if (source.pluginEngines?.entries.length) groups.push(previewPluginEngines(source.pluginEngines, local.pluginEngines));
   if (source.pluginConcurrency) {
     const fields: SetupFieldPreview[] = [];
     const patch = create(SetupPluginConcurrencySchema);

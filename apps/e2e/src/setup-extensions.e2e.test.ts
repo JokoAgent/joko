@@ -12,7 +12,7 @@ import { CompletePairingResponseSchema, CredentialKind, ExtensionPackageAction, 
 import { chromium } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { submit } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -36,14 +36,15 @@ vi.mock("../../orchestrator/src/source-git-executor.js", async original => {
 });
 
 const git = promisify(execFile), widget = "@fixture/widget", market = "fixture-plugin-market";
-async function writeCatalog(root: string, version: string, form: boolean, local = false, setup = false, userCredentials = false, inference = false) {
+async function writeCatalog(root: string, version: string, form: boolean, local = false, setup = false, userCredentials = false, inference = false, engine = false) {
   const folder = join(root, "fixture-directory"), entries = ["first.js", "second.js"];
   await Promise.all([mkdir(join(root, ".agents", "plugins"), { recursive: true }), mkdir(folder, { recursive: true })]);
   if (setup) await mkdir(join(folder, "view"));
   await Promise.all([writeFile(join(root, ".agents", "plugins", "marketplace.json"), JSON.stringify({
     name: local ? "local-plugin-market" : market, displayName: "Friendly display alias", plugins: [{ name: "Widget display", source: "fixture-directory" }]
   })), writeFile(join(folder, "package.json"), JSON.stringify({ ...(!local && { name: widget }), version, pi: { extensions: entries },
-    ...((form || setup) && { joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: entries[0],
+    ...((form || setup || engine) && { joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: entries[0],
+      ...(engine && { taskEngines: [{ id: "local", name: "Local fixture", protocol: "acp", entry: "task.mjs" }] }),
       ...(form && { library: { schemaVersion: 1 }, form: true }),
       ...(setup && { runtime: { html: "view/index.html", ...(inference && { text: { oneshot: true } }),
         tools: [{ name: "fixture_info", description: "Read fixture information",
@@ -53,6 +54,7 @@ async function writeCatalog(root: string, version: string, form: boolean, local 
           { key: "tenant_key", label: "Fixture tenant key", source: "user", inject: { header: "X-Fixture-Tenant", format: "{value}" } }
         ] }) } } }) }] } } }) })),
     ...entries.map(name => writeFile(join(folder, name), "export default function plugin() {}\n")),
+    ...(engine ? [writeFile(join(folder, "task.mjs"), "throw new Error('Review must not launch an engine')")] : []),
     ...(setup ? [writeFile(join(folder, "view", "index.html"), "<!doctype html><title>Fixture</title>")] : [])]);
   if (!local) {
     await git("git", ["init", "--quiet"], { cwd: root });
@@ -112,6 +114,80 @@ async function savePluginKey(node: RealPiSystemFixture, owner: PairedClient, key
   await change(owner, { case: "commitExtensionSetupCredential", value: { extensionId: binding.extensionId, expectedRevision: binding.revision,
     attemptId, fieldId, credentialUploadTicketId: ticket.ticketId } });
 }
+
+it("transfers approved engine preferences without exporting account routes or replacing a newer local choice", { timeout: 150_000 }, async () => {
+  const source = await RealPiSystemFixture.start();
+  let destination = await RealPiSystemFixture.start();
+  const origin = "https://plugin-engine-fixture.invalid/catalog.git";
+  try {
+    const root = join(source.rootDirectory, "engine-catalog");
+    repositories.set(origin, root);
+    await writeCatalog(root, "1.0.0", false, false, false, false, false, true);
+    const from = managed(source), to = managed(destination);
+    await Promise.all([from, to].map(async owner => {
+      await install(owner, (await add(owner, { kind: gitSource(origin) })).sourceId);
+      const { enabled, extensionId, revision } = await firstBinding(owner);
+      if (!enabled) await change(owner, { case: "setExtensionEnabled", value: { extensionId, expectedRevision: revision, enabled: true } });
+    }));
+    const read = async (owner: PairedClient) => (await owner.clients.settings.getSettings({})).settings!.backends.find(row => row.pluginEngine);
+    const approve = async (owner: PairedClient) => {
+      const { extensionId, revision } = await firstBinding(owner);
+      await change(owner, { case: "beginExtensionSetup", value: { extensionId, expectedRevision: revision } });
+      const row = await firstBinding(owner), attemptId = row.setup!.attemptId;
+      await change(owner, { case: "submitExtensionSetupInteraction", value: { extensionId, attemptId, expectedRevision: row.revision,
+        fieldId: "task-engine:local", value: { case: "confirmed", value: true } } });
+      await change(owner, { case: "completeExtensionSetup", value: { extensionId, attemptId, expectedRevision: (await firstBinding(owner)).revision } });
+      return (await waitFor(() => read(owner), Boolean, "the local task engine approval"))!;
+    };
+    const rename = async (owner: PairedClient, value: string) => {
+      const current = (await read(owner))!;
+      return change(owner, { case: "updateBackendSettings", value: { patch: { backendId: current.backendId,
+        pluginEngine: { editToken: current.pluginEngine!.editToken, change: { case: "name", value } } } } });
+    };
+    const { backendId } = await approve(from);
+    await rename(from, "My engine");
+    for (const modelId of ["default", undefined]) {
+      await change(from, { case: "updateBackendSettings", value: { patch: { backendId,
+        modelAccessUpdate: { providerId: backendId, modelId, enabled: false } } } });
+    }
+    const exported = (await from.clients.settings.getSetupSettingsOverrides({})).overrides!;
+    const engine = exported.pluginEngines!.entries[0]!;
+    expect(engine).toMatchObject({ engineId: "local", preferences: { name: "My engine" }, suspended: true, disabledModelIds: ["default"] });
+    expect(JSON.stringify([engine, exported.modelVisibility])).not.toContain(backendId);
+    expect(JSON.stringify(engine)).not.toContain(origin);
+    expect(engine.receiverToken).toBeUndefined();
+    const inspect = async () => (await to.clients.settings.getSetupSettingsOverrides({ includePluginPreferencesCatalog: true })).overrides!.pluginEngines;
+    expect(await inspect()).toBeUndefined();
+    const receiving = await approve(to);
+    const local = (await inspect())!.entries[0]!;
+    expect(local.binding).toEqual(engine.binding);
+    expect(local.packageRevision).toEqual(engine.packageRevision);
+    const apply = (entry = engine, operationId = randomUUID(), owner = to) => submit(owner.clients.operation, owner.connectionId,
+      create(OperationMutationSchema, { payload: { case: "applySetupSettingsGroup", value: { group: {
+        case: "pluginEngines", value: { entries: [{ ...entry, receiverToken: local.receiverToken }] }
+      } } } }), operationId);
+    await expect(apply({ ...engine, packageRevision: "wrong-release" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(apply({ ...engine, disabledModelIds: ["missing"] })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await read(to))!.pluginEngine).toEqual(receiving.pluginEngine);
+    const id = randomUUID();
+    const receipt = await apply(engine, id);
+    expect(receipt.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 3, retainedFields: 0 } });
+    expect(await read(to)).toMatchObject({ pluginEngine: { preferences: { name: "My engine" } },
+      modelAccess: { disabledProviderIds: [receiving.backendId], disabledModels: [{ providerId: receiving.backendId, modelId: "default" }] } });
+    await rename(to, "New choice");
+    expect((await apply()).result?.payload).toMatchObject({ value: { appliedFields: 0, retainedFields: 3 } });
+    await rename(to, "");
+    await expect(apply()).rejects.toMatchObject({ code: Code.Aborted });
+    const rootDirectory = destination.rootDirectory;
+    await destination.close({ removeRoot: false });
+    destination = await RealPiSystemFixture.start({ rootDirectory });
+    const restored = { ...to, clients: destination.clients(to.authKey) };
+    expect((await apply(engine, id, restored)).result).toEqual(receipt.result);
+    const state = await waitFor(() => read(restored), Boolean, "the original approval after restarting");
+    expect(state!.pluginEngine!.preferences?.name).toBeUndefined();
+    expect(state!.modelAccess?.disabledProviderIds).toEqual([receiving.backendId]);
+  } finally { repositories.delete(origin); await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+});
 
 it("migrates only the installed plugin inference limit and retains the receiving choice across replay and restart", { timeout: 150_000 }, async () => {
   const source = await RealPiSystemFixture.start();

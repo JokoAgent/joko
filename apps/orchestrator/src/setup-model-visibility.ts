@@ -1,6 +1,6 @@
 import { create, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ModelKeySchema, ModelRouteRefSchema, SetupDisabledProviderSchema, SetupModelVisibilitySchema, type SetupModelVisibility } from "@joko/contracts";
+import { isPluginAcpBackend, ModelKeySchema, ModelRouteRefSchema, SetupDisabledProviderSchema, SetupModelVisibilitySchema, type SetupModelVisibility } from "@joko/contracts";
 import type { BackendDescriptor } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 import { readBackendModelAccess, replaceBackendModelAccess } from "./backend-model-access.js";
@@ -9,6 +9,8 @@ import { checkSetupSettingsSize } from "./setup-settings-limits.js";
 export function setupModelVisibility(store: OperationalStore, backends: readonly BackendDescriptor[]): SetupModelVisibility {
   const portable = create(SetupModelVisibilitySchema);
   for (const backend of [...backends].sort((a, b) => a.id.localeCompare(b.id))) {
+    // Installation-local engine and split account ids cannot identify a route on another computer.
+    if (isPluginAcpBackend(backend.id)) continue;
     const current = readBackendModelAccess(store, backend.id);
     for (const providerId of current.disabledProviderIds) portable.disabledProviders.push(
       create(SetupDisabledProviderSchema, { backendId: backend.id, providerId }));
@@ -35,6 +37,7 @@ export function applySetupModelVisibility(
   const models = modelField && !current.disabledModels.length ? group.disabledModels : [];
   const byBackend = new Map<string, ReturnType<typeof readBackendModelAccess>>();
   function settings(id: string) {
+    if (isPluginAcpBackend(id)) throw new ConnectError("Review the installed plugin engine on this computer.", Code.FailedPrecondition);
     let value = byBackend.get(id);
     if (!value) {
       value = readBackendModelAccess(store, id);

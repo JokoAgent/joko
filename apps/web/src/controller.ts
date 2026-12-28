@@ -4019,6 +4019,7 @@ export function useAppController(): AppController {
           || incoming.credentialHints?.nativeProviders.length || incoming.credentialHints?.messagingChannels.length
           || incoming.credentialHints?.builtinCredentials?.length || incoming.credentialHints?.pluginCredentials?.length
           || incoming.pluginConcurrency?.entries.length
+          || incoming.pluginEngines?.entries.length
           || incoming.builtinTools?.entries.length) && artifactGateway.readSetupOverrides) {
           destinationOverrides = await artifactGateway.readSetupOverrides(signal, false, true) ?? destinationOverrides;
           assertCurrent(); signal.throwIfAborted();

@@ -311,6 +311,7 @@ message ApplySetupSettingsGroupMutation {
     SetupToggleSetting shared_global_skills = 27;
     SetupDesktopScreenshotTranslation screenshot_translation = 28;
     SetupPluginConcurrency plugin_concurrency = 29;
+    SetupPluginEngines plugin_engines = 30;
   }
 }
 

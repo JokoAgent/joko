@@ -1115,6 +1115,7 @@ message SetupSettingsOverrides {
   SetupToggleSetting shared_global_skills = 34;
   SetupDesktopScreenshotTranslation screenshot_translation = 35;
   SetupPluginConcurrency plugin_concurrency = 36;
+  SetupPluginEngines plugin_engines = 37;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }
@@ -1137,6 +1138,27 @@ message SetupPluginConcurrencyEntry {
 }
 message SetupPluginConcurrency {
   repeated SetupPluginConcurrencyEntry entries = 1;
+}
+
+// Only the primary route of an independently approved task engine is portable.
+// The settings contain neither account routes nor an execution permission.
+message SetupPluginEngineModel {
+  string model_id = 1;
+  repeated string efforts = 2;
+}
+message SetupPluginEngineEntry {
+  SetupPluginBinding binding = 1;
+  string engine_id = 2;
+  string package_revision = 3;
+  PluginEnginePreferences preferences = 4;
+  bool suspended = 5;
+  repeated string disabled_model_ids = 6;
+  optional string receiver_token = 7;
+  // Only for the receiving computer's preview. Never sent back in a mutation.
+  repeated SetupPluginEngineModel available_models = 8;
+}
+message SetupPluginEngines {
+  repeated SetupPluginEngineEntry entries = 1;
 }
 
 // Only explicit service preferences. Browser data, plugins, and project grants stay local.
