@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { Image, StyleSheet, View } from "react-native";
+import { Image, StyleSheet, Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
 import { partnerPortraitSvg } from "@joko/contracts";
 import { mobileRadius } from "./mobile-surface-style";
@@ -39,8 +39,9 @@ export function MobilePartnerAvatarProvider({ transport, children }: { readonly 
   return <AvatarOwner.Provider value={ownerKey ? { ownerKey, read } : undefined}>{children}</AvatarOwner.Provider>;
 }
 
-export function MobilePartnerAvatar({ preset, partner, colors, size = 44, closeUp = false }: {
-  readonly preset: MobilePartnerAvatarDraft;
+export function MobilePartnerAvatar({ preset, partner, colors, size = 44, closeUp = false, fallbackName }: {
+  readonly preset: MobilePartnerAvatarDraft | undefined;
+  readonly fallbackName?: string;
   readonly partner?: MobilePartnerAvatarIdentity;
   readonly colors: MobilePartnersColors;
   readonly size?: number;
@@ -49,15 +50,24 @@ export function MobilePartnerAvatar({ preset, partner, colors, size = 44, closeU
   const transport = useContext(AvatarOwner);
   const source = useRef(transport); source.current = transport;
   const [loaded, setLoaded] = useState<{ readonly key: string; readonly uri: string }>();
-  const key = typeof preset === "string" ? preset : "base64" in preset ? preset.base64
+  const key = preset === undefined ? "" : typeof preset === "string" ? preset : "base64" in preset ? preset.base64
     : `${transport?.ownerKey}:${partner?.partnerId}:${partner?.revision}:${preset.sha256}`;
   useEffect(() => {
     const abort = new AbortController();
-    if (partner && typeof preset !== "string" && !("base64" in preset) && source.current) {
+    if (partner && preset && typeof preset !== "string" && !("base64" in preset) && source.current) {
       void source.current.read(partner, abort.signal).then((uri) => { if (!abort.signal.aborted) setLoaded({ key, uri }); }).catch(() => undefined);
     }
     return () => abort.abort();
   }, [key, partner]);
+  if (preset === undefined) {
+    return <View accessible={false} testID="partner.avatar.initial"
+      style={[styles.avatar, { width: size, height: size, backgroundColor: colors.brandBackground,
+        alignItems: "center", justifyContent: "center" }]}>
+      <Text accessible={false} numberOfLines={1} style={{ color: colors.ink, fontSize: Math.floor(size / 2) }}>
+        {Array.from(fallbackName?.trim() ?? "")[0] ?? "·"}
+      </Text>
+    </View>;
+  }
   const uri = typeof preset !== "string" && "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
     : loaded?.key === key && transport ? loaded.uri : undefined;
   return <View accessible={false} testID={typeof preset === "string" ? `partner.avatar.${preset}` : "partner.avatar.photo"}

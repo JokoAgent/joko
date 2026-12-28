@@ -82,6 +82,24 @@ it("hides group identity, history and the local draft after a denied page until 
   expect(f.api.markRead).not.toHaveBeenCalled();
   expect(f.api.send).not.toHaveBeenCalled();
 });
+it("keeps the original member order across missing, restored and deliberately matching portraits", async () => {
+  const f = fixture();
+  const show = (partners: PartnerProfileView[]) => act(async () => {
+    root.render(<PartnerGroupsSection controller={f.controller} partners={partners} t={t} />);
+    await settle();
+  });
+  const portraits = () => Array.from(host.querySelectorAll(".partner-group-avatars .partner-avatar"),
+    node => node.className.split("partner-avatar--")[1]);
+  await show([]);
+  expect(portraits()).toEqual(["initial", "initial"]);
+  expect(host.querySelector(".partner-group-avatars")?.textContent).toBe("AA");
+  await show([{ ...f.partners[1]!, avatar: "spark" }, f.partners[0]!]);
+  expect(portraits()).toEqual(["orbit", "spark"]);
+  expect(host.querySelectorAll('.partner-group-avatars img[data-portrait="close"]')).toHaveLength(2);
+  await show(f.partners);
+  expect(portraits()).toEqual(["orbit", "orbit"]);
+});
+
 it("updates and resets the original group avatar from its mounted settings", async () => {
   const f = fixture(); f.group.supportsGroupAvatar = true;
   const jpeg = Uint8Array.of(255, 216, 255, 217), digest = sha256HexSync(jpeg);

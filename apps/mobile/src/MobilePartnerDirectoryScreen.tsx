@@ -667,7 +667,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
           const avatarSource = groupRoster?.transport(source.key);
           const fallback = <View style={[styles.groupAvatars, !live && readingSurface && styles.unavailable]}>{row.members.slice(0, 4).map(member => {
             const partner = partners.find(item => item.partnerId === member.partnerId), cached = cachedPartners.find(item => item.partnerId === member.partnerId);
-            return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar preset={partner?.avatar ?? cached?.avatar ?? "orbit"} partner={partner} colors={colors} size={26} /></View>;
+            return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar closeUp preset={partner?.avatar ?? cached?.avatar} fallbackName={member.name} partner={partner} colors={colors} size={26} /></View>;
           })}</View>;
           return <MobilePartnerAvatarProvider transport={roster?.transport(source.key)?.avatar}>
             <Pressable accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${row.unread ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}

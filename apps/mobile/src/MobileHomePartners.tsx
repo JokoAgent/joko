@@ -219,13 +219,13 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     const partnerTransport = roster.transport(sourceKey)?.avatar;
     if (!entry.group) return <MobilePartnerAvatarProvider transport={partnerTransport}>
       <MobilePartnerAvatar closeUp partner={entry.partner}
-        preset={entry.partner?.avatar ?? entry.source.display.find(row => row.partnerId === entry.id)?.avatar ?? "orbit"} colors={colors} size={size} />
+        preset={entry.partner?.avatar ?? entry.source.display.find(row => row.partnerId === entry.id)?.avatar} fallbackName={entry.name} colors={colors} size={size} />
     </MobilePartnerAvatarProvider>;
     const fallback = <MobilePartnerAvatarProvider transport={partnerTransport}>
       <View style={[styles.groupAvatars, { width: size, height: size }]}>{entry.group.members.slice(0, 4).map(member => {
         const partner = entry.source.catalog?.partners.find(item => item.partnerId === member.partnerId);
         const cached = entry.source.display.find(item => item.partnerId === member.partnerId);
-        return <MobilePartnerAvatar closeUp key={member.partnerId} partner={partner} preset={partner?.avatar ?? cached?.avatar ?? "orbit"} colors={colors} size={size / 2} />;
+        return <MobilePartnerAvatar closeUp key={member.partnerId} partner={partner} preset={partner?.avatar ?? cached?.avatar} fallbackName={member.name} colors={colors} size={size / 2} />;
       })}</View>
     </MobilePartnerAvatarProvider>;
     const groupTransport = active && visible ? groups.transport(sourceKey) : undefined;

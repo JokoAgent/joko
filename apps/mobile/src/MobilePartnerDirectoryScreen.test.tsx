@@ -550,6 +550,25 @@ it("keeps a second node's Partner task separate from the current home list and h
   await act(async () => { await vi.waitFor(() => expect(onOpenSourceTask).toHaveBeenCalledExactlyOnceWith(source, ada, task, expect.any(AbortSignal))); });
 });
 
+it("draws the correct member portraits by profile and ID, using initials for missing records", async () => {
+  const f = pairedGroupsFixture(undefined, undefined, profileId => ({ ...catalog,
+    partners: profileId === "first" ? [{ ...pending, avatar: "spark" }, ada] : [{ ...ada, avatar: "leaf" }],
+  }));
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  await act(async () => root.render(createElement(MobileHomePartners, {
+    roster: f.roster, groups: f.groupRoster, storage: { getItem: async () => null, setItem: async () => undefined },
+    colors, locale: "en", query: "", active: true, visible: true, canCreate: true, onOpen: vi.fn(),
+  })));
+  await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => item.status === "online")
+    && f.roster.snapshot.every(item => item.status === "online")).toBe(true)); });
+  const portraits = (source: string) => Array.from(container.querySelectorAll(
+    `button[data-testid="home.partners.group.${source}.shared-group"] [data-testid^="partner.avatar."]`),
+    node => node.getAttribute("data-testid"));
+  expect(portraits("first")).toEqual(["partner.avatar.orbit", "partner.avatar.spark"]);
+  expect(portraits("second")).toEqual(["partner.avatar.leaf", "partner.avatar.initial"]);
+  expect(container.querySelector('[data-testid="partner.avatar.initial"]')?.textContent).toBe("P");
+});
+
 it("opens a home group selection once after refreshing its source and rejects a forgotten source", async () => {
   const f = pairedGroupsFixture(), consumed = vi.fn();
   const entry: MobileHomePartnerEntry = { kind: "group", sourceKey: f.sources()[1]!.key, id: "shared-group" };

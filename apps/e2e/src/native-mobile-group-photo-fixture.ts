@@ -17,14 +17,17 @@ interface PhotoGroup {
 export async function provisionNativeGroupPhotos(manager: PairedClient, backendId: string): Promise<Record<"local" | "network", PhotoGroup>> {
   const { partner, partnerGroup, partnerNetwork } = manager.clients;
   const memberIds: string[] = [];
-  for (const displayName of ["Aster", "Beryl"]) {
+  // Distinct, reproducible member portraits make a crossed group fallback visible.
+  for (const [displayName, preset] of [["Aster", "orbit"], ["Beryl", "spark"]] as const) {
     const { directory } = await partner.getPartnerDirectory({});
     const created = await partner.createPartner({ requestId: `native-photo-group-${displayName}`,
       expectedDirectoryRevision: directory?.revision, draft: {
-        displayName, avatar: { value: { case: "presetId", value: "orbit" } }, templateId: "general", identitySource: `You are ${displayName}.`,
+        displayName, avatar: { value: { case: "presetId", value: preset } }, templateId: "general", identitySource: `You are ${displayName}.`,
         capabilities: { modelChain: [{ backendId, ...mobileFavoriteModel, effort: "medium" }], permissionMode: PermissionMode.AUTO }
       } });
     if (created.partner?.initializationState !== PartnerInitializationState.READY) throw new Error("The group Partner was not initialized.");
+    const avatar = created.partner.avatar?.value;
+    if (avatar?.case !== "presetId" || avatar.value !== preset) throw new Error("The group member portrait changed.");
     memberIds.push(created.partner.partnerId);
   }
   const { revision } = await partnerGroup.listPartnerGroups({});

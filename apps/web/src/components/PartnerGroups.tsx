@@ -72,7 +72,7 @@ function useGroups(controller: AppController, groupId?: string) {
 function AvatarPile({ group, partners, api }: { group: groupWire.PartnerGroupSummary; partners: readonly PartnerProfileView[]; api: groupWire.PartnerGroupApi }) {
   const fallback = <span className="partner-group-avatars">{group.members.slice(0, 4).map(member => {
     const profile = partners.find(partner => partner.id === member.partnerId);
-    return <PartnerAvatar key={member.partnerId} preset={profile?.avatar ?? "orbit"} partner={profile} />;
+    return <PartnerAvatar key={member.partnerId} closeUp preset={profile?.avatar} fallbackName={member.name} partner={profile} />;
   })}</span>;
   return <PartnerGroupAvatar owner={api} groupKey={group.id} sha256={group.avatarSha256}
     read={signal => api.readAvatar(group.id, group.avatarSha256!, signal)} fallback={fallback} />;
@@ -195,7 +195,7 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
           {!(detail.canContinue && message.id === detail.messages.at(-1)?.id && message.kind === groupWire.PartnerGroupMessageKind.ROUND_END) && <GroupMessage message={message} plans={detail.plans} group={group!} partners={partners} view={view} controller={controller} m={m} t={t} />}
         </Fragment>)}
         {group!.speakers.map(speaker => { const partner = partners.find(item => item.id === speaker.partnerId); return <article className="partner-group-message is-partner" key={`speaking:${speaker.partnerId}`} role="status">
-          <PartnerAvatar closeUp preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{group!.members.find(member => member.partnerId === speaker.partnerId)?.name}</strong></header>
+          <PartnerAvatar closeUp preset={partner?.avatar} fallbackName={group!.members.find(member => member.partnerId === speaker.partnerId)?.name} partner={partner} /><div className="partner-group-message-body"><header><strong>{group!.members.find(member => member.partnerId === speaker.partnerId)?.name}</strong></header>
             <div className="partner-group-speaking"><Sparkles aria-hidden="true" />{speaker.activity === groupWire.PartnerGroupSpeakerActivity.PLANNING ? m.planning : speaker.activity === groupWire.PartnerGroupSpeakerActivity.STEP ? m.running : m.replying}</div>
           </div></article>; })}
         {detail.plans.filter(plan => plan.status === groupWire.PartnerGroupPlanStatus.WAITING && plan.id === (group!.openPlan?.id ?? detail.plans.at(-1)?.id)).map(plan => <GroupPlanFollowUp key={plan.id} plan={plan} group={group!} partners={partners} view={view} m={m} />)}
@@ -223,7 +223,7 @@ function GroupMessage({ message, plans, group, partners, view, controller, m, t 
     {body && <div className="partner-group-user-bubble" data-group-quote-author={message.authorName || groupWire.groupQuoteCopy(controller.state.effectiveLocale).me}>{groupWire.splitPartnerGroupMentionSegments(body, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <span key={index} className="partner-group-mention">{segment.text}</span> : segment.text)}</div>}
   </div></article>;
   return <article className="partner-group-message is-partner">
-    <PartnerAvatar closeUp preset={partner?.avatar ?? "orbit"} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
+    <PartnerAvatar closeUp preset={partner?.avatar} fallbackName={isPlan ? plan!.organizerName : message.authorName} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
       {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <div data-group-quote-author={message.authorName}><StreamingMarkdown text={message.content} streaming={false} t={t} /></div>}
       {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
       {message.files.length > 0 && <div className="partner-group-handoffs" aria-label={m.handoff}>{message.files.map(path => <ArtifactDownloadButton key={path} ownerKey={`${view.api.ownerKey}:${message.id}:${path}`} connectionOwner={controller.state.activeProfile} label={path} errorLabel={m.unavailable}
@@ -278,7 +278,7 @@ export function GroupPlan({ plan, group, partners = [], view, m }: { plan: group
     <div className="partner-group-plan-card"><ol>{plan.steps.map(item => {
       const profile = partners.find(partner => partner.id === item.partnerId), editable = proposed || waiting && (item.status === groupWire.PartnerGroupStepStatus.PENDING || item.status === groupWire.PartnerGroupStepStatus.FAILED);
       const content = <><span className="partner-group-step-lead">{proposed || muted ? item.position + 1 : item.status === groupWire.PartnerGroupStepStatus.DONE ? <CircleCheck aria-hidden="true" /> : item.status === groupWire.PartnerGroupStepStatus.RUNNING ? <Sparkles aria-hidden="true" /> : item.status === groupWire.PartnerGroupStepStatus.FAILED ? <CircleAlert aria-hidden="true" /> : <CircleDashed aria-label={m.pending} />}</span>
-        <PartnerAvatar preset={profile?.avatar ?? "orbit"} partner={profile} /><span className="partner-group-step-task"><strong>{item.partnerName}</strong>{" "}<span>{item.task}</span></span>
+        <PartnerAvatar closeUp preset={profile?.avatar} fallbackName={item.partnerName} partner={profile} /><span className="partner-group-step-task"><strong>{item.partnerName}</strong>{" "}<span>{item.task}</span></span>
         {!proposed && !muted && item.status !== groupWire.PartnerGroupStepStatus.PENDING && <span className="partner-group-step-status">{["", m.pending, m.running, m.done, m.failed][item.status]}</span>}</>;
       return <li key={item.position} className={item.status === groupWire.PartnerGroupStepStatus.RUNNING ? "is-running" : item.status === groupWire.PartnerGroupStepStatus.FAILED ? "is-failed" : ""}>
         {editable ? <button type="button" className="partner-group-step" aria-label={`${m.reassign} ${item.position + 1}`} aria-haspopup="menu" aria-expanded={menu?.step.position === item.position} disabled={state.busy || state.status !== "ready"} onClick={event => setMenu({ ...menuAt(event.currentTarget), step: item })}>{content}</button> : <div className="partner-group-step">{content}</div>}
@@ -289,7 +289,7 @@ export function GroupPlan({ plan, group, partners = [], view, m }: { plan: group
     {plan.workDir && <p className="partner-group-plan-note" title={plan.workDir}><FolderOpen aria-hidden="true" />{plan.branch ?? plan.workDir.split(/[\\/]/u).at(-1)}</p>}
     {menu && state.status === "ready" && <TimelineLinkMenu trigger={menu.trigger} position={menu.position} label={`${m.reassign} ${menu.step.position + 1}`} onClose={restore => closeMenu(menu, restore, () => setMenu(undefined))}>
       <span className="partner-group-menu-label">{m.reassign}</span>{group.members.filter(member => member.status === groupWire.PartnerGroupMemberStatus.ACTIVE).map(member => { const profile = partners.find(partner => partner.id === member.partnerId); return <button type="button" role="menuitem" key={member.partnerId} disabled={state.busy} onClick={() => { if (member.partnerId === menu.step.partnerId) closeMenu(menu, true, () => setMenu(undefined)); else edit(groupWire.PartnerGroupPlanEditAction.REASSIGN, member.partnerId); }}>
-        <span className="partner-group-menu-avatar"><PartnerAvatar preset={profile?.avatar ?? "orbit"} partner={profile} /></span><span className="partner-group-menu-name">{member.name}</span>{member.partnerId === menu.step.partnerId && <Check aria-hidden="true" />}</button>; })}
+        <span className="partner-group-menu-avatar"><PartnerAvatar closeUp preset={profile?.avatar} fallbackName={member.name} partner={profile} /></span><span className="partner-group-menu-name">{member.name}</span>{member.partnerId === menu.step.partnerId && <Check aria-hidden="true" />}</button>; })}
       {proposed && <><span role="separator" /><button type="button" role="menuitem" disabled={state.busy || plan.steps.length <= 1} onClick={() => edit(groupWire.PartnerGroupPlanEditAction.REMOVE)}>{m.remove}{plan.steps.length <= 1 && <small>{m.keepOneStep}</small>}</button></>}
     </TimelineLinkMenu>}
   </section>;
@@ -299,7 +299,7 @@ function GroupPlanFollowUp({ plan, group, partners, view, m }: { plan: groupWire
   const failed = current?.status === groupWire.PartnerGroupStepStatus.FAILED, next = failed ? current : plan.steps[(plan.currentStep ?? -1) + 1];
   if (!next || !failed && current?.status !== groupWire.PartnerGroupStepStatus.DONE) return null;
   const partner = partners.find(item => item.id === next.partnerId), act = (action: groupWire.PartnerGroupPlanAction) => void view.action(signal => view.api.planAction(group.id, plan, action, signal));
-  return <div className="partner-group-divider partner-group-follow-up"><span className="partner-group-follow-up-task">{failed ? <span>{next.partnerName} · {m.failed}</span> : <><span>{m.nextStep}</span><PartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} /><strong>{next.partnerName}</strong><span className="partner-group-follow-up-description">{next.task}</span></>}</span>
+  return <div className="partner-group-divider partner-group-follow-up"><span className="partner-group-follow-up-task">{failed ? <span>{next.partnerName} · {m.failed}</span> : <><span>{m.nextStep}</span><PartnerAvatar closeUp preset={partner?.avatar} fallbackName={next.partnerName} partner={partner} /><strong>{next.partnerName}</strong><span className="partner-group-follow-up-description">{next.task}</span></>}</span>
     <span className="partner-group-follow-up-actions"><Button disabled={state.busy || state.status !== "ready"} onClick={() => act(failed ? groupWire.PartnerGroupPlanAction.RETRY : groupWire.PartnerGroupPlanAction.CONTINUE)}>{failed ? m.retry : m.next}</Button><Button tone="ghost" disabled={state.busy || state.status !== "ready"} onClick={() => act(groupWire.PartnerGroupPlanAction.DISMISS)}>{m.stop}</Button></span>
   </div>;
 }
@@ -362,7 +362,7 @@ function GroupComposer({ timeline, view, group, partners, controller, m, t, runn
     <ComposerAttachmentTray ownerKey={view.api.ownerKey} attachments={previews} removeDisabled={disabled} t={t} onRemove={item => { pending.current = undefined; uploads.current.delete(item.id); setFiles(current => current.filter(file => file.id !== item.id)); }}
       onSaveImageAnnotations={(item, strokes) => { if (disabled) throw new Error(m.unavailable); const next = editImageAttachment(filesRef.current, item, strokes); if (next === filesRef.current) return; pending.current = undefined; uploads.current.delete(item.id); filesRef.current = next; setFiles(next); }} />
     {query && candidates.length > 0 && <div id={pickerId} className="partner-group-mention-picker" role="listbox">{candidates.map((member, index) => { const partner = partners.find(item => item.id === member.partnerId); return <button type="button" role="option" id={`${pickerId}-${index}`} aria-selected={index === activeIndex} key={member.partnerId ?? "all"} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setHighlight(index)} onClick={() => mention(member.name, member.partnerId)}>
-      {member.partnerId ? <PartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} /> : <Users aria-hidden="true" />}<span>{member.partnerId ? member.name : "@all"}</span></button>; })}</div>}
+      {member.partnerId ? <PartnerAvatar closeUp preset={partner?.avatar} fallbackName={member.name} partner={partner} /> : <Users aria-hidden="true" />}<span>{member.partnerId ? member.name : "@all"}</span></button>; })}</div>}
     <textarea ref={editor} value={text} rows={1} maxLength={8000} placeholder={m.placeholder} aria-label={m.placeholder} aria-autocomplete="list" aria-controls={query && candidates.length ? pickerId : undefined} aria-activedescendant={query && candidates.length ? `${pickerId}-${activeIndex}` : undefined} disabled={disabled} onChange={event => {
       const { value, selectionStart, selectionEnd } = event.currentTarget;
       tracked.current = groupWire.retainPartnerGroupTrackedMentions(text, value, tracked.current, {

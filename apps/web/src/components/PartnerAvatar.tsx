@@ -43,8 +43,9 @@ export function portraitUri(svg: string): string {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
 }
 
-export function PartnerAvatar({ preset, partner, closeUp = false }: {
-  readonly preset: PartnerAvatarDraft;
+export function PartnerAvatar({ preset, partner, closeUp = false, fallbackName }: {
+  readonly preset: PartnerAvatarDraft | undefined;
+  readonly fallbackName?: string;
   readonly partner?: AvatarPartner;
   readonly closeUp?: boolean;
 }): JSX.Element {
@@ -52,12 +53,12 @@ export function PartnerAvatar({ preset, partner, closeUp = false }: {
   const read = owner?.ownerKey ? owner.read : undefined;
   const readRef = useRef(read); readRef.current = read;
   const [loaded, setLoaded] = useState<{ readonly key: string; readonly uri: string }>();
-  const key = typeof preset === "string" ? preset : "base64" in preset ? preset.base64
+  const key = preset === undefined ? "" : typeof preset === "string" ? preset : "base64" in preset ? preset.base64
     : `${owner?.ownerKey}:${partner?.id}:${partner?.revision}:${preset.sha256}`;
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     let current = true; let observer: IntersectionObserver | undefined;
-    if (typeof preset !== "string" && !("base64" in preset) && partner && readRef.current) {
+    if (preset && typeof preset !== "string" && !("base64" in preset) && partner && readRef.current) {
       const start = (): void => { observer?.disconnect(); void readRef.current!(partner).then((uri) => {
         if (current) setLoaded({ key, uri });
       }).catch(() => undefined); };
@@ -68,6 +69,11 @@ export function PartnerAvatar({ preset, partner, closeUp = false }: {
   }, [key, partner, read !== undefined]);
   const portrait = useMemo(() => typeof preset === "string" ? portraitUri(partnerPortraitSvg(preset, closeUp)) : undefined,
     [preset, closeUp]);
+  if (preset === undefined) {
+    return <span className="partner-avatar partner-avatar--initial" aria-hidden="true">
+      {Array.from(fallbackName?.trim() ?? "")[0] ?? "·"}
+    </span>;
+  }
   const uri = typeof preset === "string" ? portrait : "base64" in preset ? `data:image/jpeg;base64,${preset.base64}`
     : loaded?.key === key && read ? loaded.uri : undefined;
   const token = typeof preset === "string" && /^[a-z][a-z0-9-]{0,31}$/u.test(preset) ? preset : "photo";
