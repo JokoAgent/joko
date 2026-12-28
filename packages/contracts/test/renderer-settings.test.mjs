@@ -3,7 +3,18 @@ import { test } from "node:test";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { RendererSettingsService, RendererSettingsSection, RendererSettingsStateSchema, RendererSettingsValueSchema,
   rendererSectionName, rendererSectionWire, rendererSettingsReview, rendererStateFromWire, rendererStateWire,
-  rendererValue, rendererValueFromWire } from "../dist/index.js";
+  rendererValue, rendererValueFromWire, SetupRendererPreferencesSchema, encodeRendererPreferences, decodeRendererPreferences } from "../dist/index.js";
+
+test("smart sending survives setup migration without renumbering either previous binding", () => {
+  for (const [composerSendShortcut, number] of [["enter", 1], ["modifier-enter", 2], ["smart", 3]]) {
+    const settings = create(SetupRendererPreferencesSchema, { clientStoreId: "ac0050a9-403d-4caf-9a21-1d3eb0254a8d",
+      ownerDeviceId: "desktop", ...encodeRendererPreferences({ composerSendShortcut }) });
+    const parsed = fromBinary(SetupRendererPreferencesSchema, toBinary(SetupRendererPreferencesSchema, settings));
+    assert.equal(parsed.composerSendShortcut, number);
+    assert.deepEqual(decodeRendererPreferences(parsed), { composerSendShortcut });
+    assert.throws(() => decodeRendererPreferences({ ...parsed, composerSendShortcut: 999 }));
+  }
+});
 
 test("renderer settings carry selected application fields, present false and an inherited terminal size across the wire", () => {
   const appearance = { uiSize: 14, codeSize: 12, windowZoom: 1.1, uiFamily: "", codeFamily: "Mono", terminalFamily: "", terminalSize: null };

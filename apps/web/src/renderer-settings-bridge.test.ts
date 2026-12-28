@@ -32,6 +32,11 @@ it("updates just the approved window fields and rejects a prior revision after a
   await other.mutatePreferences(current => ({ ...current, theme: "light" }));
   await expect(local.commitRendererSettings({ section: "preferences", expected: read, check }, initial.value)).rejects.toThrow("changed");
   expect((await local.readRendererSettings("preferences", check)).value).toEqual(next);
+  const recent = await local.readRendererSettings("preferences", check);
+  const smart = rendererValue("preferences", { ...recent.value, sendShortcut: "smart" });
+  await local.commitRendererSettings({ section: "preferences", expected: recent, check }, smart);
+  expect((await other.readRendererSettings("preferences", check)).value).toEqual(smart);
+  expect((await other.readPreferences())?.composerSendShortcut).toBe("smart");
 });
 
 it("fences an expired review inside the write transaction and preserves layout when resetting appearance", async () => {

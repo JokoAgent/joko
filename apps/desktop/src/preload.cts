@@ -698,7 +698,7 @@ const desktopApi = Object.freeze({
           if (field === "appShortcuts") return !validSetupShortcuts(value);
           if (field === "theme") return !["system", "dark", "light"].includes(value);
           if (field === "locale") return !["system", "en", "zh-CN"].includes(value);
-          if (field === "composerSendShortcut") return !["enter", "modifier-enter"].includes(value);
+          if (field === "composerSendShortcut") return !["enter", "smart", "modifier-enter"].includes(value);
           if (field === "composerFollowUpBehavior") return !["queue", "steer"].includes(value);
           if (field === "webLinkOpenPreference") return !["sidebar", "external"].includes(value);
           return !["sessionNotificationsEnabled", "streamFadeEnabled", "messageNavRailEnabled"].includes(field) || typeof value !== "boolean";

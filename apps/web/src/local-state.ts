@@ -44,6 +44,8 @@ import { normalizeSelectionQuoteDrafts } from "./selection-quote.js";
 import { appendQuoteToComposerDocument } from "./composer-quote-document.js";
 import type { PendingHistoryRewind, PendingMessageEdit, PendingMessageFork, PendingSideChatDraft } from "./model.js";
 import { mergeRejectedComposerDraft } from "./composer-draft-recovery.js";
+import { composerVoiceShortcutsConflict } from "./composer-voice-shortcut-conflict.js";
+import { readVoiceInputPreferences } from "./voice-input-preferences.js";
 import { currentAppShortcutPlatform, normalizeAppShortcutOverrides, type AppShortcutOverrides } from "./app-shortcuts.js";
 import { mergeSetupAppShortcuts } from "./setup-app-shortcuts.js";
 import {
@@ -193,7 +195,7 @@ export type AutomaticConnectionTarget =
   | { readonly kind: "managedLocal" }
   | { readonly kind: "profile"; readonly profileId: string };
 
-export type ComposerSendShortcutPreference = "enter" | "modifier-enter";
+export type ComposerSendShortcutPreference = "enter" | "smart" | "modifier-enter";
 export type ComposerFollowUpBehavior = "queue" | "steer";
 export type MessageSearchSortPreference = "relevance" | "activityDesc" | "activityAsc";
 export type LinkOpenPreference = "sidebar" | "external";
@@ -332,7 +334,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || typeof record["navigationOpen"] !== "boolean"
     || record["navigationOpen"] !== (record["navigationMode"] !== "hidden")
     || normalizeNavigationWidth(record["navigationWidth"]) !== record["navigationWidth"]
-    || (record["composerSendShortcut"] !== "enter" && record["composerSendShortcut"] !== "modifier-enter")
+    || (record["composerSendShortcut"] !== "enter" && record["composerSendShortcut"] !== "smart" && record["composerSendShortcut"] !== "modifier-enter")
     || (record["composerFollowUpBehavior"] !== "queue" && record["composerFollowUpBehavior"] !== "steer")
     || (record["messageSearchSort"] !== "relevance" && record["messageSearchSort"] !== "activityDesc" && record["messageSearchSort"] !== "activityAsc")
     || typeof record["messageNavRailEnabled"] !== "boolean"
@@ -2457,6 +2459,10 @@ export class LocalState {
         store.put(randomUuid(), rendererRevisionKey("preferences"));
       }
       review?.check();
+      if (current.composerSendShortcut !== next.composerSendShortcut
+        && composerVoiceShortcutsConflict(next.composerSendShortcut, readVoiceInputPreferences().shortcut, currentAppShortcutPlatform())) {
+        throw new Error("The composer shortcut conflicts with Voice Input.");
+      }
       store.put(persistedUiPreferences(next), "ui");
       if (review) transaction.commit();
     } catch (error) {
@@ -2541,6 +2547,8 @@ export class LocalState {
       let appliedFields = 0;
       for (const key of fields) {
         if (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key) || key === "theme" && defaults.has("legacyTheme")) continue;
+        if (key === "composerSendShortcut" && values.composerSendShortcut
+          && composerVoiceShortcutsConflict(values.composerSendShortcut, readVoiceInputPreferences().shortcut, currentAppShortcutPlatform())) continue;
         Object.assign(next, { [key]: values[key] });
         if (values[key] === DEFAULT_UI_PREFERENCES[key]) defaults.add(key);
         appliedFields++;

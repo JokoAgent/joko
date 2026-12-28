@@ -320,6 +320,15 @@ describe("shared settings interactions", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
+  it("selects smart sending and explains the multiline shortcut", async () => {
+    const controller = controllerFixture();
+    const container = await renderStatefulGeneral(controller, vi.fn());
+    const shortcut = required(container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Send shortcut"]'));
+    await chooseOption(shortcut, "Smart");
+    expect(controller.setComposerSendShortcut).toHaveBeenLastCalledWith("smart");
+    expect(container.textContent).toContain("For multiple lines, lists or code");
+  });
+
   it("rejects a Composer send shortcut already owned by Voice Input without mutating preferences", async () => {
     writeVoiceInputPreferences({
       shortcut: {
@@ -756,7 +765,7 @@ function GeneralHarness({ controller, onSuccess }: {
       throw error;
     }
   }, [controller]);
-  const setComposerSendShortcut = useCallback(async (next: "enter" | "modifier-enter"): Promise<void> => {
+  const setComposerSendShortcut = useCallback(async (next: "enter" | "smart" | "modifier-enter"): Promise<void> => {
     const previous = shortcutRef.current;
     shortcutRef.current = next;
     setShortcut(next);
@@ -793,7 +802,7 @@ function GeneralHarness({ controller, onSuccess }: {
 }
 
 function controllerFixture(
-  composerSendShortcut: "enter" | "modifier-enter" = DEFAULT_UI_PREFERENCES.composerSendShortcut,
+  composerSendShortcut: "enter" | "smart" | "modifier-enter" = DEFAULT_UI_PREFERENCES.composerSendShortcut,
   sessionNotificationsEnabled = DEFAULT_UI_PREFERENCES.sessionNotificationsEnabled,
   locale: LocalePreference = DEFAULT_UI_PREFERENCES.locale
 ): AppController {

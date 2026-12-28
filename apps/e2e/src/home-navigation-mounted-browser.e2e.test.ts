@@ -9,6 +9,42 @@ const executablePath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = executablePath && webDirectory ? it : it.skip;
 
+mountedIt("keeps a multiline draft editable with smart sending and delivers single lines from the active task", { timeout: 90_000 }, async () => {
+  const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const task = "#/tasks/new?target=" + encodeURIComponent(node.targetId());
+    await page.goto(node.baseUrl + "/" + task, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, node, "Smart send Web");
+    await page.getByRole("heading", { name: "New task", exact: true }).waitFor();
+    await page.evaluate(() => { location.hash = "#/settings/general"; });
+    const select = page.getByRole("combobox", { name: "Send shortcut", exact: true });
+    await select.click();
+    await page.getByRole("option", { name: "Smart", exact: true }).click();
+    await page.getByText("Enter sends a single line. For multiple lines, lists or code, use Ctrl/Command+Enter to send.", { exact: true }).waitFor();
+    await page.evaluate(hash => { location.hash = hash; }, task);
+    const draft = page.locator(".new-task-page .composer-rich-editor__content[contenteditable=true]");
+    await draft.fill("first line");
+    await draft.press("Shift+Enter");
+    await page.keyboard.insertText("second line");
+    await draft.press("Enter");
+    await page.keyboard.insertText("last line");
+    await expect.poll(() => draft.innerText()).toMatch(/first line\s+second line\s+last line/u);
+    const calls = () => node.adapter(PI_LIKE_PROFILE.id).sendCalls.map(row => row.text);
+    expect(calls()).toEqual([]);
+    await draft.press("Control+Enter");
+    await expect.poll(calls, { timeout: 20_000 }).toEqual([expect.stringMatching(/^first line\n+second line\n+last line$/u)]);
+    const editor = page.locator(".session-pane .composer-rich-editor__content[contenteditable=true]");
+    await editor.fill("one more line");
+    await editor.press("Enter");
+    await expect.poll(calls, { timeout: 20_000 }).toEqual([expect.stringContaining("last line"), "one more line"]);
+    expect(errors).toEqual([]);
+  } finally { await Promise.all([browser.close(), node.close()]); }
+});
+
 mountedIt("keeps a single home control, new task and keyboard navigation across drawer and rail layouts", { timeout: 90_000 }, async () => {
   const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   const browser = await chromium.launch({ executablePath, headless: true });

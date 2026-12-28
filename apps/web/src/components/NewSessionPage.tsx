@@ -111,7 +111,7 @@ import { HomeEmptyImportCard } from "./HomeEmptyImportCard.js";
 import {
   currentComposerPlatform,
   resolveComposerAttachmentPolicy,
-  resolveComposerEnterIntent,
+  multilineComposerDocument, resolveComposerEnterIntent,
   resolveComposerPaletteKey,
   resolveTypedComposerPalette
 } from "./composer-behavior.js";
@@ -2076,6 +2076,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     isActive: voice.isActive, getCaptureIdentity: voice.getCaptureIdentity,
     start: voice.start, finish: voice.finish, cancel: voice.cancel
   });
+  const enterBehavior = (doc: JSONContent) => ({
+    turnRunning: false, platform: currentComposerPlatform(),
+    multiline: controller.state.preferences.composerSendShortcut === "smart" && multilineComposerDocument(doc,
+      voice.active ? voice.update?.session?.result?.text ?? voice.update?.session?.draft?.text : "")
+  });
   const heldVoice = useHeldVoiceInput({
     scope: voice.scope, root: voiceRoot, sendTarget: voiceSendTarget, canSend: canFinishVoiceSend,
     enabled: voice.supported && hydrated && !submitting, phase: voice.phase,
@@ -2083,7 +2088,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     isActive: voice.isActive, start: voice.start, finish: voice.finish, cancel: voice.cancel, onSend: finishVoiceAndSend,
     isSendKey: (event) => {
       if (palette !== undefined) return false;
-      const intent = resolveComposerEnterIntent(event, controller.state.preferences.composerSendShortcut, { turnRunning: false, platform: currentComposerPlatform() });
+      const intent = resolveComposerEnterIntent(event, controller.state.preferences.composerSendShortcut, enterBehavior(editorDocumentRef.current));
       return intent === "queue" || intent === "steer";
     }
   });
@@ -3242,7 +3247,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       ctrlKey: event.ctrlKey,
       repeat: event.repeat,
       isComposing: event.isComposing
-    }, controller.state.preferences.composerSendShortcut, { turnRunning: false, platform: currentComposerPlatform() });
+    }, controller.state.preferences.composerSendShortcut, enterBehavior(activeDocument));
     if (intent === null || intent === "native") return false;
     event.preventDefault();
     if (intent !== "ignore") void submit(activeDocument);

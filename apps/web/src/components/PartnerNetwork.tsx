@@ -1,3 +1,4 @@
+import { textComposerEnter } from "./composer-behavior.js";
 import { randomUuid } from "../web-crypto.js";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -485,7 +486,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       const next = activeIndex + (event.key === "ArrowDown" ? 1 : -1);
       setHighlight(mentionKey(mentionOptions[(next + mentionOptions.length) % mentionOptions.length]!));
     } else if ((event.key === "Enter" || event.key === "Tab") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      event.preventDefault(); chooseMention(activeMention);
+      event.preventDefault(); if (!event.repeat) chooseMention(activeMention);
     }
   };
   const quoteMessage = (message: wire.PartnerNetworkMessage) => {
@@ -977,7 +978,13 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         const next = editImageAttachment(pickedRef.current, item, strokes); if (next === pickedRef.current) return; materializedUploads.current.delete(item.id); pickedRef.current = next; setPicked(next);
       }} />
       {attachments.filter(attachment => !picked.some(item => item.id === attachment.id)).map(attachment => <span key={attachment.id}>{attachment.name} <Button type="button" onClick={() => setAttachments(previous => previous.filter(item => item.id !== attachment.id))}>×</Button></span>)}
-      <textarea ref={editor} aria-label={m.message} onKeyDown={handleMentionKey} aria-autocomplete="list"
+      <textarea ref={editor} aria-label={m.message} onKeyDown={event => {
+        handleMentionKey(event);
+        if (event.defaultPrevented) return;
+        const intent = textComposerEnter(event.nativeEvent, controller.state.preferences?.composerSendShortcut ?? "enter", event.currentTarget.value);
+        if (intent === "queue" || intent === "ignore") event.preventDefault();
+        if (intent === "queue") event.currentTarget.form?.requestSubmit();
+      }} aria-autocomplete="list"
         aria-controls={menuOpen ? mentionList : undefined} aria-activedescendant={menuOpen ? mentionList + "-" + activeIndex : undefined} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
       <details open={menuOpen || undefined} onToggle={event => {
         if (!event.currentTarget.open && menuOpen) setDismissedAt(mentionQuery.start);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendView, QueueItemView } from "../model.js";
-import { ComposerOperationGuard, composerQueueWindow, getComposerSendShortcutLabel, hasPendingComposerQueueItems, pauseQueueThenAbort, pauseQueueThenAbortRetry, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveQueueReorderShortcut, resolveTypedComposerPalette, resolveUserShellDraft, type ComposerEnterEvent } from "./composer-behavior.js";
+import { ComposerOperationGuard, composerQueueWindow, getComposerSendShortcutLabel, multilineComposerDocument, multilineComposerText, hasPendingComposerQueueItems, pauseQueueThenAbort, pauseQueueThenAbortRetry, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveQueueReorderShortcut, resolveTypedComposerPalette, resolveUserShellDraft, type ComposerEnterEvent } from "./composer-behavior.js";
 
 const ENTER: ComposerEnterEvent = {
   key: "Enter",
@@ -13,6 +13,44 @@ const ENTER: ComposerEnterEvent = {
 };
 
 describe("composer Enter semantics", () => {
+  it("uses Enter for a smart single line and the platform modifier for multiline drafts without switching the delivery mode", () => {
+    const active = { turnRunning: true, followUpBehavior: "steer" as const, alternateOnModifier: true, platform: "MacIntel" };
+    const multi = { ...active, multiline: true };
+    expect(resolveComposerEnterIntent(ENTER, "smart", active)).toBe("steer");
+    expect(resolveComposerEnterIntent({ ...ENTER, ctrlKey: true }, "smart", active)).toBe("steer");
+    expect(resolveComposerEnterIntent(ENTER, "smart", multi)).toBe("native");
+    expect(resolveComposerEnterIntent({ ...ENTER, metaKey: true }, "smart", multi)).toBe("steer");
+    expect(resolveComposerEnterIntent({ ...ENTER, metaKey: true }, "smart", { ...multi, platform: "Win32" })).toBe("native");
+    expect(resolveComposerEnterIntent({ ...ENTER, ctrlKey: true }, "smart", { ...multi, turnRunning: false })).toBe("queue");
+    expect(resolveComposerEnterIntent({ ...ENTER, repeat: true }, "smart", multi)).toBe("native");
+    expect(resolveComposerEnterIntent({ ...ENTER, ctrlKey: true, repeat: true }, "smart", multi)).toBe("ignore");
+    expect(resolveComposerEnterIntent({ ...ENTER, repeat: true }, "smart", active)).toBe("ignore");
+    expect(resolveComposerEnterIntent({ ...ENTER, shiftKey: true }, "smart", active)).toBeNull();
+    expect(resolveComposerEnterIntent({ ...ENTER, altKey: true }, "smart", active)).toBeNull();
+    expect(resolveComposerEnterIntent({ ...ENTER, isComposing: true }, "smart", active)).toBe("native");
+    expect(getComposerSendShortcutLabel("smart", "MacIntel", true)).toBe("⌘+Enter");
+    expect(getComposerSendShortcutLabel("smart", "Win32", true)).toBe("Ctrl+Enter");
+    expect(getComposerSendShortcutLabel("smart", "Linux", false)).toBe("Enter");
+  });
+
+  it("distinguishes fences, lists, hard breaks and spoken lines from visual wrapping or an atomic chip", () => {
+    const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    for (const text of ["first\nsecond", "line\n", "   ```js", "~~~", "````ts"]) {
+      expect(multilineComposerText(text)).toBe(true);
+      expect(multilineComposerDocument({ content: [paragraph(text)] })).toBe(true);
+      expect(multilineComposerDocument({ content: [paragraph("spoken")] }, text)).toBe(true);
+    }
+    for (const text of ["a".repeat(9000), "```inline```", "    ```", "regular"]) {
+      expect(multilineComposerDocument({ content: [paragraph(text)] })).toBe(false);
+    }
+    for (const type of ["orderedList", "bulletList", "codeBlock"]) expect(multilineComposerDocument({ content: [{ type }] })).toBe(true);
+    expect(multilineComposerDocument({ content: [paragraph("one"), paragraph("")] })).toBe(true);
+    expect(multilineComposerDocument({ content: [{ type: "paragraph", content: [{ type: "hardBreak" }] }] })).toBe(true);
+    expect(multilineComposerDocument({ content: [{ type: "paragraph", content: [
+      { type: "pastedText", attrs: { text: "a\nb" } }, { type: "text", text: "```" }
+    ] }] })).toBe(false);
+  });
+
   it("uses the chosen running mode, inverts only a supported alternate and keeps idle sends ordinary", () => {
     const active = { turnRunning: true, followUpBehavior: "steer" as const, alternateOnModifier: true, platform: "Win32" };
     expect(resolveComposerEnterIntent(ENTER, "enter", active)).toBe("steer");

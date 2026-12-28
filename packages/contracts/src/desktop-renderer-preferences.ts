@@ -7,7 +7,7 @@ import { SetupAppShortcutsSchema, SetupRendererPreferences_FollowUp as FollowUp,
 const choices = {
   theme: { system: Theme.SYSTEM, light: Theme.LIGHT, dark: Theme.DARK },
   locale: { system: Locale.SYSTEM, en: Locale.EN, "zh-CN": Locale.ZH_CN },
-  composerSendShortcut: { enter: SendShortcut.ENTER, "modifier-enter": SendShortcut.MODIFIER_ENTER },
+  composerSendShortcut: { enter: SendShortcut.ENTER, smart: SendShortcut.SMART, "modifier-enter": SendShortcut.MODIFIER_ENTER },
   composerFollowUpBehavior: { queue: FollowUp.QUEUE, steer: FollowUp.STEER },
   webLinkOpenPreference: { sidebar: WebLink.SIDEBAR, external: WebLink.EXTERNAL }
 } as const;

@@ -1,3 +1,4 @@
+import type { JSONContent } from "@tiptap/core";
 import { queuePauseForStopReason } from "@joko/contracts";
 import type { ComposerFollowUpBehavior, ComposerSendShortcutPreference } from "../local-state.js";
 import type { AppController } from "../controller.js";
@@ -105,20 +106,42 @@ export function preferredComposerDeliveryMode(
   return supported.includes(desired) ? desired : supported[0];
 }
 
+export function multilineComposerText(text: string): boolean {
+  if (/[\r\n]/u.test(text)) return true;
+  const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text);
+  return !!opening && (opening[1]![0] === "~" || !opening[2]!.includes("`"));
+}
+
+// A wrapped line is still one line. An attachment or folded paste is an
+// atomic chip even when its private contents contain several paragraphs.
+export function multilineComposerDocument(doc: JSONContent, voiceText = ""): boolean {
+  if (multilineComposerText(voiceText) || (doc.content?.length ?? 0) > 1) return true;
+  const first = doc.content?.[0];
+  if (!first) return false;
+  if (first.type === "bulletList" || first.type === "orderedList" || first.type === "codeBlock") return true;
+  const paragraph = first.content?.map(item => item.type === "hardBreak" ? "\n" : item.type === "text" ? item.text : "\ufffc");
+  return multilineComposerText(paragraph?.join("") ?? "");
+}
+
+export function textComposerEnter(event: KeyboardEvent, preference: ComposerSendShortcutPreference, text: string) {
+  if (event.key !== "Enter" || event.keyCode === 229) return null;
+  return resolveComposerEnterIntent(event, preference, {
+    turnRunning: false, platform: currentComposerPlatform(), multiline: preference === "smart" && multilineComposerText(text)
+  });
+}
+
 export function resolveComposerEnterIntent(
   event: ComposerEnterEvent,
   preference: ComposerSendShortcutPreference,
-  options: { readonly turnRunning: boolean; readonly platform?: string; readonly followUpBehavior?: ComposerFollowUpBehavior; readonly alternateOnModifier?: boolean }
+  options: { readonly turnRunning: boolean; readonly multiline?: boolean; readonly platform?: string; readonly followUpBehavior?: ComposerFollowUpBehavior; readonly alternateOnModifier?: boolean }
 ): ComposerEnterIntent {
   if (event.key !== "Enter" || event.shiftKey || event.altKey) return null;
   if (event.isComposing) return "native";
 
   const hasModifier = hasComposerModifier(event, options.platform);
-  if (event.repeat) {
-    const isSendShortcut = preference === "enter" || hasModifier;
-    return isSendShortcut ? "ignore" : "native";
-  }
-  if (preference === "modifier-enter" && !hasModifier) return "native";
+  const requiresModifier = preference === "modifier-enter" || preference === "smart" && options.multiline;
+  if (requiresModifier && !hasModifier) return "native";
+  if (event.repeat) return "ignore";
   if (!options.turnRunning) return "queue";
   const mode = options.followUpBehavior ?? "queue";
   const alternate = options.alternateOnModifier ?? options.followUpBehavior === undefined;
@@ -126,8 +149,8 @@ export function resolveComposerEnterIntent(
   return mode;
 }
 
-export function getComposerSendShortcutLabel(preference: ComposerSendShortcutPreference, platform?: string): string {
-  if (preference === "enter") return "Enter";
+export function getComposerSendShortcutLabel(preference: ComposerSendShortcutPreference, platform?: string, multiline = false): string {
+  if (preference === "enter" || preference === "smart" && !multiline) return "Enter";
   return isMacPlatform(platform) ? "⌘+Enter" : "Ctrl+Enter";
 }
 

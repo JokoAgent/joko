@@ -188,6 +188,7 @@ interface TimelinePersonalizationContextValue {
   readonly answerStateOwnerKey?: string;
   readonly locale?: string;
   readonly streamFadeEnabled: boolean;
+  readonly composerSendShortcut?: import("../local-state.js").ComposerSendShortcutPreference;
   readonly reducedMotion: boolean;
   readonly sessionId: string;
   readonly scheduleProfile?: { readonly profileId: string; readonly serverId: string };
@@ -260,7 +261,7 @@ interface TimelineMessageEditDraft {
   readonly draft: UserMessageEditDraft;
 }
 
-export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, readRuntimeHandoff, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
+export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, readRuntimeHandoff, ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, workspacePathStyle, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, composerSendShortcut = "enter", onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
@@ -283,6 +284,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
   readonly onOpenDerivationOrigin?: () => void;
   readonly messageNavRailEnabled: boolean;
   readonly streamFadeEnabled: boolean;
+  readonly composerSendShortcut?: import("../local-state.js").ComposerSendShortcutPreference;
   readonly onOpenHttpLink?: (url: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onOpenWorkspaceHtml?: (path: string, options?: HttpLinkOpenOptions) => void | Promise<void>;
   readonly onDownloadWorkspaceDirectory?: TimelineWorkspaceDirectoryDownload;
@@ -494,6 +496,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
     onSendPartnerStarter: items.some(item => item.kind === "user") ? undefined : onSendPartnerStarter,
     locale,
     streamFadeEnabled,
+    composerSendShortcut,
     reducedMotion,
     sessionId,
     ...(scheduleProfile === undefined ? {} : { scheduleProfile }),
@@ -507,7 +510,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
     onDownloadWorkspaceDirectory,
     ...(onLoadWorkspaceAsset === undefined ? {} : { onLoadWorkspaceAsset }),
     ...(onWorkspaceImageToComposer === undefined ? {} : { onWorkspaceImageToComposer })
-  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, readRuntimeHandoff, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled]);
+  }), [items, onLoadWorkspaceAsset, mailLinkContext, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onWorkspaceImageToComposer, onReadArtifact, readRuntimeHandoff, workspaceId, workspacePathStyle, ownerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, locale, reducedMotion, sessionId, streamFadeEnabled, composerSendShortcut]);
   const subagentContext = useMemo<TimelineSubagentContextValue>(() => ({
     runs: subagentRuns ?? new Map(),
     details: subagentRunDetails ?? new Map(),
@@ -2021,7 +2024,7 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
   if (role === "user") {
     if (!searchOnly && !selectionActive && editDraft !== undefined && onCancelEdit !== undefined && onSubmitEdit !== undefined) {
       return <article className="message-user message-user--editing" data-user-msg-id={item.id} data-message-client-id={item.id} {...(shareable ? { [RENDERED_SHARE_MESSAGE_ATTRIBUTE]: item.id } : {})} aria-label={roleLabel}><div className="message-user__stack">{item.automationOrigin !== undefined && <AutomationOriginBadge automationOrigin={item.automationOrigin} t={t} />}
-        <UserMessageEditBox initialText={quotedUserMessage.body} draft={editDraft} t={t} onCancel={onCancelEdit}
+        <UserMessageEditBox sendShortcut={personalization.composerSendShortcut} initialText={quotedUserMessage.body} draft={editDraft} t={t} onCancel={onCancelEdit}
           blockedReason={editBlockedReason} onSubmit={(value) => onSubmitEdit(item, value)} /></div></article>;
     }
     return (

@@ -1,3 +1,4 @@
+import { textComposerEnter } from "./composer-behavior.js";
 import { randomUuid } from "../web-crypto.js";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { ArrowLeft, Check, CircleAlert, CircleCheck, CircleDashed, FileText, FolderOpen, Paperclip, Plus, Send, Settings, Sparkles, Square, Users, X } from "lucide-react";
@@ -375,11 +376,19 @@ function GroupComposer({ timeline, view, group, partners, controller, m, t, runn
         selection.current = { start: selectionStart, end: selectionEnd }; syncQuery(value, selectionStart);
       }}
       onPaste={event => { const pasted = Array.from(event.clipboardData.files); if (pasted.length) { event.preventDefault(); addFiles(pasted); } }}
-      onKeyDown={event => { if (event.nativeEvent.isComposing) return;
+      onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (query && candidates.length) { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setHighlight((activeIndex + (event.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length); return; }
-          if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); const member = candidates[activeIndex]!; mention(member.name, member.partnerId); return; }
+          if ((event.key === "Enter" || event.key === "Tab") && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+            if (!event.repeat) { const member = candidates[activeIndex]!; mention(member.name, member.partnerId); }
+            return;
+          }
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setQuery(null); return; } }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!disabled && !(division && divisionBlocked) && outgoing.length <= 8000 && (outgoing.trim() || files.length)) send(); }
+        const intent = textComposerEnter(event.nativeEvent, controller.state.preferences?.composerSendShortcut ?? "enter", event.currentTarget.value);
+        if (intent === "ignore" || intent === "queue") {
+          event.preventDefault();
+          if (intent === "queue" && !disabled && !(division && divisionBlocked) && outgoing.length <= 8000 && (outgoing.trim() || files.length)) send();
+        }
         if (event.key === "Backspace" && division && !text) { event.preventDefault(); setDivision(false); pending.current = undefined; }
       }} />
     {fileError && <p role="alert">{fileError}</p>}

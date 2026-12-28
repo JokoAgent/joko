@@ -210,7 +210,7 @@ function previewRendererPreferences(source: SetupRendererPreferences, local?: Se
     streamFadeEnabled: "settings.streamFade.label", messageNavRailEnabled: "settings.messageNavRail.label", composerSendShortcut: "settings.sendShortcut",
     composerFollowUpBehavior: "settings.composerFollowUp", webLinkOpenPreference: "settings.linkOpen.web.label" };
   const choices: Record<string, MessageKey> = { system: "settings.system", light: "settings.light", dark: "settings.dark", en: "language.en", "zh-CN": "language.zh-CN",
-    enter: "settings.sendShortcutEnter", "modifier-enter": "settings.sendShortcutModifierEnter", queue: "composer.followUp", steer: "composer.steer",
+    enter: "settings.sendShortcutEnter", smart: "settings.sendShortcutSmart", "modifier-enter": "settings.sendShortcutModifierEnter", queue: "composer.followUp", steer: "composer.steer",
     sidebar: "settings.linkOpen.web.sidebar", external: "settings.linkOpen.web.external" };
   const incoming = decodeRendererPreferences(source), current = local && decodeRendererPreferences(local);
   const show = (value: string | boolean): FieldValue => typeof value === "boolean" ? value : choices[value] ?? "common.unknown";

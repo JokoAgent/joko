@@ -3261,6 +3261,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         onOpenDerivationOrigin={derivationOriginNavigation === undefined ? undefined : () => controller.navigate(derivationOriginNavigation)}
         messageNavRailEnabled={controller.state.preferences.messageNavRailEnabled}
         streamFadeEnabled={controller.state.preferences.streamFadeEnabled}
+        composerSendShortcut={controller.state.preferences.composerSendShortcut}
         onOpenHttpLink={(url, options) => controller.openHttpLink(url, { ...options, sessionId: session.id })}
         onOpenWorkspaceHtml={workspace === undefined ? undefined : (path, options) => controller.openWorkspaceHtml(session.id, workspace.id, path, options)}
         onDownloadWorkspaceDirectory={downloadWorkspaceDirectory}

@@ -1593,6 +1593,7 @@ message SetupRendererPreferences {
     SEND_SHORTCUT_UNSPECIFIED = 0;
     SEND_SHORTCUT_ENTER = 1;
     SEND_SHORTCUT_MODIFIER_ENTER = 2;
+    SEND_SHORTCUT_SMART = 3;
   }
   enum FollowUp {
     FOLLOW_UP_UNSPECIFIED = 0;

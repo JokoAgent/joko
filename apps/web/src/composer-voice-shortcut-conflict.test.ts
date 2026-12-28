@@ -17,6 +17,8 @@ const ctrlEnter: VoiceInputShortcutCombo = {
 
 describe("composerVoiceShortcutsConflict", () => {
   it.each([
+    ["smart plain Enter", "smart", "linux", { ...ctrlEnter, ctrl: false }],
+    ["smart modified Enter", "smart", "darwin", { ...ctrlEnter, ctrl: false, meta: true }],
     ["plain-send Ctrl+Enter", "enter", "win32", ctrlEnter],
     ["macOS Command+Enter", "modifier-enter", "darwin", { ...ctrlEnter, meta: true, ctrl: false }],
     ["macOS Ctrl+Enter", "modifier-enter", "darwin", ctrlEnter],

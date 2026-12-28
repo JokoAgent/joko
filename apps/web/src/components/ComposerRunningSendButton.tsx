@@ -8,8 +8,8 @@ import { Button, IconButton } from "./ui.js";
 
 type RunningMode = "followUp" | "steer";
 
-export function ComposerRunningSendButton({ mode, preference, shortcut, platform, sendRef, onSend, onChangeDefault, t }: {
-  mode: RunningMode; preference: ComposerFollowUpBehavior; shortcut: ComposerSendShortcutPreference; platform?: string;
+export function ComposerRunningSendButton({ mode, preference, shortcut, platform, multiline, sendRef, onSend, onChangeDefault, t }: {
+  mode: RunningMode; preference: ComposerFollowUpBehavior; shortcut: ComposerSendShortcutPreference; platform?: string; multiline?: boolean;
   sendRef(node: HTMLButtonElement | null): void; onSend(mode: RunningMode): void; onChangeDefault(mode: ComposerFollowUpBehavior): void; t: Translator;
 }): JSX.Element {
   const [preview, setPreview] = useState<RunningMode>();
@@ -26,7 +26,7 @@ export function ComposerRunningSendButton({ mode, preference, shortcut, platform
       onPointerEnter={() => setPreview(value)} onPointerLeave={() => setPreview(undefined)}
       onFocus={() => setPreview(value)} onBlur={() => setPreview(undefined)} onClick={() => onSend(value)}>
       {label(value)}
-      {(value === mode || shortcut === "enter") && <kbd>{getComposerSendShortcutLabel(value === mode ? shortcut : "modifier-enter", platform)}</kbd>}
+      {(value === mode || shortcut === "enter") && <kbd>{getComposerSendShortcutLabel(value === mode ? shortcut : "modifier-enter", platform, multiline)}</kbd>}
     </Button>)}
     <Button tone="ghost" onClick={() => onChangeDefault(nextDefault)}>{t(nextDefault === "queue" ? "composer.useQueueDefault" : "composer.useSteerDefault")}</Button>
   </SidebarHoverCard>;

@@ -13,7 +13,7 @@ const codeSize = z.int().min(10).max(24);
 export const rendererPatches = {
   preferences: z.strictObject({
     theme: z.enum(["system", "light", "dark"]), language: z.enum(["system", "en", "zh-CN"]), notifications: z.boolean(),
-    sendShortcut: z.enum(["enter", "modifier-enter"]), followUpBehavior: z.enum(["queue", "steer"]),
+    sendShortcut: z.enum(["enter", "smart", "modifier-enter"]), followUpBehavior: z.enum(["queue", "steer"]),
     webLinks: links, localLinks: links, streamFade: z.enum(["on", "off"]), messageNavigation: z.boolean()
   }).partial(),
   appearance: z.strictObject({

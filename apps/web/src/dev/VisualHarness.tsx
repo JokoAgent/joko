@@ -3577,7 +3577,7 @@ function harnessParameters(): HarnessParameters {
         ? "backend"
         : query.get("queueSource") === "retry" ? "retry" : "user",
     interaction: query.get("interaction") !== "0",
-    composerSendShortcut: shortcutValue === "modifier-enter" ? "modifier-enter" : "enter",
+    composerSendShortcut: shortcutValue === "smart" || shortcutValue === "modifier-enter" ? shortcutValue : "enter",
     computerUpdate: updateValue === "available" || updateValue === "downloading" || updateValue === "installing"
       ? updateValue
       : "none",

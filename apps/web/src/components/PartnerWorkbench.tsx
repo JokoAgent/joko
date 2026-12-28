@@ -1,3 +1,4 @@
+import { textComposerEnter } from "./composer-behavior.js";
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, CirclePause, FolderOpen, Lightbulb, Plus, RefreshCcw, Send, Square, SquareArrowOutUpRight, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 
@@ -383,9 +384,9 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
           <label className="sr-only" htmlFor={`workbench-draft-${session.id}`}>{t("workbench.direction")}</label>
           <textarea id={`workbench-draft-${session.id}`} value={messageDraft} maxLength={12_000} disabled={disabled} placeholder={t("workbench.directionPlaceholder")}
             onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.shiftKey) return;
-              if (event.nativeEvent.isComposing || event.keyCode === 229) { event.preventDefault(); return; }
-              event.preventDefault(); event.currentTarget.form?.requestSubmit();
+              const intent = textComposerEnter(event.nativeEvent, controller.state.preferences?.composerSendShortcut ?? "enter", event.currentTarget.value);
+              if (intent === "queue" || intent === "ignore") event.preventDefault();
+              if (intent === "queue") event.currentTarget.form?.requestSubmit();
             }}
             onChange={(event) => { setMessageDraft(event.target.value); drafts.messages.set(selectedTaskId, event.target.value); }} />
           <Button type="submit" tone="primary" disabled={disabled || messageDraft.trim() === ""}><Send aria-hidden="true" />{busy?.startsWith("follow:") ? t("common.working") : t("workbench.sendDirection")}</Button>

@@ -1417,7 +1417,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
   };
 
   const changeComposerSendShortcut = (
-    composerShortcut: "enter" | "modifier-enter",
+    composerShortcut: "enter" | "smart" | "modifier-enter",
     reset = false
   ): void => {
     if (shortcutFlightRef.current === shortcutOwner) return;
@@ -1671,7 +1671,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
           />
       </div>}
       <div className="setting-row">
-        <div><strong>{t("settings.sendShortcut")}</strong><span>{t("settings.sendShortcutBody")}</span>{shortcutPending && <span role="status">{t("common.working")}</span>}</div>
+        <div><strong>{t("settings.sendShortcut")}</strong><span>{t(controller.state.preferences.composerSendShortcut === "smart" ? "settings.sendShortcutSmartBody" : "settings.sendShortcutBody")}</span>{shortcutPending && <span role="status">{t("common.working")}</span>}</div>
         <div className="composer-send-shortcut-actions">
           <DefaultOverrideControls
             customized={shortcutCustomized}
@@ -1684,10 +1684,11 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
             value={controller.state.preferences.composerSendShortcut}
             disabled={shortcutPending}
             aria-busy={shortcutPending}
-            onChange={(event) => changeComposerSendShortcut(event.target.value as "enter" | "modifier-enter")}
+            onChange={(event) => changeComposerSendShortcut(event.target.value as "enter" | "smart" | "modifier-enter")}
             aria-label={t("settings.sendShortcut")}
           >
             <option value="enter">{t("settings.sendShortcutEnter")}</option>
+            <option value="smart">{t("settings.sendShortcutSmart")}</option>
             <option value="modifier-enter">{t("settings.sendShortcutModifierEnter")}</option>
           </SelectControl>
         </div>

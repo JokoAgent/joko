@@ -64,7 +64,7 @@ import {
 import { StreamingMarkdown } from "./Timeline.js";
 import {
   currentComposerPlatform,
-  getComposerSendShortcutLabel,
+  getComposerSendShortcutLabel, multilineComposerText,
   resolveComposerEnterIntent
 } from "./composer-behavior.js";
 
@@ -450,9 +450,9 @@ export function SubagentsPanel({ controller, sessionId, focusRunId, focusRequest
   const modifierComposerAction = composerAction(runForDetail, selectedChild, true, hasSettledReply);
   const sendShortcutPreference = state?.preferences.composerSendShortcut ?? "enter";
   const composerPlatform = currentComposerPlatform();
-  const sendShortcutLabel = getComposerSendShortcutLabel(sendShortcutPreference, composerPlatform);
   const draftKey = `${sessionId}:${selectedRunId}:${selectedChildIdentity || selectedChild?.id || "all"}`;
   const draft = drafts[draftKey] ?? "";
+  const sendShortcutLabel = getComposerSendShortcutLabel(sendShortcutPreference, composerPlatform, multilineComposerText(draft));
   const conversationScopeKey = `${sessionId}:${selectedRunId}:${selectedChildIdentity || "all"}`;
   const toolExpansion = toolExpansionByScope[conversationScopeKey] ?? {};
   const selectedConversationTabIndex = selectedChild === undefined
@@ -547,7 +547,8 @@ export function SubagentsPanel({ controller, sessionId, focusRunId, focusRequest
       ctrlKey: event.ctrlKey,
       repeat: event.repeat,
       isComposing: event.nativeEvent.isComposing || event.keyCode === 229
-    }, sendShortcutPreference, { turnRunning: runForDetail?.state === "running", platform: composerPlatform });
+    }, sendShortcutPreference, { turnRunning: runForDetail?.state === "running", platform: composerPlatform,
+      multiline: sendShortcutPreference === "smart" && multilineComposerText(event.currentTarget.value) });
     if (intent === null || intent === "native") return;
     event.preventDefault();
     if (intent === "ignore" || composerPending) return;

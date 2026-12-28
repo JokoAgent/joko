@@ -1246,6 +1246,9 @@ windowsPackagedIt("converges conversation settings across real application windo
   // Mounted consumers receive real BroadcastChannel invalidations after IndexedDB commits.
   for (const page of [main, first, second]) await settings(page, "general");
   await main.getByRole("combobox", { name: "Send shortcut", exact: true }).click();
+  await main.getByRole("option", { name: "Smart", exact: true }).click();
+  for (const page of [main, first, second]) await selected(page.getByRole("combobox", { name: "Send shortcut", exact: true }), "Smart");
+  await main.getByRole("combobox", { name: "Send shortcut", exact: true }).click();
   await main.getByRole("option", { name: "Ctrl/Command+Enter sends", exact: true }).click();
   for (const page of [main, first, second]) await selected(page.getByRole("combobox", { name: "Send shortcut", exact: true }), "Ctrl/Command+Enter sends");
   for (const page of [main, first, second]) await settings(page, "personalization");

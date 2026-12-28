@@ -8,7 +8,7 @@ export interface RendererPreferences {
   theme: "system" | "light" | "dark";
   language: "system" | "en" | "zh-CN";
   notifications: boolean;
-  sendShortcut: "enter" | "modifier-enter";
+  sendShortcut: "enter" | "smart" | "modifier-enter";
   followUpBehavior: "queue" | "steer";
   webLinks: "external" | "sidebar";
   localLinks: "external" | "sidebar";
@@ -34,7 +34,7 @@ export interface RendererSnapshot {
 const invalid = () => new TypeError("Invalid application setting.");
 const preferences = {
   theme: ["system", "light", "dark"], language: ["system", "en", "zh-CN"], notifications: [true, false],
-  sendShortcut: ["enter", "modifier-enter"], followUpBehavior: ["queue", "steer"], webLinks: ["external", "sidebar"],
+  sendShortcut: ["enter", "smart", "modifier-enter"], followUpBehavior: ["queue", "steer"], webLinks: ["external", "sidebar"],
   localLinks: ["external", "sidebar"], streamFade: ["on", "off"], messageNavigation: [true, false]
 } satisfies Record<keyof RendererPreferences, readonly unknown[]>;
 

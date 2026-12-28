@@ -42,7 +42,7 @@ import { randomUuid } from "../web-crypto.js";
 import { pendingInputError } from "../task-input-admission.js";
 import { TaskInputDelivery } from "./TaskInputDelivery.js";
 import { promptRecommendationStore } from "../prompt-recommendation-store.js";
-import { ComposerOperationGuard, hasComposerModifier, currentComposerPlatform, getComposerSendShortcutLabel, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveUserShellDraft, type ComposerOwnershipToken, type ComposerSubmissionKind } from "./composer-behavior.js";
+import { ComposerOperationGuard, hasComposerModifier, currentComposerPlatform, getComposerSendShortcutLabel, multilineComposerDocument, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveUserShellDraft, type ComposerOwnershipToken, type ComposerSubmissionKind } from "./composer-behavior.js";
 import { ComposerRunningSendButton } from "./ComposerRunningSendButton.js";
 import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActions } from "./QueueStrip.js";
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
@@ -602,6 +602,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   });
   const voiceUpdate = voice.update;
   const voiceActive = voice.active;
+  const enterBehavior = (doc: JSONContent) => sendShortcut === "smart" ? {
+    ...enterOptions, multiline: multilineComposerDocument(doc, voiceActive ? voiceUpdate?.session?.result?.text ?? voiceUpdate?.session?.draft?.text : "")
+  } : enterOptions;
   useEffect(() => {
     if (readOnly || effectiveBashMode || hydratedSession !== session.id || submissionKind !== undefined || turnRunning
       || controller.state.connectionState !== "connected" || backend?.capabilities.get("session.prewarm")?.supported !== true
@@ -741,7 +744,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     && directoryReferencesAllowed && composerMentionsAllowed(composerMentionsFromRanges(mentions, inlineMentionRanges), mentionPolicy, resources);
   const finishVoiceAndSend = (event?: KeyboardEvent): void => {
     if (!canFinishVoiceSend || voiceSendFlight.current !== undefined) return;
-    const intent = event === undefined ? null : resolveComposerEnterIntent(event, sendShortcut, enterOptions);
+    const intent = event === undefined ? null : resolveComposerEnterIntent(event, sendShortcut, enterBehavior(editorDocumentRef.current));
     const mode = intent === "steer" ? "steer" : intent === "queue" ? queueDeliveryMode(turnRunning, supportedModes) : deliveryMode;
     const flight = {}; voiceSendFlight.current = flight;
     const owner = sendOwner; const route = sendRouteKey;
@@ -760,7 +763,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     isActive: voice.isActive, start: voice.start, finish: voice.finish, cancel: voice.cancel, onSend: finishVoiceAndSend,
     isSendKey: (event) => {
       if (palette !== undefined) return false;
-      const intent = resolveComposerEnterIntent(event, sendShortcut, enterOptions);
+      const intent = resolveComposerEnterIntent(event, sendShortcut, enterBehavior(editorDocumentRef.current));
       return intent === "queue" || intent === "steer";
     }
   });
@@ -2851,7 +2854,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const showQueue = !readOnly && (visibleSessionQueue.length > 0 || queueControl?.state === "paused");
   const queueExpanded = queueExpandedSessionId === session.id;
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
-  const shortcutLabel = getComposerSendShortcutLabel(sendShortcut, composerPlatform);
+  const multiline = sendShortcut === "smart" && multilineComposerDocument(editorDocument,
+    voiceActive ? voiceUpdate?.session?.result?.text ?? voiceUpdate?.session?.draft?.text : "");
+  const shortcutLabel = getComposerSendShortcutLabel(sendShortcut, composerPlatform, multiline);
   const matchingWorkspaceMentionIndex = workspaceMentionsAvailable && workspaceMentionIndex?.workspaceId === workspace?.id
     ? workspaceMentionIndex
     : undefined;
@@ -3301,7 +3306,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
                 return true;
               }
               if (handleHistoryNavigation(event, activeDocument)) return true;
-              return handleComposerKey(event, sendShortcut, enterOptions, (intent) => {
+              return handleComposerKey(event, sendShortcut, enterBehavior(activeDocument), (intent) => {
                 if (offline) {
                   if (canQueueInput && intent !== "steer") sendDraft(deliveryMode);
                   return;
@@ -3458,7 +3463,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             {effectiveBashMode && submissionKind === "bash" && <IconButton className="send-button send-button--stop" label={t("composer.shellAbort")} onClick={() => runAction(`user-shell-abort:${session.id}`, () => controller.abortUserShell(session.id))}><CircleStop aria-hidden="true" /></IconButton>}
             {!effectiveBashMode && mainSlotIsStop && <ComposerStopButton label={t("common.stop")} disabled={stopInFlight} onStop={onStop} />}
             {showRunningDelivery && <ComposerRunningSendButton mode={deliveryMode === "steer" ? "steer" : "followUp"}
-              preference={followUpDefault} shortcut={sendShortcut} platform={composerPlatform} t={t} sendRef={bindVoiceSend}
+              preference={followUpDefault} shortcut={sendShortcut} multiline={multiline} platform={composerPlatform} t={t} sendRef={bindVoiceSend}
               onSend={mode => sendDraft(mode)} onChangeDefault={next => {
                 const guard = operationGuardRef.current, owner = guard.capture(session.id);
                 runAction("composer-follow-up-default", async () => {

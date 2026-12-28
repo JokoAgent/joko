@@ -68,7 +68,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   ], { subsection: "appearance", aliases: ["appearance", "theme", "font", "language", "外观", "主题", "字体", "语言"] }),
   ...group("general", "settings.appearance", ["settings.wallpaper.title"], { subsection: "appearance", capability: "appearance.wallpaper" }),
   ...group("general", "settings.applicationBehavior", [
-    "settings.applicationBehavior", "settings.sessionNotifications", "settings.keepAwake", "settings.sendShortcut",
+    "settings.applicationBehavior", "settings.sessionNotifications", "settings.keepAwake", "settings.sendShortcut", "settings.sendShortcutSmart",
     "settings.agentResource.title", "settings.agentResource.preset", "settings.agentResource.maxConcurrent",
     "settings.agentResource.priority", "settings.agentResource.capThreads", "settings.collaboration.title",
     "settings.sharedGlobalSkills.title", "settings.sharedGlobalSkills.toggle",

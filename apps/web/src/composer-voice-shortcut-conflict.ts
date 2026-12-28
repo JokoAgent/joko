@@ -10,6 +10,6 @@ export function composerVoiceShortcutsConflict(
   if (voiceShortcut === "disabled") return false;
   if (voiceShortcut.fn || (voiceShortcut.code !== "Enter" && voiceShortcut.code !== "NumpadEnter")) return false;
   if (voiceShortcut.alt || voiceShortcut.shift) return false;
-  if (composerShortcut === "enter") return true;
+  if (composerShortcut === "enter" || composerShortcut === "smart") return true;
   return voiceShortcut.ctrl || (platform === "darwin" && voiceShortcut.meta);
 }
