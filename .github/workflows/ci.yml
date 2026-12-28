@@ -2468,7 +2468,7 @@ jobs:
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 8
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts -t 'on-demand|hibernat|archives, restores, and dispatches'
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts -t 'on-demand|hibernat|archives, restores, and dispatches|retries only the exact'
 
       - name: Hibernate clean, dirty and sparse worktrees and restore the exact lease on Windows
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

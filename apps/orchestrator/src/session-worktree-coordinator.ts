@@ -1136,8 +1136,10 @@ export class SessionWorktreeCoordinator {
     const controlled = await this.#service.controlRecycle(input, options, assertCurrent);
     if (!controlled.ok) throw new SessionWorktreeCoordinatorError(controlled.error.code);
     if (input.action === "retry") {
-      this.#recycleWake.add(record.lease.sessionId);
-      await this.#runRecycleMaintenance();
+      await this.#runRecycleMaintenance(input, () => {
+        options?.signal?.throwIfAborted();
+        assertCurrent?.();
+      });
     }
     this.#scheduleRecycleMaintenance();
     return this.listRecycleStatus().find(candidate => candidate.id === input.id);
@@ -1264,8 +1266,9 @@ export class SessionWorktreeCoordinator {
     catch { return true; }
   }
 
-  #runRecycleMaintenance(): Promise<void> {
-    if (this.#recycleFlight !== undefined) return this.#recycleFlight;
+  #runRecycleMaintenance(request?: WorktreeRecycleControl, assertCurrent?: () => void): Promise<void> {
+    if (this.#recycleFlight !== undefined) return request
+      ? this.#recycleFlight.then(() => this.#runRecycleMaintenance(request, assertCurrent)) : this.#recycleFlight;
     if (this.#recycleStopped || this.#recycleSafetyCheck === undefined) return Promise.resolve();
     if (this.#recycleTimer !== undefined) clearTimeout(this.#recycleTimer);
     this.#recycleTimer = undefined;
@@ -1273,11 +1276,17 @@ export class SessionWorktreeCoordinator {
     this.#recycleWake.clear();
     const task = (async () => {
       for (const record of this.#service.listRecycleStatus()) {
+        const manual = request?.id === record.id && request.generation === record.generation;
+        if (manual) wake.add(record.lease.sessionId);
         if (this.#recycleStopped || record.state === "kept" || record.state === "paused"
           || record.state === "waiting" && !wake.has(record.lease.sessionId)
           || record.nextAttemptAt > Date.now() && !wake.has(record.lease.sessionId)
           || this.#recycleSession(record) === undefined) continue;
-        const result = await this.#service.retryRecycle(record, (lease, retain) => this.#canRecycle(lease, retain), { signal: this.#recycleAbort.signal });
+        const result = await this.#service.retryRecycle(record, async (lease, retain) => {
+          if (!await this.#canRecycle(lease, retain)) return false;
+          if (manual) assertCurrent?.();
+          return true;
+        }, { signal: this.#recycleAbort.signal, manual });
         if (!this.#recycleStopped && result.ok && result.value.pathRemoved === true && record.retainForRestore) {
           const session = this.#recycleSession(record);
           if (session !== undefined) {

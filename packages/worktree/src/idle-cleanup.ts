@@ -692,36 +692,16 @@ export function countPorcelainStatusEntries(porcelainOutput: string): {
 
 export async function resolveWorktreeGitDir(
   wtPath: string,
-  execGit: GitExecFn = defaultExecGit,
-  signal?: AbortSignal
+  _execGit: GitExecFn = defaultExecGit,
+  _signal?: AbortSignal
 ): Promise<string> {
   const dotGitPath = join(wtPath, ".git");
   const info = await inspectGitLink(wtPath);
-  if (info === false) throw new WorktreeServiceError("PATH_UNSAFE", "The worktree .git entry could not be verified.");
-
-  if (info !== null) {
-    if (info.isDirectory()) {
-      return dotGitPath;
-    }
-    if (info.isFile()) {
-      const raw = (await readGitStateFile(dotGitPath, 32_768)).toString("utf8").replace(/\r?\n$/u, "");
-      if (!raw.startsWith("gitdir: ")) {
-        throw new Error(`Invalid .git pointer in ${wtPath}`);
-      }
-      return resolve(wtPath, raw.slice("gitdir: ".length));
-    }
-  }
-
-  const res = await execGit(
-    wtPath,
-    ["rev-parse", "--path-format=absolute", "--git-dir"],
-    { readOnly: true, timeoutMs: 5_000, signal }
-  );
-  const gitDir = res.stdout.trim();
-  if (!gitDir) {
-    throw new Error(`Unable to resolve git dir for ${wtPath}`);
-  }
-  return isAbsolute(gitDir) ? gitDir : resolve(wtPath, gitDir);
+  if (!info) throw new WorktreeServiceError("PATH_UNSAFE", "The worktree .git entry could not be verified.");
+  if (info.isDirectory()) return dotGitPath;
+  const raw = (await readGitStateFile(dotGitPath, 32_768)).toString("utf8").replace(/\r?\n$/u, "");
+  if (!raw.startsWith("gitdir: ")) throw new Error(`Invalid .git pointer in ${wtPath}`);
+  return resolve(wtPath, raw.slice("gitdir: ".length));
 }
 
 async function detectActiveGitOperationInWorktree(
@@ -749,7 +729,7 @@ export async function hasTrackedPathsMaskedByIndex(
   wtPath: string,
   options?: DirtyFilesCheckOptions
 ): Promise<boolean> {
-  if (await inspectGitLink(wtPath) === false) return true;
+  if (!await inspectGitLink(wtPath)) return true;
   const exec = options?.execGit ?? defaultExecGit;
   const res = await exec(
     wtPath,
@@ -798,7 +778,7 @@ export async function readCleanupDirtyFiles(
   wtPath: string,
   options?: DirtyFilesCheckOptions
 ): Promise<number | null> {
-  if (await inspectGitLink(wtPath) === false) return null;
+  if (!await inspectGitLink(wtPath)) return null;
   const exec = options?.execGit ?? defaultExecGit;
   try {
     const statusRes = await exec(
@@ -867,7 +847,7 @@ export async function computeIdleDays(
   wtPath: string,
   options?: ComputeIdleDaysOptions
 ): Promise<number> {
-  if (await inspectGitLink(wtPath) === false) return 0;
+  if (!await inspectGitLink(wtPath)) return 0;
   const now = options?.now ?? Date.now();
   const statLatestMs = await readWorktreeStatLatestMs(wtPath);
 
@@ -1433,7 +1413,7 @@ export async function inspectRepoWorktreeCandidates(
 
       const validDir = entry.pathExists && entry.isDirectory && !entry.isSymbolicLink;
       const unverified = validDir && liveResult.protectedReason !== "running-session"
-        && await inspectGitLink(entry.physicalPath, managed ? code => options.reportGitLinkError?.(physicalMainRepo, code) : undefined) === false;
+        && !await inspectGitLink(entry.physicalPath, managed ? code => options.reportGitLinkError?.(physicalMainRepo, code) : undefined);
       let protectedReason: WorktreeProtectedReason | null = null;
       if (liveResult.protectedReason === "running-session") {
         protectedReason = "running-session";
@@ -1687,7 +1667,7 @@ export async function captureDirectCleanupRecoverySnapshot(
   branch: string | null,
   options?: CaptureRecoverySnapshotOptions
 ): Promise<WorktreeRecoverySnapshot> {
-  if (await inspectGitLink(wtPhysicalPath) === false) {
+  if (!await inspectGitLink(wtPhysicalPath)) {
     throw new WorktreeServiceError("PATH_UNSAFE", "The worktree .git entry could not be verified.");
   }
   const exec = options?.execGit ?? defaultExecGit;
@@ -2082,7 +2062,7 @@ export async function cleanupRepoIdleWorktrees(
           return;
         }
         const checkLink = () => inspectGitLink(wtPath, code => request.reportGitLinkError?.(physicalMainRepo, code));
-        if (entry.pathExists && (!entry.isDirectory || await checkLink() === false)) {
+        if (entry.pathExists && (!entry.isDirectory || !await checkLink())) {
           skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
           return;
         }
@@ -2217,7 +2197,7 @@ export async function cleanupRepoIdleWorktrees(
           stillOnDisk = false;
         }
 
-        if (stillOnDisk !== entry.pathExists || (stillOnDisk && await checkLink() === false)) {
+        if (stillOnDisk !== entry.pathExists || (stillOnDisk && !await checkLink())) {
           skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
           return;
         }

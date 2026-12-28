@@ -1091,6 +1091,71 @@ describe("EphemeralWorktreeService", () => {
     restarted.dispose();
   });
 
+  test("resumes partial Git removal with a surviving registration only on manual retry and restores the original index", { timeout: 40_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const repo = fixture.repositoryRoot;
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
+    unwrap(await service.initialize());
+    const sessionId = "registered-residual";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: repo }));
+    const { path } = lease;
+    const tracked = join(path, "tracked.txt");
+    await writeFile(tracked, "original staged edit\n");
+    await git(path, ["add", "tracked.txt"]);
+    // Capture the exact native checkout bytes after the repository's own filters.
+    await unlink(tracked);
+    await git(path, ["checkout-index", "--", "tracked.txt"]);
+    const original = await readFile(tracked);
+    const originalIndex = await git(path, ["rev-parse", ":tracked.txt"]);
+    const admin = (await git(path, ["rev-parse", "--absolute-git-dir"])).trimEnd();
+    const adminRoot = await realpath(join(repo, ".git", "worktrees"));
+    expect(await realpath(dirname(admin))).toBe(adminRoot);
+    const unrelated = join(fixture.root, "unplugged");
+    await git(repo, ["worktree", "add", "-b", "unplugged", unrelated]);
+    await rename(unrelated, join(fixture.root, "offline"));
+    await git(repo, ["worktree", "lock", path]);
+    expectFailure(await service.release(sessionId, { retainForRestore: true }), "SESSION_CONFLICT");
+    const pending = service.listRecycleStatus()[0]!;
+    service.dispose();
+    await unlink(join(path, ".git"));
+
+    const reopened = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
+    try {
+      unwrap(await reopened.initialize({ deferRecycle: true, preserveSessionIds: [sessionId] }));
+      const retry = async (manual: boolean, available = true) => {
+        if (manual) unwrap(await reopened.controlRecycle({ id: pending.id, generation: pending.generation, action: "retry" }));
+        const result = await reopened.retryRecycle(pending, async () => available, { manual });
+        return result.ok && result.value.pathRemoved === true;
+      };
+      expect(await retry(true)).toBe(false);
+      expect(await git(repo, ["worktree", "list", "--porcelain"])).toContain("locked");
+      await git(repo, ["worktree", "unlock", path]);
+      expect(await retry(false)).toBe(false);
+      expect(await retry(true, false)).toBe(false);
+      const lock = join(admin, "index.lock");
+      await writeFile(lock, "Another Git operation", { flag: "wx" });
+      expect(await retry(true)).toBe(false);
+      expect(await readFile(lock, "utf8")).toBe("Another Git operation");
+      await unlink(lock);
+      const late = join(path, "late.txt");
+      await writeFile(late, "created after archive\n", { flag: "wx" });
+      expect(await retry(true)).toBe(false);
+      expect(await readFile(late, "utf8")).toContain("created after archive");
+      expect(await readFile(tracked, "utf8")).toContain("initial");
+      await unlink(late);
+      expect(await retry(true)).toBe(true);
+      await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+      const registrations = await git(repo, ["worktree", "list", "--porcelain"]);
+      expect(registrations).toContain("refs/heads/unplugged");
+      expect(registrations).not.toContain("refs/heads/" + lease.branch);
+      const restored = unwrap(await reopened.acquire({ sessionId, cwd: repo }));
+      expect(restored.lease.branch).toBe(lease.branch);
+      expect(await readFile(tracked)).toEqual(original);
+      expect(await git(path, ["rev-parse", ":tracked.txt"])).toBe(originalIndex);
+      expect(await git(path, ["diff", "--cached", "--name-only"])).toContain("tracked.txt");
+    } finally { reopened.dispose(); }
+  });
+
   test("resumes partial Git removal from the original archive and preserves late files", { timeout: 40_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });

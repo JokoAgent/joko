@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -1123,6 +1123,16 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
     await worktrees.startRecycleMaintenance(canRecycle);
     expect(worktrees.listRecycleStatus()[0]).toMatchObject({ state: "kept", failures: 0 });
     await expect(lstat(binding.path)).resolves.toBeDefined();
+    if (disposition === "archive") {
+      await git(repositoryRoot, ["worktree", "lock", binding.path]);
+      await worktrees.controlRecycle({ id: pending.id, generation: pending.generation, action: "retry" });
+      expect(worktrees.listRecycleStatus()[0]?.failures).toBeGreaterThan(0);
+      await unlink(join(binding.path, ".git"));
+      await git(repositoryRoot, ["worktree", "unlock", binding.path]);
+      await worktrees.startRecycleMaintenance(canRecycle);
+      await expect(lstat(binding.path)).resolves.toBeDefined();
+      expect(worktrees.listRecycleStatus()[0]?.id).toBe(pending.id);
+    }
     await worktrees.controlRecycle({ id: pending.id, generation: pending.generation, action: "retry" });
     expect(worktrees.listRecycleStatus()).toEqual([]);
     await expect(lstat(binding.path)).rejects.toMatchObject({ code: "ENOENT" });

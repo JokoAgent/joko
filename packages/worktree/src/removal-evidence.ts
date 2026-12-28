@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { WorktreeServiceError } from "./errors.js";
 import type { WorktreeOperationControl } from "./operation.js";
 
-export interface WorktreeRemovalEvidence {
+export interface WorktreeRemovalEvidence extends RemovalInventory {
+  /** Optional for records written before registered residuals were supported. */
+  readonly registration?: { readonly name: string; readonly files: RemovalInventory };
+}
+
+interface RemovalInventory {
   readonly root: string;
   readonly members: readonly (readonly [path: string, identity: string])[];
 }
@@ -15,7 +20,20 @@ const FILE_IDENTITY = /^f(?::[0-9]+){6}(?::-?[0-9]+){2}$/u;
 
 export function validateWorktreeRemovalEvidence(value: unknown): WorktreeRemovalEvidence | undefined {
   if (value === undefined) return undefined;
-  const invalid = () => new WorktreeServiceError("STATE_CORRUPT", "The worktree removal evidence is invalid.");
+  if (value !== null && typeof value === "object" && "registration" in value) {
+    const { registration, ...inventory } = value;
+    if (!registration || typeof registration !== "object" || Object.keys(registration).length !== 2
+      || !("name" in registration) || typeof registration.name !== "string" || registration.name.includes("/")
+      || !safeName(registration.name) || !("files" in registration)) throw invalid();
+    return Object.freeze({ ...validateInventory(inventory),
+      registration: Object.freeze({ name: registration.name, files: validateInventory(registration.files) }) });
+  }
+  return validateInventory(value);
+}
+
+const invalid = () => new WorktreeServiceError("STATE_CORRUPT", "The worktree removal evidence is invalid.");
+
+function validateInventory(value: unknown): RemovalInventory {
   if (value === null || typeof value !== "object" || !("root" in value) || !("members" in value) ||
     Object.keys(value).length !== 2 || typeof value.root !== "string" || !DIRECTORY_IDENTITY.test(value.root) ||
     !Array.isArray(value.members)) throw invalid();
@@ -66,6 +84,10 @@ export async function captureWorktreeRemovalEvidence(
     return true;
   };
   return await collect(root, "") ? { root: directoryIdentity(location), members } : undefined;
+}
+
+export function sameRemovalInventory(actual: RemovalInventory | undefined, expected: RemovalInventory) {
+  return actual?.root === expected.root && JSON.stringify(actual.members) === JSON.stringify(expected.members);
 }
 
 export async function removeCoveredWorktreeFiles(

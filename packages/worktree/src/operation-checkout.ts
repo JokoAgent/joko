@@ -84,9 +84,20 @@ export async function checkoutRegistration(repositoryRoot: string, path: string,
   const gitfile = await readGitPath(join(path, ".git"));
   if (!gitfile.startsWith("gitdir: ")) throw changed();
   const admin = resolve(path, gitfile.slice(8));
+  return verifyRegistrationDirectory(repositoryRoot, admin, control);
+}
+
+export async function worktreeAdminRoot(repositoryRoot: string, control: WorktreeOperationControl) {
   const [common, root] = (await runGit(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
     repositoryRoot, control)).stdout.trimEnd().split(/\r?\n/u);
-  if (!common || !root || !samePath(root, repositoryRoot) || !samePath(dirname(admin), join(common, "worktrees"))) throw changed();
+  if (!common || !root || !samePath(root, repositoryRoot)) throw changed();
+  return join(common, "worktrees");
+}
+
+export async function verifyRegistrationDirectory(repositoryRoot: string, admin: string, control: WorktreeOperationControl) {
+  const parent = await worktreeAdminRoot(repositoryRoot, control);
+  if (!samePath(dirname(admin), parent)) throw changed();
+  const common = dirname(parent);
   const gitDirectoryId = await directoryIdentity(admin);
   if (!gitDirectoryId || !samePath(resolve(admin, await readGitPath(join(admin, "commondir"))), common)) throw changed();
   const registered = resolve(admin, await readGitPath(join(admin, "gitdir")));

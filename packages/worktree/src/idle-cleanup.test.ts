@@ -552,6 +552,19 @@ describe("safeguards, index-flag masked files, idle days, recovery snapshots, an
     expect(commands).toEqual([]);
     expect(await readFile(saved, "utf8")).toBe(original);
     await unlink(pointer);
+    // Without a .git file, Git could climb into an unrelated parent. Only
+    // the original recycle owner may inspect and retire the residual.
+    const orphan = await inspectRepoWorktreeCandidates(ws.repo, { ...settings, estimateDiskBytes });
+    expect(orphan.candidates[0]).toMatchObject({ category: "protected", protectedReason: "check-unavailable" });
+    for (const mode of ["auto", "manual"] as const) {
+      const result = await cleanupRepoIdleWorktrees(ws.repo, {
+        ...request, mode, readPolicy: () => ({ ...DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY, enabled: true })
+      });
+      expect(result.skipped).toEqual([{ path: wt, reason: "check-unavailable" }]);
+    }
+    await expect(resolveWorktreeGitDir(wt, execGit)).rejects.toMatchObject({ code: "PATH_UNSAFE" });
+    expect(await readCleanupDirtyFiles(wt, { execGit })).toBeNull();
+    expect(commands).toEqual([]);
     await rename(saved, pointer);
     expect((await cleanupRepoIdleWorktrees(ws.repo, { ...request, execGit: defaultExecGit })).removedPaths).toEqual([wt]);
   });

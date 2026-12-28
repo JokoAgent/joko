@@ -27,7 +27,8 @@ import { cancelWorktreeSourceUses, withWorktreeSourceLock, worktreeSourceInUse }
 import { assertCheckoutRegistration, hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
   needsOperationCheckout, prepareOperationArchive } from "./operation-checkout.js";
 import { deferRecycle, newRecyclePolicy, recycleFailureReason } from "./recycle-policy.js";
-import { captureWorktreeRemovalEvidence, removeCoveredWorktreeFiles } from "./removal-evidence.js";
+import { captureRegisteredRemoval, finishRegisteredRemoval } from "./registered-removal.js";
+import { captureWorktreeRemovalEvidence, removeCoveredWorktreeFiles, sameRemovalInventory } from "./removal-evidence.js";
 import {
   DEFAULT_WORKTREE_OPERATION_TIMEOUT_MS,
   WorktreeOperationControl,
@@ -976,7 +977,7 @@ export class EphemeralWorktreeService {
   retryRecycle(
     input: Pick<WorktreeRecycleControl, "id" | "generation">,
     canRecycle: WorktreeRecycleGuard,
-    options?: WorktreeCallOptions
+    options?: WorktreeCallOptions & { readonly manual?: boolean }
   ): Promise<WorktreeResult<WorktreeRelease>> {
     return this.#serialize(options, true, async control => {
       const accepted = validateRecycleControl({ id: input.id, generation: input.generation, action: "retry" });
@@ -987,7 +988,7 @@ export class EphemeralWorktreeService {
       if (entry.recycle.generation !== accepted.generation) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree recycle request is stale.");
       }
-      return this.#releaseEntry(entry, entry.recycle.retainForRestore, control, canRecycle);
+      return this.#releaseEntry(entry, entry.recycle.retainForRestore, control, canRecycle, false, undefined, options?.manual);
     });
   }
 
@@ -1211,7 +1212,8 @@ export class EphemeralWorktreeService {
     control: WorktreeOperationControl,
     canRecycle?: WorktreeRecycleGuard,
     deleteUnmodifiedBranch = false,
-    poolOwner?: string
+    poolOwner?: string,
+    manual = false
   ): Promise<WorktreeRelease> {
     return withWorktreeSourceLock(entry.path, async () => {
       const store = this.#requireStore();
@@ -1274,7 +1276,7 @@ export class EphemeralWorktreeService {
       };
       try {
         await assertCanRecycle();
-        const result = await this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle, deleteUnmodifiedBranch);
+        const result = await this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle, deleteUnmodifiedBranch, manual);
         const latest = store.get(current.id);
         if (latest?.recycle !== undefined) {
           const recycle = result.pathRemoved === true ? undefined : deferRecycle(latest.recycle,
@@ -1307,7 +1309,8 @@ export class EphemeralWorktreeService {
     retainForRestore: boolean,
     control: WorktreeOperationControl,
     assertCanRecycle: () => Promise<void>,
-    deleteUnmodifiedBranch = false
+    deleteUnmodifiedBranch = false,
+    manual = false
   ): Promise<WorktreeRelease> {
     const store = this.#requireStore();
     let current = store.get(entry.id) ?? entry;
@@ -1331,6 +1334,9 @@ export class EphemeralWorktreeService {
     current = store.get(entry.id) ?? current;
     if (!(await pathExists(current.path))) {
       if (current.checkoutRemoval !== undefined) {
+        if (current.recycle && current.checkoutRemoval.registration) {
+          await finishRegisteredRemoval(current, current.checkoutRemoval, control, manual, assertCanRecycle);
+        }
         current = { ...current, checkoutRemoval: undefined, updatedAt: this.#now() };
         await store.set(current, control);
       }
@@ -1385,15 +1391,11 @@ export class EphemeralWorktreeService {
     if (attached !== current.branch) {
       if (this.#recycle && attached === undefined && current.checkoutRemoval !== undefined &&
         await worktreeHeadCommit(current.path, control) === undefined) {
-        // A detached or explicitly locked registered checkout still belongs to Git.
-        const listing = await runGit(["worktree", "list", "--porcelain", "-z"], current.repositoryRoot, control);
-        const registered = listing.stdout.split("\0").some(field => field.startsWith("worktree ") &&
-          samePath(field.slice(9), current.path));
-        if (!registered) {
-          await this.#assertRecordedBranchTip(current, control);
+        await this.#assertRecordedBranchTip(current, control);
+        if (!await finishRegisteredRemoval(current, current.checkoutRemoval, control, manual, assertCanRecycle)) {
           await removeCoveredWorktreeFiles(current.path, current.checkoutRemoval, control, assertCanRecycle);
-          return this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle, deleteUnmodifiedBranch);
         }
+        return this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle, deleteUnmodifiedBranch, manual);
       }
       await store.set(preservedEntry(current, this.#now()), control);
       return Object.freeze({
@@ -1437,21 +1439,29 @@ export class EphemeralWorktreeService {
     if (snapshotSha === undefined && current.archiveSnapshot === undefined) {
       current = await this.#recordCleanArchive(current, control);
     }
-    const checkoutRemoval = this.#recycle || lfsArchive(current) ? await captureWorktreeRemovalEvidence(current.path, control) : undefined;
+    let checkoutRemoval = this.#recycle || lfsArchive(current) ? await captureWorktreeRemovalEvidence(current.path, control) : undefined;
     if (checkoutRemoval !== undefined && !(await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile))) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout changed before removal.");
     }
+    // Git status may refresh the index. Record its identity after the clean
+    // check, while keeping the earlier cutoff for files in the checkout.
+    if (this.#recycle && checkoutRemoval) checkoutRemoval = await captureRegisteredRemoval(current, checkoutRemoval, control);
     await this.#assertRecordedBranchTip(current, control);
     await assertCanRecycle();
     let preserved = preservedEntry({ ...current, checkoutRemoval }, this.#now());
-    try {
-      await store.set(preserved, control);
-    } catch (error) {
-      if (checkoutRemoval === undefined || !isWorktreeServiceError(error) || error.code !== "STATE_CORRUPT" ||
-        error.message !== WORKTREE_STATE_SIZE_ERROR) throw error;
-      // Git's normal clean removal remains available when recovery evidence would exceed the state limit.
-      preserved = { ...preserved, checkoutRemoval: undefined };
-      await store.set(preserved, control);
+    for (;;) {
+      try {
+        await store.set(preserved, control);
+        break;
+      } catch (error) {
+        const evidence = preserved.checkoutRemoval;
+        if (!evidence || !isWorktreeServiceError(error) || error.code !== "STATE_CORRUPT" ||
+          error.message !== WORKTREE_STATE_SIZE_ERROR) throw error;
+        // Preserve the original recovery coverage when only the extra Git
+        // directory inventory exceeds the state budget.
+        preserved = { ...preserved, checkoutRemoval: evidence.registration
+          ? { root: evidence.root, members: evidence.members } : undefined };
+      }
     }
     const result = await this.#destroyEntry(preserved, control);
     if (retainForRestore) {
@@ -1670,7 +1680,7 @@ export class EphemeralWorktreeService {
       // A Git lock may have left the clean, post-reset checkout on disk. Resume
       // removal only if every file is still the exact one we prepared to remove.
       await this.#validateCheckout(current, control);
-      if (JSON.stringify(await captureWorktreeRemovalEvidence(current.path, control)) !== JSON.stringify(current.checkoutRemoval)
+      if (!sameRemovalInventory(await captureWorktreeRemovalEvidence(current.path, control), current.checkoutRemoval)
         || !(await isWorktreeCompletelyClean(current.path, control, selection))) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The previously locked checkout has changed.");
       }
